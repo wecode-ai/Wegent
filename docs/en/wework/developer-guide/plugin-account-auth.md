@@ -19,8 +19,8 @@ and ordinary chat.
 ## Delivery status
 
 The implementation includes the Backend, native Executor, background account connections,
-Python SDK 0.7.1, and email and DWS native adapters. Isolated real Backend, Electron and
-remote-executor E2E tests cover 20 assertions, including runtime-copy execution, password
+Python SDK 0.8.0, and email and DWS native adapters. Existing isolated real Backend, Electron and
+remote-executor E2E records cover 20 assertions, including runtime-copy execution, password
 updates, offline OAuth refresh, recoverable DWS handoff, device revocation, and managed
 status, logout and relogin through the original local entry. Email 0.2.3
 has also passed a real-account read on a simulated remote device in a local test environment.
@@ -116,15 +116,17 @@ account broker, requiring backend connectivity. The original external CLI grant 
 ### Existing local login entry and managed connections
 
 Managed plugins declaring both `localAuth` and `accountAuth` retain their original login entry.
-Health checks first probe authentication still owned locally, preserving offline local use. When
-that authentication has been removed or is unavailable, the native executor checks the account
-connection and current device grant. Local-auth children also receive the existing business broker
-environment, allowing SDK-based local calls with managed authentication.
+Ordinary local commands retain usable local authentication. Managed operations explicitly carry
+the `managed_recovery` purpose, so a usable PAT cannot stand in for cloud OAuth. Health responses
+project the existing authoritative state through `localAvailable`, `managedState` and
+`probeOutcome`; they do not persist a second authentication state machine. Failed probes never
+become `need_login`, and refresh or recovery does not repeatedly open login windows.
 
-Logout first suspends synchronization for the plugin provenance and connector, disconnects its
-account connections so subsequent cloud calls lose authorization, and then runs local cleanup.
-Provider OAuth revocation uses the existing background queue. Failed local cleanup can be retried
-without restoring cloud access. A staged exclusive handoff returns `plugin_auth_transfer_pending`:
+Managed disconnect suspends the matching source synchronization and disconnects its account
+connection. It removes only the managed binding and OAuth credentials it owns, preserving an
+independent terminal PAT. Explicit local logout cleans only the selected local source. Provider
+revocation uses the existing queue; cleanup failure never restores access. A staged exclusive
+handoff returns `plugin_auth_transfer_pending`:
 its recovery must finish before logout can proceed. Plugin logout commands must clean up local
 state idempotently even when the provider token is already invalid.
 
@@ -132,8 +134,66 @@ A successful login through the original entry records a synchronization intent b
 device instance, permitting fresh authentication to reconnect a disconnected account. Ordinary
 background probes cannot authorize this transition. Expired intents can be renewed; enrollment
 clears the pending marker, and logout fences existing intents. This integration uses the existing
-export, exclusive handoff, refresh and revoke contracts. It adds no plugin authentication protocol
-and exposes no account-management operations through the business broker.
+export, exclusive handoff, refresh and revoke contracts and exposes no account-management
+operations through the business broker.
+
+Explicit login intent and proof of a fresh OAuth grant are separate. Older plugins without
+the proof retain normal login, refresh and reconnect after logout; background probes cannot
+substitute for explicit login. An uncertain refresh still requires a verified fresh grant.
+Adding, replacing or removing a proof rotates the migration ID. Trusted reauthorization from
+the same source must activate a new credential generation instead of returning the old connection.
+Plugins that declare and implement `oauth2.authorize` can obtain a fresh grant through an existing
+server-issued, single-use Authorize intent. Native HTTP and Socket accept this operation while
+preserving active refresh leases, target-account checks and revision checks. Ordinary Native HTTP
+enrollment first identifies the account through export without repeating provider authorization.
+Only an uncertain refresh for that account without a fresh grant proof rotates the export into
+an Authorize recovery intent fenced by account and revision; the old export intent expires.
+Export, login markers and fingerprint changes do not prove a fresh OAuth grant.
+
+### Cloud refresh and targeted recovery
+
+Business credentials refresh on demand within 30 seconds of expiry. The 90-second refresh lease
+has one owner. Abandoned `in_flight` and `uncertain` operations project recovery rather than ready.
+SDK failures contain only allowlisted `code`, `stage` and `credentialEffect`; retry a provider
+operation only when its credential effect is known to be absent. An uncertain rotating refresh
+token is never replayed. Lost acknowledgements retry the same operation-result submission, not
+the provider call.
+
+Recovery coalesces by connection and failed credential generation, recording the trusted source,
+account, original operation, claim and expiry. Sources claim through deterministic indexes. An
+offline source remains pending without fast polling or holding an ordinary business permit.
+Long offline periods preserve the logical request; an online source must pass current grant and
+credential-generation checks before renewing its short work window and claim. Revoked, disabled
+or explicitly reauthorization-required outcomes are not automatically revived.
+Foreground enrollment for the same installation interrupts background non-OAuth source reads and
+releases local capacity. The unfinished claim remains governed by Backend leases and versions.
+Pending logins and completion receipts use installation, ready-deadline and expiry indexes.
+Silent export reads existing state only. Verified new non-OAuth password or bearer sources reuse
+enrollment; uncertain OAuth requires a trusted fresh grant, not a changed fingerprint.
+Activation preserves revision checks; handoff of an existing exclusive source reuses escrow,
+detach and finish. Logout, revocation, account switching
+and definition changes invalidate stale recovery. Native HTTP and Socket follow the same rules;
+Native HTTP sources do not acquire an additional device-registration prerequisite.
+
+GitLab attempt configuration remains bound through isolated credential writes, reads and cleanup.
+After activation, business routing uses the host's stable connection/account binding; source hashes
+and receipts only coordinate the handoff. Once staged or detached, an interrupted attempt must
+resume or safely abort its original transfer before its source directory can be removed.
+The host publishes an account-scoped public binding index for verified plugin roots. The SDK
+reads bounded target files rather than traversing the entire plugin inventory to check a local
+PAT command's managed binding; Backend remains responsible for business authorization.
+
+When an isolated source is definitively invalid but its local phase is `transferring`, the host
+uses the existing transfer abort operation with `expected_unstaged: true` and the original
+`authorization_attempt_id`. Backend retires that Export intent under its installation write lease
+only when no escrow exists; only then may the host remove the source and allow a new authorization.
+Existing escrow, mismatched proof, and unknown outcomes preserve the source. Legacy abort requests
+containing only `migration_id` retain their existing behavior. Foreground installation lookup
+reads the current manifest without waiting for background disk bindings and validates the original
+account scope before and after the read. Unbound discovery reuses the existing connection lookup.
+An explicit account is read by identity and validated against its user, source and Connector.
+Manifest and authorization file reads use bounded blocking tasks. Sources are atomically moved
+into `retired` under the target lock, then removed separately; startup recovers leftover cleanup.
 
 ## Backend configuration
 
@@ -245,7 +305,8 @@ DWS sidecars from npm package assets, which is separate from standalone plugin i
 
 ## Verification and remaining work
 
-Local checks include 143 Backend cases, 12 real MySQL transaction races, 123 plugin UI
+These existing baseline records do not mean the authentication recovery changes have rerun the
+full Electron regression. They include 143 Backend cases, 12 real MySQL transaction races, 123 plugin UI
 cases, 17 native adapter integration cases and 8 native module tests. An independent real
 Electron session automatically enrolled an isolated official DWS source store before opening
 plugin details. The detail page had no additional account authorization controls; source

@@ -1,3 +1,4 @@
+import copy
 import io
 import json
 import subprocess
@@ -57,6 +58,74 @@ def test_local_environment_declares_only_typed_non_secret_settings():
         ).model_dump()["localEnvironment"]
         == settings
     )
+
+
+def test_managed_recovery_preserves_and_validates_its_declared_source():
+    recovery = {"sourceDirectoryEnvironment": "GLAB_CONFIG_DIR"}
+    connector = {
+        "slug": "gitlab",
+        "accountAuth": declaration(
+            credentialType="oauth2",
+            exportMode="exclusive",
+            localEnvironment={"GLAB_CONFIG_DIR": {"type": "directory"}},
+        ),
+        "localAuth": {
+            "kind": "browser_oauth",
+            "health": ["scripts/auth.sh", "health"],
+            "start": ["scripts/auth.sh", "login"],
+            "managedRecovery": recovery,
+        },
+    }
+    parser = PluginPackageParser()
+    parsed = parser._parse_connectors({"connectors": [connector]})
+    assert parsed[0].model_dump()["localAuth"]["managedRecovery"] == recovery
+
+    cases = json.loads(
+        (
+            Path(__file__).resolve().parents[3]
+            / "shared/protocol/plugin_managed_recovery_cases.json"
+        ).read_text()
+    )
+    for case in cases:
+        candidate = copy.deepcopy(connector)
+        candidate["localAuth"]["kind"] = case["kind"]
+        candidate["localAuth"]["poll"] = ["scripts/auth.sh", "poll"]
+        if "managedRecovery" in case:
+            candidate["localAuth"]["managedRecovery"] = case["managedRecovery"]
+        else:
+            candidate["localAuth"].pop("managedRecovery")
+        candidate["accountAuth"]["credentialType"] = case["credentialType"]
+        if case["credentialType"] != "oauth2":
+            candidate["accountAuth"].pop("exportMode")
+        if case["directory"]:
+            candidate["accountAuth"]["localEnvironment"] = {
+                "AUTH_DIR": {"type": "directory"}
+            }
+        else:
+            candidate["accountAuth"].pop("localEnvironment")
+        if case["valid"]:
+            components = parser._parse_connectors({"connectors": [candidate]})
+            local_auth = components[0].model_dump()["localAuth"]
+            if case.get("managedRecovery") is None:
+                assert "managedRecovery" not in local_auth
+            else:
+                assert local_auth["managedRecovery"] == case["managedRecovery"]
+        else:
+            with pytest.raises(HTTPException):
+                parser._parse_connectors({"connectors": [candidate]})
+
+    connector["accountAuth"]["localEnvironment"] = {
+        "GLAB_CONFIG_DIR": {"type": "enum", "values": ["1"]}
+    }
+    with pytest.raises(HTTPException) as rejected:
+        parser._parse_connectors({"connectors": [connector]})
+    assert rejected.value.status_code == 400
+    connector["localAuth"]["managedRecovery"] = {
+        "sourceDirectoryEnvironment": "../outside"
+    }
+    with pytest.raises(HTTPException) as malformed:
+        parser._parse_connectors({"connectors": [connector]})
+    assert malformed.value.status_code == 400
 
 
 @pytest.mark.parametrize(

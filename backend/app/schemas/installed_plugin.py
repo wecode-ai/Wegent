@@ -5,7 +5,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.device import DeviceCapabilitySyncResponse
 from app.schemas.plugin_account_auth import PluginAccountAuthDefinition
@@ -62,6 +62,14 @@ class PluginLocalAuthToolDefinition(BaseModel):
     )
 
 
+class PluginManagedRecoveryDefinition(BaseModel):
+    """Opt-in isolated source for an explicit managed OAuth authorization."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    sourceDirectoryEnvironment: str = Field(pattern=r"^[A-Z][A-Z0-9_]{0,99}$")
+
+
 class PluginLocalAuthDefinition(BaseModel):
     """Device-side authentication commands for a plugin connector."""
 
@@ -77,6 +85,9 @@ class PluginLocalAuthDefinition(BaseModel):
     pollIntervalSeconds: int = 2
     timeoutSeconds: int = 45
     logoutOnUninstall: bool = True
+    managedRecovery: Optional[PluginManagedRecoveryDefinition] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class PluginAuthorizationGroup(BaseModel):
@@ -107,6 +118,26 @@ class PluginConnectorComponent(BaseModel):
     accountAuth: Optional[PluginAccountAuthDefinition] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @model_validator(mode="after")
+    def validate_managed_recovery_source(self) -> "PluginConnectorComponent":
+        recovery = self.localAuth.managedRecovery if self.localAuth else None
+        if recovery is None:
+            return self
+        definition = self.accountAuth
+        environment = definition.localEnvironment if definition else None
+        source = (environment or {}).get(recovery.sourceDirectoryEnvironment)
+        if (
+            self.localAuth.kind != "browser_oauth"
+            or definition is None
+            or definition.credentialType != "oauth2"
+            or source is None
+            or source.type != "directory"
+        ):
+            raise ValueError(
+                "Managed recovery requires a declared OAuth source directory"
+            )
+        return self
 
 
 class WorkbenchFrontendModule(BaseModel):

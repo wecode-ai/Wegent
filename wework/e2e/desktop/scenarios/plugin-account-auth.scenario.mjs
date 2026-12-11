@@ -5,7 +5,7 @@ import {
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { verifyPluginAuthCoordination } from '../modules/plugin-auth-coordination.mjs'
-import { verifyPluginAuthDetailRefresh } from '../modules/plugin-auth-detail-refresh.mjs'
+import { verifyAccountConversationChecks } from '../modules/plugin-auth-conversation-checks.mjs'
 import { createGithubAuthProtocol } from '../modules/github-auth-protocol.mjs'
 import { createGithubAuthBoundaries } from '../modules/github-auth-boundaries.mjs'
 import assert from 'node:assert/strict'
@@ -33,7 +33,6 @@ import { verifyResponsesApiGateway } from './responses-api-gateway.scenario.mjs'
 import {
   createConversationAuthModelFixture,
   sendOrdinaryChat,
-  verifyConversationQrAuthorization,
 } from '../modules/plugin-conversation-auth.mjs'
 import {
   createGithubManageConnectionFixture,
@@ -137,10 +136,17 @@ export async function createDesktopScenario({
       oauthSecret,
       transferSecret,
       recordPythonRuntime: checkpoint === 'plugin-account-auth-password',
-      // The row-lock probe observes an installation, not a connector. Keep its
-      // sole account adapter identical to the mail recovery assertion.
+      recordQrScopes: [
+        'plugin-account-auth-conversation',
+        'plugin-account-auth-coordination',
+      ].includes(checkpoint),
+      recordManagedBrowser: checkpoint === 'plugin-account-auth-coordination',
+      // The same installation owns the held mail recovery and foreground QR
+      // enrollment; unrelated account adapters stay outside the row-lock probe.
       accountConnectorSlugs:
-        checkpoint === 'plugin-account-auth-coordination' ? ['mail'] : undefined,
+        checkpoint === 'plugin-account-auth-coordination'
+          ? ['mail', 'scoped-qr', 'isolated']
+          : undefined,
     })
 
   async function api(path, method = 'GET', body) {
@@ -407,6 +413,7 @@ export async function createDesktopScenario({
               control,
               slug,
               homePath,
+              executorHome,
               installedId,
               expectedDeviceId: local.execution_target_id,
               expectedDeviceBinding: {
@@ -419,6 +426,11 @@ export async function createDesktopScenario({
               reconcileMarker,
               resultDir,
               timeoutMs: workbenchReadyTimeoutMs,
+              secret,
+              invokeCloud: expected => {
+                command = `python3 ${quote(join(cloudRoot, 'scripts/cli.py'))} read`
+                return invokeCloud(expected)
+              },
             }),
         ],
         [
@@ -758,65 +770,20 @@ export async function createDesktopScenario({
         [
           'plugin-account-auth-conversation',
           async () => {
-            await control.command('localConnectorAuth', 'body', {
-              value: JSON.stringify({
-                pluginKey: slug,
-                connectorSlug: 'conversation-qr',
-                action: 'logout',
-              }),
-            })
-            await control.command(
-              'click',
-              '[data-testid="plugin-connection-manage-connector:conversation-qr"]'
-            )
-            await control.command('waitFor', '[data-testid="local-connector-auth-qr"]')
-            const qrDetail = JSON.parse(await control.command('snapshot', 'body'))
-            assert.ok(
-              !qrDetail.testIds.includes('plugin-github-cli-auth-dialog'),
-              'Non-GitHub connector opened GitHub login'
-            )
-            assert.ok(
-              !qrDetail.text.includes('此插件通过对话授权 GitHub'),
-              'Non-GitHub connector used GitHub authorization copy'
-            )
-            await captureScreenshot(control, 'plugin-auth-detail-native-qr.png', 'body')
-            await control.command('click', '[data-testid="local-connector-auth-cancel"]')
-            await control.command(
-              'waitFor',
-              '[data-testid="plugin-connection-manage-connector:conversation-qr"]:not([disabled])'
-            )
-
-            await verifyPluginAuthDetailRefresh({
+            await verifyAccountConversationChecks({
               control,
               slug,
               homePath,
               captureScreenshot,
               waitForValue,
               uiTimeoutMs,
-            })
-            await verifyConversationQrAuthorization({
-              control,
-              slug,
               ordinaryPrompt,
               authModel,
               getOrdinaryRequests: () => ordinaryRequests,
               qrApproval,
-              captureScreenshot,
-              homePath,
-              waitForValue,
-              pluginRoots: await (async () => {
-                const manifest = JSON.parse(
-                  await readFile(join(executorHome, 'capabilities/manifest-v2.json'), 'utf8')
-                )
-                const item = Object.values(manifest.plugins).find(
-                  item => item.installed_plugin_id === installedId
-                )
-                assert.ok(item, 'Local installed plugin is missing')
-                return [
-                  await managedRoot(executorHome, installedId),
-                  resolve(executorHome, 'capabilities', item.store_path),
-                ]
-              })(),
+              executorHome,
+              installedId,
+              resultDir,
             })
           },
         ],

@@ -14,6 +14,7 @@ import {
   isLocalConnectorAuthBusy,
   isPythonRuntimeUnavailableError,
   localConnectorAuthHealth,
+  localConnectorAuthDisplayState,
   localConnectorAuthLogout,
   LocalConnectorAuthLogoutError,
   localQrManageActionFromHealth,
@@ -177,33 +178,43 @@ export function usePluginWorkspaceConnectors({
     const required = (plugin.spec.components.connectors ?? []).filter(
       connector => requiresInstallConnectorAuth(connector) && isLocalConnector(connector)
     )
-    if (required.length === 0) return
+    if (required.length === 0) return true
 
     const pluginKey = plugin.spec.source.pluginKey || item.name
     const marketplaceId = installedPluginMarketplaceId(plugin) ?? ''
     const displayName = plugin.spec.displayName || item.displayName || item.name
+    let authorized = true
 
     for (const connector of required) {
-      if (!isCurrent()) return
+      if (!isCurrent()) return false
       const target = pluginLocalConnectorAuthTarget(
         pluginKey,
         marketplaceId,
         connector,
         isCloudManagedInstalledPlugin(plugin) || isWegentManagedStorePlugin(plugin)
       )
-      if (!target) continue
-      try {
-        const health = await waitForLocalConnectorAuthAvailability(target)
-        if (!isCurrent()) return
-        if (health.status === 'ok') continue
-      } catch (error) {
-        if (!isCurrent()) return
-        if (isPythonRuntimeUnavailableError(error)) return
-        if (error instanceof LocalConnectorPluginSyncTimeoutError) throw error
-        // Fall through to local login when health or tool discovery fails.
+      if (!target) {
+        authorized = false
+        continue
       }
       try {
-        if (!isCurrent()) return
+        const health = await waitForLocalConnectorAuthAvailability(target)
+        if (!isCurrent()) return false
+        const action = localQrManageActionFromHealth(health)
+        if (action === 'logout') continue
+        if (action === 'wait' || action === 'disabled') {
+          authorized = false
+          continue
+        }
+        if (action !== 'login') throw new Error(t('workbench.plugins_local_auth_health_failed'))
+      } catch (error) {
+        if (!isCurrent()) return false
+        if (isPythonRuntimeUnavailableError(error)) return false
+        if (error instanceof LocalConnectorPluginSyncTimeoutError) throw error
+        throw error
+      }
+      try {
+        if (!isCurrent()) return false
         await promptLocalConnectorAuth({
           target,
           purpose: 'install',
@@ -217,31 +228,33 @@ export function usePluginWorkspaceConnectors({
                 name: displayName,
               }),
         })
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
       } catch (error) {
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         await rollbackInstalledPluginAfterAuthFailure(plugin, isCurrent)
-        if (!isCurrent()) return
+        if (!isCurrent()) return false
         throw error instanceof Error
           ? error
           : new Error(t('workbench.plugins_local_auth_cancelled', '已取消授权，安装已终止'))
       }
     }
+    return authorized
   }
 
   const performManagePluginConnector = async (
     slug: string,
-    plugin?: InstalledPluginItem | PluginMarketplaceItem | null
+    plugin?: InstalledPluginItem | PluginMarketplaceItem | null,
+    requestedAction?: 'logout'
   ) => {
     const detailScopeIsCurrent = capturePluginScope()
     const detailIsCurrent = () => detailScopeIsCurrent() && connectorHealth.isCurrent()
-    const reportDetailError = (message: string) => {
+    const reportDetailError = (message: string, source?: 'auth-health') => {
       const pluginId =
         selectedMarketplacePluginId ??
         selectedPluginId ??
         (plugin && 'id' in plugin ? plugin.id : null)
       if (pluginId == null || !detailIsCurrent()) return
-      setPluginDetailActionError({ pluginId, message })
+      setPluginDetailActionError({ pluginId, message, source })
     }
     const connectors =
       plugin && 'raw' in plugin
@@ -269,6 +282,7 @@ export function usePluginWorkspaceConnectors({
         )
       : null
     if (localConnector && target) {
+      let operationTarget = target
       const githubCli = isGithubCliTarget(target)
       const pluginDisplayName =
         plugin && 'raw' in plugin
@@ -280,7 +294,7 @@ export function usePluginWorkspaceConnectors({
         ? `${pluginDisplayName} · ${localConnector.displayName}`
         : pluginDisplayName
       let action: 'logout' | 'login' =
-        localConnectorAuthBySlug[slug] === 'connected' ? 'logout' : 'login'
+        requestedAction ?? (localConnectorAuthBySlug[slug] === 'connected' ? 'logout' : 'login')
       connectorHealth.clearError()
       setPluginDetailActionError(null)
       // A displayed logout action must not depend on a remote health probe.
@@ -291,27 +305,50 @@ export function usePluginWorkspaceConnectors({
             prepareRuntime: true,
           })
           if (!detailIsCurrent()) return
-          if (githubCli && !['ok', 'need_login'].includes(health.status)) {
+          const nextAction = localQrManageActionFromHealth(health)
+          if (nextAction === 'wait') {
+            const state = localConnectorAuthDisplayState(health)
+            if (state) connectorHealth.remember(slug, state)
+            return
+          }
+          if (nextAction === 'retry') {
             reportDetailError(
-              t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
-                defaultValue: t('workbench.gh_health_failed'),
-              })
+              githubCli
+                ? t(`workbench.${health.errorCode || 'gh_health_failed'}`, {
+                    defaultValue: t('workbench.gh_health_failed'),
+                  })
+                : t('workbench.plugins_local_auth_health_failed'),
+              'auth-health'
             )
             return
           }
-          action = localQrManageActionFromHealth(health)
-          connectorHealth.remember(slug, 'disconnected')
+          action = nextAction === 'disabled' ? 'login' : nextAction
+          const state = localConnectorAuthDisplayState(health)
+          if (state) connectorHealth.remember(slug, state)
+          operationTarget = {
+            ...target,
+            ...(health.actionScope ? { actionScope: health.actionScope } : {}),
+            ...(health.accountId ? { accountId: health.accountId } : {}),
+            ...(health.connectionId ? { connectionId: health.connectionId } : {}),
+          }
         } catch (error) {
           if (!detailIsCurrent()) return
           if (isPythonRuntimeUnavailableError(error)) {
-            reportDetailError(t('workbench.plugin_python_failed'))
+            reportDetailError(t('workbench.plugin_python_failed'), 'auth-health')
             return
           }
-          if (githubCli) {
-            reportDetailError(getErrorMessage(error, t('workbench.gh_health_failed')))
-            return
-          }
-          // Keep login when the health probe fails.
+          reportDetailError(
+            getErrorMessage(
+              error,
+              t(
+                githubCli
+                  ? 'workbench.gh_health_failed'
+                  : 'workbench.plugins_local_auth_health_failed'
+              )
+            ),
+            'auth-health'
+          )
+          return
         }
       }
 
@@ -331,7 +368,7 @@ export function usePluginWorkspaceConnectors({
         connectorHealth.clearError()
         setPluginDetailActionError(null)
         try {
-          const result = await localConnectorAuthLogout(target)
+          const result = await localConnectorAuthLogout(operationTarget)
           if (!detailIsCurrent()) return
           connectorHealth.remember(slug, result.connected === true ? 'connected' : 'disconnected')
           if (githubCli) notifyLocalPluginSkillsChanged()
@@ -359,7 +396,7 @@ export function usePluginWorkspaceConnectors({
 
       try {
         await promptLocalConnectorAuth({
-          target,
+          target: operationTarget,
           purpose: 'manage',
           description: localConnector.description || undefined,
           title: githubCli
@@ -477,13 +514,14 @@ export function usePluginWorkspaceConnectors({
 
   const managePluginConnector = async (
     slug: string,
-    plugin?: InstalledPluginItem | PluginMarketplaceItem | null
+    plugin?: InstalledPluginItem | PluginMarketplaceItem | null,
+    action?: 'logout'
   ) => {
     if (pendingCodexAuthorization) return
     const token = operations.beginConnector(slug)
     if (token === null) return
     try {
-      await performManagePluginConnector(slug, plugin)
+      await performManagePluginConnector(slug, plugin, action)
     } finally {
       operations.finishConnector(token)
     }

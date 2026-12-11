@@ -9,6 +9,7 @@ import {
   isLocalConnectorAuthBusy,
   isLocalQrConnector,
   localConnectorAuthHealth,
+  localConnectorAuthDisplayState,
   localConnectorAuthPoll,
   localConnectorAuthStart,
   localConnectorAuthLogout,
@@ -43,6 +44,8 @@ describe('pluginLocalConnectorAuthTarget', () => {
       pluginKey: 'wiki',
       connectorSlug: 'wiki',
       localAuth: local.localAuth,
+      purpose: 'local',
+      actionScope: 'local',
     })
   })
 
@@ -74,10 +77,30 @@ describe('localQrManageActionFromHealth', () => {
   test('returns login when session needs authorization', () => {
     expect(localQrManageActionFromHealth({ status: 'need_login' })).toBe('login')
     expect(localQrManageActionFromHealth({ status: 'need_scan' })).toBe('login')
-    expect(localQrManageActionFromHealth({ status: 'waiting_scan' })).toBe('login')
-    expect(localQrManageActionFromHealth({ status: 'error' })).toBe('login')
-    expect(localQrManageActionFromHealth(null)).toBe('login')
-    expect(localQrManageActionFromHealth(undefined)).toBe('login')
+    expect(localQrManageActionFromHealth({ status: 'waiting_scan' })).toBe('wait')
+    expect(localQrManageActionFromHealth({ status: 'error' })).toBe('retry')
+    expect(localQrManageActionFromHealth(null)).toBe('retry')
+    expect(localQrManageActionFromHealth(undefined)).toBe('retry')
+  })
+
+  test('does not interpret recovery or an uncertain probe as a missing local login', () => {
+    expect(
+      localQrManageActionFromHealth({ status: 'need_login', managedState: 'recovering' })
+    ).toBe('wait')
+    expect(
+      localQrManageActionFromHealth({ status: 'need_login', probeOutcome: 'retryable_failure' })
+    ).toBe('retry')
+    expect(localQrManageActionFromHealth({ status: 'need_login', managedState: 'disabled' })).toBe(
+      'disabled'
+    )
+    expect(
+      localConnectorAuthDisplayState({
+        status: 'need_login',
+        localAvailable: true,
+        managedState: 'needs_auth',
+        probeOutcome: 'reauth_required',
+      })
+    ).toBe('local_only')
   })
 })
 
@@ -95,6 +118,63 @@ describe('localConnectorAuthHealth cache', () => {
     await expect(localConnectorAuthHealth(target)).resolves.toEqual({ status: 'ok' })
     await expect(localConnectorAuthHealth(target)).resolves.toEqual({ status: 'ok' })
     expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(1)
+  })
+
+  test('coalesces a pending target check and retains its full authoritative projection', async () => {
+    const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
+    const result = {
+      status: 'ok' as const,
+      localAvailable: false,
+      managedState: 'ready' as const,
+      actionScope: 'managed' as const,
+      accountId: 'fixture:1',
+      credentialExpiresAt: Math.floor(Date.now() / 1000) + 3600,
+    }
+    mocks.requestLocalExecutor.mockResolvedValueOnce(result)
+    const first = localConnectorAuthHealth(target)
+    const second = localConnectorAuthHealth(target)
+    await expect(first).resolves.toEqual(result)
+    await expect(second).resolves.toEqual(result)
+    await expect(localConnectorAuthHealth(target)).resolves.toEqual(result)
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(1)
+  })
+
+  test('keeps local and managed checks for the same connector separate', async () => {
+    const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
+    await localConnectorAuthHealth(target)
+    mocks.requestLocalExecutor.mockResolvedValueOnce({
+      status: 'need_login',
+      managedState: 'needs_auth',
+    })
+    await expect(
+      localConnectorAuthHealth({ ...target, purpose: 'managed_recovery' })
+    ).resolves.toMatchObject({ status: 'need_login' })
+    expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+  })
+
+  test('expires a managed success before the provider refresh window', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const target = { pluginKey: 'gitlab-intra', connectorSlug: 'gitlab-intra' }
+    try {
+      mocks.requestLocalExecutor.mockResolvedValueOnce({
+        status: 'ok',
+        managedState: 'ready',
+        credentialExpiresAt: (now + 31_000) / 1000,
+      })
+      await localConnectorAuthHealth(target)
+      clock.mockReturnValue(now + 1001)
+      mocks.requestLocalExecutor.mockResolvedValueOnce({
+        status: 'refresh_required',
+        managedState: 'refresh_required',
+      })
+      await expect(localConnectorAuthHealth(target)).resolves.toMatchObject({
+        status: 'refresh_required',
+      })
+      expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   test('bypasses a cached result while waiting for a fresh local installation', async () => {
@@ -274,7 +354,10 @@ describe('localConnectorAuthHealth cache', () => {
     mocks.requestLocalExecutor.mockResolvedValueOnce({ status: 'ok' })
     await localConnectorAuthLogout(target)
     resolveHealth({ status: 'ok' })
-    await expect(staleHealth).resolves.toEqual({ status: 'ok' })
+    await expect(staleHealth).resolves.toMatchObject({
+      status: 'error',
+      reasonCode: 'plugin_auth_owner_changed',
+    })
 
     mocks.requestLocalExecutor.mockResolvedValueOnce({ status: 'need_login' })
     await expect(localConnectorAuthHealth(target)).resolves.toEqual({ status: 'need_login' })

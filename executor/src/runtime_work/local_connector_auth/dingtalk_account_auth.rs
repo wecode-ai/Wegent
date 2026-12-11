@@ -198,7 +198,7 @@ pub(super) async fn try_run(
     if !broker::is_available() {
         return None;
     }
-    match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug) {
+    match local_lifecycle::installed_plugin_id_for_connector(root, connector_slug).await {
         Ok(Some(installed_plugin_id)) => Some(
             run_dingtalk_account_auth_with(
                 root,

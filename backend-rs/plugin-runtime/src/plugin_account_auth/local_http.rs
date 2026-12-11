@@ -347,17 +347,36 @@ async fn exchange_write(
     let started = Instant::now();
     let outcome = write_transaction(app, principal, body, &targets, &lease, timing).await;
     timing.auth_transaction_mixed_ms = Some(started.elapsed().as_millis() as u64);
+    // A canceled commit can still finish. Retain the lease when the outcome
+    // is uncertain, as on the existing Socket and legacy Native paths.
+    let mut outcome = outcome.map_err(|_| {
+        timing.outcome = Some("auth_transaction_outcome_unknown");
+        safe_error(fail("plugin_auth_exchange_failed"))
+    })?;
+    let maintenance = if let Ok(result) = &mut outcome
+        && let Some(plan) = result.refresh_maintenance()
+    {
+        timing.failure_stage = Some("auth_recovery_maintenance");
+        timed(
+            &mut timing.auth_recovery_maintenance_mixed_ms,
+            super::oauth_refresh::maintain_after_finish(
+                &app.mysql,
+                &lease,
+                principal.user_id,
+                &body.data,
+                result.body_mut(),
+                plan,
+            ),
+        )
+        .await
+    } else {
+        super::oauth_refresh::MaintenanceResult::default()
+    };
     if let Some((ms, calls)) = lease.verify_timing() {
         timing.auth_verify_redis_ms = Some(ms);
         timing.auth_verify_redis_calls = Some(calls);
     }
-    // A canceled commit can still finish. Retain the lease when the outcome
-    // is uncertain, as on the existing Socket and legacy Native paths.
-    let outcome = outcome.map_err(|_| {
-        timing.outcome = Some("auth_transaction_outcome_unknown");
-        safe_error(fail("plugin_auth_exchange_failed"))
-    })?;
-    if matches!(&outcome, Ok(_) | Err(MysqlError::InvalidQuery { .. })) {
+    if maintenance.releasable && matches!(&outcome, Ok(_) | Err(MysqlError::InvalidQuery { .. })) {
         release_lease(lease, timing).await;
     }
     let outcome = outcome.map_err(|error| transaction_failure(error, timing))?;
@@ -368,7 +387,27 @@ async fn exchange_write(
         )
         .await;
     }
-    Ok(outcome.into_response())
+    let replayed = outcome.is_replayed();
+    let refusal = outcome.refusal_code();
+    let response = outcome.into_response();
+    let recovery = if body.operation == "plugin.auth.recovery" && body.data["action"] == "request" {
+        &response
+    } else {
+        &response["recovery"]
+    };
+    if (!replayed || maintenance.recovery_changed) && recovery["state"] == "pending" {
+        super::notifications::publish_recovery(
+            &app.mysql,
+            app.redis.as_ref(),
+            principal.user_id,
+            recovery,
+        )
+        .await;
+    }
+    if let Some(code) = refusal {
+        return Err(ExchangeFailure::Request(safe_error(fail(code))));
+    }
+    Ok(response)
 }
 
 async fn release_lease(
@@ -656,6 +695,7 @@ fn read_only(operation: &str, data: &Value) -> bool {
             | "plugin.auth.oauth.revocations"
     ) || operation == "plugin.auth.automatic" && data["prepare_only"] == true
         || operation == "plugin.auth.local_lifecycle" && data["action"] == "status"
+        || operation == "plugin.auth.recovery" && data["action"] == "pending"
 }
 
 #[cfg(test)]

@@ -19,7 +19,21 @@ export type LocalConnectorAuthStatus =
   | 'scanned'
   | 'expired'
   | 'cancelled'
+  | 'refresh_required'
+  | 'refreshing'
+  | 'recovering'
+  | 'waiting_source'
   | 'error'
+
+export type ManagedConnectorAuthState =
+  | 'ready'
+  | 'refresh_required'
+  | 'refreshing'
+  | 'recovering'
+  | 'waiting_source'
+  | 'needs_auth'
+  | 'disabled'
+  | 'unavailable'
 
 export interface LocalConnectorAuthResult {
   status: LocalConnectorAuthStatus
@@ -36,10 +50,19 @@ export interface LocalConnectorAuthResult {
   finalUrl?: string | null
   sessionId?: string | null
   accountRevoked?: boolean
+  retryable?: boolean
   connected?: boolean
   errorCode?: string
   verificationUrl?: string | null
   userCode?: string | null
+  localAvailable?: boolean | null
+  managedState?: ManagedConnectorAuthState | null
+  probeOutcome?: 'confirmed' | 'retryable_failure' | 'reauth_required'
+  actionScope?: 'local' | 'managed'
+  reasonCode?: string
+  accountId?: string | null
+  connectionId?: string | null
+  credentialExpiresAt?: number | null
 }
 
 export class LocalConnectorAuthLogoutError extends Error {
@@ -62,6 +85,10 @@ export interface LocalConnectorAuthTarget {
   marketplaceId?: string
   localAuth?: PluginLocalAuthDefinition | null
   pluginRoot?: string | null
+  purpose?: 'local' | 'managed_recovery'
+  actionScope?: 'local' | 'managed'
+  accountId?: string | null
+  connectionId?: string | null
 }
 
 export interface LocalConnectorAuthTransport {
@@ -92,6 +119,9 @@ export function pluginLocalConnectorAuthTarget(
         pluginKey,
         connectorSlug: connector.slug,
         localAuth: connector.localAuth ?? null,
+        ...(connector.accountAuth && managedStore
+          ? { purpose: 'managed_recovery' as const, actionScope: 'managed' as const }
+          : { purpose: 'local' as const, actionScope: 'local' as const }),
         ...(!managedStore && marketplaceId && !isWegentCloudMarketplaceId(marketplaceId)
           ? { marketplaceId }
           : {}),
@@ -121,7 +151,9 @@ export function isLocalConnectorAuthBusy(error: unknown): boolean {
 
 /** Reuse recent success for management views; runtime authorization recovery bypasses it. */
 const OK_HEALTH_TTL_MS = 120_000
-const okHealthCache = new Map<string, number>()
+const MAX_HEALTH_CACHE_ENTRIES = 256
+const okHealthCache = new Map<string, { validUntil: number; result: LocalConnectorAuthResult }>()
+const pendingHealth = new Map<string, Promise<LocalConnectorAuthResult>>()
 let healthCacheRevision = 0
 
 function healthCacheKey(target: LocalConnectorAuthTarget): string {
@@ -129,12 +161,19 @@ function healthCacheKey(target: LocalConnectorAuthTarget): string {
     target.marketplaceId ?? null,
     target.pluginKey.trim().toLowerCase(),
     target.connectorSlug.trim().toLowerCase(),
+    target.instance ?? null,
+    target.pluginRoot ?? null,
+    target.purpose ?? null,
+    target.actionScope ?? null,
+    target.accountId ?? null,
+    target.connectionId ?? null,
   ])
 }
 
 export function clearLocalConnectorAuthHealthCache(): void {
   healthCacheRevision += 1
   okHealthCache.clear()
+  pendingHealth.clear()
   notifyLocalConnectorAuthChanged()
 }
 
@@ -155,10 +194,14 @@ async function callLocalConnectorAuth(
       sessionId: sessionId ?? undefined,
       ...(prepareRuntime ? { prepareRuntime: true } : {}),
       ...(target.instance ? { instance: target.instance } : {}),
+      ...(target.purpose ? { purpose: target.purpose } : {}),
+      ...(target.actionScope ? { actionScope: target.actionScope } : {}),
+      ...(target.accountId ? { accountId: target.accountId } : {}),
+      ...(target.connectionId ? { connectionId: target.connectionId } : {}),
     }
   )
   if (result?.status === 'ok' && ['start', 'poll', 'logout'].includes(method)) {
-    notifyLocalConnectorAuthChanged()
+    clearLocalConnectorAuthHealthCache()
   }
   return result
 }
@@ -169,25 +212,54 @@ export function localConnectorAuthHealth(
 ): Promise<LocalConnectorAuthResult> {
   const key = healthCacheKey(target)
   const revision = healthCacheRevision
-  const cachedAt = okHealthCache.get(key)
+  const cached = okHealthCache.get(key)
   if (
     !isGithubCliTarget(target) &&
     !options.bypassCache &&
     !options.prepareRuntime &&
-    cachedAt != null &&
-    Date.now() - cachedAt < OK_HEALTH_TTL_MS
+    cached != null &&
+    Date.now() < cached.validUntil
   ) {
-    return Promise.resolve({ status: 'ok' as const satisfies LocalConnectorAuthStatus })
+    return Promise.resolve(cached.result)
   }
-  return callLocalConnectorAuth('health', target, undefined, options.prepareRuntime).then(
+  const requestKey = JSON.stringify([key, options.prepareRuntime === true])
+  const pending = pendingHealth.get(requestKey)
+  if (pending) return pending
+  const request = callLocalConnectorAuth('health', target, undefined, options.prepareRuntime).then(
     result => {
-      if (revision === healthCacheRevision) {
-        if (result.status === 'ok' && !isGithubCliTarget(target)) okHealthCache.set(key, Date.now())
-        else okHealthCache.delete(key)
+      if (revision !== healthCacheRevision) {
+        return {
+          status: 'error' as const,
+          probeOutcome: 'retryable_failure' as const,
+          reasonCode: 'plugin_auth_owner_changed',
+        }
       }
+      if (localQrManageActionFromHealth(result) === 'logout' && !isGithubCliTarget(target)) {
+        okHealthCache.delete(key)
+        const now = Date.now()
+        const expiry = result.credentialExpiresAt
+        const validUntil =
+          typeof expiry === 'number' && Number.isFinite(expiry)
+            ? Math.min(now + OK_HEALTH_TTL_MS, expiry * 1000 - 30_000)
+            : result.managedState && expiry === undefined
+              ? now
+              : now + OK_HEALTH_TTL_MS
+        if (validUntil > now) okHealthCache.set(key, { validUntil, result })
+        if (okHealthCache.size > MAX_HEALTH_CACHE_ENTRIES) {
+          const oldest = okHealthCache.keys().next().value
+          if (oldest !== undefined) okHealthCache.delete(oldest)
+        }
+      } else okHealthCache.delete(key)
       return result
     }
   )
+  pendingHealth.set(requestKey, request)
+  void request
+    .finally(() => {
+      if (pendingHealth.get(requestKey) === request) pendingHealth.delete(requestKey)
+    })
+    .catch(() => undefined)
+  return request
 }
 
 export function localConnectorAuthStart(target: LocalConnectorAuthTarget) {
@@ -254,11 +326,60 @@ export function isLocalBrowserConnector(
   return connector?.localAuth?.kind === 'browser_oauth'
 }
 
-/** Decide manage-connection action from a local QR health probe. */
+export type LocalConnectorAuthAction = 'logout' | 'login' | 'wait' | 'retry' | 'disabled'
+
+/** Project one authoritative check without treating an unknown result as a missing login. */
 export function localQrManageActionFromHealth(
   health: LocalConnectorAuthResult | null | undefined
-): 'logout' | 'login' {
-  return health?.status === 'ok' ? 'logout' : 'login'
+): LocalConnectorAuthAction {
+  if (!health || health.probeOutcome === 'retryable_failure') return 'retry'
+  if (health.managedState === 'disabled') return 'disabled'
+  if (health.managedState === 'unavailable') return 'retry'
+  if (
+    ['refresh_required', 'refreshing', 'recovering', 'waiting_source'].includes(
+      health.managedState ?? health.status
+    )
+  )
+    return 'wait'
+  if (
+    health.probeOutcome === 'reauth_required' ||
+    health.managedState === 'needs_auth' ||
+    health.status === 'need_login' ||
+    health.status === 'need_scan'
+  )
+    return 'login'
+  if (health.status === 'ok') return 'logout'
+  if (
+    ['preparing', 'waiting_browser', 'verifying', 'waiting_scan', 'scanned'].includes(health.status)
+  )
+    return 'wait'
+  return 'retry'
+}
+
+export type PluginConnectorAuthState =
+  | 'connected'
+  | 'disconnected'
+  | 'local_only'
+  | 'refresh_required'
+  | 'refreshing'
+  | 'recovering'
+  | 'waiting_source'
+  | 'disabled'
+
+export function localConnectorAuthDisplayState(
+  health: LocalConnectorAuthResult
+): PluginConnectorAuthState | null {
+  const action = localQrManageActionFromHealth(health)
+  if (action === 'logout') return 'connected'
+  if (action === 'disabled') return 'disabled'
+  if (action === 'login') return health.localAvailable === true ? 'local_only' : 'disconnected'
+  if (action === 'wait') {
+    const managed = health.managedState ?? health.status
+    if (managed === 'refresh_required' || managed === 'waiting_source' || managed === 'recovering')
+      return managed
+    return 'refreshing'
+  }
+  return null
 }
 
 export function pollIntervalMs(localAuth?: PluginLocalAuthDefinition | null): number {

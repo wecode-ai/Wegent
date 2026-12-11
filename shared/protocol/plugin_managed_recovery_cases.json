@@ -1,0 +1,110 @@
+[
+  {
+    "name": "browser OAuth directory",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": true,
+    "valid": true,
+    "managedRecovery": {
+      "sourceDirectoryEnvironment": "AUTH_DIR"
+    }
+  },
+  {
+    "name": "QR cannot attest isolated browser recovery",
+    "kind": "local_qr",
+    "credentialType": "oauth2",
+    "directory": true,
+    "valid": false,
+    "managedRecovery": {
+      "sourceDirectoryEnvironment": "AUTH_DIR"
+    }
+  },
+  {
+    "name": "password cannot declare OAuth recovery",
+    "kind": "browser_oauth",
+    "credentialType": "password",
+    "directory": true,
+    "valid": false,
+    "managedRecovery": {
+      "sourceDirectoryEnvironment": "AUTH_DIR"
+    }
+  },
+  {
+    "name": "bearer cannot declare OAuth recovery",
+    "kind": "browser_oauth",
+    "credentialType": "bearer",
+    "directory": true,
+    "valid": false,
+    "managedRecovery": {
+      "sourceDirectoryEnvironment": "AUTH_DIR"
+    }
+  },
+  {
+    "name": "undeclared directory",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": false,
+    "valid": false,
+    "managedRecovery": {
+      "sourceDirectoryEnvironment": "AUTH_DIR"
+    }
+  },
+  {
+    "name": "absent recovery keeps ordinary local auth",
+    "kind": "local_qr",
+    "credentialType": "password",
+    "directory": false,
+    "valid": true
+  },
+  {
+    "name": "null recovery keeps ordinary local auth",
+    "kind": "local_qr",
+    "credentialType": "password",
+    "directory": false,
+    "managedRecovery": null,
+    "valid": true
+  },
+  {
+    "name": "empty object recovery is malformed",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": true,
+    "managedRecovery": {},
+    "valid": false
+  },
+  {
+    "name": "empty array recovery is malformed",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": true,
+    "managedRecovery": [],
+    "valid": false
+  },
+  {
+    "name": "false recovery is malformed",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": true,
+    "managedRecovery": false,
+    "valid": false
+  },
+  {
+    "name": "string recovery is malformed",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": true,
+    "managedRecovery": "AUTH_DIR",
+    "valid": false
+  },
+  {
+    "name": "unknown property recovery is malformed",
+    "kind": "browser_oauth",
+    "credentialType": "oauth2",
+    "directory": true,
+    "managedRecovery": {
+      "sourceDirectoryEnvironment": "AUTH_DIR",
+      "other": true
+    },
+    "valid": false
+  }
+]

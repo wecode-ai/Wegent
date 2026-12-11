@@ -10,10 +10,12 @@ use std::{
 };
 
 mod author_source;
+pub(crate) mod authorization;
 mod automation;
 pub mod broker;
 mod execution;
 mod gateway;
+mod inventory;
 pub(crate) mod local_http;
 mod transport;
 pub use execution::{execute, ExecutionRequest};
@@ -23,6 +25,7 @@ pub use migration::{migrate, resolve_managed_package, PreparedPackage};
 mod local_configuration;
 pub mod local_lifecycle;
 mod process;
+mod recovery;
 mod revocation;
 pub use gateway::{ConnectionMetadata, NativeAuthGateway};
 pub use revocation::revoke_pending;
@@ -123,6 +126,7 @@ pub struct NativeAdapter {
     script: PathBuf,
     connector_slug: String,
     definition: AuthDefinition,
+    authorization_context: Option<Value>,
 }
 
 impl NativeAdapter {
@@ -182,7 +186,13 @@ impl NativeAdapter {
             script,
             connector_slug: connector_slug.to_owned(),
             definition,
+            authorization_context: None,
         })
+    }
+
+    pub(super) fn with_authorization_context(mut self, context: Option<Value>) -> Self {
+        self.authorization_context = context;
+        self
     }
 
     pub async fn export(
@@ -223,6 +233,9 @@ impl NativeAdapter {
             timeout,
         )
         .await?;
+        if let Some(failure) = result.failure {
+            return Err(failure.error);
+        }
         let status: Value = serde_json::from_slice(&result.stdout)
             .map_err(|_| AuthError("plugin_auth_invalid_response"))?;
         if status == json!({"status":"source_changed","protocolVersion":1}) {
@@ -238,6 +251,9 @@ impl NativeAdapter {
         &self,
         result: process::AdapterResult,
     ) -> Result<ExportedCredential, AuthError> {
+        if let Some(failure) = result.failure {
+            return Err(failure.error);
+        }
         let frame = result
             .frame
             .ok_or(AuthError("plugin_auth_invalid_credential"))?;
@@ -267,6 +283,18 @@ impl NativeAdapter {
         credential: Option<Credential>,
         timeout: Duration,
     ) -> Result<Option<ExportedCredential>, AuthError> {
+        self.oauth_operation_detailed(interpreter, operation, credential, timeout)
+            .await
+            .map_err(|failure| failure.error)
+    }
+
+    pub(crate) async fn oauth_operation_detailed(
+        &self,
+        interpreter: &Path,
+        operation: OAuthOperation,
+        credential: Option<Credential>,
+        timeout: Duration,
+    ) -> Result<Option<ExportedCredential>, process::AdapterFailure> {
         if self.definition.credential_type != "oauth2"
             || !self
                 .definition
@@ -274,10 +302,14 @@ impl NativeAdapter {
                 .as_ref()
                 .is_some_and(|operations| operations.contains(&operation))
         {
-            return Err(AuthError("plugin_auth_operation_unsupported"));
+            return Err(process::AdapterFailure::before_provider(AuthError(
+                "plugin_auth_operation_unsupported",
+            )));
         }
         if (operation == OAuthOperation::Authorize) != credential.is_none() {
-            return Err(AuthError("plugin_auth_invalid_request"));
+            return Err(process::AdapterFailure::before_provider(AuthError(
+                "plugin_auth_invalid_request",
+            )));
         }
         let frame = credential.map(|credential| {
             json!({
@@ -286,26 +318,34 @@ impl NativeAdapter {
             })
         });
         if let Some(frame) = &frame {
-            self.validate_credential(&frame["credential"])?;
+            self.validate_credential(&frame["credential"])
+                .map_err(process::AdapterFailure::before_provider)?;
         }
-        let result = process::invoke(
+        let result = process::invoke_detailed(
             self,
             interpreter,
             &[operation.as_str().into()],
             frame,
             None,
             timeout,
+            process::InvocationPolicy {
+                output_limit: process::MAX_STDOUT_BYTES,
+                admit: &|| Ok(()),
+            },
         )
         .await?;
+        if let Some(failure) = result.failure {
+            return Err(failure);
+        }
         if operation == OAuthOperation::Revoke {
             let status: Value = serde_json::from_slice(&result.stdout)
                 .map_err(|_| AuthError("plugin_auth_invalid_response"))?;
             if status != json!({"status":"ok","protocolVersion":1}) {
-                return Err(AuthError("plugin_auth_invalid_response"));
+                return Err(AuthError("plugin_auth_invalid_response").into());
             }
             Ok(None)
         } else {
-            self.exported_result(result).map(Some)
+            self.exported_result(result).map(Some).map_err(Into::into)
         }
     }
 
@@ -350,7 +390,7 @@ impl NativeAdapter {
         self.validate_credential(&frame["credential"])?;
         let mut argv = vec!["run".to_owned()];
         argv.extend_from_slice(arguments);
-        Ok(process::invoke_checked(
+        let result = process::invoke_checked(
             self,
             interpreter,
             &argv,
@@ -359,8 +399,11 @@ impl NativeAdapter {
             timeout,
             policy,
         )
-        .await?
-        .stdout)
+        .await?;
+        if let Some(failure) = result.failure {
+            return Err(failure.error);
+        }
+        Ok(result.stdout)
     }
 
     fn parse_frame(&self, frame: Value) -> Result<Credential, AuthError> {

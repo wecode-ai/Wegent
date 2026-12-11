@@ -113,10 +113,58 @@ class ConnectorValidationTests(unittest.TestCase):
         self.assertTrue(validator.validate_connectors(self.root, [connector]))
         (self.root / "scripts/login.py").write_text("# Packaged login entry\n")
         self.assertEqual(validator.validate_connectors(self.root, [connector]), [])
+
         del connector["localAuth"]["poll"]
         self.assertTrue(validator.validate_connectors(self.root, [connector]))
         connector["localAuth"]["kind"] = "browser_oauth"
         self.assertEqual(validator.validate_connectors(self.root, [connector]), [])
+
+    def test_managed_recovery_rejects_malformed_auth_objects_without_crashing(self):
+        (self.root / "scripts/login.py").write_text("# Packaged login entry\n")
+        for auth in (
+            None,
+            [],
+            "invalid",
+            {"localEnvironment": None},
+            {"localEnvironment": []},
+        ):
+            with self.subTest(auth=auth):
+                connector = copy.deepcopy(self.connector)
+                connector["accountAuth"] = auth
+                connector["localAuth"] = {
+                    "kind": "browser_oauth",
+                    "health": ["scripts/login.py", "health"],
+                    "start": ["scripts/login.py", "login"],
+                    "managedRecovery": {"sourceDirectoryEnvironment": "AUTH_DIR"},
+                }
+                self.assertTrue(validator.validate_connectors(self.root, [connector]))
+
+    def test_shared_managed_recovery_contract(self) -> None:
+        cases = json.loads(
+            (
+                ROOT.parents[1] / "shared/protocol/plugin_managed_recovery_cases.json"
+            ).read_text()
+        )
+        for case in cases:
+            with self.subTest(case=case["name"]):
+                connector = copy.deepcopy(self.connector)
+                connector["accountAuth"]["credentialType"] = case["credentialType"]
+                if case["directory"]:
+                    connector["accountAuth"]["localEnvironment"] = {
+                        "AUTH_DIR": {"type": "directory"}
+                    }
+                connector["localAuth"] = {
+                    "kind": case["kind"],
+                    "health": ["scripts/account-auth.py", "health"],
+                    "start": ["scripts/account-auth.py", "start"],
+                    "poll": ["scripts/account-auth.py", "poll"],
+                }
+                if "managedRecovery" in case:
+                    connector["localAuth"]["managedRecovery"] = case["managedRecovery"]
+                self.assertEqual(
+                    not validator.validate_connectors(self.root, [connector]),
+                    case["valid"],
+                )
 
     def test_standard_validator_receives_original_root_and_all_standard_fields(
         self,

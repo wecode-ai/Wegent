@@ -53,6 +53,11 @@ pub fn subscribe_changes() -> tokio::sync::watch::Receiver<u64> {
     inventory_changes().subscribe()
 }
 
+/// Current manifest notification generation used to reject stale authentication work.
+pub fn inventory_revision() -> u64 {
+    *inventory_changes().borrow()
+}
+
 pub async fn begin_execution() -> RwLockReadGuard<'static, ()> {
     ACTIVATION.begin_execution().await
 }

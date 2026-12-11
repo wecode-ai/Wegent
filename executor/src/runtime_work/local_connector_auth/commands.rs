@@ -16,6 +16,27 @@ pub(super) async fn run_plugin_command(
             tool,
             timeout_seconds,
             configuration: false,
+            context: None,
+        },
+    )
+    .await
+}
+
+pub(super) async fn run_plugin_command_with_context(
+    plugin_root: &Path,
+    args: &[String],
+    tool: Option<&Path>,
+    timeout_seconds: u64,
+    context: Option<&Value>,
+) -> Result<Value, AppIpcError> {
+    run_package_command(
+        plugin_root,
+        args,
+        CommandOptions {
+            tool,
+            timeout_seconds,
+            configuration: false,
+            context,
         },
     )
     .await
@@ -33,6 +54,7 @@ pub(crate) async fn run_configuration_command(
             tool: None,
             timeout_seconds,
             configuration: true,
+            context: None,
         },
     )
     .await
@@ -42,6 +64,7 @@ struct CommandOptions<'a> {
     tool: Option<&'a Path>,
     timeout_seconds: u64,
     configuration: bool,
+    context: Option<&'a Value>,
 }
 
 async fn run_package_command(
@@ -121,6 +144,8 @@ fn prepare_package_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    command.env_remove("WEGENT_PLUGIN_AUTH_CONTEXT");
+    command.env_remove("WEGENT_PLUGIN_AUTH_BINDING_HOME");
     if options.configuration {
         for name in [
             "AUTH_TOKEN",
@@ -131,12 +156,16 @@ fn prepare_package_command(
             "WEGENT_PLUGIN_AUTH_BROKER",
             "WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
             "WEGENT_PLUGIN_AUTH_MODE",
+            "WEGENT_PLUGIN_AUTH_BINDING_HOME",
             "WEWORK_PLUGIN_CONFIGURATION_SESSION",
         ] {
             command.env_remove(name);
         }
     } else {
         command.envs(crate::plugin_account_auth::broker::environment());
+    }
+    if let Some(context) = options.context {
+        command.env("WEGENT_PLUGIN_AUTH_CONTEXT", context.to_string());
     }
     if requires_python {
         let result = if let Some(selected) = selected.filter(|_| !direct) {
@@ -196,6 +225,7 @@ pub(super) async fn prepare_interactive_configuration(
         tool: None,
         timeout_seconds,
         configuration: true,
+        context: None,
     };
     let mut command = prepare_package_command(
         plugin_root,
@@ -243,7 +273,14 @@ async fn run_plugin_command_inner(
     let PackageProcess {
         mut child,
         mut tree,
-    } = spawn_package_command(command, options.configuration).await?;
+    } = spawn_package_command(
+        command,
+        options.configuration
+            || options
+                .context
+                .is_some_and(|value| value["purpose"] == "managed_recovery"),
+    )
+    .await?;
     let mut stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
     let collect = async {
@@ -304,7 +341,6 @@ async fn run_plugin_command_inner(
 
     invocation.emit(json!({"stage": "process_exit", "status": if output.status.success() { "ok" } else { "failed" }, "exit_code": output.status.code()}));
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if options.configuration {
         let result: Value = serde_json::from_str(&stdout).map_err(|_| {
             AppIpcError::new(
@@ -327,21 +363,13 @@ async fn run_plugin_command_inner(
     if stdout.is_empty() {
         return Err(AppIpcError::new(
             "local_auth_failed",
-            if stderr.is_empty() {
-                "localAuth command returned empty output".to_owned()
-            } else {
-                redact_secrets(&stderr)
-            },
+            "localAuth command returned empty output",
         ));
     }
-    let parsed: Value = serde_json::from_str(&stdout).map_err(|error| {
+    let parsed: Value = serde_json::from_str(&stdout).map_err(|_| {
         AppIpcError::new(
             "local_auth_invalid_json",
-            format!(
-                "localAuth command returned invalid JSON: {}; stderr={}",
-                error,
-                redact_secrets(&stderr)
-            ),
+            "localAuth command returned invalid JSON",
         )
     })?;
     // Non-zero exit is allowed for need_login/health failures when JSON is present.

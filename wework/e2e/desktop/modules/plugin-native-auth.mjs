@@ -9,6 +9,7 @@ import {
 } from './plugin-write-lease.mjs'
 import { managedRoot } from './managed-plugin-root.mjs'
 import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
+import { seedHistoricalAccountAuth } from './plugin-account-auth-fixture.mjs'
 
 const manageSites = '[data-testid="plugin-connection-manage-group:sites"]'
 const sourceAction = '[data-testid="plugin-connector-source-continue"]'
@@ -344,6 +345,195 @@ async function readNativeGrantCount(cloud, connectionId) {
   return row.grants
 }
 
+async function verifyLegacyNativeOAuth({
+  cloud,
+  control,
+  homePath,
+  resultDir,
+  connectionFor,
+  signalAutomaticRetry,
+}) {
+  const startedAt = Date.now()
+  const baseline = await connectionFor('native')
+  assert.ok(baseline?.id, 'The existing native runtime isolation fixture must own its connection')
+  const target = {
+    pluginKey: 'desktop-account-auth',
+    connectorSlug: 'native',
+    purpose: 'managed_recovery',
+    actionScope: 'managed',
+    accountId: 'native@example.test',
+    connectionId: baseline.id,
+  }
+  const auth = async (action, fields = {}) =>
+    JSON.parse(
+      await control.command('localConnectorAuth', 'body', {
+        value: JSON.stringify({ ...target, ...fields, action }),
+      })
+    )
+  const start = async (expectedStatus = 'ok') => {
+    const initial = await auth('start')
+    const pending = new Set(['preparing', 'waiting_browser', 'verifying'])
+    const result = pending.has(initial.status)
+      ? await until(
+          () => auth('poll', { sessionId: initial.sessionId }),
+          value => !pending.has(value.status),
+          'The real Native OAuth registration did not complete',
+          10_000
+        )
+      : initial
+    assert.equal(result.status, expectedStatus, JSON.stringify(result))
+    if (expectedStatus === 'ok') {
+      assert.equal(result.managedState, 'ready')
+      assert.equal(result.accountId, target.accountId)
+      assert.equal(result.connectionId, target.connectionId)
+    } else {
+      assert.equal(result.localAvailable, true)
+      assert.equal(result.actionScope, 'managed')
+      assert.equal(result.retryable, true)
+    }
+    return result
+  }
+  const snapshot = async () => {
+    const [row] = await cloud.queryDatabase(
+      `SELECT id, CAST(JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.credentialGeneration')) AS SIGNED) AS generation,
+       JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.oauthRefresh.state')) AS refresh_state,
+       JSON_CONTAINS_PATH(json, 'one', '$.spec.credentialExpiresAt') AS has_expiry
+       FROM kinds WHERE user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
+      [baseline.id]
+    )
+    assert.ok(row, 'The Native OAuth connection disappeared')
+    return row
+  }
+  const readMarkers = async name => {
+    try {
+      return (await readFile(join(homePath, name), 'utf8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line))
+    } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+  }
+  const beforeMarkers = await readMarkers('native-account-authorize.jsonl')
+  await writeFile(
+    join(homePath, 'native-account-source.json'),
+    JSON.stringify({
+      account: target.accountId,
+      access_token: 'synthetic-local-native-access',
+      refresh_token: 'synthetic-local-native-refresh',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    }),
+    { mode: 0o600 }
+  )
+  assert.equal(
+    (await auth('health', { purpose: 'local', actionScope: 'local' })).localAvailable,
+    true
+  )
+  // A completed ordinary local login exports its credentials once. It must not
+  // ask the provider for a second grant just to register this Native principal.
+  await start()
+  assert.equal(
+    (await readMarkers('native-account-authorize.jsonl')).length,
+    beforeMarkers.length,
+    'Ordinary legacy login repeated provider authorization'
+  )
+  const before = await snapshot()
+  await seedHistoricalAccountAuth(cloud, 'native-expired', Number(before.id))
+  const expired = await auth('health')
+  assert.equal(expired.managedState, 'refresh_required')
+  assert.equal(expired.credentialExpiresAt, 1)
+  assert.equal(Number((await snapshot()).has_expiry), 0, 'A health read rewrote the historical row')
+  assert.equal(
+    (await auth('health', { purpose: 'local', actionScope: 'local' })).localAvailable,
+    true
+  )
+  await cloud.queryDatabase(
+    `UPDATE kinds SET json=JSON_SET(json, '$.spec.oauthRefresh', JSON_OBJECT('id', %s, 'state', 'uncertain', 'expiresAt', 1))
+     WHERE id=%s AND user_id=1 AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=%s`,
+    ['7'.repeat(64), before.id, baseline.id]
+  )
+  const uncertain = await auth('health')
+  assert.equal(uncertain.managedState, 'needs_auth')
+  assert.equal(uncertain.localAvailable, true)
+  await start('error')
+  await until(
+    async () => {
+      const [row] = await cloud.queryDatabase(
+        `SELECT JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.operation')) AS operation
+         FROM kinds WHERE user_id=1 AND kind='ConnectorMigration' AND namespace='plugin-auth'
+         AND is_active=1 AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.expected_account_id'))=%s
+         AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.connector_slug'))='native'`,
+        [target.accountId]
+      )
+      return row?.operation
+    },
+    value => value === 'authorize',
+    'The uncertain account did not rotate its export into a fenced recovery intent'
+  )
+  // Reuse the checkpoint's retry clock signal instead of waiting for the
+  // production backoff; the Rust contract verifies its 30- and 300-second bounds.
+  await signalAutomaticRetry()
+  await until(
+    () => auth('health'),
+    value => value.status === 'ok' && value.managedState === 'ready',
+    'The legacy Native client did not recover through its existing registration retry'
+  )
+  const after = await snapshot()
+  assert.ok(
+    Number(after.generation) > Number(before.generation),
+    'Native Authorize did not replace the failed credential generation'
+  )
+  assert.ok(
+    after.refresh_state === null || after.refresh_state === 'null',
+    'Native Authorize retained the uncertain refresh operation'
+  )
+  const providerMarkers = await readMarkers('native-account-authorize.jsonl')
+  const hostMarkers = await readMarkers('native-account-authorize-host.jsonl')
+  assert.equal(
+    providerMarkers.length,
+    beforeMarkers.length + 1,
+    'Legacy recovery did not invoke exactly one new provider authorization'
+  )
+  assert.equal(hostMarkers.length, providerMarkers.length)
+  const { executorPid } = JSON.parse(await control.command('getDesktopRuntimeDiagnostics', 'body'))
+  assert.ok(Number.isSafeInteger(executorPid) && executorPid > 0)
+  for (let index = beforeMarkers.length; index < providerMarkers.length; index += 1) {
+    assert.equal(
+      hostMarkers[index].executorPid,
+      executorPid,
+      'Authorize ran outside the actual source Executor'
+    )
+    assert.equal(providerMarkers[index].adapterPid, hostMarkers[index].adapterPid)
+    assert.equal(providerMarkers[index].accountId, target.accountId)
+    assert.ok(
+      Number.isSafeInteger(providerMarkers[index].providerPid) &&
+        providerMarkers[index].providerPid > 0
+    )
+  }
+  assert.equal((await auth('health')).managedState, 'ready')
+  await writeFile(
+    join(resultDir, 'plugin-native-legacy-oauth.json'),
+    JSON.stringify(
+      {
+        sourceExecutorPid: executorPid,
+        accountId: target.accountId,
+        legacyExpiryWithoutMetadata: true,
+        localCredentialRemainedAvailable: true,
+        actualProviderAuthorize: true,
+        ordinaryLoginDidNotReauthorize: true,
+        incompleteManagedLoginWasRetryable: true,
+        generationBefore: Number(before.generation),
+        generationAfter: Number(after.generation),
+        durationMs: Date.now() - startedAt,
+      },
+      null,
+      2
+    )
+  )
+}
+
 async function verifyContendedNativeLogout({
   cloud,
   control,
@@ -558,6 +748,14 @@ export async function verifyPluginNativeAuth({
       (await requestPluginExecutor(control, 'executor.backend.status')).payload.result.connected,
       false
     )
+    await verifyLegacyNativeOAuth({
+      cloud,
+      control,
+      homePath,
+      resultDir,
+      connectionFor,
+      signalAutomaticRetry,
+    })
 
     // The independent row-lock scenario can intentionally leave an uncertain
     // write fenced until its Redis lease expires. Exercise logout first.

@@ -38,7 +38,7 @@ pub async fn migrate<T: super::PluginAuthTransport>(
     executor_home: &Path,
     migration_id: &str,
 ) -> Result<ConnectionMetadata, AuthError> {
-    migrate_inner(transport, executor_home, migration_id, None).await
+    migrate_inner(transport, executor_home, migration_id, None, None, None).await
 }
 
 pub(super) async fn migrate_prepared<T: super::PluginAuthTransport>(
@@ -47,7 +47,55 @@ pub(super) async fn migrate_prepared<T: super::PluginAuthTransport>(
     migration_id: &str,
     expected: &PreparedPackage,
 ) -> Result<ConnectionMetadata, AuthError> {
-    migrate_inner(transport, executor_home, migration_id, Some(expected)).await
+    migrate_inner(
+        transport,
+        executor_home,
+        migration_id,
+        Some(expected),
+        None,
+        None,
+    )
+    .await
+}
+
+/// Ordinary background registration may yield only while reading local credentials.
+pub(super) async fn migrate_prepared_export_preemptible<T: super::PluginAuthTransport>(
+    transport: T,
+    executor_home: &Path,
+    migration_id: &str,
+    expected: &PreparedPackage,
+    entry: Option<&Value>,
+    gate: &super::automation::ActionGate,
+) -> Result<ConnectionMetadata, AuthError> {
+    migrate_inner(
+        transport,
+        executor_home,
+        migration_id,
+        Some(expected),
+        entry.map(|entry| (entry, None)),
+        Some(gate),
+    )
+    .await
+}
+
+/// Recovery resolves the single indexed installation and never reloads inventory.
+pub(super) async fn migrate_prepared_from_entry<T: super::PluginAuthTransport>(
+    transport: T,
+    executor_home: &Path,
+    migration_id: &str,
+    expected: &PreparedPackage,
+    entry: &Value,
+    expected_account: Option<&str>,
+) -> Result<ConnectionMetadata, AuthError> {
+    migrate_inner(
+        transport,
+        executor_home,
+        migration_id,
+        Some(expected),
+        Some((entry, expected_account)),
+        None,
+    )
+    .await
 }
 
 async fn migrate_inner<T: super::PluginAuthTransport>(
@@ -55,6 +103,8 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
     executor_home: &Path,
     migration_id: &str,
     expected: Option<&PreparedPackage>,
+    indexed: Option<(&Value, Option<&str>)>,
+    export_gate: Option<&super::automation::ActionGate>,
 ) -> Result<ConnectionMetadata, AuthError> {
     if migration_id.len() != 64
         || !migration_id
@@ -72,6 +122,11 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
     let gateway = NativeAuthGateway::new(transport.clone());
     let prepared = gateway.prepare(migration_id).await?;
     let package = prepared.package;
+    if indexed.is_some_and(|(_, account)| account.is_some())
+        && matches!(prepared.operation, EnrollmentOperation::Authorize)
+    {
+        return Err(AuthError("plugin_auth_oauth_source_unavailable"));
+    }
     let gateway = if expected.is_none() {
         NativeAuthGateway::new(transport.for_plugin(package.installed_plugin_id, true))
     } else {
@@ -80,8 +135,24 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
     if expected.is_some_and(|expected| expected != &package) {
         return Err(AuthError("plugin_auth_definition_mismatch"));
     }
-    let root = resolve_managed_package(executor_home, &package)?;
-    let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?;
+    let root = match indexed {
+        Some((entry, _)) => resolve_managed_entry(
+            executor_home,
+            &package,
+            entry,
+            transport.account_scope().as_ref(),
+        )?,
+        None => resolve_managed_package(executor_home, &package)?,
+    };
+    let authorization = super::authorization::MigrationState::load(
+        executor_home,
+        transport.account_scope(),
+        &package,
+        &root,
+    )
+    .await?;
+    let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?
+        .with_authorization_context(authorization.context.clone());
     let interpreter = interpreter_for(&package.auth_definition)?;
     if expected.is_none() {
         super::process::ensure_adapter_python(&adapter).await?;
@@ -102,15 +173,48 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
         }
     }
     if matches!(prepared.operation, EnrollmentOperation::Transfer) {
-        return finish_transfer(&gateway, &adapter, &interpreter, migration_id, &package).await;
+        let connection =
+            finish_transfer(&gateway, &adapter, migration_id, &package, &authorization).await?;
+        authorization.activate(&connection).await?;
+        return Ok(connection);
     }
     let exclusive_export = adapter.requires_exclusive_transfer()
         && matches!(prepared.operation, EnrollmentOperation::Export);
     let exported = match prepared.operation {
         EnrollmentOperation::Export => {
-            adapter
-                .export(&interpreter, Duration::from_secs(40))
-                .await?
+            let export = adapter.export(&interpreter, Duration::from_secs(40));
+            let exported = if let Some(gate) = export_gate {
+                tokio::select! {
+                    biased;
+                    _ = gate.foreground_requested() => return Err(AuthError("plugin_auth_background_deferred")),
+                    result = export => result,
+                }
+            } else {
+                export.await
+            };
+            match exported {
+                Ok(exported) => exported,
+                Err(error) => {
+                    // Retiring the intent fences even a delayed stage request.
+                    // Existing escrow and unknown outcomes keep the source intact.
+                    if super::authorization::definitive_export_rejection(error) {
+                        if let Some(attempt) = authorization
+                            .context
+                            .as_ref()
+                            .and_then(|context| context["attempt_id"].as_str())
+                        {
+                            if gateway
+                                .abort_unstaged_transfer(migration_id, attempt)
+                                .await
+                                .is_ok()
+                            {
+                                authorization.rejected_export(error).await?;
+                            }
+                        }
+                    }
+                    return Err(error);
+                }
+            }
         }
         EnrollmentOperation::Authorize => adapter
             .oauth_operation(
@@ -123,11 +227,32 @@ async fn migrate_inner<T: super::PluginAuthTransport>(
             .ok_or(AuthError("plugin_auth_invalid_response"))?,
         EnrollmentOperation::Transfer => unreachable!(),
     };
-    if exclusive_export {
-        gateway.stage_transfer(migration_id, exported).await?;
-        return finish_transfer(&gateway, &adapter, &interpreter, migration_id, &package).await;
+    if indexed
+        .and_then(|(_, account)| account)
+        .is_some_and(|account| account != exported.account_id)
+    {
+        return Err(AuthError("plugin_auth_account_mismatch"));
     }
-    gateway.enroll(migration_id, exported).await
+    if authorization
+        .context
+        .as_ref()
+        .and_then(|value| value["account_id"].as_str())
+        .is_some_and(|expected| expected != exported.account_id)
+    {
+        return Err(AuthError("plugin_auth_account_mismatch"));
+    }
+    if exclusive_export {
+        authorization.sending().await?;
+        gateway.stage_transfer(migration_id, exported).await?;
+        let connection =
+            finish_transfer(&gateway, &adapter, migration_id, &package, &authorization).await?;
+        authorization.activate(&connection).await?;
+        return Ok(connection);
+    }
+    authorization.sending().await?;
+    let connection = gateway.enroll(migration_id, exported).await?;
+    authorization.activate(&connection).await?;
+    Ok(connection)
 }
 
 pub(super) async fn prepare_package_python(
@@ -158,9 +283,9 @@ pub(super) fn package_uses_python(
 async fn finish_transfer<T: super::PluginAuthTransport>(
     gateway: &NativeAuthGateway<T>,
     adapter: &NativeAdapter,
-    interpreter: &Path,
     migration_id: &str,
     expected: &PreparedPackage,
+    authorization: &super::authorization::MigrationState,
 ) -> Result<ConnectionMetadata, AuthError> {
     if let Some((package, credential)) = gateway.prepare_transfer(migration_id).await? {
         // The backend pins the same authoritative definition before every phase.
@@ -171,9 +296,10 @@ async fn finish_transfer<T: super::PluginAuthTransport>(
         {
             return Err(AuthError("plugin_auth_definition_mismatch"));
         }
+        let interpreter = interpreter_for(&expected.auth_definition)?;
         let detached = adapter
             .detach(
-                interpreter,
+                &interpreter,
                 migration_id,
                 credential,
                 Duration::from_secs(40),
@@ -181,6 +307,7 @@ async fn finish_transfer<T: super::PluginAuthTransport>(
             .await;
         if detached == Err(AuthError("plugin_auth_source_changed")) {
             gateway.abort_transfer(migration_id).await?;
+            authorization.aborted().await?;
         }
         detached?;
     }
@@ -326,9 +453,6 @@ fn resolve_managed_package_at(
     package: &PreparedPackage,
     codex_home: Option<&Path>,
 ) -> Result<PathBuf, AuthError> {
-    let capabilities = manifest_path
-        .parent()
-        .ok_or(AuthError("plugin_auth_invalid_package"))?;
     let manifest = ManagedCapabilityManifest::new(manifest_path)
         .load_installed_snapshot()
         .map_err(manifest_error)?;
@@ -337,11 +461,148 @@ fn resolve_managed_package_at(
         .installed_plugin(package.installed_plugin_id)
         .map_err(|_| unavailable)?
         .ok_or(unavailable)?;
-    let removals = &manifest.manifest()["plugin_sync"]["removals"];
+    if !manifest.manifest()["plugin_sync"]["removals"][package.installed_plugin_id.to_string()]
+        .is_null()
+    {
+        return Err(unavailable);
+    }
+    resolve_entry_at(
+        manifest_path,
+        shared_plugins,
+        package,
+        entry,
+        codex_home,
+        super::broker::account_scope().as_ref(),
+    )
+}
+
+/// The caller owns a maintained inventory index; all per-entry trust checks remain.
+pub(super) fn resolve_managed_entry(
+    home: &Path,
+    package: &PreparedPackage,
+    entry: &Value,
+    scope: Option<&Value>,
+) -> Result<PathBuf, AuthError> {
+    let codex_home = if is_current_executor_home(home) {
+        crate::agents::wework_codex_home()
+    } else {
+        home.join("codex")
+    };
+    resolve_entry_at(
+        &manifest_path_for_home(home),
+        &shared_plugins_for_home(home)?,
+        package,
+        entry,
+        Some(&codex_home),
+        scope,
+    )
+}
+
+/// Routing hints use already indexed, verified roots; Backend still authorizes every use.
+pub(super) fn projection_roots(
+    home: &Path,
+    entry: &Value,
+    scope: &Value,
+    author_runtime: &mut Option<
+        Result<crate::local::capabilities::PersonalAuthorRuntimeSnapshot, AuthError>,
+    >,
+) -> Result<Vec<PathBuf>, AuthError> {
     if entry["managed"] != true
         || entry["enabled"] != true
+        || entry["materialization"] == "author_source"
+            && super::author_source::require_scope(entry, Some(scope)).is_err()
+    {
+        return Ok(Vec::new());
+    }
+    let manifest = manifest_path_for_home(home);
+    let Some(capabilities) = manifest.parent() else {
+        return Ok(Vec::new());
+    };
+    let Ok(shared) = shared_plugins_for_home(home) else {
+        return Ok(Vec::new());
+    };
+    let mut roots = Vec::new();
+    if let Ok(root) =
+        crate::local::plugin_catalog::managed_plugin_root(capabilities, &shared, entry)
+    {
+        roots.push(root);
+    }
+    let codex_home = if is_current_executor_home(home) {
+        crate::agents::wework_codex_home()
+    } else {
+        home.join("codex")
+    };
+    if let (Some(marketplace), Some(name)) = (entry["marketplace"].as_str(), entry["name"].as_str())
+    {
+        if let Some(root) = crate::local::plugin_catalog::registered_codex_cache(
+            &codex_home,
+            marketplace,
+            name,
+            entry,
+        ) {
+            roots.push(root);
+        }
+    }
+    if entry["materialization"] == "author_source" {
+        let snapshot = author_runtime.get_or_insert_with(|| {
+            crate::local::capabilities::PersonalAuthorRuntimeSnapshot::read(&codex_home)
+                .map_err(|_| AuthError("plugin_auth_invalid_local_configuration"))
+        });
+        let snapshot = snapshot.as_ref().map_err(|error| *error)?;
+        if let Some(source) = crate::local::capabilities::read_personal_author_source_with_snapshot(
+            &manifest,
+            &codex_home,
+            entry,
+            snapshot,
+        )
+        .map_err(|_| AuthError("plugin_auth_invalid_local_configuration"))?
+        {
+            if source["installed"] == true {
+                for field in ["source_path", "runtime_path"] {
+                    if let Some(root) = source[field]
+                        .as_str()
+                        .and_then(|path| Path::new(path).canonicalize().ok())
+                    {
+                        if !roots.contains(&root) {
+                            roots.push(root);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Legacy Claude links are accepted only when they resolve to the verified store.
+    if let Some(recorded) = entry["runtime"]["claude_link"].as_str() {
+        let path = Path::new(recorded);
+        let path = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            capabilities.join(path)
+        };
+        if let Ok(root) = path.canonicalize() {
+            if roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn resolve_entry_at(
+    manifest_path: &Path,
+    shared_plugins: &Path,
+    package: &PreparedPackage,
+    entry: &Value,
+    codex_home: Option<&Path>,
+    scope: Option<&Value>,
+) -> Result<PathBuf, AuthError> {
+    let capabilities = manifest_path
+        .parent()
+        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    if entry["installed_plugin_id"].as_u64() != Some(package.installed_plugin_id)
+        || entry["managed"] != true
+        || entry["enabled"] != true
         || entry["checksum"] != package.checksum
-        || !removals[package.installed_plugin_id.to_string()].is_null()
     {
         return Err(AuthError("plugin_auth_package_sync_required"));
     }
@@ -351,7 +612,7 @@ fn resolve_managed_package_at(
             codex_home.ok_or(AuthError("plugin_auth_package_sync_required"))?,
             entry,
             package,
-            super::broker::account_scope().as_ref(),
+            scope,
         )?;
     }
     crate::local::plugin_catalog::managed_plugin_root(capabilities, shared_plugins, entry).map_err(
@@ -421,6 +682,39 @@ mod tests {
         )
         .unwrap();
         (manifest, shared, package_root, package)
+    }
+
+    #[test]
+    fn indexed_resolution_keeps_trust_checks_without_reopening_inventory() {
+        let temp = tempfile::tempdir().unwrap();
+        let (manifest, shared, package_root, package) = fixture(temp.path());
+        let document: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        let mut entry = document["plugins"]["mail"].clone();
+        fs::remove_file(&manifest).unwrap();
+        assert_eq!(
+            resolve_entry_at(&manifest, &shared, &package, &entry, None, None).unwrap(),
+            package_root.canonicalize().unwrap()
+        );
+        for field in ["installed_plugin_id", "managed", "enabled", "checksum"] {
+            let before = entry[field].take();
+            assert_eq!(
+                resolve_entry_at(&manifest, &shared, &package, &entry, None, None),
+                Err(AuthError("plugin_auth_package_sync_required"))
+            );
+            entry[field] = before;
+        }
+        entry["materialization"] = json!("author_source");
+        assert_eq!(
+            resolve_entry_at(
+                &manifest,
+                &shared,
+                &package,
+                &entry,
+                Some(temp.path()),
+                None
+            ),
+            Err(AuthError("plugin_auth_package_sync_required"))
+        );
     }
 
     #[test]

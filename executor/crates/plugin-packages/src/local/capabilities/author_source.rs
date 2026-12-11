@@ -7,12 +7,76 @@ use super::runtime_recovery::{safe_managed_path, validate_package_identity};
 use super::*;
 use crate::local::{plugin_cache::read_codex_plugin_cache, plugin_import};
 
+/// One maintenance-batch view of Codex plugin membership and enabled state.
+pub struct PersonalAuthorRuntimeSnapshot {
+    codex_home: PathBuf,
+    plugins: BTreeMap<String, bool>,
+}
+
+impl PersonalAuthorRuntimeSnapshot {
+    pub fn read(codex_home: &Path) -> Result<Self, CapabilitySyncError> {
+        let config = codex_home.join("config.toml");
+        safe_managed_path(codex_home, &config, false)?;
+        let content = match fs::read_to_string(config) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.into()),
+        };
+        let document = content.parse::<DocumentMut>().map_err(|error| {
+            CapabilitySyncError::invalid_payload(format!("Invalid Codex config: {error}"))
+        })?;
+        let plugins = document
+            .get("plugins")
+            .and_then(Item::as_table_like)
+            .map(|plugins| {
+                plugins
+                    .iter()
+                    .map(|(name, item)| {
+                        (
+                            name.to_owned(),
+                            item.get("enabled").and_then(Item::as_bool).unwrap_or(false),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Self {
+            codex_home: codex_home.to_path_buf(),
+            plugins,
+        })
+    }
+}
+
 /// Resolve current author facts without treating recorded paths as authority.
 pub fn read_personal_author_source(
     manifest_path: &Path,
     codex_home: &Path,
     entry: &Value,
 ) -> Result<Option<Value>, CapabilitySyncError> {
+    let Some((name, source)) = resolve_personal_author_source(manifest_path, entry)? else {
+        return Ok(None);
+    };
+    let snapshot = PersonalAuthorRuntimeSnapshot::read(codex_home)?;
+    author_runtime_facts(codex_home, &name, source, &snapshot)
+}
+
+/// Reuse a batch snapshot while preserving source and active-cache verification.
+pub fn read_personal_author_source_with_snapshot(
+    manifest_path: &Path,
+    codex_home: &Path,
+    entry: &Value,
+    snapshot: &PersonalAuthorRuntimeSnapshot,
+) -> Result<Option<Value>, CapabilitySyncError> {
+    let Some((name, source)) = resolve_personal_author_source(manifest_path, entry)? else {
+        return Ok(None);
+    };
+    author_runtime_facts(codex_home, &name, source, snapshot)
+}
+
+fn resolve_personal_author_source(
+    manifest_path: &Path,
+    entry: &Value,
+) -> Result<Option<(String, PathBuf)>, CapabilitySyncError> {
     if entry["personal_source_owner"] != true
         || entry["marketplace"] != PERSONAL_SHARED_PLUGIN_MARKETPLACE
     {
@@ -57,35 +121,29 @@ pub fn read_personal_author_source(
             "Author plugin source identity does not match its account release",
         ));
     }
-    author_runtime_facts(codex_home, name, source.canonicalize()?)
+    Ok(Some((name.to_owned(), source.canonicalize()?)))
 }
 
 fn author_runtime_facts(
     codex_home: &Path,
     name: &str,
     source: PathBuf,
+    snapshot: &PersonalAuthorRuntimeSnapshot,
 ) -> Result<Option<Value>, CapabilitySyncError> {
-    let config = codex_home.join("config.toml");
-    safe_managed_path(codex_home, &config, false)?;
-    let content = match fs::read_to_string(config) {
-        Ok(content) => content,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error.into()),
-    };
-    let document = content.parse::<DocumentMut>().map_err(|error| {
-        CapabilitySyncError::invalid_payload(format!("Invalid Codex config: {error}"))
-    })?;
+    if snapshot.codex_home != codex_home {
+        return Err(CapabilitySyncError::invalid_payload(
+            "Author snapshot belongs to another Codex home",
+        ));
+    }
     let key = format!("{name}@{PERSONAL_SHARED_PLUGIN_MARKETPLACE}");
-    let configuration = document
-        .get("plugins")
-        .and_then(|plugins| plugins.get(&key));
+    let configuration = snapshot.plugins.get(&key);
     let cached = read_codex_plugin_cache(codex_home, PERSONAL_SHARED_PLUGIN_MARKETPLACE, name)
         .map_err(CapabilitySyncError::invalid_payload)?;
     let installed = configuration.is_some() && cached.is_some();
     let mut facts = json!({
         "source_path":source,
         "installed":installed,
-        "enabled":installed && configuration.and_then(|item| item.get("enabled")).and_then(Item::as_bool).unwrap_or(false),
+        "enabled":installed && configuration.copied().unwrap_or(false),
     });
     if installed {
         let cached = cached.expect("Installed author plugin has a cache");
@@ -188,4 +246,56 @@ pub fn personal_manifest_name_matches_slug(name: &str, slug: &str) -> bool {
         }
     }
     normalized == slug
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_snapshot_reuses_configuration_but_revalidates_each_active_cache() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("config.toml");
+        fs::write(&config, "[plugins.\"first@wework-personal\"]\nenabled = true\n[plugins.\"second@wework-personal\"]\nenabled = false\n").unwrap();
+        for name in ["first", "second"] {
+            let root = home
+                .path()
+                .join("plugins/cache/wework-personal")
+                .join(name)
+                .join("1.0.0/.codex-plugin");
+            fs::create_dir_all(&root).unwrap();
+            fs::write(
+                root.join("plugin.json"),
+                json!({"name":name,"version":"1.0.0"}).to_string(),
+            )
+            .unwrap();
+        }
+        let snapshot = PersonalAuthorRuntimeSnapshot::read(home.path()).unwrap();
+        // Subsequent author lookups cannot read or parse config again.
+        fs::write(&config, "invalid = [").unwrap();
+        let first =
+            author_runtime_facts(home.path(), "first", home.path().to_path_buf(), &snapshot)
+                .unwrap()
+                .unwrap();
+        let second =
+            author_runtime_facts(home.path(), "second", home.path().to_path_buf(), &snapshot)
+                .unwrap()
+                .unwrap();
+        assert_eq!(first["installed"], true);
+        assert_eq!(first["enabled"], true);
+        assert_eq!(second["installed"], true);
+        assert_eq!(second["enabled"], false);
+        let changed = home
+            .path()
+            .join("plugins/cache/wework-personal/second/2.0.0/.codex-plugin");
+        fs::create_dir_all(&changed).unwrap();
+        fs::write(changed.join("plugin.json"), r#"{"name":"another-plugin"}"#).unwrap();
+        let rejected =
+            author_runtime_facts(home.path(), "second", home.path().to_path_buf(), &snapshot)
+                .unwrap()
+                .unwrap();
+        assert_eq!(rejected["installed"], false);
+        assert!(rejected.get("runtime_path").is_none());
+        assert!(PersonalAuthorRuntimeSnapshot::read(home.path()).is_err());
+    }
 }

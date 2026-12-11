@@ -231,25 +231,34 @@ pub(crate) async fn connection_rows<T: MysqlTransaction>(
     connector_slug: &str,
     account_id: Option<&str>,
 ) -> MysqlResult<Vec<DeviceKindRow>> {
-    let mut sql = format!(
+    if let Some(account) = account_id {
+        use sha2::{Digest, Sha256};
+        let name = format!(
+            "{:x}",
+            Sha256::digest(python_json_compact(&json!([
+                source_identity,
+                connector_slug,
+                account
+            ])))
+        );
+        let row = transaction.fetch_optional(
+            format!("SELECT {KIND_COLUMNS} FROM kinds WHERE kind='ConnectorConnection' AND namespace='{CONNECTION_NAMESPACE}' AND user_id=? AND is_active IS true AND name=? LIMIT 1"),
+            (user_id,name),
+        ).await?;
+        return Ok(row.into_iter().collect());
+    }
+    let sql = format!(
         "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.kind = 'ConnectorConnection' AND \
          kinds.namespace = '{CONNECTION_NAMESPACE}' AND kinds.user_id = ? AND \
          kinds.is_active IS true AND {} AND {}",
         spec_string_equals("sourceIdentity"),
         spec_string_equals("connectorSlug"),
     );
-    let mut arguments = vec![
+    let arguments = vec![
         crate::sql_support::StatementArg::Int(user_id),
         crate::sql_support::StatementArg::Str(source_identity.to_string()),
         crate::sql_support::StatementArg::Str(connector_slug.to_string()),
     ];
-    if let Some(account_id) = account_id {
-        sql.push_str(" AND ");
-        sql.push_str(&spec_string_equals("accountId"));
-        arguments.push(crate::sql_support::StatementArg::Str(
-            account_id.to_string(),
-        ));
-    }
     transaction.fetch_all(&sql, arguments).await
 }
 

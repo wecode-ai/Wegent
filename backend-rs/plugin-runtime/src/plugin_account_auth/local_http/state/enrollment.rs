@@ -36,11 +36,23 @@ async fn validated(
     row: &Row,
     transfer: bool,
 ) -> MysqlResult<Package> {
+    if !transfer && row.json["spec"]["expires_at"].as_i64().unwrap_or(0) <= now() {
+        return Err(fail("plugin_auth_migration_expired"));
+    }
+    validated_current(tx, p, row, transfer).await
+}
+
+async fn validated_current(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    row: &Row,
+    transfer: bool,
+) -> MysqlResult<Package> {
     let s = &row.json["spec"];
     if s["localPrincipal"] != p.thumbprint {
         return Err(fail("plugin_auth_migration_device_mismatch"));
     }
-    if !transfer && (!row.is_active || s["expires_at"].as_i64().unwrap_or(0) <= now()) {
+    if !transfer && !row.is_active {
         return Err(fail("plugin_auth_migration_expired"));
     }
     if !transfer && s["automatic"] == true && !enabled(tx, p).await? {
@@ -57,6 +69,9 @@ async fn validated(
     if pkg.source() != s["source_identity"] || pkg.definition != s["auth_definition"] {
         return Err(fail("plugin_auth_definition_changed"));
     }
+    crate::plugin_account_auth::recovery::validate_intent(tx, p.user_id, s)
+        .await
+        .map_err(credentials::failure)?;
     if !transfer {
         let policy = local_policy(tx, p, &pkg).await?;
         if policy
@@ -66,7 +81,22 @@ async fn validated(
                 .as_ref()
                 .map(|r| r.json["spec"]["pendingNativeLogins"][&p.thumbprint].clone())
                 .unwrap_or(Value::Null)
-                != s["loginGeneration"]
+                != if s["recovery_request_id"].is_string() {
+                    &s["recovery_policy_login_generation"]
+                } else {
+                    &s["loginGeneration"]
+                }
+                .clone()
+            || (!s["recovery_request_id"].is_string()
+                && policy
+                    .as_ref()
+                    .map(|r| {
+                        r.json["spec"]["pendingNativeLoginTargets"][&p.thumbprint]
+                            ["authorization_attempt_id"]
+                            .clone()
+                    })
+                    .unwrap_or(Value::Null)
+                    != s["authorization_attempt_id"])
         {
             return Err(fail("plugin_auth_migration_expired"));
         }
@@ -99,10 +129,19 @@ pub(super) async fn exchange(
             return Err(invalid());
         }
         return if operation == "plugin.auth.enroll" {
-            enroll(tx, p, &input).await.map(ExchangeOutcome::Fresh)
+            enroll(tx, p, &input).await
         } else {
             stage(tx, p, &input).await
         };
+    }
+    if operation == "plugin.auth.transfer.abort" && data["expected_unstaged"] == true {
+        if !crate::plugin_account_auth::request_valid(
+            crate::plugin_account_auth::TRANSFER_ABORT,
+            data,
+        ) {
+            return Err(invalid());
+        }
+        return abort_unstaged(tx, p, data).await;
     }
     let input: Migration = parse(data)?;
     if input.migration_id.len() != 64
@@ -139,10 +178,50 @@ pub(super) async fn exchange(
         .ok_or_else(|| fail("plugin_auth_migration_expired"))?;
         let pkg = validated(tx, p, &row, false).await?;
         return Ok(ExchangeOutcome::Fresh(
-            json!({"package":pkg.metadata()?,"operation":"export"}),
+            json!({"package":pkg.metadata()?,"operation":row.json["spec"]["operation"]}),
         ));
     }
     transfer(tx, p, operation, &input.migration_id).await
+}
+
+async fn abort_unstaged(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    data: &Value,
+) -> MysqlResult<ExchangeOutcome> {
+    let id = text(data, "migration_id")?;
+    if get(tx, p.user_id, "ConnectorTransfer", id, false)
+        .await?
+        .is_some()
+    {
+        return Err(fail("plugin_auth_source_busy"));
+    }
+    let row = get(tx, p.user_id, "ConnectorMigration", id, false)
+        .await?
+        .ok_or_else(|| fail("plugin_auth_migration_expired"))?;
+    let mut spec = row.json["spec"].clone();
+    if spec["operation"] != "export"
+        || spec["authorization_attempt_id"] != data["authorization_attempt_id"]
+    {
+        return Err(fail("plugin_auth_migration_expired"));
+    }
+    if !row.is_active && spec["state"] == "aborted" {
+        validated_current(tx, p, &row, true).await?;
+        return Ok(ExchangeOutcome::Replayed(json!({"state":"aborted"})));
+    }
+    validated(tx, p, &row, false).await?;
+    spec["state"] = json!("aborted");
+    save(
+        tx,
+        p.user_id,
+        "ConnectorMigration",
+        id,
+        Some(&row),
+        spec,
+        false,
+    )
+    .await?;
+    Ok(ExchangeOutcome::Fresh(json!({"state":"aborted"})))
 }
 
 async fn automatic(
@@ -214,6 +293,21 @@ async fn automatic(
                 .as_ref()
                 .map(|r| r.json["spec"]["pendingNativeLogins"][&p.thumbprint].clone())
                 .unwrap_or(Value::Null);
+            let expected_account = policy
+                .as_ref()
+                .map(|row| {
+                    row.json["spec"]["pendingNativeLoginTargets"][&p.thumbprint]["account_id"]
+                        .clone()
+                })
+                .unwrap_or(Value::Null);
+            let authorization_attempt = policy
+                .as_ref()
+                .map(|row| {
+                    row.json["spec"]["pendingNativeLoginTargets"][&p.thumbprint]
+                        ["authorization_attempt_id"]
+                        .clone()
+                })
+                .unwrap_or(Value::Null);
             if !recovering && !automatic_enabled && generation.is_null() {
                 continue;
             }
@@ -232,7 +326,16 @@ async fn automatic(
             if input.prepare_only {
                 result.push(pkg.metadata()?);
             } else {
-                let intent = match create_intent(tx, p, &pkg, generation).await {
+                let intent = match create_intent(
+                    tx,
+                    p,
+                    &pkg,
+                    generation,
+                    expected_account,
+                    authorization_attempt,
+                )
+                .await
+                {
                     Ok(intent) => intent,
                     Err(MysqlError::InvalidQuery { reason })
                         if reason.starts_with("plugin_auth_") =>
@@ -255,6 +358,8 @@ async fn create_intent(
     p: &Principal,
     pkg: &Package,
     generation: Value,
+    expected_account: Value,
+    authorization_attempt: Value,
 ) -> MysqlResult<String> {
     let transfers: Vec<_> = rows(tx, p.user_id, "ConnectorTransfer")
         .await?
@@ -283,18 +388,66 @@ async fn create_intent(
         });
     if let Some(row) = &slot
         && row.json["spec"]["loginGeneration"] == generation
-        && validated(tx, p, row, false).await.is_ok()
     {
-        return Ok(row.name.clone());
+        if row.json["spec"]["operation"] == "authorize"
+            && row.json["spec"]["expires_at"].as_i64().unwrap_or(0) <= now()
+        {
+            return renew_authorization(tx, p, row).await;
+        }
+        if validated(tx, p, row, false).await.is_ok() {
+            return Ok(row.name.clone());
+        }
     }
     let name = nonce()?;
-    let spec = json!({"installed_plugin_id":pkg.id,"connector_slug":pkg.slug,"source_identity":pkg.source(),"auth_definition":pkg.definition,"localPrincipal":p.thumbprint,"expires_at":now()+300,"automatic":generation.is_null(),"operation":"export","loginGeneration":generation});
+    let spec = json!({"installed_plugin_id":pkg.id,"connector_slug":pkg.slug,"source_identity":pkg.source(),"auth_definition":pkg.definition,"localPrincipal":p.thumbprint,"expires_at":now()+300,"automatic":generation.is_null(),"operation":"export","loginGeneration":generation,"expected_account_id":expected_account,"authorization_attempt_id":authorization_attempt});
     save(
         tx,
         p.user_id,
         "ConnectorMigration",
         &name,
         slot.as_ref(),
+        spec,
+        true,
+    )
+    .await?;
+    Ok(name)
+}
+
+async fn renew_authorization(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    intent: &Row,
+) -> MysqlResult<String> {
+    let pkg = validated_current(tx, p, intent, false).await?;
+    let spec = &intent.json["spec"];
+    if spec["loginGeneration"].is_null()
+        || spec["automatic"] == true
+        || !crate::plugin_account_auth::lifecycle_state::supports_authorize(&pkg.definition)
+    {
+        return Err(fail("plugin_auth_migration_expired"));
+    }
+    let account = text(spec, "expected_account_id")?;
+    let name = credentials::digest(&json!([pkg.source(), pkg.slug, account]));
+    let connection = get(tx, p.user_id, "ConnectorConnection", &name, true)
+        .await?
+        .ok_or_else(|| fail("plugin_auth_revision_conflict"))?;
+    if spec["expected_revision"].as_i64() != Some(revision(&connection.json["spec"])?)
+        || !crate::plugin_account_auth::lifecycle_state::refresh_abandoned(
+            &connection.json["spec"],
+            now() as f64,
+        )
+    {
+        return Err(fail("plugin_auth_revision_conflict"));
+    }
+    let mut spec = spec.clone();
+    spec["expires_at"] = json!(now() + 300);
+    let name = nonce()?;
+    save(
+        tx,
+        p.user_id,
+        "ConnectorMigration",
+        &name,
+        Some(intent),
         spec,
         true,
     )
@@ -310,17 +463,23 @@ fn credential(input: &Enrollment, kind: &Value) -> MysqlResult<Value> {
             .map_err(credentials::failure)
     }
 }
+fn fresh_login(intent: &Value, definition: &Value) -> bool {
+    crate::plugin_account_auth::lifecycle_state::fresh_authorization(intent, definition)
+        || (!intent["loginGeneration"].is_null() && definition["credentialType"] != "oauth2")
+}
 async fn target(
     tx: &mut impl MysqlTransaction,
     p: &Principal,
     pkg: &Package,
     account: &str,
+    explicit_login: bool,
     fresh_login: bool,
+    recovery: bool,
 ) -> MysqlResult<Option<Row>> {
     let name = credentials::digest(&json!([pkg.source(), pkg.slug, account]));
     let row = get(tx, p.user_id, "ConnectorConnection", &name, true).await?;
     if let Some(row) = &row {
-        if row.json["spec"]["authDefinition"] == pkg.definition || !fresh_login {
+        if row.json["spec"]["authDefinition"] == pkg.definition || !explicit_login {
             validate_connection(pkg, &row.json["spec"])?;
         } else if row.json["spec"]["installedPluginId"] != pkg.id
             || row.json["spec"]["sourceIdentity"] != pkg.source()
@@ -333,15 +492,13 @@ async fn target(
         ) {
             return Err(fail("plugin_auth_revocation_pending"));
         }
-        let refresh = &row.json["spec"]["oauthRefresh"];
-        if refresh["state"] == "in_flight" && refresh["expiresAt"].as_i64().unwrap_or(0) > now() {
-            return Err(fail("plugin_auth_refresh_in_progress"));
-        }
-        if matches!(refresh["state"].as_str(), Some("in_flight" | "uncertain")) && !fresh_login {
-            // An abandoned refresh may have consumed its token. Only an
-            // explicit login can replace it; automatic export must not retry it.
-            return Err(fail("plugin_auth_reconnect_required"));
-        }
+        crate::plugin_account_auth::lifecycle_state::require_refresh_replacement(
+            &row.json["spec"],
+            fresh_login,
+            recovery && pkg.definition["credentialType"] != "oauth2",
+            now() as f64,
+        )
+        .map_err(credentials::failure)?;
     }
     Ok(row)
 }
@@ -353,19 +510,35 @@ async fn activate(
     intent: &Value,
     input: &Enrollment,
 ) -> MysqlResult<Value> {
-    credential(input, &pkg.definition["credentialType"])?;
+    let payload = credential(input, &pkg.definition["credentialType"])?;
+    if intent["recovery_request_id"].is_string()
+        && pkg.definition["credentialType"] == "oauth2"
+        && credentials::expired(&payload)
+    {
+        return Err(fail("plugin_auth_invalid_credential"));
+    }
     let old = target(
         tx,
         p,
         pkg,
         &input.account_id,
         !intent["loginGeneration"].is_null(),
+        fresh_login(intent, &pkg.definition),
+        intent["recovery_request_id"].is_string(),
     )
     .await?;
     let previous = old
         .as_ref()
         .map(|r| r.json["spec"].clone())
         .unwrap_or(json!({}));
+    if intent["operation"] == "authorize" {
+        let expected = intent["expected_revision"]
+            .as_i64()
+            .ok_or_else(|| fail("plugin_auth_revision_conflict"))?;
+        if revision(&previous)? != expected {
+            return Err(fail("plugin_auth_revision_conflict"));
+        }
+    }
     if old.is_some() && !granted(&previous, p) && intent["loginGeneration"].is_null() {
         return Err(fail("plugin_auth_device_not_granted"));
     }
@@ -382,10 +555,18 @@ async fn activate(
     )?;
     // Automatic exports cannot overwrite a newer central token. Explicit login
     // replaces the credential and old refresh lease even for an unchanged source.
-    let unchanged = intent["loginGeneration"].is_null()
-        && previous["nativeAuthSources"][&p.thumbprint] == observed
-        && previous["status"] == "connected"
-        && previous["authDefinition"] == pkg.definition;
+    let unchanged = crate::plugin_account_auth::lifecycle_state::source_unchanged(
+        &previous,
+        &pkg.definition,
+        &previous["nativeAuthSources"][&p.thumbprint],
+        &observed,
+        fresh_login(intent, &pkg.definition),
+    );
+    if unchanged
+        && crate::plugin_account_auth::lifecycle_state::refresh_abandoned(&previous, now() as f64)
+    {
+        return Err(fail("plugin_auth_reconnect_required"));
+    }
     let mut spec = previous.clone();
     if old.is_some() && previous["authDefinition"] != pkg.definition {
         for field in [
@@ -398,6 +579,9 @@ async fn activate(
         }
     }
     if !unchanged {
+        crate::plugin_account_auth::recovery::retire_pending(tx, p.user_id, &previous)
+            .await
+            .map_err(credentials::failure)?;
         spec["installedPluginId"] = json!(pkg.id);
         spec["pluginKey"] = pkg.spec["source"]["pluginKey"].clone();
         spec["sourceIdentity"] = json!(pkg.source());
@@ -409,6 +593,12 @@ async fn activate(
         spec["status"] = json!("connected");
         spec["credential"] =
             credentials::encrypt(&input.credential, &credentials::context(p.user_id, &spec))?;
+        crate::plugin_account_auth::lifecycle_state::replaced(
+            &mut spec,
+            &previous,
+            &input.credential,
+            Some(json!({"kind":"native","id":p.thumbprint})),
+        );
         spec.as_object_mut()
             .expect("spec object")
             .remove("oauthRefresh");
@@ -443,11 +633,15 @@ async fn activate(
     }
     if let Some(policy) = local_policy(tx, p, pkg).await? {
         let mut s = policy.json["spec"].clone();
-        let removed = s["pendingNativeLogins"]
-            .as_object_mut()
-            .and_then(|map| map.remove(&p.thumbprint))
-            .is_some();
+        let removed = s["pendingNativeLogins"][&p.thumbprint] == intent["loginGeneration"]
+            && s["pendingNativeLogins"]
+                .as_object_mut()
+                .and_then(|map| map.remove(&p.thumbprint))
+                .is_some();
         if removed {
+            if let Some(targets) = s["pendingNativeLoginTargets"].as_object_mut() {
+                targets.remove(&p.thumbprint);
+            }
             save(
                 tx,
                 p.user_id,
@@ -469,7 +663,7 @@ async fn enroll(
     tx: &mut impl MysqlTransaction,
     p: &Principal,
     input: &Enrollment,
-) -> MysqlResult<Value> {
+) -> MysqlResult<ExchangeOutcome> {
     let row = get(
         tx,
         p.user_id,
@@ -480,11 +674,24 @@ async fn enroll(
     .await?
     .ok_or_else(|| fail("plugin_auth_migration_expired"))?;
     let pkg = validated(tx, p, &row, false).await?;
-    if pkg.definition["exportMode"] == "exclusive" {
+    if row.json["spec"]["expected_account_id"]
+        .as_str()
+        .is_some_and(|expected| expected != input.account_id)
+    {
+        return Err(fail("plugin_auth_account_mismatch"));
+    }
+    if pkg.definition["exportMode"] == "exclusive" && row.json["spec"]["operation"] == "export" {
         return Err(fail("plugin_auth_transfer_required"));
     }
-    no_transfer(tx, p, &pkg.source(), &pkg.slug, &input.account_id).await?;
-    let connection = activate(tx, p, &pkg, &row.json["spec"], input).await?;
+    if !(row.json["spec"]["recovery_request_id"].is_string()
+        && pkg.definition["credentialType"] != "oauth2")
+    {
+        no_transfer(tx, p, &pkg.source(), &pkg.slug, &input.account_id).await?;
+    }
+    let connection = match activate(tx, p, &pkg, &row.json["spec"], input).await {
+        Ok(connection) => connection,
+        Err(error) => return authorize_recovery(tx, p, &pkg, &row, input, error).await,
+    };
     save(
         tx,
         p.user_id,
@@ -495,7 +702,59 @@ async fn enroll(
         false,
     )
     .await?;
-    Ok(json!({"connection":connection}))
+    Ok(ExchangeOutcome::Fresh(json!({"connection":connection})))
+}
+
+async fn authorize_recovery(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    pkg: &Package,
+    intent: &Row,
+    input: &Enrollment,
+    error: MysqlError,
+) -> MysqlResult<ExchangeOutcome> {
+    let spec = &intent.json["spec"];
+    if !matches!(&error, MysqlError::InvalidQuery { reason } if reason == "plugin_auth_reconnect_required")
+        || spec["operation"] != "export"
+        || spec["loginGeneration"].is_null()
+        || spec["recovery_request_id"].is_string()
+        || !crate::plugin_account_auth::lifecycle_state::supports_authorize(&pkg.definition)
+    {
+        return Err(error);
+    }
+    let name = credentials::digest(&json!([pkg.source(), pkg.slug, input.account_id]));
+    let Some(connection) = get(tx, p.user_id, "ConnectorConnection", &name, true).await? else {
+        return Err(error);
+    };
+    if !crate::plugin_account_auth::lifecycle_state::refresh_abandoned(
+        &connection.json["spec"],
+        now() as f64,
+    ) {
+        return Err(error);
+    }
+    // Export identifies the account but cannot prove a new grant. Rotate its
+    // single-use ID before asking the provider, and fence that exact account.
+    let mut spec = spec.clone();
+    spec["operation"] = json!("authorize");
+    spec["automatic"] = json!(false);
+    spec["expected_account_id"] = json!(input.account_id);
+    spec["expected_revision"] = json!(revision(&connection.json["spec"])?);
+    spec["expires_at"] = json!(now() + 300);
+    save(
+        tx,
+        p.user_id,
+        "ConnectorMigration",
+        &nonce()?,
+        Some(intent),
+        spec,
+        true,
+    )
+    .await?;
+    Ok(ExchangeOutcome::CommittedRefusal {
+        code: "plugin_auth_reconnect_required",
+        body: json!({}),
+        replayed: false,
+    })
 }
 fn escrow_context(user: i64, id: &str, s: &Value) -> String {
     credentials::canonical(&json!([
@@ -540,19 +799,31 @@ async fn stage(
     .await?
     .ok_or_else(|| fail("plugin_auth_migration_expired"))?;
     let pkg = validated(tx, p, &row, false).await?;
-    if pkg.definition["exportMode"] != "exclusive" {
+    if pkg.definition["exportMode"] != "exclusive" || row.json["spec"]["operation"] != "export" {
         return Err(fail("plugin_auth_operation_unsupported"));
+    }
+    if row.json["spec"]["expected_account_id"]
+        .as_str()
+        .is_some_and(|expected| expected != input.account_id)
+    {
+        return Err(fail("plugin_auth_account_mismatch"));
     }
     credential(input, &pkg.definition["credentialType"])?;
     no_transfer(tx, p, &pkg.source(), &pkg.slug, &input.account_id).await?;
-    let old = target(
+    let old = match target(
         tx,
         p,
         &pkg,
         &input.account_id,
         !row.json["spec"]["loginGeneration"].is_null(),
+        fresh_login(&row.json["spec"], &pkg.definition),
+        row.json["spec"]["recovery_request_id"].is_string(),
     )
-    .await?;
+    .await
+    {
+        Ok(old) => old,
+        Err(error) => return authorize_recovery(tx, p, &pkg, &row, input, error).await,
+    };
     if let Some(old) = &old {
         let spec = &old.json["spec"];
         if !granted(spec, p) && row.json["spec"]["loginGeneration"].is_null() {
@@ -567,7 +838,13 @@ async fn stage(
             &spec["nativeAuthSources"][&p.thumbprint],
         )?;
         if row.json["spec"]["automatic"] == true
-            && spec["nativeAuthSources"][&p.thumbprint] == observed
+            && crate::plugin_account_auth::lifecycle_state::source_unchanged(
+                spec,
+                &pkg.definition,
+                &spec["nativeAuthSources"][&p.thumbprint],
+                &observed,
+                fresh_login(&row.json["spec"], &pkg.definition),
+            )
         {
             return Err(fail("plugin_auth_source_unchanged"));
         }
@@ -656,6 +933,8 @@ async fn transfer(
                 &pkg,
                 text(&s, "account_id")?,
                 !s["loginGeneration"].is_null(),
+                fresh_login(&s, &pkg.definition),
+                s["recovery_request_id"].is_string(),
             )
             .await?;
             if old

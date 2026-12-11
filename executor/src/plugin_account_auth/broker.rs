@@ -68,6 +68,7 @@ struct Endpoint {
     home: PathBuf,
     lifecycle: tokio::sync::mpsc::Sender<super::local_lifecycle::Request>,
     reconcile: tokio::sync::mpsc::Sender<ReconciliationRequest>,
+    recovery: tokio::sync::mpsc::Sender<super::recovery::Hint>,
     pending_logins: Arc<PendingLogins>,
     account_scope: Arc<dyn Fn() -> Option<Value> + Send + Sync>,
     load_account_scope: Option<ScopeLoader>,
@@ -88,7 +89,7 @@ pub fn environment() -> HashMap<String, String> {
     let Some(endpoint) = guard.as_ref() else {
         return HashMap::new();
     };
-    HashMap::from([
+    let mut values = HashMap::from([
         ("WEGENT_PLUGIN_AUTH_BROKER".into(), endpoint.url.clone()),
         (
             "WEGENT_PLUGIN_AUTH_BROKER_TOKEN".into(),
@@ -99,7 +100,25 @@ pub fn environment() -> HashMap<String, String> {
             "WEGENT_EXECUTOR_HOME".into(),
             endpoint.home.to_string_lossy().into_owned(),
         ),
-    ])
+    ]);
+    if let Some(scope) = (endpoint.account_scope)() {
+        values.insert(
+            "WEGENT_PLUGIN_AUTH_BINDING_HOME".into(),
+            super::authorization::directory(&endpoint.home, &scope)
+                .join("bindings")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    values
+}
+
+pub(super) fn runtime_home() -> Option<PathBuf> {
+    endpoint()
+        .lock()
+        .ok()?
+        .as_ref()
+        .map(|endpoint| endpoint.home.clone())
 }
 
 pub(super) fn lifecycle_sender(
@@ -116,6 +135,12 @@ pub(super) fn lifecycle_sender(
 pub(crate) fn account_scope() -> Option<Value> {
     let scope = endpoint().lock().ok()?.as_ref()?.account_scope.clone();
     scope()
+}
+
+pub(super) fn authorization_epoch() -> Option<(Arc<PendingLogins>, u64)> {
+    let logins = endpoint().lock().ok()?.as_ref()?.pending_logins.clone();
+    let revision = logins.revision();
+    Some((logins, revision))
 }
 
 pub(crate) struct ConnectionAccount {
@@ -243,6 +268,49 @@ pub(crate) fn request_reconcile(installed_id: Option<u64>) {
     }
 }
 
+/// Backend sends only non-secret identifiers to the previously authorized source.
+pub(crate) fn request_source_recovery(payload: Value) {
+    let Some(hint) = super::recovery::Hint::from_event(payload) else {
+        return;
+    };
+    crate::logging::log_executor_event(
+        "plugin auth source recovery notification received",
+        &[
+            ("installed_plugin_id", hint.installed_plugin_id.to_string()),
+            ("request_id", hint.request_id.clone()),
+        ],
+    );
+    if let Ok(guard) = endpoint().lock() {
+        if let Some(endpoint) = guard.as_ref().filter(|endpoint| endpoint.mode == "local") {
+            let _ = endpoint.recovery.try_send(hint);
+        }
+    }
+}
+
+pub(crate) async fn wait_for_registration(
+    root: &std::path::Path,
+    slug: &str,
+    timeout: std::time::Duration,
+) -> Result<(), AuthError> {
+    let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)
+        .await?
+        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+    let logins = endpoint()
+        .lock()
+        .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?
+        .as_ref()
+        .map(|endpoint| endpoint.pending_logins.clone())
+        .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
+    let revision = logins.revision();
+    logins
+        .wait_registered(
+            revision,
+            &(id, slug.to_owned()),
+            tokio::time::Instant::now() + timeout,
+        )
+        .await
+}
+
 pub struct RunningBroker {
     endpoint: Endpoint,
     cancel: watch::Sender<bool>,
@@ -335,6 +403,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     pending_logins: Arc<PendingLogins>,
     load_account_scope: Option<ScopeLoader>,
 ) -> Result<RunningBroker, AuthError> {
+    super::authorization::recover_retired_sources(&home);
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
@@ -346,11 +415,13 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     let token: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
     let (cancel, _) = watch::channel(false);
     let (reconcile, requested) = tokio::sync::mpsc::channel(64);
+    let (recovery, recovery_requested) = tokio::sync::mpsc::channel(64);
     let (lifecycle_sender, lifecycle) = super::local_lifecycle::start(
         transport.clone(),
         connected.clone(),
         cancel.subscribe(),
         reconcile.clone(),
+        pending_logins.clone(),
     );
     let capacity = Arc::new(Semaphore::new(16));
     let scope_transport = transport.clone();
@@ -408,6 +479,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         home,
         lifecycle: lifecycle_sender,
         reconcile,
+        recovery,
         pending_logins: pending_logins.clone(),
         account_scope: Arc::new(move || scope_transport.account_scope()),
         load_account_scope,
@@ -440,6 +512,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
             cloud,
             cancel: cancel.subscribe(),
             requested,
+            recovery_requested: Some(recovery_requested),
             pending_logins,
             interval: reconciliation::audit_interval(nonce[0]),
         },

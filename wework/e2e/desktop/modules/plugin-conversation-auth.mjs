@@ -16,7 +16,7 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
   return {
     cases,
     getGithubRequests: () => githubRequests,
-    begin(name, connectorSlug = 'conversation-qr') {
+    begin(name, connectorSlug = 'conversation-qr', pluginKey = slug) {
       assert.ok(!cases.has(name), `Duplicate conversation auth case: ${name}`)
       let release
       const responseReady = new Promise(resolve => {
@@ -26,6 +26,7 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
         name,
         prompt: `${qrPrompt} ${name}`,
         connectorSlug,
+        pluginKey,
         requests: 0,
         continuations: [],
         responseReady,
@@ -76,7 +77,7 @@ export function createConversationAuthModelFixture({ slug, qrPrompt, ghResumePro
       }
       return [
         assistantMessage(
-          `connector_auth_required\npluginKey=${slug}\nconnectorSlug=${state.connectorSlug}`
+          `connector_auth_required\npluginKey=${state.pluginKey}\nconnectorSlug=${state.connectorSlug}`
         ),
       ]
     },

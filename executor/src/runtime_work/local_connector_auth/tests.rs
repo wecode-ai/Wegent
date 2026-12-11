@@ -41,6 +41,8 @@ fn force_nonblocking_poll_args() {
 
 #[tokio::test]
 async fn reuses_active_browser_auth_session_state() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
     let plugin_key = format!("plugin-{}", Uuid::new_v4());
     let connector_slug = "browser-auth".to_owned();
     let session_id = Uuid::new_v4().to_string();
@@ -56,7 +58,8 @@ async fn reuses_active_browser_auth_session_state() {
             plugin_key: plugin_key.clone(),
             connector_slug: connector_slug.clone(),
             marketplace_id: None,
-            plugin_root: None,
+            plugin_root: Some(root.clone()),
+            target: browser_auth_target(&Value::Null),
             state,
             task,
         },
@@ -64,8 +67,16 @@ async fn reuses_active_browser_auth_session_state() {
 
     let state = {
         let sessions = browser_auth_sessions().lock().await;
-        active_browser_auth_state(&sessions, &plugin_key, &connector_slug, None, None)
-            .expect("active session")
+        active_browser_auth_state(
+            &sessions,
+            &plugin_key,
+            &connector_slug,
+            Some(&root),
+            None,
+            &browser_auth_target(&Value::Null),
+        )
+        .unwrap()
+        .expect("active session")
     };
     let reused = state.lock().await;
 
@@ -73,6 +84,31 @@ async fn reuses_active_browser_auth_session_state() {
         reused.get("sessionId").and_then(Value::as_str),
         Some(session_id.as_str())
     );
+    {
+        let sessions = browser_auth_sessions().lock().await;
+        let session = sessions.get(&session_id).unwrap();
+        let request = json!({"pluginKey":plugin_key,"connectorSlug":connector_slug});
+        validate_session_identity(&request, session).unwrap();
+        for (key, value) in [
+            ("purpose", "managed_recovery"),
+            ("actionScope", "managed"),
+            ("accountId", "account-b"),
+            ("connectionId", "connection-b"),
+        ] {
+            let mut different = request.clone();
+            different[key] = json!(value);
+            assert_eq!(
+                validate_session_identity(&different, session)
+                    .unwrap_err()
+                    .code,
+                "local_auth_session_mismatch"
+            );
+            assert!(
+                matches!(active_browser_auth_state(&sessions, &plugin_key, &connector_slug, Some(&root), None, &browser_auth_target(&different)), Err(error) if error.code == "plugin_auth_source_busy")
+            );
+        }
+        assert!(!session.task.is_finished());
+    }
     let session = browser_auth_sessions()
         .lock()
         .await
@@ -81,9 +117,184 @@ async fn reuses_active_browser_auth_session_state() {
     session.task.abort();
 }
 
+#[tokio::test]
+async fn blocked_authorization_preparation_does_not_hold_the_session_registry() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let plugin = format!("preparing-{}", Uuid::new_v4());
+    let payload = json!({"pluginKey":plugin,"connectorSlug":"browser-auth"});
+    let spec = parse_local_auth_spec(
+        &json!({"connectors":[{"slug":"browser-auth",
+            "localAuth":{"kind":"browser_oauth","health":["missing"],"start":["missing"]}
+        }]}),
+        Some("browser-auth"),
+    )
+    .unwrap();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (finished, done) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let preparation: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
+        Box::pin(crate::plugin_account_auth::authorization::blocking(
+            move || {
+                started.send(Arc::clone(&active)).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                assert!(!active.load(Ordering::Acquire));
+                finished.send(()).unwrap();
+                Err(crate::plugin_account_auth::AuthError(
+                    "plugin_auth_execution_cancelled",
+                ))
+            },
+        ))
+    });
+    let result = start_browser_auth_prepared(
+        payload.clone(),
+        root.clone(),
+        spec.clone(),
+        Some(preparation),
+    )
+    .await
+    .unwrap();
+    let active = tokio::time::timeout(Duration::from_secs(1), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut request = payload.clone();
+    request["sessionId"] = result["sessionId"].clone();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), poll_browser_auth(&request))
+            .await
+            .unwrap()
+            .unwrap()["status"],
+        "preparing"
+    );
+    assert_eq!(
+        start_browser_auth_prepared(payload.clone(), root.clone(), spec.clone(), None)
+            .await
+            .unwrap()["sessionId"],
+        result["sessionId"]
+    );
+    let mut different = payload.clone();
+    different["accountId"] = json!("another-account");
+    assert_eq!(
+        start_browser_auth_prepared(different, root.clone(), spec.clone(), None)
+            .await
+            .unwrap_err()
+            .code,
+        "plugin_auth_source_busy"
+    );
+
+    let peer_id = Uuid::new_v4().to_string();
+    let peer_plugin = format!("peer-{}", Uuid::new_v4());
+    browser_auth_sessions().lock().await.insert(
+        peer_id.clone(),
+        BrowserAuthSession {
+            plugin_key: peer_plugin.clone(),
+            connector_slug: "browser-auth".into(),
+            marketplace_id: None,
+            plugin_root: Some(root.clone()),
+            target: browser_auth_target(&Value::Null),
+            state: Arc::new(Mutex::new(browser_session_state(
+                "waiting_browser",
+                "",
+                &peer_id,
+            ))),
+            task: tokio::spawn(std::future::pending()),
+        },
+    );
+    let peer = json!({"pluginKey":peer_plugin,"connectorSlug":"browser-auth","sessionId":peer_id});
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), poll_browser_auth(&peer))
+            .await
+            .unwrap()
+            .unwrap()["status"],
+        "waiting_browser"
+    );
+    tokio::time::timeout(Duration::from_secs(1), cancel(peer))
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(1), cancel(request.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!active.load(Ordering::Acquire));
+    assert_eq!(
+        poll_browser_auth(&request).await.unwrap_err().code,
+        "local_auth_session_missing"
+    );
+    let (replacement_started, replacement_ready) = tokio::sync::oneshot::channel();
+    let (release_replacement, replacement_blocked) = std::sync::mpsc::channel();
+    let replacement: browser_sessions::Preparation = Box::new(move |active, _cleanup| {
+        Box::pin(crate::plugin_account_auth::authorization::blocking(
+            move || {
+                replacement_started.send(Arc::clone(&active)).unwrap();
+                replacement_blocked
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                assert!(!active.load(Ordering::Acquire));
+                Err(crate::plugin_account_auth::AuthError(
+                    "plugin_auth_execution_cancelled",
+                ))
+            },
+        ))
+    });
+    let next = start_browser_auth_prepared(payload, root, spec, Some(replacement))
+        .await
+        .unwrap();
+    let replacement_active = tokio::time::timeout(Duration::from_secs(1), replacement_ready)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(next["sessionId"], result["sessionId"]);
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), done)
+        .await
+        .unwrap()
+        .unwrap();
+    request["sessionId"] = next["sessionId"].clone();
+    assert!(replacement_active.load(Ordering::Acquire));
+    assert_eq!(
+        poll_browser_auth(&request).await.unwrap()["status"],
+        "preparing"
+    );
+    cancel(request).await.unwrap();
+    release_replacement.send(()).unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn marketplace_uninstall_uses_only_opted_in_connectors_from_the_installed_package() {
+    use crate::plugin_account_auth::{broker, PluginAuthTransport};
+
+    #[derive(Clone)]
+    struct ScopedTransport;
+
+    impl PluginAuthTransport for ScopedTransport {
+        fn account_scope(&self) -> Option<Value> {
+            Some(json!({"backendUrl":"https://backend.example","userId":1}))
+        }
+
+        fn exchange<'a>(
+            &'a self,
+            _: &'a str,
+            _: Value,
+            _: Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>>
+        {
+            Box::pin(async { Err("unexpected_managed_operation".into()) })
+        }
+    }
+
+    let _broker_lock = broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _running = broker::start(
+        ScopedTransport,
+        home.path().to_owned(),
+        Arc::new(AtomicBool::new(true)),
+        false,
+    )
+    .await
+    .unwrap();
     let package = tempfile::tempdir().unwrap();
     fs::write(
         package.path().join("logout.sh"),
@@ -142,6 +353,7 @@ async fn logout_with_explicit_root_preserves_same_name_session_at_another_root()
                 plugin_key: plugin_key.clone(),
                 connector_slug: connector_slug.into(),
                 marketplace_id: None,
+                target: browser_auth_target(&Value::Null),
                 plugin_root: Some(root.canonicalize().unwrap()),
                 state: Arc::new(Mutex::new(browser_session_state(
                     "waiting_browser",
@@ -207,6 +419,7 @@ async fn marketplace_uninstall_cancels_and_blocks_auth_only_in_that_market() {
         connector_slug: connector_slug.into(),
         marketplace_id: None,
         plugin_root: Some(root),
+        target: browser_auth_target(&Value::Null),
         state: Arc::new(Mutex::new(browser_session_state("waiting_browser", "", id))),
         task: tokio::spawn(std::future::pending()),
     };
@@ -226,7 +439,9 @@ async fn marketplace_uninstall_cancels_and_blocks_auth_only_in_that_market() {
             connector_slug,
             Some(&other_root),
             None,
+            &browser_auth_target(&Value::Null),
         )
+        .unwrap()
         .expect("the other market's session")
     };
     assert_eq!(active.lock().await["sessionId"], other_id);
@@ -624,6 +839,8 @@ fn normalize_ok_status() {
     let spec = LocalAuthSpec {
         connector_slug: "test".into(),
         account_auth: false,
+        auth_definition: Value::Null,
+        managed_recovery_environment: None,
         kind: "local_qr".to_owned(),
         health: vec![],
         start: vec![],
@@ -638,6 +855,16 @@ fn normalize_ok_status() {
     let result = normalize_status_response(&json!({"status": "ok", "hint": "ready"}), &spec, None);
     assert_eq!(result.get("status").and_then(Value::as_str), Some("ok"));
     assert_eq!(result.get("rawStatus").and_then(Value::as_str), Some("ok"));
+    let recovering = normalize_status_response(
+        &json!({"status":"recovering","localAvailable":true,"managedState":"recovering", "probeOutcome":"confirmed","account_id":"fixture:1","connection_id":"connection", "credential_expires_at":123,"credential":"must-stay-native"}),
+        &spec,
+        None,
+    );
+    assert_eq!(recovering["status"], "recovering");
+    assert_eq!(recovering["localAvailable"], true);
+    assert_eq!(recovering["accountId"], "fixture:1");
+    assert_eq!(recovering["credentialExpiresAt"], 123);
+    assert!(recovering.get("credential").is_none());
 }
 
 fn active_plugin_configuration() -> Value {
@@ -771,4 +998,77 @@ fn reject_unsafe_plugin_key() {
         );
         assert_eq!(result.unwrap_err().code, "bad_request");
     }
+}
+
+#[test]
+fn shared_managed_recovery_declarations_match_publishers() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../shared/protocol/plugin_managed_recovery_cases.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let mut connector = json!({"slug":"test", "localAuth":{
+            "kind":case["kind"], "health":["auth.py","health"], "start":["auth.py","start"], "poll":["auth.py","poll"],
+            }, "accountAuth":{"credentialType":case["credentialType"]}});
+        if let Some(value) = case.get("managedRecovery") {
+            connector["localAuth"]["managedRecovery"] = value.clone();
+        }
+        if case["directory"] == true {
+            connector["accountAuth"]["localEnvironment"] = json!({"AUTH_DIR":{"type":"directory"}});
+        }
+        let result = spec::parse_local_auth_connector(&connector);
+        assert_eq!(result.is_ok(), case["valid"] == true, "{}", case["name"]);
+        if let Ok(spec) = result {
+            assert_eq!(
+                spec.managed_recovery_environment.as_deref(),
+                case["managedRecovery"]["sourceDirectoryEnvironment"].as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn completed_managed_login_returns_a_terminal_retryable_result_until_cloud_is_ready() {
+    for target in [
+        json!({"purpose":"local","actionScope":"managed"}),
+        json!({"purpose":"managed_recovery","actionScope":"local"}),
+    ] {
+        assert!(is_local_auth(&target));
+        assert!(!is_managed_auth(&target));
+        assert_eq!(browser_auth_target(&target)["purpose"], "local");
+    }
+    for target in [
+        json!({"purpose":"managed_recovery"}),
+        json!({"actionScope":"managed"}),
+        json!({"purpose":"managed_recovery","actionScope":"managed"}),
+    ] {
+        assert!(!is_local_auth(&target));
+        assert!(is_managed_auth(&target));
+        assert_eq!(browser_auth_target(&target)["purpose"], "managed_recovery");
+    }
+    assert!(!is_local_auth(&json!({})));
+    assert!(!is_managed_auth(&json!({})));
+    assert_eq!(browser_auth_target(&json!({}))["purpose"], "local");
+    for status in [
+        "need_login",
+        "recovering",
+        "waiting_source",
+        "refreshing",
+        "refresh_required",
+    ] {
+        let response = completed_managed_result(
+            json!({"status":status,"managedState":"recovering","reasonCode":"plugin_auth_recovery_pending"}),
+        );
+        assert_eq!(response["status"], "error");
+        assert_eq!(response["managedState"], "recovering");
+        assert_eq!(response["retryable"], true);
+        assert_eq!(response["localAvailable"], true);
+        assert_eq!(response["actionScope"], "managed");
+        assert_eq!(response["probeOutcome"], "retryable_failure");
+    }
+    assert_eq!(
+        completed_managed_result(json!({"status":"ok"}))["status"],
+        "ok"
+    );
 }

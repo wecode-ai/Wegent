@@ -87,6 +87,73 @@ fn account_auth_adapters_must_be_packaged() {
 }
 
 #[test]
+fn managed_recovery_retains_only_a_declared_source_directory() {
+    let manifest = json!({"name":"managed","connectors":[{"slug":"managed","localAuth":{"kind":"browser_oauth","health":["auth.py","health"],"start":["auth.py","login"],"managedRecovery":{"sourceDirectoryEnvironment":"GLAB_CONFIG_DIR"}},"accountAuth":{"protocolVersion":1,"credentialType":"oauth2","adapter":"auth.py","oauth2":["refresh"],"exportMode":"exclusive","localEnvironment":{"GLAB_CONFIG_DIR":{"type":"directory"}}}}]});
+    let build = |manifest: &Value| {
+        archive(&[
+            (".codex-plugin/plugin.json", manifest.to_string().as_bytes()),
+            ("auth.py", b""),
+        ])
+    };
+    let parsed = parse(&build(&manifest)).unwrap();
+    assert_eq!(
+        parsed.components["connectors"][0]["localAuth"]["managedRecovery"]["sourceDirectoryEnvironment"],
+        "GLAB_CONFIG_DIR"
+    );
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../shared/protocol/plugin_managed_recovery_cases.json"
+    )))
+    .unwrap();
+    for case in cases {
+        let mut candidate = manifest.clone();
+        let connector = &mut candidate["connectors"][0];
+        connector["localAuth"]["kind"] = case["kind"].clone();
+        connector["localAuth"]["poll"] = json!(["auth.py", "poll"]);
+        match case.get("managedRecovery") {
+            Some(value) => connector["localAuth"]["managedRecovery"] = value.clone(),
+            None => {
+                connector["localAuth"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("managedRecovery");
+            }
+        }
+        connector["accountAuth"]["credentialType"] = case["credentialType"].clone();
+        if case["credentialType"] != "oauth2" {
+            connector["accountAuth"]
+                .as_object_mut()
+                .unwrap()
+                .remove("oauth2");
+            connector["accountAuth"]
+                .as_object_mut()
+                .unwrap()
+                .remove("exportMode");
+        }
+        if case["directory"] == true {
+            connector["accountAuth"]["localEnvironment"] = json!({"AUTH_DIR":{"type":"directory"}});
+        } else {
+            connector["accountAuth"]
+                .as_object_mut()
+                .unwrap()
+                .remove("localEnvironment");
+        }
+        let result = parse(&build(&candidate));
+        assert_eq!(result.is_ok(), case["valid"] == true, "{}", case["name"]);
+        if let Ok(parsed) = result {
+            let actual = parsed.components["connectors"][0]["localAuth"].get("managedRecovery");
+            assert_eq!(
+                actual,
+                case.get("managedRecovery").filter(|value| !value.is_null())
+            );
+        }
+    }
+    let mut invalid = manifest;
+    invalid["connectors"][0]["accountAuth"]["localEnvironment"] = json!({});
+    assert!(parse(&build(&invalid)).is_err());
+}
+
+#[test]
 fn release_skill_layouts_match_shared_package_fixtures() {
     let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
