@@ -23,3 +23,31 @@ curl -X POST 'http://localhost:8000/api/v1/assistant-messages' \
 ## Verification
 
 The `stand-in-assistant-messages` desktop checkpoint uses real Electron, Backend, MySQL, Socket, Executor and Codex, with only model services simulated. It covers delivery after an execution-service restart, live display, line breaks and links, idempotent retries, history reload and meeting-note inclusion in subsequent model requests. It is registered in the desktop cloud CI shard.
+
+## Message deep links
+
+The send response includes a clickable `messageUrl`, for example:
+
+`wework://assistant-messages/1/device-1/%40primary/personal/message-meeting-20261211-001`
+
+The path identifies the user, device, assistant role, conversation scope, and client message ID. It contains no credentials. The primary role is `@primary`; scope is `personal` or `collaboration`. URL-encode every segment; prefer the returned URL over constructing one.
+
+Clicking opens the original notification in a focused view under My assistants, preserving its text, line breaks, links, and highlight. This view contains the target notification, not the complete native conversation context. Return to this assistant opens that assistant to continue working. The durable receipt identifies the original message even after the assistant changes conversations. Accepted but undelivered messages may be unavailable until delivery; retry then. Reading requires the matching signed-in account and device access. A scheme grants no additional permissions.
+
+```mermaid
+sequenceDiagram
+    participant Link
+    participant UI as Wework focused message view
+    participant Runtime as Original executor
+    participant Store as Receipt index
+    Link->>UI: User, device, role, scope, client message ID
+    UI->>Runtime: Read message as signed-in owner
+    Runtime->>Runtime: Verify account and device access
+    Runtime->>Store: Indexed receipt lookup
+    Store-->>Runtime: Original task, thread, and message
+    Runtime->>Runtime: Verify task owner, role, and scope
+    Runtime-->>UI: Original message
+    UI->>UI: Display and focus without changing live history
+```
+
+Opening a link does not scan history pages or start the model or native session. Account changes, deletion, and device failures remain scoped to this view.

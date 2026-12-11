@@ -1,3 +1,4 @@
+import { AssistantMessageFocus } from './AssistantMessageFocus'
 import { StandInCloudConnectionPrompt } from './StandInCloudConnectionPrompt'
 import { LOCAL_USER } from '@/api/local/localSession'
 import {
@@ -109,12 +110,24 @@ function AssistantWorkspaceSurface({
 export function PersonalStandInWorkspace(props: PersonalStandInWorkspaceProps) {
   const cloud = useContext(CloudConnectionContext)
   const workbench = useContext(WorkbenchContext)
+  const entry = useMemo(() => parseStandInEntry(props.contentRoute), [props.contentRoute])
   if (
     cloud?.isConnected &&
     cloud.user?.id === props.user.id &&
     props.user.id !== LOCAL_USER.id &&
     props.services.personalAssistantAccountApi
   ) {
+    if (entry.kind === 'message') {
+      return (
+        <AssistantMessageFocus
+          key={JSON.stringify([cloud.apiBaseUrl, props.user.id, props.contentRoute])}
+          entry={entry}
+          userId={Number(props.user.id)}
+          api={props.services.standInApi}
+          active={props.active}
+        />
+      )
+    }
     const key = JSON.stringify([cloud.apiBaseUrl, props.user.id])
     const available = availableStandInDevices(props.devices)
     return (

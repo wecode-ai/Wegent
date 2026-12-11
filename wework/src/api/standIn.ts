@@ -751,6 +751,20 @@ export interface StandInExecutorApi {
     roleId: string,
     route: StandInDelegationRoute | null
   ): Promise<PersonalStandInSettings>
+  readAssistantMessage(
+    deviceId: string,
+    target: {
+      userId: number
+      roleId: string
+      clientMessageId: string
+      conversationScope: 'collaboration' | null
+    }
+  ): Promise<{
+    taskId: string
+    threadId: string
+    assistantTitle: string
+    message: import('@wegent/chat-core/runtime').NormalizedRuntimeMessage
+  }>
   readTask(
     deviceId: string,
     taskId: string,
@@ -1239,6 +1253,8 @@ export function createStandInExecutorApi(
       publishPersonalStandIn(saved)
       return saved
     },
+    readAssistantMessage: (deviceId, target) =>
+      request('runtime.stand_in.assistant_message.get', target, deviceId),
     readTask: async (deviceId, taskId, options) => {
       try {
         const result = await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(

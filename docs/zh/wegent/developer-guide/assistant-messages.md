@@ -23,3 +23,31 @@ curl -X POST 'http://localhost:8000/api/v1/assistant-messages' \
 ## 验证
 
 桌面检查点 `stand-in-assistant-messages` 使用真实 Electron、后端、MySQL、Socket、Executor 和 Codex，仅模拟模型服务。覆盖执行服务重启后的交付、无需刷新展示、换行与链接、幂等重试、重新加载历史及后续请求包含纪要。该检查点注册在桌面 CI 的 cloud 分片中。
+
+## 消息直达链接
+
+发送响应的 `messageUrl` 是可点击的 Wework scheme，例如：
+
+`wework://assistant-messages/1/device-1/%40primary/personal/message-meeting-20261211-001`
+
+链接包含用户、设备、助理角色、会话范围和调用方消息 ID，不包含密钥。默认助理角色为 `@primary`，会话范围为 `personal` 或 `collaboration`；每个路径段都应进行 URL 编码。建议直接使用响应值，不自行拼接。
+
+点击后，Wework 在“我的助理”中显示原通知的定位视图，复用消息正文、换行、链接和定位高亮。该视图只展示目标通知，不表示完整的原生会话上下文；“返回此助理”进入对应助理继续工作。即使助理已切换会话，也按持久化收据定位原消息。已受理但尚未送达的消息可能暂时不可读，可以在送达后重试。读取仍要求登录对应账号和拥有设备访问权限，scheme 不能绕过权限检查。
+
+```mermaid
+sequenceDiagram
+    participant Link as 消息链接
+    participant UI as Wework 消息定位视图
+    participant Runtime as 原执行设备
+    participant Store as 收据索引
+    Link->>UI: 用户、设备、角色、范围、消息 ID
+    UI->>Runtime: 当前登录账号读取指定消息
+    Runtime->>Runtime: 校验账号与设备访问权限
+    Runtime->>Store: 按交付身份查询原任务、线程及消息
+    Store-->>Runtime: 持久化收据
+    Runtime->>Runtime: 校验原任务的所有者、角色和范围
+    Runtime-->>UI: 原消息
+    UI->>UI: 独立展示并定位，不写入最新会话缓存
+```
+
+定位不遍历历史页，也不会启动模型或原生会话。账号切换、消息删除及设备不可用只影响此消息视图。

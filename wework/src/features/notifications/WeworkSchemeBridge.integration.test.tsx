@@ -11,7 +11,12 @@ import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { createWeworkSchemeService } from './weworkSchemeService'
 import i18n from '@/i18n'
 import { openWeworkScheme } from './schemeEvents'
-import { parseWeworkScheme, weworkInteractionScheme } from './scheme'
+import {
+  parseWeworkScheme,
+  weworkInteractionScheme,
+  weworkAssistantMessageScheme,
+  weworkDestinationRoute,
+} from './scheme'
 import {
   CloudConnectionContext,
   type CloudConnectionContextValue,
@@ -541,4 +546,30 @@ test('a connectivity change during an assistant task lookup opens the exact loca
   expect(screen.getByTestId('active-route')).toHaveTextContent(
     '/runtime-tasks?deviceId=device-1&taskId=' + taskId
   )
+})
+
+test('assistant message links preserve exact identity and reject malformed external input', () => {
+  const target = {
+    userId: 7,
+    deviceId: 'device-1',
+    roleId: '@primary',
+    scope: 'personal' as const,
+    clientMessageId: '..',
+  }
+  const link = weworkAssistantMessageScheme(target)
+  const destination = parseWeworkScheme(link)
+  expect(destination).toEqual({ kind: 'assistant-message', ...target })
+  if (destination?.kind !== 'assistant-message') throw new Error('Expected assistant message')
+  const first = weworkDestinationRoute(destination, 'first')
+  const next = weworkDestinationRoute(destination, 'next')
+  expect(first).not.toBe(next)
+  expect(new URLSearchParams(first.split('?')[1]).get('assistantMessageId')).toBe('..')
+  for (const invalid of [
+    link + '?userId=8',
+    link + '/extra',
+    link.replace('/7/', '/9007199254740992/'),
+    link.replace('message-..', 'message-%00'),
+  ]) {
+    expect(parseWeworkScheme(invalid)).toBeNull()
+  }
 })

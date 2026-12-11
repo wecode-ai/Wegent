@@ -52,6 +52,7 @@ pub(crate) const TASK_METHODS: &[&str] = &[
 
 // Validate scoped grants again on the receiving installation.
 const STAND_IN_OWNER_METHODS: &[&str] = &[
+    "runtime.stand_in.assistant_message.get",
     "runtime.stand_in.personal.get",
     "runtime.stand_in.personal.save",
     "runtime.stand_in.personal.lifecycle",
@@ -241,6 +242,7 @@ mod tests {
         let access = RemoteTaskAccess::new(home.path().join("remote-task-access.json"));
         let scope = Some("stand-in-owner");
         for method in [
+            "runtime.stand_in.assistant_message.get",
             "runtime.stand_in.conversation",
             "runtime.stand_in.personal.save",
             "runtime.stand_in.proposal.resolve",

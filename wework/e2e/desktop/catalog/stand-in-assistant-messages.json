@@ -6,14 +6,33 @@
     "backend-rs/be-server/src/assistant_messages*.rs",
     "executor/src/runtime_work/handler/assistant*.rs",
     "executor/src/runtime_work/handler/stand_in_assistant_messages.rs",
-    "executor/crates/task-store/src/task_runtime/assistant_message*.rs"
+    "executor/crates/task-store/src/task_runtime/assistant_message*.rs",
+    "wework/src/features/todo/AssistantMessageFocus.tsx",
+    "wework/src/features/todo/standInEntry.ts",
+    "wework/src/features/notifications/scheme.ts",
+    "wework/src/features/notifications/weworkSchemeService.ts"
   ],
   "resourceBudget": {
     "mode": "observe",
-    "mysqlStatements": { "expected": 1500, "max": 2500 },
-    "mysqlRowsExamined": { "expected": 1200, "max": 2400 },
-    "redisCommands": { "expected": 10000, "max": 18000 },
-    "reason": "Initial estimate for two native turns, two idempotent inbox writes and one renderer reload, including background sync; calibrate using the recorded real run."
+    "mysqlStatements": {
+      "expected": 1500,
+      "max": 2500
+    },
+    "mysqlRowsExamined": {
+      "expected": 1200,
+      "max": 2400
+    },
+    "redisCommands": {
+      "expected": 10000,
+      "max": 18000
+    },
+    "reason": "Initial estimate for two native turns, two idempotent inbox writes, three indexed message link reads and two renderer reloads, including background sync; calibrate using the recorded real run."
   },
-  "ci": { "cloud": { "order": 43550, "shard": 4, "position": 8500 } }
+  "ci": {
+    "cloud": {
+      "order": 43550,
+      "shard": 4,
+      "position": 8500
+    }
+  }
 }

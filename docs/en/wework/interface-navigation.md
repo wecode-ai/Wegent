@@ -276,3 +276,5 @@ Link an existing task: **Collaboration → Issue details → My tasks → Link e
 Create a child from a comment: **Collaboration → Issue details → top-level comment action row → Create child Issue beside Reply**. Thread replies retain their own action. Under an assistant reply, choose **Copy** to copy the original Markdown for another task, conversation, or AI agent. See [Create child Issues from comments](./projects.md#comment-child-issues) for availability and steps.
 
 Choose **Share as issue** above the task composer, or select text in the conversation and choose **Share with others**. Use **Add attachment** or **+** at the left of the attachment row to upload files, use the arrows to browse attachments, or open **More settings** on the left side of the dialog footer. See [conversation sharing](./tasks.md#share-conversation-as-issue).
+
+Wework message link in an external notification → My assistants focused message view; see [Open an assistant message from a notification](./personal-stand-in.md#assistant-message-links).

@@ -23,7 +23,8 @@ const CHAT =
   '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
 const START = 'ASSISTANT_MESSAGES_INITIALIZE'
 const FOLLOWUP = '请根据刚收到的会议纪要，说出验收暗号、负责人和截止时间。'
-const NOTE = '会议纪要：验收暗号为蓝鲸742\n负责人：小林\n截止时间：周五\n[查看细节](https://example.com/meeting-minutes)'
+const NOTE =
+  '会议纪要：验收暗号为蓝鲸742\n负责人：小林\n截止时间：周五\n[查看细节](https://example.com/meeting-minutes)'
 const NOTE_BODY = `${CHAT} [data-testid="assistant-message-content"]:has(a[href="https://example.com/meeting-minutes"])`
 const ANSWER = '验收暗号蓝鲸742；负责人小林；周五前完成。'
 
@@ -137,8 +138,15 @@ export function createDesktopScenario({
         })
       try {
         const accepted = await post()
-        await control.command('waitFor', NOTE_BODY, { text: '蓝鲸742', timeoutMs: modelResponseTimeoutMs })
-        assert.equal(await control.command('getElementCount', `${NOTE_BODY} br`), '3', 'Notification preserves all three newlines')
+        await control.command('waitFor', NOTE_BODY, {
+          text: '蓝鲸742',
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.equal(
+          await control.command('getElementCount', `${NOTE_BODY} br`),
+          '3',
+          'Notification preserves all three newlines'
+        )
         await captureScreenshot(control, 'assistant-message-02-note-visible.png')
         const repeated = await post()
         assert.equal(
@@ -152,7 +160,11 @@ export function createDesktopScenario({
         })
         await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
         await control.command('waitFor', NOTE_BODY, { text: '蓝鲸742' })
-        assert.equal(await control.command('getElementCount', `${NOTE_BODY} br`), '3', 'History preserves all three newlines')
+        assert.equal(
+          await control.command('getElementCount', `${NOTE_BODY} br`),
+          '3',
+          'History preserves all three newlines'
+        )
         await captureScreenshot(control, 'assistant-message-03-note-after-reload.png')
         const transcript = await remote.call('runtime.tasks.transcript', {
           taskId,
@@ -171,6 +183,29 @@ export function createDesktopScenario({
         await control.command('waitFor', CHAT, { text: ANSWER, timeoutMs: modelResponseTimeoutMs })
         assert.equal(contextObserved, true)
         await captureScreenshot(control, 'assistant-message-04-followup-context.png')
+        assert.ok(accepted.messageUrl.startsWith('wework://assistant-messages/'))
+        assert.equal(repeated.messageUrl, accepted.messageUrl)
+        const focused =
+          '[data-workspace-tab-content][aria-hidden="false"] [data-testid="assistant-message-focus"]'
+        await control.command('openWeworkScheme', 'body', { value: accepted.messageUrl })
+        await control.command('waitFor', focused, { text: '蓝鲸742', timeoutMs: uiTimeoutMs })
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            focused + ' [data-testid="assistant-message-content"]'
+          ),
+          '1'
+        )
+        await captureScreenshot(control, 'assistant-message-05-scheme-target.png')
+        await reloadMainWindow(control)
+        await control.command('waitFor', focused, { text: '蓝鲸742', timeoutMs: uiTimeoutMs })
+        await control.command('openWeworkScheme', 'body', { value: accepted.messageUrl })
+        await control.command('waitFor', focused, { text: '蓝鲸742', timeoutMs: uiTimeoutMs })
+        await control.command(
+          'clickWhenEnabled',
+          focused + ' [data-testid="assistant-message-return"]'
+        )
+        await control.command('waitFor', CHAT, { text: ANSWER, timeoutMs: uiTimeoutMs })
         await writeFile(
           join(resultDir, 'assistant-message-evidence.json'),
           JSON.stringify(

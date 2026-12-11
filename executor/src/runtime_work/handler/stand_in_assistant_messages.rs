@@ -6,6 +6,71 @@ use sha2::{Digest, Sha256};
 use super::*;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn read_stand_in_assistant_message(
+        &self,
+        payload: Value,
+    ) -> Result<Value, AppIpcError> {
+        let user = super::runtime_owner::runtime_user(&payload)?;
+        let connection = self
+            .verified_grant_connection()
+            .await?
+            .filter(|connection| connection.authenticated_user_id == Some(user))
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "permission_denied",
+                    "Assistant message owner does not match the connected account",
+                )
+            })?;
+        let role = payload["roleId"].as_str();
+        let client = required_client_message_id(&payload)?;
+        let identity = super::stand_in_conversations::scoped_conversation_task_id(
+            user,
+            role,
+            &payload["conversationScope"],
+        )?;
+        let backend = connection.backend_url;
+        // This is the same durable delivery identity used when accepting the notification.
+        let scope = json!([backend, identity, Value::Null]).to_string();
+        let store = self
+            .issue_store_pool
+            .open(&self.task_store_path)
+            .map_err(super::stand_in::settings_error)?;
+        let mut receipt = store
+            .assistant_delivery_receipt(user, &scope, &client)
+            .map_err(super::stand_in::settings_error)?
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "assistant_message_not_found",
+                    "Assistant message has not been delivered or is no longer available",
+                )
+            })?;
+        let task = receipt["taskId"].as_str().ok_or_else(|| {
+            AppIpcError::new(
+                "conversation_not_found",
+                "Assistant conversation is not available",
+            )
+        })?;
+        let link = self
+            .store
+            .get_task_summary(task)
+            .filter(|link| !self.archived_link_is_deleted(link))
+            .ok_or_else(|| {
+                AppIpcError::new(
+                    "conversation_not_found",
+                    "Assistant conversation is not available",
+                )
+            })?;
+        validate_assistant_link(&link, user, role)?;
+        if link.runtime_handle["origin"]["conversationScope"] != payload["conversationScope"] {
+            return Err(AppIpcError::new(
+                "permission_denied",
+                "Assistant conversation scope does not match",
+            ));
+        }
+        receipt["assistantTitle"] = json!(link.title);
+        Ok(receipt)
+    }
+
     pub(super) async fn stand_in_assistant_message(
         &self,
         payload: Value,
