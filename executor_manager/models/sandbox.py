@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Dict, List, Optional
 
+WORKSPACE_RESTORE_PENDING = "workspace_restore_pending"
+
 
 class SandboxStatus(str, Enum):
     """Sandbox lifecycle states (following K8s Pod status pattern).
@@ -305,6 +307,21 @@ class Sandbox:
     def set_terminated(self) -> None:
         """Mark sandbox as terminated."""
         self.status = SandboxStatus.TERMINATED
+
+    @property
+    def is_restore_only_record(self) -> bool:
+        return self.is_restore_only_state(
+            self.status, self.cleanup_container_removed, self.metadata
+        )
+
+    @staticmethod
+    def is_restore_only_state(
+        status: str | None, container_removed: bool, metadata: dict
+    ) -> bool:
+        return bool(metadata.get(WORKSPACE_RESTORE_PENDING)) and (
+            status == SandboxStatus.TERMINATED
+            or (status == SandboxStatus.TERMINATING and container_removed)
+        )
 
     def touch(self) -> None:
         """Update last activity timestamp."""
