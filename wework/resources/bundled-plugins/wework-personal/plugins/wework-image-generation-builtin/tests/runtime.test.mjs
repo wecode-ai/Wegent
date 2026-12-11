@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { deflateSync } from 'node:zlib'
+import { exampleConfig, resolveProvider } from '../mcp/config.mjs'
 import { inspectTransparency } from '../mcp/transparency.mjs'
 
 const PLUGIN = fileURLToPath(new URL('../', import.meta.url))
@@ -707,6 +708,36 @@ test(
     assert.deepEqual(bodies[2].image, [dataUrl(RED), dataUrl(BLUE)])
   }
 )
+
+test('MiniMax H3 generates once and rejects unsupported operations before billing', async t => {
+  const profile = exampleConfig.providers['minimax-h3']
+  const f = await fixture(t, {
+    adapter: profile.adapter,
+    provider: { model: profile.model, defaults: profile.defaults },
+  })
+  const resolved = await resolveProvider({
+    default_provider: 'test',
+    providers: { test: { ...profile, auth: 'none', timeout_seconds: 180 } },
+  })
+  assert.equal(resolved.timeout_seconds, 600)
+
+  const generated = await f.client.call('generate_image', f.args({ options: { n: 2 } }))
+  assert.equal(generated.status, 'completed')
+  await saved(generated, RED, f.output)
+  assert.equal(f.requests[0].path, '/v1/images/generations')
+  assert.deepEqual(JSON.parse(f.requests[0].body), { model: profile.model, prompt: PROMPT, n: 2 })
+
+  const edited = await f.client.call('edit_image', f.args({ images: f.originals }))
+  assert.equal(edited.error.code, 'unsupported_operation')
+  const excess = await f.client.call('generate_image', f.args({ options: { n: 11 } }))
+  assert.equal(excess.error.code, 'invalid_request')
+  assert.equal(f.requests.length, 1)
+
+  f.respond(() => [503, {}])
+  const failed = await f.client.call('generate_image', f.args())
+  assert.equal(failed.error.code, 'generation_http_error')
+  assert.equal(f.requests.length, 2)
+})
 
 test(
   'Custom JSON mappings preserve input types and normalize nested image results',
