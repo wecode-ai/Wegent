@@ -2082,7 +2082,10 @@ export function createRuntimeWorkApiFromIpc(
 
   const requestLocalSidebarMutation = async (
     method: string,
-    data: RuntimeRemoteProjectsSyncRequest | RuntimeProjectActivateRequest,
+    data:
+      | RuntimeRemoteProjectsSyncRequest
+      | RuntimeProjectActivateRequest
+      | RuntimeProjectPinRequest,
     sidebarOptions?: LocalRuntimeSidebarOptions
   ): Promise<RuntimeSidebarMutationResponse> => {
     const identity = sidebarOptions?.localSidebarIdentity
