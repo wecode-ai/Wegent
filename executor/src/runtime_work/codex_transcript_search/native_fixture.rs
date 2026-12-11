@@ -880,6 +880,7 @@ done
             full_content: true,
             bounded_items: false,
             prefer_rollout_history: false,
+            include_context_usage: false,
         },
     )
     .await
@@ -899,6 +900,7 @@ done
             full_content: false,
             bounded_items: true,
             prefer_rollout_history: false,
+            include_context_usage: false,
         },
     )
     .await

@@ -22,6 +22,34 @@ export {
 } from '@wegent/chat-core/runtime-device-identity'
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
+const deviceAliasIndexes = new WeakMap<DeviceInfo[], ReadonlyMap<string, number | null>>()
+
+export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
+  const existing = deviceAliasIndexes.get(devices)
+  if (existing) return existing
+
+  const index = new Map<string, number | null>()
+  devices.forEach((device, position) => {
+    for (const alias of getWorkbenchDeviceIds(device)) {
+      const previous = index.get(alias)
+      index.set(alias, previous === undefined || previous === position ? position : null)
+    }
+  })
+  deviceAliasIndexes.set(devices, index)
+  return index
+}
+
+/** For metadata-only updates that preserve every device's identity and list position. */
+export function mapWorkbenchDeviceMetadata(
+  devices: DeviceInfo[],
+  update: (device: DeviceInfo) => DeviceInfo
+) {
+  const next = devices.map(update)
+  const index = deviceAliasIndexes.get(devices)
+  if (index) deviceAliasIndexes.set(next, index)
+  return next
+}
+
 /** Logical alias used by CLI open and local IPC routing before the real executor id is known. */
 export const LOCAL_WORKBENCH_DEVICE_ALIAS = 'local-device'
 

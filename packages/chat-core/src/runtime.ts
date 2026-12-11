@@ -190,6 +190,7 @@ export interface RuntimeTranscriptRequest extends RuntimeTaskAddress {
   includeFullContent?: boolean;
   conversationContextOnly?: boolean;
   navigationOnly?: boolean;
+  interactionHistoryOnly?: boolean;
 }
 
 export interface RuntimeTranscriptSearchRequest extends RuntimeTaskAddress {

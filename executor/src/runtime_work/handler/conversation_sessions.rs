@@ -1,8 +1,13 @@
 //! Session boundaries reuse Runtime history readers, native events and send admission.
 use super::*;
 use crate::runtime_work::conversation_sessions as sessions;
+use crate::runtime_work::store::segment_retention::ClosedRolloutMeasurement;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
+
+pub(super) const AUTOMATIC_SEGMENT_FROM: &str = "automaticConversationSegmentFrom";
+pub(super) const SEGMENT_CONTEXT: &str = "wework.conversation-segment";
+const ROTATE_AT_BYTES: u64 = 16 * 1024 * 1024;
 
 const CURSOR_PREFIX: &str = "wework-session:v1:";
 
@@ -85,13 +90,7 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         if self.is_busy_local_task(&link.local_task_id)
-            || link.running
-            || link
-                .interaction_status
-                .as_deref()
-                .is_some_and(|value| !value.is_empty())
-            || link.goal_status.as_deref() == Some("active")
-            || link.status == "archived"
+            || !Self::conversation_session_can_close(link)
             || request_user_input_response(payload).is_some()
             || super::tasks::retry_source_turn_id(payload).is_some()
         {
@@ -101,6 +100,185 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         Ok(true)
+    }
+
+    fn conversation_session_can_close(link: &RuntimeTaskLink) -> bool {
+        !link.running
+            && !super::stand_in_subagents::has_pending_native_children(link)
+            && link.interaction_status.as_deref().is_none_or(str::is_empty)
+            && link.goal_status.as_deref() != Some("active")
+            && link.status != "archived"
+    }
+
+    pub(super) fn automatic_segment_boundary(
+        &self,
+        link: &RuntimeTaskLink,
+        payload: &Value,
+        over_capacity: bool,
+    ) -> Option<String> {
+        let thread = link.thread_id.as_ref()?;
+        if !sessions::is_identity_conversation(link)
+            || (!sessions::has_rollout_boundary(link)
+                && !(over_capacity
+                    && self
+                        .store
+                        .active_segment_bytes(&link.local_task_id, thread)
+                        .unwrap_or(0)
+                        > 0))
+            || request_user_input_response(payload).is_some()
+            || super::tasks::retry_source_turn_id(payload).is_some()
+            || !Self::conversation_session_can_close(link)
+            || self.is_busy_for_message_sequence(&link.local_task_id)
+        {
+            return None;
+        }
+        Some(thread.clone())
+    }
+
+    pub(super) fn observe_conversation_rollout(
+        &self,
+        task: &str,
+        thread: &str,
+        request: &ExecutionRequest,
+    ) {
+        let observe = self
+            .store
+            .read_loaded_task(task, |link| {
+                sessions::is_identity_conversation(link)
+                    && link.thread_id.as_deref() == Some(thread)
+            })
+            .unwrap_or(false);
+        if !observe {
+            return;
+        }
+        let Ok(permit) = Arc::clone(&self.history_measurement_slots).try_acquire_owned() else {
+            self.store.defer_segment_measurement(task, thread);
+            return;
+        };
+        let explicit_home = crate::agents::instance_home::request_home(request);
+        let home = explicit_home
+            .clone()
+            .unwrap_or_else(crate::agents::wework_codex_home);
+        let state_home = explicit_home
+            .unwrap_or_else(|| super::super::native_transcript::codex_state_home(&home));
+        let thread = thread.to_owned();
+        let task = task.to_owned();
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let threshold = env::var("WEWORK_E2E_ASSISTANT_SEGMENT_BYTES")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|value| *value != 0)
+                .unwrap_or(ROTATE_AT_BYTES);
+            match super::history_inventory::thread_rollout_bytes(
+                &home,
+                &state_home.join("state_5.sqlite"),
+                &thread,
+            ) {
+                Ok(Some(bytes)) => {
+                    store.observe_active_segment(&task, &thread, bytes);
+                    let needs_boundary = |link: &RuntimeTaskLink| {
+                        link.thread_id.as_deref() == Some(thread.as_str())
+                            && !sessions::has_rollout_boundary(link)
+                    };
+                    if bytes < threshold
+                        || store.read_loaded_task(&task, needs_boundary) != Some(true)
+                    {
+                        return;
+                    }
+                    let result = store.try_update_task_when(&task, needs_boundary, |link| {
+                        link.runtime_handle[sessions::ROLLOUT_OBSERVATION] =
+                            json!({"threadId":thread,"bytes":bytes});
+                    });
+                    if let Err(error) = result {
+                        store.defer_segment_measurement(&task, &thread);
+                        log_executor_event(
+                            "assistant rollout observation failed",
+                            &[("task_id", task), ("error", error.to_string())],
+                        );
+                    }
+                }
+                Ok(None) => store.defer_segment_measurement(&task, &thread),
+                Err(error) => {
+                    store.defer_segment_measurement(&task, &thread);
+                    log_executor_event(
+                        "assistant rollout measurement deferred",
+                        &[("task_id", task), ("error", error.to_string())],
+                    );
+                }
+            }
+        });
+    }
+
+    pub(super) fn recover_segment_measurements(
+        &self,
+        cursor: &mut Option<String>,
+        closed_cursor: &mut Option<ClosedRolloutMeasurement>,
+    ) {
+        let closed = self
+            .store
+            .pending_closed_rollout_measurements(closed_cursor.as_ref(), 2);
+        if closed.is_empty() {
+            *closed_cursor = None;
+        }
+        let mut active_slots = 4;
+        for measurement in closed {
+            let Ok(permit) = Arc::clone(&self.history_measurement_slots).try_acquire_owned() else {
+                break;
+            };
+            *closed_cursor = Some(measurement.clone());
+            active_slots -= 1;
+            let handler = self.clone();
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let result = handler.measure_closed_rollout(&measurement);
+                if let Err(error) = result {
+                    log_executor_event(
+                        "closed assistant rollout measurement deferred",
+                        &[
+                            ("task_id", measurement.task_id),
+                            ("thread_id", measurement.thread_id),
+                            ("error", error),
+                        ],
+                    );
+                }
+            });
+        }
+        let candidates = self
+            .store
+            .pending_segment_measurements(cursor.as_deref(), active_slots);
+        for (task, thread) in &candidates {
+            if let Some(request) = self
+                .store
+                .read_loaded_task(task, runtime_event_request_from_link)
+            {
+                self.observe_conversation_rollout(task, thread, &request);
+            }
+        }
+        *cursor = candidates.last().map(|(task, _)| task.clone());
+    }
+
+    fn measure_closed_rollout(&self, measurement: &ClosedRolloutMeasurement) -> Result<(), String> {
+        let home = Path::new(&measurement.native_home);
+        let client = self.conversation_history_client_at(home)?;
+        let state_home = if client.has_dedicated_home() {
+            home.to_owned()
+        } else {
+            super::super::native_transcript::codex_state_home(home)
+        };
+        let bytes = super::history_inventory::thread_rollout_bytes(
+            home,
+            &state_home.join("state_5.sqlite"),
+            &measurement.thread_id,
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(bytes) = bytes {
+            self.store
+                .observe_closed_rollout(measurement, bytes)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 
     pub(super) fn read_transcript(
@@ -224,6 +402,53 @@ impl RuntimeWorkRpcHandler {
         Ok(response)
     }
 
+    pub(super) fn conversation_history_client(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<CodexAppServerClient, String> {
+        let Some(home) = link.runtime_handle[sessions::SEGMENT_NATIVE_HOME]
+            .as_str()
+            .map(Path::new)
+            .filter(|_| sessions::is_identity_conversation(link))
+        else {
+            return self
+                .codex_app_server
+                .for_request(&runtime_event_request_from_link(link));
+        };
+        self.conversation_history_client_at(home)
+    }
+
+    pub(super) fn conversation_history_client_at(
+        &self,
+        home: &Path,
+    ) -> Result<CodexAppServerClient, String> {
+        if home == crate::agents::wework_codex_home() {
+            return Ok(self.codex_app_server.clone());
+        }
+        let root = wegent_runtime_config::home::workbench_root()?;
+        let relative = home
+            .strip_prefix(root)
+            .map_err(|_| "Assistant history belongs to an unavailable Codex Home")?;
+        if !relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+            || !(relative.starts_with("agents") || relative.starts_with("personal-teams"))
+        {
+            return Err("Assistant history has an invalid Codex Home".into());
+        }
+        self.codex_app_server.for_home(home.to_owned())
+    }
+
+    pub(super) fn conversation_contains_thread(&self, task: &str, thread: &str) -> bool {
+        self.store
+            .read_task(task, |link| {
+                sessions::is_identity_conversation(link)
+                    && (link.thread_id.as_deref() == Some(thread)
+                        || sessions::is_closed_thread(link, thread))
+            })
+            .unwrap_or(false)
+    }
+
     async fn read_session_page(
         &self,
         mut payload: Value,
@@ -242,7 +467,12 @@ impl RuntimeWorkRpcHandler {
                 historical.then(|| sessions::history_link(link, thread)),
             )
             .await?;
+        if !self.conversation_contains_thread(&link.local_task_id, thread) {
+            return Err(invalid_cursor());
+        }
         page["sessionThreadId"] = json!(thread);
+        page["historyPrunedThrough"] =
+            link.runtime_handle[sessions::HISTORY_PRUNED_THROUGH].clone();
         // Clients continue the logical task; message metadata still identifies its native execution.
         page["threadId"] = json!(link.thread_id);
         if historical {
@@ -265,19 +495,29 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         ids: &[String],
     ) -> Result<Value, AppIpcError> {
-        let mut result = json!({"messages":[],"turns":[],"turnNavigation":[]});
+        let mut result = json!({});
+        let mut messages = Vec::new();
+        let mut turns = Vec::new();
+        let mut navigation = Vec::new();
         for thread in ids {
-            let page = self
+            let mut page = self
                 .read_session_page(payload.clone(), link, thread)
                 .await?;
-            let mut merged = page.clone();
-            for key in ["messages", "turns", "turnNavigation"] {
-                let mut rows = result[key].as_array().cloned().unwrap_or_default();
-                rows.extend(page[key].as_array().cloned().unwrap_or_default());
-                merged[key] = json!(rows);
+            for (key, target) in [
+                ("messages", &mut messages),
+                ("turns", &mut turns),
+                ("turnNavigation", &mut navigation),
+            ] {
+                if let Some(rows) = page[key].as_array_mut() {
+                    target.append(rows);
+                }
             }
-            result = merged;
+            result = page;
         }
+        self.ensure_current_history_watermark(link)?;
+        result["messages"] = json!(messages);
+        result["turns"] = json!(turns);
+        result["turnNavigation"] = json!(navigation);
         Ok(result)
     }
 
@@ -286,7 +526,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         link: &RuntimeTaskLink,
     ) -> Result<Value, AppIpcError> {
-        let ids = sessions::thread_ids(link).map_err(|_| {
+        let closed = sessions::closed_sessions(link).map_err(|_| {
             AppIpcError::new(
                 "invalid_session_state",
                 "Conversation session history is invalid",
@@ -300,7 +540,20 @@ impl RuntimeWorkRpcHandler {
         let mut matches = Vec::new();
         let mut total = 0_u64;
         let mut capped = false;
-        for thread in ids.iter().rev() {
+        let mut historical = sessions::history_link_for_home(link, "", None);
+        let active = link
+            .thread_id
+            .as_deref()
+            .into_iter()
+            .map(|thread| (thread, None, false));
+        let segments = closed.iter().rev().map(|segment| {
+            (
+                segment.thread_id.as_str(),
+                segment.native_home.as_deref(),
+                true,
+            )
+        });
+        for (thread, home, is_historical) in active.chain(segments) {
             if matches.len() == limit {
                 capped = true;
                 break;
@@ -308,7 +561,16 @@ impl RuntimeWorkRpcHandler {
             let mut request = payload.clone();
             request["threadId"] = json!(thread);
             request["limit"] = json!(limit - matches.len());
-            let result = self.search_thread_transcript(request).await?;
+            let native_link = if is_historical {
+                historical.thread_id = Some(thread.into());
+                historical.runtime_handle[sessions::SEGMENT_NATIVE_HOME] = json!(home);
+                &historical
+            } else {
+                link
+            };
+            let result = self
+                .search_thread_transcript(&request, Some(native_link))
+                .await?;
             total += result["totalMatches"].as_u64().unwrap_or(0);
             capped |= result["isCapped"] == true;
             for mut entry in result["matches"].as_array().cloned().unwrap_or_default() {
@@ -324,6 +586,21 @@ impl RuntimeWorkRpcHandler {
                 matches.push(entry);
             }
         }
+        self.ensure_current_history_watermark(link)?;
         Ok(json!({"success":true,"totalMatches":total,"isCapped":capped,"matches":matches}))
+    }
+
+    fn ensure_current_history_watermark(&self, link: &RuntimeTaskLink) -> Result<(), AppIpcError> {
+        let pruned_through = &link.runtime_handle[sessions::HISTORY_PRUNED_THROUGH];
+        if !self
+            .store
+            .read_task(&link.local_task_id, |current| {
+                &current.runtime_handle[sessions::HISTORY_PRUNED_THROUGH] == pruned_through
+            })
+            .unwrap_or(false)
+        {
+            return Err(invalid_cursor());
+        }
+        Ok(())
     }
 }
