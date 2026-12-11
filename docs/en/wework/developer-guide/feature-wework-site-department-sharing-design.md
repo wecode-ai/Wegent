@@ -1,0 +1,15 @@
+---
+sidebar_position: 26
+---
+
+# Department sharing for site access
+
+The access dialog keeps its four scopes. In **Applications → Sites → Site row … → Access permissions**, select the fourth option and search for members in the same dialog. When the department directory is available, you can also select departments. Remove a selection using its tag. Select at least one target to save, or switch to Project members only. Department grants include all subdepartments and future members.
+
+Department grants store Wegent namespace IDs. The gateway checks active approved membership across the entire department subtree. Members who join later receive access automatically. Individually selected usernames retain their own grant. Individual and department grants apply independently. Removing one grant leaves any other applicable grant in effect. Department grants authorize site visits. The site owner and collaborators retain their management permissions.
+
+Sites Platform commits the policy revision, active production snapshot update, idempotency receipt, and audit in one MySQL transaction. Preview and historical deployments keep their own snapshots and resolve the membership of referenced departments live. The ingress positive cache expires after 30 seconds. New department grants require directory validation. Visits that depend on a department grant fail if the directory is unavailable.
+
+## Local verification
+
+Point the Wegent Backend's SITES_API_BASE_URL at local Sites Platform. Point the Platform's SITES_DIRECTORY_BACKEND_URL at the local Wegent Rust gateway. Set the same dedicated SITES_DIRECTORY_TOKEN on both services and use HTTPS for shared environments. Use an isolated test site to check multiple department selections, individual picks, mixed saves and reopening, the empty selection hint, resizing and keyboard navigation. Use the real gateway and MySQL to verify membership changes, multilevel inheritance and exclusion of departments that only share a name prefix, directory outages, legacy-client protection, and stale revisions. Check revocation for a cached visitor after the ingress cache expires.

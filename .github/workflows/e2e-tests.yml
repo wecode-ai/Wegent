@@ -1081,6 +1081,11 @@ jobs:
           WEGENT_HYBRID_STATE_FILE: ${{ github.workspace }}/backend/backend-hybrid.state
           RUST_LOG: info,brz_http_gateway::proxy=debug,brz_http_server::hyper::runtime=debug
         run: |
+          if [[ "${{ matrix.shardIndex }}" == "1" ]]; then
+            export SITES_DIRECTORY_TOKEN="$(node -p 'require("node:crypto").randomBytes(32).toString("hex")')"
+            echo "::add-mask::$SITES_DIRECTORY_TOKEN"
+            echo "SITES_DIRECTORY_TOKEN=$SITES_DIRECTORY_TOKEN" >> "$GITHUB_ENV"
+          fi
           # Exercise native video completion in the API suite without starting embedded Python Celery.
           cat > "$GITHUB_WORKSPACE/.ci-artifacts/wegent-video-e2e-backend" <<'RUST_E2E'
           #!/usr/bin/env bash
@@ -1483,6 +1488,8 @@ jobs:
             2>&1 | tee "$E2E_REPORT_DIR/team-detail.log"
           uv run --no-sync python tests/e2e/public_model_write_auth.py \
             2>&1 | tee "$E2E_REPORT_DIR/public-model-auth.log"
+          uv run --no-sync python tests/e2e/sites_department_gateway.py \
+            2>&1 | tee "$E2E_REPORT_DIR/sites-department.log"
 
       - name: Upload Python gateway API E2E reports
         if: always() && matrix.shardIndex == 1

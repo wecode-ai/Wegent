@@ -4,6 +4,7 @@
 
 """Schemas returned by the external Sites service."""
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -133,6 +134,9 @@ class SiteAccessPolicy(BaseModel):
     target: Literal["inner"]
     audience: SiteAccessAudience
     subjects: list[str]
+    department_ids: list[str] | None = None
+    department_names: dict[str, str] | None = None
+    department_sharing: bool | None = None
     revision_number: int = Field(ge=1)
     created_by: str
     created_at: datetime
@@ -145,25 +149,47 @@ class SiteAccessPolicyUpdateRequest(BaseModel):
 
     audience: SiteAccessAudience
     subjects: list[str] = Field(default_factory=list, max_length=1000)
+    department_ids: list[str] | None = Field(default=None, max_length=100)
+    expected_revision_number: int | None = Field(default=None, ge=1)
+
+    @field_validator("department_ids")
+    @classmethod
+    def normalize_departments(cls, ids: list[str] | None) -> list[str] | None:
+        if ids is None:
+            return None
+        if any(not re.fullmatch(r"[1-9][0-9]{0,18}", value) for value in ids):
+            raise ValueError("department_ids must contain positive namespace IDs")
+        if len(set(ids)) != len(ids):
+            raise ValueError("department_ids must be unique")
+        return sorted(ids)
 
     @field_validator("subjects")
     @classmethod
     def normalize_subjects(cls, subjects: list[str]) -> list[str]:
         normalized = [subject.strip() for subject in subjects]
-        if any(not subject or len(subject) > 255 for subject in normalized):
-            raise ValueError(
-                "subjects must contain non-empty values of at most 255 characters"
-            )
+        if any(
+            not re.fullmatch(r"[A-Za-z0-9._+-]{1,255}", subject)
+            for subject in normalized
+        ):
+            raise ValueError("subjects must contain valid site account names")
         if len(set(normalized)) != len(normalized):
             raise ValueError("subjects must be unique")
         return sorted(normalized)
 
     @model_validator(mode="after")
     def validate_audience_subjects(self) -> "SiteAccessPolicyUpdateRequest":
-        if self.audience == "custom" and not self.subjects:
-            raise ValueError("subjects are required for custom access")
-        if self.audience != "custom" and self.subjects:
-            raise ValueError("subjects are accepted only for custom access")
+        if self.audience == "custom" and not (self.subjects or self.department_ids):
+            raise ValueError(
+                "subjects or department_ids are required for custom access"
+            )
+        if self.audience != "custom" and (self.subjects or self.department_ids):
+            raise ValueError(
+                "subjects and department_ids are accepted only for custom access"
+            )
+        if self.department_ids is not None and self.expected_revision_number is None:
+            raise ValueError(
+                "expected_revision_number is required for department access"
+            )
         return self
 
 

@@ -264,6 +264,7 @@ def search_groups(
     user_id: int | None = None,
     user_role: str | None = None,
     include_organization: bool = False,
+    include_member_counts: bool = True,
 ) -> tuple[list[GroupResponse], int]:
     """
     Search accessible groups by name or display_name.
@@ -302,11 +303,8 @@ def search_groups(
         role_map = {name: role for name, role in member_data}
         if include_organization and user_role == "admin":
             organization_names = (
-                db.query(Namespace.name)
-                .filter(
-                    Namespace.level == GroupLevel.organization.value,
-                    Namespace.is_active.is_(True),
-                )
+                query.with_entities(Namespace.name)
+                .filter(Namespace.level == GroupLevel.organization.value)
                 .all()
             )
             for (name,) in organization_names:
@@ -323,8 +321,9 @@ def search_groups(
     member_counts = {}
     if user_id is None:
         role_map = {}
-    for group in groups:
-        member_counts[group.name] = get_group_member_count(db, group.name)
+    if include_member_counts:
+        for group in groups:
+            member_counts[group.name] = get_group_member_count(db, group.name)
 
     result = []
     for group in groups:

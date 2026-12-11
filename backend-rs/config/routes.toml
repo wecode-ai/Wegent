@@ -630,6 +630,10 @@ path = "/api/users/me/mcps/providers/:provider_id/services"
 methods = ["GET"]
 path = "/api/sites/app-types"
 
+[[routes]]
+methods = ["POST"]
+path = "/api/internal/sites/department-membership"
+
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/skill-market/search"

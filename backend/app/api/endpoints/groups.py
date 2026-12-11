@@ -74,6 +74,7 @@ def search_groups_endpoint(
         False,
         description="Include organization-level namespaces accessible to the user",
     ),
+    include_member_counts: bool = Query(True),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -94,6 +95,7 @@ def search_groups_endpoint(
         user_id=current_user.id,
         user_role=current_user.role,
         include_organization=include_organization,
+        include_member_counts=include_member_counts,
     )
     return GroupListResponse(total=total, items=groups)
 

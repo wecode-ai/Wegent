@@ -1,37 +1,21 @@
 import type { Site, SiteAccessAudience, SitesApi } from '@/api/sites'
+import { ApiError } from '@/api/http'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createRequestId } from '@/lib/request-id'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Radio, RadioGroup } from '@wegent/collaboration/controls/RadioGroup'
-import { Textarea as ControlTextarea } from '@wegent/collaboration/controls/Textarea'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Loader2, X } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore } from 'react'
+import type { PluginAccessTarget } from '@/types/api'
 import { useSiteDialogScope } from './useSiteDialogScope'
+import { SiteAccessTargetPicker } from './SiteAccessTargetPicker'
 
 interface SiteAccessDialogProps {
   api: SitesApi
   site: Site
   onClose: () => void
-}
-
-const SUBJECT_PATTERN = /^[A-Za-z0-9._+-]+$/
-
-function parseSubjects(value: string): string[] | null {
-  const subjects = value
-    .split(/[,\n]+/)
-    .map(subject => subject.trim())
-    .filter(Boolean)
-  if (
-    subjects.length === 0 ||
-    subjects.length > 1000 ||
-    subjects.some(subject => subject.length > 255 || !SUBJECT_PATTERN.test(subject)) ||
-    new Set(subjects).size !== subjects.length
-  ) {
-    return null
-  }
-  return [...subjects].sort()
 }
 
 export function SiteAccessDialog(props: SiteAccessDialogProps) {
@@ -50,17 +34,31 @@ function SiteAccessDialogContent({
     createAsyncResource(site.siteid, () => api.getSiteAccess(site.siteid))
   )
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
-  const [draft, setDraft] = useState<{ audience: SiteAccessAudience; subjectsText: string } | null>(
-    null
-  )
-  const audience = draft?.audience ?? snapshot.data?.audience ?? 'all'
-  const subjectsText = draft?.subjectsText ?? snapshot.data?.subjects.join(', ') ?? ''
+  const [audienceDraft, setAudienceDraft] = useState<SiteAccessAudience | null>(null)
+  const [subjectsDraft, setSubjectsDraft] = useState<string[] | null>(null)
+  const [departmentDraft, setDepartmentDraft] = useState<Record<string, string> | null>(null)
+  const [conflict, setConflict] = useState(false)
+  const audience = audienceDraft ?? snapshot.data?.audience ?? 'all'
+  const subjects = subjectsDraft ?? snapshot.data?.subjects ?? []
+  const departmentSharing = snapshot.data?.department_sharing === true
+  const versionedPolicy = snapshot.data?.department_ids !== undefined || departmentSharing
+  const departments =
+    departmentDraft ??
+    Object.fromEntries(
+      (snapshot.data?.department_ids ?? []).map(id => [
+        id,
+        snapshot.data?.department_names?.[id] ?? id,
+      ])
+    )
+  const departmentCount = Object.keys(departments).length
+  const emptySelection = audience === 'custom' && !subjects.length && !departmentCount
   const loading = snapshot.status === 'idle' || snapshot.status === 'loading'
   const loadFailed = snapshot.status === 'error'
   const [saving, setSaving] = useState(false)
   const [actionError, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const operation = useRef(false)
+  const pendingWrite = useRef<{ signature: string; key: string } | null>(null)
   const close = () => {
     if (!operation.current) onClose()
   }
@@ -71,37 +69,98 @@ function SiteAccessDialogContent({
         ? snapshot.error.message || t('access_load_failed', '访问权限加载失败')
         : t('access_load_failed', '访问权限加载失败')
       : null)
-  const retryLoad = () => {
+  const resetDraft = () => {
+    setAudienceDraft(null)
+    setSubjectsDraft(null)
+    setDepartmentDraft(null)
+    pendingWrite.current = null
+  }
+  const retryLoad = async () => {
     setError(null)
     setSaved(false)
-    void resource.reload()
+    await resource.reload()
+    if (resource.getSnapshot().status === 'ready') {
+      resetDraft()
+      setConflict(false)
+    }
+  }
+  const editSelection = () => {
+    setSaved(false)
+    setError(null)
+  }
+  const selectTarget = (target: PluginAccessTarget) => {
+    if (target.entityType === 'user') {
+      if (subjects.includes(target.displayName)) return
+      if (!/^[A-Za-z0-9._+-]{1,255}$/.test(target.displayName)) {
+        setError(t('access_member_username_invalid', { name: target.displayName }))
+        return
+      }
+      if (subjects.length >= 1000) {
+        setError(t('access_member_limit'))
+        return
+      }
+      setSubjectsDraft([...subjects, target.displayName])
+    } else {
+      if (Object.hasOwn(departments, target.entityId)) return
+      if (departmentCount >= 100) {
+        setError(t('access_departments_limit'))
+        return
+      }
+      setDepartmentDraft({ ...departments, [target.entityId]: target.displayName })
+    }
+    editSelection()
+  }
+  const removeTarget = (type: PluginAccessTarget['entityType'], id: string) => {
+    if (type === 'user') {
+      setSubjectsDraft(subjects.filter(subject => subject !== id))
+    } else {
+      const next = { ...departments }
+      delete next[id]
+      setDepartmentDraft(next)
+    }
+    editSelection()
   }
 
   const save = async () => {
-    if (operation.current || loading || loadFailed) return
-    const subjects = audience === 'custom' ? parseSubjects(subjectsText) : []
-    if (audience === 'custom' && !subjects) {
-      setSaved(false)
-      setError(t('access_subjects_invalid', '请输入不重复的用户名，多个用户名使用逗号或换行分隔'))
+    if (operation.current || loading || loadFailed || conflict || emptySelection || !snapshot.data)
       return
-    }
+    const departmentIds = audience === 'custom' ? Object.keys(departments).sort() : []
     operation.current = true
     setSaving(true)
     setSaved(false)
     setError(null)
+    const input = {
+      audience,
+      subjects: audience === 'custom' ? [...subjects].sort() : [],
+      ...(versionedPolicy && {
+        department_ids: departmentIds,
+        expected_revision_number: snapshot.data.revision_number,
+      }),
+    }
+    const signature = JSON.stringify(input)
+    if (pendingWrite.current?.signature !== signature) {
+      pendingWrite.current = { signature, key: createRequestId('site-access') }
+    }
     try {
-      const policy = await api.updateSiteAccess(
-        site.siteid,
-        { audience, subjects: subjects ?? [] },
-        createRequestId('site-access')
-      )
+      const policy = await api.updateSiteAccess(site.siteid, input, pendingWrite.current.key)
       resource.update(() => policy)
-      setDraft(null)
+      resetDraft()
       setSaved(true)
     } catch (reason) {
-      setError(
-        reason instanceof Error ? reason.message : t('access_save_failed', '访问权限保存失败')
-      )
+      if (reason instanceof ApiError && reason.status === 409) {
+        setConflict(true)
+        setError(t('access_conflict'))
+      } else {
+        setError(
+          t(
+            reason instanceof ApiError && reason.status === 403
+              ? 'access_department_selection_denied'
+              : reason instanceof ApiError && reason.status === 503
+                ? 'access_directory_unavailable'
+                : 'access_save_failed'
+          )
+        )
+      }
     } finally {
       operation.current = false
       setSaving(false)
@@ -130,8 +189,14 @@ function SiteAccessDialogContent({
     },
     {
       value: 'custom',
-      label: t('access_custom', '项目成员及指定成员'),
-      description: t('access_custom_description', '项目成员和指定的公司用户可以访问'),
+      label: t(
+        departmentSharing || departmentCount ? 'access_custom_departments' : 'access_custom'
+      ),
+      description: t(
+        departmentSharing || departmentCount
+          ? 'access_custom_departments_description'
+          : 'access_custom_description'
+      ),
     },
   ]
 
@@ -145,11 +210,11 @@ function SiteAccessDialogContent({
           <section
             aria-labelledby="site-access-title"
             data-testid="site-access-dialog"
-            className="w-full max-w-lg rounded-[20px] border border-border bg-popover p-5 shadow-lg"
+            className="flex max-h-[min(92dvh,54rem)] w-full max-w-[800px] flex-col rounded-[20px] border border-border bg-popover p-3 shadow-lg md:p-5"
           />
         }
       >
-        <header className="flex items-start justify-between gap-4">
+        <header className="flex shrink-0 items-start justify-between gap-4">
           <div className="min-w-0">
             <h2 id="site-access-title" className="truncate text-base font-medium">
               {t('manage_access', '访问权限')}
@@ -169,85 +234,72 @@ function SiteAccessDialogContent({
           </ControlButton>
         </header>
 
-        {loading ? (
-          <div
-            className="flex min-h-48 items-center justify-center text-text-secondary"
-            role="status"
-            aria-label={t('access_loading', '正在加载访问权限')}
-          >
-            <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
-          </div>
-        ) : loadFailed ? null : (
-          <>
-            <RadioGroup
-              value={audience}
-              name="site-access-audience"
-              aria-label={t('access_scope', '访问范围')}
-              onValueChange={next => {
-                const option = options.find(option => option.value === next)
-                if (option) {
-                  setDraft({ audience: option.value, subjectsText })
-                  setSaved(false)
-                  setError(null)
-                }
-              }}
-              render={<fieldset />}
-              className="mt-5 space-y-2"
-              disabled={saving}
+        <div className="min-h-0 overflow-y-auto overscroll-contain pr-1">
+          {loading ? (
+            <div
+              className="flex min-h-48 items-center justify-center text-text-secondary"
+              role="status"
+              aria-label={t('access_loading', '正在加载访问权限')}
             >
-              <legend className="sr-only">{t('access_scope', '访问范围')}</legend>
-              {options.map(option => (
-                <label
-                  key={option.value}
-                  className="flex min-h-14 cursor-pointer items-start gap-3 rounded-xl border border-border/50 px-3 py-2.5 transition-colors hover:bg-surface"
-                >
-                  <Radio
-                    value={option.value}
-                    data-testid={`site-access-audience-${option.value}`}
-                  />
-                  <span className="min-w-0">
-                    <strong className="block text-sm font-medium text-text-primary">
-                      {option.label}
-                    </strong>
-                    <span className="mt-0.5 block text-xs leading-5 text-text-secondary">
-                      {option.description}
+              <Loader2 className="h-5 w-5 animate-spin" aria-hidden="true" />
+            </div>
+          ) : loadFailed ? null : (
+            <>
+              <RadioGroup
+                value={audience}
+                name="site-access-audience"
+                aria-label={t('access_scope', '访问范围')}
+                onValueChange={next => {
+                  const option = options.find(option => option.value === next)
+                  if (option) {
+                    setAudienceDraft(option.value)
+                    editSelection()
+                  }
+                }}
+                render={<fieldset />}
+                className="mt-2 space-y-1"
+                disabled={saving}
+              >
+                <legend className="sr-only">{t('access_scope', '访问范围')}</legend>
+                {options.map(option => (
+                  <label
+                    key={option.value}
+                    className="flex min-h-12 cursor-pointer items-center gap-3 rounded-xl border border-border/50 px-3 py-1.5 transition-colors hover:bg-surface"
+                  >
+                    <Radio
+                      value={option.value}
+                      data-testid={`site-access-audience-${option.value}`}
+                    />
+                    <span className="min-w-0">
+                      <strong className="block text-sm font-medium text-text-primary">
+                        {option.label}
+                      </strong>
+                      <span className="mt-0.5 block text-xs leading-4 text-text-secondary">
+                        {option.description}
+                      </span>
                     </span>
-                  </span>
-                </label>
-              ))}
-            </RadioGroup>
+                  </label>
+                ))}
+              </RadioGroup>
 
-            {audience === 'custom' ? (
-              <label className="mt-4 block">
-                <span className="text-sm font-medium text-text-primary">
-                  {t('access_custom_subjects', '指定成员用户名')}
-                </span>
-                <ControlTextarea
-                  value={subjectsText}
-                  data-testid="site-access-subjects"
+              {audience === 'custom' && (
+                <SiteAccessTargetPicker
+                  api={api}
+                  subjects={subjects}
+                  departments={departments}
+                  departmentSharing={departmentSharing}
                   disabled={saving}
-                  rows={3}
-                  maxLength={8192}
-                  placeholder={t('access_custom_subjects_placeholder', '例如 alice, bob')}
-                  className="mt-2 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm text-text-primary outline-none placeholder:text-text-muted keyboard:focus:border-focus/70 keyboard:focus:ring-2 keyboard:focus:ring-focus/15 disabled:opacity-60"
-                  onChange={event => {
-                    setDraft({ audience, subjectsText: event.target.value })
-                    setSaved(false)
-                    setError(null)
-                  }}
+                  onSelect={selectTarget}
+                  onRemove={removeTarget}
                 />
-                <span className="mt-1 block text-xs leading-5 text-text-muted">
-                  {t('access_custom_subjects_hint', '多个用户名使用逗号或换行分隔')}
-                </span>
-              </label>
-            ) : null}
+              )}
 
-            <p className="mt-4 text-xs leading-5 text-text-muted">
-              {t('access_members_always_allowed', '项目所有者和协作者始终可以访问该站点。')}
-            </p>
-          </>
-        )}
-
+              <p className="mt-2 text-xs leading-5 text-text-muted">
+                {t('access_members_always_allowed', '项目所有者和协作者始终可以访问该站点。')}
+              </p>
+            </>
+          )}
+        </div>
         {error ? (
           <div className="mt-3 flex items-start gap-2 text-sm text-danger" role="alert">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
@@ -260,16 +312,16 @@ function SiteAccessDialogContent({
           </p>
         ) : null}
 
-        <footer className="mt-5 flex justify-end gap-2">
-          {loadFailed ? (
+        <footer className="mt-5 flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {loadFailed || conflict ? (
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid="site-access-retry"
-              onClick={retryLoad}
+              onClick={() => void retryLoad()}
               className="h-10 rounded-lg px-4 text-sm text-text-primary hover:bg-surface"
             >
-              {t('retry', '重试')}
+              {t(conflict ? 'access_reload_policy' : 'retry')}
             </ControlButton>
           ) : null}
           <ControlButton
@@ -288,7 +340,7 @@ function SiteAccessDialogContent({
             size="sm"
             type="button"
             data-testid="site-access-save"
-            disabled={loading || saving || loadFailed}
+            disabled={loading || saving || loadFailed || conflict || emptySelection}
             onClick={() => void save()}
           >
             {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
