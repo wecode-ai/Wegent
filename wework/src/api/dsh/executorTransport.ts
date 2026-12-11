@@ -205,8 +205,10 @@ async function performDshExecutorRequest<T>(
   try {
     diagnostic('fetch_started')
     if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
-      await new Promise<void>(resolve =>
-        deliverRuntimeTransport('request', method, { params }, resolve)
+      await new Promise<void>((resolve, reject) =>
+        deliverRuntimeTransport('request', method, { params }, resolve, message =>
+          reject(new Error(message))
+        )
       )
     }
     response = await fetch(`${EXECUTOR_BASE_PATH}/rpc`, {

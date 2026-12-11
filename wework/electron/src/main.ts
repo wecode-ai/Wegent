@@ -872,8 +872,9 @@ rendererHealth.on('change', () => {
   mainWindow?.webContents.send('runtime:changed')
 })
 
-function secureDshContents(contents: WebContents, dshUrl: string): void {
-  const allowedOrigin = new URL(dshUrl).origin
+function secureDshContents(contents: WebContents, dshUrl: string | (() => string)): void {
+  const currentDshUrl = typeof dshUrl === 'function' ? dshUrl : () => dshUrl
+  const allowedOrigin = () => new URL(currentDshUrl()).origin
   installContextMenu(contents, 'app')
   contents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('wework://')) {
@@ -881,7 +882,7 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
       return { action: 'deny' }
     }
     const target = new URL(url)
-    if (target.origin === allowedOrigin) return { action: 'allow' }
+    if (target.origin === allowedOrigin()) return { action: 'allow' }
     void shell.openExternal(url)
     return { action: 'deny' }
   })
@@ -891,14 +892,14 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
       queueScheme(url)
       return
     }
-    if (new URL(url).origin === allowedOrigin) return
+    if (new URL(url).origin === allowedOrigin()) return
     event.preventDefault()
     void shell.openExternal(url)
   })
   contents.on('will-attach-webview', (event, webPreferences, params) => {
     const isolatedSurface = isTrustedIsolatedSurfaceAttachment(
       params as Record<string, unknown>,
-      dshUrl,
+      currentDshUrl(),
       isolatedSurfacePolicies
     )
     const route = embeddedBrowserRouteFromParams(params as Record<string, unknown>)
@@ -965,7 +966,7 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
         guestId: guestContents.id,
         ownerId: contents.id,
       })
-      secureDshContents(guestContents, dshUrl)
+      secureDshContents(guestContents, currentDshUrl)
       return
     }
     if (
@@ -1129,7 +1130,7 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
   const dshUrl = desktopRuntime.coreDshUrl()
   const contents = mainWindow.webContents
   if (!primaryDshSecurityInstalled) {
-    secureDshContents(contents, dshUrl)
+    secureDshContents(contents, () => desktopRuntime?.coreDshUrl() ?? dshUrl)
     registerDshWindowLabel(contents, 'main')
     primaryDshSecurityInstalled = true
   }
