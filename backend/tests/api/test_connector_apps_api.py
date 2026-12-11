@@ -569,6 +569,7 @@ def test_role_visibility_is_enforced_for_user_catalog(
     test_admin_user: User,
     test_user: User,
     test_token: str,
+    monkeypatch: pytest.MonkeyPatch,
 ):
     _create_app(
         test_db,
@@ -585,6 +586,7 @@ def test_role_visibility_is_enforced_for_user_catalog(
         name="Admin only",
         visibility="roles",
         allowed_roles=["admin"],
+        auth_type="oauth2",
         tool_allowlist=[],
     )
 
@@ -598,6 +600,20 @@ def test_role_visibility_is_enforced_for_user_catalog(
     # The settings search relies on real keywords from the user projection.
     assert response.json()[0]["keywords"] == ["tickets", "工单"]
     assert test_user.role != "admin"
+
+    def unexpected_catalog_read(*args, **kwargs):
+        pytest.fail("Single-connector authorization loaded the full catalog")
+
+    monkeypatch.setattr(connector_app_service, "list_all_apps", unexpected_catalog_read)
+    headers = _admin_headers(test_token)
+    hidden = test_client.post(
+        "/api/connector-apps/admin-app/oauth/sessions", headers=headers
+    )
+    public = test_client.post(
+        "/api/connector-apps/public-app/oauth/sessions", headers=headers
+    )
+    assert hidden.status_code == 404
+    assert public.status_code == 422
 
 
 def test_deleting_app_hard_deletes_kind_and_user_connections(

@@ -305,6 +305,7 @@ class ConnectorOAuthService:
         client = await registrations.dynamic_client(
             db, app, metadata, preferred=preferred
         )
+        db.rollback()
         now = int(time.time())
         ttl = settings.CONNECTOR_OAUTH_SESSION_TTL_SECONDS
         session_id = str(uuid.uuid4())
@@ -560,9 +561,7 @@ class ConnectorOAuthService:
         if row is None or user is None or not user.is_active:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         app = ConnectorAppService._row_to_app(row)
-        if not app.enabled or (
-            app.visibility != "all" and user.role not in app.allowed_roles
-        ):
+        if not ConnectorAppService.is_visible(app, user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         if app.auth_type != "oauth2" or (
             session.get("oauth") == "dynamic" and app.mcp_url != session["resource"]
@@ -694,7 +693,13 @@ class ConnectorOAuthService:
             # token. Retain the lease for the next attempt to mark it expired.
             db.rollback()
             raise
-        refresh_lease.release(db, connection_id, owner)
+        # Saving a replacement grant drops the lease in the same write.
+        if result is not None and (
+            (result.row.json or {}).get("spec", {}).get("oauthRefreshOwner") != owner
+        ):
+            db.rollback()
+        else:
+            refresh_lease.release(db, connection_id, owner)
         return result
 
     @staticmethod

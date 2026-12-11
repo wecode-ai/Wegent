@@ -25,6 +25,40 @@ METADATA = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "content"),
+    [(503, b""), (201, b"invalid-json"), (201, b"[]"), (201, b'{"client_id": 1}')],
+)
+async def test_invalid_dcr_response_does_not_publish_a_registration(
+    mcp_test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+    content: bytes,
+) -> None:
+    app = connector_app_service.create_app(
+        mcp_test_db,
+        ConnectorAppWrite(
+            slug="invalid-dcr",
+            name="Invalid DCR",
+            mcp_url=RESOURCE,
+            auth_type="oauth2",
+        ),
+        SimpleNamespace(id=1),
+    )
+
+    async def send(_client, request, **_kwargs):
+        return httpx.Response(status_code, content=content, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    with pytest.raises(HTTPException, match="client registration failed") as caught:
+        await registrations.register_dynamic_client(mcp_test_db, app, METADATA)
+
+    assert caught.value.status_code == 502
+    current = connector_app_service.get_app(mcp_test_db, app.id)
+    assert not current.row.json["spec"].get("oauthClientRegistered")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("contended", [False, True])
 async def test_registration_does_not_send_dcr_for_replaced_resource(
     mcp_test_db: Session, monkeypatch: pytest.MonkeyPatch, contended: bool
@@ -55,7 +89,10 @@ async def test_registration_does_not_send_dcr_for_replaced_resource(
                 current,
                 ConnectorAppUpdate(mcp_url="https://replacement.example.test/mcp"),
             )
-        yield True
+        try:
+            yield True
+        finally:
+            assert not mcp_test_db.in_transaction()
 
     monkeypatch.setattr(
         registrations.distributed_lock, "acquire_watchdog_context_async", lock

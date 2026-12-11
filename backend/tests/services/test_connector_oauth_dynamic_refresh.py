@@ -121,6 +121,8 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
         "AsyncClient",
         lambda **_kwargs: Client(),
     )
+    release = Mock(wraps=service.refresh_lease.release)
+    monkeypatch.setattr(service.refresh_lease, "release", release)
 
     refreshed = await ConnectorOAuthService.refresh_connection(test_db, connection)
 
@@ -138,6 +140,8 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
     assert captured["data"]["refresh_token"] == "next-refresh"
     assert renewed_again.refresh_token() == "next-next-refresh"
     assert renewed_again.oauth_registration_id == client["registration_id"]
+    assert "oauthRefreshOwner" not in renewed_again.row.json["spec"]
+    release.assert_not_called()
 
 
 @pytest.mark.asyncio

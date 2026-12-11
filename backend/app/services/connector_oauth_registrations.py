@@ -204,15 +204,17 @@ async def _register_once(
             require_redis=True,
         ) as acquired:
             if acquired:
-                # Re-read after entering the lock: another instance may have
-                # registered while this request waited for the lock.
-                app = ConnectorAppService.get_app(db, app.id)
-                _require_matching_app(app, metadata)
-                key = registration_key(app, metadata, redirect_uri)
-                stored = compatible_client(db, app, key)
-                if stored:
-                    return stored
-                return await register_dynamic_client(db, app, metadata)
+                try:
+                    # Another instance may have registered before we acquired the lock.
+                    app = ConnectorAppService.get_app(db, app.id)
+                    _require_matching_app(app, metadata)
+                    key = registration_key(app, metadata, redirect_uri)
+                    stored = compatible_client(db, app, key)
+                    if stored:
+                        return stored
+                    return await register_dynamic_client(db, app, metadata)
+                finally:
+                    db.rollback()
 
         await asyncio.sleep(delay)
         delay = min(delay * 2, 2.0)
@@ -283,14 +285,20 @@ async def register_dynamic_client(
         body["scope"] = app.oauth_scope
     app_epoch = epoch(app)
     db.rollback()
-    async with create_connector_http_client(
-        timeout=httpx.Timeout(DISCOVERY_TIMEOUT_SECONDS)
-    ) as client:
-        response = await client.post(str(registration_endpoint), json=body)
-        response.raise_for_status()
-        payload = response.json()
-    client_id = str(payload.get("client_id") or "")
-    if not client_id:
+    try:
+        async with create_connector_http_client(
+            timeout=httpx.Timeout(DISCOVERY_TIMEOUT_SECONDS)
+        ) as client:
+            response = await client.post(str(registration_endpoint), json=body)
+            response.raise_for_status()
+            payload = response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "Connector OAuth client registration failed",
+        ) from exc
+    client_id = payload.get("client_id") if isinstance(payload, dict) else None
+    if not isinstance(client_id, str) or not client_id.strip():
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
             "Connector OAuth client registration failed",

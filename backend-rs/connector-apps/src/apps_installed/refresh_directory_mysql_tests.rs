@@ -116,6 +116,25 @@ async fn connector_catalog_only_selects_active_system_owned_apps() {
             assert_eq!(rows[0].kinds_kind, "ConnectorApp");
             assert!(rows[0].kinds_is_active);
             assert_eq!(rows[0].kinds_name, SLUG);
+            let failure = super::super::refresh_endpoint::refresh_for(&mysql, &user(), SLUG)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                failure.detail_message(),
+                Some("Connector app does not use OAuth")
+            );
+            mysql
+                .execute(
+                    "UPDATE kinds SET json = JSON_SET(json, '$.spec.visibility', 'roles', \
+                     '$.spec.allowedRoles', JSON_ARRAY('other-role')) WHERE id = ?",
+                    (rows[0].kinds_id,),
+                )
+                .await
+                .unwrap();
+            let hidden = super::super::refresh_endpoint::refresh_for(&mysql, &user(), SLUG)
+                .await
+                .unwrap_err();
+            assert_eq!(hidden.detail_message(), Some("Connector app not found"));
         }
     })
     .await;

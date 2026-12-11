@@ -12,7 +12,8 @@ providing complete Bot, Model, Ghost, Shell, and Skill resolution.
 
 import json
 import logging
-from typing import TYPE_CHECKING, Any, List, Optional, Union
+from functools import cache, partial
+from typing import TYPE_CHECKING, Any, Callable, List, Optional, Union
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
@@ -69,6 +70,10 @@ from shared.models.db import Kind, User
 
 if TYPE_CHECKING:  # The connector services import this module's dependencies.
     from app.services.connector_apps import ConnectorApp
+
+LoadConnectorAvailability = Callable[
+    [], tuple[list["ConnectorApp"], list["ConnectorApp"]]
+]
 
 logger = logging.getLogger(__name__)
 SELECTED_KB_PRELOAD_SKILL = "wegent-knowledge"
@@ -419,6 +424,9 @@ class TaskRequestBuilder:
                 {"name": s} if isinstance(s, str) else s for s in extra_available_skills
             ]
 
+        load_connector_availability = cache(
+            partial(self._load_connector_availability, user)
+        )
         resolved_skills, resolved_preload_skills, resolved_user_selected, skill_refs = (
             self._get_bot_skills(
                 bot=bot,
@@ -427,6 +435,7 @@ class TaskRequestBuilder:
                 user_id=user.id,
                 user_preload_skills=user_preload_skills,
                 user_available_skills=user_available_skills,
+                load_connector_availability=load_connector_availability,
             )
         )
         apply_skill_generation_to_skills(
@@ -488,7 +497,9 @@ class TaskRequestBuilder:
         auth_token = self._generate_auth_token(task, subtask, user)
         skill_identity_token = self._generate_skill_identity_token(task, subtask, user)
         chat_connector_modes = (
-            self._connector_loading_modes(user)
+            self._connector_loading_modes(
+                user, load_connector_availability=load_connector_availability
+            )
             if auth_token and self._bot_uses_chat_shell(bot, user.id)
             else None
         )
@@ -574,6 +585,7 @@ class TaskRequestBuilder:
                             skill_refs=member_refs,
                             team=team,
                             user=user,
+                            load_connector_availability=load_connector_availability,
                         )
                         self._sync_skill_refs_to_bot_configs([member], member_refs)
                         if manual_codex_team and not has_local_device:
@@ -604,6 +616,7 @@ class TaskRequestBuilder:
                         user=user,
                         auth_token=auth_token,
                         message=message,
+                        load_connector_availability=load_connector_availability,
                     )
 
         # Build MCP servers configuration (with auto-injection for subscription tasks)
@@ -1817,6 +1830,7 @@ class TaskRequestBuilder:
         user_id: int,
         user_preload_skills: list | None = None,
         user_available_skills: list | None = None,
+        load_connector_availability: LoadConnectorAvailability | None = None,
     ) -> tuple[list[dict], list[str], list[str], dict[str, dict]]:
         """Get skills for the bot from Ghost, plus any additional skills from frontend.
 
@@ -1868,6 +1882,14 @@ class TaskRequestBuilder:
             return [], [], [], {}
 
         include_ghost_capabilities = bot_crd.spec.capability_mode != "follow_device"
+        build_skill_data = partial(
+            self._build_skill_data,
+            user=user,
+            load_connector_availability=(
+                load_connector_availability
+                or cache(partial(self._load_connector_availability, user))
+            ),
+        )
         merged = self._get_bot_ghost_capabilities(bot, team)
         logger.debug(
             "[_get_bot_skills] Merged Ghost capabilities: skills=%s, preload_skills=%s",
@@ -1901,7 +1923,7 @@ class TaskRequestBuilder:
                 else:
                     skill = self._find_skill(skill_name, team)
                 if skill:
-                    skill_data = self._build_skill_data(skill, user=user)
+                    skill_data = build_skill_data(skill)
                     skills.append(skill_data)
                     existing_skill_names.add(skill_name)
 
@@ -1928,9 +1950,7 @@ class TaskRequestBuilder:
                                     f"Preloaded Skill not found: {skill_name}"
                                 )
                             skill_refs[skill_name] = build_skill_ref_meta(preload_skill)
-                            skills[-1] = self._build_skill_data(
-                                preload_skill, user=user
-                            )
+                            skills[-1] = build_skill_data(preload_skill)
                         logger.info(
                             "[_get_bot_skills] Skill '%s' added to preload and user_selected (from Ghost)",
                             skill_name,
@@ -1985,9 +2005,7 @@ class TaskRequestBuilder:
                         )
                         skills = [
                             (
-                                self._build_skill_data(
-                                    resolved_selected_skill, user=user
-                                )
+                                build_skill_data(resolved_selected_skill)
                                 if item["name"] == skill_name
                                 else item
                             )
@@ -2009,7 +2027,7 @@ class TaskRequestBuilder:
                     skill_id=skill_id,
                 )
                 if skill:
-                    skill_data = self._build_skill_data(skill, user=user)
+                    skill_data = build_skill_data(skill)
                     skills.append(skill_data)
                     existing_skill_names.add(skill_name)
                     preload_skills.append(skill_name)
@@ -2065,7 +2083,7 @@ class TaskRequestBuilder:
                     skill_id=skill_id,
                 )
                 if skill:
-                    skill_data = self._build_skill_data(skill, user=user)
+                    skill_data = build_skill_data(skill)
                     skills.append(skill_data)
                     existing_skill_names.add(skill_name)
                     skill_refs[skill_name] = build_skill_ref_meta(skill)
@@ -2191,7 +2209,13 @@ class TaskRequestBuilder:
         # all users unless chat_shell disables it via deployment kill switch.
         return True
 
-    def _build_skill_data(self, skill: Kind, *, user: User | None = None) -> dict:
+    def _build_skill_data(
+        self,
+        skill: Kind,
+        *,
+        user: User | None = None,
+        load_connector_availability: LoadConnectorAvailability | None = None,
+    ) -> dict:
         """Build skill data dictionary from a Skill Kind object.
 
         Args:
@@ -2251,13 +2275,14 @@ class TaskRequestBuilder:
                     )
                 user_id = getattr(user, "id", None)
                 if user_id is not None:
-                    from app.services.connector_apps import connector_app_service
                     from app.services.connector_builtin_apps import (
                         resolve_builtin_connector_slug,
                     )
 
-                    available, pending = connector_app_service.split_by_availability(
-                        self.db, user
+                    available, pending = (
+                        load_connector_availability()
+                        if load_connector_availability is not None
+                        else self._load_connector_availability(user)
                     )
                     slug = resolve_builtin_connector_slug(
                         self.db, slug, [*available, *pending]
@@ -2948,13 +2973,27 @@ class TaskRequestBuilder:
         static_apps, _ = self._connector_loading_modes(user)
         return bool(static_apps)
 
-    def _connector_loading_modes(
+    def _load_connector_availability(
         self, user: User
+    ) -> tuple[list["ConnectorApp"], list["ConnectorApp"]]:
+        from app.services.connector_apps import connector_app_service
+
+        return connector_app_service.split_by_availability(self.db, user)
+
+    def _connector_loading_modes(
+        self,
+        user: User,
+        *,
+        load_connector_availability: LoadConnectorAvailability | None = None,
     ) -> tuple[list["ConnectorApp"], list["ConnectorApp"]]:
         try:
             from app.services.connector_apps import connector_app_service
 
-            available, _ = connector_app_service.split_by_availability(self.db, user)
+            available, _ = (
+                load_connector_availability()
+                if load_connector_availability is not None
+                else self._load_connector_availability(user)
+            )
             return connector_app_service.split_by_loading_mode(available)
         except Exception:
             logger.exception(
@@ -3089,6 +3128,7 @@ class TaskRequestBuilder:
         user: User,
         auth_token: str,
         message: Union[str, list],
+        load_connector_availability: LoadConnectorAvailability | None = None,
     ) -> None:
         """Give cloud coding shells the connector MCP servers they can reach.
 
@@ -3103,6 +3143,7 @@ class TaskRequestBuilder:
             auth_token=auth_token,
             message=message,
             shell_type=bot_config.get("shell_type", ""),
+            load_connector_availability=load_connector_availability,
         )
         if not servers:
             return
@@ -3141,6 +3182,7 @@ class TaskRequestBuilder:
         auth_token: str,
         message: Union[str, list],
         shell_type: str,
+        load_connector_availability: LoadConnectorAvailability | None = None,
     ) -> list[dict]:
         """Scoped connector MCP entries for coding shells without a local proxy.
 
@@ -3154,7 +3196,13 @@ class TaskRequestBuilder:
         # not the Python internal alias, which exposes direct tools only.
         connector_url = "${{backend_api_url}}/mcp/connectors/sse"
         servers: list[dict] = []
-        static_apps, lazy_apps = self._connector_loading_modes(user)
+        static_apps, lazy_apps = (
+            self._connector_loading_modes(
+                user, load_connector_availability=load_connector_availability
+            )
+            if load_connector_availability is not None
+            else self._connector_loading_modes(user)
+        )
         if static_apps:
             servers.append(
                 {
@@ -3395,8 +3443,13 @@ class TaskRequestBuilder:
         skill_refs: dict[str, dict],
         team: Kind,
         user: User,
+        load_connector_availability: LoadConnectorAvailability | None = None,
     ) -> None:
         """Resolve skill metadata for skills that only exist on member Bots."""
+        if load_connector_availability is None:
+            load_connector_availability = cache(
+                partial(self._load_connector_availability, user)
+            )
         existing_skill_names = {
             skill.get("name")
             for skill in resolved_skills
@@ -3426,7 +3479,13 @@ class TaskRequestBuilder:
                     )
                     continue
 
-                resolved_skills.append(self._build_skill_data(skill, user=user))
+                resolved_skills.append(
+                    self._build_skill_data(
+                        skill,
+                        user=user,
+                        load_connector_availability=load_connector_availability,
+                    )
+                )
                 existing_skill_names.add(skill_name)
                 skill_refs[skill_name] = build_skill_ref_meta(skill)
 

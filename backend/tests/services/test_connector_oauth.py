@@ -334,6 +334,8 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     sessions: dict[str, dict] = {}
 
     async def cache_set(key: str, value: dict, expire: int) -> bool:
+        if value["status"] == "pending":
+            assert not test_db.in_transaction()
         sessions[key] = dict(value)
         return True
 
@@ -433,6 +435,13 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     assert query["scope"] == [expected_scope]
     assert query["code_challenge_method"] == ["S256"]
     assert query["redirect_uri"] == [expected_redirect]
+
+    if scope_change_timing is None and not orphaned_registration:
+        reused = await ConnectorOAuthService.create_session(
+            test_db, slug=app.slug, user_id=test_user.id
+        )
+        reuse_query = parse_qs(urlsplit(reused.authorize_url).query)
+        assert reuse_query["client_id"] == query["client_id"]
 
     async def exchange_dynamic_code(*, session: dict, code: str) -> dict:
         assert session["client_id"] == "fig-client"
