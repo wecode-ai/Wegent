@@ -248,6 +248,18 @@ function hasText(text, needle) {
   return typeof text === 'string' && text.includes(needle)
 }
 
+async function readSidebarProjectsText(control) {
+  const [pinnedText, unpinnedText] = await Promise.all([
+    control.command('getText', '[data-testid="sidebar-pinned-section"]').catch(() => ''),
+    control.command('getText', '[data-testid="runtime-project-sortable-list"]').catch(() => ''),
+  ])
+  return {
+    pinnedText,
+    unpinnedText,
+    combinedText: `${pinnedText}\n${unpinnedText}`,
+  }
+}
+
 async function findProjectIdByRowText(control, label) {
   const snapshot = JSON.parse(await control.command('snapshot', 'body'))
   const rowIds = snapshot.testIds
@@ -482,19 +494,17 @@ export async function verifyDeletedCloudDeviceProjectPruning(
             await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
               timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
             })
-            const failedSidebarText = await control.command(
-              'getText',
-              '[data-testid="runtime-project-sortable-list"]'
+            const { pinnedText: failedPinnedText, combinedText: failedSidebarText } =
+              await readSidebarProjectsText(control)
+            assert.equal(
+              hasText(failedPinnedText, deletedProjectName),
+              true,
+              'Device discovery failure hid the pinned cloud device project from the sidebar'
             )
             assert.equal(
-              hasText(failedSidebarText, deletedProjectName),
+              hasText(failedPinnedText, legacyProjectName),
               true,
-              'Device discovery failure hid the cloud device project from the sidebar'
-            )
-            assert.equal(
-              hasText(failedSidebarText, legacyProjectName),
-              true,
-              'Device discovery failure hid the pre-upgrade legacy mirror from the sidebar'
+              'Device discovery failure hid the pinned pre-upgrade legacy mirror from the sidebar'
             )
             assert.equal(
               hasText(failedSidebarText, offlineProjectName),
@@ -630,10 +640,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
 
             await waitForE2ECondition(
               async () => {
-                const sidebarText = await control.command(
-                  'getText',
-                  '[data-testid="runtime-project-sortable-list"]'
-                )
+                const { combinedText: sidebarText } = await readSidebarProjectsText(control)
                 const deletedVisible = hasText(sidebarText, deletedProjectName)
                 const legacyVisible = hasText(sidebarText, legacyProjectName)
                 const offlineVisible = hasText(sidebarText, offlineProjectName)
@@ -685,10 +692,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
             })
 
-            const otherSidebarText = await control.command(
-              'getText',
-              '[data-testid="runtime-project-sortable-list"]'
-            )
+            const { combinedText: otherSidebarText } = await readSidebarProjectsText(control)
             assert.equal(
               hasText(otherSidebarText, offlineProjectName),
               false,
