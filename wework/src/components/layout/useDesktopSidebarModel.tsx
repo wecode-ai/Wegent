@@ -258,6 +258,7 @@ export function useDesktopSidebarModel({
     sidebarRuntimeProjectSource,
     allSidebarRuntimeProjects,
     sidebarRuntimeProjects,
+    sidebarStatusProjects,
     sidebarProjects,
     visibleExpandedProjectIds,
     runtimeWorkByProjectId,
@@ -290,7 +291,7 @@ export function useDesktopSidebarModel({
     storageScope,
   })
   const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
-    sidebarRuntimeProjects,
+    sidebarStatusProjects,
     visibleUnreadRuntimeTaskKeys,
     unreadKeySource
   )

@@ -21,6 +21,7 @@ import type {
   GitBranch,
   GitRepoInfo,
   ProjectWithTasks,
+  RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeWorkListResponse,
   User,
@@ -44,7 +45,7 @@ import {
   SquarePen,
   X,
 } from 'lucide-react'
-import { useContext, useMemo, useRef, useState } from 'react'
+import { useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MobileRuntimeTaskRunningStatus } from './MobileRuntimeTaskRunningStatus'
 import { formatRelativeSidebarTime, useSidebarRelativeTimeRefresh } from './runtimeSidebarTime'
 import {
@@ -103,6 +104,22 @@ interface MobileDrawerProps {
   onRefreshWorkLists?: RefreshWorkLists
 }
 
+function MobileProjectStatus({
+  project,
+  children,
+}: {
+  project?: RuntimeProjectWork
+  children: (runningTaskKeys: ReadonlySet<string>) => ReactNode
+}) {
+  const projects = useMemo(() => (project ? [project] : undefined), [project])
+  const getStatus = useRuntimeSidebarProjectStatuses(projects)
+  return (
+    <div className="ml-[66px] mr-6 mt-1 space-y-1">
+      {children(getStatus(project).runningTaskKeys)}
+    </div>
+  )
+}
+
 export function MobileDrawer({
   open,
   user,
@@ -136,9 +153,6 @@ export function MobileDrawer({
   const nowMs = useSidebarRelativeTimeRefresh()
   const { t } = useTranslation('common')
   const lifecycleSnapshot = useRuntimeTaskLifecycleStoreSnapshot()
-  const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
-    open ? runtimeWork?.projects : undefined
-  )
   const workbench = useContext(WorkbenchContext)
   const [forceStartingTaskId, setForceStartingTaskId] = useState<string | null>(null)
   const [queueReordering, setQueueReordering] = useState<{
@@ -169,10 +183,11 @@ export function MobileDrawer({
   const [runtimeProjectTaskVisibleLimits, setRuntimeProjectTaskVisibleLimits] = useState<
     Record<number, number>
   >({})
+  const runtimeProjects = runtimeWork?.projects
   const runtimeWorkByProjectId = useMemo(() => {
-    const items = runtimeWork?.projects ?? []
+    const items = runtimeProjects ?? []
     return new Map(items.map(item => [runtimeProjectUiId(item.project), item]))
-  }, [runtimeWork])
+  }, [runtimeProjects])
   const chatWorkspaces = useMemo(() => runtimeWork?.chats ?? [], [runtimeWork])
   const chatTaskItems = useMemo(
     () => getRuntimeChatSidebarTaskItems(chatWorkspaces),
@@ -641,8 +656,8 @@ export function MobileDrawer({
                       )}
                     </ControlButton>
                     {expanded && (
-                      <div className="ml-[66px] mr-6 mt-1 space-y-1">
-                        {(() => {
+                      <MobileProjectStatus project={runtimeProjectWork}>
+                        {runningTaskKeys => {
                           const taskItems = getRuntimeSidebarTaskItems(workspaces)
                           if (taskItems.length === 0) {
                             return (
@@ -659,7 +674,7 @@ export function MobileDrawer({
                             taskItems,
                             runtimeTaskVisibleLimit,
                             currentRuntimeTask?.taskId,
-                            getRuntimeProjectStatus(runtimeProjectWork).runningTaskKeys
+                            runningTaskKeys
                           )
                           const hasHiddenTasks = hasHiddenRuntimeSidebarTaskItems(
                             taskItems,
@@ -809,8 +824,8 @@ export function MobileDrawer({
                               )}
                             </>
                           )
-                        })()}
-                      </div>
+                        }}
+                      </MobileProjectStatus>
                     )}
                   </div>
                 )

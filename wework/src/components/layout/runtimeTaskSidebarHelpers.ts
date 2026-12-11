@@ -68,7 +68,7 @@ function getRuntimeTaskQueuePosition(task: RuntimeTaskSummary) {
   return Number(task.queuePosition)
 }
 
-function isRuntimeSidebarTaskVisible(task: RuntimeTaskSummary) {
+export function isRuntimeSidebarTaskVisible(task: RuntimeTaskSummary) {
   return !isPersonalStandInConversation(task) && !isStandInMemoryReviewTask(task)
 }
 

@@ -147,6 +147,22 @@ export function useDesktopSidebarCatalog({
         : filterOfflineRuntimeProjectWorkspaces(allSidebarRuntimeProjects, devices),
     [allSidebarRuntimeProjects, devices, showOfflineDeviceItems]
   )
+  // Pin overrides affect presentation only, not project status membership.
+  const sidebarStatusProjects = useMemo(
+    () =>
+      runtimeTaskPinOverrides.size === 0
+        ? sidebarRuntimeProjects
+        : showOfflineDeviceItems
+          ? sidebarRuntimeProjectSource
+          : filterOfflineRuntimeProjectWorkspaces(sidebarRuntimeProjectSource, devices),
+    [
+      runtimeTaskPinOverrides.size,
+      sidebarRuntimeProjects,
+      showOfflineDeviceItems,
+      sidebarRuntimeProjectSource,
+      devices,
+    ]
+  )
   const allSidebarProjects = useMemo(() => {
     if (runtimeWork || standaloneProjectWork) {
       return allSidebarRuntimeProjects.map(runtimeProjectToProject)
@@ -327,6 +343,7 @@ export function useDesktopSidebarCatalog({
     sidebarRuntimeProjectSource,
     allSidebarRuntimeProjects,
     sidebarRuntimeProjects,
+    sidebarStatusProjects,
     sidebarProjects,
     visibleExpandedProjectIds,
     runtimeWorkByProjectId,
