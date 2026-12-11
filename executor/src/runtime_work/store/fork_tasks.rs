@@ -151,6 +151,7 @@ impl RuntimeWorkStore {
         };
         let now = current_time_ms();
         self.read_durable_index(
+            true,
             |index| {
                 if index.has_current_tombstone(child_id, now) {
                     return None;
@@ -211,25 +212,28 @@ impl RuntimeWorkStore {
         &self,
         child_id: &str,
     ) -> io::Result<bool> {
-        self.durable_fork_child_absence(child_id, true)
+        self.durable_fork_child_absence(child_id, child_id, true)
     }
 
     pub(in crate::runtime_work) fn confirm_fork_child_absent(
         &self,
         child_id: &str,
     ) -> io::Result<bool> {
-        self.durable_fork_child_absence(child_id, false)
+        self.durable_fork_child_absence(child_id, child_id, false)
     }
 
     fn durable_fork_child_absence(
         &self,
+        local_id: &str,
         child_id: &str,
         require_tombstone: bool,
     ) -> io::Result<bool> {
         let now = current_time_ms();
         self.read_durable_index(
+            false,
             |index| {
                 (!require_tombstone || index.has_current_tombstone(child_id, now))
+                    && !index.tasks.contains_key(local_id)
                     && !index.tasks.contains_key(child_id)
                     && !index.native_tasks.contains_key(child_id)
             },
@@ -239,6 +243,7 @@ impl RuntimeWorkStore {
                         .deleted_archived_task_ids
                         .get(child_id)
                         .is_some_and(|at| archived_task_tombstone_is_current(child_id, *at, now)))
+                    && !persisted.tasks.contains_key(local_id)
                     && !persisted.tasks.contains_key(child_id)
                     && !persisted
                         .tasks
@@ -249,11 +254,122 @@ impl RuntimeWorkStore {
         )
     }
 
+    pub(in crate::runtime_work) fn verify_archived_fork_task_absent(
+        &self,
+        original: &RuntimeTaskLink,
+    ) -> io::Result<()> {
+        let id = &original.local_task_id;
+        let child = original.thread_id.as_deref().unwrap_or(id);
+        if self.durable_fork_child_absence(id, child, false)? {
+            return Ok(());
+        }
+        Err(io::Error::other("Archived fork task is still indexed"))
+    }
+
+    // A worker may have already completed native cleanup. Keep the indexed
+    // backlink hidden by its tombstone until both writes have succeeded.
+    pub(in crate::runtime_work) fn finish_archived_fork_task_deletion(
+        &self,
+        original: &RuntimeTaskLink,
+        record_cleanup: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.finish_archived_fork_task_deletion_with(
+            original,
+            record_cleanup,
+            persistence::sync_parent_directory,
+        )
+    }
+
+    fn finish_archived_fork_task_deletion_with(
+        &self,
+        original: &RuntimeTaskLink,
+        record_cleanup: impl FnOnce() -> io::Result<()>,
+        sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let poisoned = || io::Error::other("Runtime index lock is poisoned");
+        let writer = self.write_lock.lock().map_err(|_| poisoned())?;
+        let file_guard = self.lock_legacy_index_file()?;
+        if self.sqlite.is_none() {
+            self.refresh_index_with_write_lock(true);
+            if !self.index_file.lock().map_err(|_| poisoned())?.readable {
+                return Err(io::Error::other(
+                    "Runtime task index is unreadable or unsupported",
+                ));
+            }
+        } else if self.refresh_database_index() != Some(true) {
+            return Err(io::Error::other("Runtime work SQLite reload failed"));
+        }
+        let mut index = self.index.lock().map_err(|_| poisoned())?;
+        let id = &original.local_task_id;
+        let Some(current) = index.tasks.get(id) else {
+            drop(index);
+            drop(file_guard);
+            drop(writer);
+            return self.verify_archived_fork_task_absent(original);
+        };
+        if current.status != "archived"
+            || current.thread_id != original.thread_id
+            || current.snapshot_revision != original.snapshot_revision
+            || current.parent != original.parent
+            || !index.has_current_tombstone(id, current_time_ms())
+        {
+            return Err(io::Error::other(
+                "Archived fork task changed before cleanup could finish",
+            ));
+        }
+        let legacy = self.sqlite.is_none();
+        let payload = legacy
+            .then(|| serialize_index_with_task_overlay(&mut index, None, Some(id)))
+            .transpose()?;
+        let revision = index.tasks.revision();
+        index.staged_fork_task = Some(id.clone());
+        drop(index);
+        let _staged = StagedForkTask(self);
+        record_cleanup()?;
+        if let Some(payload) = &payload {
+            self.write_staged_fork_payload(payload, sync_parent)?;
+            let staged_signature = self
+                .index_file
+                .lock()
+                .map_err(|_| poisoned())?
+                .staged_signature;
+            if staged_signature.is_none()
+                || staged_signature != index_file_signature(&self.index_path)
+            {
+                return Err(persistence::uncertain_index_commit(io::Error::other(
+                    "Runtime task index changed after replacement",
+                )));
+            }
+        }
+        let mut index = self.index.lock().map_err(|_| poisoned())?;
+        if !legacy {
+            self.write_task_rows(index.tasks.get(id), None)?;
+        }
+        let unchanged = index.tasks.revision() == revision;
+        index.remove_task(id);
+        if legacy {
+            index
+                .workspace_last_unlinked
+                .insert(task_unlink_key(id), current_time_ms());
+            *self.last_written_payload.lock().map_err(|_| poisoned())? = payload;
+            let mut file = self.index_file.lock().map_err(|_| poisoned())?;
+            file.signature = file.staged_signature;
+            file.readable = true;
+            file.persisted_task_revision = unchanged.then(|| index.tasks.revision());
+            #[cfg(windows)]
+            {
+                file.persisted_file_id = file.staged_file_id.filter(|_| unchanged);
+            }
+        }
+        Ok(())
+    }
+
     /// Read committed metadata under the same guard used by index writers.
     /// Best-effort mutations can change the live index without replacing the
     /// disk snapshot. In that case, verify against the actual file.
     pub(super) fn read_durable_index<T>(
         &self,
+        allow_missing_legacy_index: bool,
         read: impl FnOnce(&RuntimeWorkIndex) -> T,
         read_persisted: impl FnOnce(&PersistedRuntimeWorkIndex) -> T,
         found: impl FnOnce(&T) -> bool,
@@ -286,8 +402,9 @@ impl RuntimeWorkStore {
             None => {
                 let persisted = match read_persisted_index_from_path(&self.index_path) {
                     Some(index) if index.version == INDEX_VERSION => index,
-                    None if fs::symlink_metadata(&self.index_path)
-                        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
+                    None if allow_missing_legacy_index
+                        && fs::symlink_metadata(&self.index_path)
+                            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound) =>
                     {
                         // Native recovery can recreate the first task row.
                         PersistedRuntimeWorkIndex::default()
@@ -504,6 +621,39 @@ mod tests {
         link.parent =
             Some(serde_json::json!({"taskId":"source","threadId":"source","lastTurnId":"turn"}));
         link
+    }
+
+    #[test]
+    fn archived_fork_retries_uncertain_removal_against_persisted_index() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RuntimeWorkStore::new(root.path().join("index.json"));
+        let mut archived = fork_link();
+        archived.status = "archived".into();
+        let archived = store.try_insert_fork_task(archived).unwrap();
+        store.mark_deleted_archived_link(&archived).unwrap();
+
+        let mut stale = archived.clone();
+        stale.parent = None;
+        assert!(store
+            .finish_archived_fork_task_deletion(&stale, || panic!("stale fork cannot be recorded"))
+            .is_err());
+
+        let error = store
+            .finish_archived_fork_task_deletion_with(
+                &archived,
+                || Ok(()),
+                |_| Err(io::Error::other("directory sync failed")),
+            )
+            .unwrap_err();
+        assert!(persistence::index_commit_is_uncertain(&error));
+        let persisted = read_persisted_index_from_path(store.index_path()).unwrap();
+        assert!(!persisted.tasks.contains_key("fork"));
+        assert!(persisted.deleted_archived_task_ids.contains_key("fork"));
+
+        store
+            .finish_archived_fork_task_deletion(&archived, || panic!("cleanup already recorded"))
+            .unwrap();
+        assert!(store.confirm_fork_child_absent("fork").unwrap());
     }
 
     #[test]
@@ -923,6 +1073,7 @@ mod tests {
         let identity_available = persistence::windows_file_id(store.index_path()).is_some();
         let (present, indexed) = store
             .read_durable_index(
+                false,
                 |index| (index.native_tasks.contains_key("fork"), true),
                 |persisted| (persisted.tasks.contains_key("fork"), false),
                 |(present, _)| *present,

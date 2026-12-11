@@ -520,10 +520,21 @@ export function useWorkbenchRuntimeTasks({
         target,
         ...requestOptions,
       }
+      const runtime = executorClient.runtime
+      const transport = await runtime.resolveRuntimeTaskForkTransport?.(target.deviceId)
+      if (
+        !transport?.supportsTurnReceipts &&
+        (request.forkOperationId || request.forkRecoveryToken)
+      ) {
+        throw new Error(t('workbench.task_fork_failed'))
+      }
       await runRuntimeTaskFork(
         ownershipKey,
         request,
-        operation => executorClient.runtime.forkRuntimeTask(operation),
+        transport ?? {
+          forkRuntimeTask: operation => runtime.forkRuntimeTask(operation),
+          supportsTurnReceipts: false,
+        },
         async (request, response) => {
           if (!response.accepted) {
             if (

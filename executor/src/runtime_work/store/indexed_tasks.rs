@@ -156,12 +156,18 @@ impl IndexedTasks {
         &mut self,
         output: &mut Vec<u8>,
         mut staged_task: Option<&RuntimeTaskLink>,
+        removed_task_id: Option<&str>,
     ) -> serde_json::Result<()> {
         output.push(b'{');
-        for (position, (id, task)) in self.links.iter().enumerate() {
-            if position != 0 {
+        let mut has_entry = false;
+        for (id, task) in &self.links {
+            if removed_task_id == Some(id.as_str()) {
+                continue;
+            }
+            if has_entry {
                 output.push(b',');
             }
+            has_entry = true;
             if let Some(staged) = staged_task.filter(|staged| staged.local_task_id == *id) {
                 serde_json::to_writer(&mut *output, id)?;
                 output.push(b':');
@@ -180,7 +186,7 @@ impl IndexedTasks {
             self.encoded.insert(id.clone(), entry);
         }
         if let Some(task) = staged_task {
-            if !self.links.is_empty() {
+            if has_entry {
                 output.push(b',');
             }
             serde_json::to_writer(&mut *output, &task.local_task_id)?;

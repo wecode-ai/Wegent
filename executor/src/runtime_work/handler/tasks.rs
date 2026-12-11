@@ -256,8 +256,11 @@ impl RuntimeWorkRpcHandler {
                 ],
             );
         }
-        let latest_link =
-            self.commit_runtime_task_title(latest_link, title.clone(), Some(&source_title))?;
+        let latest_link = self.commit_runtime_task_title(
+            &latest_link.local_task_id,
+            title.clone(),
+            Some(&source_title),
+        )?;
         if latest_link.title != title {
             return Ok(json!({"success": true, "skipped": true}));
         }
@@ -295,14 +298,14 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn commit_runtime_task_title(
         &self,
-        link: RuntimeTaskLink,
+        task_id: &str,
         title: String,
         expected_title: Option<&str>,
     ) -> Result<RuntimeTaskLink, AppIpcError> {
         let updated = self
             .store
             .try_update_task_when(
-                &link.local_task_id,
+                task_id,
                 |current| expected_title.is_none_or(|expected| current.title == expected),
                 |current| {
                     current.title = title.clone();
@@ -311,7 +314,7 @@ impl RuntimeWorkRpcHandler {
             )
             .map_err(|error| AppIpcError::new("task_state_update_failed", error.to_string()))?;
         let Some(link) = updated else {
-            return self.store.get_task(&link.local_task_id).ok_or_else(|| {
+            return self.store.get_task(task_id).ok_or_else(|| {
                 AppIpcError::new("task_not_found", "Task was removed before its title update")
             });
         };

@@ -3200,6 +3200,9 @@ export function createRuntimeWorkApiFromIpc(
     ): Promise<RuntimeTaskQueueReorderResponse> {
       return requestWithLocalDevice('runtime.tasks.queue.reorder', data)
     },
+    async resolveRuntimeTaskForkTransport() {
+      return { forkRuntimeTask: this.forkRuntimeTask, supportsTurnReceipts: true }
+    },
     async forkRuntimeTask(data: RuntimeTaskForkRequest): Promise<RuntimeTaskForkResponse> {
       if (!data.lastTurnId) return requestWithLocalDevice('runtime.tasks.import_fork', data)
       if (data.forkReceiptAckChildId || !usesCodexHistory(data.source)) {

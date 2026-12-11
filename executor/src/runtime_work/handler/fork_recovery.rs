@@ -291,15 +291,20 @@ impl ForkReceipt {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) fn archived_fork_backlink(
+        link: &RuntimeTaskLink,
+    ) -> Option<(uuid::Uuid, &str)> {
+        let operation_id = link.parent.as_ref()?["forkOperationId"].as_str()?;
+        uuid::Uuid::parse_str(operation_id)
+            .ok()
+            .zip(link.thread_id.as_deref())
+    }
+
     pub(in crate::runtime_work::handler) async fn finish_archived_fork_deletion(
         &self,
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
-        let parent = link.parent.as_ref();
-        let operation_id = parent
-            .and_then(|parent| parent["forkOperationId"].as_str())
-            .and_then(|id| uuid::Uuid::parse_str(id).ok());
-        let Some((operation_id, thread_id)) = operation_id.zip(link.thread_id.as_deref()) else {
+        let Some((operation_id, thread_id)) = Self::archived_fork_backlink(link) else {
             self.store.finish_archived_task_deletion(link);
             return Ok(());
         };
@@ -310,26 +315,18 @@ impl RuntimeWorkRpcHandler {
             .lock_owned()
             .await;
         let _child_guard = self.task_send_gate(thread_id).lock_owned().await;
-        let Some(current) = self.local_task_link(&link.local_task_id) else {
-            return Ok(());
-        };
-        if current.thread_id != link.thread_id
-            || current.snapshot_revision != link.snapshot_revision
-            || current.parent != link.parent
-        {
-            return Ok(());
-        }
         let store = self.store.clone();
+        let link = link.clone();
         tokio::task::spawn_blocking(move || {
             let _guards = (_receipt_guard, _child_guard);
-            // Record native cleanup before removing the indexed backlink.
-            // Replay verifies that removal separately, even across restart.
-            record_archived_fork_cleanup(&store, &operation_id, &current)?;
-            store.finish_archived_task_deletion(&current);
-            Ok(())
+            store.finish_archived_fork_task_deletion(&link, || {
+                record_archived_fork_cleanup(&store, &operation_id, &link)
+                    .map_err(|error| io::Error::other(error.message))
+            })
         })
         .await
-        .map_err(|error| storage_error("record archived fork cleanup", error))?
+        .map_err(|error| storage_error("finish archived fork cleanup", error))?
+        .map_err(|error| storage_error("finish archived fork cleanup", error))
     }
 }
 

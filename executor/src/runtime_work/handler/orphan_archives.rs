@@ -13,6 +13,10 @@ pub(super) fn index_is_absent(id: &str) -> Result<bool> {
     if !db.try_exists()? {
         return Ok(true);
     }
+    index_is_absent_at(&db, id)
+}
+
+pub(super) fn index_is_absent_at(db: &Path, id: &str) -> Result<bool> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     Ok(conn.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM threads WHERE id=?)",

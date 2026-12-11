@@ -191,7 +191,11 @@ fn generated_title_does_not_overwrite_a_concurrent_manual_rename_or_publish_an_e
         task.title = "My manual title".into();
     });
     let actual = handler
-        .commit_runtime_task_title(before, "Generated title".into(), Some("Original"))
+        .commit_runtime_task_title(
+            &before.local_task_id,
+            "Generated title".into(),
+            Some("Original"),
+        )
         .unwrap();
     assert_eq!(actual.title, "My manual title");
     assert_eq!(
@@ -218,7 +222,11 @@ fn title_updates_preserve_runtime_changes_since_the_title_request_started() {
         task.runtime_handle["latestAssistantMessage"] = json!("Completed work");
     });
     handler
-        .commit_runtime_task_title(before, "Generated title".into(), Some("Original"))
+        .commit_runtime_task_title(
+            &before.local_task_id,
+            "Generated title".into(),
+            Some("Original"),
+        )
         .unwrap();
     let actual = handler.local_task_link("task-title-race").unwrap();
     assert_eq!(actual.status, "done");
@@ -243,7 +251,7 @@ fn title_update_reports_legacy_writer_lock_failure_without_publishing() {
     fs::create_dir(&lock_path).unwrap();
 
     let error = handler
-        .commit_runtime_task_title(before, "New title".into(), None)
+        .commit_runtime_task_title(&before.local_task_id, "New title".into(), None)
         .unwrap_err();
     assert_eq!(error.code, "task_state_update_failed");
     assert_eq!(handler.store.get_task("task").unwrap().title, "Original");

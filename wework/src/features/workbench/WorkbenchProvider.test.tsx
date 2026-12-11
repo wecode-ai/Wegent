@@ -4,6 +4,8 @@ import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
 import { renderRuntimeTaskLifecycle } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator.fixtures'
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
+import type { RuntimeTaskForkTransport } from '@/api/executorAccess'
+import { createHybridWorkbenchServices } from '@/api/hybrid/hybridServices'
 import { clearLocalCodexPluginsReadStateCache } from '@/api/local/codexPlugins'
 import {
   createRuntimeWorkApiFromIpc,
@@ -484,6 +486,12 @@ function createLocalImageAttachment(overrides: Partial<Attachment> = {}): Attach
   })
 }
 
+function keyedForkTransport(
+  forkRuntimeTask: RuntimeTaskForkTransport['forkRuntimeTask']
+): RuntimeTaskForkTransport {
+  return { forkRuntimeTask, supportsTurnReceipts: true }
+}
+
 function createRuntimeWorkApiMock(overrides: Record<string, unknown> = {}) {
   const api = {
     prepareRuntimeModel: vi.fn().mockResolvedValue(true),
@@ -615,6 +623,9 @@ function createRuntimeWorkApiMock(overrides: Record<string, unknown> = {}) {
       goal: null,
     }),
     forkRuntimeTask: vi.fn(),
+    async resolveRuntimeTaskForkTransport() {
+      return keyedForkTransport(this.forkRuntimeTask)
+    },
     ...overrides,
   }
   const getRuntimeTranscript = api.getRuntimeTranscript as (
@@ -3716,6 +3727,73 @@ describe('WorkbenchProvider runtime tasks', () => {
     }
   })
 
+  test('sends a remote App turn fork through HTTP without creating a replay receipt', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const appDevice = {
+      id: 1,
+      device_id: 'app-registration',
+      device_type: 'app',
+      execution_target_id: 'device-1',
+      name: 'Remote App',
+      status: 'online',
+      runtime_features: { remoteTaskAccess: { enabled: true, version: 1 } },
+    }
+    const forkRequests: RuntimeTaskForkRequest[] = []
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/devices')) {
+        return Response.json({ items: [appDevice] })
+      }
+      if (url.pathname.endsWith('/runtime-work/fork')) {
+        forkRequests.push(JSON.parse(String(init?.body)))
+        throw new Error('Fork response was lost')
+      }
+      throw new Error(`Unexpected request to ${url.pathname}`)
+    })
+    try {
+      const hybrid = createHybridWorkbenchServices({
+        apiBaseUrl: 'https://cloud.example.test/api',
+        socketBaseUrl: 'https://cloud.example.test',
+        socketPath: '/socket.io',
+        token: 'test-token',
+        user: { id: 1, user_name: 'tester', email: 'tester@example.test' },
+      })
+      const runtimeWork = createRuntimeWork()
+      const sourceTask = runtimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!
+      sourceTask.runtime = 'codex'
+      sourceTask.threadId = 'app-native-thread'
+      const runtimeWorkApi = createRuntimeWorkApiMock({
+        forkRuntimeTask: hybrid.runtimeWorkApi!.forkRuntimeTask,
+        resolveRuntimeTaskForkTransport: hybrid.runtimeWorkApi!.resolveRuntimeTaskForkTransport,
+        listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
+      })
+      const onForkSettled = vi.fn()
+      renderWorkbench(
+        <RuntimeTaskForkProbe onForkSettled={onForkSettled} turnFork />,
+        createWorkbenchServices({ runtimeWorkApi })
+      )
+
+      await userEvent.click(await screen.findByTestId('open-fork-source'))
+      await waitFor(() =>
+        expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent(sourceTask.taskId)
+      )
+      await userEvent.click(screen.getByTestId('fork-current-runtime-task-action'))
+      await waitFor(() => expect(onForkSettled).toHaveBeenCalledWith(false))
+      expect(forkRequests).toHaveLength(1)
+      expect(forkRequests[0]).toMatchObject({
+        source: { deviceId: 'device-1', taskId: sourceTask.taskId },
+        target: { deviceId: 'device-1' },
+        lastTurnId: 'completed-turn',
+      })
+      expect(forkRequests[0]).not.toHaveProperty('forkOperationId')
+      expect(
+        Object.keys(localStorage).some(key => key.startsWith('wework.runtime-fork.pending.'))
+      ).toBe(false)
+    } finally {
+      fetch.mockRestore()
+    }
+  })
+
   test('reuses a lost turn-fork response after remounting and retires only an observed child', async () => {
     vi.stubGlobal('crypto', webcrypto)
     const runtimeWork = createRuntimeWork()
@@ -3845,14 +3923,15 @@ describe('WorkbenchProvider runtime tasks', () => {
       }
     })
     const consume = vi.fn(async () => {})
-    const first = runRuntimeTaskFork('fork-test', request, send, consume)
+    const transport = keyedForkTransport(send)
+    const first = runRuntimeTaskFork('fork-test', request, transport, consume)
     try {
       await started.promise
       await expect(
         runRuntimeTaskFork(
           'fork-test',
           { ...request, source: { ...request.source, threadId: 'native-thread' } },
-          send,
+          transport,
           consume
         )
       ).rejects.toThrow('This fork is already in progress')
@@ -3887,9 +3966,10 @@ describe('WorkbenchProvider runtime tasks', () => {
       }))
       .mockRejectedValueOnce(new Error('Fork response was lost'))
     const consume = vi.fn(async () => {})
-    await expect(runRuntimeTaskFork('fork-alias-test', request, send, consume)).rejects.toThrow(
-      'Fork response was lost'
-    )
+    const transport = keyedForkTransport(send)
+    await expect(
+      runRuntimeTaskFork('fork-alias-test', request, transport, consume)
+    ).rejects.toThrow('Fork response was lost')
     const original = send.mock.calls[0]![0]
     await runRuntimeTaskFork(
       'fork-alias-test',
@@ -3901,7 +3981,7 @@ describe('WorkbenchProvider runtime tasks', () => {
           runtimeHandle: { sessionId: 'native-thread' },
         },
       },
-      send,
+      transport,
       consume
     )
     expect(send).toHaveBeenCalledTimes(3)
@@ -3951,7 +4031,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const api = createRuntimeWorkApiFromIpc(requestExecutor, async () => 'device-1', {
       prepareLocalModelCatalog,
     })
-    const fork = api.forkRuntimeTask
+    const transport = await api.resolveRuntimeTaskForkTransport()
     const consume = vi.fn(async () => {})
     const nativeForks = () =>
       requestExecutor.mock.calls.filter(
@@ -3959,20 +4039,20 @@ describe('WorkbenchProvider runtime tasks', () => {
           method === 'runtime.tasks.fork_at_turn' && !operation.forkReceiptAckChildId
       )
     await expect(
-      runRuntimeTaskFork('fork-preparation-test', request, fork, consume)
+      runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
     ).rejects.toThrow('Model is unavailable')
     expect(nativeForks()).toHaveLength(0)
     await expect(
-      runRuntimeTaskFork('fork-preparation-test', changedModel, fork, consume)
+      runRuntimeTaskFork('fork-preparation-test', changedModel, transport, consume)
     ).rejects.toThrow('Fork response was lost')
     expect(nativeForks()).toHaveLength(1)
     const original = nativeForks()[0]![1]
     expect(original.modelSelection).toEqual(changedModel.modelSelection)
     await expect(
-      runRuntimeTaskFork('fork-preparation-test', request, fork, consume)
+      runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
     ).rejects.toThrow('Model is unavailable again')
     expect(nativeForks()).toHaveLength(1)
-    await runRuntimeTaskFork('fork-preparation-test', request, fork, consume)
+    await runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
     expect(nativeForks()).toHaveLength(2)
     expect(nativeForks()[1]![1]).toMatchObject({
       forkOperationId: original.forkOperationId,
@@ -4006,14 +4086,15 @@ describe('WorkbenchProvider runtime tasks', () => {
         response: { accepted: boolean; forkRecoveryToken?: string }
       ) => Promise<void>
     >(async () => {})
-    await expect(runRuntimeTaskFork('fork-repair-test', request, send, consume)).rejects.toThrow(
-      'Response lost'
-    )
+    const transport = keyedForkTransport(send)
+    await expect(
+      runRuntimeTaskFork('fork-repair-test', request, transport, consume)
+    ).rejects.toThrow('Response lost')
     const [key] = Object.keys(localStorage).filter(key =>
       key.startsWith('wework.runtime-fork.pending.')
     )
     localStorage.setItem(key!, '')
-    await runRuntimeTaskFork('fork-repair-test', request, send, consume)
+    await runRuntimeTaskFork('fork-repair-test', request, transport, consume)
     const firstToken = consume.mock.calls[0]![1].forkRecoveryToken
     expect(firstToken).toMatch(/^local-pending-repair:/)
     expect(send).toHaveBeenCalledTimes(1)
@@ -4021,7 +4102,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     await runRuntimeTaskFork(
       'fork-repair-test',
       { ...request, forkRecoveryToken: firstToken },
-      send,
+      transport,
       consume
     )
     expect(send).toHaveBeenCalledTimes(1)
@@ -4031,7 +4112,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     await runRuntimeTaskFork(
       'fork-repair-test',
       { ...request, forkRecoveryToken: currentToken },
-      send,
+      transport,
       consume
     )
     expect(send).toHaveBeenCalledTimes(2)
@@ -4067,9 +4148,10 @@ describe('WorkbenchProvider runtime tasks', () => {
         if (!response.accepted) throw new Error('Child deleted')
       }
     )
-    await expect(runRuntimeTaskFork('fork-deletion-test', request, send, consume)).rejects.toThrow(
-      'Child deleted'
-    )
+    const transport = keyedForkTransport(send)
+    await expect(
+      runRuntimeTaskFork('fork-deletion-test', request, transport, consume)
+    ).rejects.toThrow('Child deleted')
     expect(send).toHaveBeenCalledTimes(2)
     expect(send.mock.calls[1]![0].forkReceiptAckChildId).toBe('child')
     await waitFor(() =>
@@ -4077,7 +4159,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
       ).toEqual([])
     )
-    await runRuntimeTaskFork('fork-deletion-test', request, send, consume)
+    await runRuntimeTaskFork('fork-deletion-test', request, transport, consume)
     expect(send).toHaveBeenCalledTimes(4)
     expect(send.mock.calls[2]![0].forkOperationId).not.toBe(send.mock.calls[0]![0].forkOperationId)
     await waitFor(() =>

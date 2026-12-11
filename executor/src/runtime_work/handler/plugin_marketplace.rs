@@ -240,6 +240,9 @@ impl RuntimeWorkRpcHandler {
             }));
         }
 
+        // Native marketplace edits rewrite config.toml in place. Keep Codex task
+        // startup from routing a turn using a partially written configuration.
+        let activation = crate::services::capability_activation::activate().await;
         if should_remove_existing_marketplace(
             existing_marketplace_present,
             existing_source.as_deref(),
@@ -293,6 +296,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
+        drop(activation);
         let added_name = added
             .get("marketplaceName")
             .and_then(Value::as_str)

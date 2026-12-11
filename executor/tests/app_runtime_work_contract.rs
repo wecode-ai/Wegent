@@ -1027,18 +1027,20 @@ async fn app_runtime_deletes_archived_codex_threads_through_app_server() {
 #[tokio::test]
 async fn app_runtime_renames_codex_threads_through_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-rename-home", "dir")
-            .display()
-            .to_string(),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-rename-codex-home");
-    let (_sqlite_home_guard, sqlite_home) =
-        set_temp_codex_sqlite_home("wegent-app-runtime-rename-sqlite");
-    write_default_codex_state_db_thread(&sqlite_home, false);
-    let log_path = temp_path("wegent-app-runtime-rename-log", "jsonl");
-    let fake_codex = write_fake_codex(&log_path);
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("executor");
+    let codex_home = root.path().join("codex");
+    let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", root.path().to_str().unwrap());
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.to_str().unwrap());
+    let _direct_codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
+    let _no_managed_auth = EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "false");
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "2");
+    write_default_codex_state_db_thread(&codex_home, false);
+    let log_path = root.path().join("codex.jsonl");
+    let fake_codex = root.path().join("fake-codex.sh");
+    fs::rename(write_fake_codex(&log_path), &fake_codex).unwrap();
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
     let handler = RuntimeWorkRpcHandler::with_event_sender(
         "device-1",
@@ -1046,15 +1048,18 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
         event_tx,
     );
 
-    let renamed = handler
-        .handle_runtime_rpc(json!({
+    let rename_request = |title: &str| {
+        json!({
             "method": "runtime.tasks.rename",
             "payload": {
                 "taskId": "thread-1",
                 "workspacePath": "/tmp/project",
-                "title": "New Codex Title"
+                "title": title
             }
-        }))
+        })
+    };
+    let renamed = handler
+        .handle_runtime_rpc(rename_request("New Codex Title"))
         .await
         .expect("rename should succeed");
 
@@ -1088,6 +1093,44 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
     assert!(calls.iter().any(|call| {
         call["method"] == "thread/name/set" && call["params"]["name"] == "New Codex Title"
     }));
+
+    let index_path = home.join("runtime-work/index.json");
+    let writer_lock = home.join("runtime-work/index.json.writer.lock");
+    let saved_index = fs::read(&index_path).unwrap();
+    fs::remove_file(&writer_lock).unwrap();
+    fs::create_dir(&writer_lock).unwrap();
+
+    let failed = handler
+        .handle_runtime_rpc(rename_request("Retryable title"))
+        .await
+        .unwrap();
+    assert_eq!(failed["accepted"], false);
+    assert_eq!(failed["codexRename"]["nativeUpdated"], true);
+    assert_eq!(failed["codexRename"]["stateUpdated"], false);
+    assert!(failed["error"]
+        .as_str()
+        .unwrap()
+        .contains("Retry the same rename"));
+    assert!(read_json_lines(&log_path).iter().any(|call| {
+        call["method"] == "thread/name/set" && call["params"]["name"] == "Retryable title"
+    }));
+    assert_eq!(fs::read(&index_path).unwrap(), saved_index);
+    assert!(!std::iter::from_fn(|| event_rx.try_recv().ok())
+        .any(|event| event["event"] == "runtime.task.title.updated"));
+
+    fs::remove_dir(&writer_lock).unwrap();
+    let retried = handler
+        .handle_runtime_rpc(rename_request("Retryable title"))
+        .await
+        .unwrap();
+    assert_eq!(retried["accepted"], true);
+    assert_eq!(retried["codexRename"]["stateUpdated"], true);
+    assert!(
+        std::iter::from_fn(|| event_rx.try_recv().ok()).any(|event| {
+            event["event"] == "runtime.task.title.updated"
+                && event["payload"]["data"]["title"] == "Retryable title"
+        })
+    );
 }
 
 #[tokio::test]
@@ -1519,9 +1562,11 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", root.path().to_str().unwrap());
     let executor_home = root.path().join("executor");
     let codex_home = root.path().join("codex");
+    let workbench_home = root.path().join("workbench");
     let workspace = root.path().join("workspace");
     fs::create_dir_all(&workspace).unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _workbench_home = EnvGuard::set("WEGENT_WORKBENCH_HOME", workbench_home.to_str().unwrap());
     let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
     let _direct_codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
     let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
@@ -1534,7 +1579,12 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
         serde_json::to_vec(&json!({
             "version":1, "tasks":{"source-thread":{
                 "local_task_id":"source-thread", "thread_id":"source-thread",
-                "workspace_path":workspace, "title":"Source", "runtime":"codex", "continuable":true
+                "workspace_path":workspace, "title":"Source", "runtime":"codex", "continuable":true,
+                "runtime_handle":{"executionRequest":{
+                    "user_id": 1, "bot": [{"id": 42, "shell_type": "codex"}],
+                    "team_id": 7, "team_namespace": "default", "team_name": "assistant",
+                    "user_name": "alice"
+                }}
             }}
         }))
         .unwrap(),
@@ -1544,6 +1594,41 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     let binary = root.path().join("fake-codex.sh");
     fs::rename(write_fake_codex(&log_path), &binary).unwrap();
     set_fake_codex_incrementing_forks(&binary);
+    let named_home = workbench_home.join("agents/alice/default/assistant");
+    fs::write(
+        format!("{}.expected-home", log_path.display()),
+        named_home.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
+    let delete_blocked = PathBuf::from(format!("{}.delete-blocked", log_path.display()));
+    let script = fs::read_to_string(&binary).unwrap();
+    let home_guard = r#"      if [ "$CODEX_HOME" != "$(cat "$LOG_PATH.expected-home")" ]; then
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"thread not found: thread-2"}}'
+        continue
+      fi
+"#;
+    let delete_guard = r#"      if [ -f "$LOG_PATH.delete-blocked" ]; then
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"no rollout found for thread id thread-2"}}'
+        continue
+      fi
+"#;
+    fs::write(
+        &binary,
+        script
+            .replace(
+                "    *'\"method\":\"thread/archive\"'*)\n",
+                &format!("    *'\"method\":\"thread/archive\"'*)\n{home_guard}"),
+            )
+            .replace(
+                "    *'\"method\":\"thread/unarchive\"'*)\n",
+                &format!("    *'\"method\":\"thread/unarchive\"'*)\n{home_guard}"),
+            )
+            .replace(
+                "    *'\"method\":\"thread/delete\"'*)\n",
+                &format!("    *'\"method\":\"thread/delete\"'*)\n{home_guard}{delete_guard}"),
+            ),
+    )
+    .unwrap();
     let operation_id = "550e8400-e29b-41d4-a716-446655440000";
     let request = json!({
         "method": "runtime.tasks.fork_at_turn",
@@ -1727,17 +1812,16 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     }
     assert!(!receipt.exists());
     assert!(next_receipt.is_file());
-    // Delete through the normal archive flow. An unreadable receipt after
-    // native cleanup must keep the deleted child hidden and recoverable.
     let next_receipt_bytes = fs::read(&next_receipt).unwrap();
-    fs::remove_file(&next_receipt).unwrap();
-    fs::create_dir(&next_receipt).unwrap();
-    let wait_for_cleanup = async |events: &mut tokio::sync::broadcast::Receiver<Value>| {
+    let wait_for_cleanup = async |events: &mut tokio::sync::broadcast::Receiver<Value>,
+                                  completed| {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 let event = events.recv().await.unwrap();
                 if event["payload"]["taskId"] == "thread-2"
-                    && event["payload"]["data"]["archiveCleanup"].is_object()
+                    && event["payload"]["data"]["archiveCleanup"]["errors"]
+                        .as_array()
+                        .is_some_and(|errors| errors.is_empty() == completed)
                 {
                     break event;
                 }
@@ -1752,7 +1836,26 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
         restart_binary.display().to_string(),
         event_tx,
     );
+    // The default instance reports this child absent. The named instance
+    // still has its exact native index row and cannot confirm deletion.
+    let rollout = named_home.join("thread-2.jsonl");
+    write_codex_state_db_thread(
+        &named_home,
+        CodexStateDbThread {
+            id: "thread-2",
+            cwd: workspace.to_str().unwrap(),
+            title: "Fork to remove",
+            preview: "",
+            rollout_path: rollout.to_str().unwrap(),
+            created_at_ms: 1780000000000,
+            updated_at_ms: 1780000060000,
+            archived: false,
+        },
+    );
+    fs::write(&delete_blocked, b"").unwrap();
     for method in [
+        "runtime.tasks.archive",
+        "runtime.archived_conversations.unarchive",
         "runtime.tasks.archive",
         "runtime.archived_conversations.delete",
     ] {
@@ -1763,41 +1866,61 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
             }))
             .await
             .unwrap();
-        assert_eq!(result["accepted"], true, "{result:?}");
+        assert_eq!(result["accepted"], true, "{method}: {result:?}");
     }
-    let event = wait_for_cleanup(&mut event_rx).await;
+    let event = wait_for_cleanup(&mut event_rx, false).await;
+    assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
+        .as_str()
+        .is_some_and(|error| error.contains("original Codex Home")));
+    assert_eq!(fs::read(&next_receipt).unwrap(), next_receipt_bytes);
+    fs::remove_file(&delete_blocked).unwrap();
+
+    // A successful native cleanup followed by an unreadable receipt must
+    // keep the deleted child hidden until the local writes can be retried.
+    fs::remove_file(&next_receipt).unwrap();
+    fs::create_dir(&next_receipt).unwrap();
+    let result = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.archived_conversations.delete",
+            "payload": {"taskId": "thread-2", "workspacePath": workspace},
+        }))
+        .await
+        .unwrap();
+    assert_eq!(result["accepted"], true, "{result:?}");
+    let event = wait_for_cleanup(&mut event_rx, false).await;
     assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
         .as_str()
         .is_some_and(|error| error.contains("read fork receipt")));
+    let interrupted: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    assert_eq!(interrupted["tasks"]["thread-2"]["archived"], true);
+    assert!(interrupted["deleted_archived_task_ids"]["thread-2"].is_number());
+    let delete_count = || {
+        read_json_lines(&log_path)
+            .iter()
+            .filter(|call| call["method"] == "thread/delete")
+            .count()
+    };
+    assert_eq!(delete_count(), 2);
     fs::remove_dir(&next_receipt).unwrap();
     fs::write(&next_receipt, next_receipt_bytes).unwrap();
-    assert_eq!(
-        handler
-            .handle_runtime_rpc(next.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "fork_recovery_required"
-    );
-    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
-    let handler = RuntimeWorkRpcHandler::with_event_sender(
-        "device-1",
-        restart_binary.display().to_string(),
-        event_tx,
-    );
-    let event = wait_for_cleanup(&mut event_rx).await;
-    assert_eq!(
-        event["payload"]["data"]["archiveCleanup"]["errors"],
-        json!([])
-    );
-    let cleaned: Value = serde_json::from_slice(&fs::read(&next_receipt).unwrap()).unwrap();
+    wait_for_cleanup(&mut event_rx, true).await;
+    assert_eq!(delete_count(), 2, "only the local writes may be retried");
+    let cleaned_bytes = fs::read(&next_receipt).unwrap();
+    let cleaned: Value = serde_json::from_slice(&cleaned_bytes).unwrap();
     assert_eq!(cleaned["receipt"]["state"], "cleanup_finished");
+    let retained_index = index_path.with_extension("retained");
+    fs::rename(&index_path, &retained_index).unwrap();
+    assert!(handler.handle_runtime_rpc(next.clone()).await.is_err());
+    assert_eq!(fs::read(&next_receipt).unwrap(), cleaned_bytes);
+    fs::rename(&retained_index, &index_path).unwrap();
+    drop(handler);
     // Replay may occur long after cleanup. Expire the ordinary tombstone
     // without a wall-clock wait and retain the receipt's exact child proof.
     let mut index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
     assert!(index["deleted_archived_task_ids"]["thread-2"].is_number());
     index["deleted_archived_task_ids"]["thread-2"] = json!(1);
     fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+    let handler = RuntimeWorkRpcHandler::new("device-1", restart_binary.display().to_string());
     for _ in 0..2 {
         let deleted = handler.handle_runtime_rpc(next.clone()).await.unwrap();
         assert_eq!(deleted["accepted"], false);

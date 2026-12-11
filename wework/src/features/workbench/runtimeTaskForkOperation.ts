@@ -1,11 +1,12 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import type { RuntimeTaskForkTransport } from '@/api/executorAccess'
 import { RuntimeTaskForkPreparationError } from '@/api/runtimeWork'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import type { RuntimeTaskForkRequest, RuntimeTaskForkResponse } from '@/types/api'
 import { runtimeThreadId } from './useWorkbenchRuntimeMessaging'
 import { isRecord } from './workbenchRuntimeHelpers'
 
-type ForkRequest = (request: RuntimeTaskForkRequest) => Promise<RuntimeTaskForkResponse>
+type ForkRequest = RuntimeTaskForkTransport['forkRuntimeTask']
 type ForkResponseConsumer = (
   request: RuntimeTaskForkRequest,
   response: RuntimeTaskForkResponse
@@ -323,10 +324,11 @@ function withForkLock(key: string, operation: () => Promise<void>): Promise<void
 export async function runRuntimeTaskFork(
   ownershipKey: string,
   request: RuntimeTaskForkRequest,
-  send: ForkRequest,
+  transport: RuntimeTaskForkTransport,
   consume: ForkResponseConsumer
 ): Promise<void> {
-  if (!supportsForkReceipt(request)) {
+  const { forkRuntimeTask: send, supportsTurnReceipts } = transport
+  if (!supportsTurnReceipts || !supportsForkReceipt(request)) {
     await consume(request, await send(request))
     return
   }

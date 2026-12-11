@@ -3405,6 +3405,7 @@ impl RuntimeWorkStore {
         matches: impl Fn(&RuntimeTaskLink) -> bool,
     ) -> io::Result<Option<RuntimeTaskLink>> {
         self.read_durable_index(
+            true,
             |index| {
                 if index.tasks.contains_key(source_id) {
                     return None;
@@ -3988,6 +3989,14 @@ fn serialize_index_with_staged_task(
     index: &mut RuntimeWorkIndex,
     staged_task: Option<&RuntimeTaskLink>,
 ) -> Result<Vec<u8>, serde_json::Error> {
+    serialize_index_with_task_overlay(index, staged_task, None)
+}
+
+fn serialize_index_with_task_overlay(
+    index: &mut RuntimeWorkIndex,
+    staged_task: Option<&RuntimeTaskLink>,
+    removed_task_id: Option<&str>,
+) -> Result<Vec<u8>, serde_json::Error> {
     let cutoff = current_time_ms() - DELETED_ARCHIVED_TASK_ID_TTL_MS;
     index
         .workspace_last_unlinked
@@ -3997,26 +4006,26 @@ fn serialize_index_with_staged_task(
     // An overlay can remove a workspace reference from the persisted row.
     // Preview the corresponding unlink times without publishing them to readers.
     let mut staged_unlinks = Vec::new();
-    if let Some((previous, staged)) = staged_task.and_then(|staged| {
-        index
-            .tasks
-            .get(&staged.local_task_id)
-            .map(|previous| (previous, staged))
-    }) {
-        let next = task_workspace(staged);
+    let previous_id = removed_task_id.or(staged_task.map(|task| task.local_task_id.as_str()));
+    if let Some(previous) = previous_id.and_then(|id| index.tasks.get(id)) {
+        let next = staged_task.map(task_workspace).unwrap_or_default();
         let next_keys: HashSet<&str> = next.0.iter().map(String::as_str).collect();
-        for key in task_workspace(previous).0 {
-            if !next_keys.contains(key.as_str())
-                && index
-                    .workspace_tasks
-                    .get(&key)
-                    .is_some_and(|ids| ids.len() == 1)
-            {
-                let prior = index
-                    .workspace_last_unlinked
-                    .insert(key.clone(), current_time_ms());
-                staged_unlinks.push((key, prior));
-            }
+        let mut keys = Vec::new();
+        if removed_task_id.is_none() || index.legacy_presentation_ids.is_some() {
+            keys.extend(task_workspace(previous).0.into_iter().filter(|key| {
+                !next_keys.contains(key.as_str())
+                    && index
+                        .workspace_tasks
+                        .get(key)
+                        .is_some_and(|ids| ids.len() == 1)
+            }));
+        }
+        keys.extend(removed_task_id.map(task_unlink_key));
+        for key in keys {
+            let prior = index
+                .workspace_last_unlinked
+                .insert(key.clone(), current_time_ms());
+            staged_unlinks.push((key, prior));
         }
     }
     let metadata = serde_json::to_vec(&PersistedIndexMetadata {
@@ -4042,7 +4051,9 @@ fn serialize_index_with_staged_task(
     // already include their escaped JSON keys and serialized values.
     payload.pop();
     payload.extend_from_slice(b",\"tasks\":");
-    index.tasks.write_encoded(&mut payload, staged_task)?;
+    index
+        .tasks
+        .write_encoded(&mut payload, staged_task, removed_task_id)?;
     payload.push(b'}');
     Ok(payload)
 }
