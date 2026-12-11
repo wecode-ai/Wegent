@@ -40,6 +40,7 @@ async fn assistant_message_delivery_is_model_visible_persistent_and_idempotent()
             "payload":{
                 "userId":7,
                 "clientMessageId":"meeting-1",
+                "roleId":"@primary",
                 "content":"Weekly sync notes are ready: https://meeting.example/minute/1",
                 "source":{"provider":"meeting","title":"Weekly sync","url":"https://meeting.example/minute/1"}
             }

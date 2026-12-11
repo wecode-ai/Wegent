@@ -21,7 +21,9 @@ impl RuntimeWorkRpcHandler {
                     "Assistant message owner does not match the connected account",
                 )
             })?;
-        let role = payload["roleId"].as_str();
+        let role = payload["roleId"]
+            .as_str()
+            .filter(|role| *role != "@primary");
         let client = required_client_message_id(&payload)?;
         let identity = super::stand_in_conversations::scoped_conversation_task_id(
             user,
@@ -76,7 +78,9 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let user = super::runtime_owner::runtime_user(&payload)?;
-        let role = payload["roleId"].as_str();
+        let role = payload["roleId"]
+            .as_str()
+            .filter(|role| *role != "@primary");
         let client_message_id = required_client_message_id(&payload)?;
         let content = string_field(&payload, "content")
             .as_deref()
