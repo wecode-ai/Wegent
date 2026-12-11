@@ -1035,8 +1035,13 @@ impl RuntimeWorkRpcHandler {
                 errors.push(error.message);
             }
         }
+        let cleanup_finished = errors.is_empty();
+        if cleanup_finished {
+            if let Err(error) = self.finish_archived_fork_deletion(&link).await {
+                errors.push(error.message);
+            }
+        }
         if errors.is_empty() {
-            self.store.finish_archived_task_deletion(&link);
             self.history_maintenance_wakeup.notify_one();
         } else {
             log_executor_event(
@@ -1046,15 +1051,18 @@ impl RuntimeWorkRpcHandler {
                     ("error", errors.join("; ")),
                 ],
             );
-            // Preserve the archived task and worktree metadata so cleanup can be retried.
-            if let Err(error) = self.store.unmark_deleted_archived_link(&link) {
-                log_executor_event(
-                    "runtime archived conversation deletion rollback failed",
-                    &[
-                        ("local_task_id", link.local_task_id.clone()),
-                        ("error", error.to_string()),
-                    ],
-                );
+            // Once native cleanup has finished, keep deletion marked while
+            // receipt finalization is retried by the archive recovery worker.
+            if !cleanup_finished {
+                if let Err(error) = self.store.unmark_deleted_archived_link(&link) {
+                    log_executor_event(
+                        "runtime archived conversation deletion rollback failed",
+                        &[
+                            ("local_task_id", link.local_task_id.clone()),
+                            ("error", error.to_string()),
+                        ],
+                    );
+                }
             }
         }
         if let Some(event_tx) = &self.event_tx {

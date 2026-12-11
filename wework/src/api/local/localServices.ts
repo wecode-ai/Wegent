@@ -62,7 +62,10 @@ import { DshExecutorTransportError, reconnectDshExecutorEvents } from '@/api/dsh
 import { createExecutorClientFromApis } from '@/api/executorAccess'
 import { listLocalInstalledPluginsFromDisk } from '@/api/local/codexPlugins'
 import { getAppPreferences } from '@/desktop/appPreferences'
-import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
+import {
+  RuntimeTaskForkPreparationError,
+  type RuntimeWorkListRequestOptions,
+} from '@/api/runtimeWork'
 import { buildProjectPluginCatalog } from '@/features/plugins/projectPluginCatalog'
 import { normalizeRuntimeWorkspacePath } from '@/lib/runtime-project'
 import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
@@ -3209,20 +3212,25 @@ export function createRuntimeWorkApiFromIpc(
       const selection = data.modelSelection
       let modelConfig: Record<string, unknown> | undefined
       if (selection?.modelName) {
-        if (
-          selection.modelType === 'runtime' &&
-          !(await prepareRuntimeModel({
-            deviceId: data.target.deviceId,
-            modelId: selection.modelName,
-          }))
-        ) {
-          throw modelCatalogSyncCancelled()
+        try {
+          if (
+            selection.modelType === 'runtime' &&
+            !(await prepareRuntimeModel({
+              deviceId: data.target.deviceId,
+              modelId: selection.modelName,
+            }))
+          ) {
+            throw modelCatalogSyncCancelled()
+          }
+          modelConfig = await materializeCodexTaskModelConfig(
+            selection,
+            { ...options, resolveProxy },
+            requireLocalCodexCatalog
+          )
+        } catch (error) {
+          if (data.forkOperationId) throw new RuntimeTaskForkPreparationError(error)
+          throw error
         }
-        modelConfig = await materializeCodexTaskModelConfig(
-          selection,
-          { ...options, resolveProxy },
-          requireLocalCodexCatalog
-        )
       }
       return requestWithLocalDevice('runtime.tasks.fork_at_turn', {
         ...data,

@@ -806,6 +806,14 @@ impl RuntimeWorkRpcHandler {
         let rollout_end = alias_u64(&payload, "rolloutEnd", "rollout_end")?;
         let parent_id = string_field(&payload, "parentTranscriptId")
             .or_else(|| string_field(&payload, "parent_transcript_id"));
+        let rekey_identity = |link: &RuntimeTaskLink| {
+            json!({
+                "taskId": task_id,
+                "parentTranscriptId": parent_id,
+                "nativeThreadId": link.thread_id,
+                "historyPrunedThrough": link.runtime_handle[HISTORY_PRUNED_THROUGH].as_i64(),
+            })
+        };
         let is_current_generation = |link: &RuntimeTaskLink| {
             payload["nativeThreadId"].as_str().is_none_or(|id| {
                 link.thread_id.as_deref() == Some(id)
@@ -828,7 +836,19 @@ impl RuntimeWorkRpcHandler {
                 || current_id.is_none()
                 || parent_id.as_deref() == current_id.as_deref()
             {
+                let rekey = if can_rekey(link) && link.thread_id.is_some() {
+                    Some(rekey_identity(link))
+                } else if current_id.as_deref() == Some(transcript_id.as_str()) {
+                    link.runtime_handle[CLOUD_TRANSCRIPT_HANDLE_KEY]
+                        .get("rekey")
+                        .cloned()
+                } else {
+                    None
+                };
                 set_cloud_transcript(link, &transcript_id, sequence, rollout_end, false);
+                if let Some(rekey) = rekey {
+                    link.runtime_handle[CLOUD_TRANSCRIPT_HANDLE_KEY]["rekey"] = rekey;
+                }
                 link.updated_at = now_ms();
             }
         };
@@ -839,10 +859,32 @@ impl RuntimeWorkRpcHandler {
         } else {
             self.store.update_task(&task_id, update)
         };
-        let Some(link) = updated else {
-            return Ok(status(&task_id, &transcript_id, false, 0, "task_missing"));
+        let (link, rekeyed) = match updated {
+            Some(link) => (link, should_rekey),
+            None if task_id != transcript_id => {
+                // A replacement may already be visible after a directory-sync
+                // failure. Accept only the durable destination of this rekey.
+                self.require_unscoped_native_snapshot(&transcript_id)?;
+                let recovered = self
+                    .store
+                    .durable_rekey_destination(&task_id, &transcript_id, |link| {
+                        link.thread_id.is_some()
+                            && is_current_generation(link)
+                            && cloud_transcript_id(link).as_deref() == Some(transcript_id.as_str())
+                            && link.runtime_handle[CLOUD_TRANSCRIPT_HANDLE_KEY]["rekey"]
+                                == rekey_identity(link)
+                            && imported_through(link) >= sequence
+                            && synchronized_rollout_bytes(link) >= rollout_end
+                    })
+                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                let Some(link) = recovered else {
+                    return Ok(status(&task_id, &transcript_id, false, 0, "task_missing"));
+                };
+                (link, true)
+            }
+            None => return Ok(status(&task_id, &transcript_id, false, 0, "task_missing")),
         };
-        if should_rekey {
+        if rekeyed {
             emit_runtime_work_changed(&self.event_tx, &self.device_id, &task_id);
             emit_runtime_work_changed(&self.event_tx, &self.device_id, &transcript_id);
         }

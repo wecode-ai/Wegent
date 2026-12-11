@@ -1303,12 +1303,21 @@ fn persisted_index_requires_migration(index: &PersistedRuntimeWorkIndex) -> bool
 struct IndexFileSignature {
     len: u64,
     modified_ns: u128,
+    #[cfg(unix)]
+    file_id: (u64, u64),
 }
 
 struct IndexFileState {
     signature: Option<IndexFileSignature>,
     readable: bool,
     staged_signature: Option<IndexFileSignature>,
+    #[cfg(windows)]
+    staged_file_id: Option<(u64, [u8; 16])>,
+    #[cfg(windows)]
+    persisted_file_id: Option<(u64, [u8; 16])>,
+    // A best-effort in-memory task update can advance this revision without
+    // changing the on-disk signature. Receipt proof must check both.
+    persisted_task_revision: Option<u64>,
 }
 
 pub(super) struct VisibleTranscriptPage {
@@ -1379,6 +1388,7 @@ impl RuntimeWorkStore {
         readable: bool,
         last_written_payload: Option<Vec<u8>>,
     ) -> Self {
+        let persisted_task_revision = readable.then(|| index.tasks.revision());
         Self {
             telemetry: Arc::default(),
             issue_publication_cursor: Arc::default(),
@@ -1390,6 +1400,11 @@ impl RuntimeWorkStore {
                 signature: index_signature,
                 readable,
                 staged_signature: None,
+                #[cfg(windows)]
+                staged_file_id: None,
+                #[cfg(windows)]
+                persisted_file_id: None,
+                persisted_task_revision,
             })),
             write_lock: Arc::new(Mutex::new(())),
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
@@ -3323,12 +3338,13 @@ impl RuntimeWorkStore {
             .tasks
             .replace_preserving_child_results(local_task_id.to_owned(), previous);
         index.replace_task_with_history(updated.clone(), change, native_child);
+        let task_revision = index.tasks.revision();
         drop(index);
         *self
             .last_written_payload
             .lock()
             .map_err(|_| persistence::uncertain_index_commit(poisoned()))? = Some(payload);
-        self.update_index_signature();
+        self.update_index_signature(Some(task_revision));
         Ok(Some(updated))
     }
 
@@ -3376,7 +3392,42 @@ impl RuntimeWorkStore {
                 .insert(task_unlink_key(local_task_id), current_time_ms());
         }
         index.insert_task(task.clone());
+        if self.sqlite.is_none() {
+            self.update_index_signature(Some(index.tasks.revision()));
+        }
         Ok(Some(task))
+    }
+
+    pub(super) fn durable_rekey_destination(
+        &self,
+        source_id: &str,
+        destination_id: &str,
+        matches: impl Fn(&RuntimeTaskLink) -> bool,
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.read_durable_index(
+            |index| {
+                if index.tasks.contains_key(source_id) {
+                    return None;
+                }
+                index
+                    .tasks
+                    .get(destination_id)
+                    .filter(|link| matches(link))
+                    .cloned()
+            },
+            |index| {
+                if index.tasks.contains_key(source_id) {
+                    return None;
+                }
+                index
+                    .tasks
+                    .get(destination_id)
+                    .cloned()
+                    .map(PersistedRuntimeTask::into_runtime)
+                    .filter(&matches)
+            },
+            Option::is_some,
+        )
     }
 
     // Stage only the persisted rekey row and affected collection metadata.
@@ -3442,7 +3493,6 @@ impl RuntimeWorkStore {
                 "Runtime payload lock is poisoned",
             ))
         })? = Some(payload);
-        self.update_index_signature();
         Ok(())
     }
 
@@ -3702,12 +3752,12 @@ impl RuntimeWorkStore {
         let Ok(_write_guard) = self.write_lock.lock() else {
             return;
         };
-        let payload = {
+        let (payload, task_revision) = {
             let Ok(mut index) = self.index.lock() else {
                 return;
             };
             match serialize_index(&mut index) {
-                Ok(payload) => payload,
+                Ok(payload) => (payload, index.tasks.revision()),
                 Err(error) => {
                     eprintln!(
                         "[runtime-work-store] failed to serialize index {}: {error}",
@@ -3748,7 +3798,7 @@ impl RuntimeWorkStore {
         if let Ok(mut last_payload) = self.last_written_payload.lock() {
             *last_payload = Some(payload);
         }
-        self.update_index_signature();
+        self.update_index_signature(Some(task_revision));
     }
 
     pub(super) fn refresh_index_from_disk_if_changed(&self) {
@@ -3841,6 +3891,11 @@ impl RuntimeWorkStore {
                     signature: current_signature,
                     readable,
                     staged_signature: None,
+                    #[cfg(windows)]
+                    staged_file_id: None,
+                    #[cfg(windows)]
+                    persisted_file_id: None,
+                    persisted_task_revision: readable.then(|| index.tasks.revision()),
                 };
             }
         }
@@ -3863,13 +3918,18 @@ impl RuntimeWorkStore {
         }
     }
 
-    fn update_index_signature(&self) {
+    fn update_index_signature(&self, persisted_task_revision: Option<u64>) {
         if let Ok(mut file) = self.index_file.lock() {
             let signature = index_file_signature(&self.index_path);
             *file = IndexFileState {
                 signature,
                 readable: signature.is_some(),
                 staged_signature: None,
+                #[cfg(windows)]
+                staged_file_id: None,
+                #[cfg(windows)]
+                persisted_file_id: None,
+                persisted_task_revision,
             };
         }
     }
@@ -4004,6 +4064,8 @@ fn collection_metadata(index: &RuntimeWorkIndex) -> PersistedRuntimeWorkIndex {
 }
 
 fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
     let metadata = fs::metadata(index_path).ok()?;
     let modified_ns = metadata
         .modified()
@@ -4014,6 +4076,8 @@ fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {
     Some(IndexFileSignature {
         len: metadata.len(),
         modified_ns,
+        #[cfg(unix)]
+        file_id: (metadata.dev(), metadata.ino()),
     })
 }
 

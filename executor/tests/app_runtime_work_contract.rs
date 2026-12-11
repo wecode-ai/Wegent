@@ -1612,17 +1612,30 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     fs::copy(&binary, &restart_binary).unwrap();
     let native_calls = read_json_lines(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", restart_binary.display().to_string());
-    let replay = handler.handle_runtime_rpc(request.clone()).await.unwrap();
-    assert_eq!(replay["accepted"], true);
-    assert_eq!(replay["target"]["taskId"], "rekeyed-child");
-    assert_eq!(replay["target"]["threadId"], "thread-1");
-    assert_eq!(replay["forkOperationId"], operation_id);
-    assert!(replay["transcript"].is_null());
-    assert_eq!(
-        read_json_lines(&log_path),
-        native_calls,
-        "a committed receipt must recover without starting a fresh native server or reading a transcript"
-    );
+    let committed_receipt = fs::read(&receipt).unwrap();
+    let mut child_receipt: Value = serde_json::from_slice(&committed_receipt).unwrap();
+    child_receipt["receipt"]["state"] = json!("child");
+    child_receipt["receipt"]["source_thread_id"] = json!("source-thread");
+    child_receipt["receipt"]["turn_id"] = request["payload"]["lastTurnId"].clone();
+    // A failed receipt promotion can leave Child with a committed link.
+    for stored in [
+        &committed_receipt,
+        &serde_json::to_vec(&child_receipt).unwrap(),
+    ] {
+        fs::write(&receipt, stored).unwrap();
+        let replay = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+        assert_eq!(replay["accepted"], true);
+        assert_eq!(replay["target"]["taskId"], "rekeyed-child");
+        assert_eq!(replay["target"]["threadId"], "thread-1");
+        assert_eq!(replay["forkOperationId"], operation_id);
+        assert!(replay["transcript"].is_null());
+        assert_eq!(
+            read_json_lines(&log_path),
+            native_calls,
+            "a durable child must recover without starting a fresh native server or reading a transcript"
+        );
+    }
+    fs::write(&receipt, committed_receipt).unwrap();
     assert_eq!(fork_count(), 1);
     let mut stale_source = request.clone();
     stale_source["payload"]["forkOperationId"] = json!("550e8400-e29b-41d4-a716-446655440002");
@@ -1714,8 +1727,25 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     }
     assert!(!receipt.exists());
     assert!(next_receipt.is_file());
-    // Delete the second child through the normal archived-conversation flow,
-    // wait for native cleanup, and replay the still-unacknowledged operation.
+    // Delete through the normal archive flow. An unreadable receipt after
+    // native cleanup must keep the deleted child hidden and recoverable.
+    let next_receipt_bytes = fs::read(&next_receipt).unwrap();
+    fs::remove_file(&next_receipt).unwrap();
+    fs::create_dir(&next_receipt).unwrap();
+    let wait_for_cleanup = async |events: &mut tokio::sync::broadcast::Receiver<Value>| {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                if event["payload"]["taskId"] == "thread-2"
+                    && event["payload"]["data"]["archiveCleanup"].is_object()
+                {
+                    break event;
+                }
+            }
+        })
+        .await
+        .expect("background cleanup must report its outcome")
+    };
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
     let handler = RuntimeWorkRpcHandler::with_event_sender(
         "device-1",
@@ -1735,22 +1765,39 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
             .unwrap();
         assert_eq!(result["accepted"], true, "{result:?}");
     }
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let event = event_rx.recv().await.unwrap();
-            if event["payload"]["taskId"] == "thread-2"
-                && event["payload"]["data"]["archiveCleanup"].is_object()
-            {
-                break event;
-            }
-        }
-    })
-    .await
-    .expect("background cleanup must report completion");
+    let event = wait_for_cleanup(&mut event_rx).await;
+    assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
+        .as_str()
+        .is_some_and(|error| error.contains("read fork receipt")));
+    fs::remove_dir(&next_receipt).unwrap();
+    fs::write(&next_receipt, next_receipt_bytes).unwrap();
+    assert_eq!(
+        handler
+            .handle_runtime_rpc(next.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "fork_recovery_required"
+    );
+    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
+    let handler = RuntimeWorkRpcHandler::with_event_sender(
+        "device-1",
+        restart_binary.display().to_string(),
+        event_tx,
+    );
+    let event = wait_for_cleanup(&mut event_rx).await;
     assert_eq!(
         event["payload"]["data"]["archiveCleanup"]["errors"],
         json!([])
     );
+    let cleaned: Value = serde_json::from_slice(&fs::read(&next_receipt).unwrap()).unwrap();
+    assert_eq!(cleaned["receipt"]["state"], "cleanup_finished");
+    // Replay may occur long after cleanup. Expire the ordinary tombstone
+    // without a wall-clock wait and retain the receipt's exact child proof.
+    let mut index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    assert!(index["deleted_archived_task_ids"]["thread-2"].is_number());
+    index["deleted_archived_task_ids"]["thread-2"] = json!(1);
+    fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
     for _ in 0..2 {
         let deleted = handler.handle_runtime_rpc(next.clone()).await.unwrap();
         assert_eq!(deleted["accepted"], false);

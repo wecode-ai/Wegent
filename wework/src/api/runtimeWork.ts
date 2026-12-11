@@ -90,6 +90,14 @@ import type { KeybindingOverride } from '@/lib/keybindings'
 
 export const REMOTE_TEAM_BACKEND_UNSUPPORTED = 'REMOTE_TEAM_BACKEND_UNSUPPORTED'
 
+/** Model preparation failed before this call could send a native fork request. */
+export class RuntimeTaskForkPreparationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
+    this.name = 'RuntimeTaskForkPreparationError'
+  }
+}
+
 export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 'signal'> {
   preferCached?: boolean
   /** Read unresolved interactions across project/sidebar visibility filters. */

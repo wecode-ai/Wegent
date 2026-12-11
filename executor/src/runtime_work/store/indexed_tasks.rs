@@ -14,6 +14,8 @@ pub(super) struct IndexedTasks {
     encoded: HashMap<String, Vec<u8>>,
     #[serde(skip)]
     native_child_results: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip)]
+    revision: u64,
 }
 
 impl std::ops::Deref for IndexedTasks {
@@ -25,6 +27,10 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
         self.update_native_child_results(&id, native_child_result_keys(&task));
         self.replace_preserving_child_results(id, task)
@@ -35,18 +41,21 @@ impl IndexedTasks {
         id: String,
         mut task: RuntimeTaskLink,
     ) -> Option<RuntimeTaskLink> {
+        self.revision += 1;
         task.task_list_connection_events = Default::default();
         self.encoded.remove(&id);
         self.links.insert(id, task)
     }
 
     pub(super) fn remove(&mut self, id: &str) -> Option<RuntimeTaskLink> {
+        self.revision += 1;
         self.encoded.remove(id);
         self.native_child_results.remove(id);
         self.links.remove(id)
     }
 
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
+        self.revision += 1;
         self.encoded.remove(id);
         let task = self.links.get_mut(id)?;
         task.task_list_connection_events = Default::default();
@@ -66,6 +75,7 @@ impl IndexedTasks {
     }
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut RuntimeTaskLink)> {
+        self.revision += 1;
         self.encoded.clear();
         self.links.iter_mut().map(|(id, task)| {
             task.task_list_connection_events = Default::default();
@@ -74,6 +84,7 @@ impl IndexedTasks {
     }
 
     pub(super) fn merge(&mut self, tasks: HashMap<String, PersistedRuntimeTask>) {
+        self.revision += 1;
         self.encoded.clear();
         self.links.retain(|id, _| tasks.contains_key(id));
         for (id, persisted) in tasks {

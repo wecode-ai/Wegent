@@ -181,12 +181,13 @@ impl RuntimeWorkStore {
         let payload = serialize_index(&mut next)?;
         self.write_index_payload(&payload)?;
         *current = next;
+        let task_revision = current.tasks.revision();
         drop(current);
         *self
             .last_written_payload
             .lock()
             .map_err(|_| io::Error::other("Runtime payload lock is poisoned"))? = Some(payload);
-        self.update_index_signature();
+        self.update_index_signature(Some(task_revision));
         Ok(())
     }
 

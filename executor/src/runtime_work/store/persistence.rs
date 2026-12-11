@@ -79,6 +79,35 @@ pub(crate) fn atomic_write_fork_receipt(path: &Path, payload: &[u8]) -> io::Resu
 }
 
 #[cfg(windows)]
+pub(super) fn windows_file_id(path: &Path) -> Option<(u64, [u8; 16])> {
+    use std::{
+        mem::{size_of, MaybeUninit},
+        os::windows::io::AsRawHandle,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+
+    let file = fs::File::open(path).ok()?;
+    let mut identity = MaybeUninit::<FILE_ID_INFO>::uninit();
+    // SAFETY: The file is open and the output buffer has the size required by FileIdInfo.
+    let available = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            identity.as_mut_ptr().cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if available == 0 {
+        return None;
+    }
+    // SAFETY: The native query succeeded and initialized the output buffer.
+    let identity = unsafe { identity.assume_init() };
+    Some((identity.VolumeSerialNumber, identity.FileId.Identifier))
+}
+
+#[cfg(windows)]
 fn replace_fork_receipt(source: &Path, destination: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{

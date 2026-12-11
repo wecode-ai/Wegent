@@ -530,12 +530,8 @@ export async function verifyPluginNativeAuth({
     cloud.remoteDockerExecutorRuntimeLogPath,
   ].map(observeReconcileRuntime)
   try {
-    const previousConnections = await Promise.all(
-      remoteRuntimes.map(async runtime => {
-        await runtime.refresh()
-        return new Set(runtime.connections.keys())
-      })
-    )
+    await Promise.all(remoteRuntimes.map(runtime => runtime.refresh()))
+    for (const runtime of remoteRuntimes) runtime.markRegistrationCheckpoint()
     await cloud.stopBackend()
     fault = proxy.rejectDeviceRegistration()
     cloud.backendEnv = { ...flags, PLUGIN_LOCAL_SYNC_ENABLED: 'true' }
@@ -566,13 +562,9 @@ export async function verifyPluginNativeAuth({
     await until(
       async () =>
         Promise.all(
-          remoteRuntimes.map(async (runtime, index) => {
+          remoteRuntimes.map(async runtime => {
             await runtime.refresh()
-            const registration = [...runtime.sequences.values()].findLast(
-              sequence =>
-                sequence.started.trigger === 'registration' &&
-                !previousConnections[index].has(sequence.started.connection_id)
-            )
+            const registration = runtime.latestRegistration
             if (!registration) return false
             const released = runtime.workers.get(registration.started.worker_id)?.released
             return (

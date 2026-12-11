@@ -23,6 +23,13 @@ pub(super) enum ForkReceiptState {
     },
     Committed {
         thread_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
+    },
+    CleanupFinished {
+        thread_id: String,
     },
     Deleted {
         thread_id: String,
@@ -193,8 +200,24 @@ impl ForkReceipt {
         match self.read().await? {
             None => Ok(()),
             Some(
-                ForkReceiptState::Committed { thread_id } | ForkReceiptState::Deleted { thread_id },
+                ForkReceiptState::Committed { thread_id, .. }
+                | ForkReceiptState::Deleted { thread_id },
             ) if thread_id == child_id => self.retire_with(remove).await,
+            Some(ForkReceiptState::CleanupFinished { thread_id }) if thread_id == child_id => {
+                let absent = tokio::task::spawn_blocking(move || {
+                    store.confirm_fork_child_absent(&thread_id)
+                })
+                .await
+                .map_err(|error| storage_error("verify fork acknowledgement", error))?
+                .map_err(|error| storage_error("verify fork acknowledgement", error))?;
+                if !absent {
+                    return Err(AppIpcError::new(
+                        "fork_recovery_required",
+                        "The fork is still being removed from the runtime task index",
+                    ));
+                }
+                self.retire_with(remove).await
+            }
             Some(ForkReceiptState::Child {
                 thread_id,
                 source_thread_id,
@@ -265,6 +288,109 @@ impl ForkReceipt {
         .await
         .map_err(|error| storage_error("retire fork receipt", error))?
     }
+}
+
+impl RuntimeWorkRpcHandler {
+    pub(in crate::runtime_work::handler) async fn finish_archived_fork_deletion(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        let parent = link.parent.as_ref();
+        let operation_id = parent
+            .and_then(|parent| parent["forkOperationId"].as_str())
+            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        let Some((operation_id, thread_id)) = operation_id.zip(link.thread_id.as_deref()) else {
+            self.store.finish_archived_task_deletion(link);
+            return Ok(());
+        };
+        let operation_id = operation_id.to_string();
+        // Match replay's lock order. Ack takes the operation gate alone.
+        let _receipt_guard = self
+            .task_send_gate_for_canonical_id(&format!("fork-intent:{operation_id}"))
+            .lock_owned()
+            .await;
+        let _child_guard = self.task_send_gate(thread_id).lock_owned().await;
+        let Some(current) = self.local_task_link(&link.local_task_id) else {
+            return Ok(());
+        };
+        if current.thread_id != link.thread_id
+            || current.snapshot_revision != link.snapshot_revision
+            || current.parent != link.parent
+        {
+            return Ok(());
+        }
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guards = (_receipt_guard, _child_guard);
+            // Record native cleanup before removing the indexed backlink.
+            // Replay verifies that removal separately, even across restart.
+            record_archived_fork_cleanup(&store, &operation_id, &current)?;
+            store.finish_archived_task_deletion(&current);
+            Ok(())
+        })
+        .await
+        .map_err(|error| storage_error("record archived fork cleanup", error))?
+    }
+}
+
+fn record_archived_fork_cleanup(
+    store: &RuntimeWorkStore,
+    operation_id: &str,
+    link: &RuntimeTaskLink,
+) -> Result<(), AppIpcError> {
+    let path = store
+        .index_path()
+        .with_file_name(format!("fork-pending-{operation_id}.json"));
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        // The caller already received and acknowledged the fork result.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(storage_error("read fork receipt", error)),
+    };
+    let mut keyed: KeyedForkReceipt = serde_json::from_slice(&bytes)
+        .map_err(|error| storage_error("read fork receipt", error))?;
+    let parent = link.parent.as_ref().expect("fork backlink has a parent");
+    let child_id = link
+        .thread_id
+        .as_deref()
+        .expect("fork backlink has a child");
+    match &keyed.receipt {
+        ForkReceiptState::Child {
+            thread_id,
+            source_thread_id,
+            turn_id,
+        }
+        | ForkReceiptState::Committed {
+            thread_id,
+            source_thread_id,
+            turn_id,
+        } if thread_id == child_id
+            && source_thread_id
+                .as_deref()
+                .is_some_and(|id| parent["threadId"] == id)
+            && turn_id
+                .as_deref()
+                .is_some_and(|id| parent["lastTurnId"] == id) => {}
+        ForkReceiptState::CleanupFinished { thread_id }
+        | ForkReceiptState::Deleted { thread_id }
+            if thread_id == child_id =>
+        {
+            return Ok(())
+        }
+        _ => {
+            return Err(storage_error(
+                "record archived fork cleanup",
+                "Fork receipt does not match the archived child",
+            ))
+        }
+    }
+    keyed.receipt = ForkReceiptState::CleanupFinished {
+        thread_id: child_id.to_owned(),
+    };
+    let bytes =
+        serde_json::to_vec(&keyed).map_err(|error| storage_error("encode fork receipt", error))?;
+    crate::runtime_work::store::atomic_write_fork_receipt(&path, &bytes)
+        .map_err(|error| storage_error("persist fork receipt", error))
 }
 
 fn fork_payload_identity(payload: &Value) -> Value {
@@ -343,6 +469,8 @@ mod tests {
         receipt
             .write(&ForkReceiptState::Committed {
                 thread_id: "child".into(),
+                source_thread_id: None,
+                turn_id: None,
             })
             .await
             .unwrap();

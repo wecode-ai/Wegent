@@ -299,23 +299,22 @@ impl RuntimeWorkRpcHandler {
         title: String,
         expected_title: Option<&str>,
     ) -> Result<RuntimeTaskLink, AppIpcError> {
-        let mut applied = false;
-        let link = self
+        let updated = self
             .store
-            .update_task(&link.local_task_id, |current| {
-                if expected_title.is_some_and(|expected| current.title != expected) {
-                    return;
-                }
-                current.title = title.clone();
-                current.updated_at = now_ms();
-                applied = true;
-            })
-            .ok_or_else(|| {
+            .try_update_task_when(
+                &link.local_task_id,
+                |current| expected_title.is_none_or(|expected| current.title == expected),
+                |current| {
+                    current.title = title.clone();
+                    current.updated_at = now_ms();
+                },
+            )
+            .map_err(|error| AppIpcError::new("task_state_update_failed", error.to_string()))?;
+        let Some(link) = updated else {
+            return self.store.get_task(&link.local_task_id).ok_or_else(|| {
                 AppIpcError::new("task_not_found", "Task was removed before its title update")
-            })?;
-        if !applied {
-            return Ok(link);
-        }
+            });
+        };
         self.project_runtime_link_status(&link);
         let request = runtime_event_request_from_link(&link);
         emit_response_event(
@@ -543,9 +542,9 @@ impl RuntimeWorkRpcHandler {
                         "The prior native fork outcome is unknown. Confirm that no child exists before retrying."));
                 }
             }
-            Some(ForkReceiptState::Committed { thread_id }) => {
+            Some(ForkReceiptState::Committed { thread_id, .. }) => {
                 let child_guard = self.task_send_gate(&thread_id).lock_owned().await;
-                if self.confirm_deleted_fork_child(&thread_id).await? {
+                if self.confirm_deleted_fork_child(&thread_id, true).await? {
                     return self
                         .record_deleted_fork_response(&source, &thread_id, receipt)
                         .await;
@@ -577,6 +576,18 @@ impl RuntimeWorkRpcHandler {
                 // The opened task loads its transcript through the normal path.
                 return Ok(self.fork_result(&source, &link, receipt, None, None));
             }
+            Some(ForkReceiptState::CleanupFinished { thread_id }) => {
+                let _child_guard = self.task_send_gate(&thread_id).lock_owned().await;
+                if !self.confirm_deleted_fork_child(&thread_id, false).await? {
+                    return Err(AppIpcError::new(
+                        "fork_recovery_required",
+                        format!("Pending fork {thread_id} is still being removed"),
+                    ));
+                }
+                return self
+                    .record_deleted_fork_response(&source, &thread_id, receipt)
+                    .await;
+            }
             Some(ForkReceiptState::Deleted { thread_id }) => {
                 return fork_deleted_response(&source, &thread_id, receipt, &self.device_id);
             }
@@ -589,7 +600,11 @@ impl RuntimeWorkRpcHandler {
                     "The pending fork has changed. Review it again before retrying.",
                 ));
             }
-            Some(ForkReceiptState::Child { thread_id, .. }) => {
+            Some(ForkReceiptState::Child {
+                thread_id,
+                source_thread_id: receipt_source,
+                turn_id: receipt_turn,
+            }) => {
                 if thread_id.trim().is_empty() || thread_id == source_thread_id {
                     return Err(AppIpcError::new(
                         "storage_error",
@@ -597,7 +612,7 @@ impl RuntimeWorkRpcHandler {
                     ));
                 }
                 let child_guard = self.task_send_gate(&thread_id).lock_owned().await;
-                if self.confirm_deleted_fork_child(&thread_id).await? {
+                if self.confirm_deleted_fork_child(&thread_id, true).await? {
                     return self
                         .record_deleted_fork_response(&source, &thread_id, receipt)
                         .await;
@@ -607,6 +622,27 @@ impl RuntimeWorkRpcHandler {
                         "fork_recovery_required",
                         format!("Pending fork {thread_id} was deleted"),
                     ));
+                }
+                if let Some((receipt_source, receipt_turn)) = receipt_source.zip(receipt_turn) {
+                    if receipt_source != source_thread_id || receipt_turn != last_turn_id {
+                        return Err(AppIpcError::new(
+                            "fork_recovery_required",
+                            "Pending fork parent or turn does not match the request",
+                        ));
+                    }
+                    // A failed receipt promotion can leave Child after the
+                    // exact link is durable. Recover it without native I/O.
+                    let store = self.store.clone();
+                    let child_id = thread_id.clone();
+                    let link = tokio::task::spawn_blocking(move || {
+                        store.durable_fork_child(&child_id, &receipt_source, &receipt_turn)
+                    })
+                    .await
+                    .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?
+                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                    if let Some(link) = link {
+                        return Ok(self.fork_result(&source, &link, receipt, None, None));
+                    }
                 }
                 Some((thread_id, child_guard))
             }
@@ -749,16 +785,20 @@ impl RuntimeWorkRpcHandler {
             ));
         }
         let title = string_field(&payload, "title").unwrap_or_else(|| source.title.clone());
+        let mut parent = json!({
+            "taskId": source.local_task_id,
+            "threadId": source_thread_id,
+            "lastTurnId": last_turn_id,
+        });
+        if let Some(operation_id) = receipt.operation_id() {
+            parent["forkOperationId"] = json!(operation_id);
+        }
         let link = forked_task_link(
             &source_for_fork,
             thread_id.clone(),
             thread_id.clone(),
             title,
-            json!({
-                "taskId": source.local_task_id,
-                "threadId": source_thread_id,
-                "lastTurnId": last_turn_id,
-            }),
+            parent,
         );
         let store = self.store.clone();
         let stored = tokio::task::spawn_blocking(move || store.try_insert_fork_task(link))
@@ -802,9 +842,15 @@ impl RuntimeWorkRpcHandler {
             }
         };
         drop(fork);
-        let receipt_error = if receipt.operation_id().is_some() {
+        let receipt_error = if receipt.operation_id().is_some()
+            && !self.store.fork_index_requires_child_receipt()
+        {
             receipt
-                .write(&ForkReceiptState::Committed { thread_id })
+                .write(&ForkReceiptState::Committed {
+                    thread_id,
+                    source_thread_id: Some(source_thread_id),
+                    turn_id: Some(last_turn_id),
+                })
                 .await
                 .err()
                 .map(|error| {
@@ -826,14 +872,21 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
-    async fn confirm_deleted_fork_child(&self, thread_id: &str) -> Result<bool, AppIpcError> {
+    async fn confirm_deleted_fork_child(
+        &self,
+        thread_id: &str,
+        require_tombstone: bool,
+    ) -> Result<bool, AppIpcError> {
         let store = self.store.clone();
         let child_id = thread_id.to_owned();
         tokio::task::spawn_blocking(move || {
-            Ok::<_, std::io::Error>(
-                store.is_deleted_archived_task_id(&child_id)
-                    && store.confirm_deleted_fork_child(&child_id)?,
-            )
+            if !require_tombstone {
+                store.confirm_fork_child_absent(&child_id)
+            } else if store.is_deleted_archived_task_id(&child_id) {
+                store.confirm_deleted_fork_child(&child_id)
+            } else {
+                Ok(false)
+            }
         })
         .await
         .map_err(|error| AppIpcError::new("fork_recovery_required", error.to_string()))?

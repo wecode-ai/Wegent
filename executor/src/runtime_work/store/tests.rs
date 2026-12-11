@@ -611,7 +611,7 @@ fn failed_transactional_update_keeps_the_original_task() {
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     // Keep the loaded task so the failure occurs at atomic replacement.
-    store.update_index_signature();
+    store.update_index_signature(None);
 
     let result = store.try_update_task("task", |task| {
         task.workspace_path = "/tmp/updated".into();

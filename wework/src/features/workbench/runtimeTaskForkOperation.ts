@@ -1,4 +1,5 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import { RuntimeTaskForkPreparationError } from '@/api/runtimeWork'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import type { RuntimeTaskForkRequest, RuntimeTaskForkResponse } from '@/types/api'
 import { runtimeThreadId } from './useWorkbenchRuntimeMessaging'
@@ -46,17 +47,18 @@ async function digest(value: string): Promise<string> {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
-function pendingForkStorageKey(ownershipKey: string, request: RuntimeTaskForkRequest) {
-  // One unresolved operation per native source and turn, even after rekeying
-  // the source or selecting a different model/workspace for the next fork.
+function pendingForkStorageKey(
+  ownershipKey: string,
+  request: RuntimeTaskForkRequest,
+  sourceId: string
+) {
   return digest(
-    JSON.stringify([
-      ownershipKey,
-      request.source.deviceId,
-      runtimeThreadId(request.source) ?? request.source.taskId,
-      request.lastTurnId,
-    ])
+    JSON.stringify([ownershipKey, request.source.deviceId, sourceId, request.lastTurnId])
   )
+}
+
+function forkStorageKey(key: string): string {
+  return `wework.runtime-fork.pending.${key}`
 }
 
 function newAttempt(request: RuntimeTaskForkRequest): ForkAttempt {
@@ -202,6 +204,121 @@ function retryAcknowledgement(
     .finally(() => acknowledging.delete(acknowledgement.operationId))
 }
 
+async function completeForkAttempt(
+  key: string,
+  storageKey: string,
+  attempt: ForkAttempt,
+  acknowledgement: ForkAcknowledgement | null
+): Promise<void> {
+  await navigator.locks.request(`${storageKey}.record`, async () => {
+    const stored = await readForkState(key, storageKey)
+    const state = parseForkState(stored)
+    if (state?.pending?.operationId !== attempt.operationId)
+      throw new Error('The pending fork record has changed')
+    await writeForkState(key, storageKey, stored, {
+      pending: null,
+      acknowledgements: acknowledgement
+        ? [...state.acknowledgements, acknowledgement]
+        : state.acknowledgements,
+    })
+  })
+}
+
+async function runPendingFork(
+  key: string,
+  request: RuntimeTaskForkRequest,
+  send: ForkRequest,
+  consume: ForkResponseConsumer
+): Promise<void> {
+  const storageKey = forkStorageKey(key)
+  const prepared = await navigator.locks.request(`${storageKey}.record`, async () => {
+    const stored = await readForkState(key, storageKey)
+    let state = parseForkState(stored)
+    const preserveDamaged = !state
+    if (!state) {
+      const repairToken = stored && `${REPAIR_TOKEN_PREFIX}${stored.revision}`
+      if (request.forkRecoveryToken !== repairToken) {
+        await consume(
+          { ...request, forkOperationId: undefined },
+          {
+            accepted: false,
+            source: request.source,
+            target: { ...request.target, taskId: request.source.taskId },
+            runtime: request.source.runtime ?? 'codex',
+            code: 'fork_recovery_required',
+            error: 'Pending fork record is damaged',
+            forkRecoveryToken: repairToken!,
+          }
+        )
+        return null
+      }
+      state = { pending: null, acknowledgements: [] }
+      request = { ...request, forkRecoveryToken: undefined }
+    } else if (
+      request.forkRecoveryToken &&
+      isLocalPendingForkRepairToken(request.forkRecoveryToken)
+    ) {
+      throw new Error('This fork repair is no longer pending')
+    }
+    // A dialog from an already completed attempt must never start another one.
+    if (request.forkOperationId && request.forkOperationId !== state.pending?.operationId)
+      throw new Error('This fork recovery is no longer pending')
+
+    const attempt = state.pending ?? newAttempt(request)
+    // Reconfirm durability before dispatch even for an existing pending record.
+    await writeForkState(key, storageKey, stored, { ...state, pending: attempt }, preserveDamaged)
+    return {
+      attempt,
+      newAttempt: !state.pending,
+      operation: applyAttempt(request, attempt),
+      oldAck: state.acknowledgements.find(entry => !acknowledging.has(entry.operationId)),
+    }
+  })
+  if (!prepared) return
+  const { attempt, operation, oldAck } = prepared
+  if (oldAck) retryAcknowledgement(key, storageKey, request, oldAck, send)
+  let response: RuntimeTaskForkResponse
+  try {
+    response = await send(operation)
+  } catch (error) {
+    // Only a fresh ID is known never to have been dispatched. Model
+    // preparation can also fail when replaying a possibly committed fork.
+    if (prepared.newAttempt && error instanceof RuntimeTaskForkPreparationError) {
+      try {
+        await completeForkAttempt(key, storageKey, attempt, null)
+      } catch (storageError) {
+        console.warn('[Wework] Could not release an undispatched fork operation', storageError)
+      }
+    }
+    throw error
+  }
+  const deleted =
+    response.code === 'fork_child_deleted' && response.forkOperationId === attempt.operationId
+  if (!deleted) await consume(operation, response)
+  if (!deleted && !response.accepted) return
+  if (response.forkOperationId && response.forkOperationId !== attempt.operationId) return
+
+  const acknowledgement =
+    response.forkOperationId === attempt.operationId
+      ? { ...attempt, childId: response.target.threadId ?? response.target.taskId }
+      : null
+  try {
+    await completeForkAttempt(key, storageKey, attempt, acknowledgement)
+    if (acknowledgement) retryAcknowledgement(key, storageKey, request, acknowledgement, send)
+  } catch (error) {
+    // Retain the pending ID if local persistence failed to transition it.
+    console.warn('[Wework] Could not retire pending fork operation', error)
+  }
+  if (deleted) await consume(operation, response)
+}
+
+function withForkLock(key: string, operation: () => Promise<void>): Promise<void> {
+  return navigator.locks.request(forkStorageKey(key), { ifAvailable: true }, async lock => {
+    if (!lock) throw new Error('This fork is already in progress')
+    await operation()
+  })
+}
+
 /** Retain one durable operation ID until its accepted child is observed. */
 export async function runRuntimeTaskFork(
   ownershipKey: string,
@@ -213,84 +330,35 @@ export async function runRuntimeTaskFork(
     await consume(request, await send(request))
     return
   }
-  const key = await pendingForkStorageKey(ownershipKey, request)
-  const storageKey = `wework.runtime-fork.pending.${key}`
-  await navigator.locks.request(storageKey, { ifAvailable: true }, async lock => {
-    if (!lock) throw new Error('This fork is already in progress')
-    const prepared = await navigator.locks.request(`${storageKey}.record`, async () => {
-      const stored = await readForkState(key, storageKey)
-      let state = parseForkState(stored)
-      const preserveDamaged = !state
-      if (!state) {
-        const repairToken = stored && `${REPAIR_TOKEN_PREFIX}${stored.revision}`
-        if (request.forkRecoveryToken !== repairToken) {
-          await consume(
-            { ...request, forkOperationId: undefined },
-            {
-              accepted: false,
-              source: request.source,
-              target: { ...request.target, taskId: request.source.taskId },
-              runtime: request.source.runtime ?? 'codex',
-              code: 'fork_recovery_required',
-              error: 'Pending fork record is damaged',
-              forkRecoveryToken: repairToken!,
-            }
-          )
-          return null
-        }
-        state = { pending: null, acknowledgements: [] }
-        request = { ...request, forkRecoveryToken: undefined }
-      } else if (
-        request.forkRecoveryToken &&
-        isLocalPendingForkRepairToken(request.forkRecoveryToken)
-      ) {
-        throw new Error('This fork repair is no longer pending')
-      }
-      // A dialog from an already completed attempt must never start another one.
-      if (request.forkOperationId && request.forkOperationId !== state.pending?.operationId)
-        throw new Error('This fork recovery is no longer pending')
+  const taskId = request.source.taskId
+  const threadId = runtimeThreadId(request.source)
+  const taskKey = await pendingForkStorageKey(ownershipKey, request, taskId)
+  const nativeKey =
+    threadId && threadId !== taskId
+      ? await pendingForkStorageKey(ownershipKey, request, threadId)
+      : taskKey
 
-      const attempt = state.pending ?? newAttempt(request)
-      // Reconfirm durability before dispatch even for an existing pending record.
-      await writeForkState(key, storageKey, stored, { ...state, pending: attempt }, preserveDamaged)
-      return {
-        attempt,
-        operation: applyAttempt(request, attempt),
-        oldAck: state.acknowledgements.find(entry => !acknowledging.has(entry.operationId)),
+  await withForkLock(taskKey, async () => {
+    if (nativeKey === taskKey) return runPendingFork(taskKey, request, send, consume)
+    await withForkLock(nativeKey, async () => {
+      const taskStorageKey = forkStorageKey(taskKey)
+      const taskRecord = await readForkState(taskKey, taskStorageKey)
+      if (taskRecord) {
+        // A record made before the native ID arrived must continue sending
+        // the task-only address. The executor binds the UUID to that intent.
+        const source = { ...request.source }
+        delete source.threadId
+        delete source.runtimeHandle
+        const taskRequest = { ...request, source }
+        const taskState = parseForkState(taskRecord)
+        if (!taskState || taskState.pending)
+          return runPendingFork(taskKey, taskRequest, send, consume)
+        const oldAck = taskState.acknowledgements.find(
+          entry => !acknowledging.has(entry.operationId)
+        )
+        if (oldAck) retryAcknowledgement(taskKey, taskStorageKey, taskRequest, oldAck, send)
       }
+      await runPendingFork(nativeKey, request, send, consume)
     })
-    if (!prepared) return
-    const { attempt, operation, oldAck } = prepared
-    if (oldAck) retryAcknowledgement(key, storageKey, request, oldAck, send)
-    const response = await send(operation)
-    const deleted =
-      response.code === 'fork_child_deleted' && response.forkOperationId === attempt.operationId
-    if (!deleted) await consume(operation, response)
-    if (!deleted && !response.accepted) return
-    if (response.forkOperationId && response.forkOperationId !== attempt.operationId) return
-
-    const acknowledgement =
-      response.forkOperationId === attempt.operationId
-        ? { ...attempt, childId: response.target.threadId ?? response.target.taskId }
-        : null
-    try {
-      await navigator.locks.request(`${storageKey}.record`, async () => {
-        const stored = await readForkState(key, storageKey)
-        const state = parseForkState(stored)
-        if (state?.pending?.operationId !== attempt.operationId)
-          throw new Error('The pending fork record has changed')
-        await writeForkState(key, storageKey, stored, {
-          pending: null,
-          acknowledgements: acknowledgement
-            ? [...state.acknowledgements, acknowledgement]
-            : state.acknowledgements,
-        })
-      })
-      if (acknowledgement) retryAcknowledgement(key, storageKey, request, acknowledgement, send)
-    } catch (error) {
-      // Retain the pending ID if local persistence failed to transition it.
-      console.warn('[Wework] Could not retire pending fork operation', error)
-    }
-    if (deleted) await consume(operation, response)
   })
 }
