@@ -30,46 +30,58 @@ from shared.models.execution import (
 
 
 @pytest.mark.parametrize(
-    ("features", "reply", "expected"),
+    ("features", "task_finished", "reply", "expected"),
     [
-        (None, None, ProjectDeviceClose.CLOSED),
-        ({}, None, ProjectDeviceClose.CLOSED),
-        ({"projectTaskClose": True}, {"success": True}, ProjectDeviceClose.FAILED),
-        ({"projectTaskClose": True}, TimeoutError(), ProjectDeviceClose.FAILED),
+        (None, False, None, ProjectDeviceClose.CLOSED),
+        ({}, True, None, ProjectDeviceClose.CLOSED),
+        ({}, False, None, ProjectDeviceClose.QUEUED),
         (
             {"projectTaskClose": True},
+            False,
+            {"success": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        ({"projectTaskClose": True}, False, TimeoutError(), ProjectDeviceClose.FAILED),
+        (
+            {"projectTaskClose": True},
+            False,
             {"success": False, "closed": False},
             ProjectDeviceClose.FAILED,
         ),
         (
             {"projectTaskClose": True},
+            False,
             {"success": True, "closed": True},
             ProjectDeviceClose.FAILED,
         ),
         (
             {"projectTaskClose": True},
+            False,
             {"success": True, "closed": True, "queued": True},
             ProjectDeviceClose.FAILED,
         ),
         (
             {"projectTaskClose": True},
+            False,
             {"success": True, "closed": False, "queued": True},
             ProjectDeviceClose.FAILED,
         ),
         (
             {"projectTaskClose": True},
+            False,
             {"success": True, "closed": True, "queued": False},
             ProjectDeviceClose.CLOSED,
         ),
         (
             {"projectTaskClose": True},
+            False,
             {"success": False, "closed": False, "queued": True},
             ProjectDeviceClose.QUEUED,
         ),
     ],
 )
 async def test_project_device_close_uses_confirmation_only_for_capable_online_devices(
-    features, reply, expected
+    features, task_finished, reply, expected
 ):
     with (
         patch(
@@ -97,7 +109,13 @@ async def test_project_device_close_uses_confirmation_only_for_capable_online_de
         )
         assert (
             await close_project_task_devices(
-                9, {"device"}, 123, "token", 5.0, ProjectDeviceRoutes(aliases={})
+                9,
+                {"device"},
+                123,
+                "token",
+                5.0,
+                ProjectDeviceRoutes(aliases={}),
+                task_finished=task_finished,
             )
             is expected
         )
@@ -107,7 +125,12 @@ async def test_project_device_close_uses_confirmation_only_for_capable_online_de
     )
     if not features:
         call.assert_not_awaited()
-        release_fence.assert_not_awaited()
+        if expected is ProjectDeviceClose.QUEUED:
+            release_fence.assert_awaited_once_with(
+                "task:delete-fence:123", "claim", "token"
+            )
+        else:
+            release_fence.assert_not_awaited()
         return
     call.assert_awaited_once_with(
         "task:close-session",
@@ -126,6 +149,52 @@ async def test_project_device_close_uses_confirmation_only_for_capable_online_de
         )
     else:
         release_fence.assert_not_awaited()
+
+
+@pytest.mark.parametrize("current_device_id", ["a-capable", "z-legacy"])
+async def test_project_device_close_uses_current_device_for_legacy_guard(
+    current_device_id,
+):
+    routes = ProjectDeviceRoutes()
+    devices = {
+        "a-capable": {
+            "socket_id": "capable",
+            "runtime_features": {"projectTaskClose": True},
+        },
+        "z-legacy": {"socket_id": "legacy"},
+    }
+    with (
+        patch.object(
+            routes, "online", AsyncMock(side_effect=lambda _, device: devices[device])
+        ),
+        patch(
+            "app.core.cache.cache_manager.set_or_raise", AsyncMock(return_value=True)
+        ),
+        patch(
+            "app.core.cache.cache_manager.delete_unless_json_field_changed",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            "app.services.execution.device_socketio._request_project_task_close",
+            AsyncMock(return_value=ProjectDeviceClose.CLOSED),
+        ) as close,
+    ):
+        result = await close_project_task_devices(
+            9,
+            set(devices),
+            123,
+            "token",
+            5.0,
+            routes,
+            task_finished=False,
+            current_device_id=current_device_id,
+        )
+    if current_device_id == "z-legacy":
+        assert result is ProjectDeviceClose.QUEUED
+        close.assert_not_awaited()
+    else:
+        assert result is ProjectDeviceClose.CLOSED
+        close.assert_awaited_once_with("capable", 123, 5.0)
 
 
 @pytest.mark.parametrize("capable_candidate", [False, True])
@@ -168,6 +237,7 @@ async def test_ambiguous_device_alias_only_blocks_when_a_capable_device_is_onlin
             ProjectDeviceRoutes(
                 aliases={"old-alias": ("app-record-1", "app-record-2")}
             ),
+            task_finished=False,
         )
     assert result is (
         ProjectDeviceClose.FAILED if capable_candidate else ProjectDeviceClose.CLOSED

@@ -77,7 +77,10 @@ class ProjectDeviceRoutes:
                 for candidate in candidates.values()
             ):
                 raise DeviceIdentityConflictError("Device cleanup route is ambiguous")
-            return None
+            # A legacy online candidate is enough to defer unfinished work.
+            return next(
+                (candidate for candidate in candidates.values() if candidate), None
+            )
         if routes and routes[0] != device_id:
             return await device_service.get_device_online_info(user_id, routes[0])
         return None
@@ -90,40 +93,55 @@ async def close_project_task_devices(
     token: str,
     timeout: float,
     routes: ProjectDeviceRoutes,
+    *,
+    task_finished: bool,
+    current_device_id: str | None = None,
 ) -> ProjectDeviceClose:
     """Close supported online sessions, leaving queued work to its owner."""
     from app.core.cache import cache_manager
     from app.services.device.identity import DeviceIdentityConflictError
 
-    closed_sockets: set[str] = set()
     fence = f"task:delete-fence:{task_id}"
     if not await cache_manager.set_or_raise(
         fence, {"claim": token}, expire=_TASK_DELETE_FENCE_SECONDS
     ):
         raise ConnectionError("Device cleanup fence unavailable")
-    for device_id in sorted(device_ids):
+    sockets: dict[str, None] = {}
+    legacy_targets = {current_device_id} if current_device_id else device_ids
+    lookup_ids = device_ids if task_finished else device_ids | legacy_targets
+    for device_id in sorted(lookup_ids):
         try:
             info = await routes.online(user_id, device_id)
         except DeviceIdentityConflictError:
             return ProjectDeviceClose.FAILED
-        if not info or not _supports_project_task_close(info):
+        if not info:
             continue
-        socket_id = info["socket_id"]
-        if socket_id in closed_sockets:
-            continue
+        if _supports_project_task_close(info):
+            if device_id in device_ids:
+                sockets[info["socket_id"]] = None
+        elif not task_finished and device_id in legacy_targets:
+            await _release_project_close_fence(fence, token)
+            return ProjectDeviceClose.QUEUED
+
+    closed_sockets: set[str] = set()
+    for socket_id in sockets:
         result = await _request_project_task_close(socket_id, task_id, timeout)
         if result is ProjectDeviceClose.QUEUED:
             if closed_sockets:
                 return ProjectDeviceClose.QUEUED_AFTER_CLOSE
-            if not await cache_manager.delete_unless_json_field_changed(
-                fence, "claim", token
-            ):
-                raise ConnectionError("Device cleanup fence changed")
+            await _release_project_close_fence(fence, token)
             return result
         if result is ProjectDeviceClose.FAILED:
             return result
         closed_sockets.add(socket_id)
     return ProjectDeviceClose.CLOSED
+
+
+async def _release_project_close_fence(fence: str, token: str) -> None:
+    from app.core.cache import cache_manager
+
+    if not await cache_manager.delete_unless_json_field_changed(fence, "claim", token):
+        raise ConnectionError("Device cleanup fence changed")
 
 
 async def _request_project_task_close(

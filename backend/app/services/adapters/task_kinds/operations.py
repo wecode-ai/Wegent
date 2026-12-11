@@ -35,6 +35,7 @@ from app.schemas.task import (
     MAX_TASK_DELETE_BATCH_SIZE,
     ArchivedTask,
     TaskCreate,
+    TaskStatus,
     TaskUpdate,
 )
 from app.services.adapters.executor_kinds import executor_kinds_service
@@ -80,7 +81,7 @@ class ProjectTaskBusy(HTTPException):
 
 class ProjectTaskQueued(HTTPException):
     def __init__(self, *, can_restore: bool) -> None:
-        super().__init__(409, "Task has queued device work")
+        super().__init__(409, "Task has unfinished device work")
         self.can_restore = can_restore
 
 
@@ -789,6 +790,8 @@ class TaskOperationsMixin:
         require_complete: bool,
         deadline: float | None = None,
         project_claim: str | None = None,
+        task_finished: bool = True,
+        current_device_id: str | None = None,
         device_routes: ProjectDeviceRoutes | None = None,
     ) -> bool:
         device_ids = {
@@ -799,7 +802,9 @@ class TaskOperationsMixin:
             for namespace, name in executor_refs
             if not name.startswith("device-")
         }
-        if project_claim is not None and device_ids:
+        if project_claim is not None and (
+            device_ids or (current_device_id and not task_finished)
+        ):
             from app.services.execution.device_socketio import (
                 ProjectDeviceClose,
                 ProjectDeviceRoutes,
@@ -812,6 +817,8 @@ class TaskOperationsMixin:
                 project_claim,
                 _cleanup_timeout(deadline, 5.0),
                 device_routes or ProjectDeviceRoutes(),
+                task_finished=task_finished,
+                current_device_id=current_device_id,
             )
             if result in (
                 ProjectDeviceClose.QUEUED,
@@ -887,6 +894,14 @@ class TaskOperationsMixin:
             return False
         token = uuid4().hex
         payload = dict(task.json)
+        execution_status = (payload.get("status") or {}).get("status")
+        task_finished = execution_status in (
+            TaskStatus.COMPLETED,
+            TaskStatus.FAILED,
+            TaskStatus.CANCELLED,
+            TaskStatus.DELETE,
+        )
+        current_device_id = (payload.get("spec") or {}).get("device_id")
         prior = payload.get(PROJECT_DELETION_CLAIM)
         if prior and prior["expires_at"] > time():
             db.rollback()
@@ -910,6 +925,8 @@ class TaskOperationsMixin:
                 require_complete=True,
                 deadline=deadline,
                 project_claim=token,
+                task_finished=task_finished,
+                current_device_id=current_device_id,
                 device_routes=device_routes,
             )
         except ProjectTaskQueued as exc:
@@ -1183,6 +1200,9 @@ class TaskOperationsMixin:
         token: str,
         timeout: float,
         routes: ProjectDeviceRoutes,
+        *,
+        task_finished: bool = True,
+        current_device_id: str | None = None,
     ) -> ProjectDeviceClose:
         from redis.exceptions import RedisError
 
@@ -1195,7 +1215,14 @@ class TaskOperationsMixin:
 
         future = asyncio.run_coroutine_threadsafe(
             close_project_task_devices(
-                user_id, device_ids, task_id, token, timeout, routes
+                user_id,
+                device_ids,
+                task_id,
+                token,
+                timeout,
+                routes,
+                task_finished=task_finished,
+                current_device_id=current_device_id,
             ),
             loop,
         )

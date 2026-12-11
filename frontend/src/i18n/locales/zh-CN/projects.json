@@ -118,7 +118,7 @@
     "progress": "已删除 {{count}} 个任务",
     "partial": "已删除 {{count}} 个任务，还有 {{remaining}} 个任务待删除。文件夹已保留。",
     "busyTasks": "有 {{count}} 个任务正在被其他操作处理，请稍后重试。",
-    "queuedTasks": "有 {{count}} 个任务仍有排队工作，请等待执行完成或停止后再重试。",
+    "queuedTasks": "有 {{count}} 个任务仍在运行或排队，请等待执行完成或停止后再重试。",
     "newTasks": "已删除 {{count}} 个任务。确认后文件夹内还有新增任务，已保留文件夹。",
     "retry": "重试删除",
     "confirm": "删除",

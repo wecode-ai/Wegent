@@ -180,8 +180,9 @@ def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user)
     assert task.is_active == TaskResource.STATE_DELETED
 
 
+@pytest.mark.parametrize("legacy_running", [False, True])
 def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
-    test_db, test_user
+    test_db, test_user, legacy_running
 ):
     project = Project(user_id=test_user.id, name="Mixed", client_origin="frontend")
     test_db.add(project)
@@ -197,6 +198,11 @@ def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
         )
         for name in ("busy", "queued", "ready")
     ]
+    if legacy_running:
+        tasks[1].json = {
+            "status": {"status": "RUNNING"},
+            "spec": {"device_id": "legacy"},
+        }
     tasks[1].is_active = TaskResource.STATE_ARCHIVED
     test_db.add_all(tasks)
     test_db.commit()
@@ -205,6 +211,7 @@ def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
     service = TaskKindsService(Kind)
     store = task_stores.task_store
     get_for_update = store.get_by_id_for_update
+    clean_runtime = service._cleanup_task_runtime_for_refs
 
     def lock(db, **kwargs):
         if kwargs["task_id"] == busy:
@@ -212,7 +219,9 @@ def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
             raise OperationalError(None, None, Exception(3572, "lock unavailable"))
         return get_for_update(db, **kwargs)
 
-    def cleanup(task_id, *_args, **_kwargs):
+    def cleanup(task_id, *args, **kwargs):
+        if task_id == queued and legacy_running:
+            return clean_runtime(task_id, *args, **kwargs)
         if task_id == queued:
             raise ProjectTaskQueued(can_restore=True)
         return True
@@ -220,6 +229,11 @@ def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
     with (
         patch.object(store, "get_by_id_for_update", side_effect=lock),
         patch.object(service, "_cleanup_task_runtime_for_refs", side_effect=cleanup),
+        patch.object(
+            service,
+            "_confirm_project_device_close",
+            return_value=ProjectDeviceClose.QUEUED,
+        ) as confirm_device,
         patch.object(service, "_cleanup_task_memories"),
     ):
         assert service.bulk_delete_project_tasks(
@@ -229,6 +243,18 @@ def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
             user_id=user_id,
             client_origin="frontend",
         ) == ([str(ready)], [], [str(busy)], [str(queued)])
+
+    if legacy_running:
+        confirm_device.assert_called_once_with(
+            user_id,
+            set(),
+            queued,
+            ANY,
+            5.0,
+            ANY,
+            task_finished=False,
+            current_device_id="legacy",
+        )
 
     assert [task.is_active for task in tasks] == [
         TaskResource.STATE_ACTIVE,
@@ -513,7 +539,9 @@ def test_project_delete_requires_confirmed_executor_cleanup(
     assert result == ((["100"], [], [], []) if deleted else ([], ["100"], [], []))
     assert runtime_client_factory.called is manager_expected
     if any(name == "device-local" for _, name in refs):
-        close_device.assert_called_once_with(1, {"local"}, 100, ANY, 5.0, ANY)
+        close_device.assert_called_once_with(
+            1, {"local"}, 100, ANY, 5.0, ANY, task_finished=True, current_device_id=None
+        )
     assert mark_deleted.called is deleted
     assert db.commit.call_count == 2
     assert "_project_deletion_claim" not in task.json
