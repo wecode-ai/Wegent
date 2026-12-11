@@ -16,6 +16,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
 };
+use wegent_execution_contracts::ipc::{BoxFuture, PlatformStopResult};
 use wegent_executor::{
     config::device::UpdateConfig,
     local::{
@@ -753,6 +754,16 @@ async fn close_session_and_cancel_events_call_task_controller_and_refresh_heartb
     }))
     .await;
     assert_eq!(confirmed, Some(json!({"success": true, "closed": true})));
+    assert_eq!(controller.closed(), vec!["10".to_owned(), "11".to_owned()]);
+
+    let queued = transport.handler("task:close-session").unwrap()(json!({
+        "task_id": 12, "require_close_confirmation": true, "project_task_close": true
+    }))
+    .await;
+    assert_eq!(
+        queued,
+        Some(json!({"success": false, "closed": false, "queued": true}))
+    );
     assert_eq!(controller.closed(), vec!["10".to_owned(), "11".to_owned()]);
 }
 
@@ -1496,6 +1507,10 @@ impl LocalTaskController for RecordingTaskController {
 
     fn running_task_ids(&self) -> Vec<String> {
         self.running.lock().unwrap().clone()
+    }
+
+    fn close_project_task_session(&self, _task_id: String) -> BoxFuture<'_, PlatformStopResult> {
+        Box::pin(async { PlatformStopResult::Queued })
     }
 }
 

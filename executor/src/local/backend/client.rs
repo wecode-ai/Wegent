@@ -367,6 +367,7 @@ where
 
     pub(super) fn runtime_features(&self) -> Value {
         let mut features = runtime_features();
+        features["projectTaskClose"] = json!(true);
         if self.config.device_type == "app" {
             features["remoteTaskAccess"] = json!({
                 "version": 1,

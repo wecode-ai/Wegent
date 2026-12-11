@@ -335,6 +335,8 @@ class ProjectTaskBulkDeleteResponse(TaskArchiveBatchResponse):
 
     failed_task_ids: list[str]
     deleted_task_ids: list[str]
+    busy_task_ids: list[str]
+    queued_task_ids: list[str]
 
 
 class PipelineStageInfo(BaseModel):

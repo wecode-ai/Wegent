@@ -68,6 +68,8 @@ function ProjectDeleteConfirmation({
   const [remaining, setRemaining] = useState<{
     ids: string[]
     keepFolder: boolean
+    busyCount: number
+    queuedCount: number
   } | null>(null)
   const [hasNewTasks, setHasNewTasks] = useState(false)
   const [deletionError, setDeletionError] = useState(false)
@@ -113,6 +115,8 @@ function ProjectDeleteConfirmation({
     let folderDeleted = false
     let batchStarted = false
     const failed: string[] = []
+    const busy = new Set<string>()
+    const queued = new Set<string>()
     try {
       if (!deleteTasks) {
         if ((await deleteProject(project.id)) && isCurrent()) onOpenChange(false)
@@ -150,6 +154,8 @@ function ProjectDeleteConfirmation({
           removed += result.deleted_task_ids.length
           setDeletedCount(removed)
           failed.push(...result.failed_task_ids)
+          for (const id of result.busy_task_ids ?? []) busy.add(id)
+          for (const id of result.queued_task_ids ?? []) queued.add(id)
           const url = new URL(window.location.href)
           const taskParams = ['taskId', 'task_id', 'taskid']
           const taskId = getFirstSearchParam(url.searchParams, taskParams)
@@ -167,9 +173,10 @@ function ProjectDeleteConfirmation({
           break
         }
       }
-      setRemaining({ ids: failed, keepFolder })
+      const retryIds = Array.from(new Set([...busy, ...queued, ...failed]))
+      setRemaining({ ids: retryIds, keepFolder, busyCount: busy.size, queuedCount: queued.size })
       if (
-        failed.length === 0 &&
+        retryIds.length === 0 &&
         !keepFolder &&
         (await deleteProject(project.id, true)) &&
         isCurrent()
@@ -239,6 +246,12 @@ function ProjectDeleteConfirmation({
             {!isDeleting && !hasNewTasks && remaining?.ids.length
               ? t('delete.partial', { count: deletedCount, remaining: remaining.ids.length })
               : null}
+            {!isDeleting && !!remaining?.busyCount && (
+              <p>{t('delete.busyTasks', { count: remaining.busyCount })}</p>
+            )}
+            {!isDeleting && !!remaining?.queuedCount && (
+              <p>{t('delete.queuedTasks', { count: remaining.queuedCount })}</p>
+            )}
             {!isDeleting && !remaining && exceedsLimit && t('delete.scopeLimited')}
             {!isDeleting &&
               limitedDeletionComplete &&

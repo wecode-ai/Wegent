@@ -139,6 +139,20 @@ def resolve_owned_device_alias(
     return resolve_device_alias(query.all(), submitted)
 
 
+def owned_device_route_map(db: Session, user_id: int) -> dict[str, str | None]:
+    """Resolve all historical aliases from one snapshot of the owner's devices."""
+    matches: dict[str, list[Kind]] = {}
+    for device in _owned_devices_query(db, user_id).all():
+        for alias in device_identity_ids(device):
+            if record_id_from_route(alias) is None:
+                matches.setdefault(alias, []).append(device)
+    routes: dict[str, str | None] = {}
+    for alias, candidates in matches.items():
+        device = _unambiguous_device(candidates)
+        routes[alias] = device_connection_route_id(device) if device else None
+    return routes
+
+
 def active_device_connection(
     db: Session, user_id: int, route_id: str, runtime_instance_id: str | None
 ) -> bool:

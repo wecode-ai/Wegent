@@ -540,17 +540,18 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn stop_platform_turn(
+    pub(super) async fn stop_platform_turn_locked(
         &self,
         session: String,
         subtask: Option<String>,
         remember: bool,
         suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
+        operation: tokio::sync::MutexGuard<'_, ()>,
     ) -> bool {
-        let operation = self.turn_queue_operation.lock().await;
-        let binding = {
+        let (binding, has_queued) = {
             let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            match subtask.as_ref() {
+            let has_queued = scheduler.has_queued_platform_task(&session);
+            let binding = match subtask.as_ref() {
                 Some(id) => scheduler
                     .platform_turns
                     .get_key_value(&(session.clone(), id.clone())),
@@ -570,7 +571,7 @@ impl RuntimeWorkRpcHandler {
                     });
                     active
                         .or_else(|| {
-                            if !scheduler.has_queued_platform_task(&session) {
+                            if !has_queued {
                                 return None;
                             }
                             scheduler.queued_turns.iter().find_map(|turn| {
@@ -591,7 +592,8 @@ impl RuntimeWorkRpcHandler {
                         })
                 }
             }
-            .map(|(key, binding)| (key.clone(), binding.clone()))
+            .map(|(key, binding)| (key.clone(), binding.clone()));
+            (binding, has_queued)
         };
         let Some((key, binding)) = binding else {
             if let Some((attempt, deliver)) = suspended() {
@@ -622,12 +624,7 @@ impl RuntimeWorkRpcHandler {
                 return deliver.await;
             }
             if !remember {
-                if !self
-                    .turn_scheduler
-                    .lock()
-                    .expect("turn scheduler poisoned")
-                    .has_queued_platform_task(&session)
-                {
+                if !has_queued {
                     return true;
                 }
                 return matches!(
@@ -684,11 +681,16 @@ impl RuntimeWorkRpcHandler {
         if !binding.job.authorized() {
             return false;
         }
-        let Ok(removed) = self
-            .remove_queued_command_locked(&key.0, Some(&key.1), false)
-            .await
-        else {
-            return false;
+        let removed = if has_queued {
+            match self
+                .remove_queued_command_locked(&key.0, Some(&key.1), false)
+                .await
+            {
+                Ok(removed) => removed,
+                Err(_) => return false,
+            }
+        } else {
+            None
         };
         if removed.is_none() {
             let mut done = binding.done.subscribe();
@@ -890,6 +892,20 @@ mod tests {
             )
             .await
             .unwrap();
+        use wegent_execution_contracts::ipc::{PlatformStopResult, RuntimeWorkHandler};
+        assert!(matches!(
+            handler
+                .cancel_platform_turn("session".into(), None, false, true, Box::new(|| None))
+                .await,
+            PlatformStopResult::Queued
+        ));
+        assert!(matches!(
+            handler
+                .cancel_platform_turn("unrelated".into(), None, false, true, Box::new(|| None))
+                .await,
+            PlatformStopResult::Closed
+        ));
+        assert_eq!(cancelled.queued_cancellations.load(Ordering::Relaxed), 0);
         assert!(handler.remove_queued_turn("local").await.unwrap());
         assert_eq!(cancelled.starts.load(Ordering::Relaxed), 0);
         assert_eq!(cancelled.queued_cancellations.load(Ordering::Relaxed), 1);

@@ -117,6 +117,8 @@
     "previewChanged": "The deletion scope changed. Review the updated action before confirming.",
     "progress": "Tasks deleted so far: {{count}}",
     "partial": "Tasks deleted: {{count}}. Tasks still to delete: {{remaining}}. The folder was kept.",
+    "busyTasks": "Tasks in use by another operation: {{count}}. Try again shortly.",
+    "queuedTasks": "Tasks with queued work: {{count}}. Wait for the work to finish or stop it, then try again.",
     "newTasks": "Tasks deleted: {{count}}. The folder was kept because it contains tasks added since confirmation.",
     "retry": "Retry deletion",
     "confirm": "Delete",

@@ -7,6 +7,8 @@
 import asyncio
 import json
 import uuid
+from dataclasses import dataclass
+from enum import Enum, auto
 from typing import Any
 
 import redis
@@ -22,40 +24,137 @@ return 1
 """
 
 
-async def close_device_task_session(
-    user_id: int, device_id: str, task_id: int, timeout: float
-) -> bool:
-    """Fence new execution and wait for the registered target to confirm closure."""
-    from app.core.cache import cache_manager
-    from app.core.socketio import get_sio
-    from app.core.socketio_redis import ObservedRedisManager
-    from app.services.device_service import device_service
+class ProjectDeviceClose(Enum):
+    CLOSED = auto()
+    FAILED = auto()
+    QUEUED = auto()
+    QUEUED_AFTER_CLOSE = auto()
 
+
+@dataclass
+class ProjectDeviceRoutes:
+    """One owner's historical route snapshot for a deletion batch."""
+
+    aliases: dict[str, str | None] | None = None
+
+    async def online(self, user_id: int, device_id: str) -> dict[str, Any] | None:
+        from app.services.device.identity import (
+            DeviceIdentityConflictError,
+            owned_device_route_map,
+            record_id_from_route,
+        )
+        from app.services.device.plugin_sync_io import run_plugin_sync_db
+        from app.services.device_service import device_service
+
+        info = await device_service.get_device_online_info(user_id, device_id)
+        if info or record_id_from_route(device_id) is not None:
+            return info
+        if self.aliases is None:
+            from app.db.session import SessionLocal
+
+            def load_aliases() -> dict[str, str | None]:
+                with SessionLocal() as db:
+                    return owned_device_route_map(db, user_id)
+
+            self.aliases = await run_plugin_sync_db(load_aliases)
+        route = self.aliases.get(device_id, device_id)
+        if route is None:
+            raise DeviceIdentityConflictError("Device cleanup route is ambiguous")
+        if route == device_id:
+            return None
+        return await device_service.get_device_online_info(user_id, route)
+
+
+async def close_project_task_devices(
+    user_id: int,
+    device_ids: set[str],
+    task_id: int,
+    token: str,
+    timeout: float,
+    routes: ProjectDeviceRoutes,
+) -> ProjectDeviceClose:
+    """Close supported online sessions, leaving queued work to its owner."""
+    from app.core.cache import cache_manager
+    from app.services.device.identity import DeviceIdentityConflictError
+
+    closed_sockets: set[str] = set()
+    fence = f"task:delete-fence:{task_id}"
     if not await cache_manager.set_or_raise(
-        f"task:delete-fence:{task_id}", 1, expire=_TASK_DELETE_FENCE_SECONDS
+        fence, {"claim": token}, expire=_TASK_DELETE_FENCE_SECONDS
     ):
         raise ConnectionError("Device cleanup fence unavailable")
-    info = await device_service.get_device_online_info(user_id, device_id)
-    socket_id = info and info.get("socket_id")
-    if not socket_id:
-        return False
-    payload = {"task_id": str(task_id), "require_close_confirmation": True}
+    for device_id in sorted(device_ids):
+        try:
+            info = await routes.online(user_id, device_id)
+        except DeviceIdentityConflictError:
+            return ProjectDeviceClose.FAILED
+        if not info or not info.get("socket_id"):
+            continue
+        socket_id = info["socket_id"]
+        if socket_id in closed_sockets:
+            continue
+        features = info.get("runtime_features")
+        if (
+            not isinstance(features, dict)
+            or features.get("projectTaskClose") is not True
+        ):
+            continue
+        result = await _request_project_task_close(socket_id, task_id, timeout)
+        if result is ProjectDeviceClose.QUEUED:
+            if closed_sockets:
+                return ProjectDeviceClose.QUEUED_AFTER_CLOSE
+            if not await cache_manager.delete_unless_json_field_changed(
+                fence, "claim", token
+            ):
+                raise ConnectionError("Device cleanup fence changed")
+            return result
+        if result is ProjectDeviceClose.FAILED:
+            return result
+        closed_sockets.add(socket_id)
+    return ProjectDeviceClose.CLOSED
+
+
+async def _request_project_task_close(
+    socket_id: str, task_id: int, timeout: float
+) -> ProjectDeviceClose:
+    from socketio.exceptions import TimeoutError as SocketTimeout
+
+    from app.core.socketio import get_sio
+    from app.core.socketio_redis import ObservedRedisManager
+
+    payload = {
+        "task_id": str(task_id),
+        "require_close_confirmation": True,
+        "project_task_close": True,
+    }
     sio = get_sio()
-    if isinstance(sio.manager, ObservedRedisManager):
-        result = await sio.manager.call_task_close(socket_id, payload, timeout)
-    else:
-        result = await sio.call(
-            "task:close-session",
-            payload,
-            to=socket_id,
-            namespace="/local-executor",
-            timeout=timeout,
-        )
-    return (
-        isinstance(result, dict)
-        and result.get("success") is True
-        and result.get("closed") is True
-    )
+    try:
+        if isinstance(sio.manager, ObservedRedisManager):
+            result = await sio.manager.call_task_close(socket_id, payload, timeout)
+        else:
+            result = await sio.call(
+                "task:close-session",
+                payload,
+                to=socket_id,
+                namespace="/local-executor",
+                timeout=timeout,
+            )
+    except (TimeoutError, SocketTimeout):
+        return ProjectDeviceClose.FAILED
+    if isinstance(result, dict):
+        if (
+            result.get("queued") is True
+            and result.get("closed") is False
+            and result.get("success") is False
+        ):
+            return ProjectDeviceClose.QUEUED
+        if (
+            result.get("success") is True
+            and result.get("closed") is True
+            and result.get("queued") is False
+        ):
+            return ProjectDeviceClose.CLOSED
+    return ProjectDeviceClose.FAILED
 
 
 async def publish_device_execution(

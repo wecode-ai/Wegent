@@ -1937,7 +1937,7 @@ with SessionLocal() as db:
     })
   })
 
-  test('folder cleanup receives confirmation from the device executor', async ({
+  test('folder cleanup handles a confirmed online session and an offline device together', async ({
     page,
     request,
   }) => {
@@ -1960,16 +1960,52 @@ with SessionLocal() as db:
       data: { task_id: taskId },
     })
     expect(linked.status(), await linked.text()).toBe(201)
+    const offlineTaskId = await seedMentionTask(request, {
+      title: `${prompt}-offline`,
+      prompt: 'Create a history entry for the offline device',
+      projectId: project.id,
+    })
+    await waitForBackendTerminal(request, offlineTaskId)
+    await runIsolatedDatabasePython(
+      '-c',
+      { task_id: offlineTaskId, online_task_id: taskId },
+      30_000,
+      `import asyncio, json, os, uuid
+from app.db.session import SessionLocal
+from app.services.execution.device_socketio import ProjectDeviceRoutes
+from app.stores.tasks import subtask_store, task_store
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    online_task = task_store.get_by_id(db, task_id=payload["online_task_id"])
+    online_refs = subtask_store.list_pending_executor_refs_for_task(
+        db, task_id=online_task.id, owner_user_id=online_task.user_id
+    )
+    (route,) = {name.removeprefix("device-") for _, name in online_refs if name.startswith("device-")}
+    owner = online_task.user_id
+    task = task_store.get_by_id(db, task_id=payload["task_id"])
+    messages = subtask_store.list_by_task_unfiltered(db, task_id=task.id, owner_user_id=task.user_id)
+    assert messages
+    offline_device = "device-e2e-offline-" + uuid.uuid4().hex
+    for message in messages:
+        message.executor_name = offline_device
+        message.executor_deleted_at = False
+    db.commit()
+info = asyncio.run(ProjectDeviceRoutes().online(owner, route))
+assert info and info["runtime_features"]["projectTaskClose"] is True`
+    )
     const deleted = await request.delete(`${API_BASE_URL}/api/tasks/bulk`, {
       headers: authHeaders(),
-      data: { project_id: project.id, task_ids: [String(taskId)] },
+      data: { project_id: project.id, task_ids: [String(taskId), String(offlineTaskId)] },
     })
     expect(deleted.status(), await deleted.text()).toBe(200)
     expect(await deleted.json()).toMatchObject({
-      deleted_task_ids: [String(taskId)],
+      deleted_task_ids: [String(taskId), String(offlineTaskId)],
       failed_task_ids: [],
+      busy_task_ids: [],
+      queued_task_ids: [],
     })
     createdTaskIds.delete(taskId)
+    createdTaskIds.delete(offlineTaskId)
   })
 
   test('Wework app device supports ClaudeCode dialogue and follow-up', async ({

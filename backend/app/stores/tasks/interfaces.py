@@ -161,7 +161,12 @@ class TaskStore(Protocol):
     ) -> Optional[TaskResource]: ...
 
     def get_by_id_for_update(
-        self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: Optional[int] = None,
+        nowait: bool = False,
     ) -> Optional[TaskResource]: ...
 
     def get_active_task(

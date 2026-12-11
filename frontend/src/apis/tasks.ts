@@ -353,7 +353,12 @@ export const taskApis = {
   bulkDeleteProjectTasks: async (
     projectId: number,
     taskIds: string[]
-  ): Promise<{ deleted_task_ids: string[]; failed_task_ids: string[] }> => {
+  ): Promise<{
+    deleted_task_ids: string[]
+    failed_task_ids: string[]
+    busy_task_ids?: string[]
+    queued_task_ids?: string[]
+  }> => {
     return apiClient.delete('/tasks/bulk', { project_id: projectId, task_ids: taskIds })
   },
 

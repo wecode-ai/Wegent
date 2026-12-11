@@ -11,7 +11,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app.services.execution.device_socketio import (
-    close_device_task_session,
+    ProjectDeviceClose,
+    ProjectDeviceRoutes,
+    close_project_task_devices,
     publish_device_execution,
 )
 from app.services.execution.dispatcher import ExecutionDispatcher
@@ -28,36 +30,102 @@ from shared.models.execution import (
 
 
 @pytest.mark.parametrize(
-    ("reply", "closed"),
+    ("features", "reply", "expected"),
     [
-        ({"success": True}, False),
-        ({"success": False, "closed": False}, False),
-        ({"success": True, "closed": True}, True),
+        (None, None, ProjectDeviceClose.CLOSED),
+        ({}, None, ProjectDeviceClose.CLOSED),
+        ({"projectTaskClose": True}, {"success": True}, ProjectDeviceClose.FAILED),
+        ({"projectTaskClose": True}, TimeoutError(), ProjectDeviceClose.FAILED),
+        (
+            {"projectTaskClose": True},
+            {"success": False, "closed": False},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            {"success": True, "closed": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            {"success": True, "closed": True, "queued": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            {"success": True, "closed": False, "queued": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            {"success": True, "closed": True, "queued": False},
+            ProjectDeviceClose.CLOSED,
+        ),
+        (
+            {"projectTaskClose": True},
+            {"success": False, "closed": False, "queued": True},
+            ProjectDeviceClose.QUEUED,
+        ),
     ],
 )
-async def test_device_close_requires_target_confirmation(reply, closed):
+async def test_project_device_close_uses_confirmation_only_for_capable_online_devices(
+    features, reply, expected
+):
     with (
         patch(
             "app.services.device_service.device_service.get_device_online_info",
             new_callable=AsyncMock,
-            return_value={"socket_id": "target"},
+            return_value=(
+                {"socket_id": "target", "runtime_features": features}
+                if features is not None
+                else None
+            ),
         ) as online,
         patch(
             "app.core.cache.cache_manager.set_or_raise", new_callable=AsyncMock
         ) as fence,
+        patch(
+            "app.core.cache.cache_manager.delete_unless_json_field_changed",
+            new_callable=AsyncMock,
+        ) as release_fence,
         patch("app.core.socketio.get_sio") as get_sio,
     ):
-        call = get_sio.return_value.call = AsyncMock(return_value=reply)
-        assert await close_device_task_session(9, "device", 123, 5.0) is closed
+        call = get_sio.return_value.call = (
+            AsyncMock(side_effect=reply)
+            if isinstance(reply, Exception)
+            else AsyncMock(return_value=reply)
+        )
+        assert (
+            await close_project_task_devices(
+                9, {"device"}, 123, "token", 5.0, ProjectDeviceRoutes(aliases={})
+            )
+            is expected
+        )
     online.assert_awaited_once_with(9, "device")
-    fence.assert_awaited_once_with("task:delete-fence:123", 1, expire=900)
+    fence.assert_awaited_once_with(
+        "task:delete-fence:123", {"claim": "token"}, expire=900
+    )
+    if not features:
+        call.assert_not_awaited()
+        release_fence.assert_not_awaited()
+        return
     call.assert_awaited_once_with(
         "task:close-session",
-        {"task_id": "123", "require_close_confirmation": True},
+        {
+            "task_id": "123",
+            "require_close_confirmation": True,
+            "project_task_close": True,
+        },
         to="target",
         namespace="/local-executor",
         timeout=5.0,
     )
+    if expected is ProjectDeviceClose.QUEUED:
+        release_fence.assert_awaited_once_with(
+            "task:delete-fence:123", "claim", "token"
+        )
+    else:
+        release_fence.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -518,6 +518,43 @@ describe('project sidebar behavior', () => {
     }
   })
 
+  test('continues after busy and queued tasks and retries only those tasks', async () => {
+    const ids = Array.from({ length: 11 }, (_, index) => String(index + 1))
+    jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: ids.length })
+    jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({
+      count: ids.length,
+      task_ids: ids,
+    })
+    const bulkDelete = jest
+      .spyOn(taskApis, 'bulkDeleteProjectTasks')
+      .mockResolvedValueOnce({
+        deleted_task_ids: ids.slice(2, 10),
+        failed_task_ids: [],
+        busy_task_ids: [ids[0]],
+        queued_task_ids: [ids[1]],
+      })
+      .mockImplementation(async (_project, taskIds) => ({
+        deleted_task_ids: taskIds,
+        failed_task_ids: [],
+      }))
+    try {
+      render(<ProjectDeleteDialog open onOpenChange={jest.fn()} project={pathlessProject} />)
+      fireEvent.click(screen.getByTestId('project-delete-include-tasks'))
+      const confirm = screen.getByTestId('project-delete-confirm')
+      await waitFor(() => expect(confirm).toBeEnabled())
+      fireEvent.click(confirm)
+      await screen.findByText('delete.busyTasks')
+      expect(screen.getByText('delete.queuedTasks')).toBeInTheDocument()
+      expect(bulkDelete).toHaveBeenNthCalledWith(2, pathlessProject.id, ids.slice(10))
+      expect(deleteProjectMock).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByText('delete.retry'))
+      await waitFor(() => expect(deleteProjectMock).toHaveBeenCalledWith(pathlessProject.id, true))
+      expect(bulkDelete).toHaveBeenLastCalledWith(pathlessProject.id, ids.slice(0, 2))
+    } finally {
+      jest.restoreAllMocks()
+    }
+  })
+
   test('asks for confirmation again when the latest scope can delete the folder', async () => {
     jest.spyOn(projectApis, 'getTaskDeletionCount').mockResolvedValue({ count: 10_001 })
     jest.spyOn(projectApis, 'getTaskDeletionScope').mockResolvedValue({ task_ids: ['1'], count: 1 })

@@ -168,25 +168,45 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         session: String,
         subtask: Option<String>,
         remember: bool,
+        reject_queued: bool,
         suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
-    ) -> wegent_execution_contracts::ipc::BoxFuture<'a, bool> {
+    ) -> wegent_execution_contracts::ipc::BoxFuture<
+        'a,
+        wegent_execution_contracts::ipc::PlatformStopResult,
+    > {
+        use wegent_execution_contracts::ipc::PlatformStopResult;
         Box::pin(async move {
+            let operation = self.turn_queue_operation.lock().await;
+            if reject_queued
+                && self
+                    .turn_scheduler
+                    .lock()
+                    .expect("turn scheduler poisoned")
+                    .has_queued_platform_task(&session)
+            {
+                return PlatformStopResult::Queued;
+            }
             if !self
-                .stop_platform_turn(session.clone(), subtask, remember, suspended)
+                .stop_platform_turn_locked(session.clone(), subtask, remember, suspended, operation)
                 .await
             {
-                return false;
+                return PlatformStopResult::Failed;
             }
             if remember {
-                return true;
+                return PlatformStopResult::Closed;
             }
             let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            !scheduler
+            if !scheduler
                 .platform_turns
                 .range((session.clone(), String::new())..)
                 .next()
                 .is_some_and(|((task, _), _)| task == &session)
                 && !scheduler.has_queued_platform_task(&session)
+            {
+                PlatformStopResult::Closed
+            } else {
+                PlatformStopResult::Failed
+            }
         })
     }
 

@@ -1,19 +1,25 @@
 import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+import app.stores.tasks as task_stores
 from app.models.kind import Kind
 from app.models.project import Project
 from app.models.subtask import Subtask
 from app.models.task import TaskResource
 from app.services import project_service
 from app.services.adapters.task_kinds import TaskKindsService
-from app.services.adapters.task_kinds.operations import ProjectCleanupUnavailable
+from app.services.adapters.task_kinds.operations import (
+    ProjectCleanupUnavailable,
+    ProjectTaskQueued,
+)
 from app.services.execution import inprocess_chat
+from app.services.execution.device_socketio import ProjectDeviceClose
 
 
 def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
@@ -65,7 +71,7 @@ def test_project_cleanup_reports_unprocessed_tasks_as_retryable(exhausted):
         result = service.bulk_delete_project_tasks(
             db, project_id=7, task_ids=[10, 11, 12], user_id=1, client_origin="frontend"
         )
-    assert result == ([], ["10", "11", "12"])
+    assert result == ([], ["10", "11", "12"], [], [])
     assert cleanup.call_count == (0 if exhausted else 1)
 
 
@@ -134,6 +140,8 @@ def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user)
         assert service.bulk_delete_project_tasks(test_db, **request) == (
             [],
             [str(task_id)],
+            [],
+            [],
         )
     assert task.is_active == TaskResource.STATE_PROJECT_DELETING
     assert task.project_id == project_id
@@ -146,8 +154,69 @@ def test_failed_runtime_cleanup_keeps_project_task_retryable(test_db, test_user)
         assert service.bulk_delete_project_tasks(test_db, **request) == (
             [str(task_id)],
             [],
+            [],
+            [],
         )
     assert task.is_active == TaskResource.STATE_DELETED
+
+
+def test_project_cleanup_skips_busy_and_queued_tasks_and_keeps_processing(
+    test_db, test_user
+):
+    project = Project(user_id=test_user.id, name="Mixed", client_origin="frontend")
+    test_db.add(project)
+    test_db.flush()
+    tasks = [
+        TaskResource(
+            user_id=test_user.id,
+            kind="Task",
+            name=name,
+            project_id=project.id,
+            client_origin="frontend",
+            json={"status": {"status": "COMPLETED"}},
+        )
+        for name in ("busy", "queued", "ready")
+    ]
+    tasks[1].is_active = TaskResource.STATE_ARCHIVED
+    test_db.add_all(tasks)
+    test_db.commit()
+    busy, queued, ready = (task.id for task in tasks)
+    project_id, user_id = project.id, test_user.id
+    service = TaskKindsService(Kind)
+    store = task_stores.task_store
+    get_for_update = store.get_by_id_for_update
+
+    def lock(db, **kwargs):
+        if kwargs["task_id"] == busy:
+            assert kwargs["nowait"]
+            raise OperationalError(None, None, Exception(3572, "lock unavailable"))
+        return get_for_update(db, **kwargs)
+
+    def cleanup(task_id, *_args, **_kwargs):
+        if task_id == queued:
+            raise ProjectTaskQueued(can_restore=True)
+        return True
+
+    with (
+        patch.object(store, "get_by_id_for_update", side_effect=lock),
+        patch.object(service, "_cleanup_task_runtime_for_refs", side_effect=cleanup),
+        patch.object(service, "_cleanup_task_memories"),
+    ):
+        assert service.bulk_delete_project_tasks(
+            test_db,
+            project_id=project_id,
+            task_ids=[busy, queued, ready],
+            user_id=user_id,
+            client_origin="frontend",
+        ) == ([str(ready)], [], [str(busy)], [str(queued)])
+
+    assert [task.is_active for task in tasks] == [
+        TaskResource.STATE_ACTIVE,
+        TaskResource.STATE_ARCHIVED,
+        TaskResource.STATE_DELETED,
+    ]
+    assert "_project_deletion_claim" not in tasks[1].json
+    assert project.is_active
 
 
 @pytest.mark.unit
@@ -358,7 +427,7 @@ def test_project_delete_requires_confirmed_executor_cleanup(
     task.client_origin = "frontend"
     project_query = Mock()
     project_query.filter.return_value = project_query
-    project_query.with_for_update.return_value = project_query
+    project_query.suffix_with.return_value = project_query
     project_query.first.return_value = (7,)
     db.query.return_value = project_query
     run_cleanup = service._cleanup_task_runtime_for_refs
@@ -375,8 +444,12 @@ def test_project_delete_requires_confirmed_executor_cleanup(
         ),
         patch.object(
             service,
-            "_publish_deleted_device_session_close",
-            return_value=device_accepted,
+            "_confirm_project_device_close",
+            return_value=(
+                ProjectDeviceClose.CLOSED
+                if device_accepted
+                else ProjectDeviceClose.FAILED
+            ),
         ) as close_device,
         patch("app.stores.tasks.sqlalchemy_task_store.flag_modified"),
         patch.object(
@@ -417,11 +490,30 @@ def test_project_delete_requires_confirmed_executor_cleanup(
             client_origin="frontend",
         )
 
-    assert result == ((["100"], []) if deleted else ([], ["100"]))
+    assert result == ((["100"], [], [], []) if deleted else ([], ["100"], [], []))
     assert runtime_client_factory.called is manager_expected
     if any(name == "device-local" for _, name in refs):
-        close_device.assert_called_once_with(1, "local", 100, 5.0)
+        close_device.assert_called_once_with(1, {"local"}, 100, ANY, 5.0, ANY)
     assert mark_deleted.called is deleted
     assert db.commit.call_count == 2
     assert "_project_deletion_claim" not in task.json
     assert task.is_active == TaskResource.STATE_PROJECT_DELETING
+
+
+def test_standalone_project_delete_checks_local_run_with_only_historical_device_refs():
+    service = TaskKindsService(Kind)
+    with (
+        patch(
+            "app.services.adapters.task_kinds.operations.settings.STANDALONE_MODE", True
+        ),
+        patch.object(
+            service,
+            "_confirm_project_device_close",
+            return_value=ProjectDeviceClose.CLOSED,
+        ),
+        patch.object(inprocess_chat, "stop_inprocess_chat", return_value=False) as stop,
+    ):
+        assert not service._cleanup_task_runtime_for_refs(
+            100, 1, [(None, "device-old")], require_complete=True, project_claim="claim"
+        )
+        stop.assert_called_once_with(100, timeout=5.0)

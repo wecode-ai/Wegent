@@ -143,6 +143,21 @@ where
                     return Some(json!({"success": false, "error": "task_id is required"}));
                 };
                 if payload["require_close_confirmation"] == true {
+                    if payload["project_task_close"] == true {
+                        use wegent_execution_contracts::ipc::PlatformStopResult;
+                        let result = match task_controller {
+                            Some(controller) => {
+                                controller.close_project_task_session(task_id).await
+                            }
+                            None => PlatformStopResult::Failed,
+                        };
+                        let closed = matches!(&result, PlatformStopResult::Closed);
+                        return Some(json!({
+                            "success": closed,
+                            "closed": closed,
+                            "queued": matches!(&result, PlatformStopResult::Queued),
+                        }));
+                    }
                     let closed = match task_controller {
                         Some(controller) => controller.close_task_session(task_id).await,
                         None => false,
