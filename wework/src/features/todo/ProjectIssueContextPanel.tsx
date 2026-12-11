@@ -58,13 +58,17 @@ export function ProjectIssueContextPanel({
       api
         ? createAsyncResource(
             JSON.stringify([store, userId, projectId, issueId]),
-            async () => {
-              const [project, item] = await Promise.all([
-                api.getCloudProject(projectId),
-                api.getLoopItem(issueId),
-              ])
-              if (project.id !== projectId || item.cloud_project_id !== projectId)
+            async signal => {
+              const item = await api.getLoopItem(issueId, projectId)
+              signal.throwIfAborted()
+              if (item.id !== issueId || item.cloud_project_id !== projectId)
                 throw new UnavailableProjectIssue()
+              if (item.invited_only) {
+                if (!item.can_view_detail) throw new UnavailableProjectIssue()
+                return { item }
+              }
+              const project = await api.getCloudProject(projectId)
+              if (project.id !== projectId) throw new UnavailableProjectIssue()
               return { project, item }
             },
             { refreshOnSubscribe: true }
@@ -74,10 +78,10 @@ export function ProjectIssueContextPanel({
   )
   const snapshot = useSyncExternalStore(
     active && resource ? resource.subscribe : subscribeIdleResource,
-    resource?.getSnapshot ?? getIdleResourceSnapshot,
+    active ? (resource?.getSnapshot ?? getIdleResourceSnapshot) : getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  const result = snapshot.data
+  const result = snapshot.status === 'ready' ? snapshot.data : undefined
   const error =
     snapshot.status === 'error'
       ? formatOperationError(snapshot.error, t('interactions.entity_unavailable'))
@@ -116,7 +120,7 @@ export function ProjectIssueContextPanel({
     <IssuePreview
       readFirst
       headerActions={headerActions}
-      key={url}
+      key={`${url}:${result.project ? 'project' : 'invited'}`}
       api={api}
       services={services}
       project={result.project}
@@ -128,7 +132,7 @@ export function ProjectIssueContextPanel({
       focusedCommentId={commentId}
       focusedCommentRequestKey={url}
       onOpenBoard={
-        showOpenBoard
+        showOpenBoard && result.project
           ? () => {
               openWeworkScheme(url)
             }

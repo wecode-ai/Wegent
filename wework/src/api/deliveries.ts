@@ -137,6 +137,7 @@ export interface CloudLoopItem {
   created_by_user_id: number
   created_by_user_name?: string | null
   can_view_detail?: boolean
+  invited_only?: boolean
   can_edit?: boolean
   security_level?: 'open' | 'related'
   detail_loaded?: boolean
@@ -952,8 +953,12 @@ export function createDeliveryApi(client: HttpClient) {
     ): Promise<{ id: number; status: string }> {
       return client.post(`/v1/cloud-projects/${projectId}/executions/${executionId}/stop`)
     },
-    getLoopItem(itemId: string): Promise<CloudLoopItem> {
-      return client.get(`/v1/loop-items/${encodeURIComponent(itemId)}`)
+    async getLoopItem(itemId: string, projectId?: CloudProjectId): Promise<CloudLoopItem> {
+      const item = await client.get<CloudLoopItem>(`/v1/loop-items/${encodeURIComponent(itemId)}`)
+      if (projectId !== undefined && item.cloud_project_id !== projectId) {
+        throw new Error('Issue project does not match the request')
+      }
+      return item
     },
     async getIssueAssignmentReceipts(itemId: string): Promise<IssueAssignmentReceipt[]> {
       const response = await client.get<{ items: IssueAssignmentReceipt[] }>(

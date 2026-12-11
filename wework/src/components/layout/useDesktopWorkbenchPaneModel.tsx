@@ -762,20 +762,24 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
 
-  const { openRightPanelTab, closeRightPanelTab } = panelActions
+  const { openRightPanelTab, closeRightPanelTab, navigateRightWorkspace } = panelActions
   const openCloudIssue = useCallback(
     (issue: CloudIssueAddress) => {
-      setIssueSelection({ scope: issueScope, issue })
-      openRightPanelTab('work-item')
+      navigateRightWorkspace(() => {
+        setIssueSelection({ scope: issueScope, issue })
+        openRightPanelTab('work-item')
+      })
     },
-    [issueScope, openRightPanelTab, setIssueSelection]
+    [issueScope, navigateRightWorkspace, openRightPanelTab, setIssueSelection]
   )
   const openBoundIssuePanel: typeof openRightPanelTab = useCallback(
     tab => {
-      setIssueSelection(null)
-      openRightPanelTab(tab)
+      navigateRightWorkspace(() => {
+        setIssueSelection(null)
+        openRightPanelTab(tab)
+      })
     },
-    [openRightPanelTab, setIssueSelection]
+    [navigateRightWorkspace, openRightPanelTab, setIssueSelection]
   )
 
   const workspaceLaunchDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId
