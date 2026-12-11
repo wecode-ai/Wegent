@@ -1,6 +1,7 @@
 import { canUseForRemoteProjectCreation, filterClaudeCodeDevices } from '@/lib/device-capabilities'
 import { raceWithTimeout } from '@/lib/promise-timeout'
-import { mergeDeviceLists } from '@/lib/workbench-device'
+import { parseRuntimeRemoteProjectStateId } from '@/lib/runtime-project-identity'
+import { getWorkbenchDeviceIds, mergeDeviceLists } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists } from './runtimeWorkMerge'
 import type {
   DeviceInfo,
@@ -223,18 +224,215 @@ export function startCloudRuntimeSync(
   }
 }
 
+export interface RemoteHostRetentionPlan {
+  accountScope?: string
+  retainedHostIds: string[]
+  removedHostIds?: string[]
+}
+
 export function updateCloudRuntimeDevices(
   state: CloudRuntimeState,
   revision: number,
-  devices: DeviceInfo[]
+  result: PromiseSettledResult<DeviceInfo[]> | DeviceInfo[]
 ): CloudRuntimeState {
   if (state.inFlightRevision !== revision || !state.current) return state
+  if (!Array.isArray(result) && result.status === 'rejected') {
+    const checks = {
+      ...state.current.checks,
+      devices: syncCheckResult(result, state.current.checks.devices, '云端设备'),
+    }
+    return {
+      ...state,
+      current: { ...state.current, checks },
+    }
+  }
+  const devices = Array.isArray(result) ? result : result.value
+  const checks =
+    state.current.checks.devices.status === 'failed'
+      ? {
+          ...state.current.checks,
+          devices: syncCheckResult(
+            { status: 'fulfilled', value: devices },
+            state.current.checks.devices,
+            '云端设备'
+          ),
+        }
+      : state.current.checks
   const lastGood = state.lastGood ?? createBaseCloudSnapshot(revision)
   return {
     ...state,
-    current: { ...state.current, devices },
+    devicesAuthoritative: true,
+    current: { ...state.current, devices, checks },
     lastGood: { ...lastGood, devices },
   }
+}
+
+export function selectAuthoritativeCloudDevices(state: CloudRuntimeState): DeviceInfo[] {
+  return state.lastGood?.devices ?? state.current?.devices ?? []
+}
+
+export function hasAuthoritativeCloudDevices(state: CloudRuntimeState): boolean {
+  return Boolean(state.devicesAuthoritative)
+}
+
+export function canPruneUnknownRemoteHosts(state: CloudRuntimeState): boolean {
+  return hasAuthoritativeCloudDevices(state) && state.current?.checks.devices.status !== 'failed'
+}
+
+export function getRetainedRemoteHostIds(devices: DeviceInfo[]): string[] {
+  return sortStringsAscii([...collectKnownRemoteDeviceIds(devices)])
+}
+
+export function diffRemovedRemoteHostIds(
+  previousIds: ReadonlySet<string>,
+  nextIds: ReadonlySet<string>
+): string[] {
+  const removed: string[] = []
+  for (const id of previousIds) {
+    if (!nextIds.has(id)) removed.push(id)
+  }
+  return removed
+}
+
+function sameRuntimeRoutes(
+  left: DeviceInfo['runtime_routes'],
+  right: DeviceInfo['runtime_routes']
+): boolean {
+  const a = left ?? []
+  const b = right ?? []
+  if (a.length !== b.length) return false
+  for (let index = 0; index < a.length; index++) {
+    if (
+      a[index].kind !== b[index].kind ||
+      a[index].device_id !== b[index].device_id ||
+      a[index].runtime_device_id !== b[index].runtime_device_id ||
+      a[index].status !== b[index].status ||
+      a[index].name !== b[index].name
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function haveDevicesChangedForRuntimeWork(
+  previous: DeviceInfo[],
+  next: DeviceInfo[]
+): boolean {
+  if (previous.length !== next.length) return true
+  for (let index = 0; index < previous.length; index++) {
+    const left = previous[index]
+    const right = next[index]
+    if (
+      left.device_id !== right.device_id ||
+      left.name !== right.name ||
+      left.status !== right.status ||
+      left.device_type !== right.device_type ||
+      left.runtime_instance_id !== right.runtime_instance_id ||
+      left.app_device_id !== right.app_device_id ||
+      left.socket_device_id !== right.socket_device_id ||
+      left.execution_target_id !== right.execution_target_id ||
+      left.client_ip !== right.client_ip ||
+      left.runtime_transfer_host !== right.runtime_transfer_host ||
+      !sameRuntimeRoutes(left.runtime_routes, right.runtime_routes)
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+export function getPrunableRemoteHostRetention(
+  runtimeWork: RuntimeWorkListResponse,
+  devices: DeviceInfo[],
+  options?: {
+    accountScope?: string
+    confirmedRemovedHostIds?: ReadonlySet<string>
+  }
+): RemoteHostRetentionPlan | undefined {
+  const knownDeviceIds = collectKnownRemoteDeviceIds(devices)
+  const accountScope = options?.accountScope?.trim() || undefined
+  const confirmedRemovedHostIds = options?.confirmedRemovedHostIds
+  const matchingRemovedHostIds = new Set<string>()
+  let actionable = false
+
+  const recordConfirmedRemoval = (
+    remoteHostId: string | undefined,
+    deviceId: string | undefined
+  ) => {
+    if (!confirmedRemovedHostIds) return
+    if (remoteHostId && confirmedRemovedHostIds.has(remoteHostId)) {
+      matchingRemovedHostIds.add(remoteHostId)
+      actionable = true
+    }
+    if (deviceId && confirmedRemovedHostIds.has(deviceId)) {
+      matchingRemovedHostIds.add(deviceId)
+      actionable = true
+    }
+  }
+
+  const inspectWorkspace = (workspace: RuntimeDeviceWorkspace) => {
+    if (!isRemoteRuntimeWorkspace(workspace)) return
+    const remoteHostId = workspace.remoteHostId?.trim()
+    const deviceId = workspace.deviceId?.trim()
+    const hostId = remoteHostId || deviceId
+    if (!hostId) return
+    const workspaceScope = workspace.remoteAccountScope?.trim() || undefined
+    if (isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)) {
+      return
+    }
+    if (!accountScope) {
+      actionable = true
+      return
+    }
+    if (workspaceScope && workspaceScope !== accountScope) {
+      return
+    }
+    recordConfirmedRemoval(remoteHostId, deviceId)
+  }
+
+  for (const project of runtimeWork.projects) {
+    if (project.deviceWorkspaces.length === 0) {
+      if (!isKnownRemoteRuntimeProjectWithoutWorkspaces(project, knownDeviceIds)) {
+        if (!accountScope) {
+          actionable = true
+        } else {
+          const ownerDeviceId = project.project.ownerDeviceId?.trim()
+          const sidebarHostId = parseRuntimeRemoteProjectStateId(
+            project.project.sidebarStateKey || project.project.key || ''
+          )?.hostId
+          recordConfirmedRemoval(sidebarHostId, ownerDeviceId)
+        }
+      }
+      continue
+    }
+    for (const workspace of project.deviceWorkspaces) {
+      inspectWorkspace(workspace)
+    }
+  }
+  for (const chat of runtimeWork.chats) {
+    inspectWorkspace(chat)
+  }
+
+  if (!actionable) return undefined
+  return {
+    ...(accountScope ? { accountScope } : {}),
+    retainedHostIds: sortStringsAscii([...knownDeviceIds]),
+    ...(matchingRemovedHostIds.size > 0
+      ? { removedHostIds: sortStringsAscii([...matchingRemovedHostIds]) }
+      : {}),
+  }
+}
+
+export function getPrunableRetainedRemoteHostIds(
+  runtimeWork: RuntimeWorkListResponse,
+  devices: DeviceInfo[]
+): string[] | undefined {
+  return getPrunableRemoteHostRetention(runtimeWork, devices)?.retainedHostIds
+}
+
+function sortStringsAscii(values: string[]): string[] {
+  return values.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
 }
 
 export function applyCloudDeviceInventory(
@@ -254,6 +452,7 @@ export function applyCloudDeviceInventory(
   }
   return {
     ...state,
+    devicesAuthoritative: result.status === 'fulfilled' ? true : state.devicesAuthoritative,
     availability: cloudRuntimeAvailability(checks, state.inFlightRevision, lastGood),
     current: { ...current, devices, checks },
     lastGood,
@@ -315,6 +514,8 @@ export function finishCloudRuntimeSync(
 
   return {
     ...state,
+    devicesAuthoritative:
+      result.devices?.status === 'fulfilled' ? true : state.devicesAuthoritative,
     availability: cloudRuntimeAvailability(checks, null, lastGood),
     current,
     lastGood,
@@ -392,6 +593,175 @@ function isRemoteRuntimeProject(project: RuntimeProjectWork): boolean {
   )
 }
 
+export function collectKnownRemoteDeviceIds(devices: DeviceInfo[]): Set<string> {
+  const knownIds = new Set<string>()
+  const addId = (id: string | null | undefined) => {
+    const normalized = id?.trim()
+    if (normalized) knownIds.add(normalized)
+  }
+  for (const device of devices) {
+    if (device.device_type === 'local') {
+      const remoteRoutes = (device.runtime_routes ?? []).filter(route => route.kind !== 'local-ipc')
+      const hasMergedRemoteAlias = Boolean(
+        device.app_device_id?.trim() || device.socket_device_id?.trim() || remoteRoutes.length > 0
+      )
+      if (!hasMergedRemoteAlias) continue
+      addId(device.app_device_id)
+      addId(device.socket_device_id)
+      addId(device.runtime_instance_id)
+      for (const route of remoteRoutes) {
+        addId(route.device_id)
+        addId(route.runtime_device_id)
+      }
+      continue
+    }
+    for (const id of getWorkbenchDeviceIds(device)) {
+      addId(id)
+    }
+  }
+  return knownIds
+}
+
+function isKnownRemoteRuntimeWorkspace(
+  workspace: RuntimeDeviceWorkspace,
+  knownDeviceIds: ReadonlySet<string>
+): boolean {
+  if (!isRemoteRuntimeWorkspace(workspace)) return true
+  const remoteHostId = workspace.remoteHostId?.trim()
+  const deviceId = workspace.deviceId?.trim()
+  return Boolean(
+    (remoteHostId && knownDeviceIds.has(remoteHostId)) || (deviceId && knownDeviceIds.has(deviceId))
+  )
+}
+
+function isKnownRemoteRuntimeProjectWithoutWorkspaces(
+  project: RuntimeProjectWork,
+  knownDeviceIds: ReadonlySet<string>
+): boolean {
+  if (!isRemoteRuntimeProject(project)) return true
+  const ownerDeviceId = project.project.ownerDeviceId?.trim()
+  const sidebarHostId = parseRuntimeRemoteProjectStateId(
+    project.project.sidebarStateKey || project.project.key || ''
+  )?.hostId
+  return Boolean(
+    (ownerDeviceId && knownDeviceIds.has(ownerDeviceId)) ||
+    (sidebarHostId && knownDeviceIds.has(sidebarHostId))
+  )
+}
+
+function hasUnknownRemoteRuntimeWorkWithKnownIds(
+  runtimeWork: RuntimeWorkListResponse,
+  knownDeviceIds: ReadonlySet<string>
+): boolean {
+  for (const project of runtimeWork.projects) {
+    if (project.deviceWorkspaces.length === 0) {
+      if (!isKnownRemoteRuntimeProjectWithoutWorkspaces(project, knownDeviceIds)) return true
+      continue
+    }
+    if (
+      project.deviceWorkspaces.some(
+        workspace => !isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+      )
+    ) {
+      return true
+    }
+  }
+  return runtimeWork.chats.some(
+    workspace => !isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+  )
+}
+
+export function hasUnknownRemoteRuntimeWork(
+  runtimeWork: RuntimeWorkListResponse,
+  devices: DeviceInfo[]
+): boolean {
+  return hasUnknownRemoteRuntimeWorkWithKnownIds(runtimeWork, collectKnownRemoteDeviceIds(devices))
+}
+
+function filterUnknownRemoteRuntimeWorkWithKnownIds(
+  runtimeWork: RuntimeWorkListResponse,
+  knownDeviceIds: ReadonlySet<string>
+): RuntimeWorkListResponse {
+  if (!hasUnknownRemoteRuntimeWorkWithKnownIds(runtimeWork, knownDeviceIds)) {
+    return runtimeWork
+  }
+  const projects = runtimeWork.projects.flatMap(project => {
+    if (project.deviceWorkspaces.length === 0) {
+      return isKnownRemoteRuntimeProjectWithoutWorkspaces(project, knownDeviceIds) ? [project] : []
+    }
+
+    const deviceWorkspaces = project.deviceWorkspaces.filter(workspace =>
+      isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+    )
+    if (deviceWorkspaces.length === project.deviceWorkspaces.length) {
+      return [project]
+    }
+    if (deviceWorkspaces.length === 0) return []
+    return [
+      {
+        ...project,
+        deviceWorkspaces,
+        totalTasks: countWorkspaceTasks(deviceWorkspaces),
+      },
+    ]
+  })
+  const chats = runtimeWork.chats.filter(workspace =>
+    isKnownRemoteRuntimeWorkspace(workspace, knownDeviceIds)
+  )
+
+  return {
+    ...runtimeWork,
+    projects,
+    chats,
+    totalTasks:
+      projects.reduce(
+        (total, project) => total + countWorkspaceTasks(project.deviceWorkspaces),
+        0
+      ) + countWorkspaceTasks(chats),
+  }
+}
+
+export function filterUnknownRemoteRuntimeWork(
+  runtimeWork: RuntimeWorkListResponse,
+  devices: DeviceInfo[]
+): RuntimeWorkListResponse {
+  return filterUnknownRemoteRuntimeWorkWithKnownIds(
+    runtimeWork,
+    collectKnownRemoteDeviceIds(devices)
+  )
+}
+
+export function filterUnknownCloudStateRuntimeWork(
+  state: CloudRuntimeState,
+  devices: DeviceInfo[]
+): CloudRuntimeState {
+  if (!state.current && !state.lastGood) return state
+  const knownDeviceIds = collectKnownRemoteDeviceIds(devices)
+  const currentWork = state.current
+    ? filterUnknownRemoteRuntimeWorkWithKnownIds(state.current.runtimeWork, knownDeviceIds)
+    : null
+  const lastGoodWork = state.lastGood
+    ? state.lastGood.runtimeWork === state.current?.runtimeWork
+      ? currentWork
+      : filterUnknownRemoteRuntimeWorkWithKnownIds(state.lastGood.runtimeWork, knownDeviceIds)
+    : null
+  if (
+    (!state.current || currentWork === state.current.runtimeWork) &&
+    (!state.lastGood || lastGoodWork === state.lastGood.runtimeWork)
+  ) {
+    return state
+  }
+  return {
+    ...state,
+    current:
+      state.current && currentWork ? { ...state.current, runtimeWork: currentWork } : state.current,
+    lastGood:
+      state.lastGood && lastGoodWork
+        ? { ...state.lastGood, runtimeWork: lastGoodWork }
+        : state.lastGood,
+  }
+}
+
 export function filterDisconnectedRemoteRuntimeWork(
   runtimeWork: RuntimeWorkListResponse
 ): RuntimeWorkListResponse {
@@ -433,6 +803,76 @@ export function filterDisconnectedRemoteRuntimeWork(
         0
       ) + countWorkspaceTasks(chats),
   }
+}
+
+const KNOWN_CLOUD_ACCOUNT_SCOPES_KEY = 'wework.workbench.knownCloudAccountScopes.v1'
+const REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX = 'wework.workbench.remoteRuntimeWork.v4.'
+const MAX_TRACKED_CLOUD_ACCOUNT_SCOPES = 32
+
+function readKnownCloudAccountScopes(): string[] {
+  try {
+    const raw = window.localStorage.getItem(KNOWN_CLOUD_ACCOUNT_SCOPES_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter(
+      (value): value is string => typeof value === 'string' && Boolean(value.trim())
+    )
+  } catch {
+    return []
+  }
+}
+
+export function recordKnownCloudAccountScope(accountScope: string): void {
+  const normalized = accountScope.trim()
+  if (!normalized) return
+  try {
+    const existing = readKnownCloudAccountScopes()
+    if (existing[existing.length - 1] === normalized) return
+    const next = existing.filter(scope => scope !== normalized)
+    next.push(normalized)
+    if (next.length > MAX_TRACKED_CLOUD_ACCOUNT_SCOPES) {
+      next.splice(0, next.length - MAX_TRACKED_CLOUD_ACCOUNT_SCOPES)
+    }
+    window.localStorage.setItem(KNOWN_CLOUD_ACCOUNT_SCOPES_KEY, JSON.stringify(next))
+  } catch {
+    // Storage failures must not block cloud device synchronization.
+  }
+}
+
+export function hasOtherKnownCloudAccountScope(
+  currentScope: string,
+  runtimeWork?: RuntimeWorkListResponse | null
+): boolean {
+  const normalized = currentScope.trim()
+  if (!normalized) return true
+  if (runtimeWork) {
+    for (const project of runtimeWork.projects) {
+      for (const workspace of project.deviceWorkspaces) {
+        const scope = workspace.remoteAccountScope?.trim()
+        if (scope && scope !== normalized) return true
+      }
+    }
+    for (const chat of runtimeWork.chats) {
+      const scope = chat.remoteAccountScope?.trim()
+      if (scope && scope !== normalized) return true
+    }
+  }
+  if (readKnownCloudAccountScopes().some(scope => scope !== normalized)) {
+    return true
+  }
+  try {
+    const currentCacheKey = `${REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX}${encodeURIComponent(normalized)}`
+    for (let index = 0; index < window.localStorage.length; index++) {
+      const key = window.localStorage.key(index)
+      if (key && key.startsWith(REMOTE_RUNTIME_WORK_CACHE_KEY_PREFIX) && key !== currentCacheKey) {
+        return true
+      }
+    }
+  } catch {
+    return true
+  }
+  return false
 }
 
 function deviceListCacheKey(ownershipKey: string): string {

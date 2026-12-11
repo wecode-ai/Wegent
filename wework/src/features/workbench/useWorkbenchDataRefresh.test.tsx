@@ -1469,7 +1469,9 @@ describe('useWorkbenchDataRefresh', () => {
       listDevices: vi
         .fn()
         .mockResolvedValueOnce([remoteDevice('remote-a')])
-        .mockResolvedValue([remoteDevice('remote-b')]),
+        .mockResolvedValueOnce([remoteDevice('remote-b')])
+        .mockResolvedValueOnce([remoteDevice('remote-b')])
+        .mockRejectedValue(new Error('Cloud unavailable')),
       listRuntimeWork: vi
         .fn()
         .mockResolvedValueOnce(workA)
@@ -1612,5 +1614,336 @@ describe('useWorkbenchDataRefresh', () => {
     expect(readCachedDeviceList(workbenchCacheScope('', LOCAL_USER.id))[0].name).toBe(
       'Current transport'
     )
+  })
+
+  test('drops merged remote aliases when cloud device is deleted, disables pruning immediately on device failure, and skips redundant work refreshes when unchanged', async () => {
+    const scope = workbenchCacheScope('', LOCAL_USER.id)
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+      runtime_instance_id: 'shared-runtime',
+    }
+    const mergedCloudDevice: DeviceInfo = {
+      id: 2,
+      device_id: 'cloud-alias',
+      app_device_id: 'app-alias',
+      socket_device_id: 'socket-alias',
+      name: 'Cloud Alias',
+      status: 'online',
+      is_default: false,
+      device_type: 'cloud',
+      runtime_instance_id: 'shared-runtime',
+    }
+    const localWorkWithMergedRemote: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/merged',
+            name: 'Merged Remote',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-alias',
+              remoteHostId: 'cloud-alias',
+              remoteAccountScope: scope,
+              deviceName: 'Cloud Alias',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/merged',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    let currentCloudDevices: DeviceInfo[] = [mergedCloudDevice]
+    let pendingTeams: ReturnType<typeof deferred<never[]>> | null = null
+    let pendingWork: ReturnType<typeof deferred<RuntimeWorkListResponse>> | null = null
+    let failNextCloudDevices = false
+    const cloudBackgroundApi = {
+      listTeams: vi
+        .fn()
+        .mockImplementation(() => (pendingTeams ? pendingTeams.promise : Promise.resolve([]))),
+      listDevices: vi.fn().mockImplementation(async () => {
+        if (failNextCloudDevices) throw new Error('cloud devices down')
+        return currentCloudDevices
+      }),
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(() =>
+          pendingWork
+            ? pendingWork.promise
+            : Promise.resolve({ projects: [], chats: [], totalTasks: 0 })
+        ),
+    }
+    const hook = setup(
+      vi.fn().mockResolvedValue(localWorkWithMergedRemote),
+      vi.fn().mockResolvedValue([localDevice]),
+      { cloudBackgroundApi } as WorkbenchServices
+    )
+    await waitFor(() =>
+      expect(
+        hook.result.current.state.devices[0]?.runtime_routes?.map(route => route.kind)
+      ).toEqual(['local-ipc', 'cloud-relay'])
+    )
+    expect(hook.result.current.state.runtimeWork?.projects.map(item => item.project.name)).toEqual([
+      'Merged Remote',
+    ])
+
+    // Unchanged cloud device refresh must not dispatch a new runtimeWork reference.
+    const runtimeWorkBeforeNoOp = hook.result.current.state.runtimeWork
+    await act(async () => {
+      await hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    expect(hook.result.current.state.runtimeWork).toBe(runtimeWorkBeforeNoOp)
+
+    // Deleting the merged cloud device drops its stale remote aliases from the local record
+    // and marks the remote project for pruning.
+    currentCloudDevices = []
+    await act(async () => {
+      await hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    expect(hook.result.current.state.devices[0]?.runtime_routes?.map(route => route.kind)).toEqual([
+      'local-ipc',
+    ])
+    expect(hook.result.current.state.runtimeWork?.projects).toEqual([])
+    expect(hook.result.current.getRemoteHostRetention()).toEqual({
+      accountScope: scope,
+      retainedHostIds: [],
+      removedHostIds: ['cloud-alias'],
+    })
+
+    // When a full refresh encounters a device discovery failure, pruning is disabled immediately
+    // even while teams and runtimeWork requests are still pending.
+    pendingTeams = deferred()
+    pendingWork = deferred()
+    failNextCloudDevices = true
+    let refreshPromise!: Promise<void>
+    act(() => {
+      refreshPromise = hook.result.current.refreshWorkLists()
+    })
+    await waitFor(() =>
+      expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+    await act(async () => {
+      pendingTeams!.resolve([])
+      pendingWork!.resolve({ projects: [], chats: [], totalTasks: 0 })
+      await refreshPromise
+    })
+  })
+
+  test('does not mark a newly registered device deleted from a stale snapshot and scopes legacy unscoped pruning', async () => {
+    window.localStorage.clear()
+    const scope = workbenchCacheScope('', LOCAL_USER.id)
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+    }
+    const existingCloudDevice: DeviceInfo = {
+      id: 2,
+      device_id: 'cloud-existing',
+      name: 'Existing Cloud',
+      status: 'online',
+      is_default: false,
+      device_type: 'cloud',
+    }
+    let localWork: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/existing',
+            name: 'Existing Remote',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-existing',
+              remoteHostId: 'cloud-existing',
+              remoteAccountScope: scope,
+              deviceName: 'Existing Cloud',
+              deviceStatus: 'online',
+              workspacePath: '/repo/existing',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
+            key: '/repo/legacy',
+            name: 'Legacy Unscoped Remote',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'legacy-deleted-host',
+              remoteHostId: 'legacy-deleted-host',
+              deviceName: 'Legacy Deleted',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/legacy',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    let pendingDevices: ReturnType<typeof deferred<DeviceInfo[]>> | null = null
+    const cloudBackgroundApi = {
+      listTeams: vi.fn().mockResolvedValue([]),
+      listDevices: vi
+        .fn()
+        .mockImplementation(() =>
+          pendingDevices ? pendingDevices.promise : Promise.resolve([existingCloudDevice])
+        ),
+      listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+    }
+    const hook = setup(
+      vi.fn().mockImplementation(async () => localWork),
+      vi.fn().mockResolvedValue([localDevice]),
+      { cloudBackgroundApi } as WorkbenchServices
+    )
+    // Single-account machine: pre-upgrade unscoped legacy mirror without device cache IS pruned.
+    await waitFor(() =>
+      expect(hook.result.current.getRemoteHostRetention()).toEqual({
+        accountScope: scope,
+        retainedHostIds: ['cloud-existing'],
+        removedHostIds: ['legacy-deleted-host'],
+      })
+    )
+
+    // Remove legacy project from local work and simulate a stale device fetch racing with a newly registered device.
+    localWork = {
+      ...localWork,
+      projects: localWork.projects.filter(item => item.project.key !== '/repo/legacy'),
+    }
+    await act(async () => {
+      await hook.result.current.refreshWorkLists({ refreshDevices: false, syncCloud: false })
+    })
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+
+    pendingDevices = deferred<DeviceInfo[]>()
+    let staleDeviceRefresh!: Promise<void>
+    act(() => {
+      staleDeviceRefresh = hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    // While the stale device snapshot (without cloud-new) is in flight, cloud-new registers locally.
+    localWork = {
+      ...localWork,
+      projects: [
+        ...localWork.projects,
+        {
+          project: {
+            key: '/repo/new-device',
+            name: 'New Device Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-new',
+              remoteHostId: 'cloud-new',
+              remoteAccountScope: scope,
+              deviceName: 'New Cloud',
+              deviceStatus: 'online',
+              workspacePath: '/repo/new-device',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+    }
+    await act(async () => {
+      await hook.result.current.refreshWorkLists({ refreshDevices: false, syncCloud: false })
+    })
+    await act(async () => {
+      pendingDevices!.resolve([existingCloudDevice])
+      pendingDevices = null
+      await staleDeviceRefresh
+    })
+    // Stale snapshot predated cloud-new, so cloud-new must NOT be marked confirmed deleted.
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+    hook.unmount()
+
+    // Multi-account machine: another account scope already exists, so unscoped legacy mirrors must NOT be pruned.
+    const otherScope = workbenchCacheScope('', LOCAL_USER.id + 99)
+    window.localStorage.setItem(
+      'wework.workbench.knownCloudAccountScopes.v1',
+      JSON.stringify([otherScope])
+    )
+    const multiAccountWork: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/unscoped-other',
+            name: 'Unscoped Legacy Other',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'other-legacy-host',
+              remoteHostId: 'other-legacy-host',
+              deviceName: 'Other Legacy',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/unscoped-other',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    const multiHook = setup(
+      vi.fn().mockResolvedValue(multiAccountWork),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices: vi.fn().mockResolvedValue([]),
+          listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+        },
+      } as WorkbenchServices
+    )
+    await waitFor(() =>
+      expect(multiHook.result.current.cloudWorkStatus.deviceInventory).toBe('empty')
+    )
+    expect(multiHook.result.current.getRemoteHostRetention()).toBeUndefined()
+    multiHook.unmount()
   })
 })

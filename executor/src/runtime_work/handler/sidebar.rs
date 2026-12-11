@@ -114,11 +114,71 @@ impl RuntimeWorkRpcHandler {
                         .get("aiSettings")
                         .filter(|value| !value.is_null())
                         .cloned(),
+                    account_scope: item
+                        .get("accountScope")
+                        .or_else(|| item.get("account_scope"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned),
                 })
             })
             .collect::<Result<Vec<_>, AppIpcError>>()?;
-        sync_codex_global_remote_projects(&projects)
-            .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
+        let parse_host_id_list = |value: &Value, field: &str| -> Result<Vec<String>, AppIpcError> {
+            let items = value.as_array().ok_or_else(|| {
+                AppIpcError::new("bad_request", format!("{field} must be an array"))
+            })?;
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::trim)
+                        .filter(|host_id| !host_id.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| {
+                            AppIpcError::new(
+                                "bad_request",
+                                format!("{field} items must be non-empty strings"),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, AppIpcError>>()
+        };
+        let account_scope = payload
+            .get("accountScope")
+            .or_else(|| payload.get("account_scope"))
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|scope| !scope.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        AppIpcError::new("bad_request", "accountScope must be a non-empty string")
+                    })
+            })
+            .transpose()?;
+        let retained_host_ids = payload
+            .get("retainedHostIds")
+            .or_else(|| payload.get("retained_host_ids"))
+            .filter(|value| !value.is_null())
+            .map(|value| parse_host_id_list(value, "retainedHostIds"))
+            .transpose()?;
+        let removed_host_ids = payload
+            .get("removedHostIds")
+            .or_else(|| payload.get("removed_host_ids"))
+            .filter(|value| !value.is_null())
+            .map(|value| parse_host_id_list(value, "removedHostIds"))
+            .transpose()?
+            .unwrap_or_default();
+        sync_codex_global_remote_projects(
+            &projects,
+            account_scope.as_deref(),
+            retained_host_ids.as_deref(),
+            &removed_host_ids,
+        )
+        .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
         Ok(sidebar_mutation_response(&self.device_id))
     }
 

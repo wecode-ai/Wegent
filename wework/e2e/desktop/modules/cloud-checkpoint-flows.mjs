@@ -64,6 +64,7 @@ import { WORKTREE_CHECKPOINTS, verifyCloudWorktreeCheckpoint } from './cloud-wor
 import { verifyCloudDeviceLifecycleFlow } from './cloud-device-lifecycle-flow.mjs'
 import {
   verifyCloudSidebarGitClone,
+  verifyDeletedCloudDeviceProjectPruning,
   verifyGitCloneDeviceRecovery,
 } from './cloud-sidebar-project-flow.mjs'
 import { verifyGitCloneRecovery } from './git-clone-recovery-flow.mjs'
@@ -323,6 +324,8 @@ async function verifyCloudProjectCreationSources(
   const homePath = cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME
   const ownerProjectState = join(homePath, 'runtime-work', 'project-state.json')
   const localProjectState = join(executorHome, 'runtime-work', 'project-state.json')
+  // Create the same-path local workspace before seeding the ambiguous historical local alias.
+  await createSingleRootLocalProject(control, homePath, 'Same Path Local Workspace')
   await cloudEnvironment.createOfflineLocalSidebarAlias()
 
   const createProjectAndSnapshotRows = async sourceTestId => {
@@ -909,6 +912,14 @@ async function verifyCloudCheckpoint({
       executorHome
     )
     await verifyGitCloneRecovery(control, cloudEnvironment, setPhase)
+    setPhase('cloud-deleted-device-project-pruning')
+    await verifyDeletedCloudDeviceProjectPruning(
+      control,
+      cloudEnvironment,
+      executorHome,
+      cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
+      restartDesktopApp
+    )
     return
   }
 

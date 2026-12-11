@@ -4,7 +4,10 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   EMPTY_CLOUD_RUNTIME_STATE,
   filterDisconnectedRemoteRuntimeWork,
+  filterUnknownRemoteRuntimeWork,
   finishCloudRuntimeSync,
+  getRetainedRemoteHostIds,
+  hasUnknownRemoteRuntimeWork,
   updateCloudRuntimeDevices,
   readCachedDeviceList,
   resolveDeviceListWithCache,
@@ -566,6 +569,118 @@ describe('cloud runtime sync state', () => {
     expect(filtered.projects[0].totalTasks).toBe(1)
     expect(filtered.chats).toEqual([])
     expect(filtered.totalTasks).toBe(1)
+  })
+
+  test('filters remote work for deleted devices while keeping offline registered devices and aliases', () => {
+    const localDevice = device({
+      device_id: 'local-device',
+      device_type: 'local',
+      name: 'Local',
+    })
+    const offlineCloud = device({
+      device_id: 'cloud-offline',
+      socket_device_id: 'cloud-offline-socket',
+      device_type: 'cloud',
+      status: 'offline',
+      name: 'Offline Cloud',
+    })
+    const localWorkspace = workspace('local-device', [{ taskId: 'local-task' }])
+    const offlineRemoteWorkspace: RuntimeDeviceWorkspace = {
+      ...workspace('cloud-offline-socket', [{ taskId: 'offline-task' }]),
+      workspaceSource: 'remote',
+      remoteHostId: 'cloud-offline-socket',
+      deviceStatus: 'offline',
+      available: false,
+    }
+    const deletedRemoteWorkspace: RuntimeDeviceWorkspace = {
+      ...workspace('deleted-cloud', [{ taskId: 'deleted-task' }]),
+      workspaceSource: 'remote',
+      remoteHostId: 'deleted-cloud',
+      deviceStatus: 'offline',
+      available: false,
+    }
+    const work: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: 'wegent-remote:deleted-cloud:/home/ubuntu/1',
+            sidebarStateKey: 'wegent-remote:deleted-cloud:/home/ubuntu/1',
+            name: '1',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [deletedRemoteWorkspace],
+          totalTasks: 1,
+        },
+        {
+          project: {
+            key: 'wegent-remote:cloud-offline-socket:/home/ubuntu/kept',
+            sidebarStateKey: 'wegent-remote:cloud-offline-socket:/home/ubuntu/kept',
+            name: 'Kept',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [offlineRemoteWorkspace],
+          totalTasks: 1,
+        },
+        {
+          project: { key: 'local-project', name: 'Local' },
+          deviceWorkspaces: [localWorkspace, deletedRemoteWorkspace],
+          totalTasks: 2,
+        },
+      ],
+      chats: [
+        { ...deletedRemoteWorkspace, workspaceKind: 'chat' },
+        { ...offlineRemoteWorkspace, workspaceKind: 'chat' },
+      ],
+      totalTasks: 6,
+    }
+    const devices = [localDevice, offlineCloud]
+
+    expect(hasUnknownRemoteRuntimeWork(work, devices)).toBe(true)
+    expect(getRetainedRemoteHostIds(devices)).toEqual(['cloud-offline', 'cloud-offline-socket'])
+
+    const filtered = filterUnknownRemoteRuntimeWork(work, devices)
+    expect(filtered.projects.map(project => project.project.name)).toEqual(['Kept', 'Local'])
+    expect(filtered.projects[1].deviceWorkspaces).toEqual([localWorkspace])
+    expect(filtered.chats).toEqual([{ ...offlineRemoteWorkspace, workspaceKind: 'chat' }])
+    expect(filtered.totalTasks).toBe(3)
+    expect(hasUnknownRemoteRuntimeWork(filtered, devices)).toBe(false)
+
+    const mergedLocalWithCloudAlias = device({
+      id: 99,
+      device_id: 'local-device',
+      device_type: 'local',
+      runtime_instance_id: 'shared-runtime',
+      app_device_id: 'merged-app-alias',
+      socket_device_id: 'merged-socket-alias',
+      runtime_routes: [
+        {
+          kind: 'local-ipc',
+          device_id: 'local-device',
+          runtime_device_id: 'local-device',
+          device_type: 'local',
+          name: 'Local',
+          status: 'online',
+        },
+        {
+          kind: 'cloud-relay',
+          device_id: 'merged-cloud-route',
+          runtime_device_id: 'merged-cloud-runtime',
+          device_type: 'cloud',
+          name: 'Merged Cloud',
+          status: 'online',
+        },
+      ],
+    })
+    expect(getRetainedRemoteHostIds([mergedLocalWithCloudAlias])).toEqual([
+      'merged-app-alias',
+      'merged-cloud-route',
+      'merged-cloud-runtime',
+      'merged-socket-alias',
+      'shared-runtime',
+    ])
+    expect(getRetainedRemoteHostIds([mergedLocalWithCloudAlias])).not.toContain('local-device')
   })
 
   test('canonicalizes cloud runtime workspaces to the local route for the same runtime', () => {
