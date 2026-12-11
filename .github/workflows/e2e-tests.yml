@@ -1453,7 +1453,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Run hybrid gateway API E2E
+      - name: Run knowledge and team Python gateway API E2E
         if: matrix.shardIndex == 1
         working-directory: ./backend
         env:
