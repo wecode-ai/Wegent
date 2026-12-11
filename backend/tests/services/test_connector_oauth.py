@@ -11,7 +11,7 @@ from app.core.cache import cache_manager
 from app.core.config import settings
 from app.core.distributed_lock import distributed_lock
 from app.models.user import User
-from app.schemas.connector import ConnectorAppWrite
+from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
@@ -300,8 +300,14 @@ async def test_rejected_refresh_drops_the_refresh_token(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("wework_desktop", "orphaned_registration"),
-    [(False, False), (True, False), (False, True)],
+    ("wework_desktop", "orphaned_registration", "scope_change_timing"),
+    [
+        (False, False, None),
+        (True, False, None),
+        (False, True, None),
+        (False, False, "discovery"),
+        (False, False, "callback"),
+    ],
 )
 async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     test_db: Session,
@@ -309,6 +315,7 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     monkeypatch: pytest.MonkeyPatch,
     wework_desktop: bool,
     orphaned_registration: bool,
+    scope_change_timing: str | None,
 ) -> None:
     """A standards-compliant MCP OAuth server can be connected without pre-registration."""
     app = connector_app_service.create_app(
@@ -353,9 +360,18 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     lock_redis = Mock(lock=Mock(return_value=lock))
     lock.acquire.return_value = True
     monkeypatch.setattr(distributed_lock, "_async_redis_client", lock_redis)
+    expected_scope = "figma:read" if scope_change_timing == "discovery" else "figma:mcp"
+
+    async def discover(_resource):
+        assert not test_db.in_transaction()
+        if scope_change_timing == "discovery":
+            connector_app_service.update_app(
+                test_db, app, ConnectorAppUpdate(oauth_scope=expected_scope)
+            )
+        return metadata
+
     monkeypatch.setattr(
-        "app.services.connector_oauth.discover_connector_oauth",
-        AsyncMock(return_value=metadata),
+        "app.services.connector_oauth.discover_connector_oauth", discover
     )
     expected_redirect = settings.CONNECTOR_OAUTH_REDIRECT_URI
 
@@ -375,7 +391,8 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         async def __aexit__(self, *_args):
             return None
 
-        async def post(self, *_args, **_kwargs):
+        async def post(self, *_args, **kwargs):
+            assert kwargs["json"]["scope"] == expected_scope
             return RegistrationResponse()
 
     monkeypatch.setattr(
@@ -413,13 +430,17 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
     )
     query = parse_qs(urlsplit(session.authorize_url).query)
     assert query["resource"] == ["https://fig.example.test/mcp"]
-    assert query["scope"] == ["figma:mcp"]
+    assert query["scope"] == [expected_scope]
     assert query["code_challenge_method"] == ["S256"]
     assert query["redirect_uri"] == [expected_redirect]
 
     async def exchange_dynamic_code(*, session: dict, code: str) -> dict:
         assert session["client_id"] == "fig-client"
         assert session["redirect_uri"] == expected_redirect
+        if scope_change_timing == "callback":
+            connector_app_service.update_app(
+                test_db, app, ConnectorAppUpdate(oauth_scope="figma:read")
+            )
         return {
             "access_token": "fig-access-token",
             "refresh_token": "fig-refresh-token",
@@ -438,6 +459,20 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         "_cache_authorized_tools",
         AsyncMock(),
     )
+    if scope_change_timing == "callback":
+        with pytest.raises(HTTPException, match="OAuth registration changed") as exc:
+            await ConnectorOAuthService.complete_callback(
+                test_db, code="provider-code", state_token=query["state"][0]
+            )
+        assert exc.value.status_code == 409
+        assert (
+            connector_connection_service.get(
+                test_db, slug=app.slug, user_id=test_user.id
+            )
+            is None
+        )
+        return
+
     outcome = await ConnectorOAuthService.complete_callback(
         test_db,
         code="provider-code",

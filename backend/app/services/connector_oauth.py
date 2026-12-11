@@ -300,6 +300,7 @@ class ConnectorOAuthService:
         )
         preferred = connection.oauth_registration_id if connection else None
         disconnect_id = connection.oauth_disconnect_id if connection else ""
+        db.rollback()
         metadata = await discover_connector_oauth(app.mcp_url)
         client = await registrations.dynamic_client(
             db, app, metadata, preferred=preferred
@@ -360,7 +361,7 @@ class ConnectorOAuthService:
                 "response_type": "code",
                 "client_id": client["client_id"],
                 "redirect_uri": client["redirect_uri"],
-                "scope": app.oauth_scope or metadata.get("scope") or "",
+                "scope": client.get("oauth_scope") or metadata.get("scope") or "",
                 "resource": app.mcp_url,
                 "state": state,
                 "code_challenge": _pkce_challenge(verifier),
@@ -581,6 +582,7 @@ class ConnectorOAuthService:
                 or client.get("client_id") != session.get("client_id")
                 or client.get("redirect_uri") != session.get("redirect_uri")
                 or client.get("token_endpoint") != session.get("token_endpoint")
+                or client.get("oauth_scope") != app.oauth_scope
             ):
                 raise HTTPException(
                     status.HTTP_409_CONFLICT, "Connector OAuth registration changed"

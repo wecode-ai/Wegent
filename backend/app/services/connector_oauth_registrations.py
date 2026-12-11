@@ -196,6 +196,8 @@ async def _register_once(
     deadline = time.monotonic() + DISCOVERY_TIMEOUT_SECONDS
     delay = 0.2
     while True:
+        # A previous poll may have opened a read transaction.
+        db.rollback()
         async with distributed_lock.acquire_watchdog_context_async(
             lock_name,
             expire_seconds=60,
@@ -212,9 +214,6 @@ async def _register_once(
                     return stored
                 return await register_dynamic_client(db, app, metadata)
 
-        # Release the read transaction while another instance registers. Each
-        # poll must see newly committed registrations without holding a pool slot.
-        db.rollback()
         await asyncio.sleep(delay)
         delay = min(delay * 2, 2.0)
         stored = compatible_client(db, app, key)
@@ -282,6 +281,8 @@ async def register_dynamic_client(
     }
     if app.oauth_scope:
         body["scope"] = app.oauth_scope
+    app_epoch = epoch(app)
+    db.rollback()
     async with create_connector_http_client(
         timeout=httpx.Timeout(DISCOVERY_TIMEOUT_SECONDS)
     ) as client:
@@ -304,13 +305,12 @@ async def register_dynamic_client(
         "client_id": client_id,
         "oauth_scope": app.oauth_scope,
     }
-    return _publish_registration(db, app, metadata, client_data)
+    return _publish_registration(db, app, metadata, client_data, app_epoch=app_epoch)
 
 
 def _publish_registration(
-    db: Session, app: ConnectorApp, metadata: dict, client_data: dict
+    db: Session, app: ConnectorApp, metadata: dict, client_data: dict, *, app_epoch: str
 ) -> dict:
-    app_epoch = epoch(app)
     oauth_scope = app.oauth_scope
     # Registration waits on an external server. Re-read under the same app
     # lock as administrator edits before merging the client into its spec.

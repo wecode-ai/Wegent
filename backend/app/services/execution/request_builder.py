@@ -487,6 +487,11 @@ class TaskRequestBuilder:
         # Generate task-scoped identities before finalizing MCP capabilities.
         auth_token = self._generate_auth_token(task, subtask, user)
         skill_identity_token = self._generate_skill_identity_token(task, subtask, user)
+        chat_connector_modes = (
+            self._connector_loading_modes(user)
+            if auth_token and self._bot_uses_chat_shell(bot, user.id)
+            else None
+        )
         (
             connector_skills,
             connector_preload_skills,
@@ -496,6 +501,7 @@ class TaskRequestBuilder:
             user=user,
             auth_token=auth_token,
             message=message,
+            loading_modes=chat_connector_modes,
             excluded_slugs={
                 skill["connector_slug"]
                 for skill in resolved_skills
@@ -608,6 +614,7 @@ class TaskRequestBuilder:
             is_subscription=is_subscription,
             auth_token=auth_token,
             matched_lazy_connector_slugs=matched_lazy_connector_slugs,
+            connector_loading_modes=chat_connector_modes,
         )
         if managed_mcp_config:
             managed_servers = []
@@ -2744,6 +2751,9 @@ class TaskRequestBuilder:
         is_subscription: bool = False,
         auth_token: str = "",
         matched_lazy_connector_slugs: list[str] | None = None,
+        connector_loading_modes: (
+            tuple[list["ConnectorApp"], list["ConnectorApp"]] | None
+        ) = None,
     ) -> list[dict]:
         """Build MCP servers configuration.
 
@@ -2846,6 +2856,7 @@ class TaskRequestBuilder:
             user=user,
             auth_token=auth_token,
             matched_lazy_connector_slugs=matched_lazy_connector_slugs,
+            loading_modes=connector_loading_modes,
         )
         if connector_servers:
             merged_servers.extend(connector_servers)
@@ -2869,6 +2880,7 @@ class TaskRequestBuilder:
         user: User,
         auth_token: str,
         matched_lazy_connector_slugs: list[str] | None = None,
+        loading_modes: tuple[list["ConnectorApp"], list["ConnectorApp"]] | None = None,
     ) -> list[dict]:
         """Expose authorized connector apps through the backend MCP endpoint.
 
@@ -2876,13 +2888,20 @@ class TaskRequestBuilder:
         servers from the per-Bot config, where HTTP headers survive the
         executor normalization.
         """
-        if not auth_token or not self._bot_uses_chat_shell(bot, user.id):
+        if not auth_token or (
+            loading_modes is None and not self._bot_uses_chat_shell(bot, user.id)
+        ):
             return []
         from app.mcp_server.server import get_mcp_connectors_config
 
         backend_url = settings.BACKEND_INTERNAL_URL.rstrip("/")
         result: list[dict] = []
-        if self._user_has_callable_connectors(user):
+        has_static_apps = (
+            bool(loading_modes[0])
+            if loading_modes is not None
+            else self._user_has_callable_connectors(user)
+        )
+        if has_static_apps:
             config = get_mcp_connectors_config(backend_url, auth_token)
             for server_name, server_config in config.items():
                 entry = {
@@ -2926,18 +2945,23 @@ class TaskRequestBuilder:
 
     def _user_has_callable_connectors(self, user: User) -> bool:
         """Whether the user has at least one static connector app."""
+        static_apps, _ = self._connector_loading_modes(user)
+        return bool(static_apps)
+
+    def _connector_loading_modes(
+        self, user: User
+    ) -> tuple[list["ConnectorApp"], list["ConnectorApp"]]:
         try:
             from app.services.connector_apps import connector_app_service
 
             available, _ = connector_app_service.split_by_availability(self.db, user)
-            static_apps, _ = connector_app_service.split_by_loading_mode(available)
-            return bool(static_apps)
+            return connector_app_service.split_by_loading_mode(available)
         except Exception:
             logger.exception(
                 "[TaskRequestBuilder] Failed to resolve connector apps for user %s",
                 user.id,
             )
-            return False
+            return [], []
 
     def _connector_skill_configs(
         self,
@@ -2947,6 +2971,7 @@ class TaskRequestBuilder:
         auth_token: str,
         message: Union[str, list] = "",
         excluded_slugs: set[str] | None = None,
+        loading_modes: tuple[list["ConnectorApp"], list["ConnectorApp"]] | None = None,
     ) -> tuple[list[dict], list[str], list[str]]:
         """Build lazy Skill configs for connector apps using skill loading.
 
@@ -2956,14 +2981,20 @@ class TaskRequestBuilder:
         apps through the normal Skill catalog. Lazy apps whose admin keywords
         match the user message are preloaded so their MCP is ready immediately.
         """
-        if not auth_token or not self._bot_uses_chat_shell(bot, user.id):
+        if not auth_token or (
+            loading_modes is None and not self._bot_uses_chat_shell(bot, user.id)
+        ):
             return [], [], []
         from app.services.execution.connector_guidance import (
             connector_authorization_link,
             connector_keywords_match,
         )
 
-        skill_apps = self._authorized_lazy_connector_apps(user)
+        skill_apps = (
+            loading_modes[1]
+            if loading_modes is not None
+            else self._authorized_lazy_connector_apps(user)
+        )
         if not skill_apps:
             return [], [], []
 
@@ -3048,18 +3079,8 @@ class TaskRequestBuilder:
 
     def _authorized_lazy_connector_apps(self, user: User) -> List["ConnectorApp"]:
         """Return the caller's authorized apps that load their tools on demand."""
-        try:
-            from app.services.connector_apps import connector_app_service
-
-            available, _ = connector_app_service.split_by_availability(self.db, user)
-            _, skill_apps = connector_app_service.split_by_loading_mode(available)
-            return skill_apps
-        except Exception:
-            logger.exception(
-                "[TaskRequestBuilder] Failed to resolve lazy connector apps for user %s",
-                user.id,
-            )
-            return []
+        _, skill_apps = self._connector_loading_modes(user)
+        return skill_apps
 
     def _attach_connector_mcp_for_coding_shell(
         self,
@@ -3133,7 +3154,8 @@ class TaskRequestBuilder:
         # not the Python internal alias, which exposes direct tools only.
         connector_url = "${{backend_api_url}}/mcp/connectors/sse"
         servers: list[dict] = []
-        if self._user_has_callable_connectors(user):
+        static_apps, lazy_apps = self._connector_loading_modes(user)
+        if static_apps:
             servers.append(
                 {
                     "name": "wegent-connectors",
@@ -3144,7 +3166,6 @@ class TaskRequestBuilder:
                 }
             )
         prompt_text = self._extract_prompt_text(message).casefold()
-        lazy_apps = self._authorized_lazy_connector_apps(user)
         if shell_type == "ClaudeCode" and lazy_apps:
             # Keep one compact entry point independent of keyword or Skill
             # preloading: Claude may reject the longer eager tool identities.

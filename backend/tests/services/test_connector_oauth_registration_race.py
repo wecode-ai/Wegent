@@ -25,8 +25,9 @@ METADATA = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("contended", [False, True])
 async def test_registration_does_not_send_dcr_for_replaced_resource(
-    mcp_test_db: Session, monkeypatch: pytest.MonkeyPatch
+    mcp_test_db: Session, monkeypatch: pytest.MonkeyPatch, contended: bool
 ) -> None:
     app = connector_app_service.create_app(
         mcp_test_db,
@@ -41,6 +42,12 @@ async def test_registration_does_not_send_dcr_for_replaced_resource(
 
     @asynccontextmanager
     async def lock(*_args, **_kwargs):
+        nonlocal contended
+        assert not mcp_test_db.in_transaction()
+        if contended:
+            contended = False
+            yield False
+            return
         with Session(mcp_test_db.get_bind()) as editor:
             current = connector_app_service.get_app(editor, app.id)
             connector_app_service.update_app(
@@ -89,6 +96,7 @@ async def test_registration_does_not_overwrite_concurrent_app_edits(
     )
 
     async def send(_client, request, **_kwargs):
+        assert not mcp_test_db.in_transaction()
         with Session(mcp_test_db.get_bind()) as editor:
             current = connector_app_service.get_app(editor, app.id)
             connector_app_service.update_app(
