@@ -150,6 +150,7 @@ export function createDesktopScenario({
         events = [assistantMessage(SELECTED_PROJECT_CREATED)]
       } else if (selectedProjectTurn) {
         const selection = modelApplicationContextText(body, 'selectedExecutionTargets')
+        assert.ok(selection.trim(), 'The project mention must reach the model as execution context')
         const [target] = JSON.parse(selection.trim().split('\n').at(-1))
         assert.deepEqual(target, {
           kind: 'project',
@@ -391,7 +392,9 @@ export function createDesktopScenario({
       await control.command('clickWhenEnabled', selector('mention-execution-devices'))
       await control.command('waitFor', selector('mention-execution-back'), { visible: true })
       await control.command('clickWhenEnabled', selector('mention-execution-back'))
-      await control.command('fill', ASSISTANT_COMPOSER, { value: `@${SOURCE}` })
+      await control.command('fill', ASSISTANT_COMPOSER, {
+        value: `${SELECTED_PROJECT_REQUEST} @${SOURCE}`,
+      })
       const target = await waitForTestIdByText(
         control,
         '[data-testid="local-skill-autocomplete"]',
@@ -404,10 +407,6 @@ export function createDesktopScenario({
         `${ASSISTANT_COMPOSER} [data-composer-reference-kind="project"]`,
         { visible: true, text: SOURCE }
       )
-      const selectedDraft = await control.command('getValue', ASSISTANT_COMPOSER)
-      await control.command('fill', ASSISTANT_COMPOSER, {
-        value: `${selectedDraft.trimEnd()} ${SELECTED_PROJECT_REQUEST}`,
-      })
       await control.command(
         'clickWhenEnabled',
         '[data-testid="stand-in-conversation"] [data-testid="send-message-button"]'
