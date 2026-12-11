@@ -149,10 +149,10 @@ export function resolveModelInterface(
   connections: ReadonlyMap<string, ResolvedProviderModel['provider']>
 ): ResolvedModelInterfaceInput | null {
   const alternate = entry.model.interfaces?.[protocol]
-  const primary = modelInterfaceInput(entry)
   if (!alternate) return null
+  const primary = modelInterfaceInput(entry)
   const provider = alternate.provider_id ? connections.get(alternate.provider_id) : entry.provider
-  if (!provider || provider.enabled === false)
+  if (!provider || provider.enabled === false || (provider.api_key_ref && !provider.api_key))
     throw new Error('The selected model interface is unavailable')
   return {
     ...primary,
@@ -207,7 +207,10 @@ export function modelInterfaceRunnerConfig(
 }
 
 /** Keep secrets in the native runtime projection, never in public runner identities. */
-export function modelInterfaceRunnerModels(entries: ResolvedProviderModel[]) {
+export function modelInterfaceRunnerModels(
+  entries: ResolvedProviderModel[],
+  connections: ReadonlyMap<string, ResolvedProviderModel['provider']> = new Map()
+) {
   const enabled = entries.filter(
     ({ model, provider }) => model.enabled !== false && provider.enabled !== false
   )
@@ -220,7 +223,19 @@ export function modelInterfaceRunnerModels(entries: ResolvedProviderModel[]) {
     const vision = model.vision_model_config_id
       ? enabledById.get(model.vision_model_config_id)
       : undefined
-    if (model.vision_model_config_id && !vision) return []
+    if (
+      model.vision_model_config_id &&
+      (!vision || (vision.provider.api_key_ref && !vision.provider.api_key))
+    )
+      return []
+    let config: ResolvedModelInterfaceInput | null
+    try {
+      config = resolveModelInterface(entry, 'openai-responses', connections)
+    } catch {
+      // An unavailable alternate must not prevent other local models from loading.
+      return []
+    }
+    if (!config && provider.api_key_ref && !provider.api_key) return []
     const id = 'local-model:' + model.id
     return [
       {
@@ -231,7 +246,7 @@ export function modelInterfaceRunnerModels(entries: ResolvedProviderModel[]) {
         label: model.display_name || model.model_id,
         account_label: provider.name,
         is_default: false,
-        modelConfig: modelInterfaceRunnerConfig(entry, vision),
+        modelConfig: modelInterfaceRunnerConfig(entry, vision, config ?? undefined),
       },
     ]
   })

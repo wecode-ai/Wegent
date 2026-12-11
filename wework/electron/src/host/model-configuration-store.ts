@@ -542,7 +542,10 @@ export class ModelConfigurationStore {
   }
 
   /** Resolve usable providers independently; unavailable credentials must not disable other connections. */
-  async runtime(draft?: unknown): Promise<{
+  async runtime(
+    draft?: unknown,
+    options?: { includeUnavailableOwners: boolean }
+  ): Promise<{
     revision: string
     models: ResolvedProviderModel[]
     connections: Map<string, ResolvedProviderModel['provider']>
@@ -582,9 +585,10 @@ export class ModelConfigurationStore {
         const key = await this.credential(provider)
         // Do not expose an authenticated connection as an unauthenticated runtime model.
         // Keep its public settings row editable so the user can supply a replacement key.
-        if (connection.api_key_ref && !key) continue
-        const resolved = { ...connection, ...(key ? { api_key: key } : {}) }
-        connections.set(provider.id, resolved)
+        const unavailable = !!connection.api_key_ref && !key
+        if (unavailable && !options?.includeUnavailableOwners) continue
+        const resolved = { ...connection, api_key: key ?? undefined }
+        if (!unavailable) connections.set(provider.id, resolved)
         if (draft === undefined || provider === providers[0])
           for (const model of entries) models.push({ provider: resolved, model })
       }
