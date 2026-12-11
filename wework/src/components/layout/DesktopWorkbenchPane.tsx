@@ -5,5 +5,7 @@ export const DesktopWorkbenchPane = memo(function DesktopWorkbenchPane(
   props: Parameters<typeof useDesktopWorkbenchPaneModel>[0]
 ) {
   const model = useDesktopWorkbenchPaneModel(props)
-  return <DesktopWorkbenchPaneView model={model} />
+  return (
+    <DesktopWorkbenchPaneView model={model} renderAssistantContent={props.renderAssistantContent} />
+  )
 })

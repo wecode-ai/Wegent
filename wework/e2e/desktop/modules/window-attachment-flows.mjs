@@ -920,6 +920,12 @@ async function verifyBackgroundTaskWindowLifecycle({
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     }
   )
+  // Start the archive request budget after the undo window closes.
+  await control.command(
+    'waitFor',
+    `[data-testid="runtime-local-task-archive-toast-${freshTaskId}"]`,
+    { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  )
   const archivedTaskSelector = `[data-testid="${freshTaskRowTestId}"]`
   const archiveRowRemovalStartedAt = Date.now()
   let archivedTaskRowCount = 1

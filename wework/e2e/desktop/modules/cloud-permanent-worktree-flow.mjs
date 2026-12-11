@@ -221,7 +221,11 @@ export async function verifyCloudPermanentWorktree({
 }
 
 async function removeCloudPermanentWorktree({ control, cloudEnvironment, projectId, path }) {
-  await control.command('clickWhenEnabled', `[data-testid="project-menu-${projectId}"]`, {
+  const trigger = `[data-testid="project-menu-${projectId}"]`
+  await control.command('hover', `[data-testid="project-row-${projectId}"]`)
+  await control.command('setExpanded', trigger, { value: 'true', visible: true })
+  await control.command('waitFor', `${trigger}[aria-expanded="true"]`)
+  await control.command('waitFor', `[data-testid="project-menu-${projectId}-menu"]`, {
     visible: true,
   })
   await control.command('clickWhenEnabled', `[data-testid="remove-project-${projectId}"]`, {

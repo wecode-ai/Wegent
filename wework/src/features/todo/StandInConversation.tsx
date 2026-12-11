@@ -12,6 +12,7 @@ import {
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { Button } from '@/components/ui/button'
 import { Tooltip } from '@/components/ui/tooltip'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import {
   applyRuntimeConversationAction,
   removeRuntimeConversationTurn,
@@ -54,7 +55,7 @@ import {
   standInDelegationsByMessage,
 } from './standInDelegatedBranches'
 import { StandInDelegatedWork } from './StandInDelegatedWork'
-import { StandInSidebarTaskList, type StandInSidebarTasks } from './StandInSidebarTaskList'
+import { StandInDelegationPopover, type StandInDelegationTasks } from './StandInDelegationPopover'
 import { useStandInConversationModel } from './useStandInConversationModel'
 
 export function StandInConversation({
@@ -73,8 +74,8 @@ export function StandInConversation({
   showTemplates,
   onSubmitWhileTemplatesOpen,
   onOpenTemplates,
-  delegationPanelOpen,
-  sidebarTasks,
+  delegationPopover,
+  delegationTasks,
   renderDetails,
   settings,
   services,
@@ -98,8 +99,8 @@ export function StandInConversation({
   showTemplates?: boolean
   onSubmitWhileTemplatesOpen?(): void
   onOpenTemplates?(trigger: HTMLElement, expanded: boolean): void
-  delegationPanelOpen?: boolean
-  sidebarTasks?: StandInSidebarTasks
+  delegationPopover?: { anchor: HTMLElement; onClose(): void }
+  delegationTasks?: StandInDelegationTasks
   renderDetails?(activeBranches: ReturnType<typeof activeStandInBranchRows>): ReactNode
   settings?: Pick<WorkspaceStandInSettings, 'model' | 'modelOptions'>
   services?: WorkbenchServices
@@ -136,6 +137,7 @@ export function StandInConversation({
     )
   }
   const resource = owner.resource
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
   const showModelSelector = scope === 'collaboration' || isSharedConversation
@@ -333,7 +335,14 @@ export function StandInConversation({
           })
         }}
         taskId={taskId}
-        onOpenTask={onOpenTask}
+        onOpenTask={
+          onOpenTask && inSidebar
+            ? address => {
+                delegationPopover?.onClose()
+                return onOpenTask(address)
+              }
+            : onOpenTask
+        }
         onCancel={async (root, branch) => {
           await api.cancelRoleWork(
             userId,
@@ -458,7 +467,6 @@ export function StandInConversation({
             ) : null}
           </>
         }
-        hideProcessing
         isAssistantView
         markReadWhenActive
         nativeConversation
@@ -491,6 +499,7 @@ export function StandInConversation({
         )}
         onOpenRuntimeTask={onOpenTask}
         createTask={async (message, options) => {
+          remindOnUse?.(deviceId)
           const target = { deviceId, taskId }
           applyRuntimeConversationAction(target, {
             type: 'user_added',
@@ -532,24 +541,19 @@ export function StandInConversation({
   return (
     <>
       {failureNotice}
-      <div className="flex min-h-0 flex-1">
-        <div
-          className={delegationPanelOpen ? 'hidden min-w-0 flex-1 md:flex' : 'flex min-w-0 flex-1'}
-        >
-          {conversation}
-        </div>
-        {delegationPanelOpen && (
-          <StandInSidebarTaskList
-            tasks={sidebarTasks}
-            delegations={groups.map(group => ({
-              key: group.root,
-              createdAt: group.createdAt,
-              content: renderDelegation(group, true),
-            }))}
-            onOpenTask={onOpenTask}
-          />
-        )}
-      </div>
+      <div className="flex min-h-0 min-w-0 flex-1">{conversation}</div>
+      {delegationPopover && (
+        <StandInDelegationPopover
+          {...delegationPopover}
+          tasks={delegationTasks}
+          delegations={groups.map(group => ({
+            key: group.root,
+            createdAt: group.createdAt,
+            content: renderDelegation(group, true),
+          }))}
+          onOpenTask={onOpenTask}
+        />
+      )}
       {details}
     </>
   )

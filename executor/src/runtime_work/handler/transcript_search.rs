@@ -21,23 +21,23 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn search_transcript(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        if let Some(link) = self
-            .local_task_link(&task_id)
-            .filter(super::super::conversation_sessions::is_identity_conversation)
+        let link = self.local_task_link(&task_id);
+        if let Some(link) = link
+            .as_ref()
+            .filter(|link| super::super::conversation_sessions::is_identity_conversation(link))
         {
-            return self.search_conversation_sessions(payload, &link).await;
+            return self.search_conversation_sessions(payload, link).await;
         }
-        self.search_thread_transcript(payload).await
+        self.search_thread_transcript(&payload, link.as_ref()).await
     }
 
     pub(super) async fn search_thread_transcript(
         &self,
-        payload: Value,
+        payload: &Value,
+        link: Option<&RuntimeTaskLink>,
     ) -> Result<Value, AppIpcError> {
-        let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
-        let query = string_field(&payload, "query").unwrap_or_default();
-        let limit = integer_field(&payload, "limit")
+        let query = string_field(payload, "query").unwrap_or_default();
+        let limit = integer_field(payload, "limit")
             .and_then(|value| usize::try_from(value).ok())
             .filter(|value| *value > 0)
             .unwrap_or(MAX_TRANSCRIPT_SEARCH_MATCHES)
@@ -45,29 +45,31 @@ impl RuntimeWorkRpcHandler {
         if query.trim().is_empty() {
             return Ok(transcript_search_response(Vec::new(), 0, false));
         }
-        let link = self.local_task_link(&task_id).map(|link| {
-            runtime_session_id_from_payload(&payload)
-                .filter(|thread| {
-                    super::super::conversation_sessions::is_closed_thread(&link, thread)
-                })
-                .map(|thread| super::super::conversation_sessions::history_link(&link, &thread))
-                .unwrap_or(link)
-        });
-        let linked_session_id = link.as_ref().and_then(runtime_session_id_from_link);
-        let requested_session_id = runtime_session_id_from_payload(&payload);
+        let linked_session_id = link.and_then(runtime_session_id_from_link);
+        let requested_session_id = runtime_session_id_from_payload(payload);
+        if link.is_some_and(super::super::conversation_sessions::is_identity_conversation)
+            && requested_session_id
+                .as_ref()
+                .is_some_and(|requested| Some(requested) != linked_session_id.as_ref())
+        {
+            return Err(AppIpcError::new(
+                "history_cursor_invalid",
+                "Session does not belong to this conversation",
+            ));
+        }
         let direct_thread_override = requested_session_id
             .as_deref()
             .zip(linked_session_id.as_deref())
             .is_some_and(|(requested, linked)| requested != linked);
         let session_id = requested_session_id.or(linked_session_id);
-        let cached_only = link.as_ref().is_some_and(|link| {
+        let cached_only = link.is_some_and(|link| {
             link.ephemeral
                 || !runtime_has_provider_transcript_reader(&link.runtime)
                 || session_id.is_none()
                 || (!direct_thread_override && provider_transcript_is_unmaterialized(link))
         });
         if cached_only {
-            let link = link.as_ref().expect("cached search requires a local task");
+            let link = link.expect("cached search requires a local task");
             let messages = cached_search_messages(link);
             return Ok(search_cached_transcript(&messages, &query, limit));
         }
@@ -75,20 +77,14 @@ impl RuntimeWorkRpcHandler {
             return Ok(transcript_search_response(Vec::new(), 0, false));
         };
         let client = link
-            .as_ref()
-            .map(|link| {
-                self.codex_app_server
-                    .for_request(&runtime_event_request_from_link(link))
-            })
+            .map(|link| self.conversation_history_client(link))
             .unwrap_or_else(|| Ok(self.codex_app_server.clone()))
             .map_err(|error| AppIpcError::new("codex_error", error))?;
         let excluded_turn_ids = link
-            .as_ref()
             .filter(|_| !direct_thread_override)
             .map(|link| superseded_transcript_turn_ids(&link.runtime_handle))
             .unwrap_or_default();
         let user_content_by_client_id = link
-            .as_ref()
             .filter(|_| !direct_thread_override)
             .map(search_user_content_by_client_id)
             .unwrap_or_default();
@@ -114,7 +110,7 @@ fn search_user_content_by_client_id(link: &RuntimeTaskLink) -> HashMap<String, S
             let content = string_field(presentation, "content").unwrap_or_default();
             user_presentation_restores_content(
                 &content,
-                !normalized_attachments(presentation.get("attachments")).is_empty(),
+                !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
             )
             .then_some((id, content))
         })

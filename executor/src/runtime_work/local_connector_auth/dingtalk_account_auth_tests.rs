@@ -608,6 +608,11 @@ async fn broker_integration_supports_multi_account_list_explicit_profile_and_can
 
     let _executor_env =
         crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let capabilities_home = executor_home.join("capabilities");
+    let _capabilities_env = crate::test_env::ScalarEnv::set(
+        "WEGENT_CAPABILITIES_HOME",
+        capabilities_home.to_str().unwrap(),
+    );
     let _codex_env =
         crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
     let _workbench_env =
@@ -700,6 +705,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
         auth_definition: Value,
         hang_execute: Arc<AtomicBool>,
         execute_started: Arc<tokio::sync::Notify>,
+        credential_prepared: Arc<AtomicBool>,
     }
 
     impl PluginAuthTransport for MultiAccountTransport {
@@ -713,6 +719,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             let auth_definition = self.auth_definition.clone();
             let hang = self.hang_execute.load(Ordering::Acquire);
             let notify = self.execute_started.clone();
+            let credential_prepared = self.credential_prepared.clone();
             let op = operation.to_owned();
             Box::pin(async move {
                 match op.as_str() {
@@ -731,6 +738,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
                                 "error": "plugin_auth_account_selection_required",
                             }));
                         };
+                        credential_prepared.store(true, Ordering::Release);
                         let credential = json!({
                             "access_token": format!("tok-{account_id}"),
                             "account_id": account_id,
@@ -755,6 +763,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
 
     let hang_execute = Arc::new(AtomicBool::new(false));
     let execute_started = Arc::new(tokio::sync::Notify::new());
+    let credential_prepared = Arc::new(AtomicBool::new(false));
     let connected = Arc::new(AtomicBool::new(true));
     let running = broker::start(
         MultiAccountTransport {
@@ -762,6 +771,7 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             auth_definition,
             hang_execute: hang_execute.clone(),
             execute_started: execute_started.clone(),
+            credential_prepared: credential_prepared.clone(),
         },
         executor_home.clone(),
         connected,
@@ -830,6 +840,24 @@ raise SystemExit(adapter.main(sys.argv[1:]))
             "args": ["chat", "message", "reply", "--text", "hi", "--format", "json"],
         })
     );
+
+    credential_prepared.store(false, Ordering::Release);
+    let denied = broker::execute_local_checked(
+        ExecutionRequest {
+            installed_plugin_id: 42,
+            connector_slug: "dingtalk".to_owned(),
+            account_id: Some("corp2:user2".to_owned()),
+            args: args(&["chat", "message", "reply", "--text", "revoked"]),
+            working_directory: None,
+        },
+        &|| {
+            assert!(credential_prepared.load(Ordering::Acquire));
+            Err(AuthError("stand_in_reply_authorization_revoked"))
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied, AuthError("stand_in_reply_authorization_revoked"));
 
     hang_execute.store(true, Ordering::Release);
     let package_clone = package.clone();

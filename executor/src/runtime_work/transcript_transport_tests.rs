@@ -231,20 +231,57 @@ fn task_and_session_scope_reject_cross_conversation_continuations() {
 }
 
 #[test]
-fn expired_snapshots_fail_explicitly_and_are_cleaned_on_write() {
+fn expired_snapshots_fail_explicitly_and_can_be_republished() {
     let root = tempfile::tempdir().unwrap();
-    let packet = encode(root.path(), large_transcript()).unwrap();
+    let scope = snapshot_directory(root.path(), &json!({"taskId":"repeat", "threadId":"s"}));
+    let packet = encode(&scope, large_transcript()).unwrap();
     let id = packet["transfer"]["snapshotId"].as_str().unwrap();
-    let path = root.path().join(format!("{id}.gz"));
+    let path = scope.join(format!("{id}.gz"));
     File::options()
         .write(true)
         .open(&path)
         .unwrap()
         .set_modified(SystemTime::now() - SNAPSHOT_LIFETIME - Duration::from_secs(1))
         .unwrap();
-    assert!(read_chunk(root.path(), &json!({"snapshotId":id,"offset":CHUNK_BYTES})).is_err());
-    remove_expired_snapshots(root.path()).unwrap();
-    assert!(!path.exists());
+    assert_eq!(snapshot_expired(&path).unwrap(), Some(true));
+    assert!(read_chunk(&scope, &json!({"snapshotId":id,"offset":CHUNK_BYTES})).is_err());
+    let gate = snapshot_expiration_gate(&path).unwrap();
+    fs2::FileExt::lock_exclusive(&gate).unwrap();
+    assert_eq!(retire_expired_snapshot(&path).unwrap(), None);
+    let other_bucket = if scope
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("00")
+    {
+        "11"
+    } else {
+        "00"
+    };
+    let other_scope = scope.with_file_name(other_bucket.repeat(32));
+    fs::create_dir(&other_scope).unwrap();
+    let other_path = other_scope.join(format!("{id}.gz"));
+    let other_file = File::create(&other_path).unwrap();
+    other_file
+        .set_modified(SystemTime::now() - SNAPSHOT_LIFETIME - Duration::from_secs(1))
+        .unwrap();
+    drop(other_file);
+    assert_eq!(retire_expired_snapshot(&other_path).unwrap(), Some(false));
+    assert!(!other_path.exists());
+    assert_eq!(
+        retain_unexpired_snapshot(&path, &|| Ok(()))
+            .unwrap_err()
+            .code,
+        "runtime_read_busy"
+    );
+    assert!(path.exists());
+    drop(gate);
+    let source = large_transcript();
+    let repeated = encode(&scope, source.clone()).unwrap();
+    assert_eq!(repeated, packet);
+    assert_eq!(retire_expired_snapshot(&path).unwrap(), Some(true));
+    assert_eq!(restore(repeated, &scope), source);
 }
 
 #[test]
@@ -252,10 +289,22 @@ fn cleanup_only_sweeps_expired_transfer_snapshots() {
     let root = tempfile::tempdir().unwrap();
     let directory = snapshot_directory(root.path(), &json!({"taskId":"old", "threadId":"s"}));
     fs::create_dir_all(&directory).unwrap();
-    let expired_path = directory.join("old.gz");
-    let active_path = directory.join("active.gz");
+    let expired_path = directory.join(format!("{}.gz", "a".repeat(64)));
+    let expired_native = directory.join(format!("{}.native.gz", "b".repeat(64)));
+    let active_path = directory.join(format!("{}.gz", "c".repeat(64)));
+    let unowned_gzip = directory.join("other.gz");
+    let unknown_scope = directory.with_file_name("unknown");
+    fs::create_dir_all(&unknown_scope).unwrap();
+    let unowned_scope_snapshot = unknown_scope.join(format!("{}.gz", "d".repeat(64)));
     let unrelated_path = root.path().join("unrelated.gz");
-    for path in [&expired_path, &active_path, &unrelated_path] {
+    for path in [
+        &expired_path,
+        &expired_native,
+        &active_path,
+        &unowned_gzip,
+        &unowned_scope_snapshot,
+        &unrelated_path,
+    ] {
         fs::write(path, "test snapshot").unwrap();
     }
     let expire = |path: &Path| {
@@ -267,9 +316,15 @@ fn cleanup_only_sweeps_expired_transfer_snapshots() {
             .unwrap();
     };
     expire(&expired_path);
+    expire(&expired_native);
+    expire(&unowned_gzip);
+    expire(&unowned_scope_snapshot);
     expire(&unrelated_path);
     remove_expired_transfers(root.path()).unwrap();
     assert!(!expired_path.exists());
+    assert!(!expired_native.exists());
     assert!(active_path.exists());
+    assert!(unowned_gzip.exists());
+    assert!(unowned_scope_snapshot.exists());
     assert!(unrelated_path.exists());
 }

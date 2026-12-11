@@ -69,6 +69,27 @@ pub(super) async fn invoke(
     working_directory: Option<&Path>,
     deadline: Duration,
 ) -> Result<AdapterResult, AuthError> {
+    invoke_checked(
+        adapter,
+        interpreter,
+        arguments,
+        frame,
+        working_directory,
+        deadline,
+        &|| Ok(()),
+    )
+    .await
+}
+
+pub(super) async fn invoke_checked(
+    adapter: &NativeAdapter,
+    interpreter: &Path,
+    arguments: &[String],
+    frame: Option<Value>,
+    working_directory: Option<&Path>,
+    deadline: Duration,
+    admit: &super::execution::Admission<'_>,
+) -> Result<AdapterResult, AuthError> {
     let requires_python = adapter_uses_python(adapter);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -126,6 +147,7 @@ pub(super) async fn invoke(
         use std::os::unix::process::CommandExt;
         command.as_std_mut().process_group(0);
     }
+    admit()?;
     let spawned = command
         .spawn()
         .map_err(|_| AuthError("plugin_auth_launch_failed"))?;

@@ -160,6 +160,7 @@ pub(super) fn file_changes_from_file_change_item(
     turn_id: &str,
     device_id: &str,
     workspace_path: &str,
+    persist_patch: bool,
 ) -> Option<Value> {
     let changes = item.get("changes")?.as_array()?;
     let files = changes
@@ -172,7 +173,9 @@ pub(super) fn file_changes_from_file_change_item(
         device_id,
         workspace_path,
         files,
-        combined_diff_from_codex_changes(item, workspace_path),
+        persist_patch
+            .then(|| combined_diff_from_codex_changes(item, workspace_path))
+            .flatten(),
     )
 }
 
@@ -202,6 +205,7 @@ pub(super) fn file_changes_from_patch_apply_end(
     turn_id: &str,
     device_id: &str,
     workspace_path: &str,
+    persist_patch: bool,
 ) -> Option<Value> {
     if bool_field(item, "success").is_some_and(|success| !success) {
         return None;
@@ -217,7 +221,9 @@ pub(super) fn file_changes_from_patch_apply_end(
         device_id,
         workspace_path,
         files,
-        combined_diff_from_patch_apply_end(item, workspace_path),
+        persist_patch
+            .then(|| combined_diff_from_patch_apply_end(item, workspace_path))
+            .flatten(),
     )
 }
 

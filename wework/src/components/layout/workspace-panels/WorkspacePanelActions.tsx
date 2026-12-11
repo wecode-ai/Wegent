@@ -358,6 +358,43 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
   )
 })
 
+export function RightWorkspaceToggle({
+  open,
+  onToggle,
+  className,
+}: {
+  open: boolean
+  onToggle(): void
+  className?: string
+}) {
+  const { t } = useTranslation('common')
+  const rightPanelTitle = t('workbench.toggle_right_workspace_panel')
+  return (
+    <TitlebarTooltip
+      label={rightPanelTitle}
+      shortcut={getActiveKeybinding(TOGGLE_SIDE_PANEL_COMMAND) ?? 'Alt+Command+B'}
+      align="end"
+    >
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        data-testid="toggle-right-workspace-panel-button"
+        onClick={onToggle}
+        className={cn(
+          DESKTOP_TOP_BAR_BUTTON_CLASS,
+          'disabled:opacity-50',
+          open && 'bg-muted text-text-primary',
+          className
+        )}
+        aria-label={rightPanelTitle}
+        aria-pressed={open}
+      >
+        <PanelRight />
+      </ControlButton>
+    </TitlebarTooltip>
+  )
+}
+
 interface WorkspacePanelTogglesProps {
   rightPanelOpen: boolean
   showRightPanelExpand?: boolean
@@ -379,7 +416,6 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
 }: WorkspacePanelTogglesProps) {
   const { t } = useTranslation('common')
   const bottomPanelTitle = t('workbench.toggle_bottom_workspace_panel')
-  const rightPanelTitle = t('workbench.toggle_right_workspace_panel')
   const rightPanelExpandedTitle = rightPanelExpanded
     ? t('workbench.restore_right_workspace_panel')
     : t('workbench.expand_right_workspace_panel')
@@ -424,26 +460,7 @@ export const WorkspacePanelToggles = memo(function WorkspacePanelToggles({
           <PanelBottom />
         </ControlButton>
       </TitlebarTooltip>
-      <TitlebarTooltip
-        label={rightPanelTitle}
-        shortcut={getActiveKeybinding(TOGGLE_SIDE_PANEL_COMMAND) ?? 'Alt+Command+B'}
-        align="end"
-      >
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid="toggle-right-workspace-panel-button"
-          onClick={onToggleRightPanel}
-          className={cn(
-            DESKTOP_TOP_BAR_BUTTON_CLASS,
-            'disabled:opacity-50',
-            rightPanelOpen && 'bg-muted text-text-primary'
-          )}
-          aria-label={rightPanelTitle}
-        >
-          <PanelRight />
-        </ControlButton>
-      </TitlebarTooltip>
+      <RightWorkspaceToggle open={rightPanelOpen} onToggle={onToggleRightPanel} />
     </>
   )
 })

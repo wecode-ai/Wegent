@@ -611,6 +611,31 @@ test.each([false, true])(
     expect(restart).toHaveBeenCalledOnce()
   }
 )
+test('keeps the runtime available while pending snapshot maintenance completes', async () => {
+  const { service, store, shutdown, restart } = await fixture()
+  const current = (await store.active())!
+  const previous = { ...current, id: 'previous', version: '0.9.0' }
+  await store.save(previous)
+  await atomicReleaseWrite(join(store.root, 'active'), previous.id)
+  await store.activate(current, 'snapshot')
+  await store.confirm(current.id)
+  const pending = Promise.withResolvers<{ status: 'completed' }>()
+  vi.spyOn(store, 'pruneSnapshots').mockReturnValueOnce(pending.promise)
+  const previousRelease = vi.spyOn(service, 'previousRelease')
+  const maintenance = service.maintainRollbackSnapshots()
+  const rollback = service.createRollbackAction(false)()
+
+  await previousRelease.mock.results[0].value
+  expect(shutdown).not.toHaveBeenCalled()
+  expect(await store.activation()).toBeNull()
+
+  pending.resolve({ status: 'completed' })
+  await maintenance
+  await rollback
+  expect(shutdown).toHaveBeenCalledOnce()
+  expect(restart).toHaveBeenCalledOnce()
+})
+
 test('does not journal or restart a rollback when executor shutdown fails', async () => {
   const { service, store, shutdown, restart } = await fixture()
   const current = (await store.active())!
