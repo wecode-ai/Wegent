@@ -1155,9 +1155,15 @@ fn native_task_lookup_tracks_alias_changes_and_rekeys() {
     let restarted = RuntimeWorkStore::new(path);
     assert_eq!(restarted.canonical_local_task_id("session"), "task");
     restarted
-        .rekey_task("task", "rekeyed-task", |task| {
-            task.runtime_handle["executorSession"]["sessionId"] = serde_json::json!("new-session");
-        })
+        .rekey_task_when(
+            "task",
+            "rekeyed-task",
+            |_| true,
+            |task| {
+                task.runtime_handle["executorSession"]["sessionId"] =
+                    serde_json::json!("new-session");
+            },
+        )
         .unwrap();
     assert_eq!(store.canonical_local_task_id("new-session"), "rekeyed-task");
     assert_eq!(

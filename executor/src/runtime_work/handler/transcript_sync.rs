@@ -755,6 +755,27 @@ impl RuntimeWorkRpcHandler {
                     .cloned()
             })
             .unwrap_or_default();
+        if let Some((workspace, thread)) = previous.as_ref().and_then(|link| {
+            link.thread_id
+                .as_ref()
+                .map(|thread| (&link.workspace_path, thread))
+        }) {
+            pending.insert(thread.clone(), json!(workspace));
+        }
+        if !pending.is_empty() {
+            link.runtime_handle[SUPERSEDED_TRANSCRIPT_RESTORES] = Value::Object(pending.clone());
+        }
+        let link = self
+            .store
+            .commit_native_restore(link, previous.as_ref())
+            .map_err(|error| {
+                AppIpcError::new(
+                    "transcript_restore_failed",
+                    format!("Could not save restored task: {error}"),
+                )
+            })?;
+        let restored = installed.commit();
+        self.project_runtime_link_status(&link);
         if !pending.is_empty() {
             let store = self.store.clone();
             let task = task_id.clone();
