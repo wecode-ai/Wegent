@@ -288,15 +288,7 @@ async fn register_session(
     }
 
     let effective_device_name = persisted_display_name.unwrap_or_else(|| payload.name.clone());
-    let execution_target_id = if payload.device_type == DeviceType::App {
-        route_id.clone()
-    } else {
-        payload
-            .app_device_id
-            .clone()
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| payload.device_id.clone())
-    };
+    let execution_target_id = device::execution_target_id(&route_id, &payload);
     let logical_device_id = logical_device_id.unwrap_or_else(|| route_id.clone());
     session.apply_registration(RegistrationSession {
         reported_device_id: payload.device_id.clone(),

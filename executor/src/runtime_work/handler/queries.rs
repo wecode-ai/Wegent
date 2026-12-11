@@ -751,6 +751,16 @@ impl RuntimeWorkRpcHandler {
         let local_execution_running = self.is_active_local_task(&local_task_id);
         if let (Some(link), Some(cursor)) = (
             local_link.as_ref(),
+            before_cursor.as_deref().or(after_cursor.as_deref()),
+        ) {
+            if let Some(response) =
+                self.assistant_history_continuation(link, session_id.as_deref(), cursor)?
+            {
+                return Ok(response);
+            }
+        }
+        if let (Some(link), Some(cursor)) = (
+            local_link.as_ref(),
             before_cursor
                 .as_deref()
                 .or(after_cursor.as_deref())

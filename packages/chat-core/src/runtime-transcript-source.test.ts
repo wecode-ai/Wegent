@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { mergeRuntimeConversationTurns } from './runtime-turns'
+import { projectRuntimeConversationTurns, mergeRuntimeConversationTurns } from './runtime-turns'
 import type { NormalizedRuntimeMessage } from './runtime'
 import {
   runtimeMessageToWorkbenchMessage,
@@ -153,3 +153,32 @@ it('drops a suppressed guidance correction prompt while keeping the turn identit
     suppressedUserMessage: true,
   }).suppressedUserMessage).toBe(true)
 })
+
+it("retains assistant notification origin and original newlines through history projection", () => {
+  const original = {
+    ...snapshot({ source: "assistant_message", provider: "meeting" }),
+    role: "assistant",
+    content: "会议纪要\n负责人：小林\n[查看细节](https://example.com/minutes)",
+  };
+  expect(runtimeMessageToWorkbenchMessage(original).source).toEqual(
+    original.source,
+  );
+  const turns = runtimeTranscriptTurnsToConversationTurns([
+    {
+      id: "notification-turn",
+      source: original.source,
+      status: "done",
+      items: [
+        { id: original.id, type: "assistant_text", content: original.content },
+      ],
+    },
+  ]);
+  const merged = mergeRuntimeConversationTurns(turns, [
+    { ...turns[0], source: undefined },
+  ]);
+  expect(projectRuntimeConversationTurns(merged)[0]).toMatchObject({
+    role: "assistant",
+    source: original.source,
+    content: original.content,
+  });
+});

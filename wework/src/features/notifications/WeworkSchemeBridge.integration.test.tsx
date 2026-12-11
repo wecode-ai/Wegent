@@ -11,7 +11,12 @@ import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
 import { createWeworkSchemeService } from './weworkSchemeService'
 import i18n from '@/i18n'
 import { openWeworkScheme } from './schemeEvents'
-import { parseWeworkScheme, weworkInteractionScheme } from './scheme'
+import {
+  parseWeworkScheme,
+  weworkInteractionScheme,
+  weworkAssistantScheme,
+  weworkDestinationRoute,
+} from './scheme'
 import {
   CloudConnectionContext,
   type CloudConnectionContextValue,
@@ -541,4 +546,22 @@ test('a connectivity change during an assistant task lookup opens the exact loca
   expect(screen.getByTestId('active-route')).toHaveTextContent(
     '/runtime-tasks?deviceId=device-1&taskId=' + taskId
   )
+})
+
+test('assistant links open the existing identity page and reject malformed identities', () => {
+  const target = { userId: 7, deviceId: 'remote-device', roleId: '@primary' }
+  const link = weworkAssistantScheme(target)
+  const destination = parseWeworkScheme(link)
+  expect(destination).toEqual({ kind: 'assistant', ...target })
+  if (destination?.kind !== 'assistant') throw new Error('Expected assistant destination')
+  expect(weworkDestinationRoute(destination)).toBe(
+    '/stand-in?userId=7&deviceId=remote-device&profileId=%40primary'
+  )
+  for (const invalid of [
+    link + '/extra',
+    link + '?userId=8',
+    link.replace('/7/', '/9007199254740992/'),
+    link.replace('%40primary', '%00'),
+  ])
+    expect(parseWeworkScheme(invalid)).toBeNull()
 })

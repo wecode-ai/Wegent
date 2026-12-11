@@ -218,6 +218,13 @@ pub(crate) async fn load_timeline_page(
     } else {
         None
     };
+    // The carried turn already exposed its external tail on the preceding item page.
+    thread["timelineContinuationTurnId"] = previous
+        .as_ref()
+        .and_then(|cursor| cursor.turns.first())
+        .and_then(|turn| turn.get("id"))
+        .cloned()
+        .unwrap_or(Value::Null);
     thread["turns"] = Value::Array(projected);
     thread["timeline"] = json!(true);
     Ok(CodexTranscriptPage {

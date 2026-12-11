@@ -137,7 +137,7 @@ async function startMysqlServer(logPath) {
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
-    '--sql-mode=NO_ENGINE_SUBSTITUTION',
+    '--sql-mode=STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
   ]
   if (process.platform !== 'win32') {
     serverArgs.push('--user=root', `--socket=${socketPath}`)
@@ -2058,8 +2058,15 @@ class RealCloudEnvironment {
 
   async cancelRunningTasks() {
     if (!this.backendUrl || !this.authToken) return
+    const cleanupStartedAt = Date.now()
+    console.log('[desktop-e2e-cloud-cleanup]', { stage: 'list-running-tasks', status: 'started' })
     const work = await fetchJson(`${this.backendUrl}/api/runtime-work`, {
       headers: { Authorization: `Bearer ${this.authToken}` },
+    })
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'list-running-tasks',
+      status: 'completed',
+      elapsedMs: Date.now() - cleanupStartedAt,
     })
     const workspaces = [
       ...(work.projects ?? []).flatMap(project => project.deviceWorkspaces ?? []),
@@ -2074,6 +2081,12 @@ class RealCloudEnvironment {
           workspacePath: task.workspacePath,
         }))
     )
+    const cancelStartedAt = Date.now()
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'cancel-running-tasks',
+      status: 'started',
+      count: runningTasks.length,
+    })
     await Promise.all(
       runningTasks.map(address =>
         fetchJson(`${this.backendUrl}/api/runtime-work/cancel`, {
@@ -2086,6 +2099,11 @@ class RealCloudEnvironment {
         })
       )
     )
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'cancel-running-tasks',
+      status: 'completed',
+      elapsedMs: Date.now() - cancelStartedAt,
+    })
   }
 
   async stop() {

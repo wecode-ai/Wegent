@@ -10,7 +10,6 @@ use super::*;
 use crate::runtime_work::{
     codex_global_state::CodexGlobalProjectIndex,
     handler::tests::{isolated_runtime_work_handler, ScalarEnv},
-    store::runtime_work_dir,
     worktrees::{same_path, WorktreeSettingsPatch},
 };
 
@@ -60,26 +59,14 @@ fn add_branch_commit(path: &Path, branch: &str, files: &[(&str, &str)]) {
 }
 
 fn write_local_project(key: &str, name: &str, roots: &[&Path]) {
-    let state_dir = runtime_work_dir();
-    fs::create_dir_all(&state_dir).unwrap();
-    let root_entries: Vec<Value> = roots
+    let roots = roots
         .iter()
-        .map(|root| json!({"kind": "local", "path": root.display().to_string()}))
-        .collect();
-    let state = json!({
-        "local-projects": {
-            key: {"id": key, "name": name}
-        },
-        "project-writable-roots": {
-            key: root_entries
-        },
-        "project-order": [key]
-    });
-    fs::write(
-        state_dir.join("project-state.json"),
-        serde_json::to_vec(&state).unwrap(),
+        .map(|root| root.display().to_string())
+        .collect::<Vec<_>>();
+    crate::runtime_work::codex_global_state::upsert_codex_global_local_project(
+        key, name, &roots, None, None,
     )
-    .unwrap();
+    .expect("test project must be atomically persisted");
 }
 
 fn worktree_turn(
@@ -975,6 +962,13 @@ fn stand_in_workspace_summary_filters_non_git_roots_and_allows_secondary_when_pr
     );
 
     let index = CodexGlobalProjectIndex::load();
+    let project = index
+        .project_for_key(project_key)
+        .expect("persisted project must be indexed");
+    assert_eq!(
+        project.roots,
+        [&missing_primary, &repo_b, &docs_dir].map(|root| root.display().to_string())
+    );
     let git_role = json!({
         "id": "dev",
         "workspace": {"projectKey": project_key, "executionMode": "git_worktree"}

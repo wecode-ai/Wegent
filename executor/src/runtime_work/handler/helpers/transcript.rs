@@ -493,6 +493,7 @@ fn transcript_canonical_turns(
             "fileChanges",
             "references",
             "memoryCitations",
+            "source",
         ] {
             if let Some(value) = message.get(key) {
                 turn.insert(key.to_owned(), value.clone());

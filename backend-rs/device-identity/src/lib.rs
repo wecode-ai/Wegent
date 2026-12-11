@@ -471,25 +471,7 @@ fn runtime_instance_id(device: &DeviceKindRow) -> Option<String> {
 
 /// Source `app/services/device/runtime_route.py::_runtime_device_id`.
 pub fn runtime_device_id(device: &DeviceKindRow) -> String {
-    if DeviceType::from_spec(&device.spec()) == DeviceType::App {
-        return record_route_id(device);
-    }
-    let spec = device.spec();
-    spec.device_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            spec.cloud_config
-                .as_ref()
-                .and_then(|c| c.device_id.as_deref())
-        })
-        .filter(|s| !s.is_empty())
-        .or(Some(device.name.as_str()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or("")
-        .trim()
-        .to_string()
+    device_connection_route_id(device).trim().to_string()
 }
 
 /// Source `app/services/plugin_device_identity.py::resolve_plugin_runtime_device_id`:

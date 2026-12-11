@@ -336,6 +336,7 @@ export interface AnalyticsEventMap
   navigation_link_opened: {
     entry: 'native' | 'in_app'
     destination:
+      | 'assistant'
       | 'collaboration-exp'
       | 'boards'
       | 'personal-issue'
@@ -732,6 +733,7 @@ export const ANALYTICS_EVENT_VALUE_CONSTRAINTS: {
   navigation_link_opened: {
     entry: ['native', 'in_app'],
     destination: [
+      'assistant',
       'collaboration-exp',
       'boards',
       'personal-issue',

@@ -1205,6 +1205,12 @@ fn next_content_event(
 #[path = "lifecycle_tests.rs"]
 mod lifecycle_tests;
 
+#[path = "assistant_message_tests.rs"]
+mod assistant_message_tests;
+
+#[path = "assistant_message_inbox_tests.rs"]
+mod assistant_message_inbox_tests;
+
 #[path = "pre_admission_transcript_tests.rs"]
 mod pre_admission_transcript_tests;
 

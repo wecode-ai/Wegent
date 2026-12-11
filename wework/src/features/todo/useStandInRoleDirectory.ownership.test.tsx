@@ -11,10 +11,12 @@ import { useStandInRoleDirectory } from './useStandInRoleDirectory'
 
 function deferred<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
+  let reject!: (cause: unknown) => void
+  const promise = new Promise<T>((done, fail) => {
     resolve = done
+    reject = fail
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 function source() {
   const read = vi.fn<StandInExecutorApi['personalGet']>(async (_user, device) =>
@@ -206,4 +208,21 @@ test('bounds discovery concurrency at four without blocking progress from ready 
     for (const device of ['4', '5']) pending.get(device)!.resolve(profile(device, []))
   })
   expect(result.current?.roles).toHaveLength(1)
+})
+
+test('isolates a late offline role failure from the online primary device', async () => {
+  const { api, read } = source()
+  const remote = deferred<PersonalStandInSettings>()
+  const role = namedRole('remote')
+  read.mockImplementation((_user, device) =>
+    device === 'mac' ? Promise.resolve(profile('mac', [role])) : remote.promise
+  )
+  const { result } = renderHook(() => useStandInRoleDirectory(api, 7, 'mac', true))
+  await waitFor(() => expect(result.current?.roles).toHaveLength(1))
+  const fail = Object.assign(new Error('Device offline'), { code: 'device_offline' })
+  await act(async () => remote.reject(fail))
+  await waitFor(() => expect(result.current?.errorForDevice('remote')).toBeTruthy())
+  expect(result.current?.errorForDevice('mac')).toBeUndefined()
+  expect(result.current?.error).toBeUndefined()
+  expect(result.current?.roles).toEqual([{ role, deviceId: 'remote' }])
 })

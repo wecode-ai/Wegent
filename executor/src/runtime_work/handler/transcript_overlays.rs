@@ -7,12 +7,96 @@ use super::*;
 pub(super) fn runtime_transcript_overlay_turns(
     link: &RuntimeTaskLink,
     native_turns: &[Value],
+    assistant_messages: &[Value],
 ) -> Vec<Value> {
     let mut messages = runtime_transcript_overlay_messages(link, native_turns);
+    messages.extend(assistant_messages.iter().cloned());
     remove_superseded_transcript_turns(&mut messages, &link.runtime_handle);
-    transcript_canonical_turns(&messages, TranscriptTurnItemSource::CachedMessages)
+    let mut turns = transcript_canonical_turns(&messages, TranscriptTurnItemSource::CachedMessages);
+    if !assistant_messages.is_empty() {
+        let mut overlays = turns
+            .into_iter()
+            .filter_map(|turn| Some((turn["id"].as_str()?.to_owned(), turn)))
+            .collect::<std::collections::HashMap<_, _>>();
+        turns = native_turns
+            .iter()
+            .filter_map(|native| {
+                let id = native["id"].as_str()?;
+                Some(
+                    overlays
+                        .remove(id)
+                        .unwrap_or_else(|| json!({"id":id,"items":[],"orderOnly":true})),
+                )
+            })
+            .collect();
+        // Synthetic messages are ordered below by their anchor and persistent sequence.
+        turns.extend(overlays.into_values());
+    }
+    append_external_assistant_turns(turns, assistant_messages)
 }
 
+fn append_external_assistant_turns(
+    mut turns: Vec<Value>,
+    assistant_messages: &[Value],
+) -> Vec<Value> {
+    if assistant_messages.is_empty() {
+        return turns;
+    }
+    let synthetic_ids = assistant_messages
+        .iter()
+        .filter_map(|message| message["turnId"].as_str())
+        .collect::<std::collections::HashSet<_>>();
+    let mut synthetic_turns = turns
+        .iter()
+        .filter(|turn| {
+            turn["id"]
+                .as_str()
+                .is_some_and(|id| synthetic_ids.contains(id))
+        })
+        .filter_map(|turn| Some((turn["id"].as_str()?.to_owned(), turn.clone())))
+        .collect::<std::collections::HashMap<_, _>>();
+    turns.retain(|turn| {
+        turn["id"]
+            .as_str()
+            .is_none_or(|id| !synthetic_ids.contains(id))
+    });
+    let base_ids = turns
+        .iter()
+        .filter_map(|turn| turn["id"].as_str())
+        .map(str::to_owned)
+        .collect::<std::collections::HashSet<_>>();
+    let mut by_anchor = std::collections::HashMap::<String, Vec<Value>>::new();
+    for message in assistant_messages {
+        let Some(turn_id) = message["turnId"].as_str() else {
+            continue;
+        };
+        let Some(turn) = synthetic_turns.remove(turn_id) else {
+            continue;
+        };
+        let anchor = message["anchorTurnId"]
+            .as_str()
+            .unwrap_or("assistant-head")
+            .to_owned();
+        by_anchor.entry(anchor).or_default().push(turn);
+    }
+    let mut ordered = by_anchor.remove("assistant-head").unwrap_or_default();
+    for turn in turns {
+        let turn_id = turn["id"].as_str().map(str::to_owned);
+        ordered.push(turn);
+        if let Some(synthetics) = turn_id.and_then(|id| by_anchor.remove(&id)) {
+            ordered.extend(synthetics);
+        }
+    }
+    let mut remaining = by_anchor.into_iter().collect::<Vec<_>>();
+    remaining.sort_by(|left, right| left.0.cmp(&right.0));
+    for (anchor, synthetics) in remaining {
+        if !base_ids.contains(&anchor) {
+            ordered.push(json!({"id":anchor,"items":[],"orderOnly":true}));
+        }
+        ordered.extend(synthetics);
+    }
+    ordered
+}
 fn runtime_transcript_overlay_messages(
     link: &RuntimeTaskLink,
     native_turns: &[Value],

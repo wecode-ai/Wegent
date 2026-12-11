@@ -283,3 +283,5 @@ Issue → 附件 → 图片缩略图，打开后可用左右箭头切换多张�
 从评论创建子事项：**协作 → Issue 详情 → 主评论底部操作栏 → 回复旁的创建子事项**。线程内回复保留独立入口。助理回复下方可点击 **复制**，复制原始 Markdown 供其他任务、会话或 AI Agent 使用。显示条件与步骤见[从评论创建子事项](./projects.md#comment-child-issues)。
 
 从任务输入区上方点击 **分享为事项**，或在会话中选中文本后点击 **分享给他人**。点击附件行左侧的 **添加附件** 或 **+** 上传文件，用两侧箭头浏览附件，或从底部操作栏左侧打开 **更多设置**。详见[会话分享](./tasks.md#share-conversation-as-issue)。
+
+通知中的 Wework 助理链接 → 对应助理页面，见[从通知打开助理](./personal-stand-in.md#assistant-notification-links)。

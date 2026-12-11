@@ -5,6 +5,7 @@ export { weworkIssueScheme } from '@wegent/collaboration/weworkLinks'
 export type WeworkDestination =
   | { kind: 'collaboration-exp'; contentRoute: string }
   | { kind: 'boards' }
+  | { kind: 'assistant'; userId: number; deviceId: string; roleId: string }
   | { kind: 'personal-issue'; issueId: string }
   | {
       kind: 'board'
@@ -28,6 +29,17 @@ export function weworkInteractionScheme(
 
 export function weworkTaskScheme(address: { deviceId: string; taskId: string }): string {
   return `wework://tasks/${encodeURIComponent(address.deviceId)}/${encodeURIComponent(address.taskId)}`
+}
+
+export function weworkAssistantScheme(target: {
+  userId: number
+  deviceId: string
+  roleId: string
+}): string {
+  return (
+    'wework://assistants/' +
+    [String(target.userId), target.deviceId, target.roleId].map(encodeURIComponent).join('/')
+  )
 }
 
 export function weworkPersonalIssueScheme(issueId: string): string {
@@ -93,6 +105,13 @@ export function parseWeworkScheme(input: string): WeworkDestination | null {
         ? { kind: 'interaction', deviceId, taskId, requestKey }
         : null
     }
+    if (url.hostname === 'assistants' && parts.length === 3) {
+      const [owner, deviceId, roleId] = parts.map(value => segment(value, 256))
+      const userId = Number(owner)
+      return owner && /^[1-9]\d*$/.test(owner) && Number.isSafeInteger(userId) && deviceId && roleId
+        ? { kind: 'assistant', userId, deviceId, roleId }
+        : null
+    }
     const localBoard = url.hostname === 'boards' && parts[0] === 'local'
     if (localBoard) parts.shift()
     const store = localBoard ? { projectStore: 'local' as const } : {}
@@ -150,6 +169,16 @@ export function weworkDestinationRoute(
   focusRequest?: string
 ): string {
   if (destination.kind === 'collaboration-exp') return destination.contentRoute
+  if (destination.kind === 'assistant') {
+    return (
+      '/stand-in?' +
+      new URLSearchParams({
+        userId: String(destination.userId),
+        deviceId: destination.deviceId,
+        profileId: destination.roleId,
+      })
+    )
+  }
   if (destination.kind === 'boards') return '/todo'
   if (destination.kind === 'personal-issue') {
     const params = new URLSearchParams({ personalIssueId: destination.issueId })

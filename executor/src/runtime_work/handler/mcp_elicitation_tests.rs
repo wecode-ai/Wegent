@@ -149,6 +149,7 @@ fn ordinary_question_recovers_with_real_request_identity_and_persists_its_answer
     let recovered = super::transcript_overlays::runtime_transcript_overlay_turns(
         &link,
         &[json!({"id": "turn-1", "items": []})],
+        &[],
     );
     let items = recovered[0]["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
@@ -623,10 +624,10 @@ fn mcp_elicitation_history_keeps_reused_request_ids_scoped_to_their_turn() {
     }
     let link = handler.local_task_link("task-1").unwrap();
     let overlay = super::super::transcript_overlays::runtime_transcript_overlay_turns;
-    assert!(overlay(&link, &[]).is_empty());
-    assert!(overlay(&link, &[json!({"id":"other-page", "items":[]})]).is_empty());
+    assert!(overlay(&link, &[], &[]).is_empty());
+    assert!(overlay(&link, &[json!({"id":"other-page", "items":[]})], &[]).is_empty());
     for (turn_id, choice) in [("turn-1", "preview"), ("turn-2", "production")] {
-        let turns = overlay(&link, &[json!({"id":turn_id, "items":[]})]);
+        let turns = overlay(&link, &[json!({"id":turn_id, "items":[]})], &[]);
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0]["id"], turn_id);
         assert_eq!(turns[0]["items"].as_array().unwrap().len(), 1);
@@ -640,7 +641,8 @@ fn mcp_elicitation_history_keeps_reused_request_ids_scoped_to_their_turn() {
     handler.record_superseded_runtime_transcript_turn("task-1", "turn-1");
     assert!(overlay(
         &handler.local_task_link("task-1").unwrap(),
-        &[json!({"id":"turn-1", "items":[]})]
+        &[json!({"id":"turn-1", "items":[]})],
+        &[],
     )
     .is_empty());
     let _ = fs::remove_dir_all(root);

@@ -22,6 +22,8 @@ import { TaskIssueShareExcerpts } from "../platform/TaskIssueShareExcerpts";
 import { SelectionActionsPopover } from "./SelectionActionsPopover";
 import { AssistantErrorCard } from "./AssistantErrorCard";
 import { GitAccountConfigurationProvider } from "../controls/GitAccountConfiguration";
+import { projectRuntimePaneTranscript } from "@wegent/chat-core/runtime-transcript-page";
+import { AssistantMessage } from "./AssistantMessage";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -74,6 +76,44 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it("renders an external assistant message as a standalone assistant bubble", () => {
+    const transcript = projectRuntimePaneTranscript({
+      runtime: "codex",
+      workspacePath: "/workspace",
+      messages: [],
+      turns: [],
+      runtimeTurns: [
+        {
+          id: "assistant-turn:meeting-1",
+          status: "done",
+          source: {
+            source: "assistant_message",
+            provider: "meeting",
+            title: "Weekly sync",
+            url: "https://meeting.example/minute/1",
+          },
+          items: [
+            {
+              id: "assistant-message:meeting-1",
+              type: "assistant_text",
+              content: "Meeting notes are ready",
+              createdAt: "2026-12-09T01:00:01.500Z",
+            },
+          ],
+        },
+      ],
+    });
+    render(
+      <AssistantMessage
+        imageServices={{} as never}
+        devices={[]}
+        message={transcript.messages[0]}
+      />,
+    );
+    expect(element("assistant-message-content").textContent).toContain(
+      "Meeting notes are ready",
+    );
+  });
   it.each([undefined, "team_tool_permissions_conflict"])(
     "shows team configuration guidance for a tool permission conflict (%s)",
     (code) => {
@@ -698,3 +738,35 @@ describe("shared conversation cards without Electron", () => {
     expect(popup.textContent).toContain("Add to conversation");
   });
 });
+
+it.each([undefined, "assistant_message"])(
+  "renders notification line breaks for source=%s",
+  (source) => {
+    render(
+      <AssistantMessage
+        message={{
+          id: "notification",
+          role: "assistant",
+          status: "done",
+          createdAt: "",
+          source: source ? { source } : undefined,
+          content:
+            "会议纪要\n负责人：小林\n[查看细节](https://example.com/minutes)",
+        }}
+        devices={[]}
+        imageServices={{
+          identity: (attachment) => attachment.filename,
+          load: vi.fn(),
+          download: vi.fn(),
+        }}
+      />,
+    );
+    const body = container.querySelector(
+      '[data-testid="assistant-message-content"]',
+    )!;
+    expect(body.querySelectorAll("br")).toHaveLength(source ? 2 : 0);
+    expect(body.querySelector("a")?.getAttribute("href")).toBe(
+      "https://example.com/minutes",
+    );
+  },
+);

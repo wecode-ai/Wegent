@@ -103,7 +103,10 @@ export type RuntimeAssistantDisplayItem =
     };
 
 export interface RuntimeConversationTurn {
+  /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
+  orderOnly?: boolean;
   id: string | null;
+  source?: import("./workbench-message-reducer").MessageSource;
   position?: number;
   clientUserMessageId?: string;
   runtimeMessageIndex?: number;

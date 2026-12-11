@@ -233,6 +233,19 @@ fn runtime_route_identity_reduces_the_source_members() {
     assert_eq!(identity.app_device_id.as_deref(), Some("electron-host"));
     assert_eq!(identity.device_type, DeviceType::App);
 
+    for device_type in ["remote", "local"] {
+        let device = DeviceKindRow {
+            id: 227,
+            name: "registered-device".to_string(),
+            json: serde_json::json!({"spec": {
+                "deviceType": device_type,
+                "deviceId": "original-device"
+            }}),
+        };
+        let identity = identity_from_device(&device).expect("registered identity");
+        assert_eq!(identity.runtime_device_id, "registered-device");
+    }
+
     // No runtime route id means no identity, like `_identity_from_device`.
     let unroutable = DeviceKindRow {
         id: 9,

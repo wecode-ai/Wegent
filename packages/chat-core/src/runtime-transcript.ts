@@ -10,7 +10,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from "./runtime-conversation";
-import { getFileExtension } from './attachment-response'
+import { getFileExtension } from "./attachment-response";
 import { stripCodexUiDirectives } from "./codex-directives";
 import { normalizeTurnFileChanges } from "./turn-file-changes";
 
@@ -23,19 +23,20 @@ import {
 const RUNTIME_MESSAGE_CONTENT_TRUNCATION_THRESHOLD_CHARS = 200_000;
 
 function normalizeTranscriptAttachments(
-  attachments: NormalizedRuntimeMessage['attachments']
+  attachments: NormalizedRuntimeMessage["attachments"],
 ): Attachment[] | undefined {
-  return attachments?.map(attachment => ({
+  return attachments?.map((attachment) => ({
     ...attachment,
     mime_type:
-      typeof attachment.mime_type === 'string' && attachment.mime_type.trim()
+      typeof attachment.mime_type === "string" && attachment.mime_type.trim()
         ? attachment.mime_type
-        : 'application/octet-stream',
+        : "application/octet-stream",
     file_extension:
-      typeof attachment.file_extension === 'string' && attachment.file_extension.trim()
+      typeof attachment.file_extension === "string" &&
+      attachment.file_extension.trim()
         ? attachment.file_extension
-        : getFileExtension(attachment.filename ?? ''),
-  }))
+        : getFileExtension(attachment.filename ?? ""),
+  }));
 }
 
 export function runtimeMessagesToWorkbenchMessages(
@@ -119,6 +120,8 @@ export function runtimeTranscriptTurnsToConversationTurns(
     return [
       {
         id: turn.id,
+        orderOnly: turn.orderOnly,
+        source: turn.source,
         position:
           turn.position ??
           items.find((item) => item.position !== undefined)?.position,
@@ -174,11 +177,12 @@ export function runtimeMessageToWorkbenchMessage(
         : "done";
   const runtimeStatus = normalizedStatus === "cancelled" ? "cancelled" : status;
   const source =
-    role === "user" &&
-    (message.source?.source === "im" ||
-      message.source?.source === "connection_event" ||
-      message.source?.source === "connection_work" ||
-      message.source?.source === "stand_in_activity")
+    (role === "assistant" && message.source?.source === "assistant_message") ||
+    (role === "user" &&
+      (message.source?.source === "im" ||
+        message.source?.source === "connection_event" ||
+        message.source?.source === "connection_work" ||
+        message.source?.source === "stand_in_activity"))
       ? ({ ...message.source } as MessageSource)
       : undefined;
   const createdAt =
