@@ -347,10 +347,15 @@ pub fn upstream_from_model_config(
         .or_else(|| non_empty_string(model_config, "apiKey"))
         .or_else(|| non_empty_string(model_config, "auth_token"))
         .unwrap_or_default();
-    let mut default_headers = header_pairs(model_config.get("default_headers"));
-    if codex_request_mode == CodexRequestMode::Passthrough
-        && model_config["wework_model_kind"] == "cloud"
-    {
+    let cloud = model_config["wework_model_kind"] == "cloud";
+    let interface = model_config["wework_model_interface"]
+        .as_str()
+        .filter(|_| cloud);
+    let mut default_headers = header_pairs(model_config.get("default_headers"), cloud);
+    if let Some(interface) = interface {
+        default_headers.push(("X-Wegent-Model-Interface".to_owned(), interface.to_owned()));
+    }
+    if codex_request_mode == CodexRequestMode::Passthrough && cloud {
         default_headers.push(("X-Wegent-Request-Mode".to_owned(), "passthrough".to_owned()));
     }
     let base_url = base_url.trim_end_matches('/').to_owned();
@@ -360,9 +365,8 @@ pub fn upstream_from_model_config(
             .or_else(|| non_empty_string(model_config, "request_url"))
             .or_else(|| non_empty_string(model_config, "requestUrl"))
             .or_else(|| {
-                (base_url.ends_with("/api/runtime-work/llm-responses-proxy")
-                    && model_config["wework_model_interface"].is_string())
-                .then(|| format!("{base_url}/responses"))
+                (interface.is_some() && base_url.ends_with("/api/runtime-work/llm-responses-proxy"))
+                    .then(|| format!("{base_url}/responses"))
             }),
         base_url,
         api_format,
@@ -439,10 +443,11 @@ fn boolean_value(value: &Value, key: &str) -> Option<bool> {
     value.get(key).and_then(Value::as_bool)
 }
 
-fn header_pairs(value: Option<&Value>) -> Vec<(String, String)> {
+fn header_pairs(value: Option<&Value>, cloud: bool) -> Vec<(String, String)> {
     match value {
         Some(Value::Object(headers)) => headers
             .iter()
+            .filter(|(key, _)| !cloud || !key.eq_ignore_ascii_case("x-wegent-model-interface"))
             .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
             .collect(),
         _ => Vec::new(),

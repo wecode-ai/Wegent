@@ -336,7 +336,7 @@ async fn proxy_llm_responses(
         &provider_headers,
         &body_bytes,
         model_config.context_window,
-        is_anthropic_messages_request(path),
+        is_anthropic_messages_request(path, interface.as_deref()),
         deadline,
     )
     .await
@@ -684,9 +684,9 @@ fn strip_long_context_suffix(model_name: &str) -> String {
     normalized.to_string()
 }
 
-/// `_is_anthropic_messages_request`.
-fn is_anthropic_messages_request(path: &str) -> bool {
-    path.trim_end_matches('/').ends_with("/messages")
+/// The Responses gateway also carries explicitly selected native Messages requests.
+fn is_anthropic_messages_request(path: &str, interface: Option<&str>) -> bool {
+    interface == Some("anthropic-messages") || path.trim_end_matches('/').ends_with("/messages")
 }
 
 /// `_normalize_context_overflow`: translate a provider context-overflow error

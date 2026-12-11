@@ -1218,6 +1218,7 @@ fn prepare_claude_cloud_model_route(
     for (key, value) in [
         ("model", Value::String("openai".to_owned())),
         ("model_id", Value::String(model_name)),
+        ("wework_model_kind", json!("cloud")),
         ("api_format", Value::String("responses".to_owned())),
         ("protocol", Value::String("openai-responses".to_owned())),
         ("upstream_api_format", Value::String(upstream_api_format)),
@@ -1231,6 +1232,8 @@ fn prepare_claude_cloud_model_route(
     }
     if let Some(interface) = interface {
         model_config.insert("wework_model_interface".to_owned(), json!(interface));
+    } else {
+        model_config.remove("wework_model_interface");
     }
     let default_headers = model_config
         .entry("default_headers".to_owned())
@@ -1241,6 +1244,7 @@ fn prepare_claude_cloud_model_route(
     let default_headers = default_headers
         .as_object_mut()
         .expect("Claude model default headers should be an object");
+    default_headers.remove("X-Wegent-Model-Interface");
     for (key, value) in [
         ("X-Wegent-Model-Type", model_type),
         ("X-Wegent-Model-Namespace", namespace),
@@ -1255,9 +1259,6 @@ fn prepare_claude_cloud_model_route(
         ),
     ] {
         default_headers.insert(key.to_owned(), Value::String(value));
-    }
-    if let Some(interface) = interface {
-        default_headers.insert("X-Wegent-Model-Interface".to_owned(), json!(interface));
     }
     // Forward the session (task) id through the gateway to the upstream provider.
     let task_id = request.task_id.trim();
