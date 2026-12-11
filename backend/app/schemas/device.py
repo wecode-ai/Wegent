@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictInt,
     ValidationError,
@@ -510,6 +511,9 @@ class PluginSyncMetadata(BaseModel):
 
 class DeviceCapabilitySyncResult(BaseModel):
     """Per-device capability sync result."""
+
+    # Only the server's owned Runtime route may bind a canonical receipt key.
+    _canonical_device_id: Optional[str] = PrivateAttr(default=None)
 
     scope: Optional[str] = None
     plugin_sync: Optional[PluginSyncMetadata] = None

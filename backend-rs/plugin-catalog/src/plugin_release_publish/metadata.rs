@@ -243,7 +243,11 @@ fn hex64(value: &Value) -> Option<String> {
 
 /// `@field_validator("sourceCommitSha")`: lowercase, 40..=64 hexadecimal.
 fn commit_sha(value: &Value) -> Option<String> {
-    let text = value.as_str()?.to_lowercase();
+    normalize_commit_sha(value.as_str()?)
+}
+
+pub(super) fn normalize_commit_sha(value: &str) -> Option<String> {
+    let text = value.to_lowercase();
     ((40..=64).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .then_some(text)
 }

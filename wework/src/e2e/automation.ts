@@ -4213,6 +4213,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return document.activeElement?.getAttribute('data-testid') ?? ''
     case 'getLocalExecutorStatus':
       return JSON.stringify(await getLocalExecutorStatus())
+    case 'runPluginAutoUpdatePass': {
+      const { runRealPluginAutoUpdatePass } = await import('./plugin-auto-update')
+      return JSON.stringify(
+        await runRealPluginAutoUpdatePass(
+          command.value?.trim() ?? '',
+          getDesktopE2ERuntimeConfig().cloudToken ??
+            import.meta.env.VITE_WEWORK_E2E_CLOUD_TOKEN?.trim() ??
+            null
+        )
+      )
+    }
     case 'getPluginRuntimeIdentityDiagnostics': {
       const apiBaseUrl = command.value?.trim()
       if (!apiBaseUrl) {

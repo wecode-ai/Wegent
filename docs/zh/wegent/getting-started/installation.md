@@ -156,7 +156,7 @@ WEGENT_IMAGE_TAG=edge docker compose up -d
 #### 从源码构建混合 Backend
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.build.yml --profile rag up -d
+WEWORK_SOURCE_SHA="$(git rev-parse HEAD)" docker compose -f docker-compose.yml -f docker-compose.build.yml --profile rag up -d
 ```
 
 `backend` 镜像在同一容器中运行 Rust 网关和 Python。Rust 对外监听 `8000`，

@@ -1,7 +1,15 @@
 //! Recovery and legacy-writer interoperability use the real HTTP/MySQL boundary.
 use super::*;
+mod builtin_sync;
 mod regressions;
 mod unstaged;
+
+/// The history worker can run where the executor socket is not locally owned.
+#[tokio::test]
+#[ignore = "requires disposable MySQL and Redis"]
+async fn deferred_builtin_sync_cross_process_ack() -> anyhow::Result<()> {
+    builtin_sync::verify().await
+}
 
 pub(super) async fn login(api: &Api, token: &str, id: i64, slug: &str) {
     api.call(

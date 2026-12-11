@@ -24,6 +24,8 @@ export function deliveryImageRequired(paths) {
         ".github/workflows/e2e-tests.yml",
         ".github/scripts/verify-backend-delivery-image.mjs",
         ".github/scripts/backend-delivery-image.test.mjs",
+        "scripts/stage-cloud-builtin-plugins.mjs",
+        "wework/electron/src/runtime/component-content-hash-runtime.mjs",
       ].includes(path)
     ) {
       return true;
@@ -40,8 +42,10 @@ export function deliveryImageRequired(paths) {
     ) {
       return false;
     }
-    return /^(backend|backend-rs|shared|chat_shell|knowledge_engine)\//.test(
-      path,
+    return (
+      /^(backend|backend-rs|shared|chat_shell|knowledge_engine)\//.test(path) ||
+      /^wework\/(resources\/bundled-plugins|dsh|scripts\/lib)\//.test(path) ||
+      /^docs\/(en|zh)\/wework\//.test(path)
     );
   });
 }

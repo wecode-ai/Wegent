@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::plugins_installed::plugin_sync_protocol::WRITE_BUDGET;
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, ResponseBody, ResponseCors, StatusCode};
 use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlExecution};
 use brz_redis::{
@@ -1154,6 +1155,83 @@ async fn batch_never_holds_another_plugin_while_waiting_for_a_busy_one() {
             .contains_key("wegent:plugin-write:23:plugin-a")
     );
     held.release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_waits_for_registration_without_retaining_partial_groups() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["builtin-b".into()])
+        .await
+        .unwrap();
+    let names = vec!["builtin-a".into(), "builtin-b".into()];
+    let started = Instant::now();
+    let deadline = started + WRITE_BUDGET;
+    let waiting =
+        super::super::builtin_cloud::acquire_reconcile_lease(Some(&redis), 23, &names, deadline);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    assert!(
+        !redis
+            .owners
+            .lock()
+            .unwrap()
+            .contains_key("wegent:plugin-write:23:builtin-a"),
+        "The failed group releases its free name before waiting for registration"
+    );
+    held.verify_owned().await.unwrap();
+    held.release().await;
+    let lease = waiting.await.unwrap();
+    assert_eq!(lease.deadline, deadline);
+    assert!(started.elapsed() < Duration::from_millis(100));
+    lease.release().await;
+    assert!(redis.owners.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_stops_at_its_shared_deadline_and_releases_partial_groups() {
+    let redis = LeaseRedis::default();
+    let held = PluginWriteLease::acquire_names(Some(&redis), 23, vec!["builtin-b".into()])
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(75);
+    let error = super::super::builtin_cloud::acquire_reconcile_lease(
+        Some(&redis),
+        23,
+        &["builtin-a".into(), "builtin-b".into()],
+        deadline,
+    )
+    .await
+    .err()
+    .expect("Registration still owns the second name");
+    assert_eq!(plugin_write_error_code(&error), Some("plugin_write_busy"));
+    assert_eq!(Instant::now(), deadline);
+    assert_eq!(redis.owners.lock().unwrap().len(), 1);
+    held.verify_owned().await.unwrap();
+    held.release().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn builtin_admission_does_not_retry_an_unavailable_coordinator() {
+    let redis = LeaseRedis {
+        fail: true,
+        ..LeaseRedis::default()
+    };
+    let started = Instant::now();
+    let error = super::super::builtin_cloud::acquire_reconcile_lease(
+        Some(&redis),
+        23,
+        &["builtin-a".into(), "builtin-b".into()],
+        started + WRITE_BUDGET,
+    )
+    .await
+    .err()
+    .expect("Unavailable coordinators remain failures");
+    assert_eq!(
+        plugin_write_error_code(&error),
+        Some("plugin_write_unavailable")
+    );
+    assert_eq!(Instant::now(), started, "No retry backoff runs");
+    assert!(redis.owners.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

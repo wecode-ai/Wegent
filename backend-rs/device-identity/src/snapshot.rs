@@ -5,7 +5,7 @@
 //! Request-local owned-device resolution with one database read.
 use super::{
     DeviceKindRow, KINDS_DEVICE_QUERY, canonical_device_id, device_connection_route_id,
-    device_identity_ids, is_app_device, record_id_from_route, resolve_device_alias,
+    device_identity_ids, is_app_device, record_id_from_route,
 };
 use brz_mysql::{FromMysqlRow, MysqlResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -109,12 +109,28 @@ impl UserAliasIndex {
 /// A snapshot is scoped to this request and partitioned by device owner.
 #[derive(Default)]
 pub struct DeviceIdentitySnapshot {
+    canonical_ids: HashSet<(i64, String)>,
     devices_by_user: HashMap<i64, Vec<DeviceKindRow>>,
     index_by_user: HashMap<i64, UserAliasIndex>,
     identities: HashMap<(i64, String), String>,
+    cloud_targets: HashMap<(i64, String), bool>,
 }
 
 impl DeviceIdentitySnapshot {
+    pub(super) fn pin_bound_identity(
+        &mut self,
+        owner: i64,
+        id: &str,
+        canonical: &str,
+        cloud: bool,
+    ) {
+        self.canonical_ids.insert((owner, canonical.to_owned()));
+        self.identities
+            .insert((owner, id.to_owned()), canonical.to_owned());
+        self.cloud_targets
+            .insert((owner, canonical.to_owned()), cloud);
+    }
+
     pub fn from_devices_by_user(devices_by_user: HashMap<i64, Vec<DeviceKindRow>>) -> Self {
         let mut snapshot = Self {
             devices_by_user,
@@ -192,15 +208,16 @@ impl DeviceIdentitySnapshot {
         let rows: Vec<SnapshotDeviceRow> = mysql.fetch_all(sql, arguments).await?;
         let mut snapshot = Self::default();
         for row in rows {
+            let device = DeviceKindRow {
+                id: row.id,
+                name: row.name,
+                json: row.json,
+            };
             snapshot
                 .devices_by_user
                 .entry(row.user_id)
                 .or_default()
-                .push(DeviceKindRow {
-                    id: row.id,
-                    name: row.name,
-                    json: row.json,
-                });
+                .push(device);
         }
         snapshot.rebuild_indices();
         Ok(snapshot)
@@ -212,30 +229,43 @@ impl DeviceIdentitySnapshot {
             .iter()
             .map(|(&user_id, devices)| (user_id, UserAliasIndex::from_devices(devices)))
             .collect();
+        self.canonical_ids.clear();
+        self.cloud_targets.clear();
+        for (&owner, devices) in &self.devices_by_user {
+            for device in devices {
+                let canonical = canonical_device_id(device);
+                let cloud = matches!(
+                    device.json["spec"]["deviceType"].as_str(),
+                    Some("cloud" | "remote")
+                );
+                self.canonical_ids.insert((owner, canonical.clone()));
+                self.cloud_targets
+                    .entry((owner, canonical))
+                    .and_modify(|value| *value &= cloud)
+                    .or_insert(cloud);
+            }
+        }
     }
 
     /// Resolve an alias using an immutable shared snapshot without database I/O.
     pub fn resolve_shared(&self, user_id: i64, device_id: &str) -> String {
-        if let Some(index) = self.index_by_user.get(&user_id) {
-            return index.resolve(device_id);
+        let submitted = device_id.trim();
+        if let Some(resolved) = self.identities.get(&(user_id, submitted.to_owned())) {
+            return resolved.clone();
         }
-        let devices = self
-            .devices_by_user
+        self.index_by_user
             .get(&user_id)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        resolve_device_alias(devices, device_id)
-            .map(canonical_device_id)
-            .unwrap_or_else(|| device_id.trim().to_string())
+            .map(|index| index.resolve(submitted))
+            .unwrap_or_else(|| submitted.to_owned())
     }
 
     /// Cache misses as well as resolved aliases; a repeated unknown ID is cheap.
     pub fn resolve(&mut self, user_id: i64, device_id: &str) -> String {
-        let key = (user_id, device_id.to_string());
+        let key = (user_id, device_id.trim().to_owned());
         if let Some(resolved) = self.identities.get(&key) {
             return resolved.clone();
         }
-        let resolved = self.resolve_shared(user_id, device_id);
+        let resolved = self.resolve_shared(user_id, &key.1);
         self.identities.insert(key, resolved.clone());
         resolved
     }
@@ -264,6 +294,50 @@ impl DeviceIdentitySnapshot {
 
     pub fn device_count(&self) -> usize {
         self.devices_by_user.values().map(Vec::len).sum()
+    }
+
+    /// Receipt keys are canonical database identities, unlike request aliases.
+    /// Only legacy keys without a canonical record require alias resolution.
+    pub fn resolve_persisted(&mut self, owner: i64, device_id: &str) -> String {
+        self.resolve_persisted_shared(owner, device_id)
+    }
+
+    pub fn resolve_persisted_shared(&self, owner: i64, device_id: &str) -> String {
+        let key = (owner, device_id.trim().to_owned());
+        if self.canonical_ids.contains(&key) {
+            return key.1;
+        }
+        self.resolve_shared(owner, &key.1)
+    }
+
+    /// Device views address canonical records; transport aliases remain accepted
+    /// only when they resolve to a known record in this same owner scope.
+    pub fn read_target(&mut self, owner: i64, device_id: &str) -> Option<(String, bool)> {
+        self.read_target_shared(owner, device_id)
+    }
+
+    pub fn read_target_shared(&self, owner: i64, device_id: &str) -> Option<(String, bool)> {
+        let canonical = self.resolve_persisted_shared(owner, device_id);
+        if !self.canonical_ids.contains(&(owner, canonical.clone())) {
+            return None;
+        }
+        self.cloud_targets
+            .get(&(owner, canonical.clone()))
+            .copied()
+            .map(|cloud| (canonical, cloud))
+    }
+
+    /// Reuse the resolved target and its already loaded Device document.
+    pub fn is_cloud(&mut self, user_id: i64, device_id: &str) -> bool {
+        self.is_cloud_shared(user_id, device_id)
+    }
+
+    pub fn is_cloud_shared(&self, user_id: i64, device_id: &str) -> bool {
+        let canonical = self.resolve_shared(user_id, device_id);
+        self.cloud_targets
+            .get(&(user_id, canonical))
+            .copied()
+            .unwrap_or(false)
     }
 }
 
