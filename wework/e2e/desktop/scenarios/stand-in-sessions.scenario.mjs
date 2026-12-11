@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { setTimeout as poll } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   ACTIVE_WORKBENCH_SELECTOR,
@@ -123,12 +124,12 @@ async function verifyRetentionOnFreshDevice({
   assert.equal(restored.available, true)
   assert.equal(restored.importedThrough, afterPrune.sequence)
   const readHistory = () => rpc('runtime.tasks.transcript', { taskId: RETENTION_TRANSCRIPT_ID })
-  const readWatermark = async () => {
-    const index = JSON.parse(await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8'))
-    return index.tasks[RETENTION_TRANSCRIPT_ID]?.runtime_handle?.conversationHistoryPrunedThrough
+  const readWatermark = () => {
+    const task = readPersistedRuntimeWorkTask(executorHome, RETENTION_TRANSCRIPT_ID)
+    return task?.runtime_handle?.conversationHistoryPrunedThrough
   }
   const before = await readHistory()
-  assert.equal(await readWatermark(), afterPrune.historyPrunedThrough)
+  assert.equal(readWatermark(), afterPrune.historyPrunedThrough)
   assert.ok(JSON.stringify(before.messages).includes(SEGMENT_PRESSURE_REPLY))
   assert.ok(!JSON.stringify(before.messages).includes(SEGMENT_DECISION))
   await assert.rejects(
@@ -136,7 +137,7 @@ async function verifyRetentionOnFreshDevice({
     /snapshot predates conversation history retention/
   )
   const after = await readHistory()
-  assert.equal(await readWatermark(), afterPrune.historyPrunedThrough)
+  assert.equal(readWatermark(), afterPrune.historyPrunedThrough)
   assert.deepEqual(after.messages, before.messages)
 }
 
@@ -1119,11 +1120,8 @@ export function createDesktopScenario({
           async () => {
             const task = await readTask()
             // The task API omits the observations used by the retention scheduler.
-            const index = JSON.parse(
-              await readFile(join(executorHome, 'runtime-work/index.json'), 'utf8')
-            )
-            const observed =
-              index.tasks[task?.taskId]?.runtime_handle?.conversationRolloutObservation
+            const persisted = task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
+            const observed = persisted?.runtime_handle?.conversationRolloutObservation
             return { task, observedThreadId: observed?.threadId }
           },
           ({ task, observedThreadId }) =>
