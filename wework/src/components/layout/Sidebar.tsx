@@ -20,7 +20,7 @@ export function Sidebar({ isOpen = true, onClose }: SidebarProps) {
       )}
       <aside
         className={[
-          'fixed top-0 left-0 h-full w-60 bg-surface border-r border-border z-30',
+          'fixed top-0 left-0 h-full w-60 select-none bg-surface border-r border-border z-30',
           'transition-transform duration-300 ease-in-out',
           'lg:relative lg:translate-x-0 lg:z-auto',
           isOpen ? 'translate-x-0' : '-translate-x-full',

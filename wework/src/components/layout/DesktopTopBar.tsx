@@ -33,7 +33,10 @@ export function DesktopTopBar({
   return (
     <header
       data-testid={testId}
-      className={cn('flex h-[52px] w-full shrink-0 items-center bg-background px-6', className)}
+      className={cn(
+        'flex h-[52px] w-full shrink-0 select-none items-center bg-background px-6',
+        className
+      )}
       style={style}
     >
       {left && (
