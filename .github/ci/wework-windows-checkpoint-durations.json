@@ -18,7 +18,8 @@
     "https://github.com/wecode-ai/Wegent/actions/runs/44151185498",
     "https://github.com/wecode-ai/Wegent/actions/runs/45853768005",
     "https://github.com/wecode-ai/Wegent/actions/runs/48216643050",
-    "https://github.com/wecode-ai/Wegent/actions/runs/48227490785"
+    "https://github.com/wecode-ai/Wegent/actions/runs/48227490785",
+    "https://github.com/wecode-ai/Wegent/actions/runs/48753190565"
   ],
   "preparationSource": "https://github.com/wecode-ai/Wegent/actions/runs/40747839908/job/123040595116",
   "preparationDescription": "Successful conditional setup on a cold Windows runner; cache hits can reduce these costs.",
@@ -28,6 +29,7 @@
     "dingtalk-protocol-fixture": 15
   },
   "seconds": {
+    "acp-conversation": 123,
     "application-menu": 46,
     "archived-fork-cleanup": 48,
     "archived-worktree-cleanup": 39,
@@ -363,6 +365,14 @@
       "task-completion-notifications": "https://github.com/wecode-ai/Wegent/actions/runs/48227490785/job/148049921793",
       "task-share-as-issue": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390942",
       "workspace-openers": "https://github.com/wecode-ai/Wegent/actions/runs/48216643050/job/148014390810"
+    }
+  },
+  "additionalCheckpointMeasurements20261211": {
+    "head": "252f0a78706d790802aa47e6a5f44c8642c04bd3",
+    "run": "https://github.com/wecode-ai/Wegent/actions/runs/48753190565",
+    "note": "The new ACP conversation checkpoint passed on Windows Core 5 with a ceil-rounded scheduler duration of 123 seconds. Group it with the shared local harness preparation without changing existing measurements.",
+    "sources": {
+      "acp-conversation": "https://github.com/wecode-ai/Wegent/actions/runs/48753190565/job/149888105128"
     }
   }
 }
