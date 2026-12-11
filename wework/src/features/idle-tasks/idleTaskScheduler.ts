@@ -1,7 +1,6 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 
-const MIN_RENDERER_IDLE_BUDGET_MS = 8
 const MIN_USER_IDLE_MS = 1_500
 const PRESSURE_RETRY_DELAY_MS = 5_000
 const FALLBACK_IDLE_DELAY_MS = 250
@@ -48,6 +47,10 @@ export class IdleTaskScheduler {
   private lastIdleCallback: { at: number; budgetMs: number; userIdleMs: number } | null = null
   private lastPressure: IdleSystemPressure | null = null
   private lastProbeError: string | null = null
+  private idleCallbacksRequested = 0
+  private idleCallbacksReceived = 0
+  private insufficientRendererBudgets = 0
+  private lastRendererBudgetMs: number | null = null
 
   constructor(host: IdleTaskSchedulerHost) {
     this.host = host
@@ -97,6 +100,12 @@ export class IdleTaskScheduler {
       retryTimerPending: this.timerHandle !== null,
       lastIdleCallback: this.lastIdleCallback,
       userIdleMs: this.host.now() - this.lastUserActivityAt,
+      idleCallbacksRequested: this.idleCallbacksRequested,
+      idleCallbacksReceived: this.idleCallbacksReceived,
+      insufficientRendererBudgets: this.insufficientRendererBudgets,
+      lastRendererBudgetMs: this.lastRendererBudgetMs,
+      awaitingIdleCallback: this.idleHandle !== null,
+      awaitingRetry: this.timerHandle !== null,
       lastPressure: this.lastPressure,
       lastProbeError: this.lastProbeError,
     }
@@ -123,7 +132,9 @@ export class IdleTaskScheduler {
       }, delayMs)
       return
     }
+    this.idleCallbacksRequested++
     this.idleHandle = this.host.requestIdle(deadline => {
+      this.idleCallbacksReceived++
       this.idleHandle = null
       void this.tryRunNext(deadline)
     })
@@ -133,9 +144,15 @@ export class IdleTaskScheduler {
     if (!this.started || this.running || this.tasks.size === 0) return
     const at = this.host.now()
     const userIdleMs = at - this.lastUserActivityAt
-    const budgetMs = deadline.timeRemaining()
-    this.lastIdleCallback = { at, budgetMs, userIdleMs }
-    if (userIdleMs < MIN_USER_IDLE_MS || budgetMs < MIN_RENDERER_IDLE_BUDGET_MS) {
+    const rendererBudgetMs = userIdleMs < MIN_USER_IDLE_MS ? null : deadline.timeRemaining()
+    if (rendererBudgetMs !== null) {
+      this.lastRendererBudgetMs = rendererBudgetMs
+      this.lastIdleCallback = { at, budgetMs: rendererBudgetMs, userIdleMs }
+    }
+    // The callback dispatches an asynchronous pressure probe. Maintenance
+    // itself does not execute within the renderer's idle slice.
+    if (rendererBudgetMs === null || rendererBudgetMs <= 0) {
+      if (rendererBudgetMs !== null) this.insufficientRendererBudgets++
       this.scheduleDrain(Math.max(FALLBACK_IDLE_DELAY_MS, MIN_USER_IDLE_MS - userIdleMs))
       return
     }
@@ -199,7 +216,7 @@ function browserIdleHost(): IdleTaskSchedulerHost {
         return window.requestIdleCallback(callback)
       }
       return globalThis.setTimeout(
-        () => callback({ timeRemaining: () => MIN_RENDERER_IDLE_BUDGET_MS }),
+        () => callback({ timeRemaining: () => 1 }),
         FALLBACK_IDLE_DELAY_MS
       ) as unknown as number
     },

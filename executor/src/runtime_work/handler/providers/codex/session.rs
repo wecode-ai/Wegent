@@ -247,10 +247,10 @@ impl RuntimeWorkRpcHandler {
                                 route_request.clone(),
                                 true,
                             ) && route_request.extra.get("origin").is_some_and(
-                                crate::runtime_work::conversation_sessions::is_stand_in_issue_origin,
+                                crate::runtime_work::conversation_sessions::is_identity_origin,
                             ) {
                                 return Err(
-                                    "Could not bind the Issue task to its native thread".into()
+                                    "Could not bind the assistant conversation to its native thread".into()
                                 );
                             }
                             route_handler
@@ -654,6 +654,13 @@ impl RuntimeWorkRpcHandler {
                             &turn_local_task_id,
                             execution_id,
                         ) {
+                            if let Some(turn) = active_turn.as_ref() {
+                                handler.observe_conversation_rollout(
+                                    &turn_local_task_id,
+                                    &turn.thread_id,
+                                    &event_request,
+                                );
+                            }
                             handler.finish_automation_run(
                                 &turn_local_task_id,
                                 &event_request,

@@ -172,6 +172,27 @@ export function createDesktopScenario({
       signal: AbortSignal.timeout(uiTimeoutMs),
     })
   }
+  async function restorePrimaryComposerDevice(control, deviceId) {
+    const taskId = `stand-in-chat-${USER}-primary`
+    const readLogs = async () =>
+      JSON.parse(
+        await control.command('getWorkbenchDebugSnapshot', 'body', { value: 'state-only' })
+      ).logs
+    const previousLogId = (await readLogs()).at(-1)?.id ?? 0
+    await bind(control, USER, deviceId)
+    await until(
+      async () =>
+        (await readLogs())
+          .filter(
+            ({ id, args }) => id > previousLogId && args[0] === '[Wework] Composer catalog bound'
+          )
+          .map(({ args }) => JSON.parse(args[1]))
+          .findLast(binding => binding.taskId === taskId)?.deviceId,
+      boundDevice => boundDevice === deviceId,
+      `The primary assistant composer did not attach to restored device ${deviceId}`,
+      uiTimeoutMs
+    )
+  }
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
     assert.equal(
@@ -1026,7 +1047,7 @@ export function createDesktopScenario({
         await finishStandInOnboarding(control)
         await stop(control)
       }
-      await bind(control, USER, localDevice)
+      await restorePrimaryComposerDevice(control, localDevice)
       await createRole(control, 'Account-local history', localDevice)
       const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
       const historyRole = initial.roles.find(row => row.name === 'Account-local history')
@@ -1111,19 +1132,7 @@ export function createDesktopScenario({
         ),
         'Stopping work with a cloud definition must preserve the source memory'
       )
-      await bind(control, USER, CLOUD_DEVICE_ID)
-      // The overview can render with the previous device while the binding is applied.
-      await until(
-        async () => {
-          const { events } = JSON.parse(
-            await control.command('getComposerDiagnosticsSnapshot', 'body')
-          )
-          return events.findLast(event => event.name === 'draft-external-sync')?.details.scopeKey
-        },
-        scope => scope === `stand-in:${CLOUD_DEVICE_ID}:stand-in-chat-${USER}-primary`,
-        'The primary assistant composer did not attach to the restored cloud device',
-        uiTimeoutMs
-      )
+      await restorePrimaryComposerDevice(control, CLOUD_DEVICE_ID)
       await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
       const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')

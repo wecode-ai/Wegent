@@ -1431,6 +1431,8 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | CONNECTION_EVENT_SUBSCRIPTIONS
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
+            | super::handler::NATIVE_CHILD_RESULTS
+            | super::handler::NATIVE_CHILD_PARENT_OUTCOME
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"

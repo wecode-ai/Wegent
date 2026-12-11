@@ -240,6 +240,7 @@ fn account_native_restore_installs_real_codex_state_outside_public_home_inventor
                 sequence: 1,
                 base_sequence: 0,
                 rollout_start: 0,
+                history_pruned_through: None,
                 snapshot: true,
                 encryption_key: key.clone(),
             },

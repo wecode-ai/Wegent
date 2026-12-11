@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::runtime_work::conversation_sessions::{
-    ConversationSession, PENDING_ISSUE_START, SESSIONS_KEY,
+    ConversationSession, HISTORY_PRUNED_THROUGH, PENDING_ISSUE_START, ROLLOUT_OBSERVATION,
+    SEGMENT_NATIVE_HOME, SESSIONS_KEY,
 };
 use std::{
     cmp::Reverse,
@@ -25,6 +26,7 @@ use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
 
 mod indexed_tasks;
+pub(super) mod segment_retention;
 use indexed_tasks::IndexedTasks;
 mod history_tasks;
 use history_tasks::HistoryTasks;
@@ -36,6 +38,7 @@ pub(crate) mod issue_publications;
 mod stand_in_results;
 use super::stand_in_result::pending_updated_at as pending_stand_in_result_at;
 mod personal_pipeline_handoffs;
+use segment_retention::{ClosedHistoryChange, SegmentRetentionIndex};
 
 const INDEX_VERSION: u64 = 1;
 
@@ -106,12 +109,19 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "quotaWait",
     "runtime",
     "supersededTranscriptTurnIds",
+    super::native_transcript::SUPERSEDED_TRANSCRIPT_RESTORES,
     "threadPath",
     "wegentTeam",
     "turnIdsBySubtask",
     "userMessagePresentations",
     "changeRequests",
-    "conversationSessions",
+    SESSIONS_KEY,
+    HISTORY_PRUNED_THROUGH,
+    SEGMENT_NATIVE_HOME,
+    ROLLOUT_OBSERVATION,
+    super::handler::NATIVE_CHILDREN,
+    super::handler::NATIVE_CHILD_RESULTS,
+    super::handler::NATIVE_CHILD_PARENT_OUTCOME,
     "connectionEventSubscriptions",
 ];
 
@@ -145,6 +155,8 @@ struct MigratedDatabase {
 struct RuntimeWorkIndex {
     version: u64,
     tasks: IndexedTasks,
+    #[serde(skip)]
+    segment_retention: SegmentRetentionIndex,
     #[serde(skip)]
     workspace_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
@@ -360,8 +372,19 @@ impl RuntimeWorkIndex {
     }
 
     fn replace_task(&mut self, task: RuntimeTaskLink) {
+        self.replace_task_with_history(task, ClosedHistoryChange::Detect, None);
+    }
+
+    fn replace_task_with_history(
+        &mut self,
+        task: RuntimeTaskLink,
+        change: ClosedHistoryChange<'_>,
+        native_child: Option<&str>,
+    ) {
         let id = task.local_task_id.clone();
         let workspace = task_workspace(&task);
+        self.segment_retention
+            .update(&task, self.tasks.get(&id), change);
         let role_child = RoleChildKey::position(&task);
         let assignment = AssignmentTaskKey::from_task(&task);
         let native_ids = native_task_ids(&task);
@@ -384,7 +407,15 @@ impl RuntimeWorkIndex {
         );
         let history_position = history_tasks::position(&task);
         let assistant = active_assistant(&task);
-        let previous = self.tasks.insert(id.clone(), task);
+        let previous = if let Some(child) = native_child {
+            let previous = self
+                .tasks
+                .replace_preserving_child_results(id.clone(), task);
+            self.tasks.update_native_child_result_key(&id, child);
+            previous
+        } else {
+            self.tasks.insert(id.clone(), task)
+        };
         self.update_active_assistant(&id, previous.as_ref().and_then(active_assistant), assistant);
         self.history_tasks.update(
             &id,
@@ -427,6 +458,7 @@ impl RuntimeWorkIndex {
     }
 
     fn remove_task(&mut self, id: &str) -> Option<RuntimeTaskLink> {
+        self.segment_retention.remove(id);
         let task = self.tasks.remove(id)?;
         self.update_active_assistant(id, active_assistant(&task), None);
         self.history_tasks
@@ -550,7 +582,9 @@ impl RuntimeWorkIndex {
         if let Some(presentations) = self.legacy_presentation_ids.as_mut() {
             presentations.clear();
         }
+        self.segment_retention = SegmentRetentionIndex::default();
         for (id, task) in self.tasks.iter_mut() {
+            self.segment_retention.replace(task, None);
             if let Some(assistant) = active_assistant(task) {
                 self.active_assistants
                     .entry(assistant)
@@ -1822,6 +1856,17 @@ impl RuntimeWorkStore {
             .filter_map(|id| index.tasks.get(id))
             .map(RuntimeTaskLink::list_summary)
             .collect()
+    }
+
+    pub(super) fn deferred_native_child_results(
+        &self,
+        after: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Vec<(String, String, Value)> {
+        self.index
+            .lock()
+            .map(|index| index.tasks.deferred_native_child_results(after, limit))
+            .unwrap_or_default()
     }
 
     pub(super) fn any_unarchived_task(
@@ -3104,6 +3149,69 @@ impl RuntimeWorkStore {
         issue_identity: Option<&str>,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(
+            local_task_id,
+            issue_identity,
+            |_| true,
+            updater,
+            ClosedHistoryChange::Detect,
+            None,
+        )
+    }
+
+    pub(super) fn try_update_task_when(
+        &self,
+        local_task_id: &str,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(
+            local_task_id,
+            None,
+            matches,
+            updater,
+            ClosedHistoryChange::Detect,
+            None,
+        )
+    }
+
+    /// Persist a single child result and update its delivery index after the write commits.
+    pub(super) fn try_update_native_child_result(
+        &self,
+        local_task_id: &str,
+        child: &str,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(
+            local_task_id,
+            None,
+            matches,
+            updater,
+            ClosedHistoryChange::Detect,
+            Some(child),
+        )
+    }
+
+    pub(super) fn try_update_task_segments(
+        &self,
+        local_task_id: &str,
+        change: ClosedHistoryChange<'_>,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+    ) -> io::Result<Option<RuntimeTaskLink>> {
+        self.try_update_task_matching(local_task_id, None, matches, updater, change, None)
+    }
+
+    fn try_update_task_matching(
+        &self,
+        local_task_id: &str,
+        issue_identity: Option<&str>,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
+        updater: impl FnOnce(&mut RuntimeTaskLink),
+        change: ClosedHistoryChange<'_>,
+        native_child: Option<&str>,
+    ) -> io::Result<Option<RuntimeTaskLink>> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         self.refresh_index_with_write_lock(true);
@@ -3116,21 +3224,28 @@ impl RuntimeWorkStore {
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }
-        if self.sqlite.is_some() {
-            let Some(previous) = index.tasks.get(local_task_id) else {
-                return Ok(None);
-            };
-            let mut task = previous.clone();
-            let before = MetadataSnapshot::capture(&task);
-            updater(&mut task);
-            before.advance(&mut task);
-            self.write_task_rows(Some(previous), Some(&task))?;
-            index.replace_task(task.clone());
-            return Ok(Some(task));
-        }
-        let Some(mut updated) = index.tasks.get(local_task_id).cloned() else {
+        let Some(link) = index.tasks.get(local_task_id) else {
             return Ok(None);
         };
+        if matches!(
+            change,
+            ClosedHistoryChange::Retire | ClosedHistoryChange::Acknowledge
+        ) && !index.segment_retention.validate_head(link)?
+        {
+            return Ok(None);
+        }
+        if !matches(link) {
+            return Ok(None);
+        }
+        let mut updated = link.clone();
+        if self.sqlite.is_some() {
+            let before = MetadataSnapshot::capture(&updated);
+            updater(&mut updated);
+            before.advance(&mut updated);
+            self.write_task_rows(Some(link), Some(&updated))?;
+            index.replace_task_with_history(updated.clone(), change, native_child);
+            return Ok(Some(updated));
+        }
         let previous_workspace = task_workspace(&updated);
         let before = MetadataSnapshot::capture(&updated);
         updater(&mut updated);
@@ -3156,7 +3271,7 @@ impl RuntimeWorkStore {
         // Leave the derived indexes untouched until the atomic write succeeds.
         let previous = index
             .tasks
-            .insert(local_task_id.to_owned(), updated.clone())
+            .replace_preserving_child_results(local_task_id.to_owned(), updated.clone())
             .expect("task still indexed");
         let written = serialize_index(&mut index)
             .map_err(io::Error::from)
@@ -3167,7 +3282,9 @@ impl RuntimeWorkStore {
         let payload = match written {
             Ok(payload) => payload,
             Err(error) => {
-                index.tasks.insert(local_task_id.to_owned(), previous);
+                index
+                    .tasks
+                    .replace_preserving_child_results(local_task_id.to_owned(), previous);
                 for (key, prior) in previous_unlinks {
                     if let Some(time) = prior {
                         index.workspace_last_unlinked.insert(key, time);
@@ -3178,18 +3295,21 @@ impl RuntimeWorkStore {
                 return Err(error);
             }
         };
-        index.tasks.insert(local_task_id.to_owned(), previous);
-        index.replace_task(updated.clone());
+        index
+            .tasks
+            .replace_preserving_child_results(local_task_id.to_owned(), previous);
+        index.replace_task_with_history(updated.clone(), change, native_child);
         drop(index);
         *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
         self.update_index_signature();
         Ok(Some(updated))
     }
 
-    pub fn rekey_task(
+    pub fn rekey_task_when(
         &self,
         local_task_id: &str,
         new_local_task_id: &str,
+        matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
         self.refresh_index_from_disk_if_changed();
@@ -3199,6 +3319,9 @@ impl RuntimeWorkStore {
         }
         let previous = index.tasks.get(local_task_id)?;
         let mut task = previous.clone();
+        if !matches(previous) {
+            return None;
+        }
         let before = MetadataSnapshot::capture(&task);
         updater(&mut task);
         task.local_task_id = new_local_task_id.to_owned();

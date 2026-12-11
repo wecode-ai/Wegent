@@ -119,7 +119,13 @@ fn workspace_task_lookup_tracks_moves_rekeys_and_persisted_changes() {
     let reopened = RuntimeWorkStore::new(index);
     assert_eq!(task_ids(&reopened, &new), ["task"]);
     let renamed = "renamed-\"task";
-    reopened.rekey_task("task", renamed, |_| {}).unwrap();
+    assert!(reopened
+        .rekey_task_when("task", renamed, |_| false, |_| panic!("stale generation"))
+        .is_none());
+    assert_eq!(task_ids(&reopened, &new), ["task"]);
+    reopened
+        .rekey_task_when("task", renamed, |_| true, |_| {})
+        .unwrap();
     assert_eq!(task_ids(&store, &new), [renamed]);
     reopened.delete_task(renamed).unwrap();
     assert!(task_ids(&store, &new).is_empty());
@@ -550,6 +556,44 @@ fn transactional_metadata_updates_advance_the_same_durable_snapshot_revision() {
         changed.runtime_handle["changeRequests"]
     );
     assert!(restarted.execution_state.is_none());
+}
+
+#[test]
+fn conditional_durable_update_skips_an_already_recorded_segment_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("index.json");
+    let store = RuntimeWorkStore::new(path.clone());
+    store.upsert_task(RuntimeTaskLink {
+        local_task_id: "task".into(),
+        thread_id: Some("first".into()),
+        ..Default::default()
+    });
+    let needs_boundary = |task: &RuntimeTaskLink| {
+        !crate::runtime_work::conversation_sessions::has_rollout_boundary(task)
+    };
+    let first = store
+        .try_update_task_when("task", needs_boundary, |task| {
+            task.runtime_handle[ROLLOUT_OBSERVATION] =
+                serde_json::json!({"threadId":"first","bytes":400});
+        })
+        .unwrap();
+    assert!(first.is_some());
+
+    let writes = store.write_attempts.load(Ordering::Relaxed);
+    let duplicate = store
+        .try_update_task_when("task", needs_boundary, |_| {
+            panic!("the conditional updater must only run on the first measurement")
+        })
+        .unwrap();
+    assert!(duplicate.is_none());
+    assert_eq!(store.write_attempts.load(Ordering::Relaxed), writes);
+    assert_eq!(
+        RuntimeWorkStore::new(path)
+            .get_task("task")
+            .unwrap()
+            .runtime_handle[ROLLOUT_OBSERVATION]["bytes"],
+        400
+    );
 }
 
 #[test]

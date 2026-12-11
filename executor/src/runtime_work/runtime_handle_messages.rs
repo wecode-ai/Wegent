@@ -423,6 +423,7 @@ pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(
     runtime_handle: &mut Value,
     client_user_message_id: &str,
     turn_id: &str,
+    native_thread: Option<&str>,
 ) {
     let client_user_message_id = client_user_message_id.trim();
     let turn_id = turn_id.trim();
@@ -438,6 +439,9 @@ pub(crate) fn bind_runtime_handle_user_message_presentation_to_turn(
             == Some(client_user_message_id)
     }) {
         presentation["turnId"] = json!(turn_id);
+        if let Some(thread) = native_thread {
+            presentation["sessionThreadId"] = json!(thread);
+        }
     } else {
         // A plain execution can have a send identity without a display overlay.
         // Retain only the explicit turn binding; this must not synthesize user text.
@@ -493,6 +497,7 @@ mod tests {
             &mut handle,
             "client-user",
             "native-turn",
+            None,
         );
         assert_eq!(
             handle["userMessagePresentations"][0]["clientUserMessageId"],

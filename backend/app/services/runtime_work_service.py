@@ -4247,6 +4247,7 @@ def _runtime_transcript_payload(
     for name, alias in (
         ("refresh", "refresh"),
         ("navigation_only", "navigationOnly"),
+        ("interaction_history_only", "interactionHistoryOnly"),
         ("reconcile_client_user_message_ids", "reconcileClientUserMessageIds"),
         ("transcript_protocol_version", "transcriptProtocolVersion"),
     ):

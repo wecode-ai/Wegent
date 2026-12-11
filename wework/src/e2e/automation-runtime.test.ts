@@ -927,15 +927,29 @@ describe('Electron desktop E2E automation', () => {
     async kind => {
       const root = document.createElement('div')
       root.dataset.testid = 'metrics-sampling-root'
+      const surface = document.createElement('div')
+      surface.dataset.testid = 'metrics-sampling-surface'
+      Object.defineProperty(surface, 'getAnimations', { value: () => [] })
+      root.append(surface)
       document.body.append(root)
       const commands =
         kind === 'element'
           ? [
-              { id: 'start-metrics', action: 'startElementMetricsSampling', value: '10000' },
+              {
+                id: 'start-metrics',
+                action: 'startElementMetricsSampling',
+                value: '10000',
+                target: '[data-testid="metrics-sampling-surface"]',
+              },
               {
                 id: 'recent-widths',
                 action: 'getElementMetricsSample',
                 value: 'recentWidths',
+              },
+              {
+                id: 'motion-progress',
+                action: 'getElementMetricsSample',
+                value: 'motionProgress',
               },
               { id: 'stop-metrics', action: 'stopElementMetricsSampling' },
             ]
@@ -969,7 +983,7 @@ describe('Electron desktop E2E automation', () => {
       })
       void runDesktopControlClient('http://127.0.0.1:43111', 'main')
       try {
-        await vi.waitFor(() => expect(results).toHaveLength(kind === 'element' ? 3 : 2))
+        await vi.waitFor(() => expect(results).toHaveLength(kind === 'element' ? 4 : 2))
         expect(results.every(result => result.ok)).toBe(true)
         const sample = JSON.parse(results.at(-1)!.value!)
         expect(sample.done).toBe(true)
@@ -985,6 +999,14 @@ describe('Electron desktop E2E automation', () => {
             Array(status.recentWidths.length).fill(sample.frames[0].clientWidth)
           )
           expect(status).not.toHaveProperty('frames')
+          const progress = JSON.parse(results[2].value!)
+          expect(progress).toEqual({
+            done: false,
+            first: sample.frames[0].elements,
+            last: sample.frames[0].elements,
+          })
+          expect(progress.first[0].testId).toBe('metrics-sampling-surface')
+          expect(sample.startedAt).toBeGreaterThanOrEqual(0)
           expect(sample.expired).toBe(false)
         }
       } finally {

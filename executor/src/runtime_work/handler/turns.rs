@@ -2907,6 +2907,33 @@ impl RuntimeWorkRpcHandler {
                 return None;
             }
         }
+        if let Some(expected) = turn
+            .request
+            .extra
+            .remove(super::conversation_sessions::AUTOMATIC_SEGMENT_FROM)
+        {
+            let still_eligible = self
+                .store
+                .read_task(&turn.local_task_id, |link| {
+                    link.thread_id.as_deref() == expected.as_str()
+                        && link.interaction_status.is_none()
+                        && link.goal_status.as_deref() != Some("active")
+                        && !super::stand_in_subagents::has_pending_native_children(link)
+                        && link.status != "archived"
+                })
+                .unwrap_or(false);
+            if !still_eligible {
+                turn.request.new_session = false;
+                if let Some(context) = turn
+                    .request
+                    .extra
+                    .get_mut("additionalContext")
+                    .and_then(Value::as_object_mut)
+                {
+                    context.remove(super::conversation_sessions::SEGMENT_CONTEXT);
+                }
+            }
+        }
         if let Some(payload) = turn.send_payload.as_ref() {
             if !turn.request.new_session {
                 if let Some(link) = self
@@ -3485,26 +3512,27 @@ impl RuntimeWorkRpcHandler {
             Ok(turn) => {
                 let status = settlement.status;
                 let thread_id = turn.thread_id.clone();
-                let finished = if active_turn.is_none()
-                    && request
-                        .extra
-                        .contains_key(command_journal::INTERRUPTED_TURN)
-                {
-                    // A terminal native turn found during recovery produces no new lifecycle events.
-                    self.finish_recovered_local_task(
-                        local_task_id,
-                        execution_id,
-                        Some(thread_id.clone()),
-                        status,
-                    )
-                } else {
-                    self.finish_local_task(
-                        local_task_id,
-                        execution_id,
-                        Some(thread_id.clone()),
-                        status,
-                    )
-                };
+                let interrupted_turn = request
+                    .extra
+                    .get(command_journal::INTERRUPTED_TURN)
+                    .and_then(Value::as_str);
+                let parent_outcome = active_turn
+                    .map(|turn| turn.turn_id.as_str())
+                    .or(interrupted_turn)
+                    .map(|turn_id| {
+                        (
+                            turn_id,
+                            matches!(&turn.outcome, ExecutionOutcome::Completed { .. }),
+                        )
+                    });
+                let finished = self.finish_codex_local_task(
+                    local_task_id,
+                    execution_id,
+                    thread_id.clone(),
+                    status,
+                    active_turn.is_none() && interrupted_turn.is_some(),
+                    parent_outcome,
+                );
                 if !finished {
                     log_executor_event(
                         "runtime work terminal result ignored for stale execution",
@@ -3519,6 +3547,8 @@ impl RuntimeWorkRpcHandler {
                 if turn.goal_status_observed {
                     self.observe_runtime_task_goal_status(local_task_id, turn.goal_status.clone());
                 }
+                // Failed and interrupted native turns can still grow the rollout.
+                self.observe_conversation_rollout(local_task_id, &thread_id, &event_request);
                 self.register_thread_event_route(
                     &thread_id,
                     local_task_id.to_owned(),
@@ -3635,6 +3665,13 @@ impl RuntimeWorkRpcHandler {
                         ],
                     );
                     return;
+                }
+                if let Some(turn) = active_turn {
+                    self.observe_conversation_rollout(
+                        local_task_id,
+                        &turn.thread_id,
+                        &event_request,
+                    );
                 }
                 self.mark_thread_event_routes_idle_for_local_task(local_task_id);
                 let failure_info = error_info(None, Some(&error));

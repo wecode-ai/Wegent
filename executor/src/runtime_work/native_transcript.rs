@@ -80,6 +80,8 @@ struct NativeTranscriptManifest {
     base_sequence: u64,
     format: String,
     source_thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    history_pruned_through: Option<i64>,
     source_workspace_path: String,
     rollout_start: u64,
     rollout_end: u64,
@@ -99,6 +101,7 @@ pub(crate) struct ExportRequest {
     pub sequence: u64,
     pub base_sequence: u64,
     pub rollout_start: u64,
+    pub history_pruned_through: Option<i64>,
     pub snapshot: bool,
     pub encryption_key: String,
 }
@@ -134,6 +137,7 @@ pub(crate) struct RestoredTranscript {
     pub thread_id: String,
     pub sequence: u64,
     pub rollout_end: u64,
+    pub history_pruned_through: Option<i64>,
 }
 
 pub(crate) struct StagedTranscriptRestore {
@@ -219,6 +223,7 @@ pub(crate) fn export_segment(
         base_sequence: request.base_sequence,
         format: format.clone(),
         source_thread_id: request.thread_id,
+        history_pruned_through: request.history_pruned_through,
         source_workspace_path: request.workspace_path.to_string_lossy().into_owned(),
         rollout_start,
         rollout_end,
@@ -297,10 +302,20 @@ pub(crate) fn export_segment(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn stage_restore_segments(
     transcript_id: &str,
     segments: &[RestoreSegment],
     encryption_key: &str,
+) -> Result<StagedTranscriptRestore, String> {
+    stage_restore_segments_after(transcript_id, segments, encryption_key, None)
+}
+
+pub(crate) fn stage_restore_segments_after(
+    transcript_id: &str,
+    segments: &[RestoreSegment],
+    encryption_key: &str,
+    minimum_history_watermark: Option<i64>,
 ) -> Result<StagedTranscriptRestore, String> {
     if segments.is_empty() {
         return Err("native transcript restore requires at least one segment".to_owned());
@@ -314,7 +329,7 @@ pub(crate) fn stage_restore_segments(
     let ordered = &ordered[snapshot_index..];
     let first_sequence = ordered[0].sequence;
     let mut rollout = Vec::new();
-    let mut final_manifest = None;
+    let mut final_manifest: Option<NativeTranscriptManifest> = None;
     let staging_root = executor_home()
         .join("runtime-work")
         .join("transcript-restore")
@@ -372,6 +387,14 @@ pub(crate) fn stage_restore_segments(
         if manifest.format.contains("snapshot") {
             rollout = segment_rollout;
         } else {
+            if final_manifest.as_ref().is_some_and(|previous| {
+                manifest.source_thread_id != previous.source_thread_id
+                    || manifest.history_pruned_through != previous.history_pruned_through
+            }) {
+                return Err(
+                    "a different native conversation segment requires a full snapshot".into(),
+                );
+            }
             if manifest.rollout_start != rollout.len() as u64 {
                 return Err("native transcript rollout delta is not contiguous".to_owned());
             }
@@ -390,8 +413,12 @@ pub(crate) fn stage_restore_segments(
         final_manifest = Some(manifest);
     }
     validate_jsonl(&rollout)?;
+    let manifest = final_manifest.expect("segments are non-empty");
+    if manifest.history_pruned_through < minimum_history_watermark {
+        return Err("transcript snapshot predates conversation history retention".into());
+    }
     Ok(StagedTranscriptRestore {
-        manifest: final_manifest.expect("segments are non-empty"),
+        manifest,
         workspace: staging_workspace,
         rollout,
         _staging: staging_guard,
@@ -503,8 +530,11 @@ fn install_staged_restore(
         thread_id,
         sequence: manifest.sequence,
         rollout_end: rewritten_rollout_end,
+        history_pruned_through: manifest.history_pruned_through,
     })
 }
+
+pub(super) const SUPERSEDED_TRANSCRIPT_RESTORES: &str = "supersededTranscriptRestores";
 
 pub(crate) fn remove_restored_transcript(
     workspace_path: &Path,
@@ -523,7 +553,10 @@ fn remove_restored_transcript_at(
     }
     let mut connection = Connection::open(&target.state_path)
         .map_err(|error| format!("failed to open Codex state database: {error}"))?;
-    let thread = connection
+    let transaction = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| format!("failed to begin restored Codex thread cleanup: {error}"))?;
+    let thread = transaction
         .query_row(
             "SELECT rollout_path, cwd FROM threads WHERE id = ?",
             params![thread_id],
@@ -547,9 +580,10 @@ fn remove_restored_transcript_at(
         }
         None => None,
     };
-    let transaction = connection
-        .transaction()
-        .map_err(|error| format!("failed to begin restored Codex thread cleanup: {error}"))?;
+    if let Some(rollout_path) = rollout_path {
+        remove_restore_artifact(&rollout_path)?;
+    }
+    remove_restore_artifact(workspace_path)?;
     transaction
         .execute(
             "DELETE FROM thread_dynamic_tools WHERE thread_id = ?",
@@ -562,10 +596,6 @@ fn remove_restored_transcript_at(
     transaction
         .commit()
         .map_err(|error| format!("failed to commit restored Codex thread cleanup: {error}"))?;
-    if let Some(rollout_path) = rollout_path {
-        remove_restore_artifact(&rollout_path)?;
-    }
-    remove_restore_artifact(workspace_path)?;
     Ok(true)
 }
 
@@ -1363,10 +1393,6 @@ fn unused_workspace_path(root: &Path, transcript_id: &str) -> PathBuf {
             }
         })
         .collect::<String>();
-    let preferred = root.join(&safe_id);
-    if !preferred.exists() {
-        return preferred;
-    }
     root.join(format!("{safe_id}-{}", Uuid::new_v4()))
 }
 
@@ -1632,6 +1658,7 @@ mod tests {
                 sequence: 1,
                 base_sequence: 0,
                 rollout_start: 0,
+                history_pruned_through: Some(200),
                 snapshot: true,
                 encryption_key: BASE64.encode([7_u8; 32]),
             },
@@ -1650,6 +1677,7 @@ mod tests {
                 sequence: 1,
                 base_sequence: 0,
                 rollout_start: 0,
+                history_pruned_through: Some(200),
                 snapshot: true,
                 encryption_key: BASE64.encode([7_u8; 32]),
             },
@@ -1686,6 +1714,7 @@ mod tests {
                 sequence: 2,
                 base_sequence: 1,
                 rollout_start: snapshot.rollout_end,
+                history_pruned_through: Some(200),
                 snapshot: false,
                 encryption_key: BASE64.encode([7_u8; 32]),
             },
@@ -1707,7 +1736,16 @@ mod tests {
             },
         ];
         let encryption_key = BASE64.encode([7_u8; 32]);
-        let staged = stage_restore_segments("transcript-1", &segments, &encryption_key).unwrap();
+        assert!(stage_restore_segments_after(
+            "transcript-1",
+            &segments,
+            &encryption_key,
+            Some(201)
+        )
+        .is_err());
+        let staged =
+            stage_restore_segments_after("transcript-1", &segments, &encryption_key, Some(200))
+                .unwrap();
         let staging_workspace = staged.workspace.clone();
         assert!(staging_workspace.is_dir());
         assert!(!super::super::restored_workspaces::root().exists());
@@ -1760,6 +1798,7 @@ mod tests {
             sequence: 1,
             base_sequence: 0,
             rollout_start: 0,
+            history_pruned_through: None,
             snapshot: true,
             encryption_key: encryption_key.clone(),
         };
@@ -1875,6 +1914,7 @@ mod tests {
                 sequence: 3,
                 base_sequence: 2,
                 rollout_start: restored.rollout_end,
+                history_pruned_through: Some(200),
                 snapshot: false,
                 encryption_key: BASE64.encode([7_u8; 32]),
             },
@@ -1882,6 +1922,37 @@ mod tests {
         )
         .expect("restored rollout cursor should permit the next delta");
         cleanup(&continued.path);
+        connection
+            .execute(
+                "UPDATE threads SET cwd = ? WHERE id = ?",
+                params![workspace.to_string_lossy(), restored.thread_id],
+            )
+            .unwrap();
+        assert!(remove_restored_transcript(&restored.workspace_path, &restored.thread_id).unwrap());
+        assert!(restored.workspace_path.exists());
+        assert!(rollout_path.exists());
+        connection
+            .execute(
+                "UPDATE threads SET cwd = ? WHERE id = ?",
+                params![
+                    restored.workspace_path.to_string_lossy(),
+                    restored.thread_id
+                ],
+            )
+            .unwrap();
+        fs::remove_file(&rollout_path).unwrap();
+        fs::create_dir(&rollout_path).unwrap();
+        assert!(remove_restored_transcript(&restored.workspace_path, &restored.thread_id).is_err());
+        assert!(restored.workspace_path.exists());
+        let retry_path: String = connection
+            .query_row(
+                "SELECT rollout_path FROM threads WHERE id = ?",
+                params![restored.thread_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(Path::new(&retry_path), rollout_path);
+        fs::remove_dir(&rollout_path).unwrap();
         assert!(remove_restored_transcript(&restored.workspace_path, &restored.thread_id).unwrap());
         assert!(!restored.workspace_path.exists());
         assert!(!rollout_path.exists());

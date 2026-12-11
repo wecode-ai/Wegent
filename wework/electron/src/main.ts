@@ -2000,6 +2000,7 @@ async function confirmRunningRelease(): Promise<void> {
   } else if (process.env.WEWORK_ACTIVE_RELEASE_ID) {
     await releaseStore.confirm(process.env.WEWORK_ACTIVE_RELEASE_ID)
   }
+  void appUpdates.maintainRollbackSnapshots()
 }
 
 async function reportStartupNotices(): Promise<void> {

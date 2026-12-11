@@ -165,6 +165,9 @@ class RuntimeTranscriptRequest(RuntimeSessionReadRequest):
     )
     refresh: Optional[bool] = None
     navigation_only: Optional[bool] = Field(default=None, alias="navigationOnly")
+    interaction_history_only: Optional[bool] = Field(
+        default=None, alias="interactionHistoryOnly"
+    )
     reconcile_client_user_message_ids: Optional[list[str]] = Field(
         default=None, alias="reconcileClientUserMessageIds"
     )

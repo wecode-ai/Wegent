@@ -145,6 +145,15 @@ impl RuntimeWorkStore {
         select_tasks: impl FnOnce(&RuntimeWorkIndex) -> Vec<String>,
         change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
     ) -> io::Result<()> {
+        self.change_index_when(|_| true, select_tasks, change)
+    }
+
+    pub(super) fn change_index_when(
+        &self,
+        matches: impl FnOnce(&RuntimeWorkIndex) -> bool,
+        select_tasks: impl FnOnce(&RuntimeWorkIndex) -> Vec<String>,
+        change: impl FnOnce(&mut RuntimeWorkIndex) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let _guard = self
             .write_lock
             .lock()
@@ -154,6 +163,9 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        if !matches(&current) {
+            return Ok(());
+        }
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }

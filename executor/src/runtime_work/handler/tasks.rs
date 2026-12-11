@@ -652,6 +652,16 @@ impl RuntimeWorkRpcHandler {
         let mut request = execution_request(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
         apply_runtime_payload_metadata(&mut request, &payload);
+        if is_codex_runtime(&runtime)
+            && !request.ephemeral
+            && request
+                .extra
+                .get("origin")
+                .is_some_and(super::super::conversation_sessions::is_identity_origin)
+            && self.assistant_history_over_capacity()
+        {
+            return Err(super::segment_retention::assistant_history_capacity_error());
+        }
         if payload["origin"]["dispatchRole"] == "member" {
             request.system_prompt =
                 crate::task_runtime::collaboration_member_system_prompt(&request.system_prompt);
@@ -1358,6 +1368,7 @@ impl RuntimeWorkRpcHandler {
                     &mut link.runtime_handle,
                     client_user_message_id,
                     turn_id,
+                    link.thread_id.as_deref(),
                 );
             }
         });
@@ -2302,11 +2313,67 @@ impl RuntimeWorkRpcHandler {
                 .await?;
             self.refresh_stand_in_confirmation(&local_task_id, &mut request)?;
         }
-        // A prepared local request defaults to a new native session, while a
-        // continuation must resume its thread. Only the Backend's explicit
-        // unproven-session fallback or a user-selected boundary starts fresh.
+        let identity_history_over_capacity = existing_link
+            .as_ref()
+            .is_some_and(super::super::conversation_sessions::is_identity_conversation)
+            && self.assistant_history_over_capacity();
+        let rotate_from = if start_new_session || reply_input || from_event {
+            None
+        } else {
+            existing_link
+                .as_ref()
+                .filter(|link| {
+                    identity_history_over_capacity
+                        || super::super::conversation_sessions::has_rollout_boundary(link)
+                })
+                .and_then(|_| self.local_task_link(&local_task_id))
+                .and_then(|link| {
+                    self.automatic_segment_boundary(&link, &payload, identity_history_over_capacity)
+                })
+        };
+        if identity_history_over_capacity
+            && rotate_from.is_none()
+            && !start_new_session
+            && !reply_input
+            && !from_event
+        {
+            return Err(super::segment_retention::assistant_history_capacity_error());
+        }
+        // Both explicit and size-triggered boundaries reuse native session start.
         let backend_fallback = request.legacy_session_fallback;
-        request.new_session = start_new_session || backend_fallback;
+        request.new_session = start_new_session || rotate_from.is_some() || backend_fallback;
+        request
+            .extra
+            .remove(super::conversation_sessions::AUTOMATIC_SEGMENT_FROM);
+        if let Some(context) = request
+            .extra
+            .get_mut("additionalContext")
+            .and_then(Value::as_object_mut)
+        {
+            context.remove(super::conversation_sessions::SEGMENT_CONTEXT);
+        }
+        if let Some(previous_thread) = rotate_from {
+            request.extra.insert(
+                super::conversation_sessions::AUTOMATIC_SEGMENT_FROM.into(),
+                json!(previous_thread),
+            );
+            let additional = request
+                .extra
+                .entry("additionalContext")
+                .or_insert_with(|| json!({}));
+            if let Some(entries) = additional.as_object_mut() {
+                entries.insert(
+                    super::conversation_sessions::SEGMENT_CONTEXT.into(),
+                    json!({
+                        "kind":"application",
+                        "value":format!(
+                            "This is a new execution segment of the same Wework conversation (task {}). The previous thread is {}. When the user continues earlier work, look up that task's previous messages with the authorized conversation history tools. Reuse the original work task and its authorized scope.",
+                            local_task_id, previous_thread,
+                        ),
+                    }),
+                );
+            }
+        }
         let start_fresh_native_session = request.new_session;
         log_executor_event(
             "runtime continuation session selected",

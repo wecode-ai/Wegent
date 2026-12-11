@@ -331,6 +331,7 @@ interface ElementMetricsSamplePoint {
 interface ElementMetricsSample {
   done: boolean
   frames: ElementMetricsSamplePoint[]
+  startedAt?: number
   stop: () => void
 }
 
@@ -3404,7 +3405,6 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         : initialElements[0]
       if (!initialElement) throw new Error(`Unable to find selector "${command.selector}"`)
       activeElementMetricsSample?.stop()
-      let startedAt: number | undefined
       let animationFrame = 0
       const sampleElements = command.target
         ? createElementFrameSampler(initialElement, command.target)
@@ -3420,7 +3420,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         if (animationFrame) window.cancelAnimationFrame(animationFrame)
       }
       const captureFrame = (time: number) => {
-        startedAt ??= time
+        sample.startedAt ??= time
         const element = initialElement
         const rect = element?.getBoundingClientRect()
         const testIds = element
@@ -3439,12 +3439,12 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           label: element?.dataset.weworkBrowserWebview ?? null,
           left: rect?.left ?? 0,
           testIds,
-          time: time - startedAt,
+          time: time - sample.startedAt,
           top: rect?.top ?? 0,
           visibility: element ? window.getComputedStyle(element).visibility : '',
           width: rect?.width ?? 0,
         })
-        if (time - startedAt >= durationMs) {
+        if (time - sample.startedAt >= durationMs) {
           finish()
           return
         }
@@ -3473,12 +3473,20 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           recentWidths: sample.frames.slice(-2).map(frame => frame.clientWidth),
         })
       }
+      if (command.action === 'getElementMetricsSample' && command.value === 'motionProgress') {
+        return JSON.stringify({
+          done: sample.done,
+          first: sample.frames[0]?.elements,
+          last: sample.frames.at(-1)?.elements,
+        })
+      }
       const stopping = command.action === 'stopElementMetricsSampling'
       const expired = sample.done
       if (stopping) sample.stop()
       return JSON.stringify({
         done: sample.done,
         frames: sample.frames,
+        startedAt: sample.startedAt,
         ...(stopping ? { expired } : {}),
       })
     }

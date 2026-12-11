@@ -180,6 +180,29 @@ fn recovery_exit_settles_only_its_own_failed_turn() {
 }
 
 #[test]
+fn native_parent_completion_persists_paired_child_confirmation_before_rpc_settlement() {
+    let (handler, root, _) = setup("native-child-terminal-confirmation");
+    handler.store.update_task("task-1", |link| {
+        link.goal_status = None;
+        link.runtime_handle[crate::runtime_work::handler::NATIVE_CHILD_RESULTS] = json!({
+            "child": {"completion": {"thread": "thread-1", "parent_turn": "turn-1"}},
+            "unrelated": {"completion": {"thread": "thread-1", "parent_turn": "turn-2"}},
+        });
+    });
+    handler.route_codex_notification(notification("turn/started", "turn-1"));
+    handler.route_codex_notification(notification("turn/completed", "turn-1"));
+
+    let reopened = RuntimeWorkStore::new(handler.store.index_path().to_path_buf());
+    let link = reopened.get_task("task-1").unwrap();
+    assert_eq!(link.runtime_handle["lastTurnId"], "turn-1");
+    assert_eq!(
+        link.runtime_handle[crate::runtime_work::handler::NATIVE_CHILD_PARENT_OUTCOME],
+        json!({"threadId": "thread-1", "turnId": "turn-1", "succeeded": true})
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn rpc_results_do_not_repeat_native_terminal_events() {
     for (status, next_turn) in [
         ("completed", false),

@@ -168,6 +168,7 @@ impl RuntimeWorkRpcHandler {
                 full_content: false,
                 bounded_items: false,
                 prefer_rollout_history: false,
+                include_context_usage: false,
             },
         );
         #[cfg(test)]
@@ -584,6 +585,7 @@ impl RuntimeWorkRpcHandler {
         ]
         .iter()
         .any(|key| payload[*key] == true);
+        let interaction_history_only = payload["interactionHistoryOnly"] == true;
         let mut response = self.read_transcript(payload).await?;
         if presentation_read {
             if let Some(link) = self.store.get_task_summary(&task_id).filter(|link| {
@@ -607,6 +609,9 @@ impl RuntimeWorkRpcHandler {
             .flatten()
         {
             response["origin"] = origin;
+        }
+        if interaction_history_only {
+            project_interaction_history(&mut response);
         }
         if !versioned {
             return Ok(response);
@@ -730,9 +735,7 @@ impl RuntimeWorkRpcHandler {
             log_runtime_archive_link("runtime task transcript resolved link", link, false);
         }
         let codex_client = || match local_link.as_ref() {
-            Some(link) => self
-                .codex_app_server
-                .for_request(&runtime_event_request_from_link(link)),
+            Some(link) => self.conversation_history_client(link),
             None => Ok(self.codex_app_server.clone()),
         };
         let linked_session_id = local_link.as_ref().and_then(runtime_session_id_from_link);
@@ -1035,6 +1038,7 @@ impl RuntimeWorkRpcHandler {
                 full_content: include_full_content,
                 bounded_items: payload["transcriptProtocolVersion"] == 2,
                 prefer_rollout_history: local_link.as_ref().is_some_and(uses_rollout_history),
+                include_context_usage: payload["interactionHistoryOnly"] != true,
             },
         )
         .await;

@@ -681,6 +681,62 @@ fn transcript_navigation_response(
     })
 }
 
+/// Keep the history needed to discover questions and match their replies.
+fn project_interaction_history(response: &mut Value) {
+    fn interaction(block: &Value) -> bool {
+        block["render_payload"]["kind"] == "request_user_input"
+            || block["renderPayload"]["kind"] == "request_user_input"
+    }
+
+    fn keep_item(item: &Value) -> bool {
+        item["type"] == "user_message" || interaction(&item["block"])
+    }
+
+    if let Some(messages) = response.get_mut("messages").and_then(Value::as_array_mut) {
+        messages.retain_mut(|message| {
+            let Some(object) = message.as_object_mut() else {
+                return false;
+            };
+            object.remove("fileChanges");
+            let keep_items = object
+                .get_mut("runtimeItems")
+                .and_then(Value::as_array_mut)
+                .is_some_and(|items| {
+                    items.retain(keep_item);
+                    !items.is_empty()
+                });
+            if object.get("role").and_then(Value::as_str) == Some("user") {
+                return true;
+            }
+            let keep_blocks = object
+                .get_mut("blocks")
+                .and_then(Value::as_array_mut)
+                .is_some_and(|blocks| {
+                    blocks.retain(interaction);
+                    !blocks.is_empty()
+                });
+            keep_items || keep_blocks
+        });
+    }
+    for field in ["turns", "runtimeTurns"] {
+        if let Some(turns) = response.get_mut(field).and_then(Value::as_array_mut) {
+            for turn in turns {
+                if let Some(object) = turn.as_object_mut() {
+                    object.remove("fileChanges");
+                }
+                if let Some(items) = turn.get_mut("items").and_then(Value::as_array_mut) {
+                    items.retain(keep_item);
+                }
+            }
+        }
+    }
+    if let Some(response) = response.as_object_mut() {
+        for field in ["turnNavigation", "contextUsage"] {
+            response.remove(field);
+        }
+    }
+}
+
 fn project_conversation_context_messages(messages: &mut Vec<Value>) {
     const KEYS: &[&str] = &[
         "id",
@@ -922,7 +978,8 @@ fn cached_user_message(
         .and_then(Value::as_str)
         .or_else(|| payload.get("content").and_then(Value::as_str))
         .unwrap_or_default();
-    let attachments = normalized_attachments(payload.get("attachments"));
+    let created_at = now_ms();
+    let attachments = normalized_attachments(payload.get("attachments"), created_at);
     if content.trim().is_empty() && attachments.is_empty() {
         return None;
     }
@@ -935,14 +992,14 @@ fn cached_user_message(
             if !request.subtask_id.trim().is_empty() {
                 request.subtask_id.clone()
             } else {
-                now_ms().to_string()
+                created_at.to_string()
             }
         )),
     );
     message.insert("role".to_owned(), Value::String("user".to_owned()));
     message.insert("content".to_owned(), Value::String(content.to_owned()));
     message.insert("status".to_owned(), Value::String("done".to_owned()));
-    message.insert("createdAt".to_owned(), Value::Number(now_ms().into()));
+    message.insert("createdAt".to_owned(), Value::Number(created_at.into()));
     if let Some(client_user_message_id) = payload
         .get("clientUserMessageId")
         .or_else(|| payload.get("client_user_message_id"))
@@ -968,7 +1025,7 @@ fn cached_user_message(
     Some(Value::Object(message))
 }
 
-fn normalized_attachments(value: Option<&Value>) -> Vec<Value> {
+fn normalized_attachments(value: Option<&Value>, fallback_created_at: i64) -> Vec<Value> {
     value
         .and_then(Value::as_array)
         .into_iter()
@@ -1026,7 +1083,13 @@ fn normalized_attachments(value: Option<&Value>) -> Vec<Value> {
                 );
             }
             normalized.insert("status".to_owned(), Value::String("ready".to_owned()));
-            normalized.insert("created_at".to_owned(), Value::Number(now_ms().into()));
+            let created_at = ["created_at", "createdAt"]
+                .into_iter()
+                .filter_map(|key| object.get(key))
+                .find(|value| value.is_i64() || value.as_str().is_some_and(|text| !text.is_empty()))
+                .cloned()
+                .unwrap_or_else(|| json!(fallback_created_at));
+            normalized.insert("created_at".to_owned(), created_at);
             Some(Value::Object(normalized))
         })
         .collect()

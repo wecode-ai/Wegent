@@ -106,6 +106,10 @@ export function createTranscriptTarget(client) {
         taskId: turn.taskId,
         sequence: turn.cloudSequence,
         rolloutEnd: turn.rolloutEnd,
+        ...(turn.nativeThreadId ? { nativeThreadId: turn.nativeThreadId } : {}),
+        ...(turn.historyPrunedThrough != null
+          ? { historyPrunedThrough: turn.historyPrunedThrough }
+          : {}),
         ...(turn.parentTranscriptId ? { parentTranscriptId: turn.parentTranscriptId } : {}),
       })
     },
@@ -114,13 +118,14 @@ export function createTranscriptTarget(client) {
 
 export async function exportExecutorTranscript(client, turn, options = {}) {
   const summarized = options.summary
-    ? { ...turn, payload: options.summary }
+    ? { ...turn, payload: options.summary, nativeThreadId: options.nativeThreadId }
     : await readExecutorTurn(client, turn)
   const exported = await client.request(
     'runtime.tasks.transcript.export',
     {
       transcriptId: turn.transcriptId,
       taskId: turn.taskId,
+      ...(summarized.nativeThreadId ? { nativeThreadId: summarized.nativeThreadId } : {}),
       baseSequence: options.baseSequence,
       sequence: options.sequence,
       snapshot: options.snapshot === true,
@@ -148,7 +153,13 @@ export async function readExecutorTurn(client, turn) {
     const matched = turn.executorTurnId
       ? turns.find(candidate => candidate?.id === turn.executorTurnId)
       : null
-    if (matched) return { ...turn, payload: executorTurnPayload(matched) }
+    if (matched) {
+      return {
+        ...turn,
+        payload: executorTurnPayload(matched),
+        ...(transcript.sessionThreadId ? { nativeThreadId: transcript.sessionThreadId } : {}),
+      }
+    }
     const nextCursor =
       transcript?.hasMoreBefore && typeof transcript.beforeCursor === 'string'
         ? transcript.beforeCursor
