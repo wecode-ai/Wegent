@@ -425,7 +425,11 @@ impl RuntimeWorkRpcHandler {
                 "lastTurnId": last_turn_id,
             }),
         );
-        self.upsert_local_task(link);
+        let link = self
+            .store
+            .try_upsert_task(link)
+            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+        self.project_runtime_link_status(&link);
         let (transcript, setup_error) =
             match self.transcript(json!({ "taskId": local_task_id })).await {
                 Ok(transcript) => (Some(transcript), None),

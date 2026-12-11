@@ -263,7 +263,7 @@ pub(super) fn collect(
             return Ok(());
         }
     }
-    store.with_unreferenced_archive_ids(remaining, |available| {
+    let result = store.with_unreferenced_archive_ids(remaining, |available| {
         let mut delete = tx
             .prepare(&format!(
                 "DELETE FROM threads AS t WHERE id=?1 AND rollout_path=?2 AND {eligible}"
@@ -282,6 +282,10 @@ pub(super) fn collect(
         }
         drop(delete);
         tx.commit().map_err(io::Error::other)
-    })?;
-    Ok(())
+    });
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
