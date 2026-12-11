@@ -23,7 +23,11 @@ from app.core.cache import cache_manager
 from app.core.config import settings
 from app.core.distributed_lock import distributed_lock
 from app.models.user import User
-from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
+from app.schemas.connector import (
+    ConnectorAppUpdate,
+    ConnectorAppWrite,
+    ConnectorOAuthSessionCreateResponse,
+)
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
@@ -232,7 +236,7 @@ def _create_app(db: Session, user: User, provider: _Provider):
     return app
 
 
-async def _authorize(db: Session, user: User) -> None:
+async def _authorize(db: Session, user: User) -> ConnectorOAuthSessionCreateResponse:
     session = await ConnectorOAuthService.create_session(
         db, slug="loop-app", user_id=user.id
     )
@@ -247,6 +251,7 @@ async def _authorize(db: Session, user: User) -> None:
     await ConnectorOAuthService.complete_callback(
         db, code=callback["code"][0], state_token=callback["state"][0]
     )
+    return session
 
 
 @pytest.mark.asyncio
@@ -342,12 +347,24 @@ async def test_two_callbacks_reuse_their_registrations_and_refresh_with_original
     assert renewed.oauth_registration_id == original.oauth_registration_id
     assert provider.token_requests[-1]["client_id"] == "loop-client-1"
     monkeypatch.setattr(settings, "CONNECTOR_OAUTH_REDIRECT_URI", first_callback)
-    await _authorize(test_db, test_user)
+    session = await _authorize(test_db, test_user)
     assert list(provider.registrations.values()) == [first_callback, second_callback]
 
+    async def poll():
+        return await ConnectorOAuthService.poll_session(
+            test_db,
+            session_id=session.session_id,
+            poll_token=session.poll_token,
+            user_id=test_user.id,
+        )
+
+    assert (await poll()).connection.status == "connected"
     connector_app_service.update_app(
         test_db, app, ConnectorAppUpdate(clear_oauth_client=True)
     )
+    invalidated = await poll()
+    assert invalidated.status == "success"
+    assert invalidated.connection.status == "disconnected"
     assert await ConnectorOAuthService.refresh_connection(test_db, renewed) is None
     await _authorize(test_db, test_user)
     assert list(provider.registrations.values()) == [

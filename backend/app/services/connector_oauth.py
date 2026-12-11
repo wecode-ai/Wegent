@@ -467,11 +467,18 @@ class ConnectorOAuthService:
                 status="failed",
                 error=str(session.get("error") or "Connector authorization failed"),
             )
-        connection = connector_connection_service.get(
-            db,
-            slug=str(session["slug"]),
-            user_id=user_id,
-        )
+        slug = str(session["slug"])
+        if session.get("oauth") == "dynamic":
+            app = ConnectorAppService.get_app_by_slug(db, slug, refresh_snapshot=True)
+            connection = (
+                registrations.current_grant(db, app, user_id)
+                if app is not None and app.id == session["app_id"]
+                else None
+            )
+        else:
+            connection = connector_connection_service.get(
+                db, slug=slug, user_id=user_id
+            )
         return ConnectorOAuthSessionPollResponse(
             status="success",
             connection=connector_connection_service.response(connection),
