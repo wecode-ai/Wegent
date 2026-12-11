@@ -12,7 +12,6 @@ export async function verifyStandInGroupCatchUp({
   root,
   userId,
   providerId,
-  primaryTaskId,
   readModelGap,
   modelTimeoutMs,
 }) {
@@ -180,13 +179,17 @@ export async function verifyStandInGroupCatchUp({
   )
   assert.deepEqual(readModelGap(), gaps)
   await storyUntil(
-    () => rpc('runtime.tasks.transcript', { taskId: primaryTaskId, limit: 100 }),
+    () =>
+      rpc('runtime.tasks.transcript', {
+        taskId: `stand-in-chat-${userId}-role-${roleId}`,
+        limit: 100,
+      }),
     value =>
       value.messages?.some(
         message =>
           message.role === 'assistant' && message.content?.includes(`任务 ${taskId}（done）：`)
       ),
     modelTimeoutMs,
-    'The primary assistant must report the recovered group task before its authorization is restored'
+    'The owning role must report the recovered group task before its authorization is restored'
   )
 }
