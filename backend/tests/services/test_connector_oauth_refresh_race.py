@@ -159,9 +159,19 @@ async def test_dynamic_refresh_shares_one_exchange_between_sessions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("disabled", [False, True])
-async def test_lease_wait_checks_app_before_reusing_reauthorization(
-    test_db: Session, test_user: User, monkeypatch: pytest.MonkeyPatch, disabled: bool
+@pytest.mark.parametrize(
+    "app_update",
+    [
+        None,
+        ConnectorAppUpdate(enabled=False),
+        ConnectorAppUpdate(clear_oauth_client=True),
+    ],
+)
+async def test_lease_wait_validates_binding_before_reusing_reauthorization(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    app_update: ConnectorAppUpdate | None,
 ) -> None:
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
@@ -179,14 +189,14 @@ async def test_lease_wait_checks_app_before_reusing_reauthorization(
             expires_at=None,
             oauth_registration_id=stale.oauth_registration_id,
         )
-        if disabled:
+        if app_update is not None:
             app = connector_app_service.get_app_by_slug(db, SLUG)
-            connector_app_service.update_app(db, app, ConnectorAppUpdate(enabled=False))
+            connector_app_service.update_app(db, app, app_update)
         return "pending", None
 
     monkeypatch.setattr(connector_refresh_lease, "claim", pending)
     current = await ConnectorOAuthService.refresh_connection(test_db, stale)
-    if disabled:
+    if app_update is not None:
         assert current is None
         return
     assert current is not None
@@ -549,6 +559,7 @@ def _rate_limit_error(
         (307, "https://other.example.test/replacement", 1, False),
         (307, "https://race.example.test:9443/replacement", 1, False),
         (307, "/token", 4, False),
+        (307, "/unavailable", 2, False),
     ],
 )
 async def test_dynamic_refresh_follows_only_bounded_same_origin_post_redirects(
@@ -566,6 +577,8 @@ async def test_dynamic_refresh_follows_only_bounded_same_origin_post_redirects(
 
     def handle(request: httpx.Request) -> httpx.Response:
         requests.append(request)
+        if request.url.path == "/unavailable":
+            raise httpx.ConnectError("replacement refused connection", request=request)
         if request.url.path == "/token":
             return httpx.Response(
                 status_code,
@@ -591,7 +604,9 @@ async def test_dynamic_refresh_follows_only_bounded_same_origin_post_redirects(
         assert parse_qs(request.content.decode())["refresh_token"] == ["R0"]
     current = _current(test_db, test_user)
     assert current.refresh_token() == ("R1" if renewed else "R0")
-    assert "oauthRefreshOwner" not in current.row.json["spec"]
+    assert ("oauthRefreshOwner" in current.row.json["spec"]) == (
+        location == "/unavailable"
+    )
 
 
 @pytest.mark.asyncio

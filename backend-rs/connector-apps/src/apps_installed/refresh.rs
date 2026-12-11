@@ -15,6 +15,7 @@
 //! configuration fault rather than a rejected grant.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -609,8 +610,10 @@ async fn send_token_request(
 ) -> Result<Response, &'static str> {
     use brz_http::reqwest::redirect::Policy;
 
+    let followed = Arc::new(AtomicBool::new(false));
     let policy = if dynamic {
-        Policy::custom(|attempt| {
+        let followed = Arc::clone(&followed);
+        Policy::custom(move |attempt| {
             let url = attempt.url();
             if matches!(
                 attempt.status(),
@@ -623,6 +626,7 @@ async fn send_token_request(
                 && url.username().is_empty()
                 && url.password().is_none()
             {
+                followed.store(true, Ordering::Relaxed);
                 attempt.follow()
             } else {
                 attempt.stop()
@@ -647,7 +651,8 @@ async fn send_token_request(
         .build()
         .map_err(|_| "build_request")?;
     client.as_reqwest().execute(request).await.map_err(|error| {
-        if error.is_connect() {
+        // Only the initial connection can fail before any POST reaches the provider.
+        if error.is_connect() && !followed.load(Ordering::Relaxed) {
             "connect"
         } else if error.is_timeout() {
             "request_timeout"

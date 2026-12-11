@@ -91,7 +91,13 @@ async def _dynamic_token_response(
         data=data,
     )
     for hop in range(4):
-        response = await client.send(request, stream=True, follow_redirects=False)
+        try:
+            response = await client.send(request, stream=True, follow_redirects=False)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            if hop:
+                # The provider already received the original POST.
+                raise _UncertainRefresh() from None
+            raise
         try:
             redirected = response.next_request
             if (
@@ -715,21 +721,12 @@ class ConnectorOAuthService:
         if owner is None:
             for delay in (0.15, 0.3, 0.55):
                 await asyncio.sleep(delay)
-                current = connector_connection_service.get(
-                    db,
-                    slug=connection.slug,
-                    user_id=connection.user_id,
-                    refresh_snapshot=True,
-                )
+                current = registrations.current_grant(db, app, connection.user_id)
                 db.rollback()
                 if current is None:
                     return None
                 if connector_connection_service.response(current).status == "connected":
-                    current_app = ConnectorAppService.get_app_by_slug(
-                        db, connection.slug, refresh_snapshot=True
-                    )
-                    db.rollback()
-                    return current if current_app and current_app.enabled else None
+                    return current
                 if not current.refresh_token_encrypted:
                     return None
             return None

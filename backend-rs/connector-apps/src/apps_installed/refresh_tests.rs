@@ -169,6 +169,35 @@ async fn dynamic_token_redirect_keeps_the_post_and_uses_the_same_origin() {
 }
 
 #[tokio::test]
+async fn connect_failure_after_following_redirect_leaves_rotation_uncertain() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/token", listener.local_addr().unwrap());
+    let provider = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !String::from_utf8_lossy(&request).contains("refresh_token=fixture") {
+            assert!(stream.read_buf(&mut request).await.unwrap() > 0);
+        }
+        drop(listener);
+        stream
+            .write_all(b"HTTP/1.1 307 Temporary Redirect\r\nlocation: /replacement\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await
+            .unwrap();
+    };
+    let form = &[("refresh_token", "fixture")];
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(request_tokens("documents", &endpoint, form), provider)
+    })
+    .await
+    .expect("the redirect target should refuse the second connection");
+    assert!(matches!(result, Err(RefreshError::ProviderUncertain(_))));
+    assert!(matches!(
+        request_tokens("documents", &endpoint, form).await,
+        Err(RefreshError::Provider(stage)) if stage == "connect"
+    ));
+}
+
+#[tokio::test]
 async fn oversized_chunked_oauth_errors_keep_the_grant() {
     let body = format!(
         "{{\"error\":\"invalid_grant\"}}{}",
