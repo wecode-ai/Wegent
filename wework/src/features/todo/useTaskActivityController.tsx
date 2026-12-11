@@ -84,10 +84,34 @@ import {
   type ActivityExecutionDetail,
   type TaskCardQueuedReply,
 } from './taskActivityTypes'
-import { indexIssueDiscussion, type DiscussionMode } from './issueDiscussionIndex'
+import {
+  indexIssueDiscussion,
+  projectDiscussionRows,
+  type DiscussionMode,
+} from './issueDiscussionIndex'
 
 const EMPTY_ACTIVITY_ENTRIES: ReturnType<typeof issueActivityTimeline> = []
 const EMPTY_COMMENT_CARDS: IssueActivityThreadModel<ProjectChatMessage>[] = []
+const EMPTY_PROJECT_MEMBERS: NonNullable<TaskActivityViewProps['projectMembers']> = []
+
+function projectThreadMessages(messages: ProjectChatMessage[], taskId: string, cloud: boolean) {
+  return messages
+    .filter(message => message.taskId === taskId)
+    .map(message =>
+      cloud && message.traceState !== 'available' && message.runtimeAddress
+        ? { ...message, runtimeAddress: null }
+        : message
+    )
+}
+
+function discussionTimelineForCards(cards: IssueActivityThreadModel<ProjectChatMessage>[]) {
+  return issueActivityTimeline({
+    cards,
+    enabled: true,
+    statusHistory: [],
+    assignmentHistory: [],
+  })
+}
 
 export function useTaskActivityController({
   commentActions,
@@ -107,7 +131,7 @@ export function useTaskActivityController({
   deviceNamesById,
   taskBindings = [],
   statusHistory = EMPTY_STATUS_HISTORY,
-  projectMembers = [],
+  projectMembers = EMPTY_PROJECT_MEMBERS,
   issueTimeline = false,
   onOpenTask,
   onOpenRuntimeTask,
@@ -248,6 +272,8 @@ export function useTaskActivityController({
   )
   const {
     messages,
+    discussionStructureMessages,
+    discussionOrderMessages,
     projectChatAgents,
     chatCurrentUserId,
     loading,
@@ -346,25 +372,59 @@ export function useTaskActivityController({
       selectedModelOptions,
     ]
   )
+  const separateHistory = linear && issueTimeline
+  const cloudProject = projectLocation === 'cloud'
+  const structuralMessages = useMemo(
+    () =>
+      separateHistory
+        ? projectThreadMessages(discussionStructureMessages, task.id, cloudProject)
+        : [],
+    [discussionStructureMessages, task.id, cloudProject, separateHistory]
+  )
+  const structuralCards = useMemo(
+    () => (separateHistory ? groupIssueTimelineThreads(structuralMessages) : EMPTY_COMMENT_CARDS),
+    [structuralMessages, separateHistory]
+  )
+  const orderedMessages = useMemo(
+    () =>
+      !separateHistory
+        ? []
+        : discussionOrderMessages === discussionStructureMessages
+          ? structuralMessages
+          : projectThreadMessages(discussionOrderMessages, task.id, cloudProject),
+    [
+      discussionOrderMessages,
+      discussionStructureMessages,
+      structuralMessages,
+      task.id,
+      cloudProject,
+      separateHistory,
+    ]
+  )
+  const orderCards = useMemo(
+    () =>
+      !separateHistory
+        ? EMPTY_COMMENT_CARDS
+        : orderedMessages === structuralMessages
+          ? structuralCards
+          : groupIssueTimelineThreads(orderedMessages),
+    [orderedMessages, structuralMessages, structuralCards, separateHistory]
+  )
   const threadMessages = useMemo(
     () =>
-      messages
-        .filter(message => message.taskId === task.id)
-        .map(message =>
-          projectLocation === 'cloud' &&
-          message.traceState !== 'available' &&
-          message.runtimeAddress
-            ? { ...message, runtimeAddress: null }
-            : message
-        ),
-    [messages, projectLocation, task.id]
+      separateHistory && messages === discussionOrderMessages
+        ? orderedMessages
+        : projectThreadMessages(messages, task.id, cloudProject),
+    [messages, task.id, cloudProject, separateHistory, discussionOrderMessages, orderedMessages]
   )
   const commentCards = useMemo<IssueActivityThreadModel<ProjectChatMessage>[]>(
     () =>
-      issueTimeline
-        ? groupIssueTimelineThreads(threadMessages)
-        : groupIssueActivityThreads(threadMessages),
-    [issueTimeline, threadMessages]
+      separateHistory && threadMessages === orderedMessages
+        ? orderCards
+        : issueTimeline
+          ? groupIssueTimelineThreads(threadMessages)
+          : groupIssueActivityThreads(threadMessages),
+    [issueTimeline, threadMessages, separateHistory, orderedMessages, orderCards]
   )
   const {
     text: newCommentDraft,
@@ -449,15 +509,16 @@ export function useTaskActivityController({
   const executionBinding = useActivityExecutionBinding(messages, executionDetail?.messageId)
   const compact = rail || linear
   const visibleContentRevision = task.content_revision ?? task.version
+  const sequenceMessages = separateHistory ? structuralMessages : threadMessages
   const latestThreadSequence = useMemo(() => {
     let latest = 0
-    for (const message of threadMessages) {
+    for (const message of sequenceMessages) {
       if (Number.isFinite(message.sequenceNumber) && message.sequenceNumber > latest) {
         latest = message.sequenceNumber
       }
     }
     return latest
-  }, [threadMessages])
+  }, [sequenceMessages])
   const [ackedReadByScope, setAckedReadByScope] = useState<
     Record<string, { sequence: number; revision: number; consumedAll: boolean }>
   >({})
@@ -645,7 +706,6 @@ export function useTaskActivityController({
       projectLocation === 'local' ? new Map(agents.map(agent => [agent.id, agent])) : undefined,
     [agents, projectLocation]
   )
-  const separateHistory = linear && issueTimeline
   const timelineCards = separateHistory ? EMPTY_COMMENT_CARDS : commentCards
   const activityEntries = useMemo(
     () =>
@@ -658,17 +718,14 @@ export function useTaskActivityController({
       }),
     [activityHistory, assignmentAgents, timelineCards, issueTimeline, task.created_at]
   )
+  const structuralTimeline = useMemo(
+    () => (separateHistory ? discussionTimelineForCards(structuralCards) : EMPTY_ACTIVITY_ENTRIES),
+    [structuralCards, separateHistory]
+  )
   const discussionTimeline = useMemo(
     () =>
-      separateHistory
-        ? issueActivityTimeline({
-            cards: commentCards,
-            enabled: true,
-            statusHistory: [],
-            assignmentHistory: [],
-          })
-        : EMPTY_ACTIVITY_ENTRIES,
-    [commentCards, separateHistory]
+      orderCards === structuralCards ? structuralTimeline : discussionTimelineForCards(orderCards),
+    [orderCards, structuralCards, structuralTimeline]
   )
   const discussionMemberNames = useMemo(
     () => new Map(projectMembers.map(member => [String(member.user_id), member.user_name])),
@@ -678,16 +735,20 @@ export function useTaskActivityController({
     () =>
       separateHistory
         ? indexIssueDiscussion(
-            discussionTimeline,
+            structuralTimeline,
             new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
             discussionMemberNames
           )
         : null,
-    [discussionTimeline, chatCurrentUserId, currentUserId, discussionMemberNames, separateHistory]
+    [structuralTimeline, chatCurrentUserId, currentUserId, discussionMemberNames, separateHistory]
   )
-  const discussionGroups = discussionIndex?.groups
+  const discussionOrder = useMemo(
+    () => discussionIndex?.projectOrder(discussionTimeline),
+    [discussionIndex, discussionTimeline]
+  )
+  const discussionGroups = discussionOrder?.groups
   const selectedDiscussion = discussionAuthor
-    ? discussionIndex?.byAuthor.get(discussionAuthor)
+    ? discussionOrder?.byAuthor.get(discussionAuthor)
     : discussionGroups
   const discussionEntries = separateHistory
     ? ((discussionFilter === 'unread'
@@ -701,7 +762,7 @@ export function useTaskActivityController({
     unread: discussionIndex?.unreadMessageCount(effectiveReadSequence) ?? 0,
     mentions: discussionGroups?.mentions.length ?? 0,
     firstUnreadId: firstUnread?.card.root.messageId,
-    authors: discussionIndex?.authors,
+    authors: discussionOrder?.authors,
   }
   const issueHistory = useMemo(
     () => (separateHistory ? [...activityEntries].reverse() : EMPTY_ACTIVITY_ENTRIES),
@@ -795,7 +856,17 @@ export function useTaskActivityController({
     markingDiscussionRead,
     projectDeliveryApi,
   ])
-  const visibleActivity = collapsedActivity
+  const discussionTimes = useMemo(
+    () => new Map(discussionTimeline.map(activity => [activity.index, activity.at])),
+    [discussionTimeline]
+  )
+  const visibleActivity = useMemo(
+    () =>
+      separateHistory
+        ? projectDiscussionRows(collapsedActivity, commentCards, discussionTimes)
+        : collapsedActivity,
+    [collapsedActivity, commentCards, discussionTimes, separateHistory]
+  )
   const currentReceipts = sameIssueAssignment(
     assignmentReceipts,
     task.id,

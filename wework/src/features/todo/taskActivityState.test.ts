@@ -468,3 +468,62 @@ test('keeps terminal recovery pending when the active artifact collection change
     stop()
   }
 })
+
+test('stream chunks retain discussion membership and invalidate only a changed activity time', async () => {
+  type Client = NonNullable<Parameters<typeof createTaskActivityState>[0]>
+  let receiveChunk: NonNullable<Parameters<Client['subscribe']>[4]> | undefined
+  let receiveMessage: Parameters<Client['subscribe']>[3] | undefined
+  const initial = {
+    ...terminalMessage('issue', 1),
+    status: 'streaming' as const,
+    metadata: { activity_at: '2026-12-01T00:00:00Z' },
+    content: 'first',
+  }
+  const client = {
+    async subscribe(
+      _projectId: string,
+      _issueId: string,
+      _afterSequence: number,
+      onMessage: Parameters<Client['subscribe']>[3],
+      onChunk: Parameters<Client['subscribe']>[4]
+    ) {
+      receiveMessage = onMessage
+      receiveChunk = onChunk
+      return {
+        snapshot: { messages: [initial], latestSequence: 1, currentUserId: 'me' },
+        unsubscribe: () => {},
+      }
+    },
+  } as Client
+  const source = createTaskActivityState(client, undefined, undefined, 'project', 'issue')
+  const stop = source.subscribe(() => {}, {
+    task: { id: 'issue', version: 1 } as TaskActivityInput['task'],
+    bindings: [],
+    devices: [],
+    notification: null,
+    store: 'local',
+    t: key => key,
+  })
+  try {
+    await Promise.resolve()
+    const before = source.getSnapshot()
+    receiveChunk?.({ ...initial, content: ' second', updatedAt: '2026-12-01T00:00:01Z' })
+    const streamed = source.getSnapshot()
+    expect(streamed.messages[0].content).toBe('first second')
+    expect(streamed.discussionStructureMessages).toBe(before.discussionStructureMessages)
+    expect(streamed.discussionOrderMessages).toBe(before.discussionOrderMessages)
+
+    const legacy = { ...initial, metadata: {}, updatedAt: '2026-12-01T00:00:02Z' }
+    receiveMessage?.(legacy)
+    const newStructure = source.getSnapshot()
+    expect(newStructure.discussionStructureMessages).not.toBe(before.discussionStructureMessages)
+    receiveChunk?.({ ...legacy, content: ' third', updatedAt: '2026-12-01T00:00:03Z' })
+    const moved = source.getSnapshot()
+    expect(moved.messages[0].content).toBe('first third')
+    expect(moved.discussionStructureMessages).toBe(newStructure.discussionStructureMessages)
+    expect(moved.discussionOrderMessages).toBe(moved.messages)
+    expect(moved.discussionOrderMessages).not.toBe(newStructure.discussionOrderMessages)
+  } finally {
+    stop()
+  }
+})

@@ -13,6 +13,7 @@ import { notificationCommentFocus } from '@/features/notifications/notificationC
 import { isVersionConflict } from './taskActivityHelpers'
 import { isExecutionTerminal } from './executionStatus'
 import { mergeProjectChatMessages } from './taskAiExecution'
+import { issueActivityTimestamp } from '@wegent/collaboration'
 
 type DeliveryApi = ReturnType<typeof createDeliveryApi> | undefined
 type AgentApi = ReturnType<typeof createProjectChatAgentApi> | undefined
@@ -30,6 +31,8 @@ export interface TaskActivityInput {
 }
 interface ActivitySnapshot {
   messages: ProjectChatMessage[]
+  discussionStructureMessages: ProjectChatMessage[]
+  discussionOrderMessages: ProjectChatMessage[]
   projectChatAgents: ProjectChatAgent[]
   chatCurrentUserId: string | null
   loading: boolean
@@ -49,8 +52,11 @@ export function createTaskActivityState(
   issueId: string
 ) {
   const lifecycleTrace = createE2ELifecycleTrace('TaskActivityView')
+  const emptyMessages: ProjectChatMessage[] = []
   let snapshot: ActivitySnapshot = {
-    messages: [],
+    messages: emptyMessages,
+    discussionStructureMessages: emptyMessages,
+    discussionOrderMessages: emptyMessages,
     projectChatAgents: [],
     chatCurrentUserId: null,
     sending: false,
@@ -267,10 +273,30 @@ export function createTaskActivityState(
       })
       .catch(() => requestedBindings.delete(key))
   }
-  function receiveMessages(incoming: ProjectChatMessage[]) {
+  function receiveMessages(
+    incoming: ProjectChatMessage[],
+    previousChunkMessage?: ProjectChatMessage
+  ) {
     if (!active()) return
     observeMessageBatch(incoming)
-    publish({ messages: mergeProjectChatMessages(snapshot.messages, incoming) })
+    const messages = mergeProjectChatMessages(snapshot.messages, incoming)
+    // An existing streaming message retains its thread, mentions, and sequence.
+    // Only its display timestamp can change the timeline order.
+    if (previousChunkMessage?.status === 'streaming') {
+      publish({
+        messages,
+        discussionOrderMessages:
+          issueActivityTimestamp(previousChunkMessage) === issueActivityTimestamp(incoming[0])
+            ? snapshot.discussionOrderMessages
+            : messages,
+      })
+    } else {
+      publish({
+        messages,
+        discussionStructureMessages: messages,
+        discussionOrderMessages: messages,
+      })
+    }
     locateNotification()
     refreshExecutionFacts()
   }
@@ -296,19 +322,22 @@ export function createTaskActivityState(
           if (epoch !== feedGeneration || !active()) return
           if (!unsubscribeFeed) liveMessageIds.add(chunk.messageId)
           const existing = snapshot.messages.find(message => message.messageId === chunk.messageId)
-          receiveMessages([
+          receiveMessages(
+            [
+              existing
+                ? {
+                    ...existing,
+                    content:
+                      chunk.metadata.contentMode === 'snapshot'
+                        ? chunk.content
+                        : `${existing.content}${chunk.content}`,
+                    status: 'streaming',
+                    updatedAt: chunk.updatedAt,
+                  }
+                : chunk,
+            ],
             existing
-              ? {
-                  ...existing,
-                  content:
-                    chunk.metadata.contentMode === 'snapshot'
-                      ? chunk.content
-                      : `${existing.content}${chunk.content}`,
-                  status: 'streaming',
-                  updatedAt: chunk.updatedAt,
-                }
-              : chunk,
-          ])
+          )
         }
       )
       .then(subscription => {
@@ -323,9 +352,12 @@ export function createTaskActivityState(
         )
         liveMessageIds.clear()
         observeMessageBatch(incoming)
+        const messages = mergeProjectChatMessages(snapshot.messages, incoming, verifiedSourceIds)
         publish({
           chatCurrentUserId: subscription.snapshot.currentUserId,
-          messages: mergeProjectChatMessages(snapshot.messages, incoming, verifiedSourceIds),
+          messages,
+          discussionStructureMessages: messages,
+          discussionOrderMessages: messages,
           loading: false,
           loadedVersion: version,
         })
