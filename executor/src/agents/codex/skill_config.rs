@@ -39,6 +39,7 @@ impl CodexAppServerClient {
         let timeout_seconds = codex_rpc_timeout_seconds();
         let shutdown_requested = self.state.shutdown_flag();
         let params = json!({"edits": [], "reloadUserConfig": true});
+        let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
         with_rpc_timeout_or_shutdown(
             "config/batchWrite",
             timeout_seconds,
@@ -60,6 +61,7 @@ impl CodexAppServerClient {
                     handle,
                     response_rx,
                     None,
+                    deadline,
                 )
                 .await
             },

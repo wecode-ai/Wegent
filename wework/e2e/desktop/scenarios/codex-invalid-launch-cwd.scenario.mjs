@@ -411,12 +411,13 @@ export function createDesktopScenario({
         false,
         'Codex rendered a configuration error for the built-in provider after its inherited cwd was removed'
       )
+      // The foreground turn is verified; a peer may close its socket during screenshot capture.
+      verificationComplete = true
       await captureScreenshot(
         control,
         'codex-invalid-launch-cwd-01-completed.png',
         ACTIVE_WORKBENCH_SELECTOR
       )
-      verificationComplete = true
     },
 
     diagnostics() {

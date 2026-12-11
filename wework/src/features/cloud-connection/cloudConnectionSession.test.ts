@@ -721,6 +721,7 @@ describe('createCloudConnectionSession', () => {
         translate
       )
       try {
+        expect(session.getSnapshot().status).toBe('restoring')
         expect(session.getSnapshot().isConnected).toBe(false)
         expect(readStoredCloudConnection()).toBeNull()
         await vi.waitFor(() =>
@@ -742,6 +743,149 @@ describe('createCloudConnectionSession', () => {
       }
     }
   )
+
+  it('restores the authoritative desktop profile when a failed preference read recovers', async () => {
+    const recovered = deferred<{ cloudConnection: unknown }>()
+    const initialMarker = deferred<string | null>()
+    const profile = {
+      backendUrl: 'http://127.0.0.1:8000',
+      apiBaseUrl: 'http://127.0.0.1:8000/api',
+      socketBaseUrl: 'http://127.0.0.1:8000',
+      socketPath: '/socket.io',
+      credentialMode: 'legacy_access_token',
+      token: 'recovered-token',
+      tokenExpiresAt: Date.now() + 3_600_000,
+      connectedAt: new Date().toISOString(),
+      user: TEST_USER,
+    }
+    isElectronRuntimeMock.mockReturnValue(true)
+    getAppPreferencesMock
+      .mockRejectedValueOnce(new Error('Preferences unavailable'))
+      .mockReturnValueOnce(recovered.promise)
+    invokeDesktopHostMock.mockReturnValueOnce(initialMarker.promise).mockResolvedValue(null)
+    const session = createCloudConnectionSession(translate)
+    const listener = () => {}
+    let unsubscribe = session.subscribe(listener, translate, 'loading')
+    try {
+      await vi.waitFor(() => expect(session.getSnapshot().status).toBe('error'))
+      expect(session.getSnapshot().user).toBeNull()
+      expect(readStoredCloudConnection()).toBeNull()
+
+      unsubscribe()
+      unsubscribe = session.subscribe(listener, translate, 'ready')
+      session.resume()
+      // The profile failed fast but its sibling marker read is still outstanding.
+      expect(session.getSnapshot().status).toBe('error')
+      expect(getAppPreferencesMock).toHaveBeenCalledTimes(1)
+      initialMarker.resolve(null)
+      await vi.waitFor(() => expect(getAppPreferencesMock).toHaveBeenCalledTimes(2))
+      expect(session.getSnapshot().status).toBe('restoring')
+      expect(session.getSnapshot().isConnected).toBe(false)
+      expect(readStoredCloudConnection()).toBeNull()
+      recovered.resolve({ cloudConnection: profile })
+      await vi.waitFor(() => expect(session.getSnapshot().isConnected).toBe(true))
+      expect(session.getSnapshot().user).toEqual(TEST_USER)
+      expect(session.getSnapshot().token).toBe('recovered-token')
+      expect(
+        invokeDesktopHostMock.mock.calls.filter(
+          ([method]) => method === 'rendererStorage.readValue'
+        )
+      ).toHaveLength(2)
+
+      unsubscribe()
+      unsubscribe = session.subscribe(listener, translate, 'ready')
+      expect(getAppPreferencesMock).toHaveBeenCalledTimes(2)
+    } finally {
+      initialMarker.resolve(null)
+      recovered.resolve({ cloudConnection: null })
+      unsubscribe()
+    }
+  })
+
+  it('rechecks the committed marker when recovery becomes possible during an in-flight restore', async () => {
+    const pendingMarker = deferred<string | null>()
+    const profile = {
+      backendUrl: 'http://127.0.0.1:8000',
+      apiBaseUrl: 'http://127.0.0.1:8000/api',
+      socketBaseUrl: 'http://127.0.0.1:8000',
+      socketPath: '/socket.io',
+      credentialMode: 'legacy_access_token',
+      token: 'invalidated-token',
+      tokenExpiresAt: Date.now() + 3_600_000,
+      connectedAt: new Date(Date.now() - 60_000).toISOString(),
+      user: TEST_USER,
+    }
+    isElectronRuntimeMock.mockReturnValue(true)
+    getAppPreferencesMock.mockResolvedValue({ cloudConnection: profile })
+    invokeDesktopHostMock
+      .mockReturnValueOnce(pendingMarker.promise)
+      .mockResolvedValueOnce(String(Date.now()))
+    const session = createCloudConnectionSession(translate)
+    const identities: Array<User | null> = []
+    const listener = () => identities.push(session.getSnapshot().user)
+    let unsubscribe = session.subscribe(listener, translate, 'loading')
+    try {
+      await vi.waitFor(() => expect(invokeDesktopHostMock).toHaveBeenCalledTimes(1))
+      unsubscribe()
+      unsubscribe = session.subscribe(listener, translate, 'ready')
+      session.resume()
+      expect(getAppPreferencesMock).toHaveBeenCalledTimes(1)
+      pendingMarker.reject(new Error('Marker unavailable'))
+      await vi.waitFor(() => {
+        expect(updateAppPreferencesMock).toHaveBeenCalledWith({ cloudConnection: null })
+      })
+      expect(getAppPreferencesMock).toHaveBeenCalledTimes(2)
+      expect(session.getSnapshot().status).toBe('disconnected')
+      expect(identities.every(user => user === null)).toBe(true)
+      expect(fetchCloudUserMock).not.toHaveBeenCalled()
+    } finally {
+      pendingMarker.resolve(null)
+      unsubscribe()
+    }
+  })
+
+  it('does not restore the failed profile after the user explicitly disconnects during recovery', async () => {
+    const recovered = deferred<{ cloudConnection: unknown }>()
+    isElectronRuntimeMock.mockReturnValue(true)
+    getAppPreferencesMock
+      .mockRejectedValueOnce(new Error('Preferences unavailable'))
+      .mockReturnValueOnce(recovered.promise)
+    invokeDesktopHostMock.mockResolvedValue(null)
+    const session = createCloudConnectionSession(translate)
+    const unsubscribe = session.subscribe(() => {}, translate)
+    try {
+      await vi.waitFor(() => expect(session.getSnapshot().status).toBe('error'))
+      session.resume()
+      await vi.waitFor(() => expect(getAppPreferencesMock).toHaveBeenCalledTimes(2))
+      session.getSnapshot().disconnect()
+      recovered.resolve({
+        cloudConnection: {
+          backendUrl: 'http://127.0.0.1:8000',
+          apiBaseUrl: 'http://127.0.0.1:8000/api',
+          socketBaseUrl: 'http://127.0.0.1:8000',
+          socketPath: '/socket.io',
+          credentialMode: 'legacy_access_token',
+          token: 'discarded-token',
+          tokenExpiresAt: Date.now() + 3_600_000,
+          connectedAt: new Date().toISOString(),
+          user: TEST_USER,
+        },
+      })
+      await recovered.promise
+      await vi.waitFor(() => {
+        expect(updateAppPreferencesMock).toHaveBeenCalledWith({ cloudConnection: null })
+      })
+      session.resume()
+      expect(session.getSnapshot().status).toBe('disconnected')
+      expect(session.getSnapshot().user).toBeNull()
+      expect(readStoredCloudConnection()).toBeNull()
+      expect(getAppPreferencesMock).toHaveBeenCalledTimes(2)
+      expect(fetchCloudUserMock).not.toHaveBeenCalled()
+    } finally {
+      recovered.resolve({ cloudConnection: null })
+      unsubscribe()
+    }
+  })
 
   it('still rolls back the earlier committed credentials when a concurrent newer native commit fails', async () => {
     const secondUser: User = {

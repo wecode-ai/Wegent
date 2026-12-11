@@ -11,7 +11,9 @@ import {
   ConversationTranslationProvider,
   RequestUserInputCard,
 } from '@wegent/collaboration/conversation'
-import { canReplyToInteraction } from './runtimeInteractions'
+import { canReplyToInteraction, readRuntimeInteractions } from './runtimeInteractions'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import type { RuntimeTranscriptTurn } from '@wegent/chat-core/runtime'
 
 import {
   interactionQuestion,
@@ -19,6 +21,46 @@ import {
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
 describe('unified human response', () => {
+  it('keeps the question event time when the surrounding transcript changes', async () => {
+    const before = Date.parse('2026-12-11T04:14:36Z')
+    const asked = Date.parse('2026-12-11T04:14:37Z')
+    const transcript = interactionTranscript()
+    const question = transcript.messages[0].blocks![0]
+    const turn: RuntimeTranscriptTurn = {
+      id: 'turn-1',
+      startedAt: before,
+      status: 'done',
+      items: [
+        {
+          id: 'earlier-text',
+          type: 'assistant_text',
+          content: 'Review context',
+          createdAt: before,
+        },
+        { id: question.id, type: 'block', block: { ...question, timestamp: asked } },
+      ],
+    }
+    const api = {
+      getRuntimeTranscript: harness.transcript,
+    } as NonNullable<WorkbenchServices['runtimeWorkApi']>
+    harness.transcript.mockResolvedValueOnce({ ...transcript, runtimeTurns: [turn] })
+    const full = await readRuntimeInteractions(interactionTask, api)
+    harness.transcript.mockResolvedValueOnce({
+      ...transcript,
+      runtimeTurns: [{ ...turn, items: turn.items.slice(1) }],
+    })
+    const compact = await readRuntimeInteractions(interactionTask, api)
+    expect(full).toHaveLength(1)
+    expect(compact).toHaveLength(1)
+    expect(compact[0].id).toBe(full[0].id)
+    expect([full[0].createdAt, compact[0].createdAt]).toEqual([asked, asked])
+
+    const legacy = interactionTranscript()
+    legacy.messages[0].createdAt = new Date(before).toISOString()
+    harness.transcript.mockResolvedValueOnce(legacy)
+    expect((await readRuntimeInteractions(interactionTask, api))[0].createdAt).toBe(before)
+  })
+
   it('keeps the shared inbox snapshot stable across empty polls', async () => {
     const source = createIssueHumanInteractionSource(
       {

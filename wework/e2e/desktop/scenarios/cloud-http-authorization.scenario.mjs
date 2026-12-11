@@ -29,7 +29,13 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserData
   return {
     requiresCloudEnvironment: true,
     requiresRemoteExecutor: false,
-    authToken: '',
+    // Exercise native login and logout without reseeding a cloud identity on restart.
+    appEnvironment: {
+      WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+      WEWORK_E2E_CLOUD_TOKEN: '',
+      VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+    },
     setCloudEnvironment(environment) {
       cloud = environment
     },

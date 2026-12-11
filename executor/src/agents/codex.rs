@@ -17,9 +17,9 @@ use futures_util::future::BoxFuture;
 use serde_json::Map;
 use serde_json::{json, Value};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncWrite, AsyncWriteExt},
     process::{ChildStdin, Command},
-    sync::{broadcast, mpsc, oneshot, Mutex},
+    sync::{broadcast, mpsc, oneshot, Mutex, OwnedMutexGuard},
     time::{timeout, timeout_at, Instant},
 };
 
@@ -736,6 +736,7 @@ impl CodexAppServerClient {
         handle: CodexAppServerHandle,
         response_rx: oneshot::Receiver<Result<Value, String>>,
         admission: Option<&CodexScopedInputAdmission>,
+        deadline: Instant,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
         let mut pending_guard = PendingCodexRequest::new(request_id, handle.clone());
@@ -750,6 +751,7 @@ impl CodexAppServerClient {
                 message,
                 admission,
                 disarm_on_dispatch.then_some(&mut pending_guard),
+                deadline,
             )
             .await?;
 
@@ -772,6 +774,7 @@ impl CodexAppServerClient {
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
+        let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
         with_rpc_timeout_or_shutdown(
             method,
             timeout_seconds,
@@ -783,6 +786,7 @@ impl CodexAppServerClient {
                 handle,
                 response_rx,
                 admission,
+                deadline,
             ),
         )
         .await
@@ -874,7 +878,12 @@ impl CodexAppServerClient {
         });
         let mut pending_guard = PendingCodexRequest::new(request_id, handle.clone());
         handle
-            .write_admitted_message_with_guard(message, None, Some(&mut pending_guard))
+            .write_admitted_message_with_guard(
+                message,
+                None,
+                Some(&mut pending_guard),
+                Instant::now() + Duration::from_secs(codex_rpc_timeout_seconds()),
+            )
             .await?;
         Ok(response_rx)
     }
@@ -2225,25 +2234,67 @@ struct CodexAppServerHandle {
     notifications: CodexNotificationHub,
 }
 
-struct CodexFrameWrite<'a> {
+struct CodexFrameWrite<'a, W: AsyncWrite + Unpin + Send + 'static> {
     transport: &'a CodexAppServerHandle,
+    writer: Option<OwnedMutexGuard<W>>,
+    remaining: &'a [u8],
+    length: usize,
+    pending_guard: Option<&'a mut PendingCodexRequest>,
+    deadline: Instant,
+    claimed_interaction: bool,
+    failed: bool,
     completed: bool,
 }
 
-impl Drop for CodexFrameWrite<'_> {
+impl<W: AsyncWrite + Unpin + Send + 'static> CodexFrameWrite<'_, W> {
+    fn retain_dispatched_request(&mut self) {
+        if self.remaining.len() < self.length {
+            if let Some(guard) = self.pending_guard.take() {
+                guard.disarm();
+            }
+        }
+    }
+}
+
+impl<W: AsyncWrite + Unpin + Send + 'static> Drop for CodexFrameWrite<'_, W> {
     fn drop(&mut self) {
-        if !self.completed {
-            // Cancelling write_all can leave a JSON frame truncated. No future
-            // request may reuse that stream, even if it already holds a handle.
+        self.retain_dispatched_request();
+        if self.completed {
+            return;
+        }
+        if self.failed
+            || (!self.remaining.is_empty() && self.remaining.len() < self.length)
+            || (self.remaining.len() == self.length && self.claimed_interaction)
+        {
+            // A partial frame, an I/O failure, or an already claimed server
+            // interaction without a reply cannot safely reuse the stream.
             self.transport.recover_interrupted_write();
+        } else if self.remaining.is_empty() {
+            // Windows ChildStdin accepts the final bytes into a blocking I/O
+            // worker before flush completes. Cancelling that flush must not
+            // discard a complete frame or stop an unrelated running turn.
+            // Keep the same writer until its remaining I/O has settled.
+            let mut writer = self.writer.take().expect("frame owns the writer");
+            let transport = self.transport.clone();
+            let deadline = self.deadline;
+            tokio::spawn(async move {
+                if !matches!(timeout_at(deadline, writer.flush()).await, Ok(Ok(()))) {
+                    transport.recover_interrupted_write();
+                }
+            });
         }
     }
 }
 
 impl CodexAppServerHandle {
     async fn write_message(&self, message: Value) -> Result<(), String> {
-        self.write_admitted_message_with_guard(message, None, None)
-            .await
+        self.write_admitted_message_with_guard(
+            message,
+            None,
+            None,
+            Instant::now() + Duration::from_secs(codex_rpc_timeout_seconds()),
+        )
+        .await
     }
 
     async fn write_admitted_message_with_guard(
@@ -2251,22 +2302,23 @@ impl CodexAppServerHandle {
         message: Value,
         admission: Option<&CodexScopedInputAdmission>,
         pre_dispatch_guard: Option<&mut PendingCodexRequest>,
+        deadline: Instant,
     ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
         let Some(admission) = admission else {
-            let mut writer = self.stdin.lock().await;
+            let writer = self.stdin.clone().lock_owned().await;
             return self
-                .write_line(&mut writer, &line, pre_dispatch_guard)
+                .write_line(writer, &line, pre_dispatch_guard, deadline, false)
                 .await;
         };
         for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
             admission.prepare().await?;
-            let mut writer = self.stdin.lock().await;
+            let writer = self.stdin.clone().lock_owned().await;
             // This is the dispatch admission point. A changed index or busy
             // lifecycle gate must be resolved without holding the native writer.
             if (admission.try_admit)()? {
                 return self
-                    .write_line(&mut writer, &line, pre_dispatch_guard)
+                    .write_line(writer, &line, pre_dispatch_guard, deadline, false)
                     .await;
             }
         }
@@ -2315,30 +2367,56 @@ impl CodexAppServerHandle {
         });
     }
 
-    async fn write_line(
+    async fn write_line<W: AsyncWrite + Unpin + Send + 'static>(
         &self,
-        stdin: &mut ChildStdin,
+        writer: OwnedMutexGuard<W>,
         line: &[u8],
         pre_dispatch_guard: Option<&mut PendingCodexRequest>,
+        deadline: Instant,
+        claimed_interaction: bool,
     ) -> Result<(), String> {
         if self.notifications.is_closed() {
             return Err(self.transport_error("codex app-server transport is closed".to_owned()));
         }
         let mut frame = CodexFrameWrite {
             transport: self,
+            writer: Some(writer),
+            remaining: line,
+            length: line.len(),
+            pending_guard: pre_dispatch_guard,
+            deadline,
+            claimed_interaction,
+            failed: false,
             completed: false,
         };
-        if let Some(guard) = pre_dispatch_guard {
-            // After dispatch starts, keep mutation guards on the pending entry
-            // until the child replies or frame recovery terminates the process.
-            guard.disarm();
+        // write_all_buf advances its external cursor, even if the future is
+        // cancelled. The frame guard can distinguish no dispatch, a partial
+        // frame, and a complete frame awaiting flush.
+        if let Err(error) = frame
+            .writer
+            .as_mut()
+            .expect("frame owns the writer")
+            .write_all_buf(&mut frame.remaining)
+            .await
+        {
+            frame.failed = true;
+            return Err(
+                self.transport_error(format!("failed to write codex JSON-RPC message: {error}"))
+            );
         }
-        stdin.write_all(line).await.map_err(|error| {
-            self.transport_error(format!("failed to write codex JSON-RPC message: {error}"))
-        })?;
-        stdin.flush().await.map_err(|error| {
-            self.transport_error(format!("failed to flush codex JSON-RPC message: {error}"))
-        })?;
+        frame.retain_dispatched_request();
+        if let Err(error) = frame
+            .writer
+            .as_mut()
+            .expect("frame owns the writer")
+            .flush()
+            .await
+        {
+            frame.failed = true;
+            return Err(
+                self.transport_error(format!("failed to flush codex JSON-RPC message: {error}"))
+            );
+        }
         frame.completed = true;
         Ok(())
     }
@@ -2445,12 +2523,19 @@ impl CodexAppServerHandle {
         request_id: &Value,
         result: impl FnOnce() -> Value,
     ) -> Result<bool, String> {
-        let mut stdin = self.stdin.lock().await;
+        let stdin = self.stdin.clone().lock_owned().await;
         if !self.take_server_interaction(request_id) {
             return Ok(false);
         }
         let line = Self::encode_message(json!({"id": request_id, "result": result()}))?;
-        self.write_line(&mut stdin, &line, None).await?;
+        self.write_line(
+            stdin,
+            &line,
+            None,
+            Instant::now() + Duration::from_secs(codex_rpc_timeout_seconds()),
+            true,
+        )
+        .await?;
         Ok(true)
     }
 }

@@ -83,6 +83,7 @@ impl CodexAppServerClient {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();
             let shutdown_requested = self.state.shutdown_flag();
+            let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
             with_thread_resume_barrier(
                 method,
                 &params,
@@ -109,6 +110,7 @@ impl CodexAppServerClient {
                                 handle,
                                 response_rx,
                                 admission,
+                                deadline,
                             )
                             .await
                         },
@@ -406,6 +408,7 @@ mod tests {
                 pre_handle.clone(),
                 pre_rx,
                 None,
+                Instant::now() + Duration::from_millis(25),
             ),
         )
         .await;

@@ -136,7 +136,15 @@ export async function openInteractionDraftWindow({ control, electronUserDataDire
         await detached.command('click', '[data-testid="workspace-tab-return-to-main"]')
       } finally {
         control.activateWindow('main')
-        await control.command('waitFor', PENDING_TAB, { timeoutMs: WORKBENCH_READY_TIMEOUT_MS })
+        // The pending tab may already exist in the main window. Wait for the actual
+        // return to select it and close the detached window before changing tabs.
+        await main.command('waitFor', `${PENDING_TAB}[aria-selected="true"]`)
+        await waitFor(
+          async () =>
+            JSON.parse(await main.command('getWindowFocusSnapshot', 'body')).workspaceWindows,
+          windows => !windows.some(window => window.label === ready.windowLabel),
+          'The returned interaction tab did not close its detached window'
+        )
         await main.command('click', `[data-testid=${JSON.stringify(activeTab)}]`)
         await main.command(
           'waitFor',

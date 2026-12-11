@@ -29,7 +29,7 @@ import {
   Settings2,
   UsersRound,
 } from 'lucide-react'
-import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { requestIssueDispatch } from './issueDispatch'
 import { createNotificationCenterFeed } from './notificationCenterFeed'
 import { createNotificationCenterSummary, taskTimestamp } from './notificationCenterSummary'
@@ -54,6 +54,7 @@ import { standInStartFailureCopy, type StandInNotification } from './standInNoti
 import { useStandInNotifications } from './useStandInNotifications'
 
 type InboxCategory = 'tasks' | WeworkNotificationCategory
+type NotificationCenterView = 'closed' | 'categories' | 'settings' | InboxCategory
 
 /**
  * The preview line a category entry shows for its latest cloud notification.
@@ -195,12 +196,37 @@ function NotificationSettings({
 
 export function NotificationCenter() {
   const connection = useContext(CloudConnectionContext)
+  const accountKey = `${connection?.apiBaseUrl ?? ''}:${connection?.user?.id ?? ''}`
+  const [navigation, setNavigation] = useState<{
+    accountKey: string
+    view: NotificationCenterView
+  }>({
+    accountKey,
+    view: 'closed',
+  })
+  if (navigation.accountKey !== accountKey) {
+    // Host confirmation can adopt an account after the user already opened the inbox.
+    // Preserve that view, while resetting it whenever a known account changes.
+    setNavigation({
+      accountKey,
+      view: navigation.accountKey === ':' ? navigation.view : 'closed',
+    })
+  }
+  const changeView = useCallback(
+    (view: NotificationCenterView) =>
+      setNavigation(current =>
+        current.accountKey === accountKey && current.view !== view ? { accountKey, view } : current
+      ),
+    [accountKey]
+  )
   return (
     <ConnectedNotificationCenter
-      key={`${connection?.apiBaseUrl ?? ''}:${connection?.user?.id ?? ''}`}
+      key={accountKey}
       baseUrl={connection?.apiBaseUrl ?? null}
       token={connection?.token ?? null}
       userId={connection?.user?.id ?? null}
+      view={navigation.view}
+      changeView={changeView}
     />
   )
 }
@@ -256,10 +282,14 @@ function ConnectedNotificationCenter({
   baseUrl,
   token,
   userId,
+  view,
+  changeView,
 }: {
   baseUrl: string | null
   token: string | null
   userId: number | null
+  view: NotificationCenterView
+  changeView: (view: NotificationCenterView) => void
 }) {
   const { t } = useTranslation('common')
   const taskSource = useNotificationTaskSource()
@@ -290,16 +320,16 @@ function ConnectedNotificationCenter({
         : null,
     [baseUrl, token]
   )
-  const buttonRef = useRef<HTMLButtonElement>(null)
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const [category, setCategory] = useState<InboxCategory | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [button, setButton] = useState<HTMLButtonElement | null>(null)
+  const open = view !== 'closed'
+  const anchor = open ? button : null
+  const settingsOpen = view === 'settings'
+  const category = view === 'tasks' || view === 'collaboration' || view === 'general' ? view : null
   const accountKey = notificationPreferenceAccountKey(baseUrl, userId)
   const [feed] = useState(() => createNotificationCenterFeed(accountKey))
   const subscribeFeed = useCallback(
-    (listener: () => void) =>
-      feed.subscribe(listener, { api, runtimeApi, paused: Boolean(anchor) }),
-    [feed, api, runtimeApi, anchor]
+    (listener: () => void) => feed.subscribe(listener, { api, runtimeApi, paused: open }),
+    [feed, api, runtimeApi, open]
   )
   const { preferences, inboxes, error, busy } = useSyncExternalStore(
     subscribeFeed,
@@ -308,14 +338,12 @@ function ConnectedNotificationCenter({
   const { setPreferences, setInboxes, setError, setBusy, refresh, reload, refreshPreferences } =
     feed
   const openSettings = useCallback(() => {
-    if (!buttonRef.current) return
-    setAnchor(buttonRef.current)
-    setCategory(null)
-    setSettingsOpen(true)
+    if (!button) return
+    changeView('settings')
     void refreshPreferences()
-  }, [refreshPreferences])
+  }, [button, changeView, refreshPreferences])
   useDOMEvent('window', 'focus', () => {
-    if (!anchor) void refresh()
+    if (!open) void refresh()
   })
   useDOMEvent('window', 'wework-notifications-changed', () => {
     void reload()
@@ -329,7 +357,7 @@ function ConnectedNotificationCenter({
     preferences.stand_in.in_app,
     preferences.stand_in.system === true,
     userId,
-    Boolean(anchor)
+    open
   )
   const [summary] = useState(createNotificationCenterSummary)
   const subscribeSummary = useCallback(
@@ -345,11 +373,10 @@ function ConnectedNotificationCenter({
     useSyncExternalStore(subscribeSummary, summary.getSnapshot)
 
   const close = useCallback(() => {
+    if (anchor && !anchor.isConnected) return
     anchor?.focus()
-    setAnchor(null)
-    setCategory(null)
-    setSettingsOpen(false)
-  }, [anchor])
+    changeView('closed')
+  }, [anchor, changeView])
   const mutate = async (action: () => Promise<void>) => {
     if (busy) return
     feed.invalidateRequests()
@@ -591,7 +618,7 @@ function ConnectedNotificationCenter({
       <Tooltip label={t('notifications.title')} side="bottom">
         <ControlButton
           variant="unstyled"
-          ref={buttonRef}
+          ref={setButton}
           type="button"
           data-testid="wework-notifications-button"
           className={cn(DESKTOP_TOP_BAR_BUTTON_CLASS, 'relative')}
@@ -603,10 +630,10 @@ function ConnectedNotificationCenter({
                 : t('notifications.title')
           }
           aria-haspopup="dialog"
-          aria-expanded={Boolean(anchor)}
-          onClick={event => {
-            if (anchor) close()
-            else setAnchor(event.currentTarget)
+          aria-expanded={open}
+          onClick={() => {
+            if (open) close()
+            else changeView('categories')
           }}
         >
           <Bell className="h-4 w-4" />
@@ -646,10 +673,7 @@ function ConnectedNotificationCenter({
                   data-testid="wework-notifications-back"
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
                   aria-label={t('notifications.back')}
-                  onClick={() => {
-                    setCategory(null)
-                    setSettingsOpen(false)
-                  }}
+                  onClick={() => changeView('categories')}
                 >
                   <ArrowLeft className="h-4 w-4" />
                 </ControlButton>
@@ -745,7 +769,7 @@ function ConnectedNotificationCenter({
                     type="button"
                     data-testid={'wework-notifications-category-' + row.id}
                     className="flex min-h-11 w-full items-center gap-2 border-b border-border/60 px-3 py-2 text-left last:border-b-0 hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
-                    onClick={() => setCategory(row.id)}
+                    onClick={() => changeView(row.id)}
                   >
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted text-text-primary">
                       <Icon className="h-4 w-4" />

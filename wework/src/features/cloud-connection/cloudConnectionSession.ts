@@ -16,6 +16,7 @@ import { subscribeSystemResume } from '@/desktop/systemResume'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import type { User } from '@/types/api'
+import type { AppPreferencesState } from '@/features/app-preferences/appPreferencesContext'
 import {
   DISCONNECTED_STATE,
   type CloudConnectionContextValue,
@@ -68,17 +69,21 @@ type DesktopPreferenceWriteResult =
   | { status: 'persisted' | 'superseded' }
   | { status: 'failed'; error: unknown }
 
+type DesktopRestoreStatus = 'idle' | 'pending' | 'complete' | 'failed'
+const RESTORING_STATE: CloudConnectionSnapshot = { ...DISCONNECTED_STATE, status: 'restoring' }
+
 /** Staged authorization, committed ownership and token maintenance share one connection session. */
 export function createCloudConnectionSession(initialTranslate: TFunction) {
   let t = initialTranslate
   const desktop = isElectronRuntime()
   if (desktop) suspendStoredDesktopCloudConnection()
-  let snapshot = desktop ? DISCONNECTED_STATE : snapshotFromStored(false)
+  let snapshot = desktop ? RESTORING_STATE : snapshotFromStored(false)
   let authorization: CloudAuthorizationState | null = null
-  let desktopRestoreSettled = false
+  let desktopRestoreStatus: DesktopRestoreStatus = 'idle'
+  let desktopRestoreRetryRequested = false
+  let preferencesLoadStatus: AppPreferencesState['loadStatus']
   let e2eSessionRevision = 0
   let initialRefreshStarted = false
-  let desktopRestoreStarted = false
   let inFlightRefresh: Promise<User | null> | null = null
   let refreshAttemptSequence = 0
   let ownerGeneration = 0
@@ -150,9 +155,17 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     authorization = next
     publish()
   }
-  const setDesktopRestoreSettled = (settled: boolean) => {
-    desktopRestoreSettled = settled
+  const desktopRestoreSettled = () =>
+    desktopRestoreStatus === 'complete' || desktopRestoreStatus === 'failed'
+  const setDesktopRestoreStatus = (status: DesktopRestoreStatus) => {
+    if (desktopRestoreStatus === status) return
+    desktopRestoreStatus = status
     publish()
+  }
+  const supersedeDesktopRestore = () => {
+    if (!desktop) return
+    desktopRestoreRetryRequested = false
+    setDesktopRestoreStatus('complete')
   }
   const enqueueNativeCredentialOperation = <T>(operation: () => Promise<T>): Promise<T> => {
     const result = nativeCredentialInFlight.then(operation, operation)
@@ -246,6 +259,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     terminalCredentialExpiry = false
     const authorizationGeneration = candidateGeneration + 1
     candidateGeneration = authorizationGeneration
+    supersedeDesktopRestore()
     const disconnectRevision = disconnectEpoch
     let authorizationId: string | null = null
     let persistenceFailed = false
@@ -582,6 +596,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       ownerGeneration += 1
       candidateGeneration += 1
       disconnectEpoch = currentDisconnectEpoch
+      supersedeDesktopRestore()
       inFlightRefresh = null
       // The native service invalidates its current candidate when clear is
       // invoked, then serializes disk removal. Send the request now so a
@@ -601,26 +616,55 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       track('cloud_connection_changed', { connected: false })
     })
   const restoreDesktop = () => {
-    if (desktopRestoreStarted) return
-    desktopRestoreStarted = true
+    if (desktopRestoreStatus !== 'idle' && desktopRestoreStatus !== 'failed') return
+    desktopRestoreStatus = 'pending'
     const restoreLifetime = lifetime
     const restoreGeneration = ownerGeneration
     const restoreAuthorizationGeneration = candidateGeneration
     const isCurrent = () =>
+      desktopRestoreStatus === 'pending' &&
       restoreLifetime === lifetime &&
       !disconnectRequested &&
       ownerGeneration === restoreGeneration &&
       candidateGeneration === restoreAuthorizationGeneration
+    if (desktop) setSnapshot(RESTORING_STATE)
+    let failed = false
+    const reportFailure = (error: unknown) => {
+      console.error('[CloudConnection] Failed to restore desktop cloud connection', error)
+      if (desktop && isCurrent() && !failed) {
+        failed = true
+        setSnapshot({
+          ...DISCONNECTED_STATE,
+          status: 'error',
+          error: getCloudErrorMessage(error, t),
+        })
+        clearStoredCloudConnection()
+      }
+    }
+    const read = async <T>(load: () => Promise<T>) => {
+      try {
+        return await load()
+      } catch (error) {
+        reportFailure(error)
+        throw error
+      }
+    }
     void Promise.resolve()
       .then(() =>
-        Promise.all([
-          desktop ? getReadableAppPreferences() : getAppPreferences(),
-          readCommittedCloudConnectionPreferenceInvalidated(),
+        // Keep the restore guard until both sibling reads settle, even if one fails first.
+        Promise.allSettled([
+          read(desktop ? getReadableAppPreferences : getAppPreferences),
+          read(readCommittedCloudConnectionPreferenceInvalidated),
         ])
       )
       .then(([preferences, committedInvalidatedAt]) => {
-        if (!isCurrent()) return
-        const stored = normalizeStoredCloudConnection(preferences.cloudConnection)
+        if (
+          !isCurrent() ||
+          preferences.status !== 'fulfilled' ||
+          committedInvalidatedAt.status !== 'fulfilled'
+        )
+          return
+        const stored = normalizeStoredCloudConnection(preferences.value.cloudConnection)
         if (!stored) {
           if (desktop) {
             clearStoredCloudConnection()
@@ -629,7 +673,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           clearCloudConnectionPreferenceInvalidated()
           return
         }
-        if (isCloudConnectionPreferenceInvalidated(stored, committedInvalidatedAt)) {
+        if (isCloudConnectionPreferenceInvalidated(stored, committedInvalidatedAt.value)) {
           clearStoredCloudConnection()
           setSnapshot(DISCONNECTED_STATE)
           void enqueueDesktopPreferenceWrite(null)
@@ -647,26 +691,25 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           return snapshotFromConnection(stored)
         })
       })
-      .catch(error => {
-        console.error('[CloudConnection] Failed to restore desktop cloud connection', error)
-        if (desktop && isCurrent()) {
-          setSnapshot({
-            ...DISCONNECTED_STATE,
-            status: 'error',
-            error: getCloudErrorMessage(error, t),
-          })
-          clearStoredCloudConnection()
-        }
-      })
+      .catch(reportFailure)
       .finally(() => {
-        if (restoreLifetime === lifetime) setDesktopRestoreSettled(true)
+        if (restoreLifetime !== lifetime || desktopRestoreStatus !== 'pending') return
+        const retry = failed && isCurrent() && desktopRestoreRetryRequested
+        desktopRestoreRetryRequested = false
+        setDesktopRestoreStatus(failed && isCurrent() ? 'failed' : 'complete')
+        if (retry) restoreDesktop()
       })
+  }
+  const retryDesktopRestore = () => {
+    if (!desktop || !listeners.size || disconnectRequested || authorization) return
+    if (desktopRestoreStatus === 'pending') desktopRestoreRetryRequested = true
+    else if (desktopRestoreStatus === 'failed') restoreDesktop()
   }
   const resolveConfiguration = () => {
     const requestSnapshot = snapshot
 
     if (
-      !desktopRestoreSettled ||
+      !desktopRestoreSettled() ||
       credentialCommits.size > 0 ||
       requestSnapshot.status !== 'connected' ||
       !requestSnapshot.backendUrl
@@ -705,7 +748,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   }
   const initialRefresh = () => {
     if (
-      !desktopRestoreSettled ||
+      !desktopRestoreSettled() ||
       initialRefreshStarted ||
       !snapshot.apiBaseUrl ||
       (snapshot.status !== 'restoring' &&
@@ -760,7 +803,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   }
   const scheduleRetry = () => {
     if (
-      !desktopRestoreSettled ||
+      !desktopRestoreSettled() ||
       snapshot.credentialMode !== 'desktop_refresh' ||
       !snapshot.apiBaseUrl ||
       (snapshot.status !== 'restoring' &&
@@ -775,6 +818,10 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     return () => window.clearInterval(timer)
   }
   const resume = () => {
+    if (desktop && (desktopRestoreStatus === 'failed' || desktopRestoreStatus === 'pending')) {
+      retryDesktopRestore()
+      return
+    }
     if (
       snapshot.apiBaseUrl &&
       (snapshot.status === 'connected' ||
@@ -796,6 +843,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       refreshAttemptSequence += 1
       inFlightRefresh = null
       disconnectRequested = false
+      supersedeDesktopRestore()
       terminalCredentialExpiry = false
       initialRefreshStarted = true
       clearCloudConnectionPreferenceInvalidated()
@@ -860,7 +908,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       do {
         reconcileAgain = false
         const nextConfig = [
-          desktopRestoreSettled,
+          desktopRestoreSettled(),
           e2eSessionRevision,
           snapshot.backendUrl,
           snapshot.socketBaseUrlOverride,
@@ -887,7 +935,12 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           stopExpiry?.()
           stopExpiry = scheduleExpiry()
         }
-        const nextRetry = [...refreshInputs, desktopRestoreSettled, snapshot.error, snapshot.status]
+        const nextRetry = [
+          ...refreshInputs,
+          desktopRestoreSettled(),
+          snapshot.error,
+          snapshot.status,
+        ]
         if (!same(retryDependencies, nextRetry)) {
           retryDependencies = nextRetry
           stopRetry?.()
@@ -903,7 +956,11 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     getSnapshot: () => value,
     resume,
     restoreSelectedSession,
-    subscribe(listener: () => void, translate: TFunction) {
+    subscribe(
+      listener: () => void,
+      translate: TFunction,
+      loadStatus?: AppPreferencesState['loadStatus']
+    ) {
       listeners.add(listener)
       t = translate
       if (listeners.size === 1 && !observing) {
@@ -928,6 +985,10 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         }
         restoreDesktop()
       }
+      if (loadStatus !== preferencesLoadStatus) {
+        preferencesLoadStatus = loadStatus
+        if (loadStatus === 'ready') retryDesktopRestore()
+      }
       updateValue()
       reconcile()
       return () => {
@@ -941,7 +1002,9 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           candidateGeneration += 1
           refreshAttemptSequence += 1
           inFlightRefresh = null
-          if (!desktopRestoreSettled) desktopRestoreStarted = false
+          if (desktopRestoreStatus === 'pending') desktopRestoreStatus = 'idle'
+          desktopRestoreRetryRequested = false
+          preferencesLoadStatus = undefined
           stopResume?.()
           stopResume = undefined
           stopExpiry?.()

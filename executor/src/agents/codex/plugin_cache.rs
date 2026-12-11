@@ -15,12 +15,21 @@ impl CodexAppServerClient {
         });
         let timeout_seconds = codex_rpc_timeout_seconds();
         let shutdown_requested = self.state.shutdown_flag();
+        let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
         with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
             let (request_id, handle, response_rx, _config_read_guard) = self
                 .prepare_request_with_process_and_guard(false, None, method, &params)
                 .await?;
-            Self::send_request_and_wait_inner(method, params, request_id, handle, response_rx, None)
-                .await
+            Self::send_request_and_wait_inner(
+                method,
+                params,
+                request_id,
+                handle,
+                response_rx,
+                None,
+                deadline,
+            )
+            .await
         })
         .await?;
         Ok(())
