@@ -235,7 +235,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     useComposerMentionCandidates(
       apps,
       skills,
-      activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention'
+      !executionMentionScope && (activeMenu?.kind === 'skill' || activeMenu?.kind === 'mention')
         ? activeMenu.trigger.query
         : '',
       cloudMentionCandidates,
@@ -378,7 +378,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     (activeMenu.kind === 'mention' || Boolean(onListLocalSkills) || Boolean(onListLocalApps))
   const executionRows = useMemo<MentionMenuRow[]>(
     () =>
-      executionCatalog &&
+      mentionScope === 'all' &&
+      getExecutionMentionCatalog &&
       activeMenu?.kind === 'mention' &&
       ((!cloudProjectsOpen && !cloudProjectScopeActive) || executionMentionScope)
         ? executionMentionOptions(
@@ -394,65 +395,65 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       cloudProjectScopeActive,
       executionCatalog,
       executionMentionScope,
+      getExecutionMentionCatalog,
+      mentionScope,
       t,
     ]
   )
-  const mentionMenuRows = useMemo<MentionMenuRow[]>(
-    () =>
-      executionMentionScope
-        ? executionRows
-        : mentionScope === 'external'
-          ? filteredExternalMentionCandidates.map(candidate => ({
-              kind: 'external' as const,
-              candidate,
-            }))
-          : [
-              ...executionRows,
-              ...createComposerMentionRows<
-                ComposerMentionCandidate,
-                ComposerExternalMentionCandidate
-              >({
-                open: showSkillMenu,
-                mode: activeMenu?.kind,
-                query: activeMenu?.trigger.query ?? '',
-                skillCandidates: filteredSkillCandidates,
-                candidates: filteredMentionCandidates,
-                contributedCandidates: contributedMentionCandidates,
-                externalCandidates: filteredExternalMentionCandidates,
-                cloudProjectsOpen,
-                cloudProjectScopeActive,
-                cloudSpaceEnabled,
-                cloudProjectCandidates,
-                filteredCloudProjectCandidates,
-                canSetGoal: Boolean(onSetGoal),
-                canSetPlanMode: Boolean(onSetPlanMode),
-                canDraw: Boolean(onDraw),
-                planModeActive,
-                workspaceMatches: workspaceSearch.matches,
-              }),
-            ],
-    [
-      mentionScope,
-      activeMenu,
-      executionMentionScope,
-      executionRows,
-      cloudProjectCandidates,
-      cloudProjectScopeActive,
+  const mentionMenuRows = useMemo<MentionMenuRow[]>(() => {
+    if (executionMentionScope) return executionRows
+    if (mentionScope === 'external') {
+      return filteredExternalMentionCandidates.map(candidate => ({
+        kind: 'external' as const,
+        candidate,
+      }))
+    }
+    const rows = createComposerMentionRows<
+      ComposerMentionCandidate,
+      ComposerExternalMentionCandidate
+    >({
+      open: showSkillMenu,
+      mode: activeMenu?.kind,
+      query: activeMenu?.trigger.query ?? '',
+      skillCandidates: filteredSkillCandidates,
+      candidates: filteredMentionCandidates,
+      contributedCandidates: contributedMentionCandidates,
+      externalCandidates: filteredExternalMentionCandidates,
       cloudProjectsOpen,
+      cloudProjectScopeActive,
       cloudSpaceEnabled,
-      contributedMentionCandidates,
+      cloudProjectCandidates,
       filteredCloudProjectCandidates,
-      filteredExternalMentionCandidates,
-      filteredMentionCandidates,
-      filteredSkillCandidates,
-      onSetGoal,
-      onSetPlanMode,
-      onDraw,
+      canSetGoal: Boolean(onSetGoal),
+      canSetPlanMode: Boolean(onSetPlanMode),
+      canDraw: Boolean(onDraw),
       planModeActive,
-      showSkillMenu,
-      workspaceSearch.matches,
-    ]
-  )
+      workspaceMatches: workspaceSearch.matches,
+    })
+    return activeMenu?.trigger.query.trim()
+      ? [...rows, ...executionRows]
+      : [...executionRows, ...rows]
+  }, [
+    mentionScope,
+    activeMenu,
+    executionMentionScope,
+    executionRows,
+    cloudProjectCandidates,
+    cloudProjectScopeActive,
+    cloudProjectsOpen,
+    cloudSpaceEnabled,
+    contributedMentionCandidates,
+    filteredCloudProjectCandidates,
+    filteredExternalMentionCandidates,
+    filteredMentionCandidates,
+    filteredSkillCandidates,
+    onSetGoal,
+    onSetPlanMode,
+    onDraw,
+    planModeActive,
+    showSkillMenu,
+    workspaceSearch.matches,
+  ])
   const activeOptionCount = showSkillMenu
     ? mentionMenuRows.length
     : showSlashMenu
@@ -552,12 +553,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
               trigger: nextTrigger,
               symbol: current.value[nextTrigger.start],
             }
-          : null,
-        mentionScope === 'all' &&
-          nextTrigger?.kind === 'mention' &&
-          (previousMenu?.kind !== 'mention' || nextTrigger.start !== previousMenu.trigger.start)
-          ? getExecutionMentionCatalog?.()
-          : undefined
+          : null
       )
       if (nextTrigger) {
         setModelMenuOpen(false)
@@ -586,7 +582,6 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       onListLocalApps,
       onListLocalSkills,
       disableAutocomplete,
-      getExecutionMentionCatalog,
       mentionScope,
       autocompleteState,
       cloudProjectScopeLabels,
@@ -683,7 +678,9 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       const snapshot = editor.getSnapshot()
       const inserted = command.insertText ?? ''
       const nextValue =
-        snapshot.value.slice(0, trigger.start) + inserted + snapshot.value.slice(snapshot.selectionEnd)
+        snapshot.value.slice(0, trigger.start) +
+        inserted +
+        snapshot.value.slice(snapshot.selectionEnd)
       const nextCursor = trigger.start + inserted.length
 
       commitEditorValue(nextValue, nextCursor)
@@ -766,7 +763,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
                 previousQuery: trigger.query,
                 previousIndex: current.selectedIndex,
                 page: 0,
-              }
+              },
+          current.executionCatalog ?? getExecutionMentionCatalog?.()
         )
         setActiveMenu({ ...menu, trigger: { ...trigger, query } })
         setSelectedIndex(action === 'back' ? (scope?.previousIndex ?? 0) : 1)
@@ -799,6 +797,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       closeAutocompleteMenu,
       cloudSpaceDirectReference,
       commitEditorValue,
+      getExecutionMentionCatalog,
       onSelectCloudProject,
       onSelectExternalMention,
       onSetGoal,

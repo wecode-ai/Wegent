@@ -442,7 +442,7 @@ impl RuntimeWorkRpcHandler {
         let mut matched_local_task_ids = HashSet::new();
         for link in &links {
             if let Some((match_start, match_end)) = text_match(&link.title, &query) {
-                items.push(search_result_item(
+                let item = search_result_item(
                     link,
                     &self.device_id,
                     SearchResultMatch {
@@ -453,10 +453,11 @@ impl RuntimeWorkRpcHandler {
                         message_role: "title".to_owned(),
                         message_created_at: json!(link.updated_at),
                     },
-                ));
+                );
+                items.push((link, item));
                 matched_local_task_ids.insert(link.local_task_id.clone());
                 if items.len() >= limit {
-                    return Ok(json!({"success": true, "items": items}));
+                    return Ok(self.task_search_response(items));
                 }
             }
         }
@@ -493,7 +494,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 }
                 if let Some(item) = matched {
-                    items.push(item);
+                    items.push((link, item));
                     if items.len() >= limit {
                         break;
                     }
@@ -504,14 +505,14 @@ impl RuntimeWorkRpcHandler {
             };
             if let Some(item) = first_message_search_result(link, &self.device_id, messages, &query)
             {
-                items.push(item);
+                items.push((link, item));
                 if items.len() >= limit {
                     break;
                 }
             }
         }
 
-        Ok(json!({"success": true, "items": items}))
+        Ok(self.task_search_response(items))
     }
 
     pub(super) async fn transcript(&self, payload: Value) -> Result<Value, AppIpcError> {

@@ -997,6 +997,7 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
     monkeypatch,
     device_ids,
 ):
+    from app.schemas.runtime_work import RuntimeWorkSearchRequest
     from app.services import runtime_work_service
 
     devices_by_id = {
@@ -1020,6 +1021,25 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
     )
 
     async def rpc_side_effect(**kwargs):
+        if kwargs["method"] == "runtime.tasks.search":
+            return (
+                {
+                    "items": [
+                        {
+                            "taskId": "cloud-worktree",
+                            "workspacePath": "/workspace/worktrees/42/Wegent",
+                            "projectKey": "owning-runtime-project",
+                        },
+                        {
+                            "taskId": "other-cloud-task",
+                            "workspacePath": "/workspace/Wegent",
+                            "projectKey": "second-runtime-project",
+                        },
+                    ]
+                }
+                if kwargs["device_id"] == "cloud-device"
+                else {"items": []}
+            )
         if kwargs["device_id"] == "app-device":
             return {
                 "workspaces": [
@@ -1040,8 +1060,27 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
                     "label": "Authoritative cloud workspace",
                     "projectKey": "owning-runtime-project",
                     "workspaceSource": "local",
+                    "workspaceKind": "workspace",
+                    "tasks": [
+                        {
+                            "taskId": "cloud-worktree",
+                            "workspacePath": "/workspace/worktrees/42/Wegent",
+                            "title": "Worktree task",
+                            "runtime": "codex",
+                            "workspaceKind": "worktree",
+                            "worktreeId": "42",
+                            "updatedAt": "2026-06-20T02:00:00Z",
+                        }
+                    ],
+                },
+                {
+                    "workspacePath": "/workspace/Wegent",
+                    "label": "Second cloud project",
+                    "projectKey": "second-runtime-project",
+                    "workspaceSource": "local",
+                    "workspaceKind": "workspace",
                     "tasks": [],
-                }
+                },
             ]
         }
 
@@ -1056,19 +1095,36 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
         user_id=test_user.id,
     )
 
-    assert len(response.projects) == 1
-    project = response.projects[0]
+    project, second = response.projects
     assert project.project.name == "Authoritative cloud workspace"
     assert project.project.model_dump(by_alias=True)["ownerProjectKey"] == (
         "owning-runtime-project"
     )
+    assert second.project.name == "Second cloud project"
+    assert second.project.owner_project_key == "second-runtime-project"
+    assert project.project.key != second.project.key
+    assert second.device_workspaces[0].tasks == []
     workspace = project.device_workspaces[0]
     assert workspace.device_id == "cloud-device"
     assert workspace.device_name == "Cloud Device"
     assert workspace.device_status == "online"
     assert workspace.workspace_source == "local"
+    assert workspace.workspace_kind == "workspace"
+    assert workspace.tasks[0].workspace_kind == "worktree"
+    assert response.total_tasks == 1
     assert workspace.remote_host_id is None
     assert workspace.available is True
+    scoped_search = await runtime_work_service.search_runtime_work(
+        db=test_db,
+        user_id=test_user.id,
+        request=RuntimeWorkSearchRequest(
+            query="task",
+            projectId=runtime_work_service._runtime_project_ui_id(project.project),
+        ),
+    )
+    assert [item.address.local_task_id for item in scoped_search.items] == [
+        "cloud-worktree"
+    ]
 
 
 @pytest.mark.asyncio

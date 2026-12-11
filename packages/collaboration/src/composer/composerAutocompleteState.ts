@@ -66,10 +66,7 @@ export function createComposerAutocompleteState(initialValue: string) {
       }
     },
     setEditorValue: (editorValue: string) => update({ editorValue }),
-    setActiveMenu(
-      activeMenu: ActiveComposerMenu | null,
-      executionCatalog?: ComposerExecutionMentionCatalog
-    ) {
+    setActiveMenu(activeMenu: ActiveComposerMenu | null) {
       const current = snapshot.activeMenu
       if (
         current?.kind === activeMenu?.kind &&
@@ -84,7 +81,7 @@ export function createComposerAutocompleteState(initialValue: string) {
         ...(activeMenu?.kind !== 'mention' ||
         activeMenu.trigger.start !== current?.trigger.start ||
         current?.kind !== 'mention'
-          ? { executionMentionScope: null, executionCatalog }
+          ? { executionMentionScope: null, executionCatalog: undefined }
           : {}),
       })
     },
@@ -96,8 +93,10 @@ export function createComposerAutocompleteState(initialValue: string) {
     setModelQuery: (modelQuery: string) => update({ modelQuery }),
     setModelSelectedIndex: (modelSelectedIndex: number) => update({ modelSelectedIndex }),
     setCloudProjectsOpen: (cloudProjectsOpen: boolean) => update({ cloudProjectsOpen }),
-    setExecutionMentionScope: (executionMentionScope: ExecutionMentionScope | null) =>
-      update({ executionMentionScope }),
+    setExecutionMentionScope: (
+      executionMentionScope: ExecutionMentionScope | null,
+      executionCatalog = snapshot.executionCatalog
+    ) => update({ executionMentionScope, executionCatalog }),
     close,
     isRestored: (value: string) => restoredValue === value,
     clearRestoredValue: () => {

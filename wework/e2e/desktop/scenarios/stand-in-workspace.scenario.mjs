@@ -388,13 +388,11 @@ export function createDesktopScenario({
       await verifyStandInInstantReturn(control)
       // The selected project from the loaded inventory reaches native task creation.
       const previousDraft = await control.command('getValue', ASSISTANT_COMPOSER)
-      await control.command('fill', ASSISTANT_COMPOSER, { value: '@' })
+      await control.command('fill', ASSISTANT_COMPOSER, { value: `${SELECTED_PROJECT_REQUEST} @` })
       await control.command('clickWhenEnabled', selector('mention-execution-devices'))
       await control.command('waitFor', selector('mention-execution-back'), { visible: true })
       await control.command('clickWhenEnabled', selector('mention-execution-back'))
-      await control.command('fill', ASSISTANT_COMPOSER, {
-        value: `${SELECTED_PROJECT_REQUEST} @${SOURCE}`,
-      })
+      await control.command('clickWhenEnabled', selector('mention-execution-projects'))
       const target = await waitForTestIdByText(
         control,
         '[data-testid="local-skill-autocomplete"]',

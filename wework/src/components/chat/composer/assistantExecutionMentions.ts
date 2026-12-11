@@ -3,6 +3,7 @@ import {
   type ComposerMentionDevice,
   type ComposerMentionProject,
 } from '@wegent/collaboration/composer'
+import { useCallback, useState } from 'react'
 import { runtimeProjectKey, runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { isRuntimeWorkspaceDisplayKey } from '@/lib/runtime-project-identity'
 import { getRuntimeProjectOwner } from '@/lib/runtime-project-state'
@@ -13,13 +14,23 @@ export function createAssistantExecutionMentionReader() {
   let previousDevices: DeviceInfo[] | undefined
   let previousProjects: RuntimeProjectWork[] | undefined
   let catalog: ReturnType<typeof buildAssistantExecutionMentionCatalog> | undefined
+  let indexedDevices: DeviceInfo[] | undefined
+  let indexedProjects: RuntimeProjectWork[] | undefined
+  let projectMentions: ComposerMentionProject[] | undefined
   return (devices: DeviceInfo[], projects: RuntimeProjectWork[] | undefined) => {
-    if (
-      !catalog ||
-      devices !== previousDevices ||
-      !sameProjectInventory(projects, previousProjects)
-    ) {
-      catalog = buildAssistantExecutionMentionCatalog(devices, projects)
+    if (!catalog || devices !== previousDevices || projects !== previousProjects) {
+      catalog = buildAssistantExecutionMentionCatalog(devices, reachable => {
+        if (
+          !projectMentions ||
+          devices !== indexedDevices ||
+          !sameProjectInventory(projects, indexedProjects)
+        ) {
+          projectMentions = buildAssistantProjectMentions(devices, projects, reachable)
+        }
+        indexedDevices = devices
+        indexedProjects = projects
+        return projectMentions
+      })
     }
     previousDevices = devices
     previousProjects = projects
@@ -27,7 +38,7 @@ export function createAssistantExecutionMentionReader() {
   }
 }
 
-/** Compare only the inventory displayed by the picker, excluding task metadata. */
+/** Task state changes replace workspace rows without changing the mention inventory. */
 function sameProjectInventory(
   current: RuntimeProjectWork[] | undefined,
   previous: RuntimeProjectWork[] | undefined
@@ -40,30 +51,38 @@ function sameProjectInventory(
       current.length === previous.length &&
       current.every((row, index) => {
         const old = previous[index]
+        if (row === old) return true
+        if (row.project !== old.project) return false
         return (
-          row === old ||
-          (row.project === old.project &&
-            row.deviceWorkspaces.length === old.deviceWorkspaces.length &&
-            row.deviceWorkspaces.every((workspace, position) => {
-              const before = old.deviceWorkspaces[position]
-              return (
-                workspace === before ||
-                (workspace.deviceId === before.deviceId &&
-                  workspace.available === before.available &&
-                  workspace.remoteHostId === before.remoteHostId &&
-                  workspace.workspaceKind === before.workspaceKind &&
-                  workspace.workspacePath === before.workspacePath)
-              )
-            }))
+          row.deviceWorkspaces.length === old.deviceWorkspaces.length &&
+          row.deviceWorkspaces.every((workspace, position) => {
+            const before = old.deviceWorkspaces[position]
+            return (
+              workspace === before ||
+              (workspace.deviceId === before.deviceId &&
+                workspace.available === before.available &&
+                workspace.remoteHostId === before.remoteHostId &&
+                workspace.workspaceKind === before.workspaceKind &&
+                workspace.workspacePath === before.workspacePath)
+            )
+          })
         )
       })
     )
   )
 }
 
-function buildAssistantExecutionMentionCatalog(
+export function useAssistantExecutionMentionCatalog(
   devices: DeviceInfo[],
   projects: RuntimeProjectWork[] | undefined
+) {
+  const [readCatalog] = useState(createAssistantExecutionMentionReader)
+  return useCallback(() => readCatalog(devices, projects), [readCatalog, devices, projects])
+}
+
+function buildAssistantExecutionMentionCatalog(
+  devices: DeviceInfo[],
+  loadProjects: (reachable: Map<string, ComposerMentionDevice>) => ComposerMentionProject[]
 ) {
   const reachable = new Map<string, ComposerMentionDevice>()
   for (const device of devices) {
@@ -77,6 +96,16 @@ function buildAssistantExecutionMentionCatalog(
     }
   }
 
+  return createComposerExecutionMentionCatalog([...reachable.values()], () =>
+    loadProjects(reachable)
+  )
+}
+
+function buildAssistantProjectMentions(
+  devices: DeviceInfo[],
+  projects: RuntimeProjectWork[] | undefined,
+  reachable: Map<string, ComposerMentionDevice>
+) {
   const aliases = getWorkbenchDeviceAliasIndex(devices)
   const targets = new Map<string, ComposerMentionProject>()
   for (const row of projects ?? []) {
@@ -121,5 +150,5 @@ function buildAssistantExecutionMentionCatalog(
       })
     }
   }
-  return createComposerExecutionMentionCatalog([...reachable.values()], [...targets.values()])
+  return [...targets.values()]
 }

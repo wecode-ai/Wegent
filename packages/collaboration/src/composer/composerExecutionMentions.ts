@@ -69,23 +69,64 @@ function indexNames<T extends { name: string }>(items: T[]) {
   }
 }
 
+function groupProjectsByDevice(projects: ComposerMentionProject[]) {
+  const groups = new Map<string, ComposerMentionProject[]>()
+  for (const project of projects) {
+    const existing = groups.get(project.device.id)
+    if (existing) existing.push(project)
+    else groups.set(project.device.id, [project])
+  }
+  return groups
+}
+
+function createProjectIndex(projects: ComposerMentionProject[]) {
+  let all: ReturnType<typeof indexNames<ComposerMentionProject>> | undefined
+  let groups: ReturnType<typeof groupProjectsByDevice> | undefined
+  const byDevice = new Map<string, ReturnType<typeof indexNames<ComposerMentionProject>>>()
+  return {
+    all: () => (all ??= indexNames(projects)),
+    forDevice(deviceId: string) {
+      groups ??= groupProjectsByDevice(projects)
+      const group = groups.get(deviceId)
+      if (!group) return undefined
+      let index = byDevice.get(deviceId)
+      if (!index) {
+        index = indexNames(group)
+        byDevice.set(deviceId, index)
+      }
+      return index
+    },
+  }
+}
+
+const projectIndexes = new WeakMap<
+  ComposerMentionProject[],
+  ReturnType<typeof createProjectIndex>
+>()
+
 export function createComposerExecutionMentionCatalog(
   devices: ComposerMentionDevice[],
-  projects: ComposerMentionProject[]
+  loadProjects: () => ComposerMentionProject[]
 ) {
-  const byDevice = new Map<string, ComposerMentionProject[]>()
-  for (const project of projects) {
-    const existing = byDevice.get(project.device.id)
-    if (existing) existing.push(project)
-    else byDevice.set(project.device.id, [project])
+  let deviceIndex: ReturnType<typeof indexNames<ComposerMentionDevice>> | undefined
+  let projectIndex: ReturnType<typeof createProjectIndex> | undefined
+  const getProjectIndex = () => {
+    if (!projectIndex) {
+      const projects = loadProjects()
+      projectIndex = projectIndexes.get(projects) ?? createProjectIndex(projects)
+      projectIndexes.set(projects, projectIndex)
+    }
+    return projectIndex
   }
   return {
-    devices: indexNames(devices),
-    projects: indexNames(projects),
+    devices: (query: string, limit: number, offset: number) =>
+      (deviceIndex ??= indexNames(devices))(query, limit, offset),
+    projects: (query: string, limit: number, offset?: number) =>
+      getProjectIndex().all()(query, limit, offset),
     device: new Map(devices.map(device => [device.id, device])),
-    projectsByDevice: new Map(
-      Array.from(byDevice, ([id, items]) => [id, indexNames(items)] as const)
-    ),
+    projectsForDevice(deviceId: string, query: string, limit: number, offset: number) {
+      return getProjectIndex().forDevice(deviceId)?.(query, limit, offset) ?? []
+    },
   }
 }
 
@@ -114,7 +155,7 @@ function executionMentionReference(
 }
 
 export function executionMentionOptions(
-  catalog: ComposerExecutionMentionCatalog,
+  catalog: ComposerExecutionMentionCatalog | undefined,
   scope: ExecutionMentionScope | null,
   rawQuery: string,
   t: CollaborationTranslate
@@ -145,7 +186,9 @@ export function executionMentionOptions(
     action: select
       ? {
           createReference: () =>
-            executionMentionReference('device', device.name, { deviceId: device.id }),
+            executionMentionReference('device', device.name, {
+              deviceId: device.id,
+            }),
         }
       : { view: { deviceId: device.id } },
   })
@@ -155,7 +198,7 @@ export function executionMentionOptions(
     title: t('workbench.mention_cloud_back', 'Back'),
     action: 'back',
   }
-  if (scope) {
+  if (scope && catalog) {
     const { view, page } = scope
     const offset = page * SEARCH_LIMIT
     const limit = SEARCH_LIMIT + 1
@@ -190,18 +233,13 @@ export function executionMentionOptions(
         ...paging(catalog.devices(query, limit, offset).map(device => deviceOption(device))),
       ]
     const device = catalog.device.get(view.deviceId)
-    const projects = catalog.projectsByDevice.get(view.deviceId)?.(query, limit, offset) ?? []
+    const projects = catalog.projectsForDevice(view.deviceId, query, limit, offset)
     return [
       back,
       ...(device && !query ? [deviceOption(device, true)] : []),
       ...paging(projects.map(projectOption)),
     ]
   }
-  if (query)
-    return [
-      ...catalog.projects(query, SEARCH_LIMIT).map(projectOption),
-      ...catalog.devices(query, SEARCH_LIMIT).map(device => deviceOption(device)),
-    ]
   return [
     {
       id: 'projects',

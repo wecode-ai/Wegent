@@ -35,7 +35,7 @@ import {
 } from '@wegent/chat-core/composer-plugin-trial'
 import { runtimePaneQueue } from './runtimePaneQueues'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
-import { createAssistantExecutionMentionReader } from '@/components/chat/composer/assistantExecutionMentions'
+import { useAssistantExecutionMentionCatalog } from '@/components/chat/composer/assistantExecutionMentions'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
 import {
   findWorkbenchDevice,
@@ -241,11 +241,9 @@ export function TemporaryChatPanel({
     services,
     catalogTranslate
   )
-  const runtimeProjects = state.runtimeWork?.projects
-  const [readExecutionMentions] = useState(createAssistantExecutionMentionReader)
-  const getExecutionMentionCatalog = useCallback(
-    () => readExecutionMentions(state.devices, runtimeProjects),
-    [readExecutionMentions, runtimeProjects, state.devices]
+  const getExecutionMentionCatalog = useAssistantExecutionMentionCatalog(
+    state.devices,
+    state.runtimeWork?.projects
   )
   const composerCatalog = useMemo(
     () =>
