@@ -1,0 +1,79 @@
+:root {
+  --color-assistant-reply-surface: var(--color-muted);
+  --color-assistant-reply-text: var(--color-text-primary);
+}
+
+.assistant-chat-transcript,
+.assistant-send-overlay {
+  --assistant-user-bubble-background: light-dark(#e8f3fe, #173e76);
+  --assistant-user-bubble-foreground: light-dark(#0c274a, #f6fafe);
+}
+
+.assistant-chat-transcript {
+  --conversation-text-bubble-max-width: 456px;
+  --conversation-assistant-bubble-padding: 12px;
+  --assistant-bubble-max-width: min(var(--conversation-text-bubble-max-width), 100%);
+  --assistant-status-background: color-mix(
+    in srgb,
+    rgb(var(--color-assistant-reply-surface)),
+    rgb(var(--color-bg-base)) 35%
+  );
+}
+
+.assistant-chat-transcript [data-user-message-bubble] {
+  max-width: var(--assistant-bubble-max-width);
+}
+
+.assistant-chat-transcript [data-user-message-bubble],
+.assistant-send-visual {
+  background: var(--assistant-user-bubble-background);
+  color: var(--assistant-user-bubble-foreground);
+}
+
+.assistant-chat-transcript [data-testid='user-message-content'],
+.assistant-send-visual > :first-child {
+  padding-block: 0.5rem;
+}
+
+.assistant-chat-transcript [data-testid='assistant-message-content'],
+.assistant-chat-transcript [data-testid='message-assistant-waiting'] > [role='status'] {
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: var(--assistant-bubble-max-width);
+  border-radius: 1rem;
+}
+
+.assistant-chat-transcript [data-testid='assistant-message-content'] {
+  padding: 0.5rem var(--conversation-assistant-bubble-padding);
+  background: rgb(var(--color-assistant-reply-surface));
+  color: rgb(var(--color-assistant-reply-text));
+  overflow-wrap: anywhere;
+}
+
+.assistant-chat-transcript [data-testid='assistant-message-content'] a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.assistant-chat-transcript [data-testid='message-assistant-waiting'] > [role='status'] {
+  padding-inline: 0.75rem;
+  background: var(--assistant-status-background);
+}
+
+.assistant-chat-transcript
+  [data-testid='assistant-message-content']
+  + [data-testid='assistant-message-content'] {
+  margin-top: 0.5rem;
+}
+
+.assistant-send-overlay {
+  position: fixed;
+  z-index: var(--z-chrome);
+  pointer-events: none;
+  transform-origin: right top;
+}
+
+.assistant-send-visual {
+  width: 100%;
+  max-width: none;
+}

@@ -412,14 +412,12 @@ export function createDesktopScenario(options) {
     await control.command('clickWhenEnabled', byId('stand-in-connections-open'))
     await control.command('clickWhenEnabled', byId('stand-in-add-dingtalk-connection'))
     const scopeOpen = byId('stand-in-dingtalk-open-scope-group-scoped-group')
-    const processingToggle = byId('stand-in-processing-settings-toggle')
     const policyPrefix = 'stand-in-dingtalk-policy-scoped-group'
     const confirmSwitch = byId(`${policyPrefix}-confirm-replies`)
     const authDialog = byId(`${policyPrefix}-authorization-dialog`)
     const keepConfirm = byId(`${policyPrefix}-keep-confirmation`)
     const allowReplies = byId(`${policyPrefix}-allow-replies`)
     await control.command('clickWhenEnabled', scopeOpen)
-    await control.command('clickWhenEnabled', processingToggle)
     await control.command('waitFor', `${confirmSwitch}[aria-checked="false"]`)
     await control.command('clickWhenEnabled', confirmSwitch)
     await control.command('waitFor', `${confirmSwitch}[aria-checked="true"]`)
@@ -438,7 +436,6 @@ export function createDesktopScenario(options) {
       'Turning on per-send confirmation in scope view must persist immediately'
     )
     await control.command('clickWhenEnabled', scopeOpen)
-    await control.command('clickWhenEnabled', processingToggle)
     await control.command('clickWhenEnabled', confirmSwitch)
     await control.command('waitFor', authDialog)
     const dialogText = await control.command('getText', authDialog)

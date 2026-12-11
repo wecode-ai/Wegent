@@ -1101,6 +1101,7 @@ fn claude_project_task_with_agent_skills_uses_named_home_skill_dir() {
 #[test]
 fn claude_project_headers_merge_custom_headers_and_default_headers() {
     let _lock = env_lock();
+    let _desktop_version = EnvGuard::remove("WEWORK_APP_VERSION");
     let home = unique_dir("claude-project-headers-home");
     let _home = EnvGuard::set("HOME", &home.display().to_string());
     let _process_headers = EnvGuard::remove("ANTHROPIC_CUSTOM_HEADERS");
@@ -1142,6 +1143,7 @@ fn claude_project_headers_merge_custom_headers_and_default_headers() {
 #[test]
 fn claude_non_project_request_includes_local_tracking_headers() {
     let _lock = env_lock();
+    let _desktop_version = EnvGuard::remove("WEWORK_APP_VERSION");
     let home = unique_dir("claude-non-project-headers-home");
     let _home = EnvGuard::set("HOME", &home.display().to_string());
     let _process_headers = EnvGuard::remove("ANTHROPIC_CUSTOM_HEADERS");

@@ -798,6 +798,32 @@ impl RuntimeWorkRpcHandler {
                 })
             }));
         }
+        if errors.is_empty() && super::super::conversation_sessions::is_identity_conversation(&link)
+        {
+            match super::super::conversation_sessions::stored_sessions(&link) {
+                Ok(segments) => {
+                    for segment in segments {
+                        let candidate =
+                            super::super::store::segment_retention::RetentionCandidate {
+                                task_id: link.local_task_id.clone(),
+                                thread_id: segment.thread_id,
+                                closed_at: segment.closed_at,
+                                retired: segment.retired_at.is_some(),
+                            };
+                        if let Err(error) = self.delete_conversation_segment(&candidate).await {
+                            if allow_fork_reference_retry
+                                && codex_thread_has_fork_history_reference(&error)
+                            {
+                                return ArchivedDeleteOutcome::Deferred;
+                            }
+                            errors.push(error);
+                            break;
+                        }
+                    }
+                }
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
         if let Some(thread_id) = link.thread_id.as_deref().filter(|_| errors.is_empty()) {
             let started_at = Instant::now();
             match self

@@ -88,6 +88,7 @@ export class AppUpdateService {
     promise: Promise<void>
   } | null = null
   private installPromise: Promise<void> | null = null
+  private snapshotMaintenance: Promise<void> | null = null
   private stopping = false
   private failureStage: WeworkUpdateFailureStage = 'check'
   private preparedRetryToken: string | undefined
@@ -95,6 +96,24 @@ export class AppUpdateService {
 
   constructor(private readonly options: AppUpdateServiceOptions) {
     this.fetch = options.fetch ?? cloudFetch
+  }
+
+  maintainRollbackSnapshots(): Promise<void> {
+    if (this.snapshotMaintenance) return this.snapshotMaintenance
+    if (!this.options.isPackaged || this.installPromise || this.stopping) return Promise.resolve()
+    this.snapshotMaintenance = this.options.store
+      .pruneSnapshots()
+      .then(result => {
+        if (result.status === 'skipped')
+          this.log({ event: 'release-snapshot-prune-skipped', reason: result.reason })
+      })
+      .catch(error => {
+        this.log({ event: 'release-snapshot-prune-failed', reason: String(error) })
+      })
+      .finally(() => {
+        this.snapshotMaintenance = null
+      })
+    return this.snapshotMaintenance
   }
 
   private async readCatalog(channel: WeworkUpdateChannel): Promise<UpgradeCatalog> {
@@ -588,6 +607,8 @@ export class AppUpdateService {
       throw new Error(
         'Plugins changed after preparation. Prepare the update again before restarting.'
       )
+    // No new recovery snapshot may be staged while startup maintenance scans.
+    await this.snapshotMaintenance
     this.stopping = true
     await this.options.shutdown()
     if (!(await this.profileStillCurrent()))
@@ -638,6 +659,7 @@ export class AppUpdateService {
         if (previous.restoreRequired && !restoreConfirmed)
           throw new Error('Restoring pre-update data requires confirmation')
         const store = this.options.store
+        await this.snapshotMaintenance
         this.stopping = true
         await this.options.shutdown()
         const activation = await store.requestRollback()

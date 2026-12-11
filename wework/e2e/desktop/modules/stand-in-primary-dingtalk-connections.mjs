@@ -9,8 +9,11 @@ import { fixtureAssistantRequest } from './stand-in-onboarding-fixture.mjs'
 const id = testId => `[data-testid="${testId}"]`
 const dingtalk = name => id(`stand-in-dingtalk-${name}`)
 const provider = '@wegent/dsh-connection-dingtalk/dingtalk'
+const previousProfile = 'previous-dingtalk-account'
 const selectedSources = primary =>
-  primary.connections?.filter(row => row.providerId === provider) ?? []
+  primary.connections?.filter(
+    row => row.providerId === provider && row.profile !== previousProfile
+  ) ?? []
 const panel = id('stand-in-primary-profile')
 
 async function enterSource(control, source) {
@@ -170,6 +173,36 @@ async function verifyScheduleEditor(control, userId, options) {
   }
 }
 
+export async function seedPreviousDingTalkScope(control, userId, settings, uiTimeoutMs) {
+  const previousScope = {
+    providerId: provider,
+    profile: previousProfile,
+    kind: 'direct',
+    id: '*',
+    name: 'Previous account',
+    scope: 'all',
+    policy: { automatic: true, immediate: true, askBeforeAct: true },
+  }
+  await requestExecutor(
+    control,
+    'runtime.stand_in.personal.save',
+    {
+      userId,
+      settings: {
+        ...settings,
+        primary: {
+          enabled: false,
+          prompt: '',
+          preferences: '',
+          ...settings.primary,
+          connections: [...(settings.primary?.connections ?? []), previousScope],
+        },
+      },
+    },
+    uiTimeoutMs
+  )
+}
+
 export async function verifyPrimaryDingTalkConnections(control, userId, fixture, options) {
   const { uiTimeoutMs, captureScreenshot, project, secondProject } = options
   const load = () =>
@@ -262,6 +295,8 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
     'Opening DingTalk must check the actual account'
   )
   const beforeGroup = (await load()).primary
+  const savedPreviousScope = beforeGroup.connections.find(row => row.profile === previousProfile)
+  assert.ok(savedPreviousScope, 'The previous account must have its own saved scope')
   assert.equal(beforeGroup.collaboration.independentTrigger, 'both')
   assert.equal(beforeGroup.collaboration.independentCommentMode, 'following')
   assert.equal(beforeGroup.collaboration.projectTrigger, 'mention')
@@ -331,6 +366,37 @@ export async function verifyPrimaryDingTalkConnections(control, userId, fixture,
     true
   )
   await captureScreenshot(control, 'connection-dingtalk-group-and-all-private.png', panel)
+  const privateScope = dingtalk('open-scope-direct-*')
+  const confirmPrivate = dingtalk('policy-all-direct-confirm-replies')
+  await control.command('clickWhenEnabled', privateScope)
+  await control.command('waitFor', dingtalk('policy-all-direct-session-strategy'), {
+    visible: true,
+  })
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="true"]`, { visible: true })
+  await control.command('clickWhenEnabled', confirmPrivate)
+  await control.command('clickWhenEnabled', dingtalk('policy-all-direct-keep-confirmation'))
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="true"]`)
+  await control.command('clickWhenEnabled', confirmPrivate)
+  await control.command('clickWhenEnabled', dingtalk('policy-all-direct-allow-replies'))
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="false"]`)
+  await saveScope(control, privateScope)
+  const afterGrant = (await load()).primary
+  assert.deepEqual(
+    afterGrant.connections.find(row => row.profile === previousProfile),
+    savedPreviousScope,
+    'Changing reply approval on the current account must preserve the previous account scope'
+  )
+  const granted = selectedSources(afterGrant)
+  assert.equal(granted.find(row => row.kind === 'direct')?.policy.askBeforeAct, false)
+  assert.equal(granted.find(row => row.kind === 'group')?.policy.askBeforeAct, true)
+  await control.command('clickWhenEnabled', privateScope)
+  await control.command('waitFor', `${confirmPrivate}[aria-checked="false"]`)
+  await control.command('clickWhenEnabled', confirmPrivate)
+  await saveScope(control, privateScope)
+  assert.equal(
+    selectedSources((await load()).primary).find(row => row.kind === 'direct')?.policy.askBeforeAct,
+    true
+  )
   const beforeRemoval = (await load()).primary
   await control.command('clickWhenEnabled', dingtalk('open-scope-group-scoped-group-remove'))
   await control.command('waitFor', dingtalk('open-scope-group-scoped-group-pending-removal'), {

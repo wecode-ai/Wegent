@@ -92,7 +92,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     localHarnesses,
     localHarnessesLoading,
     localHarnessDetectionFailed,
-  } = useLocalHarnessCatalog(paneContext.experimentalFeaturesEnabled, localHarnessPreferences)
+  } = useLocalHarnessCatalog(
+    paneContext.experimentalFeaturesEnabled && props.pane.surface !== 'assistant',
+    localHarnessPreferences
+  )
 
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const [additionalHarnessError, setAdditionalHarnessError] = useState<string | null>(null)
@@ -860,7 +863,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT,
     event => {
       if (event.detail === 'right') panelActions.toggleRightPanel()
-      else if (event.detail === 'bottom') panelActions.toggleBottomPanel()
+      else if (event.detail === 'bottom' && props.pane.surface !== 'assistant')
+        panelActions.toggleBottomPanel()
     },
     { enabled: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible }
   )

@@ -109,6 +109,7 @@ import {
   ATTACHMENT_ONLY_COMPLETION_TEXT,
   ATTACHMENT_ONLY_FILENAME,
   BACKGROUND_COMPLETION_RESTORE_PROMPT,
+  BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT,
   BACKGROUND_COMPLETION_RESTORE_TEXT,
   BACKGROUND_FOLLOW_UP_RESTORE_PROMPT,
   BACKGROUND_FOLLOW_UP_RESTORE_TEXT,
@@ -3939,7 +3940,7 @@ class DesktopE2EServer {
       await this.backgroundCompletionRestoreRelease
       response.end(
         createSse([
-          assistantMessage(BACKGROUND_COMPLETION_RESTORE_TEXT),
+          assistantMessage(BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT),
           responseCompleted(responseId),
         ])
       )

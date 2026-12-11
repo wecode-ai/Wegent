@@ -137,6 +137,7 @@ pub(crate) async fn load_timeline_page(
                 })
                 .await?
             };
+        let starts_retained_remainder = page_snapshot.is_none() && retained.is_some();
         page_snapshot = retained;
         page_bytes += read_bytes;
         let page_entries = page["data"].as_array().ok_or("timeline page has no data")?;
@@ -162,13 +163,17 @@ pub(crate) async fn load_timeline_page(
         }
         if has_remainder {
             next_cursor = provider_cursor;
-            entry_offset += consumed;
+            entry_offset = if starts_retained_remainder {
+                0
+            } else {
+                entry_offset + consumed
+            };
         } else {
             next_cursor = string_field(&page, "nextCursor");
             entry_offset = 0;
         }
         if target_found
-            || (next_cursor.is_none() && entry_offset == 0)
+            || (next_cursor.is_none() && page_snapshot.is_none() && entry_offset == 0)
             || (!full_content && (has_remainder || page_bytes >= 2 * 1024 * 1024))
             || (!full_content && target.is_none() && entries.len() >= budget)
         {
@@ -188,7 +193,9 @@ pub(crate) async fn load_timeline_page(
             .map_err(|error| crate::local::app_ipc::AppIpcError::new("codex_error", error))
     })
     .await?;
-    let before_cursor = if !full_content && (next_cursor.is_some() || entry_offset > 0) {
+    let before_cursor = if !full_content
+        && (next_cursor.is_some() || page_snapshot.is_some() || entry_offset > 0)
+    {
         let turns = projected
             .iter()
             .take(1)
@@ -260,23 +267,25 @@ fn bounded_timeline_page(
             "Timeline provider page exceeded its item budget or changed beneath its cursor",
         ));
     }
-    let mut selected = Vec::new();
+    let mut consumed = 0;
     let mut bytes = 0;
     for entry in entries.iter().rev().skip(offset) {
         cancellation.check()?;
-        let size = serde_json::to_vec(entry)
-            .map_err(|error| AppIpcError::new("codex_error", error.to_string()))?
-            .len();
-        if (previous_items || !selected.is_empty())
-            && previous_bytes + bytes + size > 2 * 1024 * 1024
-        {
+        let size = super::transcript_transport::json_byte_len(entry)
+            .map_err(|error| AppIpcError::new("codex_error", error.to_string()))?;
+        if (previous_items || consumed > 0) && previous_bytes + bytes + size > 2 * 1024 * 1024 {
             break;
         }
         bytes += size;
-        selected.push(entry.clone());
+        consumed += 1;
     }
-    let consumed = selected.len();
-    let remainder = offset + consumed < entries.len();
+    let start = entries.len() - offset - consumed;
+    let remainder = start > 0;
+    let data = page["data"]
+        .as_array_mut()
+        .expect("timeline data validated above");
+    data.truncate(start + consumed);
+    let selected = data.split_off(start);
     let retained = if remainder {
         match snapshot {
             Some((_, Some(id))) => Some(id.to_owned()),
@@ -290,7 +299,6 @@ fn bounded_timeline_page(
     } else {
         None
     };
-    selected.reverse();
     page["data"] = Value::Array(selected);
     Ok((page, bytes, remainder, consumed, retained))
 }
@@ -460,10 +468,14 @@ mod tests {
             &cancellation,
         )
         .unwrap();
-        assert_eq!(retained, source);
+        assert_eq!(
+            retained["data"],
+            json!(source["data"].as_array().unwrap()[..2])
+        );
+        assert_eq!(retained["nextCursor"], source["nextCursor"]);
         let (second, _, _, _, _) = bounded_timeline_page(
             retained,
-            1,
+            0,
             0,
             false,
             &cancellation,

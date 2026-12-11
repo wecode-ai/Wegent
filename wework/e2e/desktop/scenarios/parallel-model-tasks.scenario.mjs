@@ -405,6 +405,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs }) {
         timeoutMs: uiTimeoutMs,
       })
       await control.command('waitFor', taskRow(rightId), { visible: false, timeoutMs: uiTimeoutMs })
+      const archiveToast = testId(`runtime-local-task-archive-toast-${rightId}`)
+      await control.command('waitFor', archiveToast, { visible: true, timeoutMs: uiTimeoutMs })
+      // Start the archive request budget after the undo window closes.
+      await control.command('waitFor', archiveToast, { visible: false, timeoutMs: uiTimeoutMs })
       await until(
         readRuntimeWork,
         inventory => !findRuntimeWorkTask(inventory, rightId),
