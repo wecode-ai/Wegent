@@ -3,8 +3,70 @@
 import pytest
 
 from app.models.delivery import ProjectChatAgent
+from app.models.kind import Kind
+from app.services.project_chat.service import compiled_bot_config
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
+
+
+def test_project_agent_materializes_acp_team_and_keeps_selected_instance(
+    test_client, test_db, scope
+):
+    owner = scope["space"]["owner_user_id"]
+    model = {
+        "runtime": "acp",
+        "provider": "acp-opencode",
+        "model_id": "test-model",
+        "source": "native",
+    }
+    device = Kind(
+        kind="Device",
+        name="acp-project-agent-device",
+        namespace="default",
+        user_id=owner,
+        is_active=True,
+        json={
+            "spec": {
+                "runnerCatalog": {
+                    "runtimes": ["acp"],
+                    "models": [
+                        {**model, "label": "Model", "local_model_id": "test-model"}
+                    ],
+                }
+            }
+        },
+    )
+    test_db.add(device)
+    test_db.commit()
+    base = f"/api/v1/cloud-projects/{scope['project']['id']}/chat-agents"
+    response = test_client.post(
+        base,
+        headers=scope["owner"],
+        json={
+            "name": "OpenCode Agent",
+            "runtime": "acp",
+            "execution_policy": {"mode": "fixed", "environment_id": str(device.id)},
+            "model_policy": {"mode": "fixed", "model": model},
+        },
+    )
+    assert response.status_code == 201, response.text
+    agent = response.json()
+    stored = test_db.get(ProjectChatAgent, agent["id"])
+    team = stored.metadata_json["teamRef"]
+    assert compiled_bot_config(test_db, stored)["runtime"] == "acp"
+
+    response = test_client.patch(
+        f"{base}/{agent['id']}",
+        headers=scope["owner"],
+        json={"version": agent["version"], "system_prompt": "Updated project prompt"},
+    )
+    assert response.status_code == 200, response.text
+    test_db.refresh(stored)
+    config = compiled_bot_config(test_db, stored)
+    assert config["teamRef"] == team
+    assert config["runtime"] == "acp"
+    assert config["model_policy"]["model"]["provider"] == "acp-opencode"
+    assert config["system_prompt"] == "Updated project prompt"
 
 
 @pytest.mark.parametrize("role", ["Maintainer", "Developer", "Viewer"])

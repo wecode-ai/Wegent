@@ -132,6 +132,24 @@ window.__ModuleLoader__.load({
           // Share state with the host renderer across the DSH React boundary.
           store,
         })
+        ctx.wework.contributions.register(ctx, 'wework.route', {
+          id: 'portable-history',
+          path: '/portable-history',
+          module: 'plugins/wework-ui-portable-history.js',
+          restorePolicy: 'none',
+          telemetryFeature: 'unknown',
+          titleKey: 'workbench.portable_history_title',
+          title: '跨设备历史',
+        })
+        ctx.wework.contributions.register(ctx, 'wework.sidebar.navigation', {
+          id: 'portable-history',
+          path: '/portable-history',
+          icon: 'clock',
+          labelKey: 'workbench.portable_history_title',
+          label: '跨设备历史',
+          order: 42,
+          testId: 'portable-history-navigation',
+        })
       },
     }
   },

@@ -33,6 +33,7 @@ import * as runtimeEnvironment from '@/lib/runtime-environment'
 import { SELECTED_TEXT_DRAG_TYPE } from '@/lib/selected-text-drag'
 import { WORKSPACE_PATH_DRAG_TYPE } from '@/lib/workspace-path-transfer'
 import { installDshUiTestContributions } from '@/test/setup.dom'
+import { setComposerValue } from '@/test/composer'
 import type { Attachment, RuntimeGoal, UnifiedModel } from '@/types/api'
 import type { GuidanceWorkbenchMessage, QueuedWorkbenchMessage } from '@/types/workbench'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -424,6 +425,7 @@ describe('ChatInput', () => {
       disabled: false,
       variant: 'desktop' as const,
       contextHeader: <div data-testid="work-item-context-summary">WORK-1 · 下一步：验收</div>,
+      renderConversationToolSelector: () => <button type="button">Provider</button>,
       messageSequenceTarget: {
         scope: 'test-task',
         draftOwner: createScopedDraftStore(),
@@ -451,6 +453,7 @@ describe('ChatInput', () => {
     expect(composer).not.toHaveAttribute('data-short-collapse', 'true')
     rerender(<ChatInput {...props} allowContextHeaderCollapse />)
     expect(composer).toHaveAttribute('data-short-collapse', 'true')
+    expect(composer).toContainElement(screen.getByRole('button', { name: 'Provider' }))
     expect(composer).toContainElement(screen.getByTestId('composer-message-sequence'))
     expect(composer).toContainElement(screen.getByTestId('work-item-context-summary'))
     fireEvent.click(screen.getByTestId('composer-message-sequence'))
@@ -543,6 +546,25 @@ describe('ChatInput', () => {
     expect(trigger).toBeEnabled()
     await userEvent.click(trigger)
     expect(screen.getByTestId('model-selector-empty-state')).toBeInTheDocument()
+  })
+
+  test('displays the fixed cloud model in both compact editor layouts', async () => {
+    render(
+      <ChatInput
+        value={'line 1\nline 2\nline 3\nline 4\nline 5'}
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="compact"
+        projectChat={projectChatControls({ fixedModelName: 'Team cloud model' })}
+      />
+    )
+    expect(screen.getByTestId('fixed-task-model')).toHaveTextContent('Team cloud model')
+    expect(screen.queryByTestId('model-selector-button')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('expand-input-button'))
+    expect(screen.getByTestId('fullscreen-input-sheet')).toHaveTextContent('Team cloud model')
+    expect(screen.queryByTestId('model-selector-button')).not.toBeInTheDocument()
   })
 
   test('moves the caret and editor viewport to the end after selecting a quick phrase', async () => {
@@ -996,6 +1018,88 @@ describe('ChatInput', () => {
     }
   )
 
+  test('keeps the draft when the selected tool cannot enforce the current permission mode', async () => {
+    const model: UnifiedModel = {
+      name: 'acp-model',
+      type: 'runtime',
+      runtime: { family: 'acp' },
+      config: { supportedPermissionModes: ['full-access'] },
+    }
+    const submit = vi.fn()
+    render(
+      <ChatInput
+        value="Unsent source"
+        onChange={vi.fn()}
+        onSubmit={submit}
+        disabled={false}
+        variant="desktop"
+        projectChat={projectChatControls({
+          models: [model],
+          selectedModel: model,
+          selectedModelOptions: { permissionMode: 'workspace-write' },
+        })}
+      />
+    )
+    expect(screen.getByTestId('chat-message-input')).toHaveTextContent('Unsent source')
+    expect(screen.getByText('workbench.permission_mode_choose_supported')).toBeVisible()
+    expect(screen.getByTestId('send-message-button')).toBeDisabled()
+    await userEvent.click(screen.getByTestId('send-message-button'))
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  test('requires confirmation to continue in a new conversation on another harness', async () => {
+    const codex: UnifiedModel = {
+      name: 'native-codex',
+      type: 'runtime',
+      provider: 'local',
+      config: { weworkModelKind: 'codex-official' },
+    }
+    const claude: UnifiedModel = {
+      name: 'native-claude',
+      type: 'runtime',
+      provider: 'local',
+      runtime: { family: 'claude_code' },
+    }
+    const continueInNewConversation = vi.fn()
+    const setSelectedModel = vi.fn()
+    render(
+      <ChatInput
+        value="Keep the draft"
+        onChange={vi.fn()}
+        onSubmit={vi.fn()}
+        disabled={false}
+        variant="desktop"
+        projectWork={projectWorkControls({
+          currentRuntimeTask: { taskId: 'task', deviceId: 'device', runtime: 'codex' },
+        })}
+        projectChat={projectChatControls({
+          models: [codex, claude],
+          activeModel: codex,
+          selectedModel: codex,
+          supportsModelProviderSwitch: true,
+          continueInNewConversation,
+          setSelectedModel,
+        })}
+      />
+    )
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-option-native-claude'))
+    await userEvent.click(screen.getByTestId('model-switch-warning-cancel-button'))
+    expect(continueInNewConversation).not.toHaveBeenCalled()
+    expect(setSelectedModel).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByTestId('model-selector-button'))
+    await userEvent.click(screen.getByTestId('model-option-native-claude'))
+    await userEvent.click(screen.getByTestId('model-switch-warning-confirm-button'))
+    expect(continueInNewConversation).toHaveBeenCalledExactlyOnceWith(
+      claude,
+      { modelSelection: 'model' },
+      { draft: 'Keep the draft' }
+    )
+    expect(setSelectedModel).not.toHaveBeenCalled()
+  })
+
   test.each([true, false])(
     'confirms same-name provider replacement only in stand-in session mode (%s)',
     async session => {
@@ -1090,6 +1194,55 @@ describe('ChatInput', () => {
     expect(confirmOldSession).toHaveBeenCalledWith(model)
     expect(confirmNewSession).not.toHaveBeenCalled()
     expect(setSelectedModel).toHaveBeenCalledWith(model)
+  })
+
+  test('edits a pending sequence step while approval owns the ordinary composer', async () => {
+    const change = vi.fn().mockResolvedValue(undefined)
+    const submit = vi.fn()
+    const delivered = { id: 'first', content: 'Request access', mode: 'normal' as const }
+    const pending = { id: 'second', content: 'Continue after approval', mode: 'normal' as const }
+    const props = {
+      value: 'Unsent ordinary draft',
+      onChange: vi.fn(),
+      onSubmit: submit,
+      disabled: false,
+      variant: 'desktop' as const,
+      messageSequenceTarget: {
+        scope: 'test-task',
+        draftOwner: createScopedDraftStore(),
+        submit: vi.fn(),
+        queue: {
+          snapshot: {
+            taskId: 'test-task',
+            revision: 4,
+            steps: [delivered, pending],
+            started: true,
+            headDelivered: true,
+            stopReason: null,
+          },
+          change,
+        },
+      },
+    }
+    const { rerender } = render(<ChatInput {...props} sequenceQueueOnly />)
+
+    expect(screen.getByTestId('composer-message-sequence-queue')).toHaveTextContent(pending.content)
+    expect(screen.queryByTestId('conversation-queue-row-first')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('chat-message-input')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('queue-more-button-second'))
+    await userEvent.click(screen.getByTestId('queue-edit-button-second'))
+    const editor = screen.getByTestId('pending-sequence-message-input')
+    expect(editor).toHaveValue(pending.content)
+    setComposerValue(editor, 'Continue with the revised instructions')
+    await userEvent.click(screen.getByTestId('save-pending-sequence-message'))
+    expect(change).toHaveBeenCalledWith(
+      { action: 'edit', step: { ...pending, content: 'Continue with the revised instructions' } },
+      4
+    )
+    expect(submit).not.toHaveBeenCalled()
+
+    rerender(<ChatInput {...props} />)
+    expect(screen.getByTestId('chat-message-input')).toHaveValue(props.value)
   })
 
   test('renders queued messages and guidance controls above the composer', async () => {
@@ -2271,7 +2424,7 @@ describe('ChatInput', () => {
 
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
-    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Select effort')
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT-6 Luna Extra High')
     expect(screen.getByTestId('model-simple-header')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-simple-header')).toHaveTextContent('GPT-6 Luna')
     expect(screen.getByTestId('model-control-reasoning-track')).toHaveAttribute(

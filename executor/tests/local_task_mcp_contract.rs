@@ -19,6 +19,9 @@ use serde_json::Value;
 #[path = "local_task_mcp_contract/parent_issue.rs"]
 mod parent_issue;
 
+#[path = "local_task_mcp_contract/hosted_command_stdio.rs"]
+mod hosted_command_stdio;
+
 fn context_grant(space_id: &str, item_id: Option<&str>) -> String {
     context_grant_expiring_at(space_id, item_id, 4_102_444_800)
 }

@@ -11,6 +11,9 @@ import {
   type ComponentProps,
 } from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
+import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
+import { ModelSelector } from '@/components/chat/composer/ModelSelector'
+import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
 import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
 import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComposer'
 import {
@@ -25,6 +28,7 @@ import { updateAppPreferences } from '@/desktop/appPreferences'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { formatOperationError } from '@/lib/operation-error'
 import { localHarnessLabel } from '@/lib/local-harness'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
@@ -116,6 +120,43 @@ export function DesktopWorkbenchConversationView({
 }: {
   model: DesktopWorkbenchPaneRenderModel
 }) {
+  const {
+    currentRuntimeTask,
+    activeDeviceId,
+    activeNewChatRuntime,
+    composerWorkspaceTarget,
+    services,
+    t,
+    devices,
+  } = model
+  const requestedDeviceId = currentRuntimeTask?.deviceId ?? activeDeviceId
+  const deviceId = findWorkbenchDevice(devices, requestedDeviceId)?.device_id ?? requestedDeviceId
+  const catalog = useRuntimeComposerCatalog(
+    deviceId
+      ? currentRuntimeTask
+        ? { ...currentRuntimeTask, deviceId }
+        : {
+            deviceId,
+            scope: 'workspace',
+            workspacePath: composerWorkspaceTarget?.path ?? null,
+            runtime: activeNewChatRuntime,
+          }
+      : null,
+    services,
+    t
+  )
+  return (
+    <ComposerCatalogContext.Provider value={catalog}>
+      <DesktopWorkbenchConversationSurface model={model} />
+    </ComposerCatalogContext.Provider>
+  )
+}
+
+function DesktopWorkbenchConversationSurface({
+  model,
+}: {
+  model: DesktopWorkbenchPaneRenderModel
+}) {
   const issueShareRef = useRef<TaskIssueShareHandle>(null)
   const [issueShareToolbarHost, setIssueShareToolbarHost] = useState<HTMLDivElement | null>(null)
   const {
@@ -144,13 +185,8 @@ export function DesktopWorkbenchConversationView({
     paneModelChat,
     turnNavigationPortalTarget,
     paneSession,
-    setNewChatRuntime,
     setLocalHarnessModelKeys,
     localHarnessPreferences,
-    enabledLocalHarnesses,
-    localHarnesses,
-    localHarnessesLoading,
-    localHarnessDetectionFailed,
     centralHarnessStarting,
     centralHarnessError,
     setCentralHarnessError,
@@ -202,6 +238,15 @@ export function DesktopWorkbenchConversationView({
     harnessModelOptions,
     selectedHarnessModel,
     activeNewChatRuntime,
+    activeNewChatLauncher,
+    conversationToolLabel,
+    selectedToolId,
+    conversationTools,
+    chooseConversationTool,
+    canUseNativeClaude,
+    setToolMenuOpen,
+    requiresConversationToolSelection,
+    selectedConversationToolUnavailable,
     activeHarnessDisplayError,
     submitWorkbenchInput,
     canLaunchParallelTasks,
@@ -254,20 +299,25 @@ export function DesktopWorkbenchConversationView({
     !currentRuntimeTask.projectSession &&
     !currentRuntimeTask.runtimeHandle?.origin &&
     !runtimeTaskSummary?.parent &&
-    (currentRuntimeUsesCodex || currentRuntimeTask.runtime === 'claude_code')
+    (currentRuntimeUsesCodex ||
+      currentRuntimeTask.runtime === 'claude_code' ||
+      currentRuntimeTask.runtime === 'acp')
       ? currentRuntimeTask
       : null
   const messageSequenceTarget = useDesktopPaneMessageSequence({
     scope: paneSession.scopeKey,
     draftOwner: paneSession.draftStore,
     task: sequenceTask,
+    normalOnly: (currentRuntimeTask?.runtime ?? activeNewChatRuntime) === 'acp',
     optimistic: runtimeTaskSummary?.optimistic === true,
     deviceId: activeDeviceId,
     devices,
     services,
     create:
       !currentRuntimeTask &&
-      (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code')
+      (activeNewChatRuntime === 'codex' ||
+        activeNewChatRuntime === 'claude_code' ||
+        activeNewChatRuntime === 'acp')
         ? async (batch, prepare, bind, modelSnapshot) => {
             const first = batch.steps[0]
             let address: RuntimeTaskAddress | undefined
@@ -294,9 +344,24 @@ export function DesktopWorkbenchConversationView({
           }
         : undefined,
   })
+  const showSequenceDuringApproval =
+    sequenceTask?.runtime === 'acp' &&
+    Boolean(messageSequenceTarget?.queue?.snapshot.steps.length) &&
+    (pendingRequestUserInput?.interactionKind === 'approval' ||
+      pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
 
   const { messages: paneMessages, transcript } = paneSession
   const hasTask = currentRuntimeTask !== null
+  const newChatToolSelector = experimentalFeaturesEnabled && (
+    <WorkbenchHarnessSelector
+      conversationToolLabel={conversationToolLabel}
+      conversationTools={conversationTools}
+      selectedToolId={selectedToolId}
+      canUseNativeClaude={canUseNativeClaude}
+      onConversationToolChange={chooseConversationTool}
+      onOpenChange={setToolMenuOpen}
+    />
+  )
   const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
   const parallelComposer = useWorkbenchParallelModels({
@@ -464,7 +529,19 @@ export function DesktopWorkbenchConversationView({
                 onLoadSearchContext={paneSession.loadSearchContext}
                 onReleaseSearchPage={paneSession.releaseSearchPage}
                 loadingMoreBefore={paneSession.transcriptLoadingMoreBefore}
-                turnNavigation={paneSession.turnNavigation}
+                turnNavigation={
+                  currentRuntimeTask?.runtime === 'claude_code' &&
+                  paneSession.turnNavigation.length === 0
+                    ? undefined
+                    : paneSession.turnNavigation
+                }
+                onRequestTurnNavigation={
+                  currentRuntimeTask?.runtime === 'claude_code' &&
+                  paneSession.transcriptHasMoreBefore &&
+                  paneSession.turnNavigation.length === 0
+                    ? paneSession.loadTurnNavigation
+                    : undefined
+                }
                 loadedTranscriptRanges={paneSession.loadedTranscriptRanges}
                 autoScrollSuspended={!paneVisible || !workbenchVisible}
                 onLoadMoreBefore={paneSession.loadMoreTranscriptBefore}
@@ -605,6 +682,7 @@ export function DesktopWorkbenchConversationView({
                               <RequestUserInputComposer
                                 payload={pendingRequestUserInput}
                                 source={currentRuntimeTask}
+                                showComposerWhilePending={showSequenceDuringApproval}
                                 questionContext={
                                   <ConversationEventContext
                                     integrated
@@ -639,6 +717,15 @@ export function DesktopWorkbenchConversationView({
                                       source={currentRuntimeTask}
                                       messages={paneMessages}
                                       onCollapse={onCollapse}
+                                      onPauseResponse={
+                                        paneIsBusy &&
+                                        currentRuntimeTask &&
+                                        !composerDisabled &&
+                                        paneVisible &&
+                                        workbenchVisible
+                                          ? paneSession.pauseCurrentResponse
+                                          : undefined
+                                      }
                                       onSkip={() =>
                                         paneSession.skipRequestUserInput(
                                           pendingRequestUserInputPayloads(
@@ -679,7 +766,7 @@ export function DesktopWorkbenchConversationView({
                                 }
                               >
                                 <>
-                                  {supervisor && (
+                                  {!showSequenceDuringApproval && supervisor && (
                                     <SupervisorSuggestionCards
                                       suggestions={supervisor.suggestions}
                                       onAccept={suggestion =>
@@ -693,6 +780,7 @@ export function DesktopWorkbenchConversationView({
                                   <ScopedDraftChatInput
                                     alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                     autoFocus
+                                    nativeEmptyCaret
                                     insertion={conversationSelectionInsertion}
                                     draftStore={paneSession.draftStore}
                                     draftScope={paneSession.scopeKey}
@@ -700,6 +788,7 @@ export function DesktopWorkbenchConversationView({
                                     onDraftEdit={paneSession.onDraftEdit}
                                     onSubmit={submitPaneInput}
                                     messageSequenceTarget={messageSequenceTarget}
+                                    sequenceQueueOnly={showSequenceDuringApproval}
                                     disabled={composerDisabled || !paneVisible || !workbenchVisible}
                                     showPluginPicker={!hasConversation}
                                     submitDisabled={paneSession.status.isSubmitting}
@@ -714,6 +803,27 @@ export function DesktopWorkbenchConversationView({
                                     projectChat={projectChatWithModelSelectorSignal}
                                     projectWork={projectWork}
                                     showProjectWorkBar={false}
+                                    renderConversationToolSelector={
+                                      experimentalFeaturesEnabled
+                                        ? selectModel => (
+                                            <WorkbenchHarnessSelector
+                                              conversationToolLabel={conversationToolLabel}
+                                              conversationTools={conversationTools}
+                                              selectedToolId={selectedToolId}
+                                              disallowEmptySelection
+                                              onOpenChange={setToolMenuOpen}
+                                              onConversationToolChange={tool => {
+                                                if (
+                                                  tool.id !== selectedToolId &&
+                                                  tool.preferredModel
+                                                ) {
+                                                  selectModel(tool.preferredModel)
+                                                }
+                                              }}
+                                            />
+                                          )
+                                        : undefined
+                                    }
                                     queuedMessages={paneQueuedMessages}
                                     guidanceMessages={paneGuidanceMessages}
                                     codeComments={paneSession.codeCommentContexts}
@@ -949,6 +1059,7 @@ export function DesktopWorkbenchConversationView({
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus
+                      nativeEmptyCaret
                       draftStore={paneSession.draftStore}
                       draftScope={paneSession.scopeKey}
                       writeDraft={paneSession.setInputForScope}
@@ -956,32 +1067,37 @@ export function DesktopWorkbenchConversationView({
                         paneSession.onDraftEdit()
                         setCentralHarnessError(null)
                       }}
-                      onSubmit={parallelComposer.submit}
+                      onSubmit={
+                        selectedConversationToolUnavailable
+                          ? () => undefined
+                          : parallelComposer.submit
+                      }
                       messageSequenceTarget={messageSequenceTarget}
                       disabled={
                         centralHarnessStarting ||
-                        ((activeNewChatRuntime === 'codex' ||
-                          activeNewChatRuntime === 'claude_code') &&
-                          composerDisabled) ||
+                        composerDisabled ||
                         !paneVisible ||
                         !workbenchVisible
                       }
                       submitDisabled={
+                        selectedConversationToolUnavailable ||
                         centralHarnessStarting ||
-                        ((activeNewChatRuntime === 'codex' ||
-                          activeNewChatRuntime === 'claude_code') &&
-                          paneSession.status.isSubmitting)
+                        paneSession.status.isSubmitting
                       }
-                      error={centralHarnessError ?? paneSession.error}
-                      onDismissError={() => {
-                        if (centralHarnessError) setCentralHarnessError(null)
-                        else paneSession.clearError()
-                      }}
-                      disabledReason={
-                        activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code'
-                          ? inlineComposerDisabledReason
-                          : undefined
+                      error={
+                        selectedConversationToolUnavailable && !requiresConversationToolSelection
+                          ? t('workbench.conversation_tool_model_required')
+                          : (centralHarnessError ?? paneSession.error)
                       }
+                      onDismissError={
+                        selectedConversationToolUnavailable && !requiresConversationToolSelection
+                          ? undefined
+                          : () => {
+                              if (centralHarnessError) setCentralHarnessError(null)
+                              else paneSession.clearError()
+                            }
+                      }
+                      disabledReason={inlineComposerDisabledReason}
                       placeholder={
                         showComposerProjectMenuAction
                           ? 'values' in popoutComposerPlaceholder
@@ -993,25 +1109,23 @@ export function DesktopWorkbenchConversationView({
                       projectChat={newTaskChat}
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
-                      projectWorkBarTrailingContext={
-                        experimentalFeaturesEnabled ? (
-                          <WorkbenchHarnessSelector
-                            runtime={activeNewChatRuntime}
-                            harnesses={localHarnesses}
-                            enabledHarnesses={enabledLocalHarnesses.map(
-                              preference => preference.id
-                            )}
-                            loading={localHarnessesLoading}
-                            detectionFailed={localHarnessDetectionFailed}
-                            onRuntimeChange={runtime => {
-                              setCentralHarnessError(null)
-                              setNewChatRuntime(runtime)
-                            }}
-                          />
-                        ) : undefined
+                      projectWorkBarTrailingContext={newChatToolSelector}
+                      toolbarLeadingContext={
+                        presentation === 'popout' ? newChatToolSelector : undefined
                       }
                       modelSelectorOverride={
-                        selectedHarnessPreference ? (
+                        requiresConversationToolSelection ? (
+                          <ModelSelector
+                            models={[]}
+                            selectedModel={null}
+                            selectedModelOptions={{}}
+                            disabled
+                            emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
+                            onSelectModel={() => undefined}
+                            onSelectModelOption={() => undefined}
+                          />
+                        ) : activeNewChatLauncher !== 'conversation' &&
+                          selectedHarnessPreference ? (
                           <WorkbenchHarnessModelSelector
                             harnessId={selectedHarnessPreference.id}
                             models={harnessModelOptions}

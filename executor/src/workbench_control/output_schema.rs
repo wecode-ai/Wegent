@@ -228,7 +228,8 @@ pub(super) fn capability(name: &str) -> Value {
         "resolve_model" => object(
             json!({"device_id":string(),"name":string(),
             "resolution":{"enum":["unique","missing","ambiguous"]},
-            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"}))}),
+            "model":{"type":["object","null"]},"candidates":array(json!({"type":"object"})),
+            "next_cursor":nullable(string())}),
             &["device_id", "name", "resolution", "model", "candidates"],
         ),
         "list_conversations" | "search_conversations" => conversation_page(),

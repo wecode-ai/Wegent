@@ -432,13 +432,31 @@ export function createDesktopScenario({
     )
   }
 
-  async function observeDevice(control, device, status) {
+  async function observeDevice(control, device, status, client = 'primary') {
     await control.command('navigate', 'body', { value: '/cloud-work' })
-    await control.command(
-      'waitFor',
-      `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`,
-      { text: status, timeoutMs: workbenchReadyTimeoutMs }
-    )
+    const selector = `${testId(`connection-device-${device}`)} [data-testid="connection-device-status"]`
+    try {
+      await control.command('waitFor', selector, {
+        text: status,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+    } catch (error) {
+      const [rendered, backend] = await Promise.allSettled([
+        control.command('getText', selector, { timeoutMs: uiTimeoutMs }),
+        fetchJson(`${cloud.backendUrl}/api/devices`, {
+          headers: { Authorization: `Bearer ${cloud.authToken}` },
+          signal: AbortSignal.timeout(uiTimeoutMs),
+        }).then(({ items }) => items.find(item => item.device_id === device)?.status ?? 'missing'),
+      ])
+      console.warn('[stand-in-cloud-device] Device status did not converge', {
+        client,
+        device,
+        expected: status,
+        rendered: rendered.status === 'fulfilled' ? rendered.value : 'unavailable',
+        backend: backend.status === 'fulfilled' ? backend.value : 'unavailable',
+      })
+      throw error
+    }
     await control.command('navigate', 'body', { value: '/stand-in' })
   }
   async function verifyDefinitionBackupSettingsEntry(control) {
@@ -912,6 +930,8 @@ export function createDesktopScenario({
       const initialAssistant = (await readInitialAssistant()).assistant
       assert.equal(initialAssistant.definitions[0].roleId, '@primary')
       assert.equal(initialAssistant.definitions[0].team.spec.collaborationModel, 'solo')
+      // The nested DingTalk story finishes in a conversation unless rebinding remounts the overview.
+      await control.command('clickIfPresent', testId('stand-in-back-to-assistants'))
       await control.command('waitFor', testId('stand-in-overview'), { visible: true })
       const executionDevice = testId('personal-assistant-execution-device')
       async function openExecutionSettings() {

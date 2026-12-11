@@ -10,6 +10,8 @@ export class SqliteSyncOutbox {
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 5000;
+      PRAGMA foreign_keys = ON;
+      BEGIN IMMEDIATE;
       CREATE TABLE IF NOT EXISTS session_routes (
         session_id TEXT PRIMARY KEY,
         transcript_id TEXT NOT NULL,
@@ -37,11 +39,53 @@ export class SqliteSyncOutbox {
         turn_id TEXT PRIMARY KEY,
         discarded_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS pending_turn_count (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        count INTEGER NOT NULL CHECK (count >= 0)
+      ) STRICT;
+      INSERT INTO pending_turn_count (id, count)
+        SELECT 1, (SELECT COUNT(*) FROM pending_turns)
+        WHERE NOT EXISTS (SELECT 1 FROM pending_turn_count WHERE id = 1)
+        ON CONFLICT(id) DO NOTHING;
+      CREATE TRIGGER IF NOT EXISTS count_pending_turn_insert
+        AFTER INSERT ON pending_turns
+        BEGIN UPDATE pending_turn_count SET count = count + 1 WHERE id = 1; END;
+      CREATE TRIGGER IF NOT EXISTS count_pending_turn_delete
+        AFTER DELETE ON pending_turns
+        BEGIN UPDATE pending_turn_count SET count = count - 1 WHERE id = 1; END;
+      CREATE TABLE IF NOT EXISTS prepared_portable_segments (
+        turn_id TEXT PRIMARY KEY REFERENCES pending_turns(turn_id) ON DELETE CASCADE,
+        format TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        bytes BLOB NOT NULL,
+        encrypted_preview TEXT
+      ) STRICT, WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS portable_feed_checkpoint (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        cursor TEXT NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS portable_feed_receipts (
+        receipt_id TEXT PRIMARY KEY
+      ) STRICT, WITHOUT ROWID;
+      CREATE TRIGGER IF NOT EXISTS preserve_portable_segment_binding
+        BEFORE UPDATE OF transcript_id, cloud_sequence ON pending_turns
+        WHEN (NEW.transcript_id != OLD.transcript_id OR NEW.cloud_sequence != OLD.cloud_sequence)
+          AND EXISTS (SELECT 1 FROM prepared_portable_segments WHERE turn_id = OLD.turn_id)
+        BEGIN
+          SELECT RAISE(ABORT, 'Cannot reroute a prepared portable segment');
+        END;
       CREATE INDEX IF NOT EXISTS pending_turns_delivery_order
         ON pending_turns (created_at, session_id, local_sequence);
       CREATE INDEX IF NOT EXISTS pending_turns_transcript
         ON pending_turns (transcript_id);
     `)
+    const preparedColumns = this.database
+      .prepare('PRAGMA table_info(prepared_portable_segments)')
+      .all()
+    if (!preparedColumns.some(column => column.name === 'encrypted_preview')) {
+      this.database.exec('ALTER TABLE prepared_portable_segments ADD COLUMN encrypted_preview TEXT')
+    }
+    this.database.exec('COMMIT')
     const pendingColumns = this.database
       .prepare('PRAGMA table_info(pending_turns)')
       .all()
@@ -127,6 +171,17 @@ export class SqliteSyncOutbox {
       GROUP BY session_id
       ORDER BY MIN(created_at), session_id
     `)
+    const deliveryBatchSql = where => `
+      SELECT created_at AS createdAt, session_id AS sessionId, local_sequence AS sequence
+      FROM pending_turns
+      ${where}
+      ORDER BY created_at, session_id, local_sequence
+      LIMIT 16
+    `
+    this.selectFirstDeliveryBatch = this.database.prepare(deliveryBatchSql(''))
+    this.selectNextDeliveryBatch = this.database.prepare(
+      deliveryBatchSql('WHERE (created_at, session_id, local_sequence) > (?, ?, ?)')
+    )
     this.selectSessionFirst = this.database.prepare(`
       SELECT
         turn_id,
@@ -175,6 +230,37 @@ export class SqliteSyncOutbox {
       WHERE pending_turns.turn_id = suffix.turn_id
     `)
     this.remove = this.database.prepare('DELETE FROM pending_turns WHERE turn_id = ?')
+    this.selectPreparedPortableSegment = this.database.prepare(`
+      SELECT segment.format, segment.sha256, segment.bytes, segment.encrypted_preview AS encryptedPreview
+      FROM prepared_portable_segments AS segment
+      JOIN pending_turns AS pending USING (turn_id)
+      WHERE segment.turn_id = ? AND pending.transcript_id = ? AND pending.cloud_sequence = ?
+    `)
+    this.selectPortableCursor = this.database.prepare(
+      'SELECT cursor FROM portable_feed_checkpoint WHERE id = 1'
+    )
+    this.updatePortableCursor = this.database.prepare(`
+      INSERT INTO portable_feed_checkpoint (id, cursor) VALUES (1, ?)
+      ON CONFLICT(id) DO UPDATE SET cursor = excluded.cursor
+    `)
+    this.insertPortableReceipt = this.database.prepare(`
+      INSERT INTO portable_feed_receipts (receipt_id) VALUES (?) ON CONFLICT DO NOTHING
+    `)
+    this.selectPortableReceipt = this.database.prepare(
+      'SELECT 1 FROM portable_feed_receipts WHERE receipt_id = ?'
+    )
+    this.selectPortableSlot = this.database.prepare(
+      'SELECT turn_id FROM pending_turns WHERE session_id = ? AND local_sequence = ?'
+    )
+    this.deletePortableReceipt = this.database.prepare(
+      'DELETE FROM portable_feed_receipts WHERE receipt_id = ?'
+    )
+    this.insertPreparedPortableSegment = this.database.prepare(`
+      INSERT INTO prepared_portable_segments (turn_id, format, sha256, bytes, encrypted_preview)
+      SELECT turn_id, ?, ?, ?, ? FROM pending_turns
+      WHERE turn_id = ? AND transcript_id = ? AND cloud_sequence = ?
+      ON CONFLICT(turn_id) DO NOTHING
+    `)
     this.rebaseAfterDiscard = this.database.prepare(`
       UPDATE pending_turns
       SET
@@ -182,7 +268,7 @@ export class SqliteSyncOutbox {
         cloud_sequence = cloud_sequence - 1
       WHERE session_id = ? AND local_sequence > ?
     `)
-    this.selectCount = this.database.prepare('SELECT COUNT(*) AS count FROM pending_turns')
+    this.selectCount = this.database.prepare('SELECT count FROM pending_turn_count WHERE id = 1')
     this.selectAll = this.database.prepare(`
       SELECT
         turn_id,
@@ -245,12 +331,122 @@ export class SqliteSyncOutbox {
     return this.selectSessions.all().map(row => row.session_id)
   }
 
+  deliveryBatch(cursor) {
+    return cursor
+      ? this.selectNextDeliveryBatch.all(cursor.createdAt, cursor.sessionId, cursor.sequence)
+      : this.selectFirstDeliveryBatch.all()
+  }
+
   firstForSession(sessionId) {
     return rowToTurn(this.selectSessionFirst.get(sessionId))
   }
 
   hasPendingTranscript(transcriptId) {
     return Boolean(this.selectTranscriptPending.get(transcriptId))
+  }
+
+  portableCursor() {
+    return JSON.parse(this.selectPortableCursor.get()?.cursor ?? 'null')
+  }
+
+  hasPortableReceipt(turnId) {
+    return Boolean(this.selectPortableReceipt.get(turnId))
+  }
+
+  removePortablePending(turn) {
+    this.transaction(() => this.removeRevokedPortableReceipt(turn.turnId))
+  }
+
+  removeRevokedPortableReceipt(receiptId) {
+    if (this.remove.run(receiptId).changes) this.deletePortableReceipt.run(receiptId)
+  }
+
+  portableReceiptAt(taskId, turnSequence = 1) {
+    return this.selectPortableSlot.get(`portable:${taskId}`, turnSequence)?.turn_id ?? null
+  }
+
+  ingestPortablePage(items, cursor, revokedReceipts = new Set()) {
+    let conflictingSlot = false
+    this.transaction(() => {
+      for (const { receiptId, taskId, turnId, turnSequence = 1 } of items) {
+        if (
+          typeof receiptId !== 'string' ||
+          !receiptId ||
+          typeof taskId !== 'string' ||
+          !taskId ||
+          typeof turnId !== 'string' ||
+          !turnId ||
+          !Number.isSafeInteger(turnSequence) ||
+          turnSequence < 1
+        ) {
+          throw new Error('Portable history feed returned an invalid receipt')
+        }
+        if (this.hasPortableReceipt(receiptId)) continue
+        const occupiedBy = this.portableReceiptAt(taskId, turnSequence)
+        if (occupiedBy) {
+          if (!revokedReceipts.has(occupiedBy)) {
+            conflictingSlot = true
+            continue
+          }
+          this.removeRevokedPortableReceipt(occupiedBy)
+        }
+        this.insert.run(
+          receiptId,
+          taskId,
+          turnSequence,
+          `portable:${taskId}`,
+          taskId,
+          turnId,
+          '',
+          turnSequence - 1,
+          turnSequence,
+          null,
+          null,
+          Date.now()
+        )
+        this.insertPortableReceipt.run(receiptId)
+      }
+      this.updatePortableCursor.run(JSON.stringify(cursor))
+    })
+    return conflictingSlot
+  }
+
+  preparedPortableSegment(turn) {
+    const segment = this.selectPreparedPortableSegment.get(
+      turn.turnId,
+      turn.transcriptId,
+      turn.cloudSequence
+    )
+    if (!segment) return null
+    return {
+      ...segment,
+      turnId: turn.turnId,
+      transcriptId: turn.transcriptId,
+      sequence: turn.cloudSequence,
+      sizeBytes: segment.bytes.byteLength,
+    }
+  }
+
+  savePortableSegment(turn, segment) {
+    if (
+      turn.turnId !== segment.turnId ||
+      turn.transcriptId !== segment.transcriptId ||
+      turn.cloudSequence !== segment.sequence
+    ) {
+      throw new Error('Portable segment does not match the pending turn')
+    }
+    this.insertPreparedPortableSegment.run(
+      segment.format,
+      segment.sha256,
+      segment.bytes,
+      segment.encryptedPreview ?? null,
+      turn.turnId,
+      turn.transcriptId,
+      turn.cloudSequence
+    )
+    const prepared = this.preparedPortableSegment(turn)
+    if (!prepared) throw new Error('Pending portable turn is unavailable')
+    return prepared
   }
 
   fork(turn, transcriptId, forkedAtSequence = turn.baseSequence) {

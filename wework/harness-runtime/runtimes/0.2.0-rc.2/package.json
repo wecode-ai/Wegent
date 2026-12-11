@@ -4,6 +4,7 @@
   "version": "0.2.0-rc.2",
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.0-rc.2",
+    "@modelcontextprotocol/client": "2.0.0",
     "imapflow": "2.10.0",
     "mailparser": "3.14.1",
     "nodemailer": "10.3.1",

@@ -68,6 +68,11 @@ export function createWeworkDesktopService(client) {
       restartCoreDsh: () => invoke('runtime.restartCoreDsh'),
     }),
     weworkSync: Object.freeze({
+      accountScope: params => invoke('weworkSync.accountScope', params),
+      createPersonalTask: params => invoke('weworkSync.createPersonalTask', params),
+      respondToPersonalApproval: params => invoke('weworkSync.respondToPersonalApproval', params),
+      sendPersonalMessage: params => invoke('weworkSync.sendPersonalMessage', params),
+      readPortableFeed: params => invoke('weworkSync.readPortableFeed', params),
       request: request => invoke('weworkSync.request', request),
     }),
     shell: Object.freeze({

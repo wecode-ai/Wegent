@@ -27,6 +27,7 @@ const FIELDS = new Set([
   'scenario',
   'scenarioOnly',
   'cloudOnly',
+  'codexFreeOnly',
   'resources',
   'resourceBudget',
   'ci',
@@ -79,7 +80,7 @@ function validateDefinitions(entries) {
       if (entry[field] !== undefined && !Number.isFinite(entry[field]))
         throw new Error(`Invalid checkpoint order: ${entry.id}.${field}`)
     }
-    for (const field of ['scenarioOnly', 'cloudOnly']) {
+    for (const field of ['scenarioOnly', 'cloudOnly', 'codexFreeOnly']) {
       if (entry[field] !== undefined && typeof entry[field] !== 'boolean')
         throw new Error(`Invalid checkpoint flag: ${entry.id}.${field}`)
     }
@@ -156,6 +157,9 @@ export function buildDesktopCheckpointCatalog(entries) {
     ),
     CLOUD_ONLY_CHECKPOINTS: new Set(
       entries.filter(entry => entry.cloudOnly).map(entry => entry.id)
+    ),
+    CODEX_FREE_ONLY_CHECKPOINTS: new Set(
+      entries.filter(entry => entry.codexFreeOnly).map(entry => entry.id)
     ),
     ...buildPathTargets(entries),
     ci,

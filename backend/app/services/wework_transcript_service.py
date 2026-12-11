@@ -20,6 +20,7 @@ from app.models.wework_transcript import (
     WeworkTranscriptTurn,
 )
 from app.schemas.wework_transcript import (
+    PORTABLE_TURN_FORMAT,
     TranscriptArchiveRequest,
     TranscriptLeaseReleaseRequest,
     TranscriptLeaseRequest,
@@ -206,25 +207,29 @@ def upload_segment(
         for_update=True,
     )
     _require_lease(transcript, request.client_id, request.fencing_token)
-    existing_archive = (
-        db.query(WeworkTranscriptArchive)
-        .filter(
-            WeworkTranscriptArchive.transcript_db_id == transcript.id,
-            WeworkTranscriptArchive.to_sequence == request.sequence,
+    portable = request.format == PORTABLE_TURN_FORMAT
+    if portable and (request.summary or request.title is not None):
+        raise WeworkTranscriptError(
+            "portable_plaintext_metadata",
+            "Portable transcript content must stay inside the encrypted segment",
+            status_code=422,
         )
-        .first()
-    )
-    existing_turn = (
-        db.query(WeworkTranscriptTurn)
-        .filter(
-            WeworkTranscriptTurn.transcript_db_id == transcript.id,
-            (
-                (WeworkTranscriptTurn.sequence == request.sequence)
-                | (WeworkTranscriptTurn.turn_id == request.turn_id)
-            ),
+    if request.encrypted_preview is not None:
+        raise WeworkTranscriptError(
+            "portable_preview_unavailable",
+            "Encrypted transcript previews are unavailable",
+            status_code=422,
         )
-        .first()
+    existing_archive_query = db.query(WeworkTranscriptArchive).filter(
+        WeworkTranscriptArchive.transcript_db_id == transcript.id,
+        WeworkTranscriptArchive.to_sequence == request.sequence,
     )
+    if portable:
+        existing_archive_query = existing_archive_query.filter(
+            WeworkTranscriptArchive.from_sequence == request.sequence
+        )
+    existing_archive = existing_archive_query.first()
+    existing_turn = _find_segment_turn(db, transcript.id, request)
     from_sequence = 0 if "snapshot" in request.format else request.sequence
     object_key = _segment_object_key(user_id, transcript_id, request)
     if existing_archive is not None or existing_turn is not None:
@@ -247,7 +252,9 @@ def upload_segment(
         _store_segment(source, object_key, request)
         return transcript, False
     _validate_segment_write(transcript, request)
-    _require_restorable_base(db, transcript, request)
+    _validate_segment_family(db, transcript, portable)
+    if not portable:
+        _require_restorable_base(db, transcript, request)
     _store_segment(source, object_key, request)
     db.add(
         WeworkTranscriptArchive(
@@ -293,8 +300,22 @@ def upload_segment(
             )
         raise
     db.refresh(transcript)
-    _prune_obsolete_segments(db, transcript.id)
+    if not portable:
+        _prune_obsolete_segments(db, transcript.id)
     return transcript, True
+
+
+def _find_segment_turn(
+    db: Session, transcript_db_id: int, request: TranscriptSegmentCommitRequest
+) -> WeworkTranscriptTurn | None:
+    turns = db.query(WeworkTranscriptTurn).filter(
+        WeworkTranscriptTurn.transcript_db_id == transcript_db_id,
+    )
+    sequence_match = WeworkTranscriptTurn.sequence == request.sequence
+    turn_match = WeworkTranscriptTurn.turn_id == request.turn_id
+    if request.format == PORTABLE_TURN_FORMAT:
+        return turns.filter(sequence_match).first() or turns.filter(turn_match).first()
+    return turns.filter(sequence_match | turn_match).first()
 
 
 def _store_segment(
@@ -317,6 +338,14 @@ def _store_segment(
                 status_code=422,
             )
         staged.seek(0)
+        if request.format == PORTABLE_TURN_FORMAT:
+            if stored_size <= 33 or staged.read(5) != b"WTRN\x01":
+                raise WeworkTranscriptError(
+                    "invalid_portable_envelope",
+                    "Portable transcript segments must use the version 1 encrypted envelope",
+                    status_code=422,
+                )
+            staged.seek(0)
         wework_transcript_storage.put_stream(object_key, staged, stored_size)
 
 
@@ -352,6 +381,21 @@ def list_turns(
         )
         .order_by(WeworkTranscriptTurn.sequence)
         .limit(limit)
+        .all()
+    )
+
+
+def list_portable_archive_at(
+    db: Session, *, transcript_db_id: int, sequence: int
+) -> list[WeworkTranscriptArchive]:
+    return (
+        db.query(WeworkTranscriptArchive)
+        .filter(
+            WeworkTranscriptArchive.transcript_db_id == transcript_db_id,
+            WeworkTranscriptArchive.from_sequence == sequence,
+            WeworkTranscriptArchive.to_sequence == sequence,
+            WeworkTranscriptArchive.format == PORTABLE_TURN_FORMAT,
+        )
         .all()
     )
 
@@ -445,11 +489,45 @@ def _segment_object_key(
     request: TranscriptSegmentCommitRequest,
 ) -> str:
     transcript_key = hashlib.sha256(transcript_id.encode()).hexdigest()
+    if request.format == PORTABLE_TURN_FORMAT:
+        return (
+            f"users/{user_id}/transcripts/{transcript_key}/"
+            f"{request.sequence}-history-turn-{request.sha256}.json.aes256gcm"
+        )
     kind = "snapshot" if "snapshot" in request.format else "delta"
     return (
         f"users/{user_id}/transcripts/{transcript_key}/"
         f"{request.sequence}-{kind}-{request.sha256}.tgz.aes256gcm"
     )
+
+
+def _validate_segment_family(
+    db: Session, transcript: WeworkTranscript, portable: bool
+) -> None:
+    if portable and transcript.parent_transcript_id:
+        raise WeworkTranscriptError(
+            "portable_fork_unsupported",
+            "Portable transcript turns require a standalone transcript",
+        )
+    if transcript.current_sequence == 0:
+        return
+    head_query = db.query(WeworkTranscriptArchive.format).filter(
+        WeworkTranscriptArchive.transcript_db_id == transcript.id,
+        WeworkTranscriptArchive.to_sequence == transcript.current_sequence,
+    )
+    if portable:
+        head_query = head_query.filter(
+            WeworkTranscriptArchive.from_sequence == transcript.current_sequence
+        )
+    head = head_query.first()
+    # Keep native snapshot repair available if an old transcript lost its head.
+    if (head is None and portable) or (
+        head is not None and (head.format == PORTABLE_TURN_FORMAT) != portable
+    ):
+        raise WeworkTranscriptError(
+            "segment_format_conflict",
+            "Native and portable transcript segments cannot share a transcript",
+        )
 
 
 def _require_restorable_base(

@@ -173,17 +173,15 @@ def execution_model_values(
         raise routing_error(
             "RUNNER_MODEL_UNAVAILABLE", "The runner no longer supports this local model"
         )
-    return (
-        native.local_model_id,
-        "runtime",
-        {"runnerModelProvider": native.provider},
-        native.account_label,
-    )
+    options = {"runnerModelProvider": native.provider}
+    if model.runtime == "acp":
+        options["providerInstanceId"] = native.provider
+    return native.local_model_id, "runtime", options, native.account_label
 
 
 def fixed_model_config(db: Session, user_id: int, model: ModelIdentity) -> dict:
     """Compile an agent policy through the same gateway as explicit selections."""
-    if model.source == "native":
+    if model.source == "native" or model.runtime == "acp":
         return {"model_id": model.model_id, "model_provider": model.provider}
 
     from app.services.runtime_work_service import _runtime_model_override_values

@@ -57,15 +57,26 @@ export function createDesktopScenario({ uiTimeoutMs, workbenchReadyTimeoutMs }) 
     await assertVisibleSnapshot()
   }
   const wait = (load, expected, message) => waitForBoardValue(load, expected, message, uiTimeoutMs)
-  const expectOrder = (control, status, ids) =>
-    wait(
-      async () =>
-        JSON.parse(await control.command('getTestIdOrder', lane(status)))
+  const expectOrder = (control, status, ids) => {
+    const selector = lane(status)
+    return wait(
+      async () => {
+        let order
+        try {
+          order = await control.command('getTestIdOrder', selector)
+        } catch (error) {
+          // Reopening the board can remount its columns after the first card appears.
+          if (error.message !== `Unable to find selector "${selector}"`) throw error
+          return null
+        }
+        return JSON.parse(order)
           .filter(id => id.startsWith('cloud-todo-card-drop-'))
-          .map(id => id.slice('cloud-todo-card-drop-'.length)),
+          .map(id => id.slice('cloud-todo-card-drop-'.length))
+      },
       ids,
       `Unexpected ${status} order`
     )
+  }
   const drag = (control, id, sourceStatus, beforeId) =>
     dragBoardCard(
       control,

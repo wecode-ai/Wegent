@@ -101,6 +101,8 @@ export function displaySkillSource(skill: LocalDeviceSkill, t: CollaborationTran
     case 'user':
     case 'repo':
       return t('workbench.skill_scope_personal', 'Personal')
+    case 'workspace':
+      return t('workbench.skill_scope_workspace', 'Workspace')
     case 'system':
     case 'admin':
       return t('workbench.skill_scope_system', 'System')
