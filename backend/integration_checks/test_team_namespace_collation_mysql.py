@@ -303,6 +303,21 @@ def test_recovered_shell_references_preserve_exact_user_ids(
     ]
 
 
+def test_ghost_reference_index_distinguishes_json_null_from_a_string(
+    mysql_db: Session,
+) -> None:
+    ghost = _resource("Ghost", "null", {}, user_id=0)
+    malformed = _resource("Bot", "null-ref", {"ghostRef": {"name": None}}, user_id=0)
+    valid = _resource(
+        "Bot", "literal-null-ref", {"ghostRef": {"name": "null"}}, user_id=0
+    )
+    mysql_db.add_all([ghost, malformed, valid])
+    mysql_db.flush()
+
+    bots, _ = ghost_references(mysql_db, ghost)
+    assert [row.id for row in bots.all()] == [valid.id]
+
+
 @pytest.mark.asyncio
 async def test_retiring_owned_ghost_preserves_a_legacy_reference_with_different_case(
     mysql_db: Session,

@@ -13,8 +13,11 @@ _NAME = "referenced_ghost_name"
 _NAMESPACE = "referenced_ghost_namespace"
 _EXPRESSIONS = {
     _NAME: (
-        "SUBSTR(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.name' "
-        "WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)"
+        "SUBSTR(CASE WHEN kind = 'Bot' "
+        "AND LOWER(JSON_TYPE(json -> '$.spec.ghostRef.name')) IN ('string', 'text') "
+        "THEN json ->> '$.spec.ghostRef.name' WHEN kind = 'Ghost' "
+        "AND LOWER(JSON_TYPE(json -> '$.spec.baseGhostRef.name')) IN ('string', 'text') "
+        "THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)"
     ),
     _NAMESPACE: (
         "SUBSTR(COALESCE(CASE kind "

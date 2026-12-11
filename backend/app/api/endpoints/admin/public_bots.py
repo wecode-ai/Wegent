@@ -572,7 +572,7 @@ def _build_bot_json_from_form_data(
     if ghost_name:
         bot_spec["ghostRef"] = {
             "name": ghost_name,
-            "namespace": ghost_namespace or namespace,
+            "namespace": namespace if ghost_namespace is None else ghost_namespace,
         }
     if model_ref_name:
         bot_spec["modelRef"] = {

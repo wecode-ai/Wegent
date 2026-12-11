@@ -382,6 +382,7 @@ def test_public_bot_json_persists_planning_llm() -> None:
         shell_name="Chat",
         shell_namespace="default",
         ghost_name="test-video-ghost",
+        ghost_namespace="",
         model_ref_name="video-model",
         model_ref_namespace="default",
         secondary_model_name="planning-llm",
@@ -389,6 +390,7 @@ def test_public_bot_json_persists_planning_llm() -> None:
     )
 
     assert bot_json["spec"]["modelRef"]["name"] == "video-model"
+    assert bot_json["spec"]["ghostRef"] == {"name": "test-video-ghost", "namespace": ""}
     assert bot_json["spec"]["secondaryModelRef"] == {
         "name": "planning-llm",
         "namespace": "default",

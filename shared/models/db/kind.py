@@ -42,8 +42,11 @@ class Kind(Base):
     referenced_ghost_name = Column(
         String(101),
         Computed(
-            "SUBSTR(CASE kind WHEN 'Bot' THEN json ->> '$.spec.ghostRef.name' "
-            "WHEN 'Ghost' THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)"
+            "SUBSTR(CASE WHEN kind = 'Bot' "
+            "AND LOWER(JSON_TYPE(json -> '$.spec.ghostRef.name')) IN ('string', 'text') "
+            "THEN json ->> '$.spec.ghostRef.name' WHEN kind = 'Ghost' "
+            "AND LOWER(JSON_TYPE(json -> '$.spec.baseGhostRef.name')) IN ('string', 'text') "
+            "THEN json ->> '$.spec.baseGhostRef.name' END, 1, 101)"
         ),
     )
     referenced_ghost_namespace = Column(
