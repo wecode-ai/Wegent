@@ -1,11 +1,11 @@
 use super::*;
 
 #[derive(Debug)]
-struct ForkIdentityConflict;
+struct ForkIdentityConflict(&'static str);
 
 impl std::fmt::Display for ForkIdentityConflict {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("Fork task identity conflict")
+        formatter.write_str(self.0)
     }
 }
 
@@ -91,7 +91,10 @@ fn fill_fork_metadata(current: &mut RuntimeTaskLink, link: &RuntimeTaskLink) {
 }
 
 fn fork_identity_conflict() -> io::Error {
-    io::Error::new(io::ErrorKind::AlreadyExists, ForkIdentityConflict)
+    io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        ForkIdentityConflict("Fork task identity conflict"),
+    )
 }
 
 /// Resolve the current child key under the index writer lock. Transcript sync
@@ -149,9 +152,11 @@ fn archived_fork_cleanup_target<'a>(
                     || original.snapshot_revision.is_none()
                     || current.snapshot_revision == original.snapshot_revision)
         });
-    current
-        .map(Some)
-        .ok_or_else(|| io::Error::other("Archived fork task changed before cleanup could finish"))
+    current.map(Some).ok_or_else(|| {
+        io::Error::other(ForkIdentityConflict(
+            "Archived fork task changed before cleanup could finish",
+        ))
+    })
 }
 
 fn has_archived_fork_deletion_marker(index: &RuntimeWorkIndex, current: &RuntimeTaskLink) -> bool {
@@ -164,6 +169,12 @@ fn has_archived_fork_deletion_marker(index: &RuntimeWorkIndex, current: &Runtime
 }
 
 impl RuntimeWorkStore {
+    pub(in crate::runtime_work) fn is_fork_identity_conflict(error: &io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(|source| source.is::<ForkIdentityConflict>())
+    }
+
     /// Windows legacy index replacement must preserve existing readers. It cannot
     /// use the receipt's write-through move, so keep native recovery evidence.
     pub(in crate::runtime_work) fn fork_index_requires_child_receipt(&self) -> bool {
@@ -318,24 +329,17 @@ impl RuntimeWorkStore {
         Ok(current.cloned())
     }
 
-    // A worker may have already completed native cleanup. Keep the indexed
-    // backlink hidden by its tombstone until both writes have succeeded.
+    // The caller must record completed native cleanup before removing the backlink.
     pub(in crate::runtime_work) fn finish_archived_fork_task_deletion(
         &self,
         original: &RuntimeTaskLink,
-        record_cleanup: impl FnOnce(bool) -> io::Result<()>,
     ) -> io::Result<()> {
-        self.finish_archived_fork_task_deletion_with(
-            original,
-            record_cleanup,
-            persistence::sync_parent_directory,
-        )
+        self.finish_archived_fork_task_deletion_with(original, persistence::sync_parent_directory)
     }
 
     fn finish_archived_fork_task_deletion_with(
         &self,
         original: &RuntimeTaskLink,
-        record_cleanup: impl FnOnce(bool) -> io::Result<()>,
         sync_parent: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
@@ -359,7 +363,6 @@ impl RuntimeWorkStore {
             return self.verify_archived_fork_task_absent(original);
         };
         let id = current.local_task_id.clone();
-        let has_deletion_marker = has_archived_fork_deletion_marker(&index, current);
         let legacy = self.sqlite.is_none();
         let payload = legacy
             .then(|| serialize_index_with_task_overlay(&mut index, None, Some(&id)))
@@ -368,7 +371,6 @@ impl RuntimeWorkStore {
         index.staged_fork_task = Some(id.clone());
         drop(index);
         let _staged = StagedForkTask(self);
-        record_cleanup(has_deletion_marker)?;
         if let Some(payload) = &payload {
             self.write_staged_fork_payload(payload, sync_parent)?;
             let staged_signature = self
@@ -677,28 +679,19 @@ mod tests {
 
         let mut stale = archived.clone();
         stale.parent = None;
-        assert!(store
-            .finish_archived_fork_task_deletion(&stale, |_| panic!("stale fork cannot be recorded"))
-            .is_err());
+        assert!(store.finish_archived_fork_task_deletion(&stale).is_err());
 
         let error = store
-            .finish_archived_fork_task_deletion_with(
-                &archived,
-                |has_marker| {
-                    assert!(has_marker);
-                    Ok(())
-                },
-                |_| Err(io::Error::other("directory sync failed")),
-            )
+            .finish_archived_fork_task_deletion_with(&archived, |_| {
+                Err(io::Error::other("directory sync failed"))
+            })
             .unwrap_err();
         assert!(persistence::index_commit_is_uncertain(&error));
         let persisted = read_persisted_index_from_path(store.index_path()).unwrap();
         assert!(!persisted.tasks.contains_key("fork"));
         assert!(persisted.deleted_archived_task_ids.contains_key("fork"));
 
-        store
-            .finish_archived_fork_task_deletion(&archived, |_| panic!("cleanup already recorded"))
-            .unwrap();
+        store.finish_archived_fork_task_deletion(&archived).unwrap();
         assert!(store.confirm_fork_child_absent("fork").unwrap());
     }
 
@@ -737,14 +730,9 @@ mod tests {
             let mut unrelated = archived.clone();
             unrelated.parent = None;
             assert!(store
-                .finish_archived_fork_task_deletion(&unrelated, |_| panic!("parent must match"))
+                .finish_archived_fork_task_deletion(&unrelated)
                 .is_err());
-            store
-                .finish_archived_fork_task_deletion(&archived, |has_marker| {
-                    assert!(has_marker);
-                    Ok(())
-                })
-                .unwrap();
+            store.finish_archived_fork_task_deletion(&archived).unwrap();
             let reopened = open();
             assert!(reopened.get_task("cloud-child").is_none());
             assert!(reopened.confirm_deleted_fork_child("fork").unwrap());

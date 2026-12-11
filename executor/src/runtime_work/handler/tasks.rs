@@ -15,7 +15,7 @@ use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 mod fork_recovery;
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
-use fork_recovery::{fork_thread_not_found, ForkReceipt, ForkReceiptState};
+use fork_recovery::{fork_thread_not_found, ForkDispatchReceipt, ForkReceipt, ForkReceiptState};
 
 pub(super) enum OwnerMessage {
     Direct,
@@ -337,24 +337,29 @@ impl RuntimeWorkRpcHandler {
         receipt_only: bool,
     ) -> Result<Value, AppIpcError> {
         let keyed_receipt = ForkReceipt::keyed(&self.store, &payload)?;
-        if receipt_only
-            && (keyed_receipt.is_none() || payload.get("forkReceiptAckChildId").is_some())
+        let acknowledges_abandoned = payload["forkReceiptAckAbandoned"] == true;
+        let acknowledges_child = payload.get("forkReceiptAckChildId").is_some();
+        if receipt_only && (keyed_receipt.is_none() || acknowledges_child || acknowledges_abandoned)
         {
             return Err(AppIpcError::new(
                 "bad_request",
                 "Fork replay requires a keyed operation without an acknowledgement",
             ));
         }
-        if payload.get("forkReceiptAckChildId").is_some() {
+        if acknowledges_child || acknowledges_abandoned {
             let receipt = keyed_receipt.ok_or_else(|| {
                 AppIpcError::new(
                     "bad_request",
                     "Fork acknowledgement requires an operation ID",
                 )
             })?;
-            let child_id = string_field(&payload, "forkReceiptAckChildId").ok_or_else(|| {
-                AppIpcError::new("bad_request", "Invalid fork acknowledgement child ID")
-            })?;
+            let child_id = string_field(&payload, "forkReceiptAckChildId");
+            if acknowledges_child && (child_id.is_none() || acknowledges_abandoned) {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    "Invalid fork acknowledgement",
+                ));
+            }
             let source_id = runtime_task_id(&payload)
                 .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
             self.require_device_task_address(
@@ -372,7 +377,11 @@ impl RuntimeWorkRpcHandler {
             let store = self.store.clone();
             return tokio::spawn(async move {
                 let _operation_guard = operation_guard;
-                receipt.acknowledge(store, &child_id).await?;
+                if let Some(child_id) = child_id {
+                    receipt.acknowledge(store, &child_id).await?;
+                } else {
+                    receipt.acknowledge_abandoned().await?;
+                }
                 Ok(json!({"success": true, "accepted": true}))
             })
             .await
@@ -516,8 +525,27 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(|| AppIpcError::new("bad_request", "Invalid fork recovery token"))
             })
             .transpose()?;
+        let abandon = payload["forkRecoveryAbandon"] == true;
+        if abandon && (confirmed_recovery.is_none() || receipt.operation_id().is_none()) {
+            return Err(AppIpcError::new(
+                "bad_request",
+                "Closing a fork attempt requires its exact confirmation",
+            ));
+        }
         let pending_child = match receipt.read().await? {
-            Some(ForkReceiptState::Creating { recovery_token }) => {
+            Some(ForkReceiptState::Creating {
+                recovery_token,
+                turn_id,
+            }) => {
+                let turn_unavailable = || match turn_id.as_deref() {
+                    Some(saved) if saved != requested_turn_id => {
+                        // The legacy alias scan can only resolve to the raw
+                        // input, which could not match this saved native turn.
+                        indexed_codex_turn_id(&source, &requested_turn_id).as_deref() != Some(saved)
+                    }
+                    Some(saved) => resolve_live_turn() != Some(saved),
+                    None => resolve_live_turn().is_none(),
+                };
                 if let Some(confirmed) = confirmed_recovery {
                     if recovery_token.as_deref() != Some(confirmed) {
                         return Err(AppIpcError::new(
@@ -525,8 +553,18 @@ impl RuntimeWorkRpcHandler {
                             "The pending fork has changed. Review it again before retrying.",
                         ));
                     }
-                    if resolve_live_turn().is_none() {
-                        return Ok(fork_turn_not_found());
+                    if abandon {
+                        receipt.write(&ForkReceiptState::Abandoned).await?;
+                        return Ok(fork_abandoned_response(&source, receipt));
+                    }
+                    if turn_unavailable() {
+                        return Ok(fork_recovery_response(
+                            &source,
+                            receipt,
+                            confirmed,
+                            "fork_recovery_turn_unavailable",
+                            "The original reply is no longer available for forking.",
+                        ));
                     }
                     if receipt_only {
                         return Ok(fork_model_required(&source, receipt));
@@ -544,14 +582,36 @@ impl RuntimeWorkRpcHandler {
                             receipt
                                 .write(&ForkReceiptState::Creating {
                                     recovery_token: Some(token.clone()),
+                                    turn_id: turn_id.clone(),
                                 })
                                 .await?;
                             token
                         }
                     };
-                    return Ok(fork_recovery_response(&source, &token,
-                        "The prior native fork outcome is unknown. Confirm that no child exists before retrying."));
+                    let (code, message) = if turn_unavailable() {
+                        (
+                            "fork_recovery_turn_unavailable",
+                            "The original reply is no longer available for forking.",
+                        )
+                    } else {
+                        (
+                            "fork_recovery_required",
+                            "The prior native fork outcome is unknown. Confirm that no child exists before retrying.",
+                        )
+                    };
+                    return Ok(fork_recovery_response(
+                        &source, receipt, &token, code, message,
+                    ));
                 }
+            }
+            Some(ForkReceiptState::Abandoned) => {
+                return Ok(fork_abandoned_response(&source, receipt));
+            }
+            _ if abandon => {
+                return Err(AppIpcError::new(
+                    "fork_recovery_required",
+                    "The pending fork has changed. Review it again before retrying.",
+                ));
             }
             Some(ForkReceiptState::Committed {
                 thread_id,
@@ -764,8 +824,12 @@ impl RuntimeWorkRpcHandler {
         let (thread_id, child_guard, fork) = if let Some((thread_id, child_guard)) = recovered {
             (thread_id, child_guard, None)
         } else {
+            let dispatch = ForkDispatchReceipt {
+                receipt,
+                turn_id: &last_turn_id,
+            };
             let fork = match codex_client
-                .fork_thread_at(&source_thread_id, None, &last_turn_id, &request, receipt)
+                .fork_thread_at(&source_thread_id, None, &last_turn_id, &request, &dispatch)
                 .await
             {
                 Ok(fork) => fork,
@@ -796,7 +860,9 @@ impl RuntimeWorkRpcHandler {
                     }
                     return Ok(fork_recovery_response(
                         &source,
+                        receipt,
                         receipt.recovery_token(),
+                        "fork_recovery_required",
                         &format!("Native fork outcome is unknown: {error}"),
                     ));
                 }
@@ -5125,11 +5191,29 @@ fn detach_collaboration_manager_from_backend_execution(
     }
 }
 
-fn fork_recovery_response(source: &RuntimeTaskLink, token: &str, error: &str) -> Value {
+fn fork_recovery_response(
+    source: &RuntimeTaskLink,
+    receipt: &ForkReceipt,
+    token: &str,
+    code: &str,
+    error: &str,
+) -> Value {
     let mut response = task_action_failure(source, error.to_owned());
-    response["code"] = json!("fork_recovery_required");
+    response["code"] = json!(code);
+    if let Some(operation_id) = receipt.operation_id() {
+        response["forkOperationId"] = json!(operation_id);
+    }
     response["forkRecoveryToken"] = json!(token);
     response
+}
+
+fn fork_abandoned_response(source: &RuntimeTaskLink, receipt: &ForkReceipt) -> Value {
+    fork_operation_failure(
+        source,
+        receipt,
+        "fork_recovery_abandoned",
+        "The previous fork attempt was closed without creating a task.",
+    )
 }
 
 fn fork_turn_not_found() -> Value {

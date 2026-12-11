@@ -429,6 +429,7 @@ export interface WorkbenchContextValue {
       title?: string
       modelSelection?: ModelSelectionConfig | null
       forkRecoveryToken?: string
+      forkRecoveryAbandon?: boolean
       forkOperationId?: string
     }
   ) => Promise<void>

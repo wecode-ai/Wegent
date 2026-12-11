@@ -3247,7 +3247,11 @@ export function createRuntimeWorkApiFromIpc(
     },
     async forkRuntimeTask(data: RuntimeTaskForkRequest): Promise<RuntimeTaskForkResponse> {
       if (!data.lastTurnId) return requestWithLocalDevice('runtime.tasks.import_fork', data)
-      if (data.forkReceiptAckChildId || !usesCodexHistory(data.source)) {
+      if (
+        data.forkReceiptAckChildId ||
+        data.forkReceiptAckAbandoned ||
+        !usesCodexHistory(data.source)
+      ) {
         return requestWithLocalDevice('runtime.tasks.fork_at_turn', {
           ...data,
           taskId: data.source.taskId,

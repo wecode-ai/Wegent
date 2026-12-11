@@ -229,6 +229,61 @@ describe("createCloudRuntimeIpcClient", () => {
     client.dispose();
   });
 
+  it("preserves only the rejected receipt for the requested turn fork", async () => {
+    const method = "runtime.tasks.replay_fork_at_turn";
+    const forkOperationId = "550e8400-e29b-41d4-a716-446655440004";
+    const receipt = {
+      success: false,
+      accepted: false,
+      taskId: "source",
+      code: "fork_receipt_missing",
+      error: "Fork has not been dispatched",
+      forkOperationId,
+    };
+    socket.emit.mockImplementation((_event, _request, acknowledge) => {
+      acknowledge({
+        ok: false,
+        error: {
+          code: receipt.code,
+          message: receipt.error,
+          details: { taskReceipt: receipt },
+        },
+      });
+    });
+    const client = createCloudRuntimeIpcClient({
+      socketBaseUrl: "https://cloud.example.com",
+      socketPath: "/socket.io",
+      getToken: () => "token",
+    });
+    const params = { taskId: "source", forkOperationId };
+    await expect(
+      client.request(method, params, "cloud-device"),
+    ).resolves.toEqual(receipt);
+    await expect(
+      client.request(
+        method,
+        { ...params, forkOperationId: "another-operation" },
+        "cloud-device",
+      ),
+    ).rejects.toMatchObject({ code: receipt.code });
+    await expect(
+      client.request("runtime.tasks.list", params, "cloud-device"),
+    ).rejects.toMatchObject({ code: receipt.code });
+
+    socket.emit.mockImplementation((_event, _request, acknowledge) => {
+      acknowledge({
+        ok: false,
+        error: { code: "device_offline", message: "The device is offline" },
+      });
+    });
+    await expect(
+      client.request(method, params, "cloud-device"),
+    ).rejects.toMatchObject({
+      code: "device_offline",
+    });
+    client.dispose();
+  });
+
   it("assembles transcript chunks through the owning cloud device", async () => {
     const content = Array.from({ length: 18_000 }, (_, index) =>
       createHash("sha256").update(String(index)).digest("hex"),

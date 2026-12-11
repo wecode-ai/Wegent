@@ -893,6 +893,8 @@
     "task_fork_recovery_description": "请先取消，检查会话列表和设置 → 已归档 → 已归档任务。如果新任务已存在，请打开或恢复。Wework 无法列出独立 Codex 实例中所有未关联的会话。若无法通过原 Codex 实例确认未创建新任务，请保持取消。",
     "task_fork_repair_description": "本地分叉恢复记录已损坏。重试会保留损坏记录。请先取消，检查会话列表和设置 → 已归档 → 已归档任务。若无法通过原 Codex 实例确认未创建新任务，请保持取消。",
     "task_fork_recovery_confirm": "确认未创建，重试",
+    "task_fork_recovery_unavailable": "原回复已无法用于创建分支任务。",
+    "task_fork_recovery_abandon": "确认未创建，结束尝试",
     "task_fork_setup_failed": "任务已复制，但后续准备未完成。请重新打开复制后的任务继续。",
     "task_fork_submitting": "正在复制",
     "task_fork_stop_and_confirm": "停止并复制",

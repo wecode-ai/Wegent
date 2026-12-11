@@ -76,7 +76,7 @@ export function createDesktopScenario(options) {
     if (errorCode) {
       assert.equal(ack.ok, false, `${method} must be denied`)
       assert.equal(ack.error?.code, errorCode, ack.error?.message)
-      return
+      return ack.error
     }
     if (
       method === 'runtime.connections.catalog' &&
@@ -406,6 +406,27 @@ export function createDesktopScenario(options) {
           return result.turns.map(turn => turn.id)
         }
         const originalTurns = await nativeTurns()
+        if (phase === 'ordinary') {
+          const lastTurnId = originalTurns.at(-1)
+          assert.ok(lastTurnId, 'The cloud task must have a completed native turn')
+          const forkOperationId = randomUUID()
+          const rejection = await rpc(
+            'runtime.tasks.replay_fork_at_turn',
+            {
+              taskId,
+              source: { ...address, threadId: before.task.threadId },
+              target: { deviceId, workspacePath },
+              lastTurnId,
+              forkOperationId,
+            },
+            { errorCode: 'fork_receipt_missing' }
+          )
+          const receipt = rejection.details?.taskReceipt
+          assert.equal(receipt?.accepted, false)
+          assert.equal(receipt.code, 'fork_receipt_missing')
+          assert.equal(receipt.taskId, taskId)
+          assert.equal(receipt.forkOperationId, forkOperationId)
+        }
         if (originalGoal) {
           assert.equal(originalGoal.status, 'blocked')
           assert.equal(originalGoal.tokenBudget, 20000)

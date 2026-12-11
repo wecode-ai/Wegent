@@ -3621,6 +3621,70 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(onForkSettled).not.toHaveBeenCalled()
   })
 
+  test('closes an unresolved fork for an unavailable reply only after confirmation', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const runtimeWork = createRuntimeWork()
+    runtimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!.runtime = 'codex'
+    const forkRuntimeTask = vi.fn(async (operation: RuntimeTaskForkRequest) => {
+      if (operation.forkReceiptAckAbandoned) return { accepted: true }
+      if (operation.forkRecoveryAbandon) {
+        return {
+          accepted: false,
+          code: 'fork_recovery_abandoned',
+          forkOperationId: operation.forkOperationId,
+        }
+      }
+      return {
+        accepted: false,
+        code: 'fork_recovery_turn_unavailable',
+        forkRecoveryToken: 'unavailable-reply',
+        forkOperationId: operation.forkOperationId,
+      }
+    })
+    const services = createWorkbenchServices({
+      runtimeWorkApi: createRuntimeWorkApiMock({
+        forkRuntimeTask,
+        listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
+      }),
+    })
+    const onForkSettled = vi.fn()
+    renderWorkbench(<RuntimeTaskForkProbe onForkSettled={onForkSettled} turnFork />, services)
+
+    await userEvent.click(await screen.findByTestId('open-fork-source'))
+    const action = screen.getByTestId('fork-current-runtime-task-action')
+    await userEvent.click(action)
+    await screen.findByTestId('fork-recovery-dialog')
+    await userEvent.click(screen.getByTestId('fork-recovery-cancel'))
+    expect(forkRuntimeTask).toHaveBeenCalledTimes(1)
+
+    await userEvent.click(action)
+    await userEvent.click(await screen.findByTestId('fork-recovery-confirm'))
+    await waitFor(() => expect(forkRuntimeTask).toHaveBeenCalledTimes(4))
+    const [first, replay, close, acknowledge] = forkRuntimeTask.mock.calls.map(
+      ([request]) => request
+    )
+    expect(first!.forkOperationId).toEqual(expect.any(String))
+    expect(replay).toEqual(first)
+    expect(close).toEqual({
+      ...first,
+      forkRecoveryToken: 'unavailable-reply',
+      forkRecoveryAbandon: true,
+    })
+    expect(acknowledge).toMatchObject({
+      forkOperationId: first!.forkOperationId,
+      forkReceiptAckAbandoned: true,
+    })
+    expect(acknowledge!.forkReceiptAckChildId).toBeUndefined()
+    await waitFor(() => {
+      expect(screen.queryByTestId('fork-recovery-dialog')).not.toBeInTheDocument()
+      expect(
+        Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+      ).toEqual([])
+    })
+    expect(screen.getByTestId('fork-current-runtime-task')).toHaveTextContent('runtime-a')
+    expect(onForkSettled).not.toHaveBeenCalled()
+  })
+
   test('keeps each concurrent fork recovery bound to the displayed reply across pane remounts', async () => {
     vi.stubGlobal('crypto', webcrypto)
     const ambiguous = {

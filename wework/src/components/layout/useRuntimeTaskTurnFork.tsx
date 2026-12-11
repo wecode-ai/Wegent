@@ -46,6 +46,7 @@ export function useRuntimeTaskTurnFork({
     }
   }
 
+  const abandon = recovery?.request.forkRecoveryAbandon
   const forkRecoveryDialog = enabled && recovery && (
     <ConfirmDialog
       open
@@ -62,10 +63,15 @@ export function useRuntimeTaskTurnFork({
               ? 'workbench.task_fork_repair_description'
               : 'workbench.task_fork_recovery_description'
           )}
+          {abandon && (
+            <span className="mt-2 block">{t('workbench.task_fork_recovery_unavailable')}</span>
+          )}
         </>
       }
       cancelLabel={t('workbench.cancel')}
-      confirmLabel={t('workbench.task_fork_recovery_confirm')}
+      confirmLabel={t(
+        abandon ? 'workbench.task_fork_recovery_abandon' : 'workbench.task_fork_recovery_confirm'
+      )}
       dialogTestId="fork-recovery-dialog"
       cancelTestId="fork-recovery-cancel"
       confirmTestId="fork-recovery-confirm"

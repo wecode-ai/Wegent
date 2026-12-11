@@ -1,3 +1,4 @@
+import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import {
@@ -1026,12 +1027,116 @@ async function verifyRunningFollowUpFork({
   )
 }
 
+async function verifyForkRecoveryConfirmation({
+  clickFork,
+  completionText,
+  control,
+  executorHome,
+  forkRecoveryGate,
+  resultDir,
+  sourceTaskId,
+  transportGates,
+}) {
+  const forkMethod = 'runtime.tasks.fork_at_turn'
+  const replayMethod = 'runtime.tasks.replay_fork_at_turn'
+  const faultResponseId = 'completed-turn-fork-native-disconnect'
+  const reopenedResponseId = 'completed-turn-fork-dialog-reopened'
+  const unexpectedForkId = 'completed-turn-fork-unconfirmed-dispatch'
+  const dialog = '[data-testid="fork-recovery-dialog"]'
+  const dialogVisible = () =>
+    control.command('waitFor', dialog, {
+      text: completionText,
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      visible: true,
+    })
+
+  const receiptDirectory = join(executorHome, 'runtime-work')
+  const existingReceipts = new Set(
+    await readdir(receiptDirectory).catch(error => {
+      if (error.code === 'ENOENT') return []
+      throw error
+    })
+  )
+  await forkRecoveryGate.arm()
+  let blocked
+  let forkOperationId
+  let receipt
+  try {
+    await transportGates.arm({
+      id: faultResponseId,
+      kind: 'response',
+      name: forkMethod,
+      hold: false,
+    })
+    await clickFork()
+    blocked = await forkRecoveryGate.wait()
+    const newReceipts = (await readdir(receiptDirectory)).filter(
+      name => /^fork-pending-[a-f0-9-]{36}\.json$/.test(name) && !existingReceipts.has(name)
+    )
+    assert.equal(newReceipts.length, 1, 'The native fork must have one new keyed receipt')
+    const [receiptFile] = newReceipts
+    forkOperationId = receiptFile.slice('fork-pending-'.length, -'.json'.length)
+    const source = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
+    assert.equal(blocked.threadId, source?.threadId ?? source?.thread_id)
+    assert.ok(blocked.lastTurnId, 'The relay did not intercept a real completed-turn fork')
+    receipt = JSON.parse(await readFile(join(receiptDirectory, receiptFile), 'utf8')).receipt
+    assert.equal(receipt.state, 'creating', 'The Executor must persist recovery before native send')
+    assert.equal(receipt.turn_id, blocked.lastTurnId)
+  } finally {
+    // The release closes the real transport instead of delivering the held request.
+    await forkRecoveryGate.release()
+  }
+  const { params, result } = (await transportGates.wait(faultResponseId)).value
+  assert.equal(params.forkOperationId, forkOperationId)
+  assert.equal(result.forkOperationId, forkOperationId)
+  assert.equal(result.accepted, false)
+  assert.equal(result.code, 'fork_recovery_required')
+  assert.ok(result.forkRecoveryToken, 'The Executor did not require exact confirmation')
+  assert.equal(receipt.recovery_token, result.forkRecoveryToken)
+  await dialogVisible()
+
+  const exactIntent = [{ path: 'params.forkOperationId', equals: forkOperationId }]
+  for (const [id, name] of [
+    [reopenedResponseId, replayMethod],
+    [unexpectedForkId, forkMethod],
+  ]) {
+    await transportGates.arm({ id, kind: 'response', name, where: exactIntent, hold: false })
+  }
+  const executorLog = join(resultDir, 'executor.log')
+  const logOffset = (await readFile(executorLog, 'utf8')).length
+  await control.command('clickWhenEnabled', '[data-testid="fork-recovery-cancel"]')
+  await control.command('waitFor', dialog, { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+  assert.equal(await transportGates.read(reopenedResponseId), null, 'Cancel replayed the fork')
+  await clickFork()
+  const reopened = (await transportGates.wait(reopenedResponseId)).value
+  assert.equal(reopened.params.lastTurnId, params.lastTurnId)
+  assert.equal(reopened.params.forkRecoveryToken, undefined)
+  assert.equal(reopened.result.code, 'fork_recovery_required')
+  assert.equal(reopened.result.forkRecoveryToken, result.forkRecoveryToken)
+  await dialogVisible()
+  assert.equal(await transportGates.read(unexpectedForkId), null, 'An unconfirmed native fork ran')
+  const log = (await readFile(executorLog, 'utf8')).slice(logOffset)
+  const replays = log.match(
+    /app IPC request started .*method=runtime\.tasks\.replay_fork_at_turn\b/g
+  )
+  assert.equal(replays?.length, 1, 'Only reopening the dialog may replay before confirmation')
+  await transportGates.reset()
+  return {
+    operationId: forkOperationId,
+    token: result.forkRecoveryToken,
+    submittedTurnId: params.lastTurnId,
+    nativeTurnId: blocked.lastTurnId,
+  }
+}
+
 async function verifyCompletedTurnFork({
   completionText = COMPLETION_TEXT,
   composerSelector,
   control,
   executorHome,
+  forkRecoveryGate,
   readTask = taskId => readPersistedRuntimeWorkTask(executorHome, taskId),
+  resultDir,
   sourceTaskRowTestId,
   workspacePath,
 }) {
@@ -1056,8 +1161,21 @@ async function verifyCompletedTurnFork({
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
       }
     )
+  let confirmation
   let nativeFork
   try {
+    if (forkRecoveryGate) {
+      confirmation = await verifyForkRecoveryConfirmation({
+        clickFork,
+        completionText,
+        control,
+        executorHome,
+        forkRecoveryGate,
+        resultDir,
+        sourceTaskId,
+        transportGates,
+      })
+    }
     // Drop delivery of an actual accepted fork, without changing native state.
     await transportGates.arm({
       id: dropGateId,
@@ -1066,13 +1184,26 @@ async function verifyCompletedTurnFork({
       where: [{ path: 'params.forkReceiptAckChildId', equals: undefined }],
       drop: true,
     })
-    await clickFork()
+    if (confirmation) {
+      await control.command('clickWhenEnabled', '[data-testid="fork-recovery-confirm"]')
+    } else {
+      await clickFork()
+    }
     const dropped = await transportGates.wait(dropGateId)
     assert.equal(dropped.dropped, true)
     nativeFork = dropped.value.result
     assert.equal(nativeFork.accepted, true, JSON.stringify(nativeFork))
     assert.ok(nativeFork.forkOperationId, 'The real desktop fork did not use a keyed operation')
     assert.ok(nativeFork.target?.threadId, 'The real desktop fork returned no native child')
+    if (confirmation) {
+      assert.equal(nativeFork.forkOperationId, confirmation.operationId)
+      assert.equal(dropped.value.params.forkRecoveryToken, confirmation.token)
+      assert.equal(dropped.value.params.lastTurnId, confirmation.submittedTurnId)
+      await control.command('waitFor', '[data-testid="fork-recovery-dialog"]', {
+        visible: false,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    }
     await transportGates.reset()
     await transportGates.arm({
       id: replayGateId,
@@ -1091,7 +1222,11 @@ async function verifyCompletedTurnFork({
     assert.equal(replayed.forkOperationId, nativeFork.forkOperationId)
     assert.equal(replayed.target?.threadId, nativeFork.target.threadId)
   } finally {
-    await transportGates.reset()
+    try {
+      await transportGates.reset()
+    } finally {
+      await forkRecoveryGate?.disarm()
+    }
   }
   const forkTaskRowTestId = await waitForForkTaskRow(control, sourceTaskId, DEFAULT_STEP_TIMEOUT_MS)
   assert.notEqual(
@@ -1102,6 +1237,7 @@ async function verifyCompletedTurnFork({
   const forkTaskId = forkTaskRowTestId.replace('runtime-local-task-row-', '')
   const [sourceTask, forkTask] = await Promise.all([readTask(sourceTaskId), readTask(forkTaskId)])
   assert.equal(forkTask?.threadId ?? forkTask?.thread_id, nativeFork.target.threadId)
+  if (confirmation) assert.equal(forkTask?.parent?.lastTurnId, confirmation.nativeTurnId)
   assert.equal(
     sourceTask?.workspacePath ?? sourceTask?.workspace_path,
     workspacePath,

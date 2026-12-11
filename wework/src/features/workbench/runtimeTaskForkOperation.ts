@@ -15,9 +15,7 @@ type ForkIntent = Pick<RuntimeTaskForkRequest, 'target' | 'title' | 'modelSelect
 interface ForkAttempt extends ForkIntent {
   operationId: string
 }
-interface ForkAcknowledgement extends ForkAttempt {
-  childId: string
-}
+type ForkAcknowledgement = ForkAttempt & ({ childId: string } | { abandoned: true })
 interface ForkState {
   pending: ForkAttempt | null
   acknowledgements: ForkAcknowledgement[]
@@ -106,7 +104,10 @@ function parseForkState(stored: StoredForkState | null): ForkState | null {
       (state.pending === null || validAttempt(state.pending)) &&
       Array.isArray(state.acknowledgements) &&
       state.acknowledgements.every(
-        entry => validAttempt(entry) && typeof (entry as ForkAcknowledgement).childId === 'string'
+        entry =>
+          validAttempt(entry) &&
+          (('childId' in entry && typeof entry.childId === 'string') ||
+            ('abandoned' in entry && entry.abandoned === true))
       )
     ) {
       return { pending: state.pending, acknowledgements: state.acknowledgements }
@@ -186,7 +187,10 @@ function retryAcknowledgement(
     ...operation,
     source: { ...source, ...(threadId ? { threadId } : {}) },
     forkRecoveryToken: undefined,
-    forkReceiptAckChildId: acknowledgement.childId,
+    forkRecoveryAbandon: undefined,
+    ...('childId' in acknowledgement
+      ? { forkReceiptAckChildId: acknowledgement.childId }
+      : { forkReceiptAckAbandoned: true }),
   })
     .then(async ack => {
       if (!ack.accepted) throw new Error(ack.error || 'Fork receipt acknowledgement failed')
@@ -304,16 +308,18 @@ async function runPendingFork(
   ) {
     await releaseUndispatched()
   }
-  const deleted =
-    response.code === 'fork_child_deleted' && response.forkOperationId === attempt.operationId
-  if (!deleted) await consume(operation, response)
-  if (!deleted && !response.accepted) return
-  if (response.forkOperationId && response.forkOperationId !== attempt.operationId) return
+  const matchesOperation = response.forkOperationId === attempt.operationId
+  const deleted = matchesOperation && response.code === 'fork_child_deleted'
+  const abandoned = matchesOperation && response.code === 'fork_recovery_abandoned'
+  if (!deleted && !abandoned) await consume(operation, response)
+  if (!deleted && !abandoned && !response.accepted) return
+  if (response.forkOperationId && !matchesOperation) return
 
-  const acknowledgement =
-    response.forkOperationId === attempt.operationId
-      ? { ...attempt, childId: response.target.threadId ?? response.target.taskId }
-      : null
+  const acknowledgement = !matchesOperation
+    ? null
+    : abandoned
+      ? ({ ...attempt, abandoned: true } as const)
+      : { ...attempt, childId: response.target.threadId ?? response.target.taskId }
   try {
     await completeForkAttempt(key, storageKey, attempt, acknowledgement)
     if (acknowledgement) retryAcknowledgement(key, storageKey, request, acknowledgement, send)

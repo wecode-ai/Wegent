@@ -247,7 +247,7 @@ async function emitRuntimeRequest<T>(
           return;
         }
         if (ack.ok === false || ack.error) {
-          const receipt = readRejectedTaskReceipt(method, ack);
+          const receipt = readRejectedTaskReceipt(method, params, ack);
           if (receipt) {
             resolve(receipt as T);
             return;
@@ -371,14 +371,20 @@ function resolveRelayTimeoutSeconds(
 
 function readRejectedTaskReceipt(
   method: string,
+  params: Record<string, unknown>,
   ack: RuntimeIpcAck<unknown>,
 ): object | undefined {
   if (ack.ok !== false || !ack.error) return undefined;
   const { code, message, details } = ack.error;
+  const turnFork =
+    method === "runtime.tasks.fork_at_turn" ||
+    method === "runtime.tasks.replay_fork_at_turn";
   const receipt =
     method === "runtime.tasks.guidance" && code === "no_active_turn"
       ? details?.guidanceReceipt
-      : method === "runtime.tasks.rollback" || method === "runtime.tasks.compact"
+      : method === "runtime.tasks.rollback" ||
+          method === "runtime.tasks.compact" ||
+          turnFork
         ? details?.taskReceipt
         : undefined;
   if (
@@ -395,6 +401,15 @@ function readRejectedTaskReceipt(
     typeof receipt.error !== "string" ||
     receipt.error.trim() !== message ||
     ("code" in receipt ? receipt.code : "runtime_rpc_failed") !== code
+  ) {
+    return undefined;
+  }
+  if (
+    turnFork &&
+    (!("forkOperationId" in receipt) ||
+      typeof receipt.forkOperationId !== "string" ||
+      !receipt.forkOperationId ||
+      receipt.forkOperationId !== params.forkOperationId)
   ) {
     return undefined;
   }

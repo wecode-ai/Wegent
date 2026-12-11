@@ -186,6 +186,7 @@ import {
   observeWindowsSocketExhaustion,
 } from './windows-network-diagnostics.mjs'
 import { collectCodexSqliteDiagnostics } from './codex-sqlite-diagnostics.mjs'
+import { createCodexProtocolGate } from './codex-protocol-gate.mjs'
 import { collectPluginRuntimeDiagnostics } from './plugin-runtime-diagnostics.mjs'
 import { captureCommandDeliveryStacks } from './startup-native-stack.mjs'
 import { captureFailureFollowup, failedWaitCondition } from './failure-followup.mjs'
@@ -1717,6 +1718,12 @@ async function main() {
         desktopScenario?.prepareApp?.({ appBinary, appEnvironment, codexHome, control })
       )
     )
+    const forkRecoveryGate =
+      !needsCloudEnvironment &&
+      (SELECTED_DESKTOP_SEGMENT === 'core-task-flow' || COMPLETED_FORK_ONLY)
+        ? createCodexProtocolGate({ resultDir, kind: 'fork-disconnect' })
+        : null
+    await forkRecoveryGate?.prepareApp({ appEnvironment })
     await desktopScenario?.prepareUserDataLaunch?.()
     const usesNativeCloudInspector =
       cloudEnvironment && (!desktopScenario || desktopScenario.requiresNativeCloudAuthorization)
@@ -3590,6 +3597,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
         composerSelector,
         control,
         executorHome,
+        forkRecoveryGate,
+        resultDir,
         sourceTaskRowTestId: taskRowTestId,
         workspacePath,
       })

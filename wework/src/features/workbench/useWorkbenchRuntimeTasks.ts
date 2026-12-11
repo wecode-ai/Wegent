@@ -499,6 +499,7 @@ export function useWorkbenchRuntimeTasks({
         title?: string
         modelSelection?: ModelSelectionConfig | null
         forkRecoveryToken?: string
+        forkRecoveryAbandon?: boolean
         forkOperationId?: string
       } = {}
     ) => {
@@ -539,7 +540,8 @@ export function useWorkbenchRuntimeTasks({
           if (!response.accepted) {
             if (
               request.lastTurnId &&
-              response.code === 'fork_recovery_required' &&
+              (response.code === 'fork_recovery_required' ||
+                response.code === 'fork_recovery_turn_unavailable') &&
               typeof response.forkRecoveryToken === 'string' &&
               response.forkRecoveryToken
             ) {
@@ -548,6 +550,9 @@ export function useWorkbenchRuntimeTasks({
                 {
                   ...request,
                   forkRecoveryToken: response.forkRecoveryToken,
+                  ...(response.code === 'fork_recovery_turn_unavailable'
+                    ? { forkRecoveryAbandon: true }
+                    : {}),
                 }
               )
             }

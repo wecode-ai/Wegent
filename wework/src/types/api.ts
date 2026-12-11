@@ -836,8 +836,10 @@ export interface RuntimeTaskForkRequest {
   title?: string
   modelSelection?: ModelSelectionConfig | null
   forkRecoveryToken?: string
+  forkRecoveryAbandon?: boolean
   forkOperationId?: string
   forkReceiptAckChildId?: string
+  forkReceiptAckAbandoned?: boolean
 }
 
 export interface RuntimeTaskForkResponse {

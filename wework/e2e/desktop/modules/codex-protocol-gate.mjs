@@ -18,6 +18,7 @@ export function createCodexProtocolGate({ resultDir, kind = 'model-list' }) {
     await rename(join(directory, 'armed.tmp'), join(directory, 'armed'))
   }
   const release = () => writeFile(join(directory, 'released'), '')
+  const disarm = () => rm(join(directory, 'armed'), { force: true })
   const wait = async () => {
     const deadline = Date.now() + DEFAULT_STEP_TIMEOUT_MS
     while (Date.now() < deadline) {
@@ -34,15 +35,18 @@ export function createCodexProtocolGate({ resultDir, kind = 'model-list' }) {
     arm,
     wait,
     release,
+    disarm,
     async prepareApp({ appEnvironment }) {
       await mkdir(directory, { recursive: true })
       const relay = fileURLToPath(new URL('./codex-stdio-gate-process.mjs', import.meta.url))
       const wrapper = join(directory, process.platform === 'win32' ? 'codex.cmd' : 'codex')
       const windowsQuote = value => `"${value.replaceAll('%', '%%')}"`
+      const command = [process.execPath, relay, appEnvironment.CODEX_BINARY_PATH, directory]
+      if (kind === 'fork-disconnect') command.push('--fork-disconnect')
       const launcher =
         process.platform === 'win32'
-          ? `@echo off\r\n${[process.execPath, relay, appEnvironment.CODEX_BINARY_PATH, directory].map(windowsQuote).join(' ')} %*\r\n`
-          : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(relay)} ${shellQuote(appEnvironment.CODEX_BINARY_PATH)} ${shellQuote(directory)} "$@"\n`
+          ? `@echo off\r\n${command.map(windowsQuote).join(' ')} %*\r\n`
+          : `#!/bin/sh\nexec ${command.map(shellQuote).join(' ')} "$@"\n`
       await writeFile(wrapper, launcher, { mode: 0o755 })
       appEnvironment.CODEX_BINARY_PATH = wrapper
       appEnvironment.CODEX_BIN = wrapper
