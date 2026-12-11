@@ -94,6 +94,11 @@ def build_beat_schedule() -> dict:
                 settings.KNOWLEDGE_ATTACHMENT_ORPHAN_SCAN_INTERVAL_SECONDS
             ),
         },
+        "cleanup-connector-oauth-registrations": {
+            "task": "app.tasks.connector_oauth_tasks.cleanup_registrations",
+            "schedule": 5 * 60,
+            "options": {"expires": 5 * 60},
+        },
         "sync-external-documents": {
             "task": "app.tasks.external_document_sync_tasks.sync_external_documents",
             "schedule": crontab.from_string(settings.EXTERNAL_DOC_SYNC_CRON),
@@ -122,6 +127,7 @@ celery_app = Celery(
     include=[
         "app.tasks.subscription_tasks",
         "app.tasks.knowledge_tasks",
+        "app.tasks.connector_oauth_tasks",
         "app.tasks.external_document_sync_tasks",
         "app.tasks.dingtalk_auto_sync_tasks",
         "app.tasks.robot_queue_tasks",

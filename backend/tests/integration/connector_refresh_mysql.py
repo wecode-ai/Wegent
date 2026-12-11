@@ -1,13 +1,20 @@
 """CI-covered MySQL checks for grant-scoped connector failures."""
 
+import asyncio
 import json
 import os
 import uuid
+from collections import Counter
+from contextvars import ContextVar
+from datetime import timedelta
+from math import ceil
+from time import perf_counter
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -232,6 +239,210 @@ def test_late_rejection_does_not_expire_newer_grant(mysql_engine) -> None:
 
 def test_rejection_expires_only_the_used_grant(mysql_engine) -> None:
     verify_rejection_expires_only_the_used_grant(mysql_engine)
+
+
+def test_registration_cleanup_retires_then_deletes_only_obsolete_rows(mysql_engine):
+    from app.schemas.connector import ConnectorAppUpdate
+    from app.services.connector_apps import connector_app_service
+    from app.services.connector_oauth_cleanup import cleanup_oauth_registrations
+    from app.services.connector_oauth_registrations import save_registration
+
+    with Session(mysql_engine) as db:
+        connector = app(db, 1, f"{SLUG}-gc")
+        deleted_app = app(db, 1, f"{SLUG}-gc-deleted")
+        registration = {"client_id": "fixture", "resource": connector.mcp_url}
+        old = save_registration(db, connector, "old", registration)["registration_id"]
+        orphan = save_registration(db, deleted_app, "orphan", registration)[
+            "registration_id"
+        ]
+        db.commit()
+        connector_app_service.update_app(
+            db, connector, ConnectorAppUpdate(clear_oauth_client=True)
+        )
+        connector_app_service.delete_app(db, deleted_app)
+        current = save_registration(db, connector, "new", registration)[
+            "registration_id"
+        ]
+        connector_app_service.update_app(
+            db, connector, ConnectorAppUpdate(enabled=False)
+        )
+
+        # Batches of one must eventually reach old and orphaned registrations
+        # while retaining the disabled app's unbound current registration.
+        for _ in range(12):
+            report = cleanup_oauth_registrations(db, batch_size=1)
+            assert report["scanned"] <= 2
+            assert report["deleted"] == 0
+        for row_id in (old, orphan):
+            row = db.get(Kind, row_id)
+            assert row is not None and not row.is_active
+            row.updated_at = db.query(func.current_timestamp()).scalar() - timedelta(
+                days=1
+            )
+        db.commit()
+        for _ in range(12):
+            cleanup_oauth_registrations(db, batch_size=1)
+        assert db.get(Kind, old) is None
+        assert db.get(Kind, orphan) is None
+        assert db.get(Kind, current).is_active
+
+
+@pytest.mark.asyncio
+async def test_concurrent_refresh_query_budget(mysql_engine, monkeypatch):
+    """Prove single exchange per grant and report timing without flaky gates."""
+    from app.services import connector_refresh_lease
+    from app.services.connector_oauth import ConnectorOAuthService
+    from app.services.connector_oauth_registrations import save_registration
+
+    slug = f"{SLUG}-concurrent"
+    with Session(mysql_engine) as db:
+        connector = app(db, 1, slug)
+        existing = db.query(User).order_by(User.id).first()
+        first_user = existing.id
+        other = User(
+            user_name="concurrent-refresh", password_hash="fixture", is_active=True
+        )
+        db.add(other)
+        db.flush()
+        second_user = other.id
+        registration = save_registration(
+            db,
+            connector,
+            "benchmark",
+            {
+                "client_id": "bench-client",
+                "resource": connector.mcp_url,
+                "token_endpoint": "https://connector.example.test/token",
+            },
+        )["registration_id"]
+        db.commit()
+
+    query_slot = ContextVar("refresh_query_slot", default=None)
+    statement_counts = Counter()
+
+    def count_query(_connection, _cursor, statement, *_args):
+        slot = query_slot.get()
+        if slot is not None:
+            statement_counts[slot, statement.split()[0].upper()] += 1
+
+    async def attempt(user_id, slot):
+        with Session(mysql_engine) as db:
+            connection = connector_connection_service.get(
+                db, slug=slug, user_id=user_id
+            )
+            marker = query_slot.set(slot)
+            started = perf_counter()
+            try:
+                renewed = await ConnectorOAuthService.refresh_connection(db, connection)
+                assert renewed is not None
+                return 1000 * (perf_counter() - started), renewed.refresh_token()
+            finally:
+                query_slot.reset(marker)
+
+    actual_claim = connector_refresh_lease.claim
+    samples = {mode: [] for mode in ("same", "independent")}
+    provider_samples = {mode: [] for mode in samples}
+    count = int(os.getenv("CONNECTOR_REFRESH_BENCHMARK_SAMPLES", "1"))
+    assert 1 <= count <= 100
+    event.listen(mysql_engine, "before_cursor_execute", count_query)
+    try:
+        for mode in samples:
+            for sample in range(count):
+                reached_provider = asyncio.Event()
+                can_respond = asyncio.Event()
+                exchanges = []
+                provider_ms = []
+                contended = mode == "same"
+                users = [first_user, first_user if contended else second_user]
+                with Session(mysql_engine) as db:
+                    for user_id in set(users):
+                        seed_connection(
+                            db,
+                            user_id,
+                            slug=slug,
+                            access="A0",
+                            refresh=f"R0-{user_id}",
+                            registration_id=registration,
+                        )
+
+                def claim(db, connection_id, refresh):
+                    result = actual_claim(db, connection_id, refresh)
+                    if contended and result[0] == "pending":
+                        can_respond.set()
+                    return result
+
+                async def handle(request):
+                    started = perf_counter()
+                    form = parse_qs(request.content.decode())
+                    assert form["client_id"] == ["bench-client"]
+                    token = form["refresh_token"][0]
+                    exchanges.append(token)
+                    reached_provider.set()
+                    if not contended and len(exchanges) == len(users):
+                        can_respond.set()
+                    await can_respond.wait()
+                    provider_ms.append(1000 * (perf_counter() - started))
+                    return httpx.Response(
+                        200,
+                        json={
+                            "access_token": "A1",
+                            "refresh_token": f"next-{token}",
+                            "expires_in": 3600,
+                        },
+                    )
+
+                monkeypatch.setattr(connector_refresh_lease, "claim", claim)
+                monkeypatch.setattr(
+                    "app.services.connector_oauth.create_connector_http_client",
+                    lambda **kwargs: httpx.AsyncClient(
+                        transport=httpx.MockTransport(handle), **kwargs
+                    ),
+                )
+                slots = [(mode, sample, entry) for entry in range(2)]
+
+                async def run_pair():
+                    holder = asyncio.create_task(attempt(users[0], slots[0]))
+                    try:
+                        await reached_provider.wait()
+                        return await asyncio.gather(holder, attempt(users[1], slots[1]))
+                    finally:
+                        if not holder.done():
+                            holder.cancel()
+                            await asyncio.gather(holder, return_exceptions=True)
+
+                results = await asyncio.wait_for(run_pair(), timeout=5)
+                assert sorted(exchanges) == sorted(
+                    f"R0-{user_id}" for user_id in set(users)
+                )
+                assert [token for _, token in results] == [
+                    f"next-R0-{user_id}" for user_id in users
+                ]
+                samples[mode].extend(latency for latency, _ in results)
+                provider_samples[mode].extend(provider_ms)
+        attempt_counts = Counter()
+        for (slot, _), n in statement_counts.items():
+            attempt_counts[slot] += n
+        assert len(attempt_counts) == 4 * count
+        assert max(attempt_counts.values()) <= 12
+    finally:
+        event.remove(mysql_engine, "before_cursor_execute", count_query)
+
+    for mode, latencies in samples.items():
+        ordered = sorted(latencies)
+        percentiles = [
+            round(ordered[ceil(p * len(ordered)) - 1], 2) for p in (0.5, 0.95, 0.99)
+        ]
+        sql = Counter()
+        for (slot, verb), calls in statement_counts.items():
+            if slot[0] == mode:
+                sql[verb] += calls
+        provider_p95 = sorted(provider_samples[mode])[
+            ceil(0.95 * len(provider_samples[mode])) - 1
+        ]
+        print(
+            f"refresh {mode}: n={len(ordered)} p50/p95/p99_ms={percentiles} "
+            f"sql={dict(sql)} provider_barrier_p95_ms={provider_p95:.2f}"
+        )
 
 
 @pytest.mark.asyncio

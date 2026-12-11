@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import threading
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
@@ -22,7 +23,7 @@ from app.core.cache import cache_manager
 from app.core.config import settings
 from app.core.distributed_lock import distributed_lock
 from app.models.user import User
-from app.schemas.connector import ConnectorAppWrite
+from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
@@ -37,6 +38,9 @@ class _Provider:
         self.access_tokens: list[str] = []
         self.reject_refresh = False
         self._issued = 0
+        self.registrations: dict[str, str] = {}
+        self.refresh_owners: dict[str, str] = {}
+        self.codes: dict[str, tuple[str, str, str]] = {}
 
     def base(self) -> str:
         return f"http://127.0.0.1:{self.port}"
@@ -75,15 +79,26 @@ class _Provider:
             )
             return
         if path == "/register":
-            self._json(handler, {"client_id": "loop-client"}, status=201)
+            size = int(handler.headers["content-length"])
+            (redirect,) = json.loads(handler.rfile.read(size))["redirect_uris"]
+            client_id = f"loop-client-{len(self.registrations) + 1}"
+            self.registrations[client_id] = redirect
+            self._json(handler, {"client_id": client_id}, status=201)
             return
         if path == "/authorize":
             query = parse_qs(urlsplit(handler.path).query)
             assert query["code_challenge_method"] == ["S256"]
             assert query["code_challenge"][0]
             assert query["resource"] == [f"{self.base()}/mcp"]
+            assert self.registrations[query["client_id"][0]] == query["redirect_uri"][0]
+            code = f"loop-code-{len(self.token_requests)}"
+            self.codes[code] = (
+                query["client_id"][0],
+                query["redirect_uri"][0],
+                query["code_challenge"][0],
+            )
             location = (
-                f"{query['redirect_uri'][0]}?code=loop-code&state={query['state'][0]}"
+                f"{query['redirect_uri'][0]}?code={code}&state={query['state'][0]}"
             )
             handler.send_response(302)
             handler.send_header("location", location)
@@ -104,24 +119,31 @@ class _Provider:
             for key, values in parse_qs(handler.rfile.read(length).decode()).items()
         }
         self.token_requests.append(form)
-        if form.get("grant_type") == "refresh_token" and self.reject_refresh:
-            self._json(handler, {"error": "invalid_grant"}, status=400)
-            return
+        client_id = form["client_id"]
+        if form.get("grant_type") == "refresh_token":
+            token = form["refresh_token"]
+            if self.reject_refresh or self.refresh_owners.get(token) != client_id:
+                self._json(handler, {"error": "invalid_grant"}, status=400)
+                return
+            del self.refresh_owners[token]
         if form.get("grant_type") == "authorization_code":
             verifier = form.get("code_verifier", "")
             digest = hashlib.sha256(verifier.encode()).digest()
-            assert (
-                self._challenge
-                == base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+            assert self.codes.pop(form["code"]) == (
+                client_id,
+                form["redirect_uri"],
+                base64.urlsafe_b64encode(digest).rstrip(b"=").decode(),
             )
         self._issued += 1
         access = f"access-{self._issued}"
+        refresh = f"refresh-{self._issued}"
+        self.refresh_owners[refresh] = client_id
         self.access_tokens.append(access)
         self._json(
             handler,
             {
                 "access_token": access,
-                "refresh_token": f"refresh-{self._issued}",
+                "refresh_token": refresh,
                 "token_type": "bearer",
                 "expires_in": 3600,
                 "scope": "mcp.read",
@@ -210,15 +232,17 @@ def _create_app(db: Session, user: User, provider: _Provider):
     return app
 
 
-async def _authorize(db: Session, user: User, provider: _Provider) -> None:
+async def _authorize(db: Session, user: User) -> None:
     session = await ConnectorOAuthService.create_session(
         db, slug="loop-app", user_id=user.id
     )
-    query = parse_qs(urlsplit(session.authorize_url).query)
-    provider._challenge = query["code_challenge"][0]
     async with httpx.AsyncClient(follow_redirects=False) as client:
         redirect = await client.get(session.authorize_url)
     assert redirect.status_code == 302
+    assert (
+        redirect.headers["location"].split("?")[0]
+        == settings.CONNECTOR_OAUTH_REDIRECT_URI
+    )
     callback = parse_qs(urlsplit(redirect.headers["location"]).query)
     await ConnectorOAuthService.complete_callback(
         db, code=callback["code"][0], state_token=callback["state"][0]
@@ -237,7 +261,7 @@ async def test_real_provider_loop_discovers_registers_and_stores_the_grant(
     _session_cache(monkeypatch)
     _create_app(test_db, test_admin_user, provider)
 
-    await _authorize(test_db, test_user, provider)
+    await _authorize(test_db, test_user)
 
     connection = connector_connection_service.get(
         test_db, slug="loop-app", user_id=test_user.id
@@ -275,8 +299,8 @@ async def test_each_user_keeps_their_own_credentials(
     test_db.commit()
     test_db.refresh(other)
 
-    await _authorize(test_db, test_user, provider)
-    await _authorize(test_db, other, provider)
+    await _authorize(test_db, test_user)
+    await _authorize(test_db, other)
 
     first = connector_connection_service.get(
         test_db, slug="loop-app", user_id=test_user.id
@@ -291,6 +315,49 @@ async def test_each_user_keeps_their_own_credentials(
 
 
 @pytest.mark.asyncio
+async def test_two_callbacks_reuse_their_registrations_and_refresh_with_original_issuer(
+    test_db: Session,
+    test_admin_user: User,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    provider: _Provider,
+) -> None:
+    _session_cache(monkeypatch)
+    app = _create_app(test_db, test_admin_user, provider)
+    first_callback = settings.CONNECTOR_OAUTH_REDIRECT_URI
+    second_callback = "http://localhost:8001/callback"
+    await _authorize(test_db, test_user)
+    original = connector_connection_service.get(
+        test_db, slug=app.slug, user_id=test_user.id
+    )
+    monkeypatch.setattr(settings, "CONNECTOR_OAUTH_REDIRECT_URI", second_callback)
+    await _authorize(test_db, test_admin_user)
+    await _authorize(test_db, test_admin_user)
+    other = connector_connection_service.get(
+        test_db, slug=app.slug, user_id=test_admin_user.id
+    )
+    assert other.oauth_registration_id != original.oauth_registration_id
+
+    renewed = await ConnectorOAuthService.refresh_connection(test_db, original)
+    assert renewed.oauth_registration_id == original.oauth_registration_id
+    assert provider.token_requests[-1]["client_id"] == "loop-client-1"
+    monkeypatch.setattr(settings, "CONNECTOR_OAUTH_REDIRECT_URI", first_callback)
+    await _authorize(test_db, test_user)
+    assert list(provider.registrations.values()) == [first_callback, second_callback]
+
+    connector_app_service.update_app(
+        test_db, app, ConnectorAppUpdate(clear_oauth_client=True)
+    )
+    assert await ConnectorOAuthService.refresh_connection(test_db, renewed) is None
+    await _authorize(test_db, test_user)
+    assert list(provider.registrations.values()) == [
+        first_callback,
+        second_callback,
+        first_callback,
+    ]
+
+
+@pytest.mark.asyncio
 async def test_expired_grant_refreshes_and_a_rejected_refresh_reauths(
     test_db: Session,
     test_admin_user: User,
@@ -299,11 +366,9 @@ async def test_expired_grant_refreshes_and_a_rejected_refresh_reauths(
     provider: _Provider,
 ) -> None:
     """Refresh renews the grant; a rejected refresh clears it."""
-    from datetime import datetime, timedelta, timezone
-
     _session_cache(monkeypatch)
     _create_app(test_db, test_admin_user, provider)
-    await _authorize(test_db, test_user, provider)
+    await _authorize(test_db, test_user)
     connection = connector_connection_service.get(
         test_db, slug="loop-app", user_id=test_user.id
     )
@@ -315,7 +380,7 @@ async def test_expired_grant_refreshes_and_a_rejected_refresh_reauths(
         slug="loop-app",
         user_id=test_user.id,
         access_token="stale",
-        refresh_token="refresh-token",
+        refresh_token=connection.refresh_token(),
         token_type="bearer",
         granted_scopes=["mcp.read"],
         external_account_name=None,
