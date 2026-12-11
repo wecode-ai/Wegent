@@ -11,7 +11,7 @@ import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -181,8 +181,9 @@ def _session_cache(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
     monkeypatch.setattr(cache_manager, "set", cache_set)
     monkeypatch.setattr(cache_manager, "get", cache_get)
     monkeypatch.setattr(cache_manager, "setnx", claim)
-    lock_redis = AsyncMock()
-    lock_redis.set.return_value = True
+    lock = AsyncMock()
+    lock_redis = Mock(lock=Mock(return_value=lock))
+    lock.acquire.return_value = True
     monkeypatch.setattr(distributed_lock, "_async_redis_client", lock_redis)
     monkeypatch.setattr(
         settings, "CONNECTOR_OAUTH_REDIRECT_URI", "http://localhost:8000/callback"

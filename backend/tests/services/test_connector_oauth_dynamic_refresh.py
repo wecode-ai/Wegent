@@ -1,7 +1,7 @@
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
@@ -76,9 +76,9 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
     )
     if not bound:
         app = connector_app_service.get_app(test_db, app.id)
-        assert not connector_app_service.user_response(
-            test_db, app, test_user
-        ).can_refresh
+        assert not connector_app_service.user_responses(test_db, test_user, [app])[
+            0
+        ].can_refresh
         assert (
             await ConnectorOAuthService.refresh_connection(test_db, connection) is None
         )
@@ -212,15 +212,16 @@ async def test_new_registrations_are_reused_per_callback_without_importing_legac
         "token_endpoint": "https://fig.example.test/token",
         "registration_endpoint": "https://fig.example.test/register",
     }
-    lock_redis = AsyncMock()
-    lock_redis.set.side_effect = RedisConnectionError("unavailable")
+    lock = AsyncMock()
+    lock_redis = Mock(lock=Mock(return_value=lock))
+    lock.acquire.side_effect = RedisConnectionError("unavailable")
     monkeypatch.setattr(distributed_lock, "_async_redis_client", lock_redis)
     with pytest.raises(HTTPException) as unavailable:
         await registrations.dynamic_client(test_db, app, metadata)
     assert unavailable.value.status_code == 503
     assert not registrations_sent
-    lock_redis.set.side_effect = None
-    lock_redis.set.return_value = True
+    lock.acquire.side_effect = None
+    lock.acquire.return_value = True
     preview = await registrations.dynamic_client(test_db, app, metadata)
     assert preview["client_id"] == "new-client-1"
     monkeypatch.setattr(

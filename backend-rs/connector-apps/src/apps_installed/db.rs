@@ -106,8 +106,10 @@ pub(crate) async fn find_oauth_registration<M: Mysql>(
              AND app.name = ? AND app.is_active = 1 \
              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.enabled')), 'true') = 'true' \
              AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2' \
-             AND CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.appId')) AS UNSIGNED) = app.id \
-             AND JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = \
+             AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
+             AND JSON_EXTRACT(registration.json, '$.spec.appId') = CAST(app.id AS JSON) \
+             AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = 'STRING' \
+             AND BINARY JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = \
                  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')",
             (app_id, registration_id, slug),
         )

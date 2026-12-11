@@ -129,7 +129,10 @@ def verify_rejection_expires_only_the_used_grant(engine) -> None:
 async def verify_rate_limited_refresh_recovers(engine) -> None:
     """A 429 leaves R0 available for a later successful refresh."""
     from app.services.connector_oauth import ConnectorOAuthService
-    from app.services.connector_oauth_registrations import save_registration
+    from app.services.connector_oauth_registrations import (
+        binding_owners,
+        save_registration,
+    )
 
     with Session(engine) as writer:
         slug = f"{SLUG}-429"
@@ -145,6 +148,9 @@ async def verify_rate_limited_refresh_recovers(engine) -> None:
             },
         )
         registration_id = registration["registration_id"]
+        assert binding_owners(writer, {registration_id}) == {
+            registration_id: (connector.id, "")
+        }
         attempted = seed_connection(
             writer,
             1,

@@ -469,12 +469,13 @@ class TestUserScopedMcpInjection:
         from app.schemas.connector import ConnectorAppWrite
         from app.services.connector_apps import connector_app_service
         from app.services.connector_connections import connector_connection_service
+        from app.services.connector_oauth_registrations import save_registration
         from app.services.execution.connector_guidance import (
             build_connector_guidance_section,
         )
 
         slug = "published-dingtalk-docs"
-        connector_app_service.create_app(
+        app = connector_app_service.create_app(
             test_db,
             ConnectorAppWrite(
                 slug=slug,
@@ -486,6 +487,9 @@ class TestUserScopedMcpInjection:
             test_admin_user,
         )
         if connected:
+            registration = save_registration(
+                test_db, app, slug, {"client_id": slug, "resource": app.mcp_url}
+            )
             connector_connection_service.save_oauth_connection(
                 test_db,
                 slug=slug,
@@ -496,6 +500,7 @@ class TestUserScopedMcpInjection:
                 granted_scopes=[],
                 external_account_name=None,
                 expires_at=None,
+                oauth_registration_id=registration["registration_id"],
             )
         skill = SimpleNamespace(
             id=101,
@@ -578,8 +583,9 @@ class TestUserScopedMcpInjection:
         from app.schemas.connector import ConnectorAppWrite
         from app.services.connector_apps import connector_app_service
         from app.services.connector_connections import connector_connection_service
+        from app.services.connector_oauth_registrations import save_registration
 
-        connector_app_service.create_app(
+        app = connector_app_service.create_app(
             test_db,
             ConnectorAppWrite(
                 slug="dingtalk_docs",
@@ -588,6 +594,9 @@ class TestUserScopedMcpInjection:
                 mcp_url="https://example.test/mcp",
             ),
             test_admin_user,
+        )
+        registration = save_registration(
+            test_db, app, app.slug, {"client_id": app.slug, "resource": app.mcp_url}
         )
         connector_connection_service.save_oauth_connection(
             test_db,
@@ -599,6 +608,7 @@ class TestUserScopedMcpInjection:
             granted_scopes=[],
             external_account_name=None,
             expires_at=None,
+            oauth_registration_id=registration["registration_id"],
         )
         preferences = user_mcp_service.dump_preferences(
             user_mcp_service.set_provider_service_config(

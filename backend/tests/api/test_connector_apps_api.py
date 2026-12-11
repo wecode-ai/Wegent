@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 from jose import jwt
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.core.cache import cache_manager
@@ -826,7 +827,59 @@ def test_apps_projection_lists_and_reads_callable_connector(
     )
 
 
-@pytest.mark.parametrize("refresh_token", ["refresh-token", None])
+def test_app_projection_batches_grant_and_registration_queries(
+    test_client, test_db, test_admin_user, test_user, test_token, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "app.api.endpoints.connector_app_projection._tool_summaries_by_app",
+        AsyncMock(return_value={}),
+    )
+    for slug in ("batch-a", "batch-b"):
+        app = _create_app(test_db, test_admin_user, slug=slug, auth_type="oauth2")
+        registration = save_registration(
+            test_db, app, slug, {"client_id": slug, "resource": app.mcp_url}
+        )
+        connector_connection_service.save_oauth_connection(
+            test_db,
+            slug=slug,
+            user_id=test_user.id,
+            access_token="access",
+            refresh_token="refresh",
+            token_type="bearer",
+            granted_scopes=[],
+            external_account_name=None,
+            expires_at=None,
+            oauth_registration_id=registration["registration_id"],
+        )
+
+    queries = []
+
+    def capture(_conn, _cursor, _statement, parameters, _context, _many):
+        for kind in (CONNECTOR_CONNECTION_KIND, "ConnectorOAuthRegistration"):
+            if kind in parameters:
+                queries.append(kind)
+
+    bind = test_db.get_bind()
+    event.listen(bind, "before_cursor_execute", capture)
+    try:
+        for limit in (1, 2):
+            queries.clear()
+            response = test_client.get(
+                "/api/apps/list",
+                params={"limit": limit},
+                headers=_admin_headers(test_token),
+            )
+            assert response.status_code == 200
+            assert len(response.json()["data"]) == limit
+            assert queries == [CONNECTOR_CONNECTION_KIND, "ConnectorOAuthRegistration"]
+    finally:
+        event.remove(bind, "before_cursor_execute", capture)
+
+
+@pytest.mark.parametrize(
+    ("refresh_token", "valid_registration"),
+    [("refresh-token", True), ("refresh-token", False), (None, False)],
+)
 def test_expired_oauth_connector_remains_visible_but_not_callable(
     test_client: TestClient,
     test_db: Session,
@@ -835,6 +888,7 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
     test_token: str,
     monkeypatch,
     refresh_token: str | None,
+    valid_registration: bool,
 ):
     app = _create_app(
         test_db,
@@ -867,7 +921,7 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
         expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
         - timedelta(seconds=1),
         oauth_registration_id=(
-            registration["registration_id"] if refresh_token else None
+            registration["registration_id"] if valid_registration else 999999
         ),
     )
     assert connection is not None
@@ -886,9 +940,12 @@ def test_expired_oauth_connector_remains_visible_but_not_callable(
     assert catalog.status_code == 200
     listed = next(item for item in catalog.json() if item["slug"] == app.slug)
     assert listed["connection"]["status"] == "expired"
-    assert listed["can_refresh"] is bool(refresh_token)
+    assert listed["can_refresh"] is valid_registration
+    available, pending = connector_app_service.split_by_availability(test_db, test_user)
+    assert (app.slug in {entry.slug for entry in available}) is valid_registration
+    assert (app.slug in {entry.slug for entry in pending}) is not valid_registration
 
-    if refresh_token is None:
+    if not valid_registration:
         return
 
     class Response:

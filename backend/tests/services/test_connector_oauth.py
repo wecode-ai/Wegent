@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -349,8 +349,9 @@ async def test_dynamic_connector_oauth_uses_discovery_dcr_and_resource(
         "registration_endpoint": "https://fig.example.test/register",
         "scope": "figma:mcp figma:rest",
     }
-    lock_redis = AsyncMock()
-    lock_redis.set.return_value = True
+    lock = AsyncMock()
+    lock_redis = Mock(lock=Mock(return_value=lock))
+    lock.acquire.return_value = True
     monkeypatch.setattr(distributed_lock, "_async_redis_client", lock_redis)
     monkeypatch.setattr(
         "app.services.connector_oauth.discover_connector_oauth",

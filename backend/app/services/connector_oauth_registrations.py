@@ -78,7 +78,8 @@ def _read(row: Kind | None, app: ConnectorApp) -> dict | None:
     if row is None or not app.enabled or app.auth_type != "oauth2":
         return None
     spec = (row.json or {}).get("spec") or {}
-    if spec.get("appId") != app.id or spec.get("epoch") != epoch(app):
+    app_id = spec.get("appId")
+    if type(app_id) is not int or app_id != app.id or spec.get("epoch") != epoch(app):
         return None
     client = _decode(spec.get("clientEncrypted"))
     if (
@@ -92,6 +93,26 @@ def _read(row: Kind | None, app: ConnectorApp) -> dict | None:
 
 def bound_client(db: Session, app: ConnectorApp, registration_id: int) -> dict | None:
     return _read(_rows(db).filter(Kind.id == registration_id).first(), app)
+
+
+def binding_owners(
+    db: Session, registration_ids: set[int]
+) -> dict[int, tuple[int, str]]:
+    """Read registration ownership for a catalog without loading credentials."""
+    if not registration_ids:
+        return {}
+    spec = Kind.json["spec"]
+    rows = (
+        _rows(db)
+        .filter(Kind.id.in_(registration_ids))
+        .with_entities(Kind.id, spec["appId"], spec["epoch"])
+        .all()
+    )
+    return {
+        row_id: (app_id, epoch_value)
+        for row_id, app_id, epoch_value in rows
+        if type(app_id) is int and isinstance(epoch_value, str)
+    }
 
 
 def compatible_client(db: Session, app: ConnectorApp, key: str) -> dict | None:

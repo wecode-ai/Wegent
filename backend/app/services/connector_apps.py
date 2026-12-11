@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -408,15 +408,44 @@ class ConnectorAppService:
     def _read_app_connections(
         db: Session, user: User, apps: list[ConnectorApp]
     ) -> dict[str, ConnectorConnection]:
-        return connector_connection_service.list_for_apps(
+        from app.services import connector_oauth_registrations as registrations
+
+        connections = connector_connection_service.list_for_apps(
             db,
             user_id=user.id,
             slugs=(app.slug for app in apps if app.auth_type != "none"),
         )
+        owners = registrations.binding_owners(
+            db,
+            {
+                connection.oauth_registration_id
+                for connection in connections.values()
+                if connection.oauth_registration_id is not None
+                and connection.slug != "github"
+            },
+        )
+        for app in apps:
+            connection = connections.get(app.slug)
+            if connection is None or app.slug == "github":
+                continue
+            registration_id = connection.oauth_registration_id
+            if registration_id is not None and owners.get(registration_id) != (
+                app.id,
+                registrations.epoch(app),
+            ):
+                # Invalidate the projected binding without rewriting the stored grant.
+                connections[app.slug] = replace(connection, oauth_registration_id=None)
+        return connections
 
     @staticmethod
     def list_user_responses(db: Session, user: User) -> list[ConnectorAppResponse]:
         apps = ConnectorAppService.list_visible_apps(db, user)
+        return ConnectorAppService.user_responses(db, user, apps)
+
+    @staticmethod
+    def user_responses(
+        db: Session, user: User, apps: list[ConnectorApp]
+    ) -> list[ConnectorAppResponse]:
         connections = ConnectorAppService._read_app_connections(db, user, apps)
         return [
             ConnectorAppService._user_response(app, connections.get(app.slug))
@@ -424,19 +453,9 @@ class ConnectorAppService:
         ]
 
     @staticmethod
-    def user_response(
-        db: Session, app: ConnectorApp, user: User
-    ) -> ConnectorAppResponse:
-        stored_connection = None
-        if app.auth_type != "none":
-            stored_connection = connector_connection_service.get(
-                db, slug=app.slug, user_id=user.id
-            )
-        return ConnectorAppService._user_response(app, stored_connection)
-
-    @staticmethod
     def _user_response(
-        app: ConnectorApp, stored_connection: ConnectorConnection | None
+        app: ConnectorApp,
+        stored_connection: ConnectorConnection | None,
     ) -> ConnectorAppResponse:
         if app.auth_type == "none":
             connection = ConnectorConnectionResponse(

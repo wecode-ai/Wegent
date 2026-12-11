@@ -105,6 +105,41 @@ async fn concurrent_refreshes_share_the_current_grant() {
     result.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn registration_lookup_requires_typed_owner_and_exact_epoch() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let mut app = oauth_app();
+    app.id = 9001;
+    crate::sensitive_data::use_test_key();
+    bind_registration(&mysql, &app, "http://127.0.0.1:1/token").await;
+    mysql.execute(
+        "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'abc') WHERE id = 9001",
+        (),
+    ).await.unwrap();
+    for (owner, epoch, valid) in [
+        ("9001", "abc", true),
+        ("\"9001\"", "abc", false),
+        ("9001.0", "abc", false),
+        ("9001", "ABC", false),
+    ] {
+        mysql.execute(
+            "UPDATE kinds SET json = JSON_SET(json, '$.spec.appId', CAST(? AS JSON), '$.spec.epoch', ?) WHERE id = 9002",
+            (owner, epoch),
+        ).await.unwrap();
+        assert_eq!(
+            db::find_oauth_registration(&mysql, 9002, app.id, &app.slug)
+                .await
+                .unwrap()
+                .is_some(),
+            valid,
+        );
+    }
+    disconnect(admin, mysql, &name).await;
+}
+
 async fn assert_concurrent_refreshes(mysql: MysqlService) {
     use refresh::RefreshDisposition::{Persisted, Reused, Superseded};
     use refresh::RefreshError::{Rejected, Unavailable};
