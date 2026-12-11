@@ -1,6 +1,7 @@
 import {
   scheduleDshRequest,
   executorRequestPriority,
+  isCachedRuntimeInventoryRequest,
   dshRpcTimeoutMs,
   type DshRequestPriority,
 } from './backgroundRequests'
@@ -214,7 +215,9 @@ async function performDshExecutorRequest<T>(
     const fetchPriority =
       priority === 'background'
         ? 'low'
-        : method === 'runtime.tasks.transcript' || method === 'runtime.codex.runtime_config.update'
+        : isCachedRuntimeInventoryRequest(method, params) ||
+            method === 'runtime.tasks.transcript' ||
+            method === 'runtime.codex.runtime_config.update'
           ? 'high'
           : 'auto'
     response = await fetch(`${EXECUTOR_BASE_PATH}/rpc`, {
