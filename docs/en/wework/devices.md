@@ -15,6 +15,8 @@ Open **left sidebar → Cloud work**. **Connection settings** at the top right o
 
 When signed out, the page shows **Local mode**. The **After connecting** row lists the available cloud features and provides the **Connect cloud** action. After sign-in, the **Connected to cloud** row shows the domain, account, and device count.
 
+Disconnecting disables cloud features immediately. Local mode appears after the disconnected state is saved. If saving fails, choose **Retry disconnect** before restarting the app.
+
 | Feature                       | Steps and result                                                                          | Conditions and limits                                                                      |
 | ----------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Connect/disconnect Wegent     | Authorize and connect on the cloud connection page; disconnect with its connection action | Preserves local projects/conversations; model/device lists change with connectivity        |

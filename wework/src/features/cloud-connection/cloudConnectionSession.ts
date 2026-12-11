@@ -98,6 +98,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
   let nativeCredentialOwnerRevision = 0
   let publishedCommit = 0
   let disconnectRequested = false
+  let disconnectInFlight: { invalidation: Promise<boolean>; result: Promise<boolean> } | null = null
+  let latestInvalidatedAt = 0
   let terminalCredentialExpiry = false
   const listeners = new Set<() => void>()
   let value: CloudConnectionContextValue
@@ -122,10 +124,10 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     if (updateValue()) listeners.forEach(listener => listener())
     reconcile()
   }
-  const batch = (action: () => void) => {
+  const batch = <T>(action: () => T): T => {
     batching = true
     try {
-      action()
+      return action()
     } finally {
       batching = false
       if (dirty) {
@@ -231,6 +233,16 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     saveStoredCloudConnection(stored)
     void enqueueDesktopPreferenceWrite(stored)
   }
+  const invalidatePreferences = async (referenceConnectedAt?: string | null) => {
+    const { invalidatedAt, persisted } = await persistCloudConnectionPreferenceInvalidated(
+      referenceConnectedAt,
+      latestInvalidatedAt
+    )
+    // A marker can still exist on disk when preference persistence has removed
+    // its renderer copy. Keep the floor for a subsequent login in this session.
+    latestInvalidatedAt = Math.max(latestInvalidatedAt, invalidatedAt)
+    return persisted
+  }
   const applyConnectedSnapshot = (
     nextSnapshot: CloudConnectionSnapshot,
     commitRevision: number,
@@ -255,6 +267,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     openAuthorizationUrl?: OpenCloudAuthorizationUrl,
     socketBaseUrlOverride?: string
   ): Promise<User> => {
+    let config = resolveCloudRuntimeConfig(backendUrl, socketBaseUrlOverride)
+    const previousDisconnect = disconnectInFlight
     disconnectRequested = false
     terminalCredentialExpiry = false
     const authorizationGeneration = candidateGeneration + 1
@@ -264,7 +278,6 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     let authorizationId: string | null = null
     let persistenceFailed = false
     let activeCommitRevision = 0
-    let config = resolveCloudRuntimeConfig(backendUrl, socketBaseUrlOverride)
     // Keep candidate endpoints request-local until their authenticated user is
     // ready, so consumers never observe a new backend with the previous owner.
     setAuthorization({
@@ -328,6 +341,9 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           console.warn('[CloudConnection] Failed to close authorization window', error)
         })
         const user = await fetchCloudUser(config, pollResult.accessToken)
+        // The new profile timestamp must follow the older disconnect marker,
+        // even if that marker takes longer than account authorization.
+        if (previousDisconnect) await previousDisconnect.invalidation
         if (candidateGeneration !== authorizationGeneration) {
           throw new Error('Cloud connection was cancelled')
         }
@@ -379,7 +395,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
               pollResult.accessToken,
               user,
               pollResult.credentialMode ?? 'desktop_refresh',
-              socketBaseUrlOverride
+              socketBaseUrlOverride,
+              latestInvalidatedAt
             )
             const stored = buildStoredCloudConnection(connectedSnapshot)
             // Wait for app-preferences.json persistence before publishing the
@@ -407,7 +424,7 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
                 }
                 persistenceFailed = true
                 clearStoredCloudConnection()
-                await persistCloudConnectionPreferenceInvalidated(previousConnectedAt)
+                await invalidatePreferences(previousConnectedAt)
                 try {
                   await clearDesktopCloudCredentials(committedAuthorizationId)
                 } catch (clearError) {
@@ -587,10 +604,11 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
     if (terminalCredentialExpiry) return
     void refreshUser()
   }
-  const disconnect = () =>
-    batch(() => {
+  const disconnect = (): Promise<boolean> => {
+    if (disconnectRequested && disconnectInFlight) return disconnectInFlight.result
+    const currentDisconnectEpoch = disconnectEpoch + 1
+    const writes = batch(() => {
       const previousConnectedAt = snapshot.connectedAt ?? readStoredCloudConnection()?.connectedAt
-      const currentDisconnectEpoch = disconnectEpoch + 1
       disconnectRequested = true
       terminalCredentialExpiry = false
       ownerGeneration += 1
@@ -609,12 +627,41 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
         if (disconnectEpoch === currentDisconnectEpoch) nativeCredentialOwnerRevision = 0
       })
       clearStoredCloudConnection()
-      void persistCloudConnectionPreferenceInvalidated(previousConnectedAt)
+      const invalidation = invalidatePreferences(previousConnectedAt)
       setAuthorization(null)
-      setSnapshot(DISCONNECTED_STATE)
-      void enqueueDesktopPreferenceWrite(null)
-      track('cloud_connection_changed', { connected: false })
+      // Revoke the active session immediately, but retain the timestamp for a
+      // retry if both durable records fail to write.
+      setSnapshot({
+        ...DISCONNECTED_STATE,
+        status: 'disconnecting',
+        connectedAt: previousConnectedAt ?? null,
+      })
+      const preference = enqueueDesktopPreferenceWrite(null)
+      return { invalidation, preference }
     })
+    const result = Promise.all([writes.invalidation, writes.preference])
+      .then(([invalidated, preference]) => {
+        if (disconnectEpoch !== currentDisconnectEpoch || !disconnectRequested) return false
+        // A cleared profile or a committed marker independently prevents an
+        // old legacy account from being restored by the host and renderer.
+        if (invalidated || preference.status === 'persisted') {
+          setSnapshot(DISCONNECTED_STATE)
+          track('cloud_connection_changed', { connected: false })
+          return true
+        }
+        setSnapshot(current => ({
+          ...current,
+          status: 'disconnect_failed',
+          error: t('workbench.cloud_connection_disconnect_failed_desc'),
+        }))
+        return false
+      })
+      .finally(() => {
+        if (disconnectInFlight?.result === result) disconnectInFlight = null
+      })
+    disconnectInFlight = { invalidation: writes.invalidation, result }
+    return result
+  }
   const restoreDesktop = () => {
     if (desktopRestoreStatus !== 'idle' && desktopRestoreStatus !== 'failed') return
     desktopRestoreStatus = 'pending'
@@ -664,6 +711,8 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
           committedInvalidatedAt.status !== 'fulfilled'
         )
           return
+        const marker = Number(committedInvalidatedAt.value)
+        if (Number.isFinite(marker)) latestInvalidatedAt = Math.max(latestInvalidatedAt, marker)
         const stored = normalizeStoredCloudConnection(preferences.value.cloudConnection)
         if (!stored) {
           if (desktop) {

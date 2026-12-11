@@ -219,7 +219,8 @@ export function connectionSnapshot(
   token: string,
   user: User,
   credentialMode: CloudCredentialMode,
-  socketBaseUrlOverride?: string
+  socketBaseUrlOverride?: string,
+  invalidatedAt = 0
 ): CloudConnectionSnapshot {
   return {
     ...config,
@@ -230,7 +231,7 @@ export function connectionSnapshot(
     token,
     tokenExpiresAt: getJwtExpiry(token),
     user,
-    connectedAt: nextCloudConnectionTimestamp(),
+    connectedAt: nextCloudConnectionTimestamp(invalidatedAt),
     error: null,
   }
 }

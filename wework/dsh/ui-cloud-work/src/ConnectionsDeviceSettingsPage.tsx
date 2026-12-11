@@ -137,6 +137,8 @@ export default function ConnectionsDeviceSettingsPage({
 }) {
   const { t } = useTranslation('common')
   const cloudConnection = useOptionalCloudConnection()
+  const disconnecting = cloudConnection.status === 'disconnecting'
+  const disconnectFailed = cloudConnection.status === 'disconnect_failed'
   const cloudRestarts = useWorkbenchCloudDeviceRestarts()
   const collection = useMemo(
     () => createSettingsDeviceCollection(cloudConnection),
@@ -219,7 +221,7 @@ export default function ConnectionsDeviceSettingsPage({
                 size="sm"
                 type="button"
                 data-testid="settings-cloud-disconnect-button"
-                onClick={() => cloudConnection.disconnect()}
+                onClick={() => void cloudConnection.disconnect()}
                 className="min-h-11 md:min-h-8"
               >
                 <LogOut className="h-4 w-4" />
@@ -228,25 +230,62 @@ export default function ConnectionsDeviceSettingsPage({
             </SettingsRow>
           ) : (
             <>
-              <SettingsRow
-                label={t('workbench.cloud_connection_local_mode')}
-                description={t('workbench.cloud_connection_local_mode_desc')}
-              />
-              <SettingsRow
-                label={t('workbench.cloud_connection_cloud_features')}
-                description={t('workbench.cloud_connection_cloud_features_desc')}
-              >
-                <ControlButton
-                  variant="primary"
-                  size="sm"
-                  type="button"
-                  data-testid="settings-cloud-connect-button"
-                  onClick={() => setConnectDialogOpen(true)}
-                  className="min-h-11 md:min-h-8"
+              {disconnecting || disconnectFailed ? (
+                <SettingsRow
+                  data-testid="cloud-connection-status-card"
+                  label={t(
+                    disconnecting
+                      ? 'workbench.cloud_connection_disconnecting'
+                      : 'workbench.cloud_connection_disconnect_failed'
+                  )}
+                  description={
+                    disconnectFailed ? (
+                      <span role="alert">
+                        {t('workbench.cloud_connection_disconnect_failed_desc')}
+                      </span>
+                    ) : undefined
+                  }
                 >
-                  {t('workbench.cloud_connection_title')}
-                </ControlButton>
-              </SettingsRow>
+                  <ControlButton
+                    variant="outline"
+                    size="sm"
+                    type="button"
+                    data-testid="settings-cloud-disconnect-button"
+                    disabled={disconnecting}
+                    onClick={() => void cloudConnection.disconnect()}
+                    className="min-h-11 md:min-h-8"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    {t(
+                      disconnectFailed
+                        ? 'workbench.cloud_connection_disconnect_retry'
+                        : 'workbench.cloud_connection_disconnect'
+                    )}
+                  </ControlButton>
+                </SettingsRow>
+              ) : (
+                <SettingsRow
+                  label={t('workbench.cloud_connection_local_mode')}
+                  description={t('workbench.cloud_connection_local_mode_desc')}
+                />
+              )}
+              {!disconnecting && (
+                <SettingsRow
+                  label={t('workbench.cloud_connection_cloud_features')}
+                  description={t('workbench.cloud_connection_cloud_features_desc')}
+                >
+                  <ControlButton
+                    variant="primary"
+                    size="sm"
+                    type="button"
+                    data-testid="settings-cloud-connect-button"
+                    onClick={() => setConnectDialogOpen(true)}
+                    className="min-h-11 md:min-h-8"
+                  >
+                    {t('workbench.cloud_connection_title')}
+                  </ControlButton>
+                </SettingsRow>
+              )}
             </>
           )}
           <DefaultRunnerSetting />

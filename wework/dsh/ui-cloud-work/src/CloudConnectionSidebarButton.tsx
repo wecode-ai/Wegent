@@ -63,7 +63,9 @@ export function CloudConnectionSidebarButton({
     })[0]
   }, [cloudWorkDevices])
   const connected = cloud.isConnected
-  const needsAttention = cloud.status === 'expired' || cloud.status === 'error'
+  const disconnecting = cloud.status === 'disconnecting'
+  const disconnectFailed = cloud.status === 'disconnect_failed'
+  const needsAttention = disconnectFailed || cloud.status === 'expired' || cloud.status === 'error'
   const cloudWorkUnavailable =
     connected && !needsAttention && cloudWorkStatus?.availability === 'unavailable'
   const cloudWorkEmpty = connected && !needsAttention && cloudWorkStatus?.availability === 'empty'
@@ -88,9 +90,13 @@ export function CloudConnectionSidebarButton({
             : null
   const label = connected
     ? t('workbench.cloud_work_entry', '云端工作')
-    : needsAttention
-      ? t('workbench.cloud_connection_attention', '云端连接已失效')
-      : t('workbench.cloud_connection_sidebar_disconnected', '连接云端')
+    : disconnecting
+      ? t('workbench.cloud_connection_disconnecting')
+      : disconnectFailed
+        ? t('workbench.cloud_connection_disconnect_failed')
+        : needsAttention
+          ? t('workbench.cloud_connection_attention', '云端连接已失效')
+          : t('workbench.cloud_connection_sidebar_disconnected', '连接云端')
   const title = connected
     ? t('workbench.cloud_connection_sidebar_connected', {
         defaultValue: '{{host}} · {{user}} · 云端工作{{status}} · {{count}} 台在线云设备',
@@ -100,7 +106,11 @@ export function CloudConnectionSidebarButton({
         count: onlineCloudDeviceCount,
       })
     : label
-  const statusTitle = cloudWorkStatus?.error ? `${title}\n${cloudWorkStatus.error}` : title
+  const statusTitle = disconnectFailed
+    ? t('workbench.cloud_connection_disconnect_failed_desc')
+    : cloudWorkStatus?.error
+      ? `${title}\n${cloudWorkStatus.error}`
+      : title
   const errorDetail = needsAttention
     ? cloud.error ||
       t('workbench.cloud_connection_relogin_required', '云端登录已过期，请重新登录。')
@@ -140,7 +150,7 @@ export function CloudConnectionSidebarButton({
           )}
         >
           <div className="flex h-[30px] w-[30px] shrink-0 items-center justify-center">
-            {cloudWorkSyncing ? (
+            {cloudWorkSyncing || disconnecting ? (
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
             ) : hasErrorDetail ? (
               <PopoverTrigger

@@ -21,7 +21,7 @@ export interface CloudConnectionContextValue extends CloudConnectionSnapshot {
     socketBaseUrlOverride?: string
   ) => Promise<User>
   refreshUser: () => Promise<User | null>
-  disconnect: () => void
+  disconnect: () => Promise<boolean>
 }
 
 export const DISCONNECTED_STATE: CloudConnectionSnapshot = {

@@ -17,6 +17,8 @@ export type CloudConnectionStatus =
   | 'disconnected'
   | 'restoring'
   | 'connecting'
+  | 'disconnecting'
+  | 'disconnect_failed'
   | 'connected'
   | 'expired'
   | 'error'
@@ -231,14 +233,22 @@ function readBrowserInvalidatedAtMs(): number {
   }
 }
 
-function computeCloudConnectionInvalidatedAt(referenceConnectedAt?: string | null): number {
+function computeCloudConnectionInvalidatedAt(
+  referenceConnectedAt?: string | null,
+  invalidatedAtFloor = 0
+): number {
   const existingMs = readBrowserInvalidatedAtMs()
   const referenceMs = referenceConnectedAt ? Date.parse(referenceConnectedAt) : Number.NaN
-  return Math.max(existingMs, Date.now(), Number.isFinite(referenceMs) ? referenceMs : 0)
+  return Math.max(
+    existingMs,
+    invalidatedAtFloor,
+    Date.now(),
+    Number.isFinite(referenceMs) ? referenceMs : 0
+  )
 }
 
-export function nextCloudConnectionTimestamp(): string {
-  const existingInvalidatedAt = readBrowserInvalidatedAtMs()
+export function nextCloudConnectionTimestamp(invalidatedAt = 0): string {
+  const existingInvalidatedAt = Math.max(readBrowserInvalidatedAtMs(), invalidatedAt)
   return new Date(Math.max(Date.now(), existingInvalidatedAt + 1)).toISOString()
 }
 
@@ -255,11 +265,16 @@ export function markCloudConnectionPreferenceInvalidated(
 }
 
 export async function persistCloudConnectionPreferenceInvalidated(
-  referenceConnectedAt?: string | null
-): Promise<void> {
-  const invalidatedAt = computeCloudConnectionInvalidatedAt(referenceConnectedAt)
+  referenceConnectedAt?: string | null,
+  invalidatedAtFloor = 0
+): Promise<{ invalidatedAt: number; persisted: boolean }> {
+  const invalidatedAt = computeCloudConnectionInvalidatedAt(
+    referenceConnectedAt,
+    invalidatedAtFloor
+  )
   try {
     await commitLocalStorageValue(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
+    return { invalidatedAt, persisted: true }
   } catch (error) {
     // Fall back to in-memory browser storage so the active process still blocks restoring stale preferences.
     try {
@@ -268,6 +283,7 @@ export async function persistCloudConnectionPreferenceInvalidated(
       // Ignore browser storage quota/availability failures.
     }
     console.warn('[CloudConnection] Failed to persist cloud preference invalidation marker', error)
+    return { invalidatedAt, persisted: false }
   }
 }
 
