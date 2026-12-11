@@ -11,10 +11,10 @@ import {
 } from '@wegent/chat-core/async-resource'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
-import { weworkIssueScheme, weworkTaskScheme } from './scheme'
-import { openWeworkScheme } from './schemeEvents'
+import { weworkIssueScheme, weworkTaskScheme } from '@/features/notifications/scheme'
+import { openWeworkScheme } from '@/features/notifications/schemeEvents'
 
-class UnavailableNotificationEntity extends Error {}
+class UnavailableProjectIssue extends Error {}
 
 const IssuePreview = memo(WorkItemContextPanel)
 
@@ -23,7 +23,7 @@ function openRuntimeTask(task: RuntimeTaskAddress) {
 }
 
 /** Load the destination's real records into the existing Issue detail surface. */
-export function NotificationIssueEntity({
+export function ProjectIssueContextPanel({
   projectId,
   issueId,
   store,
@@ -32,6 +32,7 @@ export function NotificationIssueEntity({
   address,
   active,
   headerActions,
+  showOpenBoard,
 }: {
   projectId: string
   issueId: string
@@ -41,6 +42,7 @@ export function NotificationIssueEntity({
   address?: RuntimeTaskAddress
   active: boolean
   headerActions?: ReactNode
+  showOpenBoard?: boolean
 }) {
   const { state, services } = useWorkbench()
   const { t } = useTranslation('common')
@@ -57,13 +59,12 @@ export function NotificationIssueEntity({
         ? createAsyncResource(
             JSON.stringify([store, userId, projectId, issueId]),
             async () => {
-              const [projects, item] = await Promise.all([
-                api.listCloudProjects(),
+              const [project, item] = await Promise.all([
+                api.getCloudProject(projectId),
                 api.getLoopItem(issueId),
               ])
-              const project = projects.items.find(project => project.id === projectId)
-              if (!project || item.cloud_project_id !== project.id)
-                throw new UnavailableNotificationEntity()
+              if (project.id !== projectId || item.cloud_project_id !== projectId)
+                throw new UnavailableProjectIssue()
               return { project, item }
             },
             { refreshOnSubscribe: true }
@@ -126,6 +127,13 @@ export function NotificationIssueEntity({
       deviceNamesById={deviceNamesById}
       focusedCommentId={commentId}
       focusedCommentRequestKey={url}
+      onOpenBoard={
+        showOpenBoard
+          ? () => {
+              openWeworkScheme(url)
+            }
+          : undefined
+      }
       onOpenChildTask={openChildTask}
       onOpenRuntimeTask={openRuntimeTask}
       onOpenTask={openRuntimeTask}

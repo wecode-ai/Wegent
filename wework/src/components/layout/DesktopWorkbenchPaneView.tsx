@@ -17,6 +17,9 @@ import { BottomWorkspacePanel } from './workspace-panels/BottomWorkspacePanel'
 import { RightWorkspacePanel } from './workspace-panels/RightWorkspacePanel'
 import { RightWorkspaceToggle } from './workspace-panels/WorkspacePanelActions'
 import { RightWorkspacePanelMotion } from './workspace-panels/RightWorkspacePanelMotion'
+import { CloudIssueLinkContext } from '@/components/chat/CloudIssueLinkContext'
+import { ProjectIssueContextPanel } from '@/features/todo/ProjectIssueContextPanel'
+import { weworkIssueScheme } from '@wegent/collaboration/weworkLinks'
 import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { TaskBoardAssociationDialog } from '@/features/todo/TaskBoardAssociationDialog'
 import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
@@ -270,6 +273,16 @@ export function DesktopWorkbenchPaneView({
     desktopMainHeaderContent,
     paneHeaderActions,
   } = model
+  const referencedIssue = model.referencedCloudIssue
+  const loadReferencedIssue =
+    referencedIssue &&
+    !(
+      workItemContextAvailable &&
+      boundCloudProject?.project_store === 'backend' &&
+      boundCloudProject.id === referencedIssue.projectId &&
+      boundCloudItem?.id === referencedIssue.issueId
+    )
+
   const content = (
     <main
       ref={setWorkbenchMainRef}
@@ -353,7 +366,9 @@ export function DesktopWorkbenchPaneView({
               />
             )
           ) : (
-            <DesktopWorkbenchConversationView model={model} />
+            <CloudIssueLinkContext.Provider value={model.openCloudIssue}>
+              <DesktopWorkbenchConversationView model={model} />
+            </CloudIssueLinkContext.Provider>
           )}
         </div>
         <div
@@ -497,11 +512,21 @@ export function DesktopWorkbenchPaneView({
                 extensionTabs={rightPanelExtensionTabs}
                 extensionScope={rightWorkspaceExtensionScope}
                 workItemPanel={
-                  workItemContextAvailable &&
-                  currentProjectSpaceRuntimeTask &&
-                  boundCloudProject &&
-                  boundCloudItem &&
-                  boundProjectSpaceApi ? (
+                  loadReferencedIssue ? (
+                    <ProjectIssueContextPanel
+                      projectId={referencedIssue.projectId}
+                      issueId={referencedIssue.issueId}
+                      store="backend"
+                      url={weworkIssueScheme(referencedIssue.projectId, referencedIssue.issueId)}
+                      address={currentRuntimeConversationSource ?? undefined}
+                      active={paneVisible && workbenchVisible && rightPanelOpen}
+                      showOpenBoard
+                    />
+                  ) : workItemContextAvailable &&
+                    currentProjectSpaceRuntimeTask &&
+                    boundCloudProject &&
+                    boundCloudItem &&
+                    boundProjectSpaceApi ? (
                     <WorkItemContextPanel
                       key={`${boundCloudProject.id}:${boundCloudItem.id}:${boundCloudItem.version}:${currentProjectSpaceRuntimeTask.deviceId}:${currentProjectSpaceRuntimeTask.taskId}`}
                       api={boundProjectSpaceApi}

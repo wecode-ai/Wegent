@@ -705,6 +705,13 @@ export function createTaskTrackingMutationQueue() {
 
 export const enqueueTaskTrackingMutation = createTaskTrackingMutationQueue()
 
+export function readCloudProject(
+  client: HttpClient,
+  projectId: CloudProjectId
+): Promise<CloudProject> {
+  return client.get(`/v1/cloud-projects/${encodeURIComponent(projectId)}`)
+}
+
 export function createDeliveryApi(client: HttpClient) {
   const trackProjectTaskOnce = createProjectTaskTrackingSingleFlight()
   const pendingTrackedItems = new Map<string, CloudLoopItem>()
@@ -713,6 +720,9 @@ export function createDeliveryApi(client: HttpClient) {
     ...createIssueTaskBindingApi(client),
     listCloudProjects(): Promise<{ items: CloudProject[] }> {
       return client.get('/v1/cloud-projects')
+    },
+    getCloudProject(projectId: CloudProjectId): Promise<CloudProject> {
+      return readCloudProject(client, projectId)
     },
     createCloudProject(data: {
       project_key?: string

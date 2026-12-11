@@ -1149,6 +1149,14 @@ export function createLocalDeliveryApi(
           .map(localProject),
       }
     },
+    async getCloudProject(projectId: CloudProjectId) {
+      const records = await loadProjectRecords(true)
+      const project = records.find(record => record.id === projectId)
+      if (!project || project.metadata.project_store === 'backend') {
+        throw new Error('Project was not found')
+      }
+      return localProject(project)
+    },
     async createCloudProject(data: {
       project_key?: string
       name: string

@@ -1,3 +1,4 @@
+import type { CloudIssueAddress } from '@wegent/collaboration/weworkLinks'
 import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents'
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useDesktopPaneProjectGuide } from './useDesktopPaneProjectGuide'
@@ -293,6 +294,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const [forkDialogOpen, setForkDialogOpen] = useState(false)
   const [hasPreviousTurnReview, setHasPreviousTurnReview] = useState(false)
 
+  const issueScope = `${ownershipKey}|${paneContext.paneKey}`
+  const [issueSelection, setIssueSelection] = useState<{
+    scope: string
+    issue: CloudIssueAddress
+  } | null>(null)
+  const referencedCloudIssue = issueSelection?.scope === issueScope ? issueSelection.issue : null
+
   const paneLayout = useDesktopPaneLayout({
     workbenchVisible: props.workbenchVisible,
     sidebarResizing: props.sidebarResizing ?? false,
@@ -304,7 +312,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     environmentInfoPinned: paneContext.environmentInfoPinned,
     environmentInfoOverlayOpen: paneContext.environmentInfoOverlayOpen,
     currentRuntimeTask: paneContext.currentRuntimeTask,
-    workItemContextAvailable: paneContext.workItemContextAvailable,
+    workItemContextAvailable: paneContext.workItemContextAvailable || Boolean(referencedCloudIssue),
     workspaceProject: paneContext.workspaceProject,
     workspaceTarget: paneContext.workspaceTarget,
     supervisorDialogScopeKey,
@@ -754,12 +762,25 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     loadSmartAppDevelopmentPreview: browserActions.loadSmartAppDevelopmentPreview,
   })
 
+  const { openRightPanelTab, closeRightPanelTab } = panelActions
+  const openCloudIssue = useCallback(
+    (issue: CloudIssueAddress) => {
+      setIssueSelection({ scope: issueScope, issue })
+      openRightPanelTab('work-item')
+    },
+    [issueScope, openRightPanelTab, setIssueSelection]
+  )
+  const openBoundIssuePanel: typeof openRightPanelTab = useCallback(
+    tab => {
+      setIssueSelection(null)
+      openRightPanelTab(tab)
+    },
+    [openRightPanelTab, setIssueSelection]
+  )
+
   const workspaceLaunchDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId
   const workspaceLaunchPath = workspaceTargets.composerWorkspaceTarget?.path
-  const projectSpaceContext = useDesktopPaneProjectGuide(
-    paneContext,
-    panelActions.openRightPanelTab
-  )
+  const projectSpaceContext = useDesktopPaneProjectGuide(paneContext, openBoundIssuePanel)
   const fileActions = useDesktopPaneFileActions({
     captureScope: panelSession.captureScope,
     loadTurnFileChangesDiff: paneContext.loadTurnFileChangesDiff,
@@ -879,6 +900,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     eventSubscriptionScope,
     ...paneLayout,
     ...panelActions,
+    closeRightPanelTab: (tab: Parameters<typeof closeRightPanelTab>[0]) => {
+      if (tab === 'work-item') setIssueSelection(null)
+      return closeRightPanelTab(tab)
+    },
+    openCloudIssue,
+    referencedCloudIssue,
     ...paneContext,
     ...conversationActions,
     ...panelSnapshot,
