@@ -57,10 +57,12 @@ def test_cp01_project_role_reuses_the_authorized_project_row(test_db, scope, tes
     event.listen(connection, "before_cursor_execute", capture)
     try:
         access = require_cloud_project_role(test_db, project_id, user_id)
+        workspace_id = access.project.workspace_id
     finally:
         event.remove(connection, "before_cursor_execute", capture)
 
     assert access.project.id == str(project_id)
+    assert workspace_id == int(scope["space"]["id"])
     assert access.role == BaseRole.Maintainer
     assert access.sources == (
         {
@@ -70,8 +72,20 @@ def test_cp01_project_role_reuses_the_authorized_project_row(test_db, scope, tes
         },
         {"type": "direct", "role": "Maintainer"},
     )
-    assert sum(" as authority" in statement for statement in statements) == 1
+    project_statements = [
+        statement for statement in statements if "from loop_items" in statement
+    ]
+    assert len(project_statements) == 1
+    assert " as priority" in project_statements[0]
     assert not any("where loop_items.id = ?" in statement for statement in statements)
+    statements.clear()
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        test_db.refresh(access.project)
+        assert access.project.workspace_id == workspace_id
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    assert len(statements) == 1
 
 
 def test_cp01_cp05_legacy_writer_is_readable_without_data_rewrite(test_db, scope):

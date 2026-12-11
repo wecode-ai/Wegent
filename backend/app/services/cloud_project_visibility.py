@@ -13,7 +13,7 @@ from sqlalchemy import (
     or_,
     select,
 )
-from sqlalchemy.orm import Query, Session, with_expression
+from sqlalchemy.orm import Load, Query, Session
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.selectable import Subquery
 
@@ -154,9 +154,15 @@ def project_access_query(
             ),
         ),
     )
+    # The joined expression is only valid in this SELECT. Refreshes use the
+    # mapped containment expression without joining the authorization aliases.
+    projection = Load(CloudProject).with_expression(
+        CloudProject.workspace_id, parents.c.workspace_id
+    )
+    projection.propagate_to_loaders = False
     query = (
         db.query(CloudProject, priority.label("priority"))
-        .options(with_expression(CloudProject.workspace_id, parents.c.workspace_id))
+        .options(projection)
         .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
         .join(Kind, Kind.id == parents.c.workspace_id)
         .outerjoin(members, members.c.resource_id == Kind.id)
