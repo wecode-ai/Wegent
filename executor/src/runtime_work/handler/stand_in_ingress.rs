@@ -271,7 +271,7 @@ impl RuntimeWorkRpcHandler {
         settings_version: &Value,
     ) -> Result<Value, AppIpcError> {
         let _stage = super::stand_in_diagnostics::CoordinationStage::start(user, "collect_source");
-        let checkpoint = state.get("checkpoint").cloned().unwrap_or_else(|| {
+        let mut checkpoint = state.get("checkpoint").cloned().unwrap_or_else(|| {
             if source_provider(source) == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER
                 && state["after"].is_string()
             {
@@ -284,6 +284,16 @@ impl RuntimeWorkRpcHandler {
                 Value::Null
             }
         });
+        let mut gap = state["collectionGap"].clone();
+        if is_dingtalk_all_message_group(source) {
+            bound_dingtalk_group_recovery(
+                source,
+                &mut checkpoint,
+                &mut gap,
+                chrono::Utc::now(),
+                is_dingtalk_group_timeout(source, &state["error"]["code"]),
+            );
+        }
         let provider = source_provider(source);
         let scope = if is_temporary_provider(provider) {
             let [role] = roles else {
@@ -303,7 +313,7 @@ impl RuntimeWorkRpcHandler {
             scope.as_deref(),
         )
         .await?;
-        let messages = page["events"]
+        let mut messages = page["events"]
             .as_array()
             .ok_or_else(|| {
                 AppIpcError::new("connection_response_invalid", "Missing connection events")
@@ -316,7 +326,17 @@ impl RuntimeWorkRpcHandler {
             )
         })?;
         validate_collection_version(store, user, &self.device_id, settings_version)?;
-        let next = json!({"checkpoint":checkpoint});
+        let mut next = json!({"checkpoint":checkpoint});
+        if gap.is_object() {
+            for message in &mut messages {
+                if let Some(message) = message.as_object_mut() {
+                    message.insert("collectionGap".into(), gap.clone());
+                }
+            }
+            if messages.is_empty() || next["checkpoint"]["until"].is_string() {
+                next["collectionGap"] = gap;
+            }
+        }
         let event_count = messages.len();
         let page = (messages, next);
         let next = self
@@ -583,44 +603,72 @@ fn log_dingtalk_group_intake(source: &Value, message: &Value, role_id: &str, out
 }
 
 fn is_dingtalk_group_timeout(source: &Value, code: &Value) -> bool {
-    is_dingtalk_group(source)
-        && source["collectionKey"] == "all-messages"
-        && code == "request_timeout"
+    is_dingtalk_all_message_group(source) && code == "request_timeout"
 }
 
-fn recover_dingtalk_group_checkpoint(
+fn is_dingtalk_all_message_group(source: &Value) -> bool {
+    is_dingtalk_group(source) && source["collectionKey"] == "all-messages"
+}
+
+fn bound_dingtalk_group_recovery(
     source: &Value,
-    state: &mut Value,
+    checkpoint: &mut Value,
+    gap: &mut Value,
     now: chrono::DateTime<chrono::Utc>,
+    timed_out: bool,
 ) {
+    let cutoff = now - chrono::Duration::minutes(5);
+    if let Some(until) = checkpoint["until"].as_str() {
+        // Finish normal pagination. A page that timed out may have aged out of recovery.
+        if !timed_out
+            || chrono::DateTime::parse_from_rfc3339(until).is_ok_and(|until| until >= cutoff)
+        {
+            return;
+        }
+    }
+    let after = checkpoint["after"]
+        .as_str()
+        .or_else(|| source["enabledAfter"].as_str());
+    let Some(after) = after.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()) else {
+        return;
+    };
+    if after >= cutoff {
+        return;
+    }
+    let previous_end = gap["until"]
+        .as_str()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    let from = gap["from"]
+        .as_str()
+        .filter(|_| previous_end == Some(after))
+        .map_or_else(|| after.to_rfc3339(), str::to_owned);
+    let until = cutoff.to_rfc3339();
+    *gap = json!({"from":from,"until":until,"reason":"recovery_window_limit"});
+    let window = checkpoint["windowMinutes"].clone();
+    *checkpoint = json!({"after":until,"cursor":"0"});
+    if window.is_number() {
+        checkpoint["windowMinutes"] = window;
+    }
+}
+
+fn recover_dingtalk_group_checkpoint(source: &Value, state: &mut Value) {
     let checkpoint = &state["checkpoint"];
+    let minutes = match checkpoint["windowMinutes"].as_u64() {
+        Some(1) => return,
+        Some(5) => 1,
+        _ => 5,
+    };
     let after = checkpoint["after"]
         .as_str()
         .or_else(|| state["after"].as_str())
         .unwrap_or_else(|| source["enabledAfter"].as_str().unwrap_or_default());
-    let window = checkpoint["windowMinutes"].as_u64().unwrap_or(15);
-    let (minutes, backlog_cutoff) = match window {
-        1 => (1, Some(now - chrono::Duration::minutes(1))),
-        5 => (1, Some(now - chrono::Duration::minutes(5))),
-        _ => (5, None),
-    };
-    if let Some(cutoff) = backlog_cutoff.filter(|cutoff| {
-        chrono::DateTime::parse_from_rfc3339(after).is_ok_and(|start| start < *cutoff)
-    }) {
-        log_executor_event(
-            "DingTalk group collection skipped timed-out backlog",
-            &[
-                ("group_id", source["id"].to_string()),
-                ("from", after.to_owned()),
-                ("until", cutoff.to_rfc3339()),
-            ],
-        );
-        state["checkpoint"] =
-            json!({"after":cutoff.to_rfc3339(),"cursor":"0","windowMinutes":minutes});
-    } else if window != minutes {
-        // A cursor belongs to its original time window. Replay from the same start when shrinking.
-        state["checkpoint"] = json!({"after":after,"cursor":"0","windowMinutes":minutes});
-    }
+    let mut next = checkpoint.as_object().cloned().unwrap_or_default();
+    // A cursor belongs to its original query window.
+    next.remove("until");
+    next.insert("after".into(), json!(after));
+    next.insert("cursor".into(), json!("0"));
+    next.insert("windowMinutes".into(), json!(minutes));
+    state["checkpoint"] = Value::Object(next);
 }
 
 fn save_collection_result(
@@ -657,7 +705,7 @@ fn save_collection_result(
                 next["failures"] = json!(failures);
                 let group_timeout = is_dingtalk_group_timeout(source, &next["error"]["code"]);
                 if group_timeout {
-                    recover_dingtalk_group_checkpoint(source, &mut next, now);
+                    recover_dingtalk_group_checkpoint(source, &mut next);
                 }
                 let direct_read = source_provider(source)
                     == crate::task_runtime::personal_stand_in::DINGTALK_PROVIDER

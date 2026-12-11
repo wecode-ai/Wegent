@@ -12,7 +12,11 @@ import { seedCollectionTimeout } from './stand-in-collection-timeout.mjs'
 import { DIRECT_INDEX_MARKER, verifyAllDirectDelayedIndex } from './stand-in-all-direct-index.mjs'
 import { verifyCollectionLockRecovery } from './stand-in-collection-lock.mjs'
 import { createDirectDelayedIndexInquiry } from './stand-in-direct-delayed-index.mjs'
-import { verifyStandInGroupCatchUp } from './stand-in-group-catch-up.mjs'
+import {
+  GROUP_RECOVERY_RECENT,
+  GROUP_RECOVERY_SKIPPED,
+  verifyStandInGroupCatchUp,
+} from './stand-in-group-catch-up.mjs'
 import {
   openStandInActivity,
   verifyStandInProfileNavigation,
@@ -45,6 +49,7 @@ export function createDirectRecoveryVerification(options) {
   let active = false
   let coordinatorCalls = 0
   let workCalls = 0
+  let groupModelGap
   let collectionLockCalls = 0
   const resultDeliveries = []
   let round = 0
@@ -178,6 +183,23 @@ export function createDirectRecoveryVerification(options) {
         })
       }
       if (!events) events = delayedInquiry.handleModelRequest(body)
+      if (!events) {
+        const content = latestUser?.content ?? []
+        const text =
+          typeof content === 'string' ? content : content.map(item => item.text).join('\n')
+        const sourceEvents = text.split('\n').find(line => line.startsWith('New events: '))
+        if (sourceEvents?.includes(GROUP_RECOVERY_RECENT)) {
+          assert.ok(text.includes("Treat that source's history in the range as incomplete"))
+          const messages = JSON.parse(sourceEvents.slice('New events: '.length))
+          assert.deepEqual(
+            messages.map(message => message.id),
+            [GROUP_RECOVERY_RECENT]
+          )
+          assert.ok(!text.includes(GROUP_RECOVERY_SKIPPED))
+          groupModelGap = messages[0].collectionGap
+          events = [assistantMessage('Handled the recent group message with incomplete history.')]
+        }
+      }
       if (!events) {
         const latestText = JSON.stringify(latestUser?.content ?? '')
         const directIndexId = latestText.match(
@@ -525,6 +547,8 @@ export function createDirectRecoveryVerification(options) {
             root,
             userId: USER,
             providerId: PROVIDER,
+            readModelGap: () => groupModelGap,
+            modelTimeoutMs: options.modelResponseTimeoutMs,
           })
           await delayedInquiry.verify({
             rpc: (method, params) => rpc(control, method, params),

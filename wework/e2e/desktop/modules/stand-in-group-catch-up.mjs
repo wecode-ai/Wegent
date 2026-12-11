@@ -3,20 +3,24 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { storyUntil } from './stand-in-source-story-evidence.mjs'
 
-export async function verifyStandInGroupCatchUp({ database, rpc, root, userId, providerId }) {
+export const GROUP_RECOVERY_RECENT = 'group-recovery-recent'
+export const GROUP_RECOVERY_SKIPPED = 'group-recovery-skipped'
+
+export async function verifyStandInGroupCatchUp({
+  database,
+  rpc,
+  root,
+  userId,
+  providerId,
+  readModelGap,
+  modelTimeoutMs,
+}) {
   const groupId = 'group-catch-up'
   const roleId = 'group-catch-up-recovery'
   const writeMessages = messages =>
     writeFile(
-      join(root, 'group-catch-up-message.json'),
-      JSON.stringify({
-        success: true,
-        result: {
-          hasMore: false,
-          nextCursor: '0',
-          conversationMessagesList: [{ openConversationId: groupId, singleChat: false, messages }],
-        },
-      })
+      join(root, 'group-catch-up-messages.tsv'),
+      messages.map(message => `${message.createTime}\t${JSON.stringify(message)}`).join('\n')
     )
   await writeMessages([])
   const settings = await rpc('runtime.stand_in.personal.get', { userId })
@@ -63,17 +67,45 @@ export async function verifyStandInGroupCatchUp({ database, rpc, root, userId, p
     22_000,
     'The all-message group must establish its collection checkpoint'
   )
-  const staleStart = new Date(Date.now() - 30 * 60_000).toISOString()
+  const staleStart = new Date(Date.now() - 15 * 60_000).toISOString()
   await writeFile(join(root, 'group-catch-up-start'), staleStart)
-  // Resume the persisted five-minute checkpoint created after the first timeout.
-  assert.equal(
-    database
+  // Seed an already-active subscription and the checkpoint left by a prior timeout.
+  database.exec('BEGIN IMMEDIATE')
+  try {
+    const seededRole = database
       .prepare(
-        "UPDATE loop_items SET metadata=json_set(metadata,'$.checkpoint',json(?)) WHERE id=?"
+        `UPDATE loop_items SET metadata=json_set(
+         metadata, '$.roles[' || (
+           SELECT key FROM json_each(metadata, '$.roles') WHERE json_extract(value, '$.id') = ?
+         ) || '].connections[0].enabledAfter', ?
+       ) WHERE resource_type='personal_stand_in' AND json_extract(metadata,'$.userId')=?
+       RETURNING metadata`
       )
-      .run(JSON.stringify({ after: staleStart, cursor: '0', windowMinutes: 5 }), row.id).changes,
-    1
-  )
+      .get(roleId, staleStart, userId)
+    assert.equal(
+      JSON.parse(seededRole.metadata).roles.find(item => item.id === roleId).connections[0]
+        .enabledAfter,
+      staleStart
+    )
+    const checkpoint = {
+      after: staleStart,
+      until: new Date(Date.parse(staleStart) + 5 * 60_000).toISOString(),
+      cursor: 'stale-page',
+      windowMinutes: 5,
+    }
+    assert.equal(
+      database
+        .prepare(
+          "UPDATE loop_items SET metadata=json_set(metadata,'$.source.enabledAfter',?,'$.checkpoint',json(?)) WHERE id=?"
+        )
+        .run(staleStart, JSON.stringify(checkpoint), row.id).changes,
+      1
+    )
+    database.exec('COMMIT')
+  } catch (error) {
+    database.exec('ROLLBACK')
+    throw error
+  }
   await storyUntil(
     () =>
       readFile(join(root, 'group-catch-up-requested'), 'utf8').catch(error => {
@@ -91,26 +123,50 @@ export async function verifyStandInGroupCatchUp({ database, rpc, root, userId, p
     'The real collector must time out the stale group query'
   )
   assert.equal(recovered.state.checkpoint.windowMinutes, 1)
-  assert.ok(Date.now() - Date.parse(recovered.state.checkpoint.after) < 6 * 60_000)
+  assert.equal(recovered.state.checkpoint.after, staleStart)
 
-  const messageId = 'new-group-message-after-timeout'
-  await writeMessages([
-    {
-      openMessageId: messageId,
+  const recentAt = new Date(Date.now() - 4 * 60_000 - 35_000).toISOString()
+  const skippedAt = new Date(Date.parse(staleStart) + 1000).toISOString()
+  await writeMessages(
+    [
+      [GROUP_RECOVERY_SKIPPED, skippedAt],
+      [GROUP_RECOVERY_RECENT, recentAt],
+    ].map(([id, at]) => ({
+      openMessageId: id,
       senderOpenDingTalkId: 'other',
-      content: 'New group message after catch-up timed out',
-      createTime: new Date().toISOString(),
+      content: id,
+      createTime: at,
       sendType: 'user',
-    },
-  ])
+    }))
+  )
   await rpc('runtime.stand_in.source.retry', { userId, source: recovered.state.source })
   const message = database.prepare(
-    "SELECT count(*) AS count FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=? AND json_extract(metadata,'$.id')=?"
+    "SELECT metadata FROM loop_items WHERE resource_type='stand_in_message' AND json_extract(metadata,'$.userId')=? AND json_extract(metadata,'$.id')=?"
   )
-  await storyUntil(
-    () => ({ message: message.get(userId, messageId).count, error: source()?.state.error }),
-    value => value.message === 1 && !value.error,
+  const collected = await storyUntil(
+    () => ({
+      rows: message.all(userId, GROUP_RECOVERY_RECENT),
+      error: source()?.state.error,
+    }),
+    value => value.rows.length === 1 && !value.error,
     22_000,
-    'The fresh group message must reach durable intake after skipping stale backlog'
+    'The recent group message must reach durable intake after the narrowed retry'
   )
+  assert.equal(message.get(userId, GROUP_RECOVERY_SKIPPED), undefined)
+  const record = JSON.parse(collected.rows[0].metadata)
+  const gap = record.collectionGap
+  assert.equal(gap.reason, 'recovery_window_limit')
+  assert.equal(Date.parse(gap.from), Date.parse(staleStart))
+  assert.ok(Date.parse(skippedAt) < Date.parse(gap.until))
+  assert.ok(Date.parse(gap.until) <= Date.parse(recentAt))
+
+  const { taskId } = await rpc('runtime.stand_in.work.run', { userId, workId: record.workId })
+  assert.ok(taskId)
+  await storyUntil(
+    () => rpc('runtime.tasks.get', { taskId }),
+    value => value.task?.status === 'done',
+    modelTimeoutMs,
+    'Codex must complete the group turn using the recent message and recovery gap'
+  )
+  assert.deepEqual(readModelGap(), gap)
 }
