@@ -99,8 +99,13 @@ def test_resolve_runtime_route_identity_accepts_logical_and_runtime_ids(test_db)
     )
 
 
-@pytest.mark.parametrize("device_type", ["remote", "local"])
-def test_runtime_route_uses_registered_connection_id(test_db, device_type):
+@pytest.mark.parametrize(
+    "device_type,expected_runtime_id",
+    [("remote", "registered-device"), ("local", "original-device")],
+)
+def test_runtime_route_preserves_device_type_identity(
+    test_db, device_type, expected_runtime_id
+):
     test_db.add(
         _device(
             logical_id="registered-device",
@@ -115,7 +120,8 @@ def test_runtime_route_uses_registered_connection_id(test_db, device_type):
     )
 
     assert identity is not None
-    assert identity.runtime_device_id == "registered-device"
+    assert identity.logical_device_id == "registered-device"
+    assert identity.runtime_device_id == expected_runtime_id
 
 
 def test_resolve_runtime_route_identity_does_not_cross_user_boundary(test_db):

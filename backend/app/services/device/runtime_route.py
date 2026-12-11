@@ -72,7 +72,8 @@ def runtime_device_route_id(device: Kind) -> str:
     """Return the canonical execution identity persisted on queue rows.
 
     App installations share one logical ``deviceId``, so only the record route
-    identifies a single Wework desktop; every other type keeps its logical id.
+    identifies a single Wework desktop. Local devices retain their persisted
+    Runtime ID; remote and cloud devices follow their connection identity.
     """
 
     if device_kind_type(device) == DeviceType.LOCAL:
