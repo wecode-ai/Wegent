@@ -1221,13 +1221,13 @@ impl CodexAppServerClient {
         Ok((request_id, handle, rx))
     }
 
-    pub async fn fork_thread_at(
+    pub(crate) async fn fork_thread_at(
         &self,
         thread_id: &str,
         thread_path: Option<&str>,
         last_turn_id: &str,
         request: &ExecutionRequest,
-    ) -> Result<Value, String> {
+    ) -> Result<CodexForkedThread, String> {
         let request = request.clone();
         let launch_config = prepare_codex_fork_launch_config(&request, thread_id).await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
@@ -1240,10 +1240,16 @@ impl CodexAppServerClient {
             &response,
             launch_config.model_provider.as_deref(),
         )?;
+        if forked_thread_id.trim().is_empty() || forked_thread_id == thread_id {
+            return Err("thread/fork did not return a distinct child thread ID".to_owned());
+        }
         if let Some(registration) = launch_config.local_proxy_registration.as_deref() {
             local_model_proxy::bind_fork_thread(&registration.0, &forked_thread_id)?;
         }
-        Ok(response)
+        Ok(CodexForkedThread {
+            id: forked_thread_id,
+            launch_config,
+        })
     }
 
     async fn send_response(&self, request_id: Value, result: Value) -> Result<(), String> {
@@ -5114,6 +5120,29 @@ struct CodexLaunchConfig {
     summary: Option<String>,
     local_proxy_registration: Option<Arc<LocalProxyRegistration>>,
     control_mcp_execution: Option<Arc<crate::task_runtime::mcp_http::ControlMcpExecution>>,
+}
+
+/// Keep the launch configuration until the executor commits the new task link.
+pub(crate) struct CodexForkedThread {
+    id: String,
+    launch_config: CodexLaunchConfig,
+}
+
+impl CodexForkedThread {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) async fn discard(self, client: &CodexAppServerClient) -> Result<(), String> {
+        client
+            .request_for_launch_config(
+                "thread/delete",
+                json!({"threadId": self.id}),
+                &self.launch_config,
+            )
+            .await
+            .map(|_| ())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

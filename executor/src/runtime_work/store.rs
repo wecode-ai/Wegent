@@ -2153,10 +2153,27 @@ impl RuntimeWorkStore {
         let Some(mut index) = self.index.lock().ok() else {
             return;
         };
+        // A durable new-task insert releases the index lock during persistence.
+        // Serialize competing creation, without delaying updates to existing tasks.
+        let write_guard = if !index.tasks.contains_key(&link.local_task_id) {
+            drop(index);
+            let Ok(guard) = self.write_lock.lock() else {
+                return;
+            };
+            self.refresh_index_with_write_lock(false);
+            let Ok(current) = self.index.lock() else {
+                return;
+            };
+            index = current;
+            Some(guard)
+        } else {
+            None
+        };
         index.advance_task_revision(&mut link);
         self.enqueue_stand_in(super::stand_in_telemetry::snapshot(&link));
         index.insert_task(link);
         drop(index);
+        drop(write_guard);
         self.persist_current_index();
         self.flush_stand_in();
     }
@@ -3300,7 +3317,10 @@ impl RuntimeWorkStore {
             .replace_preserving_child_results(local_task_id.to_owned(), previous);
         index.replace_task_with_history(updated.clone(), change, native_child);
         drop(index);
-        *self.last_written_payload.lock().map_err(|_| poisoned())? = Some(payload);
+        *self
+            .last_written_payload
+            .lock()
+            .map_err(|_| persistence::uncertain_index_commit(poisoned()))? = Some(payload);
         self.update_index_signature();
         Ok(Some(updated))
     }
@@ -3312,7 +3332,14 @@ impl RuntimeWorkStore {
         matches: impl FnOnce(&RuntimeTaskLink) -> bool,
         updater: impl FnOnce(&mut RuntimeTaskLink),
     ) -> Option<RuntimeTaskLink> {
-        self.refresh_index_from_disk_if_changed();
+        let legacy_write_guard = if self.sqlite.is_none() && local_task_id != new_local_task_id {
+            let guard = self.write_lock.lock().ok()?;
+            self.refresh_index_with_write_lock(false);
+            Some(guard)
+        } else {
+            self.refresh_index_from_disk_if_changed();
+            None
+        };
         let mut index = self.index.lock().ok()?;
         if local_task_id != new_local_task_id && index.tasks.contains_key(new_local_task_id) {
             return None;
@@ -3338,6 +3365,7 @@ impl RuntimeWorkStore {
         let updated = task.clone();
         index.insert_task(task);
         drop(index);
+        drop(legacy_write_guard);
         self.persist_current_index();
         Some(updated)
     }
@@ -3765,6 +3793,13 @@ fn merge_persisted_index(current: &mut RuntimeWorkIndex, mut persisted: Persiste
 }
 
 fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::Error> {
+    serialize_index_with_new_task(index, None)
+}
+
+fn serialize_index_with_new_task(
+    index: &mut RuntimeWorkIndex,
+    new_task: Option<&RuntimeTaskLink>,
+) -> Result<Vec<u8>, serde_json::Error> {
     let cutoff = current_time_ms() - DELETED_ARCHIVED_TASK_ID_TTL_MS;
     index
         .workspace_last_unlinked
@@ -3786,7 +3821,7 @@ fn serialize_index(index: &mut RuntimeWorkIndex) -> Result<Vec<u8>, serde_json::
     // already include their escaped JSON keys and serialized values.
     payload.pop();
     payload.extend_from_slice(b",\"tasks\":");
-    index.tasks.write_encoded(&mut payload)?;
+    index.tasks.write_encoded(&mut payload, new_task)?;
     payload.push(b'}');
     Ok(payload)
 }
@@ -3990,6 +4025,7 @@ mod active_assistant_index_tests {
 
 mod assignment_tasks;
 use assignment_tasks::AssignmentTaskKey;
+mod fork_tasks;
 mod identity_conversations;
 mod issue_conversations;
 mod role_children;

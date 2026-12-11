@@ -96,7 +96,10 @@ impl RuntimeWorkRpcHandler {
         if stop_result["accepted"] != true {
             return Ok(stop_result);
         }
-        link = self.task_link_from_payload(&payload, false).await?;
+        let _discovered_guard = self.guard_discovered_task_action(&link).await;
+        let refreshed = self.task_link_from_payload(&payload, false).await?;
+        self.require_discovered_task_still_exists(&link, &refreshed)?;
+        link = refreshed;
         let archive_thread_id = is_codex_runtime(&link.runtime)
             .then(|| runtime_session_id_from_link(&link))
             .flatten();
@@ -289,6 +292,10 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn unarchive_task(&self, payload: Value) -> Result<Value, AppIpcError> {
         let mut link = self.task_link_from_payload(&payload, true).await?;
+        let _discovered_guard = self.guard_discovered_task_action(&link).await;
+        if _discovered_guard.is_some() {
+            link = self.revalidate_discovered_task(link, true).await?;
+        }
         let associated_worktree_paths = link.associated_worktree_paths();
         let _worktree_guards = self
             .lock_worktree_lifecycle_paths(&associated_worktree_paths)
@@ -343,6 +350,10 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| string_field(&payload, "name"))
             .ok_or_else(|| AppIpcError::new("bad_request", "title is required"))?;
         let mut link = self.task_link_from_payload(&payload, false).await?;
+        let _discovered_guard = self.guard_discovered_task_action(&link).await;
+        if _discovered_guard.is_some() {
+            link = self.revalidate_discovered_task(link, false).await?;
+        }
         link = self
             .store
             .materialize_discovered_task(link)
@@ -367,6 +378,79 @@ impl RuntimeWorkRpcHandler {
         let mut response = task_action_success(&link);
         response["codexRename"] = json!({"stateUpdated": true});
         Ok(response)
+    }
+
+    async fn guard_discovered_task_action(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Option<super::collection::TaskSendGuard> {
+        if !is_codex_runtime(&link.runtime)
+            || self.store.get_task_summary(&link.local_task_id).is_some()
+        {
+            return None;
+        }
+        Some(self.task_send_gate(&link.local_task_id).lock_owned().await)
+    }
+
+    async fn revalidate_discovered_task(
+        &self,
+        link: RuntimeTaskLink,
+        archived: bool,
+    ) -> Result<RuntimeTaskLink, AppIpcError> {
+        if let Some(current) = self.local_task_link(&link.local_task_id).or_else(|| {
+            link.thread_id
+                .as_deref()
+                .and_then(|id| self.local_task_by_thread_id(id))
+        }) {
+            return if (current.status == "archived") == archived {
+                Ok(current)
+            } else {
+                Err(AppIpcError::new("not_found", "runtime task was not found"))
+            };
+        }
+        let Some(thread_id) = link.thread_id.as_deref() else {
+            return Ok(link);
+        };
+        let response = self
+            .codex_app_server
+            .request(
+                "thread/read",
+                json!({"threadId": thread_id, "includeTurns": false}),
+            )
+            .await
+            .map_err(|error| {
+                if codex_thread_is_already_deleted(&error, thread_id)
+                    || codex_error_is_missing_rollout(&error, thread_id)
+                {
+                    AppIpcError::new("not_found", "runtime task was not found")
+                } else {
+                    AppIpcError::new("task_read_failed", error)
+                }
+            })?;
+        if response["thread"]["id"].as_str() != Some(thread_id) {
+            return Err(AppIpcError::new(
+                "invalid_response",
+                "thread/read returned a different thread",
+            ));
+        }
+        Ok(link)
+    }
+
+    fn require_discovered_task_still_exists(
+        &self,
+        previous: &RuntimeTaskLink,
+        current: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        if previous.thread_id.is_some()
+            && current.thread_id.is_none()
+            && self
+                .store
+                .get_task_summary(&current.local_task_id)
+                .is_none()
+        {
+            return Err(AppIpcError::new("not_found", "runtime task was not found"));
+        }
+        Ok(())
     }
 
     pub(super) async fn get_task_goal(&self, payload: Value) -> Result<Value, AppIpcError> {

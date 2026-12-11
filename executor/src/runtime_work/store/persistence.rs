@@ -10,6 +10,32 @@ use wegent_filesystem::atomic_file::replace_file;
 
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+/// A replacement reached the index path, but its durability is unconfirmed.
+#[derive(Debug)]
+struct IndexCommitUncertain(io::Error);
+
+impl std::fmt::Display for IndexCommitUncertain {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, formatter)
+    }
+}
+
+impl std::error::Error for IndexCommitUncertain {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+pub(super) fn uncertain_index_commit(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), IndexCommitUncertain(error))
+}
+
+pub(super) fn index_commit_is_uncertain(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|source| source.is::<IndexCommitUncertain>())
+}
+
 fn temporary_index_path(index_path: &Path) -> PathBuf {
     let file_name = index_path
         .file_name()
@@ -73,8 +99,13 @@ pub(crate) fn atomic_write_file(index_path: &Path, payload: &[u8]) -> io::Result
         ));
     }
 
-    sync_parent_directory(parent)
-        .map_err(|error| io_error_with_context("sync index parent directory", parent, error))
+    sync_parent_directory(parent).map_err(|error| {
+        uncertain_index_commit(io_error_with_context(
+            "sync index parent directory",
+            parent,
+            error,
+        ))
+    })
 }
 
 fn index_parent(index_path: &Path) -> &Path {

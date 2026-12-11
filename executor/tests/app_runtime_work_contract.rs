@@ -1251,6 +1251,74 @@ async fn app_runtime_fork_loads_paginated_transcript_before_returning() {
     }
 }
 
+#[tokio::test]
+async fn app_runtime_fork_discards_new_thread_when_its_link_cannot_be_saved() {
+    let _lock = env_lock().await;
+    let root = tempfile::tempdir().unwrap();
+    let executor_home = root.path().join("executor");
+    let codex_home = root.path().join("codex");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace).unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let _direct_codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
+    let _no_managed_auth = EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "false");
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "2");
+    let index_path = executor_home.join("runtime-work/index.json");
+    fs::create_dir_all(&index_path).unwrap();
+    let log_path = root.path().join("codex.jsonl");
+    let binary = root.path().join("fake-codex.sh");
+    fs::rename(write_fake_codex(&log_path), &binary).unwrap();
+    let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+    let request = json!({
+        "method": "runtime.tasks.fork_at_turn",
+        "payload": {
+            "taskId": "source-thread",
+            "workspacePath": workspace,
+            "runtimeHandle": {"threadId": "source-thread"},
+            "lastTurnId": "01a0b60e-ba6d-7582-bc98-2025c7e40015"
+        }
+    });
+
+    let error = handler
+        .handle_runtime_rpc(request.clone())
+        .await
+        .expect_err("fork must fail when its task link cannot be saved");
+    assert_eq!(error.code, "storage_error");
+    assert!(
+        error.message.contains("native fork was deleted"),
+        "{error:?}"
+    );
+    let fork_and_delete: Vec<Value> = read_json_lines(&log_path)
+        .into_iter()
+        .filter(|call| {
+            matches!(
+                call["method"].as_str(),
+                Some("thread/fork" | "thread/delete")
+            )
+        })
+        .map(|call| json!([call["method"], call["params"]["threadId"]]))
+        .collect();
+    assert_eq!(
+        fork_and_delete,
+        vec![
+            json!(["thread/fork", "source-thread"]),
+            json!(["thread/delete", "thread-1"])
+        ]
+    );
+
+    fs::remove_dir(&index_path).unwrap();
+    let retry = handler.handle_runtime_rpc(request).await.unwrap();
+    assert_eq!(retry["accepted"], true);
+    assert_eq!(retry["target"]["taskId"], "thread-1");
+    let persisted: Value = serde_json::from_slice(&fs::read(index_path).unwrap()).unwrap();
+    assert_eq!(
+        persisted["tasks"]["thread-1"]["parent"]["threadId"],
+        "source-thread"
+    );
+}
+
 fn write_fake_codex(log_path: &Path) -> PathBuf {
     let path = temp_path("fake-codex-app-runtime", "sh");
     let _ = fs::remove_file(log_path);
