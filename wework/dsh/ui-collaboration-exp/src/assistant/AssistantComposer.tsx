@@ -14,6 +14,7 @@ import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttach
 import { workbenchOwnershipKey } from '@/features/workbench/workbenchOwnership'
 import { useTranslation } from '@/hooks/useTranslation'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { appendAssistantExecutionMentionContext } from '@/lib/assistant-execution-mention-context'
 import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -136,7 +137,10 @@ function AssistantComposerSession({
     try {
       const origin = assistantMessageOrigin(editorRef.current?.element)
       submission = draft.beginSubmission(content)
-      const additionalContext = appendConversationMentionContext(content, undefined)
+      const additionalContext = appendAssistantExecutionMentionContext(
+        content,
+        appendConversationMentionContext(content, undefined)
+      )
       remindOnUse?.(deviceId)
       const address = await services.standInApi!.conversation(
         settings.userId,

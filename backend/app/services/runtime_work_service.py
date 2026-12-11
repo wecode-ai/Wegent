@@ -210,6 +210,7 @@ class RuntimeWorkspaceListing:
     label: Optional[str] = None
     workspace_source: Optional[str] = None
     remote_host_id: Optional[str] = None
+    owner_project_key: Optional[str] = None
 
 
 async def call_runtime_worktree_rpc(
@@ -437,6 +438,7 @@ async def list_runtime_work(
             device_id,
             workspace_path,
             label=workspace_listing.label,
+            owner_project_key=workspace_listing.owner_project_key,
         )
         projects.append(
             RuntimeProjectWork(
@@ -3476,13 +3478,21 @@ async def _list_runtime_workspaces_for_device(
             for task in workspace["tasks"]
             if isinstance(task, dict)
         ]
-        grouped[(owner_device_id, workspace_path)] = RuntimeWorkspaceListing(
+        location = (owner_device_id, workspace_path)
+        grouped[location] = RuntimeWorkspaceListing(
             reporting_device_id=device_id,
             local_tasks=tasks,
             order_index=order_index,
             label=_runtime_workspace_label(workspace),
             workspace_source=workspace_source,
             remote_host_id=remote_host_id,
+            owner_project_key=(
+                workspace["projectKey"]
+                if owner_device_id == device_id
+                and workspace_source != "remote"
+                and location not in grouped
+                else None
+            ),
         )
 
     logger.info(
@@ -3906,10 +3916,16 @@ def _iter_runtime_workspaces(result: dict[str, Any]) -> list[dict[str, Any]]:
                 sorted(item.keys()),
             )
             continue
+        project_key = item.get("projectKey")
         normalized.append(
             {
                 "workspacePath": path,
                 "tasks": raw_tasks,
+                "projectKey": (
+                    project_key.strip() or None
+                    if isinstance(project_key, str)
+                    else None
+                ),
                 "label": _runtime_workspace_label(item),
                 "workspaceSource": _runtime_workspace_source(item),
                 "remoteHostId": _runtime_workspace_remote_host_id(item),
@@ -4029,6 +4045,7 @@ def _runtime_project_ref_from_workspace(
     workspace_path: str,
     *,
     label: Optional[str] = None,
+    owner_project_key: Optional[str] = None,
 ) -> RuntimeProjectRef:
     normalized_path = normalize_workspace_path(workspace_path)
     display_name = (
@@ -4041,6 +4058,7 @@ def _runtime_project_ref_from_workspace(
         name=display_name,
         description=normalized_path,
         color=None,
+        ownerProjectKey=owner_project_key,
     )
 
 

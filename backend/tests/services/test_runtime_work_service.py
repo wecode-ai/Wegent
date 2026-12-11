@@ -948,6 +948,7 @@ async def test_list_runtime_work_keeps_empty_executor_workspaces(
                     {
                         "workspacePath": "/Users/crystal/Documents/hello-0",
                         "label": "Hello project",
+                        "projectKey": "remote-sidebar-entry",
                         "workspaceSource": "remote",
                         "remoteHostId": "remote-ssh-discovered:10.201.3.200",
                         "tasks": [],
@@ -966,6 +967,9 @@ async def test_list_runtime_work_keeps_empty_executor_workspaces(
     assert [project_work.project.name for project_work in response.projects] == [
         "Hello project"
     ]
+    assert "ownerProjectKey" not in response.projects[0].project.model_dump(
+        by_alias=True
+    )
     workspace = response.projects[0].device_workspaces[0]
     assert workspace.device_id == "remote-ssh-discovered:10.201.3.200"
     assert workspace.device_name == "remote-ssh-discovered:10.201.3.200"
@@ -1022,6 +1026,7 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
                     {
                         "workspacePath": "/workspace/Wegent",
                         "label": "Projected from app",
+                        "projectKey": "sidebar-reference",
                         "workspaceSource": "remote",
                         "remoteHostId": "cloud-device",
                         "tasks": [],
@@ -1033,6 +1038,7 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
                 {
                     "workspacePath": "/workspace/Wegent",
                     "label": "Authoritative cloud workspace",
+                    "projectKey": "owning-runtime-project",
                     "workspaceSource": "local",
                     "tasks": [],
                 }
@@ -1053,6 +1059,9 @@ async def test_list_runtime_work_prefers_owner_device_over_remote_projection(
     assert len(response.projects) == 1
     project = response.projects[0]
     assert project.project.name == "Authoritative cloud workspace"
+    assert project.project.model_dump(by_alias=True)["ownerProjectKey"] == (
+        "owning-runtime-project"
+    )
     workspace = project.device_workspaces[0]
     assert workspace.device_id == "cloud-device"
     assert workspace.device_name == "Cloud Device"
