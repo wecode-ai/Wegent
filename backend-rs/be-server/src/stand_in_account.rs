@@ -148,7 +148,7 @@ pub(crate) async fn role_device(
 ) -> MysqlResult<Option<RoleDevice>> {
     // Resolve only the selected role and its leader; prompts and account revisions are not needed.
     mysql.fetch_optional(
-        "SELECT CASE WHEN JSON_TYPE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id'))='STRING' THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id')),'') ELSE NULL END AS execution_device_id
+        "SELECT CAST(CASE WHEN JSON_TYPE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id'))='STRING' THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id')),'') ELSE NULL END AS CHAR CHARACTER SET utf8mb4) AS execution_device_id
          FROM kinds account
          JOIN JSON_TABLE(account.json,'$.spec.identities[*]' COLUMNS(role_id VARCHAR(64) PATH '$.roleId',name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.name',namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.namespace')) identity_ref
          JOIN kinds team ON team.user_id=account.user_id AND team.kind='Team' AND team.namespace=account.namespace AND team.namespace=identity_ref.namespace AND team.name=identity_ref.name AND team.is_active=TRUE
