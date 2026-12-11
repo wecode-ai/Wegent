@@ -81,9 +81,17 @@ export function createInstalledPluginActivator({
   activationTimeoutMs = DEFAULT_ACTIVATION_TIMEOUT_MS,
   cleanupTimeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS,
 }) {
-  const pending = new Map()
+  const activating = new Map()
+  const disposing = new Map()
+  const mountGenerations = new Map()
+  const staleEntries = new WeakSet()
 
-  async function activate(packageName, controller, externalSignal) {
+  function hasActiveRegistration(id) {
+    const entry = registry.entries.get(id)
+    return Boolean(entry) && !staleEntries.has(entry)
+  }
+
+  async function activate(packageName, controller, externalSignal, handover, releaseActivating) {
     if (typeof packageName !== 'string' || !PACKAGE_PATTERN.test(packageName)) {
       throw createError('invalid_connection', 'Invalid installed plugin identity')
     }
@@ -107,7 +115,21 @@ export function createInstalledPluginActivator({
     }, activationTimeoutMs)
     const signal = controller.signal
     let fiber
+    let fiberSettled = false
+    let mountGeneration = 0
+    let expectedProviderIds = []
+    let entriesBeforeMount = new Map()
     try {
+      if (handover) {
+        await raceWithSignal(handover, signal, createError)
+        if (signal.aborted) throw abortReason(signal, createError)
+      }
+      // Wait for any previous failed instance to finish disposing before
+      // inspecting registry entries or mounting a replacement fiber.
+      while (disposing.has(packageName)) {
+        await raceWithSignal(disposing.get(packageName), signal, createError)
+        if (signal.aborted) throw abortReason(signal, createError)
+      }
       const manifestPath = join(profileRoot, 'package.json')
       let manifest
       try {
@@ -140,10 +162,8 @@ export function createInstalledPluginActivator({
       if (!definition) {
         throw createError('invalid_connection', 'Missing wework.connections declaration')
       }
-      const expectedProviderIds = definition.providers.map(
-        provider => `${packageName}/${provider.id}`
-      )
-      if (expectedProviderIds.every(id => registry.entries.has(id))) {
+      expectedProviderIds = definition.providers.map(provider => `${packageName}/${provider.id}`)
+      if (expectedProviderIds.every(hasActiveRegistration)) {
         await raceWithSignal(publishHost(false, signal), signal, createError)
         return { activated: true, providerIds: expectedProviderIds }
       }
@@ -190,10 +210,14 @@ export function createInstalledPluginActivator({
           `Required host service is unavailable: ${missingService}`
         )
       }
+      entriesBeforeMount = new Map(expectedProviderIds.map(id => [id, registry.entries.get(id)]))
+      mountGeneration = (mountGenerations.get(packageName) ?? 0) + 1
+      mountGenerations.set(packageName, mountGeneration)
       fiber = ctx.plugin(plugin)
       await raceWithSignal(fiber, signal, createError)
+      fiberSettled = true
       if (signal.aborted) throw abortReason(signal, createError)
-      if (!expectedProviderIds.every(id => registry.entries.has(id))) {
+      if (!expectedProviderIds.every(hasActiveRegistration)) {
         throw createError(
           'connection_unavailable',
           'Connection plugin did not register all declared providers'
@@ -203,31 +227,67 @@ export function createInstalledPluginActivator({
       return { activated: true, providerIds: expectedProviderIds }
     } catch (error) {
       if (fiber) {
-        const disposeFiber = () => Promise.resolve(fiber?.dispose?.()).catch(() => undefined)
-        await waitWithTimeout(disposeFiber(), cleanupTimeoutMs)
-        void Promise.resolve(fiber).then(disposeFiber, () => undefined)
+        const failedFiber = fiber
+        const failedGeneration = mountGeneration
+        const markStaleRegistrations = () => {
+          if (mountGenerations.get(packageName) !== failedGeneration) return
+          for (const id of expectedProviderIds) {
+            const current = registry.entries.get(id)
+            if (current && current !== entriesBeforeMount.get(id)) {
+              staleEntries.add(current)
+            }
+          }
+        }
+        const disposeFiber = () => Promise.resolve(failedFiber?.dispose?.()).catch(() => undefined)
+        const cleanup = Promise.resolve()
+          .then(disposeFiber)
+          .finally(() => {
+            markStaleRegistrations()
+            if (disposing.get(packageName) === cleanup) disposing.delete(packageName)
+          })
+        disposing.set(packageName, cleanup)
+        releaseActivating()
+        if (!fiberSettled) {
+          void Promise.resolve(failedFiber).then(
+            () => disposeFiber().finally(markStaleRegistrations),
+            () => undefined
+          )
+        }
+        await waitWithTimeout(cleanup, cleanupTimeoutMs)
       }
       throw error
     } finally {
       clearTimeout(timeout)
       externalSignal?.removeEventListener('abort', onExternalAbort)
+      releaseActivating()
     }
   }
 
   return function activateInstalledPlugin(packageName, signal) {
-    const existing = pending.get(packageName)
+    const existing = activating.get(packageName)
     if (existing && !existing.controller.signal.aborted) {
       return signal ? raceWithSignal(existing.promise, signal, createError) : existing.promise
     }
+    const previousHandover = existing?.handover
     const controller = new AbortController()
-    const entry = { controller, promise: null }
-    const clearPending = () => {
-      if (pending.get(packageName) === entry) pending.delete(packageName)
+    let resolveHandover
+    const handover = new Promise(resolve => {
+      resolveHandover = resolve
+    })
+    const entry = { controller, promise: null, handover }
+    const releaseActivating = () => {
+      if (activating.get(packageName) === entry) activating.delete(packageName)
+      resolveHandover()
     }
-    controller.signal.addEventListener('abort', clearPending, { once: true })
-    const operation = activate(packageName, controller, signal).finally(clearPending)
+    const operation = activate(
+      packageName,
+      controller,
+      signal,
+      previousHandover,
+      releaseActivating
+    ).finally(releaseActivating)
     entry.promise = operation
-    if (!controller.signal.aborted) pending.set(packageName, entry)
+    activating.set(packageName, entry)
     return operation
   }
 }

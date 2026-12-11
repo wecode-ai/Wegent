@@ -207,9 +207,46 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
         await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
         await openStandInSettings(control)
         await control.command('clickWhenEnabled', testId('stand-in-primary-connections-open'))
+        // Verify exiting and reopening the cloud DingTalk view while its catalog account check
+        // is still in flight reuses that single query without dispatching a parallel duplicate.
+        const cloudCatalogWhere = [
+          { path: 'deviceId', equals: CLOUD_DEVICE_ID },
+          { path: 'params.providerId', equals: DINGTALK_PROVIDER_ID },
+          { path: 'params.checkAccounts', equals: true },
+        ]
+        await gates.arm({
+          id: 'cloud-dingtalk-account-initial',
+          kind: 'request',
+          name: 'runtime.connections.catalog',
+          where: cloudCatalogWhere,
+          hold: true,
+        })
+        await gates.arm({
+          id: 'cloud-dingtalk-account-duplicate',
+          kind: 'request',
+          name: 'runtime.connections.catalog',
+          where: cloudCatalogWhere,
+          hold: false,
+        })
         await control.command('clickWhenEnabled', testId('stand-in-add-dingtalk-connection'), {
           timeoutMs: uiTimeoutMs,
         })
+        await gates.wait('cloud-dingtalk-account-initial', undefined, uiTimeoutMs)
+        await control.command('clickWhenEnabled', testId('stand-in-connections-back'))
+        await control.command('clickWhenEnabled', testId('stand-in-add-dingtalk-connection'), {
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', testId('stand-in-connection-account-checking'), {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.equal(
+          await gates.read('cloud-dingtalk-account-duplicate'),
+          null,
+          'Reopening a cloud connection while its catalog check is in flight must reuse the in-flight query'
+        )
+        await gates.release('cloud-dingtalk-account-initial')
+        await gates.reset()
         await control.command('waitFor', testId('stand-in-dingtalk-authorization'), {
           visible: true,
           timeoutMs: uiTimeoutMs,

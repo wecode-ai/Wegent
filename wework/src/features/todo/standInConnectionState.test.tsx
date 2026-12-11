@@ -337,9 +337,8 @@ it('refreshes the catalog directory when returning to the list before an enable 
   }
 })
 
-it('deduplicates an in-flight account check on reload and aborts on unmount', async () => {
+it('reuses an in-flight cloud catalog query across quick exit/reopen and across reopened models', async () => {
   const pendingAccount = Promise.withResolvers<{ items: unknown[] }>()
-  const signals: Array<AbortSignal | undefined> = []
   let accountCalls = 0
   const provider = {
     id: 'sync-provider',
@@ -349,16 +348,77 @@ it('deduplicates an in-flight account check on reload and aborts on unmount', as
     dependencies: [],
   }
   const api = {
-    connectionProviders: vi.fn(
-      async (_deviceId: string, options?: { checkAccounts?: boolean; signal?: AbortSignal }) => {
-        if (options?.checkAccounts) {
-          accountCalls += 1
-          signals.push(options.signal)
-          return pendingAccount.promise
-        }
-        return { items: [provider] }
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { checkAccounts?: boolean }) => {
+      if (options?.checkAccounts) {
+        accountCalls += 1
+        return pendingAccount.promise
       }
-    ),
+      return { items: [provider] }
+    }),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'cloud-1',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const firstModel = createConnectionSettingsModel(input, false)
+  const stopFirst = firstModel.subscribe(() => {}, input)
+  try {
+    firstModel.setView(provider.id)
+    await waitFor(() => expect(accountCalls).toBe(1))
+    // Quickly exit back to the list and reopen the same provider while the query is still in flight.
+    firstModel.setView(null)
+    firstModel.setView(provider.id)
+    await waitFor(() => expect(firstModel.getSnapshot().accountLoading).toBe(true))
+    expect(accountCalls).toBe(1)
+
+    // Even closing the entire drawer (destroying the model) and reopening must reuse the same query.
+    stopFirst()
+    const secondModel = createConnectionSettingsModel(input, false)
+    const stopSecond = secondModel.subscribe(() => {}, input)
+    try {
+      secondModel.setView(provider.id)
+      await waitFor(() => expect(secondModel.getSnapshot().accountLoading).toBe(true))
+      expect(accountCalls).toBe(1)
+
+      pendingAccount.resolve({
+        items: [{ ...provider, availability: { status: 'ready' } }],
+      })
+      await waitFor(() =>
+        expect(secondModel.getSnapshot().provider?.availability.status).toBe('ready')
+      )
+      expect(accountCalls).toBe(1)
+    } finally {
+      stopSecond()
+    }
+  } finally {
+    pendingAccount.resolve({ items: [] })
+    stopFirst()
+  }
+})
+
+it('reuses the still-running catalog query on retry after the 15s frontend timeout', async () => {
+  vi.useFakeTimers()
+  const pendingAccount = Promise.withResolvers<{ items: unknown[] }>()
+  let accountCalls = 0
+  const provider = {
+    id: 'slow-provider',
+    displayName: 'Slow provider',
+    resourceKinds: ['group'],
+    availability: { status: 'unchecked' },
+    dependencies: [],
+  }
+  const api = {
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { checkAccounts?: boolean }) => {
+      if (options?.checkAccounts) {
+        accountCalls += 1
+        return pendingAccount.promise
+      }
+      return { items: [provider] }
+    }),
   } as unknown as StandInExecutorApi
   const input = {
     api,
@@ -372,28 +432,30 @@ it('deduplicates an in-flight account check on reload and aborts on unmount', as
   const stop = model.subscribe(() => {}, input)
   try {
     model.setView(provider.id)
-    await waitFor(() => expect(accountCalls).toBe(1))
-    expect(signals[0]?.aborted).toBe(false)
-    const reloadPromise = model.reload()
+    await vi.waitFor(() => expect(accountCalls).toBe(1))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(model.getSnapshot().error).toBeTruthy()
+
+    const retry = model.reload()
     expect(accountCalls).toBe(1)
-    expect(signals[0]?.aborted).toBe(false)
     pendingAccount.resolve({
       items: [{ ...provider, availability: { status: 'ready' } }],
     })
-    await reloadPromise
+    await retry
     expect(model.getSnapshot().provider?.availability.status).toBe('ready')
+    expect(accountCalls).toBe(1)
   } finally {
     pendingAccount.resolve({ items: [] })
     stop()
+    vi.useRealTimers()
   }
 })
 
-it('aborts a stale directory query and fetches fresh state after enabling a plugin', async () => {
+it('invalidates a stale in-flight directory query and fetches fresh state after enabling a plugin', async () => {
   const staleDirectory = Promise.withResolvers<{ items: unknown[] }>()
   const pendingEnable = Promise.withResolvers<unknown>()
   let enabled = false
   let deviceCatalogCalls = 0
-  const deviceSignals: Array<AbortSignal | undefined> = []
   const makeProvider = () => ({
     id: '@wegent/dsh-connection-runtime/email',
     packageName: '@wegent/dsh-connection-runtime',
@@ -404,14 +466,10 @@ it('aborts a stale directory query and fetches fresh state after enabling a plug
   })
   const api = {
     connectionProviders: vi.fn(
-      async (
-        _deviceId: string,
-        options?: { catalogSource?: string; providerId?: string; signal?: AbortSignal }
-      ) => {
+      async (_deviceId: string, options?: { catalogSource?: string; providerId?: string }) => {
         if (options?.catalogSource === 'account') return { items: [] }
         if (!options?.providerId) {
           deviceCatalogCalls += 1
-          deviceSignals.push(options?.signal)
           if (deviceCatalogCalls === 2) return staleDirectory.promise
         }
         return { items: [makeProvider()] }
@@ -442,42 +500,23 @@ it('aborts a stale directory query and fetches fresh state after enabling a plug
     const attempt = model.enablePlugin(provider)
     model.setView(null)
     await waitFor(() => expect(deviceCatalogCalls).toBe(2))
-    expect(deviceSignals[1]?.aborted).toBe(false)
 
     pendingEnable.resolve(undefined)
     await attempt
 
-    expect(deviceSignals[1]?.aborted).toBe(true)
     await waitFor(() => expect(deviceCatalogCalls).toBe(3))
     await waitFor(() => expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready'))
+    // Late settlement of the stale pre-mutation query must not overwrite the fresh state.
+    staleDirectory.resolve({
+      items: [{ ...makeProvider(), availability: { status: 'plugin_disabled' } }],
+    })
+    await Promise.resolve()
+    expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready')
   } finally {
     staleDirectory.resolve({ items: [] })
     pendingEnable.resolve(undefined)
     stop()
   }
-})
-
-it('forwards abort signals through createStandInExecutorApi.connectionProviders', async () => {
-  const { createStandInExecutorApi } = await import('@/api/standIn')
-  const controller = new AbortController()
-  const transport = vi.fn().mockResolvedValue({ items: [] })
-  const api = createStandInExecutorApi(transport)
-
-  await api.connectionProviders('cloud-1', {
-    providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
-    checkAccounts: true,
-    signal: controller.signal,
-  })
-
-  expect(transport).toHaveBeenCalledExactlyOnceWith(
-    'runtime.connections.catalog',
-    {
-      providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
-      checkAccounts: true,
-    },
-    'cloud-1',
-    { signal: controller.signal }
-  )
 })
 
 it('renders inline enable and refresh actions for disabled and unavailable connection plugins', async () => {

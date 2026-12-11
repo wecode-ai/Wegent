@@ -212,27 +212,122 @@ test('times out hanging plugin activation and disposes late-mounted fibers so re
 
     await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
     assert.equal(disposedCount, 1)
-    releaseHungFiber()
-    await new Promise(resolve => setTimeout(resolve, 10))
-    assert.equal(disposedCount, 2)
 
     const retried = await activate('@test/mail')
     assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
     assert.equal(entries.has('@test/mail/inbox'), true)
+    assert.equal(attempt, 2)
+
+    // Late resolution of the timed-out fiber must dispose itself without poisoning attempt 2's entry.
+    releaseHungFiber()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(disposedCount, 2)
+
+    const idempotent = await activate('@test/mail')
+    assert.deepEqual(idempotent, { activated: true, providerIds: ['@test/mail/inbox'] })
+    assert.equal(attempt, 2)
   } finally {
     await rm(home, { recursive: true, force: true })
   }
 })
 
-test('bounds hanging fiber cleanup and evicts timed-out operations so retry succeeds', async () => {
+test('waits for an old instance to unregister before retrying so stale registrations cannot report false success', async () => {
   const { home, profileRoot } = await createProfileFixture()
   try {
     const entries = new Map()
     let attempt = 0
+    let releaseDispose
+    let publishCalls = 0
     const ctx = {
       weworkConnections: {
         register(id) {
-          entries.set(id, { id })
+          const entry = { id, attempt }
+          entries.set(id, entry)
+          return entry
+        },
+      },
+      plugin(mod) {
+        attempt += 1
+        const currentAttempt = attempt
+        const registered = []
+        const scopedCtx = {
+          weworkConnections: {
+            register(id) {
+              const entry = ctx.weworkConnections.register(id)
+              registered.push(entry)
+            },
+          },
+        }
+        const promise = Promise.resolve(mod.apply(scopedCtx))
+        return Object.assign(promise, {
+          dispose() {
+            if (currentAttempt === 1) {
+              return new Promise(resolve => {
+                releaseDispose = () => {
+                  for (const entry of registered) {
+                    if (entries.get(entry.id) === entry) entries.delete(entry.id)
+                  }
+                  resolve()
+                }
+              })
+            }
+            for (const entry of registered) {
+              if (entries.get(entry.id) === entry) entries.delete(entry.id)
+            }
+          },
+        })
+      },
+    }
+    const activate = createInstalledPluginActivator({
+      ctx,
+      profileRoot,
+      registry: { entries },
+      parseConnections,
+      publishHost: async () => {
+        publishCalls += 1
+        if (publishCalls === 1) return new Promise(() => {})
+      },
+      activationTimeoutMs: 40,
+      cleanupTimeoutMs: 15,
+    })
+
+    await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
+    // Old instance's registration is still in the registry while its async dispose() is running.
+    assert.equal(entries.get('@test/mail/inbox')?.attempt, 1)
+
+    let retrySettled = false
+    const retryPromise = activate('@test/mail').then(value => {
+      retrySettled = true
+      return value
+    })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(
+      retrySettled,
+      false,
+      'Retry must not report success while the old instance is still disposing'
+    )
+    assert.equal(attempt, 1, 'Retry must not mount a second fiber while cleanup is in progress')
+
+    releaseDispose()
+    const retried = await retryPromise
+    assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
+    assert.equal(attempt, 2)
+    assert.equal(entries.get('@test/mail/inbox')?.attempt, 2)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('bounds hanging fiber cleanup, blocks retries until cleanup completes, and recovers afterward', async () => {
+  const { home, profileRoot } = await createProfileFixture()
+  try {
+    const entries = new Map()
+    let attempt = 0
+    let releaseDispose
+    const ctx = {
+      weworkConnections: {
+        register(id) {
+          entries.set(id, { id, attempt })
         },
       },
       plugin(mod) {
@@ -241,7 +336,9 @@ test('bounds hanging fiber cleanup and evicts timed-out operations so retry succ
           const hung = new Promise(() => {})
           return Object.assign(hung, {
             dispose() {
-              return new Promise(() => {})
+              return new Promise(resolve => {
+                releaseDispose = resolve
+              })
             },
           })
         }
@@ -256,17 +353,64 @@ test('bounds hanging fiber cleanup and evicts timed-out operations so retry succ
       parseConnections,
       publishHost: async () => {},
       activationTimeoutMs: 25,
-      cleanupTimeoutMs: 25,
+      cleanupTimeoutMs: 20,
     })
 
     const startedAt = performance.now()
     await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
     assert.ok(performance.now() - startedAt < 500, 'Hanging cleanup must be bounded')
 
+    // While cleanup is still hung, a retry must fail cleanly instead of mounting a duplicate fiber.
+    await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
+    assert.equal(attempt, 1)
+
+    releaseDispose()
     const retried = await activate('@test/mail')
     assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
     assert.equal(attempt, 2)
-    assert.equal(entries.has('@test/mail/inbox'), true)
+    assert.equal(entries.get('@test/mail/inbox')?.attempt, 2)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('ignores stale registrations left behind when a failed fiber dispose does not unregister them', async () => {
+  const { home, profileRoot } = await createProfileFixture()
+  try {
+    const entries = new Map()
+    let attempt = 0
+    let publishCalls = 0
+    const ctx = {
+      weworkConnections: {
+        register(id) {
+          entries.set(id, { id, attempt })
+        },
+      },
+      plugin(mod) {
+        attempt += 1
+        const promise = Promise.resolve(mod.apply(ctx))
+        // Simulate a broken dispose() on attempt 1 that forgets to remove its registry entry.
+        return Object.assign(promise, { dispose: () => {} })
+      },
+    }
+    const activate = createInstalledPluginActivator({
+      ctx,
+      profileRoot,
+      registry: { entries },
+      parseConnections,
+      publishHost: async () => {
+        publishCalls += 1
+        if (publishCalls === 1) throw new Error('host publish failed')
+      },
+    })
+
+    await assert.rejects(() => activate('@test/mail'), { message: 'host publish failed' })
+    assert.equal(entries.get('@test/mail/inbox')?.attempt, 1)
+
+    const retried = await activate('@test/mail')
+    assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
+    assert.equal(attempt, 2)
+    assert.equal(entries.get('@test/mail/inbox')?.attempt, 2)
   } finally {
     await rm(home, { recursive: true, force: true })
   }

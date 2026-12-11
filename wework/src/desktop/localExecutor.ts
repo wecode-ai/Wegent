@@ -885,15 +885,15 @@ export function requestLocalExecutor<T = unknown>(
       : request
     return delivery.catch((cause: unknown) => {
       const signal = requestOptions?.signal
-      const cancelledRead =
-        (method === 'runtime.tasks.transcript' || method === 'runtime.connections.catalog') &&
+      const cancelledTranscriptRead =
+        method === 'runtime.tasks.transcript' &&
         signal?.aborted &&
         (cause === signal.reason ||
           (typeof cause === 'object' &&
             cause !== null &&
             'name' in cause &&
             cause.name === 'AbortError'))
-      if (!cancelledRead && isExecutorTransportFailure(cause)) {
+      if (!cancelledTranscriptRead && isExecutorTransportFailure(cause)) {
         bundledPluginUpdateEpoch += 1
         bundledPluginUpdateTasks.clear()
         bundledPluginUpdates.clear()

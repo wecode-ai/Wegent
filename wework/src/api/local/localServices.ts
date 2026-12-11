@@ -4613,8 +4613,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     },
     runtimeWorkApi,
     standInApi: createStandInExecutorApi(
-      (method, payload, deviceId, options) =>
-        options ? request(method, payload, deviceId, options) : request(method, payload),
+      (method, payload) => request(method, payload),
       deps.connectionDependencyPlugins,
       {
         enableConnectionPlugin: async (_deviceId, _providerId, packageName) => {

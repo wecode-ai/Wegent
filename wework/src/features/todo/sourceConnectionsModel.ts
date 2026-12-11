@@ -6,7 +6,7 @@ import {
 import type { StandInExecutorApi, ConnectionProviderDescriptor } from '@/api/standIn'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { ConnectionScopeRule } from './ConnectionScopeFields'
-import { providerPackageName } from './standInConnectionSettingsModel'
+import { invalidateDeviceCatalog, providerPackageName } from './standInConnectionSettingsModel'
 export type SourceConnection = Pick<
   StandInSourceConnection,
   | 'id'
@@ -268,6 +268,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
           })
         }
         await ownerApi.enableConnectionPlugin(ownerLocalDeviceId, ownerProviderId, packageName)
+        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
         if (!listeners.size) return
         localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
         if (!listeners.size) return
@@ -277,6 +278,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         .map(dependency => dependency.alias)
       if (missing.length) {
         await ownerApi.installConnectionDependencies(ownerLocalDeviceId, ownerProviderId, missing)
+        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
         if (!listeners.size) return
         localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
         if (!listeners.size) return
@@ -293,6 +295,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
           ownerProviderId,
           disabledDependencies
         )
+        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
         if (!listeners.size) return
         localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
         if (!listeners.size) return

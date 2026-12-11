@@ -1,7 +1,6 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { StandInRole } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
-import { raceWithTimeout } from '@/lib/promise-timeout'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import { dequal } from 'dequal'
 import { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
@@ -111,6 +110,123 @@ export function rebaseConnectionDraft<T extends ConnectionConfiguration>(
 export type PendingConnectionOperation = 'installing' | 'enabling'
 
 const EMPTY_PENDING_OPERATIONS: ReadonlyMap<string, PendingConnectionOperation> = new Map()
+const CATALOG_TIMEOUT_MS = 15_000
+
+interface InFlightCatalogQuery {
+  promise: Promise<{ items: ConnectionProviderDescriptor[] }>
+  epoch: number
+}
+
+interface SharedCatalogState {
+  inFlightByDevice: Map<string, Map<string, InFlightCatalogQuery>>
+  mutationEpochs: Map<string, number>
+}
+
+const sharedCatalogStates = new WeakMap<StandInExecutorApi, SharedCatalogState>()
+
+function getSharedCatalogState(api: StandInExecutorApi): SharedCatalogState {
+  let state = sharedCatalogStates.get(api)
+  if (!state) {
+    state = { inFlightByDevice: new Map(), mutationEpochs: new Map() }
+    sharedCatalogStates.set(api, state)
+  }
+  return state
+}
+
+export function invalidateDeviceCatalog(api: StandInExecutorApi, deviceId: string) {
+  const state = getSharedCatalogState(api)
+  state.mutationEpochs.set(deviceId, (state.mutationEpochs.get(deviceId) ?? 0) + 1)
+  state.inFlightByDevice.delete(deviceId)
+}
+
+function getOrStartCatalogQuery(
+  api: StandInExecutorApi,
+  deviceId: string,
+  options: {
+    providerId?: string
+    catalogSource: 'device' | 'account' | 'temporary'
+    checkAccounts: boolean
+  }
+): Promise<{ items: ConnectionProviderDescriptor[] }> {
+  const state = getSharedCatalogState(api)
+  const epoch = state.mutationEpochs.get(deviceId) ?? 0
+  const key = JSON.stringify([options.catalogSource, options.providerId, options.checkAccounts])
+  let deviceQueries = state.inFlightByDevice.get(deviceId)
+  const existing = deviceQueries?.get(key)
+  if (existing && existing.epoch === epoch) return existing.promise
+  if (!deviceQueries) {
+    deviceQueries = new Map()
+    state.inFlightByDevice.set(deviceId, deviceQueries)
+  }
+  const promise = api.connectionProviders(deviceId, options)
+  const entry: InFlightCatalogQuery = { promise, epoch }
+  const owningDeviceQueries = deviceQueries
+  owningDeviceQueries.set(key, entry)
+  const clear = () => {
+    if (owningDeviceQueries.get(key) !== entry) return
+    owningDeviceQueries.delete(key)
+    if (
+      owningDeviceQueries.size === 0 &&
+      state.inFlightByDevice.get(deviceId) === owningDeviceQueries
+    ) {
+      state.inFlightByDevice.delete(deviceId)
+    }
+  }
+  void promise.then(clear, clear)
+  return promise
+}
+
+function awaitWithSignalAndTimeout<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timeoutMs: number
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : Object.assign(new Error('App catalog aborted'), { name: 'AbortError' })
+    )
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : Object.assign(new Error('App catalog aborted'), { name: 'AbortError' })
+      )
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' }))
+    }, timeoutMs)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+    )
+  })
+}
 
 export function providerPackageName(provider: ConnectionProviderDescriptor): string | undefined {
   if (provider.packageName?.trim()) return provider.packageName.trim()
@@ -163,7 +279,6 @@ export function createConnectionSettingsModel(
     if (deviceMap.size === 0) pendingOperationsByDevice.delete(deviceId)
   }
   let mutationError: string | null = null
-  let catalogMutationEpoch = 0
   const listeners = new Set<() => void>()
   const internalWaiters = new Set<() => void>()
   const catalogSources = ['device', 'account'] as const
@@ -174,18 +289,7 @@ export function createConnectionSettingsModel(
     providerId?: string,
     checkAccounts = false
   ) {
-    let inFlight: {
-      promise: Promise<ConnectionProviderDescriptor[]>
-      controller: AbortController
-      epoch: number
-    } | null = null
-    const abortInFlight = () => {
-      const current = inFlight
-      if (!current) return
-      inFlight = null
-      current.controller.abort()
-    }
-    const resource = createAsyncResource(
+    return createAsyncResource(
       JSON.stringify([
         'connection-providers',
         owner.deviceId,
@@ -196,58 +300,26 @@ export function createConnectionSettingsModel(
       ]),
       async signal => {
         if (!owner.api) return []
-        const epoch = catalogMutationEpoch
-        if (inFlight && (inFlight.epoch !== epoch || inFlight.controller.signal.aborted)) {
-          abortInFlight()
-        }
-        const active =
-          inFlight ??
-          (() => {
-            const controller = new AbortController()
-            const promise = owner.api
-              .connectionProviders(owner.deviceId, {
-                providerId,
-                catalogSource,
-                checkAccounts,
-                signal: controller.signal,
-              })
-              .then(result =>
-                result.items.map(item => ({ ...item, ...item.locales?.[owner.locale] }))
-              )
-            const entry = { promise, controller, epoch }
-            inFlight = entry
-            const clearInFlight = () => {
-              if (inFlight === entry) inFlight = null
-            }
-            void promise.then(clearInFlight, clearInFlight)
-            return entry
-          })()
-        const onAbort = () => {
-          if (!resource.hasSubscribers() || active.epoch !== catalogMutationEpoch) {
-            if (inFlight === active) inFlight = null
-            active.controller.abort()
-          }
-        }
-        if (signal.aborted) onAbort()
-        else signal.addEventListener('abort', onAbort, { once: true })
         try {
-          return await raceWithTimeout(active.promise, 15_000, () => {
-            if (inFlight === active) inFlight = null
-            active.controller.abort()
-            return Object.assign(new Error('App catalog timed out'), {
-              code: 'app_catalog_timeout',
-            })
-          })
+          const result = await awaitWithSignalAndTimeout(
+            getOrStartCatalogQuery(owner.api, owner.deviceId, {
+              providerId,
+              catalogSource,
+              checkAccounts,
+            }),
+            signal,
+            CATALOG_TIMEOUT_MS
+          )
+          return result.items.map(item => ({ ...item, ...item.locales?.[owner.locale] }))
         } catch (cause) {
-          reportStandInError('load_connection_catalog', cause, owner.deviceId)
+          if (!signal.aborted) {
+            reportStandInError('load_connection_catalog', cause, owner.deviceId)
+          }
           throw cause
-        } finally {
-          signal.removeEventListener('abort', onAbort)
         }
       },
       { refreshOnSubscribe: true }
     )
-    return Object.assign(resource, { invalidate: abortInFlight })
   }
   const createDirectories = (owner: ConnectionSettingsInput) =>
     catalogSources.map(source => ({ source, query: createCatalog(owner, source) }))
@@ -522,14 +594,12 @@ export function createConnectionSettingsModel(
     publish()
     try {
       await action(owner.api, owner.deviceId)
+      invalidateDeviceCatalog(owner.api, owner.deviceId)
       if (sameOwner()) {
-        catalogMutationEpoch += 1
-        const deviceDirectory = directories.find(({ source }) => source === 'device')?.query
-        deviceDirectory?.invalidate()
         if (view === item.id) {
           observeAccount()
         } else if (!view) {
-          void deviceDirectory?.reload()
+          void directories.find(({ source }) => source === 'device')?.query.reload()
         }
       }
     } catch (cause) {

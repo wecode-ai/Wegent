@@ -736,25 +736,4 @@ describe("createCloudRuntimeIpcClient", () => {
     expect(ensureConnected).not.toHaveBeenCalled();
     expect(socket.emit).not.toHaveBeenCalled();
   });
-
-  it("cancels an in-flight request when the caller aborts its signal", async () => {
-    const controller = new AbortController();
-    socket.emit.mockImplementation(() => {});
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
-    const pending = client.request(
-      "runtime.connections.catalog",
-      { providerId: "dingtalk" },
-      "cloud-device",
-      15_000,
-      controller.signal,
-    );
-    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1));
-    controller.abort();
-    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-    client.dispose();
-  });
 });
