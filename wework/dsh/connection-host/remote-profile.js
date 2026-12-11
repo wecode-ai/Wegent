@@ -180,6 +180,7 @@ export async function prepareRemoteConnectionProfile({
       USERPROFILE: ownerHome,
       DSH_HOME: dshHome,
       WEWORK_CONNECTION_OWNER_ID: String(ownerId),
+      WEWORK_CONNECTION_RUNTIME_ROOT: resolve(runtimeRoot),
       DSH_TELEMETRY_DISABLED: '1',
     },
   }

@@ -413,6 +413,18 @@ test('the DSH host collects through the registered provider and commits with one
       2,
       'A running owner service must reject another account before reading its lease'
     )
+    for (const emailInput of [{ action: 'list' }, { action: 'list', expectedOwnerId: 8 }]) {
+      const deniedEmail = await fetch(`http://127.0.0.1:${server.address().port}${BASE_PATH}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${host.token}` },
+        body: JSON.stringify({
+          method: 'manageEmailAccounts',
+          providerId: '@wegent/dsh-connection-runtime/email',
+          input: emailInput,
+        }),
+      })
+      assert.equal((await deniedEmail.json()).error.code, 'observation_owner_changed')
+    }
   } finally {
     for (const dispose of cleanups.reverse()) dispose()
     ExecutorRuntimeClient.fromEnvironment = original

@@ -209,7 +209,7 @@ export async function apply(ctx) {
       kind: 'exact',
       path: BASE_PATH,
       handler: (req, res) =>
-        handleConnectionRpc(req, res, token, async (body, signal) => {
+        handleConnectionRpc(req, res, token, async (body, signal, rpcMeta) => {
           const { scope, providerId } = body
           const catalogSource = body.method === 'catalog' ? body.input?.catalogSource : undefined
           const scopedTemporary =
@@ -477,6 +477,37 @@ export async function apply(ctx) {
               collect,
               { expectedOwnerId: body.input.expectedOwnerId }
             )
+          }
+          if (body.method === 'manageEmailAccounts') {
+            if (body.providerId !== '@wegent/dsh-connection-runtime/email')
+              throw new ConnectionError(
+                'invalid_connection',
+                'Email account management is unsupported'
+              )
+            if (
+              boundOwner !== undefined &&
+              (!Number.isSafeInteger(body.input?.expectedOwnerId) ||
+                body.input.expectedOwnerId !== boundOwner)
+            )
+              throw new ConnectionError(
+                'observation_owner_changed',
+                'Connection service belongs to another account'
+              )
+            const entry = registry.entries.get(body.providerId)
+            if (typeof entry?.implementation?.manageAccounts !== 'function')
+              throw new ConnectionError('connection_unavailable', 'Connection is not active')
+            const callerTimeoutMs =
+              typeof body.timeoutMs === 'number' &&
+              Number.isFinite(body.timeoutMs) &&
+              body.timeoutMs > 0
+                ? body.timeoutMs
+                : 60_000
+            const safetyMarginMs = Math.min(2_000, Math.floor(callerTimeoutMs / 4))
+            const deadlineAt = Math.min(
+              rpcMeta?.deadlineAt ?? Infinity,
+              performance.now() + Math.max(1, callerTimeoutMs - safetyMarginMs)
+            )
+            return entry.implementation.manageAccounts(body.input ?? {}, signal, { deadlineAt })
           }
           if (body.method === 'collectObservation')
             return collect(body.providerId, body.input ?? {}, signal)

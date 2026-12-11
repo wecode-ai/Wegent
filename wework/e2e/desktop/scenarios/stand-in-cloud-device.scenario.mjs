@@ -9,6 +9,7 @@ import { readProfile, readConversationIssueState } from '../modules/stand-in-clo
 import { verifyProposalDeviceSwitchRecovery } from '../modules/stand-in-proposal-device-recovery.mjs'
 import { verifyCloudTeamConversation } from '../modules/cloud-team-conversation.mjs'
 import { createCloudDingTalkStory } from '../modules/stand-in-cloud-dingtalk-story.mjs'
+import { createCloudEmailLifecycle } from '../modules/stand-in-cloud-email.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import {
@@ -118,6 +119,13 @@ export function createDesktopScenario({
     remoteRpc,
     USER
   )
+  const cloudEmail = createCloudEmailLifecycle({
+    resultDir,
+    uiTimeoutMs,
+    workbenchReadyTimeoutMs,
+    modelResponseTimeoutMs,
+    userId: USER,
+  })
   let modelRequests = 0
   let roleQueueReachedModel = false
   let activeModelStory
@@ -680,7 +688,10 @@ export function createDesktopScenario({
     setCloudEnvironment(value) {
       cloud = value
     },
-    prepareRemoteEnvironment: support.prepareEnvironment,
+    async prepareRemoteEnvironment(environment) {
+      await support.prepareEnvironment?.(environment)
+      await cloudEmail.prepareEnvironment(environment)
+    },
     async prepareApp(context) {
       electronUserDataDir = context.appEnvironment.WEWORK_USER_DATA_DIR
       return peerClient.prepareApp(context)
@@ -688,6 +699,7 @@ export function createDesktopScenario({
     async cleanup() {
       for (const { response } of heldTurns.values()) response.end()
       remoteClient.disconnect()
+      await cloudEmail.cleanup()
       await peerClient.cleanup()
       await faultProxy?.stop()
     },
@@ -1133,6 +1145,11 @@ export function createDesktopScenario({
         'Stopping work with a cloud definition must preserve the source memory'
       )
       await restorePrimaryComposerDevice(control, CLOUD_DEVICE_ID)
+      const cloudEmailEvidence = await cloudEmail.verify(control, {
+        cloud,
+        remoteClient,
+        localRpc,
+      })
       await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
       const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')
@@ -1530,6 +1547,7 @@ export function createDesktopScenario({
           renamedOwnerRetained: true,
           notificationUserMismatchGuarded: true,
           conversationalDeviceSwitchVerified: true,
+          cloudEmailEvidence,
           retirementRecoveryEvidence,
         })
       )

@@ -100,6 +100,7 @@ pub(super) fn stand_in_device_method(method: &str) -> bool {
             | "runtime.connections.catalog"
             | "runtime.connections.readiness"
             | "runtime.connections.resources"
+            | "runtime.connections.email.accounts"
             | "runtime.connections.dependencies.install"
             | "runtime.connections.git.authTarget"
             | "runtime.local_connector_auth.start"
@@ -251,6 +252,7 @@ mod tests {
             "runtime.connections.catalog",
             "runtime.connections.readiness",
             "runtime.connections.resources",
+            "runtime.connections.email.accounts",
             "runtime.connections.dependencies.install",
             "runtime.connections.git.authTarget",
             "runtime.local_connector_auth.start",

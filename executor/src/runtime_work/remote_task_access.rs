@@ -108,6 +108,7 @@ pub(crate) fn stand_in_device_method(method: &str) -> bool {
             | "runtime.connections.catalog"
             | "runtime.connections.readiness"
             | "runtime.connections.resources"
+            | "runtime.connections.email.accounts"
             | "runtime.connections.dependencies.install"
             | "runtime.connections.git.authTarget"
             | "runtime.local_connector_auth.start"
@@ -250,6 +251,7 @@ mod tests {
             "runtime.stand_in.personal.lifecycle",
             "runtime.connections.catalog",
             "runtime.connections.resources",
+            "runtime.connections.email.accounts",
             "runtime.automations.create",
             "runtime.automation_runs.list",
         ] {
