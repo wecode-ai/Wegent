@@ -13,7 +13,7 @@ export function ExperimentalBadge({ className, testId }: ExperimentalBadgeProps)
     <span
       data-testid={testId}
       className={cn(
-        'inline-flex shrink-0 items-center rounded-full border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-xs font-medium leading-none text-primary',
+        'inline-flex shrink-0 select-none items-center rounded-full border border-primary/25 bg-primary/10 px-1.5 py-0.5 text-xs font-medium leading-none text-primary',
         className
       )}
     >
