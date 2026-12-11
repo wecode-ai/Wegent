@@ -169,6 +169,25 @@ describe('DSH executor transport', () => {
     expect(readRuntimeTransportGate('production-read')).toBeNull()
   })
 
+  test('prioritizes interactive transcript reads and their configuration above catalogs', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      Response.json({ ok: true, result: true })
+    )
+    vi.stubGlobal('fetch', fetch)
+    const { requestDshExecutor } = await import('./executorTransport')
+
+    await requestDshExecutor('runtime.codex.runtime_config.update')
+    await requestDshExecutor('runtime.tasks.transcript')
+    await requestDshExecutor('runtime.codex.models.list')
+    await requestDshExecutor('runtime.runner.catalog')
+    expect(fetch.mock.calls.map(([, init]) => init?.priority)).toEqual([
+      'high',
+      'high',
+      'low',
+      'low',
+    ])
+  })
+
   test('preserves structured executor errors', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     vi.stubGlobal(

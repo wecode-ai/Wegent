@@ -1089,15 +1089,11 @@ export function useReadableScrollRequest(
     enabled = true,
     ready = true,
     contentVersion,
-    matchAttribute,
-    matchValue,
     occlusionSelector,
   }: {
     enabled?: boolean;
     ready?: boolean;
     contentVersion?: unknown;
-    matchAttribute?: string;
-    matchValue?: string;
     occlusionSelector?: string;
   } = {},
 ): { request: unknown; locatedAt: number } | null {
@@ -1124,7 +1120,7 @@ export function useReadableScrollRequest(
     if (memory.current.position.cancelled) return;
     return observeReadableScrollRequest(
       node,
-      { selector, matchAttribute, matchValue, occlusionSelector, ready },
+      { selector, occlusionSelector, ready },
       memory.current.position,
       () => setReceipt({ request, locatedAt: Date.now() }),
     );
@@ -1135,8 +1131,6 @@ export function useReadableScrollRequest(
     enabled,
     ready,
     contentVersion,
-    matchAttribute,
-    matchValue,
     occlusionSelector,
   ]);
   return receipt;

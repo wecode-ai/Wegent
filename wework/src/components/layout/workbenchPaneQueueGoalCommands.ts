@@ -310,7 +310,7 @@ export function createPaneQueueGoalCommands(sessionOwner: PaneCommandContext) {
     const { send, setError } = sessionOwner.commands
 
     if (!currentRuntimeTask) {
-      setError('当前对话还没有可压缩的 Codex 线程')
+      setError(i18n.t('workbench.compact_context_not_ready'))
       return false
     }
     const currentTaskIsBusy =

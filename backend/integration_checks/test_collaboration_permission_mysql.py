@@ -52,7 +52,10 @@ async def test_transcript_continuation_observes_committed_permission_changes(
     from app.schemas.runtime_work import RuntimeTranscriptRequest
     from app.services import runtime_work_service
     from app.services.project_chat.session_access import resolve_project_transcript
-    from tests.services.test_project_comment_execution import create_scenario
+    from tests.services.test_project_comment_execution import (
+        create_scenario,
+        move_transcript_to_project_member,
+    )
     from tests.services.test_runtime_transcript_transport import (
         packed_transcript_chunks,
     )
@@ -76,7 +79,7 @@ async def test_transcript_continuation_observes_committed_permission_changes(
             setup.commit()
             scenario = create_scenario(setup, member, owner, monkeypatch)
             scenario.issue.created_by_user_id = owner.id
-            setup.commit()
+            move_transcript_to_project_member(scenario)
             request = RuntimeTranscriptRequest(
                 deviceId="admin-cloud",
                 taskId="original-session",
@@ -99,7 +102,8 @@ async def test_transcript_continuation_observes_committed_permission_changes(
             initial_transaction = caller.get_transaction()
             assert initial_transaction is not None
 
-            async def revoke_after_first_packet(**_values: Any) -> dict[str, Any]:
+            async def revoke_after_first_packet(**values: Any) -> dict[str, Any]:
+                assert values["user_id"] == caller_id
                 if scenario.rpc.await_count > 1:
                     return packets[scenario.rpc.await_count - 1]
                 with Session(engine) as writer:

@@ -3,9 +3,35 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { backup, DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
 import { replayProjectState, type ProjectStateProjector } from './workbench-project-state.js'
+import {
+  exportDevelopmentRuntimeWork,
+  migratedRuntimeWorkDatabase,
+  stageDevelopmentRuntimeWork,
+} from './runtime-work-storage-upgrade.js'
 
 export const HISTORY_MARKER = 'migrations/legacy-development-history-v1.json'
 const JOURNAL = '.development-history-publication.json'
+export const PROJECT_STATE = join('runtime-work', 'project-state.json')
+export const LEGACY_PROJECT_STATE = join('codex', '.codex-global-state.json')
+export const LEGACY_PROJECT_OPLOG = join('runtime-work', '.codex-global-state.oplog.jsonl')
+const PROJECT_KEYS = new Set([
+  'electron-saved-workspace-roots',
+  'electron-workspace-root-labels',
+  'local-projects',
+  'project-writable-roots',
+  'project-appearances',
+  'project-order',
+  'active-workspace-roots',
+  'active-remote-project-id',
+  'selected-remote-host-id',
+  'pinned-project-ids',
+  'pinned-thread-ids',
+  'sidebar-project-thread-orders',
+  'thread-project-assignments',
+  'remote-projects',
+  'projectless-thread-ids',
+  'thread-workspace-root-hints',
+])
 
 async function stat(path: string) {
   try {
@@ -55,6 +81,23 @@ async function readObject(path: string) {
     return object(JSON.parse(await fs.readFile(path, 'utf8')))
   } catch {
     throw new Error(`Invalid development history JSON: ${path}`)
+  }
+}
+
+export function projectFields(state: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(state).filter(([key]) => PROJECT_KEYS.has(key)))
+}
+
+export async function readDevelopmentProjectHistory(home: string) {
+  const current = await safePath(home, PROJECT_STATE)
+  if (await fileIdentity(current)) {
+    return { state: await readObject(current), operations: '' }
+  }
+  const legacy = await safePath(home, LEGACY_PROJECT_STATE)
+  const log = await safePath(home, LEGACY_PROJECT_OPLOG)
+  return {
+    state: (await fileIdentity(legacy)) ? projectFields(await readObject(legacy)) : null,
+    operations: (await fileIdentity(log)) ? await fs.readFile(log, 'utf8') : '',
   }
 }
 
@@ -162,12 +205,60 @@ async function mergeDatabase(incomingPath: string, currentPath: string, tables: 
   await fs.rename(mergedPath, incomingPath)
 }
 
+async function mergeDevelopmentRuntimeHistory(
+  stage: string,
+  target: string,
+  executorPath?: string
+) {
+  const suffix = 'runtime-work/index.json'
+  const incomingPath = join(stage, suffix)
+  if (!(await fileIdentity(incomingPath))) return
+  const currentPath = await safePath(target, suffix)
+  const runtimeDatabase = await migratedRuntimeWorkDatabase(target)
+  if (!runtimeDatabase && !(await fileIdentity(currentPath))) return
+  if (runtimeDatabase && !executorPath)
+    throw new Error('Runtime history merge requires the selected executor')
+  const current =
+    runtimeDatabase && executorPath
+      ? await exportDevelopmentRuntimeWork(
+          executorPath,
+          target,
+          join(stage, '.runtime-target.json')
+        )
+      : await readObject(currentPath)
+  const incoming = await readObject(incomingPath)
+  if (current.version !== 1 || incoming.version !== 1)
+    throw new Error('Unsupported development runtime history format')
+  const tasks = mergeRecords(incoming.tasks, current.tasks)
+  const deleted = mergeRecords(
+    incoming.deleted_archived_task_ids,
+    current.deleted_archived_task_ids
+  )
+  if (Object.keys(deleted).some(id => Object.hasOwn(tasks, id)))
+    throw new Error(
+      'Development history conflicts with a deleted task; existing data was not changed'
+    )
+  const merged = {
+    ...incoming,
+    ...current,
+    tasks,
+    workspaces: mergeRecords(incoming.workspaces, current.workspaces),
+    deleted_archived_task_ids: deleted,
+  }
+  await fs.writeFile(incomingPath, JSON.stringify(merged), { mode: 0o600 })
+  if (runtimeDatabase && executorPath) {
+    await fs.mkdir(join(stage, 'data'), { recursive: true, mode: 0o700 })
+    await stageDevelopmentRuntimeWork(executorPath, runtimeDatabase, stage)
+  }
+}
+
 export async function mergeDevelopmentHistory(
   stage: string,
   target: string,
   tables: Set<string>,
   historyTables: Set<string>,
-  projectState?: ProjectStateProjector
+  projectState?: ProjectStateProjector,
+  executorPath?: string
 ): Promise<void> {
   for (const [suffix, selected] of [
     ['codex/state_5.sqlite', tables],
@@ -177,51 +268,17 @@ export async function mergeDevelopmentHistory(
     if ((await fileIdentity(current)) && (await stat(join(stage, suffix))))
       await mergeDatabase(join(stage, suffix), current, selected)
   }
-  for (const suffix of ['runtime-work/index.json', 'codex/.codex-global-state.json']) {
-    const currentPath = await safePath(target, suffix)
-    const incomingPath = join(stage, suffix)
-    const hasCurrent = !!(await fileIdentity(currentPath))
-    const hasIncoming = !!(await stat(incomingPath))
-    if (suffix === 'runtime-work/index.json' && (!hasCurrent || !hasIncoming)) continue
-    const current = hasCurrent ? await readObject(currentPath) : {}
-    const incoming = hasIncoming ? await readObject(incomingPath) : {}
-    let merged: unknown
-    if (suffix === 'runtime-work/index.json') {
-      if (current.version !== 1 || incoming.version !== 1)
-        throw new Error('Unsupported development runtime history format')
-      const tasks = mergeRecords(incoming.tasks, current.tasks)
-      const deleted = mergeRecords(
-        incoming.deleted_archived_task_ids,
-        current.deleted_archived_task_ids
-      )
-      if (Object.keys(deleted).some(id => Object.hasOwn(tasks, id)))
-        throw new Error(
-          'Development history conflicts with a deleted task; existing data was not changed'
-        )
-      merged = {
-        ...incoming,
-        ...current,
-        tasks,
-        workspaces: mergeRecords(incoming.workspaces, current.workspaces),
-        deleted_archived_task_ids: deleted,
-      }
-    } else {
-      // Replay the new Home's operations last, so its removals/renames win over the import.
-      const oplog = 'runtime-work/.codex-global-state.oplog.jsonl'
-      const currentLog = await safePath(target, oplog)
-      const hasLog = !!(await fileIdentity(currentLog))
-      const operations = hasLog ? await fs.readFile(currentLog, 'utf8') : ''
-      if (!hasCurrent && !hasIncoming && !operations.trim()) continue
-      merged = await replayProjectState(
-        object(mergePreferences(incoming, current)),
-        operations,
-        projectState
-      )
-      if (hasLog) {
-        await fs.mkdir(join(stage, 'runtime-work'), { recursive: true, mode: 0o700 })
-        await fs.writeFile(join(stage, oplog), '', { mode: 0o600 })
-      }
-    }
+  await mergeDevelopmentRuntimeHistory(stage, target, executorPath)
+  const current = await readDevelopmentProjectHistory(target)
+  const incomingPath = join(stage, PROJECT_STATE)
+  const incoming = (await fileIdentity(incomingPath)) ? await readObject(incomingPath) : null
+  if (current.state || incoming || current.operations.trim()) {
+    // Apply pending legacy target operations after merging so a recorded removal still wins.
+    const merged = await replayProjectState(
+      object(mergePreferences(incoming ?? {}, current.state ?? {})),
+      current.operations,
+      projectState
+    )
     await fs.mkdir(dirname(incomingPath), { recursive: true, mode: 0o700 })
     await fs.writeFile(incomingPath, JSON.stringify(merged), { mode: 0o600 })
   }

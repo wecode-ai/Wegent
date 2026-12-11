@@ -115,6 +115,56 @@ pub(super) fn allows_ordinary_followup(link: &RuntimeTaskLink) -> bool {
         && !link.runtime_handle["origin"]["roleDelegation"].is_object()
 }
 
+pub(super) fn supports_ordinary_followup_runtime(link: &RuntimeTaskLink) -> bool {
+    if is_codex_runtime(&link.runtime) {
+        return true;
+    }
+    let handle = &link.runtime_handle;
+    let origin = &handle["origin"];
+    let request = &handle["executionRequest"];
+    let delegation = &request["standInDelegation"];
+    // Claude can broker native approvals on the ordinary local path. Saved
+    // task grants and connected-source continuations need a separate admission.
+    link.runtime == "claude_code"
+        && !link.has_platform_history()
+        && !super::super::stand_in_task_permissions::task_permission_state(link).1
+        && !matches!(
+            origin["type"].as_str(),
+            Some("connection_work" | "dingtalk_work" | "issue_dispatch" | "stand_in_schedule")
+        )
+        && origin["workId"].is_null()
+        && request["enable_tools"] != false
+        && ["runtime_permission_profile", "runtimePermissionProfile"]
+            .into_iter()
+            .all(|key| {
+                request
+                    .get(key)
+                    .is_none_or(|profile| profile == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE)
+            })
+        && request.get("standInSourceBindings").is_none()
+        && delegation["sourceMessageId"].is_null()
+        && delegation["readSources"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+}
+
+fn stand_in_orchestration_snapshot(link: &RuntimeTaskLink) -> RuntimeTaskLink {
+    let mut handle = json!({
+        "origin": link.runtime_handle["origin"],
+        "executionRequest": link.runtime_handle["executionRequest"],
+    });
+    for key in [
+        super::stand_in_task_permissions::TASK_PERMISSIONS,
+        "taskPermissionRevision",
+        "standInTaskPermissionsAccount",
+    ] {
+        if let Some(value) = link.runtime_handle.get(key) {
+            handle[key] = value.clone();
+        }
+    }
+    link.with_runtime_handle(handle)
+}
+
 pub(super) fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, AppIpcError> {
     args[field]
         .as_str()
@@ -131,6 +181,11 @@ pub(super) fn role_attempt_command(id: &str, attempt: u64) -> String {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn stand_in_orchestration_task(&self, task_id: &str) -> Option<RuntimeTaskLink> {
+        self.store
+            .read_task(task_id, stand_in_orchestration_snapshot)
+    }
+
     pub(super) fn register_stand_in_task_dispatcher(&self) {
         let handler = self.clone();
         stand_in_tasks::register(Arc::new(move |identity, name, args, caller_command| {
@@ -160,7 +215,18 @@ impl RuntimeWorkRpcHandler {
             .await
     }
 
-    pub(super) async fn stand_in_task_operation_from_command(
+    pub(super) fn stand_in_task_operation_from_command<'a>(
+        &'a self,
+        identity: StandInMcpIdentity,
+        name: &'a str,
+        args: Value,
+        caller_command: Option<&'a str>,
+    ) -> futures_util::future::BoxFuture<'a, Result<Value, AppIpcError>> {
+        // A caller may await several operations in one turn. Keep dispatch state off its stack.
+        Box::pin(self.dispatch_stand_in_task_operation(identity, name, args, caller_command))
+    }
+
+    async fn dispatch_stand_in_task_operation(
         &self,
         identity: StandInMcpIdentity,
         name: &str,
@@ -176,7 +242,7 @@ impl RuntimeWorkRpcHandler {
             }
             return self.list_stand_in_models(&identity, caller_command).await;
         }
-        let actor = self.local_task_link(&identity.task_id);
+        let actor = self.stand_in_orchestration_task(&identity.task_id);
         let execution_tool = matches!(
             name,
             "list_task_execution_options" | "create_task" | "continue_task"
@@ -537,7 +603,12 @@ impl RuntimeWorkRpcHandler {
             .await;
         }
         let id = required(&args, "taskId")?;
-        let link = self.local_task_link(id);
+        let link = self
+            .store
+            .read_task(id, |link| {
+                owns_task(link, identity.user).then(|| stand_in_orchestration_snapshot(link))
+            })
+            .flatten();
         if let Some(store) = coordinator_store
             .as_ref()
             .filter(|_| name == "continue_task")
@@ -584,24 +655,22 @@ impl RuntimeWorkRpcHandler {
             })
             .await;
         }
-        let link = link
-            .filter(|link| owns_task(link, identity.user))
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
-                    "Task does not belong to the current user",
-                )
-            })?;
+        let link = link.ok_or_else(|| {
+            AppIpcError::new(
+                "permission_denied",
+                "Task does not belong to the current user",
+            )
+        })?;
         if name != "continue_task" || !allows_ordinary_followup(&link) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "Task cannot be continued; user input and approvals require the user",
             ));
         }
-        if !is_codex_runtime(&link.runtime) {
+        if !supports_ordinary_followup_runtime(&link) {
             return Err(AppIpcError::new(
                 "confirmation_runtime_unsupported",
-                "Use a Codex task to retain native confirmation controls",
+                "The original execution tool cannot enforce this assistant follow-up policy",
             ));
         }
         self.validate_primary_task_followup(identity.user, &link)
@@ -620,9 +689,15 @@ impl RuntimeWorkRpcHandler {
             identity.task_id,
             required(&args, "requestId")?
         );
-        if crate::runtime_work::runtime_handle_messages::user_message_presentations(&link)
-            .iter()
-            .any(|row| row["clientUserMessageId"] == client)
+        if self
+            .store
+            .has_user_message_presentation(id, &client)
+            .map_err(|_| {
+                AppIpcError::new(
+                    "runtime_task_read_failed",
+                    "Could not check whether the task already accepted this message",
+                )
+            })?
         {
             return Ok(json!({"success":true,"taskId":id,"alreadyAccepted":true}));
         }
@@ -909,6 +984,9 @@ impl RuntimeWorkRpcHandler {
                 request["system_prompt"].as_str().unwrap_or_default(),
                 config["prompt"].as_str().unwrap_or_default()
             ));
+        }
+        if ask {
+            super::providers::bind_role_model(&mut payload, config);
         }
         payload["executionRequest"]["standInDelegation"] = delegation;
         if args["execution"].get("projectKey").is_some() {
@@ -1310,6 +1388,7 @@ mod tests {
             let mut request = execution_request(payload).unwrap();
             apply_runtime_payload_metadata(&mut request, payload);
             SpawnTurnRequest {
+                claude_edit: None,
                 scoped_followup: None,
                 platform_command: None,
                 task_kind: None,
@@ -1582,6 +1661,135 @@ mod operation_tests {
             assert_eq!(error.message, "Background batch was revoked");
         }
         assert_eq!(handler.local_task_links(true).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn accepted_followup_is_found_after_restart_without_loading_transcripts() {
+        for (sqlite, runtime) in [(false, "codex"), (true, "codex"), (true, "claude_code")] {
+            let root = tempfile::tempdir().unwrap();
+            let index = root.path().join("runtime.json");
+            let database = root.path().join("tasks.sqlite");
+            let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+            handler.store = RuntimeWorkStore::open_device(index.clone(), &database, sqlite);
+            handler.upsert_local_task(RuntimeTaskLink {
+                local_task_id: "primary".into(),
+                runtime_handle: json!({
+                    "origin":{"type":"stand_in_identity","userId":7,"deviceId":"mac"},
+                    "executionRequest":{"user_id":7},
+                }),
+                ..Default::default()
+            });
+            handler.upsert_local_task(RuntimeTaskLink {
+                local_task_id: "owned".into(),
+                runtime: runtime.into(),
+                runtime_handle: json!({"executionRequest":{"user_id":7}}),
+                ..Default::default()
+            });
+            handler
+                .store
+                .record_shell_message(
+                    "owned",
+                    "turn",
+                    None,
+                    Some(json!({"clientUserMessageId":"stand-in:primary:retry"})),
+                    |_| (),
+                )
+                .unwrap();
+            handler.store = RuntimeWorkStore::open_device(index, &database, false);
+            let identity = StandInMcpIdentity {
+                task_id: "primary".into(),
+                user: 7,
+                device: "mac".into(),
+                role: None,
+                work: None,
+                project: None,
+                review: false,
+                memory_review: false,
+                readonly_worker: false,
+                ask_before_act: true,
+                coordinator_batch: None,
+            };
+            let args = json!({"taskId":"owned","message":"Continue","requestId":"retry"});
+            let conversations = handler
+                .stand_in_task_operation(identity.clone(), "list_tasks", json!({}))
+                .await
+                .unwrap();
+            let owned = conversations["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["taskId"] == "owned")
+                .unwrap();
+            assert_eq!(owned["canContinue"], true, "{runtime}");
+            let reads = handler.store.full_task_read_count();
+            let accepted = handler
+                .stand_in_task_operation(identity.clone(), "continue_task", args.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                accepted,
+                json!({"success":true,"taskId":"owned","alreadyAccepted":true})
+            );
+            assert_eq!(handler.store.full_task_read_count(), reads);
+            assert!(!handler
+                .store
+                .has_user_message_presentation("primary", "stand-in:primary:retry")
+                .unwrap());
+
+            if is_claude_runtime(runtime) {
+                for (key, value) in [
+                    (
+                        "standInDelegation",
+                        json!({"readSources":[{"kind":"connection"}]}),
+                    ),
+                    ("enable_tools", json!(false)),
+                    ("runtimePermissionProfile", json!("read-only")),
+                ] {
+                    handler
+                        .store
+                        .update_task_metadata("owned", |task| {
+                            task.runtime_handle["executionRequest"][key] = value.clone();
+                        })
+                        .unwrap();
+                    let listed = handler
+                        .stand_in_task_operation(identity.clone(), "list_tasks", json!({}))
+                        .await
+                        .unwrap();
+                    let owned = listed["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|item| item["taskId"] == "owned")
+                        .unwrap();
+                    assert_eq!(owned["canContinue"], false, "{key}");
+                    let denied = handler
+                        .stand_in_task_operation(identity.clone(), "continue_task", args.clone())
+                        .await
+                        .unwrap_err();
+                    assert_eq!(denied.code, "confirmation_runtime_unsupported", "{key}");
+                    handler
+                        .store
+                        .update_task_metadata("owned", |task| {
+                            task.runtime_handle["executionRequest"]
+                                .as_object_mut()
+                                .unwrap()
+                                .remove(key);
+                        })
+                        .unwrap();
+                }
+            }
+            handler
+                .store
+                .update_task_metadata("owned", |task| {
+                    task.interaction_status = Some("waitingForApproval".into());
+                })
+                .unwrap();
+            let denied = handler
+                .stand_in_task_operation(identity, "continue_task", args)
+                .await
+                .unwrap_err();
+            assert_eq!(denied.code, "permission_denied");
+        }
     }
 
     #[tokio::test]

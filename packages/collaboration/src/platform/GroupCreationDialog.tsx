@@ -160,6 +160,7 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                         }
                       : undefined
                   }
+                  listEnvironments={commands.listTemplateEnvironments}
                   locale={locale}
                   candidates={candidates.map(candidate => ({
                     ...candidate,

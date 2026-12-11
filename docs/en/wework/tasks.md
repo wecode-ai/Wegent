@@ -28,11 +28,15 @@ When a red error notice appears above the task composer, select **Dismiss notice
 | Voice                            | Microphone → record → stop and transcribe → review → send                        | First prepare a model and OS microphone access                                                                             |
 | Queue, guide and pause           | Use the running-task send actions; pause to interrupt the current reply          | Message queues, execution queues and persistent goals are separate                                                         |
 
+### Edit the last message in a local Claude Code conversation
+
+After Claude Code finishes replying in a local personal conversation, look for **Edit** beside your last message. Edit and resubmit it. When the new reply succeeds, the conversation shows the revised message and reply and keeps the earlier turns. If the edit fails, the original message and reply stay visible. Use the action in the error message to reopen the editor and retry.
+
 <a id="sequential-messages"></a>
 
 ### Send messages in order
 
-In a new or existing personal Codex or Claude Code conversation, select the **Send in order** list icon in the composer toolbar. If the entire draft is an ordered or unordered list, each nonempty top-level item fills one message in list order and nested lists stay with their parent item. Other drafts fill the first message. Edit each message, choose Normal, Plan or Goal, and attach files separately. Use the up and down arrows to adjust the order.
+In a new or existing personal Codex, Claude Code, OpenCode, or Antigravity conversation, select the **Send in order** list icon in the composer toolbar. If the entire draft is an ordered or unordered list, each nonempty top-level item fills one message in list order and nested lists stay with their parent item. Other drafts fill the first message. Edit each message and attach files separately. Use the up and down arrows to adjust the order. Codex and Claude Code message groups support Normal, Plan, and Goal. OpenCode and Antigravity message groups use Normal. If a saved group contains Plan or Goal messages, switch the marked items to Normal before sending.
 
 While the group is open, the regular input is hidden. In each message, use `/` for commands, `@` for references, or that message’s **Quick phrases** button to insert a single phrase. You can send while attachments are loading. The group enters the queue, and each attachment stays with its message. If an attachment fails before submission, select it again in that message or remove it to enable sending. If it fails after the group is queued, retry the failed message to reopen the picker and keep the other messages and attachments. Select **Back to composer** to return to your original draft. You can reopen the group to continue editing.
 
@@ -152,7 +156,7 @@ In the **Codex conversation composer**, describe an operation such as “Create 
 
 1. Open **left sidebar → Scheduled**, search existing schedules or create one.
 2. Enter a name and instructions. Choose a new task per run or an existing pinned task; enable a persistent goal only when intended and specify it.
-3. Choose local/cloud location, device, project, model and available reasoning effort. Directory, accounts and plugins belong to that device.
+3. For a new task, choose the location, device, project, model and available reasoning effort. The model determines the execution tool. A continuation uses the existing task’s tool. Directory, accounts and plugins belong to the selected device. ACP tools currently do not support persistent goals for scheduled tasks.
 4. Choose Monday–Friday, daily, weekly, custom or once; set execution time and custom intervals. Recurring Cron schedules offer **Run only on mainland China statutory workdays**. It uses Beijing dates to exclude statutory days off and include make-up working weekends. Choose Daily to cover every make-up workday; Monday–Friday, weekly and custom Cron schedules retain their existing date constraints. Interval and once-only schedules do not offer this option. Notifications support every run, attention-only or none.
 5. The workday filter defaults to off, preserving existing Monday–Friday schedules. It works on local and cloud devices without changing execution location. Save and inspect schedule status; save again after editing. Open work from run history to inspect results: a saved schedule does not prove a successful run.
 6. Disable to suspend future scheduling or delete after confirmation. Personal schedules, project-board automation and stand-in calendars are separate flows.
@@ -290,6 +294,8 @@ The model provides the AI capability; the device determines where files and comm
 
 The coding-tool selector in the task composer chooses a local runtime such as Codex or Claude Code. The task composer currently does not provide a direct cloud Wegent Agent selector. To have a cloud Agent process project tasks automatically, configure its robot and execution environment under project-space **Automation**.
 
+Enable **Experimental features** in **Settings → Personal → General** to choose a conversation tool in the desktop composer, then select a model from that tool instance. With Experimental features off, use the model selector directly. For example, choosing Antigravity shows its available models in the model menu. If the tool has no available models, your draft stays in place while you check its settings or choose another tool.
+
 Open the model selector in the composer to see the account source, selection mode, current model, and reasoning effort in separate rows:
 
 - **Recommended model set**: each slider position selects a model and reasoning effort combination. Moving the slider can change models. Other model sets display their own names.
@@ -304,6 +310,8 @@ Wework remembers the model, selection mode, and reasoning effort separately for 
 - After a task starts, its model and reasoning effort belong to that task. Sending a follow-up persists the latest selection, so returning to the task restores it without changing the new-task or project default.
 
 After a conversation starts, you can still switch between official GPT/Codex models and third-party models. Wework asks for confirmation when the selected model changes, and the new model applies to the next message.
+
+In a desktop task, choose **Continue in new conversation** when switching between recognized execution tools such as Codex and Claude Code. The new conversation uses the original workspace, preselects the target model, and includes a reference to the original conversation and the current text draft. Attachments stay in the original conversation. Choose **Cancel** to stay in the original conversation.
 
 In Codex tasks using official OAuth, official GPT and third-party models share the same compatibility layer. On a switch, the executor clears encrypted reasoning or compaction state owned by the previous provider. If third-party history stores readable reasoning in `reasoning.content`, the request sent to official GPT promotes it to `summary_text` and clears the restricted `content` array. These changes apply only to the outgoing copy; the original thread history stays intact. Portable messages, tool results, and other context remain available, so switching models does not require a new conversation or a reference to the old one.
 

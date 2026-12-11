@@ -27,6 +27,7 @@ def verify_artifacts(plugin: Path, targets: tuple[str, ...]) -> None:
             metadata.get("target") != target
             or type(metadata.get("nativeProtocolVersion")) is not int
             or metadata.get("nativeProtocolVersion") != 1
+            or metadata.get("capabilities") != ["download-source-image"]
             or metadata.get("binarySha256")
             != hashlib.sha256(executable.read_bytes()).hexdigest()
         ):

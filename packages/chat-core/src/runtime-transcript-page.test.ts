@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NormalizedRuntimeMessage, RuntimeTranscriptResponse } from './runtime'
-import { projectRuntimePaneTranscript } from './runtime-transcript-page'
+import { projectRuntimePaneTranscript, transcriptRangeFromPage } from './runtime-transcript-page'
 
 const tail: RuntimeTranscriptResponse = {
   runtime: 'codex',
@@ -86,3 +86,35 @@ it.each(['messages', 'runtimeTurns'] as const)(
     ])
   }
 )
+
+describe('transcript page coverage', () => {
+  it('uses the reported bounds without inspecting message indexes', () => {
+    const page = projectRuntimePaneTranscript(tail)
+    expect(
+      transcriptRangeFromPage({
+        ...page,
+        rangeStart: 10,
+        rangeEnd: 20,
+        get messages(): never {
+          throw new Error('Messages must not be inspected for an explicitly bounded page')
+        },
+      })
+    ).toEqual([{ start: 10, end: 20 }])
+  })
+
+  it('derives bounds from a large legacy page without overflowing the call stack', () => {
+    const page = projectRuntimePaneTranscript(tail)
+    const message: (typeof page.messages)[number] = {
+      id: 'history',
+      role: 'user',
+      status: 'done',
+      content: '',
+      createdAt: '',
+      runtimeMessageIndex: 10,
+    }
+    const messages = Array<(typeof page.messages)[number]>(200_000).fill(message)
+    messages[0] = { ...message, runtimeMessageIndex: 30 }
+    messages[messages.length - 1] = { ...message, runtimeMessageIndex: 2 }
+    expect(transcriptRangeFromPage({ ...page, messages })).toEqual([{ start: 2, end: 31 }])
+  })
+})

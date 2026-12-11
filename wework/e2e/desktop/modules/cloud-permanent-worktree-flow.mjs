@@ -15,7 +15,7 @@ import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 
 const runtimeWorkDir = join(resultDir, 'cloud-executor-home', 'runtime-work')
 const activeWorkbench = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
-const registrationError = 'failed to open Codex state oplog'
+const registrationError = 'Cannot open project state lock'
 
 async function openPermanentWorktreeDialog(control, projectUiId, title) {
   await control.command('clickWhenEnabled', `[data-testid="project-menu-${projectUiId}"]`, {
@@ -32,9 +32,9 @@ async function openPermanentWorktreeDialog(control, projectUiId, title) {
 }
 
 async function withBlockedProjectRegistration(directory, operation) {
-  const oplog = join(directory, '.codex-global-state.oplog.jsonl')
-  const backup = `${oplog}.e2e-backup`
-  const hadOplog = await rename(oplog, backup).then(
+  const lock = join(directory, 'project-state.lock')
+  const backup = `${lock}.e2e-backup`
+  const hadLock = await rename(lock, backup).then(
     () => true,
     error => {
       if (error.code !== 'ENOENT') throw error
@@ -42,15 +42,15 @@ async function withBlockedProjectRegistration(directory, operation) {
     }
   )
   try {
-    // The isolated Executor can still prepare worktrees, but opening its oplog for append fails.
-    await mkdir(oplog)
+    // Worktree preparation still succeeds, but project registration cannot open its state lock.
+    await mkdir(lock)
     try {
       await operation()
     } finally {
-      await rmdir(oplog)
+      await rmdir(lock)
     }
   } finally {
-    if (hadOplog) await rename(backup, oplog)
+    if (hadLock) await rename(backup, lock)
   }
 }
 

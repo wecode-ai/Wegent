@@ -38,9 +38,9 @@ def _numeric_id() -> str:
     return str(secrets.randbelow(9_000_000_000_000_000_000) + 1)
 
 
-def project_parent_relationships():
+def project_parent_relationships(project_id: int | None = None):
     """Project containment remains in the relationship table used by v1."""
-    return (
+    parents = (
         select(
             ResourceMember.resource_id.label("project_id"),
             cast(func.min(ResourceMember.entity_id), Integer).label("workspace_id"),
@@ -53,6 +53,9 @@ def project_parent_relationships():
         .group_by(ResourceMember.resource_id)
         .having(func.count(func.distinct(ResourceMember.entity_id)) == 1)
     )
+    if project_id is not None:
+        parents = parents.where(ResourceMember.resource_id == project_id)
+    return parents
 
 
 class LoopNode(Base):

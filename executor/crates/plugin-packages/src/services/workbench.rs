@@ -167,6 +167,24 @@ pub fn verify_published_package(
     verify_published_package_locked(root, kind, &hash)
 }
 
+/// Verify a per-turn copy against the file inventory recorded at publication.
+pub fn verify_skill_snapshot(root: &Path, hash: &str, snapshot: &Path) -> Result<(), String> {
+    let digest = hash
+        .strip_prefix("sha256:")
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or("Invalid package SHA256 digest")?;
+    let hash = format!("sha256:{}", digest.to_ascii_lowercase());
+    let _lock = lock_package(root, PackageKind::Skill, &hash)?;
+    let record = read_package_record(root, PackageKind::Skill, &hash)?;
+    let expected = record
+        .files_hash
+        .ok_or("Skill package has no verified file inventory")?;
+    if files_hash(snapshot)? != expected {
+        return Err("Skill snapshot content differs from its publication record".into());
+    }
+    Ok(())
+}
+
 fn verify_published_package_locked(
     root: &Path,
     kind: PackageKind,
@@ -332,10 +350,7 @@ pub fn publish_package(
         extract_archive(bytes, staging.path(), kind)?;
         let record = PackageRecord {
             archive_hash: hash.clone(),
-            files_hash: match kind {
-                PackageKind::Skill => None,
-                PackageKind::Plugin => Some(files_hash(staging.path())?),
-            },
+            files_hash: Some(files_hash(staging.path())?),
             published_bytecode_paths: match kind {
                 PackageKind::Skill => None,
                 PackageKind::Plugin => Some(bytecode_paths(staging.path())?),

@@ -5,7 +5,7 @@ struct GoalClaim {
     id: String,
     record: Value,
     operation: String,
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::runtime_work::handler::collection::TaskSendGuard,
 }
 
 impl RuntimeWorkRpcHandler {

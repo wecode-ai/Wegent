@@ -11,6 +11,7 @@ import type {
   WorkspaceStandInSettings,
   WorkspaceRuntimeTaskAddress,
   RunnerModel,
+  RunnerModelIdentity,
 } from '@wegent/collaboration'
 import type { RuntimeTaskSummary } from '@/types/api'
 import type { Automation } from '@/types/automation'
@@ -425,6 +426,7 @@ export interface ProjectCoordinationProcessing {
   running: boolean
   questions: Record<string, { issueId: string; question: string; batchId: string }>
   error: string | null
+  dispatchFailed?: boolean
 }
 export type StandInProjectSettings = WorkspaceStandInSettings & {
   projectId: string
@@ -776,6 +778,7 @@ export interface StandInExecutorApi {
       settingsChanged?: boolean
       executionDeviceOnly?: boolean
       cloudOnly?: boolean
+      recoveredModel?: { before?: RunnerModelIdentity; after?: RunnerModelIdentity }
     },
     portableTeam?: PersonalStandInSettings['portableTeam']
   ): Promise<PersonalStandInSettings>
@@ -803,7 +806,20 @@ export interface StandInExecutorApi {
     deviceId: string,
     assignments: Array<{ projectId: string; itemId: string; humanAssignmentId: string }>
   ): Promise<{ items: RuntimeTaskSummary[] }>
-  catalog(deviceId: string): Promise<{ models: RunnerModel[]; errors?: string[] }>
+  catalog(
+    deviceId: string,
+    options?: { includeCodex?: boolean; inventoryOnly?: boolean }
+  ): Promise<{
+    models: RunnerModel[]
+    provider_instances?: {
+      id: string
+      label: string
+      runtime: RunnerModel['runtime']
+      available: boolean
+    }[]
+    runtimes?: RunnerModel['runtime'][]
+    errors?: string[]
+  }>
   run(
     projectId: string,
     issueId: string,
@@ -1309,7 +1325,7 @@ export function createStandInExecutorApi(
     },
     assignmentTasks: (userId, deviceId, assignments) =>
       request('runtime.stand_in.assignment_tasks', { userId, assignments }, deviceId),
-    catalog: deviceId => request('runtime.runner.catalog', {}, deviceId),
+    catalog: (deviceId, options) => request('runtime.runner.catalog', options ?? {}, deviceId),
     run: (projectId, issueId, userId, projectStore, deviceId, standInId) =>
       request(
         'runtime.stand_in.run',

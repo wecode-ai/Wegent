@@ -242,6 +242,17 @@ describe("Catalog reasoning and independent recommended presets", () => {
     ).toBeNull();
   });
 
+  it("shows the names of all four levels before choosing an effort", () => {
+    renderSelector(model(["low", "medium", "high", "xhigh"]), "en", {
+      reasoning: "high",
+      modelSelection: "model",
+    });
+    for (const effort of ["low", "medium", "high", "xhigh"]) {
+      const marker = element(`model-control-reasoning-${effort}`);
+      expect(marker.textContent).toBe(marker.getAttribute("aria-label"));
+    }
+  });
+
   it.each(["zh-CN", "en"] as const)(
     "distinguishes Ultra and retains its effect in %s",
     (locale) => {

@@ -223,6 +223,11 @@ export function createDesktopScenario(options) {
       const waitText = text => control.command('waitFor', activeTranscriptSelector(), { text })
       const send = async text => {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: text })
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
+          { enabled: true, timeoutMs: options.uiTimeoutMs }
+        )
         await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
       }
       const transcript = () => rpc('runtime.tasks.transcript', { address, refresh: true })

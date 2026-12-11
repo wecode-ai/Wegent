@@ -347,7 +347,15 @@ export function ProjectCreateGroupView({
                   data-testid="collaboration-project-create-generate-group"
                   disabled={!toolbarProps.canSend}
                   onMouseDown={event => event.preventDefault()}
-                  onClick={() => toolbarProps.onSubmit()}
+                  onClick={event => {
+                    const button = event.currentTarget
+                    // Give the panel an owned control to recover when submission removes the composer.
+                    const document = button.ownerDocument
+                    if (document.activeElement === document.body) {
+                      button.focus({ preventScroll: true })
+                    }
+                    toolbarProps.onSubmit()
+                  }}
                   className="collaboration-primary-button shrink-0"
                   aria-label={labels.generateResponsibilities}
                 >
