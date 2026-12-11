@@ -395,6 +395,9 @@ pub(super) async fn logout_before_plugin_uninstall(root: &Path, manifest: &Value
 }
 
 async fn logout_with_spec(root: &Path, spec: &LocalAuthSpec) -> Result<Value, AppIpcError> {
+    if !spec.account_auth {
+        return logout_local(root, spec).await;
+    }
     let scope = crate::plugin_account_auth::authorization::AuthorizationScope::capture();
     let cleanup = crate::plugin_account_auth::authorization::prepare_disconnect(
         root,

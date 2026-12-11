@@ -264,6 +264,38 @@ async fn blocked_authorization_preparation_does_not_hold_the_session_registry() 
 #[cfg(unix)]
 #[tokio::test]
 async fn marketplace_uninstall_uses_only_opted_in_connectors_from_the_installed_package() {
+    use crate::plugin_account_auth::{broker, PluginAuthTransport};
+
+    #[derive(Clone)]
+    struct ScopedTransport;
+
+    impl PluginAuthTransport for ScopedTransport {
+        fn account_scope(&self) -> Option<Value> {
+            Some(json!({"backendUrl":"https://backend.example","userId":1}))
+        }
+
+        fn exchange<'a>(
+            &'a self,
+            _: &'a str,
+            _: Value,
+            _: Duration,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send + 'a>>
+        {
+            Box::pin(async { Err("unexpected_managed_operation".into()) })
+        }
+    }
+
+    let _env_lock = crate::test_env::lock();
+    let _broker_lock = broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _running = broker::start(
+        ScopedTransport,
+        home.path().to_owned(),
+        Arc::new(AtomicBool::new(true)),
+        false,
+    )
+    .await
+    .unwrap();
     let package = tempfile::tempdir().unwrap();
     fs::write(
         package.path().join("logout.sh"),
