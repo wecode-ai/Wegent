@@ -563,6 +563,7 @@ export function createDirectRecoveryVerification(options) {
             root,
             userId: USER,
             providerId: PROVIDER,
+            primaryTaskId: PRIMARY,
             readModelGap: () => groupModelGap,
             modelTimeoutMs: options.modelResponseTimeoutMs,
           })
