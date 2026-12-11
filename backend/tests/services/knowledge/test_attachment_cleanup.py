@@ -153,11 +153,13 @@ def test_cleanup_preserves_attachments_referenced_by_pending_refresh_snapshot(
     previous_converted = _attachment(
         test_db, test_user.id, created_at=now - timedelta(days=2)
     )
+    staged = _attachment(test_db, test_user.id, created_at=now - timedelta(days=2))
     current = _attachment(test_db, test_user.id, created_at=now - timedelta(days=2))
     document = _document(test_db, test_user.id, attachment_id=current.id)
     document.source_config = {
         EXTERNAL_REFRESH_SNAPSHOT_KEY: {
             "generation": 2,
+            "staged_attachment_id": staged.id,
             "previous_attachment_id": previous.id,
             "previous_converted_attachment_id": previous_converted.id,
         }

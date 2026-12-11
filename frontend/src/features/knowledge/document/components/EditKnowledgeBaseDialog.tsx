@@ -24,6 +24,7 @@ import { KnowledgeBaseForm, useKnowledgeBaseFormNavigation } from './KnowledgeBa
 import { DingtalkAutoSyncSetting } from './DingtalkAutoSyncSetting'
 import { KnowledgeBaseDefaultViewSetting } from './KnowledgeBaseDefaultViewSetting'
 import { useMultimodalKBConfig } from '@/features/knowledge/multimodal/hooks/useMultimodalKBConfig'
+import { Switch } from '@/components/ui/switch'
 import { SimpleConfigRow } from '@/features/settings/components/team-edit/SimpleConfigLayout'
 import { ModelRefSelector } from '@/components/model-select/ModelRefSelector'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -81,6 +82,7 @@ export function EditKnowledgeBaseDialog({
     useState<DirectAccessRequirement>('read')
   const [allowDocumentDownload, setAllowDocumentDownload] = useState<boolean | undefined>()
   const [dingtalkAutoSyncEnabled, setDingtalkAutoSyncEnabled] = useState(false)
+  const [webAutoUpdateEnabled, setWebAutoUpdateEnabled] = useState(false)
   const [summaryEnabled, setSummaryEnabled] = useState(false)
   const [summaryModelRef, setSummaryModelRef] = useState<SummaryModelRef | null>(null)
   // Editable so a wiki created before the field existed can be given a model. Left
@@ -176,6 +178,7 @@ export function EditKnowledgeBaseDialog({
       setDirectAccessRequirement(kb.direct_access_requirement ?? 'read')
       setAllowDocumentDownload(kb.allow_document_download)
       setDingtalkAutoSyncEnabled(kb.dingtalk_auto_sync_enabled ?? false)
+      setWebAutoUpdateEnabled(kb.web_auto_update_enabled ?? false)
       setSummaryEnabled(kb.summary_enabled || false)
       setSummaryModelRef(kb.summary_model_ref || null)
       setExecutionModelRef(kb.execution_model_ref || null)
@@ -304,6 +307,7 @@ export function EditKnowledgeBaseDialog({
         direct_access_requirement: directAccessRequirement,
         allow_document_download: allowDocumentDownload,
         dingtalk_auto_sync_enabled: dingtalkAutoSyncEnabled,
+        ...(kb.retrieval_config ? { web_auto_update_enabled: webAutoUpdateEnabled } : {}),
         summary_enabled: summaryEnabled,
         summary_model_ref: summaryEnabled ? summaryModelRef : null,
         ...multimodalFields,
@@ -561,12 +565,35 @@ export function EditKnowledgeBaseDialog({
                 ) : undefined
               }
               documentSyncSetting={
-                !isCodeWiki && (
-                  <DingtalkAutoSyncSetting
-                    checked={dingtalkAutoSyncEnabled}
-                    onCheckedChange={setDingtalkAutoSyncEnabled}
-                  />
-                )
+                !isCodeWiki || kb?.retrieval_config ? (
+                  <>
+                    {!isCodeWiki && (
+                      <DingtalkAutoSyncSetting
+                        checked={dingtalkAutoSyncEnabled}
+                        onCheckedChange={setDingtalkAutoSyncEnabled}
+                      />
+                    )}
+                    {kb?.retrieval_config && (
+                      <SimpleConfigRow
+                        label={tKnowledge('document.webAutoUpdate.label')}
+                        description={tKnowledge('document.webAutoUpdate.description')}
+                      >
+                        <label
+                          htmlFor="knowledge-web-auto-update"
+                          className="flex min-h-11 min-w-11 items-center justify-end"
+                        >
+                          <Switch
+                            id="knowledge-web-auto-update"
+                            aria-label={tKnowledge('document.webAutoUpdate.label')}
+                            data-testid="knowledge-web-auto-update"
+                            checked={webAutoUpdateEnabled}
+                            onCheckedChange={setWebAutoUpdateEnabled}
+                          />
+                        </label>
+                      </SimpleConfigRow>
+                    )}
+                  </>
+                ) : undefined
               }
               name={name}
               description={description}

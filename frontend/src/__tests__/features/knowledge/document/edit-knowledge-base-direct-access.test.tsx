@@ -247,3 +247,44 @@ it('loads, enables, and disables automatic DingTalk updates through the existing
     )
   )
 })
+
+it.each([false, true])(
+  'only exposes web updates when retrieval is configured (%s)',
+  async hasRetrieval => {
+    const onSubmit = jest.fn(async (_data: KnowledgeBaseUpdate) => {})
+    jest.mocked(getKnowledgeBase).mockResolvedValue({
+      ...knowledgeBase,
+      ...(hasRetrieval
+        ? {
+            retrieval_config: {
+              retriever_name: 'rag',
+              embedding_config: { model_name: 'embedding' },
+            },
+          }
+        : {}),
+    })
+    render(
+      <EditKnowledgeBaseDialog
+        open
+        onOpenChange={jest.fn()}
+        knowledgeBase={knowledgeBase}
+        onSubmit={onSubmit}
+      />
+    )
+    await screen.findByTestId('knowledge-base-form')
+    const toggle = screen.queryByTestId('knowledge-web-auto-update')
+    if (hasRetrieval) {
+      expect(toggle).not.toBeChecked()
+      fireEvent.click(toggle!)
+    } else {
+      expect(toggle).not.toBeInTheDocument()
+    }
+    fireEvent.click(screen.getByTestId('edit-kb-save'))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    if (hasRetrieval) {
+      expect(onSubmit.mock.calls[0]?.[0]).toHaveProperty('web_auto_update_enabled', true)
+    } else {
+      expect(onSubmit.mock.calls[0]?.[0]).not.toHaveProperty('web_auto_update_enabled')
+    }
+  }
+)

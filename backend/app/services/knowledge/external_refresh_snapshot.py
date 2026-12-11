@@ -6,11 +6,24 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
-from app.models.knowledge import DocumentIndexStatus, DocumentStatus, KnowledgeDocument
+from app.models.knowledge import (
+    DocumentIndexStatus,
+    DocumentSourceType,
+    DocumentStatus,
+    KnowledgeDocument,
+)
 
 EXTERNAL_REFRESH_SNAPSHOT_KEY = "_pending_external_refresh"
+
+
+@dataclass(frozen=True)
+class StagedWebRefresh:
+    attachment_id: int
+    file_size: int
+    metadata: dict
 
 
 def get_external_refresh_snapshot(
@@ -182,6 +195,44 @@ def finalize_external_refresh_snapshot(
             snapshot.get("previous_converted_attachment_id"),
         }
         if attachment_id and int(attachment_id) not in current_ids
+    }
+
+
+def stage_web_refresh(
+    document: KnowledgeDocument, generation: int, refresh: StagedWebRefresh
+) -> None:
+    config = dict(document.source_config or {})
+    if not stage_external_refresh_attachment(
+        config, generation=generation, attachment_id=refresh.attachment_id
+    ):
+        raise RuntimeError("Web refresh attachment requires a pending snapshot")
+    config[EXTERNAL_REFRESH_SNAPSHOT_KEY].update(
+        web_metadata=refresh.metadata, staged_file_size=refresh.file_size
+    )
+    document.source_config = config
+
+
+def get_staged_web_refresh_snapshot(
+    document: KnowledgeDocument, generation: int
+) -> dict[str, Any] | None:
+    if document.source_type != DocumentSourceType.WEB.value:
+        return None
+    snapshot = get_external_refresh_snapshot(document, generation)
+    if snapshot is not None and "web_metadata" in snapshot:
+        return snapshot
+    return None
+
+
+def snapshot_attachment_ids(document: KnowledgeDocument) -> set[int]:
+    snapshot = get_external_refresh_snapshot(document) or {}
+    return {
+        int(snapshot[key])
+        for key in (
+            "previous_attachment_id",
+            "previous_converted_attachment_id",
+            "staged_attachment_id",
+        )
+        if snapshot.get(key)
     }
 
 

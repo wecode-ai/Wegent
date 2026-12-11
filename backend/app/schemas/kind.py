@@ -1250,6 +1250,7 @@ class KnowledgeBaseSpec(BaseModel):
         None, description="Retrieval configuration"
     )
     dingtalkAutoSyncEnabled: bool = Field(default=False)
+    webAutoUpdateEnabled: bool = Field(default=False)
     summaryEnabled: bool = Field(
         default=False,
         description="Enable automatic summary generation for documents",
@@ -1285,7 +1286,9 @@ class KnowledgeBaseSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_call_limits(self):
-        """Validate that exemptCallsBeforeCheck < maxCallsPerConversation"""
+        """Validate knowledge base settings that depend on other fields."""
+        if self.webAutoUpdateEnabled and self.retrievalConfig is None:
+            raise ValueError("Web auto update requires a retrieval configuration")
         if (
             self.exemptCallsBeforeCheck is not None
             and self.maxCallsPerConversation is not None

@@ -170,23 +170,7 @@ async def refresh_web_document(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> WebDocumentRefreshResponse:
-    """Refresh a web document by re-scraping its URL.
-
-    This endpoint updates an existing web document:
-    1. Gets the document and its source URL
-    2. Re-scrapes the web page
-    3. Updates the attachment content
-    4. Updates the document metadata
-    5. Re-triggers RAG indexing via Celery
-
-    Args:
-        request: Web document refresh request with document_id
-        current_user: Current authenticated user
-        db: Database session
-
-    Returns:
-        WebDocumentRefreshResponse with refreshed document or error
-    """
+    """Refresh a webpage and stage a changed body for indexing."""
     logger.info(f"User {current_user.id} refreshing web document {request.document_id}")
 
     # Use Orchestrator for unified business logic (REST API and MCP tools share the same logic)

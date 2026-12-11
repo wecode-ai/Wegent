@@ -77,6 +77,10 @@
     "document": "Document Knowledge"
   },
   "document": {
+    "webAutoUpdate": {
+      "label": "Automatic web document updates",
+      "description": "Check indexed web documents daily and reindex them when their content changes."
+    },
     "dingtalkAutoSync": {
       "label": "Automatically update DingTalk documents",
       "description": "Check imported DingTalk documents daily and sync changes to the knowledge base."

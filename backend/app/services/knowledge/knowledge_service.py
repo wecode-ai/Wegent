@@ -336,6 +336,7 @@ class KnowledgeService:
             ).value,
             "retrievalConfig": _to_json_dict(data.retrieval_config),
             "dingtalkAutoSyncEnabled": data.dingtalk_auto_sync_enabled,
+            "webAutoUpdateEnabled": data.web_auto_update_enabled,
             "summaryEnabled": data.summary_enabled,
         }
         if data.allow_document_download is not None:
@@ -997,6 +998,10 @@ class KnowledgeService:
 
         if data.dingtalk_auto_sync_enabled is not None:
             spec["dingtalkAutoSyncEnabled"] = data.dingtalk_auto_sync_enabled
+        if data.web_auto_update_enabled is not None:
+            if data.web_auto_update_enabled and not spec.get("retrievalConfig"):
+                raise ValueError("Web auto update requires a retrieval configuration")
+            spec["webAutoUpdateEnabled"] = data.web_auto_update_enabled
 
         # Update summary_enabled if provided
         if data.summary_enabled is not None:
@@ -1710,11 +1715,17 @@ class KnowledgeService:
             )
             validated_folder_id = target_folder.id
 
+        from app.services.knowledge.web_refresh_state import WEB_CHECK_KEY
+
         # Persist the optional per-document multimodal analysis prompt override
         # into source_config under the same key the reindex path and re-analyze
         # dialog read. Blank clears the override (inherit KB default); None
         # leaves source_config untouched (no multimodal override requested).
-        source_config = dict(data.source_config) if data.source_config else {}
+        source_config = {
+            key: value
+            for key, value in (data.source_config or {}).items()
+            if not str(key).startswith("_") and key != WEB_CHECK_KEY
+        }
         prompt_override = getattr(data, "multimodal_analysis_prompt", None)
         if prompt_override is not None:
             prompt_text = prompt_override.strip()
@@ -2182,6 +2193,10 @@ class KnowledgeService:
 
         from app.services.knowledge.attachment_cleanup import (
             delete_attachment_best_effort,
+            mark_attachments_for_orphan_cleanup,
+        )
+        from app.services.knowledge.external_refresh_snapshot import (
+            snapshot_attachment_ids,
         )
         from app.services.knowledge.index_runtime import get_kb_index_info_by_record
 
@@ -2308,6 +2323,14 @@ class KnowledgeService:
         from app.services.knowledge.wiki_reporting import emit_binding_snapshot
 
         binding_snapshot = binding_fact(db, doc, "deleted", committed=True)
+        is_web = doc.source_type == DocumentSourceType.WEB.value
+        if is_web:
+            orphan_ids = snapshot_attachment_ids(doc) | {
+                value for value in (attachment_id, converted_attachment_id) if value
+            }
+            mark_attachments_for_orphan_cleanup(
+                db, orphan_ids, owner_user_id=context_owner_user_id
+            )
         db.delete(doc)
 
         # Update cached document count in knowledge base spec
@@ -2327,7 +2350,7 @@ class KnowledgeService:
 
         attachment_cleanup_started_at = perf_counter()
         # Delete associated attachment (context) if exists
-        if attachment_id:
+        if attachment_id and not is_web:
             delete_attachment_best_effort(
                 db=db,
                 owner_user_id=context_owner_user_id,
@@ -2336,7 +2359,7 @@ class KnowledgeService:
             )
 
         # Delete converted attachment if exists
-        if converted_attachment_id:
+        if converted_attachment_id and not is_web:
             delete_attachment_best_effort(
                 db=db,
                 owner_user_id=context_owner_user_id,
