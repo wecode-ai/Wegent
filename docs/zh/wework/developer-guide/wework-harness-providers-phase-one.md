@@ -233,13 +233,16 @@ Linux Core CI 的既有 OpenCode 检查点从共享构建准备独立安装，�
 此协议集成检查点使用真实的 Antigravity CLI、Electron、同包 Executor、Backend、MySQL 和 Redis。独立 profile 的 Antigravity 网关经本地 HTTP 代理访问共享桌面 runner 的模拟模型端点。GitHub Linux Core 在 ACP 会话分片里运行检查点，无需 Google 账号。真供应商的兼容性仍未验证。
 
 ```bash
+WEWORK_PACKAGE_WITHOUT_CODEX=1 pnpm --filter wework build:desktop
 WEWORK_E2E_WITHOUT_CODEX=1 \
+  WEWORK_E2E_APP_BIN=/absolute/path/to/packaged/WeWork \
+  WEWORK_E2E_EXECUTOR_BIN=/absolute/path/to/packaged/wegent-executor \
   WEWORK_E2E_BACKEND_RS_BIN=/absolute/path/to/wegent-backend-rs \
   WEWORK_E2E_ANTIGRAVITY_BINARY=/absolute/path/to/antigravity \
   pnpm --filter wework e2e:desktop --segment antigravity-runtime
 ```
 
-检查点覆盖第三方模型目录、显式选择非默认模型、审批期间停止、工具执行及结果往返、按顺序发送、同一原生会话重启续聊、归档、助理回复和手动分派 Issue。
+检查点覆盖第三方模型目录、显式选择非默认模型、手动和自动命令审批、审批期间停止、工具结果往返、按顺序发送、同一原生会话重启续聊、归档、助理回复和手动分派 Issue。
 
 ## 在 CI 复验 Codex 原生模型目录
 

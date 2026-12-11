@@ -233,13 +233,16 @@ Independent Rust probes covered stage binding and credential removal from the st
 This protocol integration checkpoint runs the real Antigravity CLI, Electron, bundled Executor, Backend, MySQL, and Redis. An isolated Antigravity profile sends gateway requests through a loopback HTTP proxy to the shared desktop runner’s mock model endpoint. GitHub Linux Core runs it in the ACP conversation shard without a Google account. Compatibility with real model providers remains unverified.
 
 ```bash
+WEWORK_PACKAGE_WITHOUT_CODEX=1 pnpm --filter wework build:desktop
 WEWORK_E2E_WITHOUT_CODEX=1 \
+  WEWORK_E2E_APP_BIN=/absolute/path/to/packaged/WeWork \
+  WEWORK_E2E_EXECUTOR_BIN=/absolute/path/to/packaged/wegent-executor \
   WEWORK_E2E_BACKEND_RS_BIN=/absolute/path/to/wegent-backend-rs \
   WEWORK_E2E_ANTIGRAVITY_BINARY=/absolute/path/to/antigravity \
   pnpm --filter wework e2e:desktop --segment antigravity-runtime
 ```
 
-The checkpoint covers the third-party model catalog, explicit selection of a non-default model, stopping during approval, tool execution and result delivery, message sequences, resuming the same native session after restart, archiving, assistant replies, and manual Issue dispatch.
+The checkpoint covers the third-party model catalog, explicit selection of a non-default model, manual and automatic command approval, stopping during approval, tool result delivery, message sequences, resuming the same native session after restart, archiving, assistant replies, and manual Issue dispatch.
 
 ## Verify the native Codex catalog in CI
 
