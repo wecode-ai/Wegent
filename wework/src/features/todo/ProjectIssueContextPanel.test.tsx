@@ -61,19 +61,21 @@ it('opens an invited Issue using its scoped projection', async () => {
   expect(cloud.listLoopItems).not.toHaveBeenCalled()
 })
 
-it.each([{ cloud_project_id: '43' }, { id: 'ISSUE-2' }, { can_view_detail: false }])(
-  'rejects an invited Issue projection with mismatched identity or access %o',
-  async overrides => {
-    cloud.getLoopItem.mockResolvedValue({ ...invitedIssue, ...overrides })
+it.each([
+  { cloud_project_id: '43' },
+  { id: 'ISSUE-2' },
+  { can_view_detail: false },
+  { invited_only: false, can_view_detail: false },
+])('rejects an Issue projection with mismatched identity or access %o', async overrides => {
+  cloud.getLoopItem.mockResolvedValue({ ...invitedIssue, ...overrides })
 
-    render(issuePanel())
+  render(issuePanel())
 
-    expect(await screen.findByRole('alert')).toBeVisible()
-    expect(screen.queryByRole('heading', { name: 'Invited issue' })).not.toBeInTheDocument()
-    expect(cloud.getCloudProject).not.toHaveBeenCalled()
-    expect(cloud.listLoopItems).not.toHaveBeenCalled()
-  }
-)
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByRole('heading', { name: 'Invited issue' })).not.toBeInTheDocument()
+  expect(cloud.getCloudProject).not.toHaveBeenCalled()
+  expect(cloud.listLoopItems).not.toHaveBeenCalled()
+})
 
 it('replaces project detail when renewed access only permits the Issue', async () => {
   cloud.getLoopItem

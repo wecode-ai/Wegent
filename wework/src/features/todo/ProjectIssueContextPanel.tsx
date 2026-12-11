@@ -61,8 +61,13 @@ export function ProjectIssueContextPanel({
             async signal => {
               const item = await api.getLoopItem(issueId, projectId)
               signal.throwIfAborted()
-              if (item.id !== issueId || item.cloud_project_id !== projectId)
+              if (
+                item.id !== issueId ||
+                item.cloud_project_id !== projectId ||
+                item.can_view_detail === false
+              ) {
                 throw new UnavailableProjectIssue()
+              }
               if (item.invited_only) {
                 if (!item.can_view_detail) throw new UnavailableProjectIssue()
                 return { item }

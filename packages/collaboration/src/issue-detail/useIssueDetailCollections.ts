@@ -100,7 +100,7 @@ function createCollections(
       )
   }
   const refreshDeliveries = async () => {
-    if (issueId && !observation.invitedOnly)
+    if (issueId)
       await load(
         'deliveries',
         () => port.deliveries.list(issueId),

@@ -280,7 +280,9 @@ export function DesktopWorkbenchPaneView({
       workItemContextAvailable &&
       boundCloudProject?.project_store === 'backend' &&
       boundCloudProject.id === referencedIssue.projectId &&
-      boundCloudItem?.id === referencedIssue.issueId
+      boundCloudItem?.id === referencedIssue.issueId &&
+      boundCloudItem.can_view_detail !== false &&
+      !boundCloudItem.invited_only
     )
 
   const content = (
