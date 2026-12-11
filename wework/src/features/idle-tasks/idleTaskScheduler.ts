@@ -44,6 +44,7 @@ export class IdleTaskScheduler {
   private timerHandle: number | null = null
   private idleRevision = 0
   private lastUserActivityAt: number
+  private lastIdleCallback: { at: number; budgetMs: number; userIdleMs: number } | null = null
   private lastPressure: IdleSystemPressure | null = null
   private lastProbeError: string | null = null
   private idleCallbacksRequested = 0
@@ -95,6 +96,9 @@ export class IdleTaskScheduler {
       started: this.started,
       running: this.running,
       pendingTaskIds: this.pendingTaskIds(),
+      idleCallbackPending: this.idleHandle !== null,
+      retryTimerPending: this.timerHandle !== null,
+      lastIdleCallback: this.lastIdleCallback,
       userIdleMs: this.host.now() - this.lastUserActivityAt,
       idleCallbacksRequested: this.idleCallbacksRequested,
       idleCallbacksReceived: this.idleCallbacksReceived,
@@ -138,9 +142,13 @@ export class IdleTaskScheduler {
 
   private async tryRunNext(deadline: IdleDeadlineLike): Promise<void> {
     if (!this.started || this.running || this.tasks.size === 0) return
-    const userIdleMs = this.host.now() - this.lastUserActivityAt
+    const at = this.host.now()
+    const userIdleMs = at - this.lastUserActivityAt
     const rendererBudgetMs = userIdleMs < MIN_USER_IDLE_MS ? null : deadline.timeRemaining()
-    if (rendererBudgetMs !== null) this.lastRendererBudgetMs = rendererBudgetMs
+    if (rendererBudgetMs !== null) {
+      this.lastRendererBudgetMs = rendererBudgetMs
+      this.lastIdleCallback = { at, budgetMs: rendererBudgetMs, userIdleMs }
+    }
     // The callback dispatches an asynchronous pressure probe. Maintenance
     // itself does not execute within the renderer's idle slice.
     if (rendererBudgetMs === null || rendererBudgetMs <= 0) {

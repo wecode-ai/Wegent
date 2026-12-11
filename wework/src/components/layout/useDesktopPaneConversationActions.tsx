@@ -76,8 +76,7 @@ export function useDesktopPaneConversationActions({
   const sendPaneInputWithContext = useCallback(
     async (value?: string, options?: RuntimePaneSendOptions) => {
       const sourcePaneKey = paneKey
-      const supervisorConfig =
-        currentRuntimeTask || options?.runtime === 'claude_code' ? null : pendingSupervisorConfig
+      const supervisorConfig = currentRuntimeTask ? null : pendingSupervisorConfig
       const description = value ?? getInput()
       const draftEditVersion = getDraftEditVersion()
       const cloudSubmission = prepareSubmission(description)

@@ -621,8 +621,9 @@ fn discovery_only_reports_enabled_managed_installations() {
             "managed": {"installed_plugin_id": 12, "managed": true, "enabled": true},
             "disabled": {"installed_plugin_id": 13, "managed": true, "enabled": false},
             "personal": {"installed_plugin_id": 14, "managed": false, "enabled": true},
-            "duplicate": {"installed_plugin_id": 12, "managed": true, "enabled": true}
-        }})
+            "duplicate": {"installed_plugin_id": 12, "managed": true, "enabled": true},
+            "removing": {"installed_plugin_id": 15, "managed": true, "enabled": true}
+        }, "plugin_sync": {"removals": {"15": {"pending": true}}}})
         .to_string(),
     )
     .unwrap();

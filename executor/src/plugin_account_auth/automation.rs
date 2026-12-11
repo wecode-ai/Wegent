@@ -794,7 +794,9 @@ fn installed_inventory_at(path: &Path) -> Result<HashMap<u64, Value>, AuthError>
         .filter_map(|entry| {
             entry["installed_plugin_id"]
                 .as_u64()
-                .filter(|id| *id > 0)
+                .filter(|id| {
+                    *id > 0 && manifest["plugin_sync"]["removals"][id.to_string()].is_null()
+                })
                 .map(|id| (id, entry.clone()))
         })
         .collect())

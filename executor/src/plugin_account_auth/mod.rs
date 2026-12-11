@@ -31,6 +31,8 @@ pub use gateway::{ConnectionMetadata, NativeAuthGateway};
 pub use revocation::revoke_pending;
 
 pub const MAX_FRAME_BYTES: usize = 65_536;
+pub(crate) const DINGTALK_SOURCE_IMAGE_COMMAND: &str = "download-source-image";
+pub(crate) const MAX_DINGTALK_SOURCE_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const E2E_RECONCILE_MARKER_ENV: &str = "WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_MARKER";
 const E2E_RETRY_SIGNAL_ENV: &str = "WEWORK_E2E_PLUGIN_ACCOUNT_RETRY_SIGNAL";
 
@@ -326,7 +328,10 @@ impl NativeAdapter {
             frame,
             None,
             timeout,
-            &|| Ok(()),
+            process::InvocationPolicy {
+                output_limit: process::MAX_STDOUT_BYTES,
+                admit: &|| Ok(()),
+            },
         )
         .await?;
         if let Some(failure) = result.failure {
@@ -358,19 +363,22 @@ impl NativeAdapter {
             arguments,
             working_directory,
             timeout,
-            &|| Ok(()),
+            process::InvocationPolicy {
+                output_limit: process::MAX_STDOUT_BYTES,
+                admit: &|| Ok(()),
+            },
         )
         .await
     }
 
-    pub(super) async fn run_checked(
+    async fn run_checked(
         &self,
         interpreter: &Path,
         credential: Credential,
         arguments: &[String],
         working_directory: Option<&Path>,
         timeout: Duration,
-        admit: &execution::Admission<'_>,
+        policy: process::InvocationPolicy<'_>,
     ) -> Result<Vec<u8>, AuthError> {
         if arguments.is_empty() {
             return Err(AuthError("plugin_auth_invalid_command"));
@@ -389,7 +397,7 @@ impl NativeAdapter {
             Some(frame),
             working_directory,
             timeout,
-            admit,
+            policy,
         )
         .await?;
         if let Some(failure) = result.failure {

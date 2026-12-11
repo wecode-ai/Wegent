@@ -744,6 +744,50 @@ async fn waiting_skill_activation_does_not_block_token_refresh() {
 }
 
 #[tokio::test]
+async fn connector_authorization_and_projection_work_without_codex() {
+    let temp = tempfile::tempdir().unwrap();
+    let gateway = tools_gateway(json!({"tools": []})).await;
+    let runtime = isolated_runtime(temp.path().join("codex"), gateway.api_base_url.clone());
+    let path = runtime.codex_home.join("config.toml");
+    fs::write(
+        &path,
+        "# keep user settings\n[mcp_servers.private]\ncommand = 'private'\n",
+    )
+    .unwrap();
+    let expires_at_ms = now_ms() + 900_000;
+
+    let result = runtime
+        .configure(json!({
+            "apiBaseUrl": gateway.api_base_url,
+            "connectorToken": "fixture-token",
+            "expiresAtMs": expires_at_ms,
+            "syncRevision": 1,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(result["configured"], true);
+    assert_eq!(runtime.tools().await.unwrap(), json!({"tools": []}));
+    let expected = connector_mcp_server_config(
+        &env::current_exe().unwrap(),
+        env::var_os("WEGENT_EXECUTOR_HOME"),
+    );
+    let published = fs::read_to_string(&path).unwrap();
+    assert!(published.contains("# keep user settings"));
+    assert!(!published.contains("fixture-token"));
+    assert!(connector_mcp_config_matches(&path, &expected).unwrap());
+
+    assert_eq!(
+        runtime.clear(json!({"syncRevision": 2})).await.unwrap()["configured"],
+        false
+    );
+    assert!(connector_mcp_config_matches(&path, &Value::Null).unwrap());
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains("[mcp_servers.private]"));
+    assert!(crate::connector_gateway::load_connector_gateway_config().is_err());
+}
+
+#[tokio::test]
 async fn clear_revokes_credentials_immediately_and_defers_mcp_config_removal_until_idle() {
     let temp = tempfile::tempdir().unwrap();
     let runtime = isolated_runtime(temp.path().join("codex"), "http://127.0.0.1:1".to_owned());

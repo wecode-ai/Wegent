@@ -157,7 +157,10 @@ mod tests {
             None,
             None,
             std::time::Duration::from_secs(1),
-            &|| Ok(()),
+            super::super::InvocationPolicy {
+                output_limit: super::super::MAX_STDOUT_BYTES,
+                admit: &|| Ok(()),
+            },
         )
         .await
         .err()
@@ -178,12 +181,15 @@ mod tests {
                 None,
                 None,
                 std::time::Duration::from_secs(1),
-                &|| {
-                    if admitted {
-                        Ok(())
-                    } else {
-                        Err(AuthError("plugin_auth_permission_denied"))
-                    }
+                super::super::InvocationPolicy {
+                    output_limit: super::super::MAX_STDOUT_BYTES,
+                    admit: &|| {
+                        if admitted {
+                            Ok(())
+                        } else {
+                            Err(AuthError("plugin_auth_permission_denied"))
+                        }
+                    },
                 },
             )
             .await

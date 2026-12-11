@@ -4,9 +4,9 @@ use chrono::{TimeZone, Utc};
 use tempfile::tempdir;
 
 use super::{
-    initial_next_run, migrate_automation_state, read_state, Automation, AutomationRun,
-    AutomationRunStatus, AutomationSchedule, AutomationState, AutomationStore, ConversationMode,
-    IntervalUnit, NotificationPolicy, MAX_RUNS_PER_AUTOMATION,
+    initial_next_run, memory_review, migrate_automation_state, read_state, Automation,
+    AutomationRun, AutomationRunStatus, AutomationSchedule, AutomationState, AutomationStore,
+    ConversationMode, IntervalUnit, NotificationPolicy, MAX_RUNS_PER_AUTOMATION,
 };
 use serde_json::json;
 
@@ -249,6 +249,114 @@ fn recurring_calendar_intake_keeps_new_occurrences_while_earlier_events_are_pend
 }
 
 #[test]
+fn memory_evaluation_survives_settlement_restart_and_run_pruning() {
+    let root = tempdir().unwrap();
+    let path = root.path().join("automations.json");
+    let store = AutomationStore::new(path.clone());
+    let review = store.create(memory_review(7, "mac").unwrap()).unwrap();
+    let (_, run) = store.start_manual_run(&review.id).unwrap();
+    let task = run.coordination.as_ref().unwrap().task_id.clone();
+    let temporary = path.with_extension("json.tmp");
+    fs::create_dir(&temporary).unwrap();
+    assert!(store
+        .settle_coordinated_run_with_evaluation(
+            &run.id,
+            AutomationRunStatus::Succeeded,
+            Some(task.clone()),
+            None,
+            true,
+        )
+        .is_err());
+    assert_eq!(
+        store.get_run(&run.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    assert!(store.pending_memory_evaluation_users().unwrap().is_empty());
+    fs::remove_dir(&temporary).unwrap();
+    store
+        .settle_coordinated_run_with_evaluation(
+            &run.id,
+            AutomationRunStatus::NeedsAttention,
+            Some(task.clone()),
+            Some("A connection history was incomplete".into()),
+            true,
+        )
+        .unwrap();
+    drop(store);
+
+    let reopened = AutomationStore::new(path.clone());
+    assert_eq!(reopened.pending_memory_evaluation_users().unwrap(), [7]);
+    assert!(reopened
+        .pending_memory_evaluation_ids(8)
+        .unwrap()
+        .is_empty());
+    assert!(reopened
+        .pending_memory_evaluation(8, &run.id)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        reopened
+            .pending_memory_evaluation_ids(7)
+            .unwrap()
+            .as_slice(),
+        std::slice::from_ref(&run.id)
+    );
+    let pending = reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.status, AutomationRunStatus::NeedsAttention);
+    assert_eq!(pending.task_id, Some(task));
+    assert_eq!(
+        pending.error.as_deref(),
+        Some("A connection history was incomplete")
+    );
+
+    for _ in 0..=MAX_RUNS_PER_AUTOMATION {
+        let (_, later) = reopened.start_manual_run(&review.id).unwrap();
+        reopened
+            .settle_coordinated_run(&later.id, AutomationRunStatus::Succeeded, None, None)
+            .unwrap();
+    }
+    assert!(reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .is_some());
+    fs::create_dir(&temporary).unwrap();
+    assert!(reopened.finish_memory_evaluation(7, &run.id).is_err());
+    assert!(reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .is_some());
+    fs::remove_dir(&temporary).unwrap();
+    reopened.finish_memory_evaluation(7, &run.id).unwrap();
+    reopened
+        .settle_coordinated_run_with_evaluation(
+            &run.id,
+            AutomationRunStatus::Succeeded,
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    drop(reopened);
+
+    let reopened = AutomationStore::new(path);
+    assert!(reopened
+        .pending_memory_evaluation_ids(7)
+        .unwrap()
+        .is_empty());
+    assert!(reopened
+        .pending_memory_evaluation(7, &run.id)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        reopened.get_run(&run.id).unwrap().status,
+        AutomationRunStatus::NeedsAttention
+    );
+}
+
+#[test]
 fn calendar_backpressure_preserves_active_runs_and_the_next_due_occurrence() {
     let root = tempdir().unwrap();
     let store = AutomationStore::new(root.path().join("automations.json"));
@@ -309,14 +417,31 @@ fn owned_recurring_arrangements_catch_up_once_and_keep_active_runs_when_pruning(
         skipped.id = format!("skipped-{index}");
         skipped.status = AutomationRunStatus::Skipped;
         skipped.created_at = now + chrono::Duration::seconds(index);
-        state.runs.push(skipped);
+        state.push_run(skipped);
     }
-    super::prune_runs(&mut state);
-    assert!(state
-        .runs
-        .iter()
-        .any(|item| item.id == run.id && item.status == AutomationRunStatus::Pending));
-    assert_eq!(state.runs.len(), super::MAX_RUNS_PER_AUTOMATION + 1);
+    let path = store.path.clone();
+    store.write_state(&state).unwrap();
+    drop(store);
+    let store = AutomationStore::new(path.clone());
+    assert!(store.get_run("skipped-0").is_some());
+    assert!(store.due(now).unwrap().is_empty());
+    assert!(store.get_run("skipped-0").is_none());
+    assert_eq!(
+        store.get_run(&run.id).unwrap().status,
+        AutomationRunStatus::Pending
+    );
+    assert_eq!(
+        store.list_runs(None).len(),
+        super::MAX_RUNS_PER_AUTOMATION + 1
+    );
+    store
+        .mark_running(&run.id, "scheduled-task".into())
+        .unwrap();
+    drop(store);
+    let store = AutomationStore::new(path);
+    let persisted = store.get_run(&run.id).unwrap();
+    assert_eq!(persisted.status, AutomationRunStatus::Running);
+    assert_eq!(persisted.task_id.as_deref(), Some("scheduled-task"));
 }
 
 #[test]
@@ -533,6 +658,7 @@ fn scheduler_retries_interrupted_run_recovery_when_storage_recovers() {
         read_state(&path)
             .runs
             .into_iter()
+            .map(|stored| stored.run)
             .find(|run| run.id == interrupted.id)
             .map(|run| run.status),
         Some(AutomationRunStatus::NeedsAttention)

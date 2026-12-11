@@ -18,7 +18,7 @@ use tokio::{
 mod failure;
 pub(crate) use failure::{AdapterFailure, CredentialEffect};
 
-const MAX_STDOUT_BYTES: u64 = 1024 * 1024;
+pub(super) const MAX_STDOUT_BYTES: u64 = 1024 * 1024;
 const FAILURE_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 const DIAGNOSTIC_DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -82,9 +82,17 @@ pub(super) async fn invoke(
         frame,
         working_directory,
         deadline,
-        &|| Ok(()),
+        InvocationPolicy {
+            output_limit: MAX_STDOUT_BYTES,
+            admit: &|| Ok(()),
+        },
     )
     .await
+}
+
+pub(super) struct InvocationPolicy<'a> {
+    pub(super) output_limit: u64,
+    pub(super) admit: &'a super::execution::Admission<'a>,
 }
 
 pub(super) async fn invoke_checked(
@@ -94,7 +102,7 @@ pub(super) async fn invoke_checked(
     frame: Option<Value>,
     working_directory: Option<&Path>,
     deadline: Duration,
-    admit: &super::execution::Admission<'_>,
+    policy: InvocationPolicy<'_>,
 ) -> Result<AdapterResult, AuthError> {
     invoke_detailed(
         adapter,
@@ -103,7 +111,7 @@ pub(super) async fn invoke_checked(
         frame,
         working_directory,
         deadline,
-        admit,
+        policy,
     )
     .await
     .map_err(|failure| failure.error)
@@ -111,6 +119,7 @@ pub(super) async fn invoke_checked(
 
 struct InvocationState<'a> {
     started: AtomicBool,
+    output_limit: u64,
     admit: &'a super::execution::Admission<'a>,
 }
 
@@ -121,11 +130,12 @@ pub(super) async fn invoke_detailed(
     frame: Option<Value>,
     working_directory: Option<&Path>,
     deadline: Duration,
-    admit: &super::execution::Admission<'_>,
+    policy: InvocationPolicy<'_>,
 ) -> Result<AdapterResult, AdapterFailure> {
     let state = InvocationState {
         started: AtomicBool::new(false),
-        admit,
+        output_limit: policy.output_limit,
+        admit: policy.admit,
     };
     invoke_inner(
         adapter,
@@ -155,6 +165,7 @@ async fn invoke_inner(
     deadline: Duration,
     state: &InvocationState<'_>,
 ) -> Result<AdapterResult, AuthError> {
+    let output_limit = state.output_limit;
     let requires_python = adapter_uses_python(adapter);
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
@@ -179,6 +190,15 @@ async fn invoke_inner(
             .as_ref()
             .map_or(interpreter, |python| python.path.as_path()),
     );
+    // The owner retains the adapter's download scratch space through child cleanup.
+    let scratch = (output_limit > MAX_STDOUT_BYTES)
+        .then(|| {
+            tempfile::Builder::new()
+                .prefix("wework-dws-download-")
+                .tempdir()
+        })
+        .transpose()
+        .map_err(|_| AuthError("plugin_auth_transport_unavailable"))?;
     let local_configuration = super::local_configuration::capture_with_context(
         adapter.definition.local_environment.as_ref(),
         arguments.first().map(String::as_str),
@@ -196,6 +216,11 @@ async fn invoke_inner(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(scratch) = &scratch {
+        command.env("TMPDIR", scratch.path());
+        command.env("TMP", scratch.path());
+        command.env("TEMP", scratch.path());
+    }
     if requires_python {
         let result = if let Some(selected) = &selected {
             selected.configure(&mut command)
@@ -255,11 +280,11 @@ async fn invoke_inner(
             let stdout = async {
                 let mut bytes = Vec::new();
                 stdout
-                    .take(MAX_STDOUT_BYTES + 1)
+                    .take(output_limit + 1)
                     .read_to_end(&mut bytes)
                     .await
                     .map_err(|_| AuthError("plugin_auth_execution_failed"))?;
-                if bytes.len() as u64 > MAX_STDOUT_BYTES {
+                if bytes.len() as u64 > output_limit {
                     return Err(AuthError("plugin_auth_output_too_large"));
                 }
                 stdout_finished.store(true, Ordering::Relaxed);

@@ -36,6 +36,7 @@ vi.mock('@/hooks/useTranslation', () => ({
 }))
 
 import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
+import { conversationRunnerModels } from '@wegent/collaboration'
 import { getDesktopModelSelectorCollisionPadding } from '@wegent/collaboration/controls/model-selector-layout'
 import { ModelSelector } from './ModelSelector'
 
@@ -192,6 +193,44 @@ describe('ModelSelector desktop layout', () => {
     expect(screen.getByTestId('model-selector-button')).not.toHaveTextContent('默认')
   })
 
+  test('exposes the current model name when the picker label is truncated', () => {
+    render(
+      <ModelSelector
+        models={[SAMPLE_MODEL]}
+        selectedModel={SAMPLE_MODEL}
+        selectedModelOptions={{}}
+        onSelectModel={vi.fn()}
+        onSelectModelOption={vi.fn()}
+      />
+    )
+    const button = screen.getByTestId('model-selector-button')
+    expect(button).toHaveAccessibleName(/GPT 5\.5/)
+    expect(button).toHaveAccessibleDescription('Model selector, GPT 5.5 High')
+    expect(screen.getByTestId('model-selector-tooltip')).toHaveTextContent('GPT 5.5 High')
+  })
+
+  test('shows tool selection guidance separately from a genuinely empty model catalog', () => {
+    const props = {
+      models: [],
+      selectedModel: null,
+      selectedModelOptions: {},
+      onSelectModel: vi.fn(),
+      onSelectModelOption: vi.fn(),
+    }
+    const { rerender } = render(
+      <ModelSelector {...props} disabled emptyTriggerLabel="Choose an execution tool first" />
+    )
+    const button = screen.getByTestId('model-selector-button')
+    expect(button).toBeDisabled()
+    expect(button).toHaveTextContent('Choose an execution tool first')
+    fireEvent.click(button)
+    expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+
+    rerender(<ModelSelector {...props} disabled={false} />)
+    expect(button).toBeEnabled()
+    expect(button).toHaveTextContent('No models available')
+  })
+
   test('positions the menu to the left of the right workspace panel shell', async () => {
     createShellElement()
 
@@ -259,6 +298,11 @@ describe('ModelSelector desktop layout', () => {
 
     fireEvent.click(screen.getByTestId('model-selector-button'))
     expect(await screen.findByTestId('model-simple-source')).toHaveTextContent('本机 ChatGPT 账户')
+    const switchingMenu = screen.getByTestId('model-selector-menu')
+    expect(switchingMenu.querySelector('[data-model-picker-view]')).toHaveAttribute(
+      'data-model-picker-switchable',
+      'true'
+    )
     fireEvent.click(await screen.findByTestId('model-advanced-toggle'))
 
     expect(await screen.findByTestId(`model-option-${SAMPLE_MODEL.name}`)).toHaveAttribute(
@@ -289,6 +333,11 @@ describe('ModelSelector desktop layout', () => {
       await screen.findByTestId(`model-option-${SECOND_FAMILY_MODEL.name}`)
     ).toBeInTheDocument()
     expect(screen.queryByTestId('model-simple-header')).not.toBeInTheDocument()
+    const listOnlyMenu = screen.getByTestId('model-selector-menu')
+    expect(listOnlyMenu.querySelector('[data-model-picker-view]')).toHaveAttribute(
+      'data-model-picker-switchable',
+      'false'
+    )
   })
 
   test('opens setup destinations from the empty model menu', async () => {
@@ -320,12 +369,65 @@ describe('ModelSelector desktop layout', () => {
     expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
   })
 
+  test('uses the shared reasoning slider for Antigravity model variants', async () => {
+    createShellElement({ hidden: true })
+    const models = conversationRunnerModels(
+      ['low', 'medium', 'high', 'xhigh'].map((effort, order) => ({
+        runtime: 'acp',
+        provider: 'antigravity',
+        provider_instance_id: 'antigravity',
+        account_label: 'Antigravity',
+        model_id: `hydrogen-${effort}`,
+        local_model_id: `hydrogen-${effort}`,
+        label: `Hydrogen (${effort})`,
+        is_default: effort === 'high',
+        model_family: {
+          id: 'hydrogen',
+          label: 'Hydrogen',
+          effort: { id: effort, label: effort, order },
+        },
+      }))
+    )
+    const changeEffort = vi.fn()
+    render(
+      <ModelSelector
+        models={models}
+        selectedModel={models[0]}
+        selectedModelOptions={{}}
+        disabled={false}
+        onSelectModel={vi.fn()}
+        onSelectModelOption={changeEffort}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId('model-selector-button'))
+    expect(await screen.findByTestId('model-control-reasoning-slider')).toBeVisible()
+    fireEvent.click(screen.getByTestId('model-control-reasoning-xhigh'))
+    expect(changeEffort).toHaveBeenCalledWith('reasoning', 'xhigh')
+    fireEvent.click(screen.getByTestId('model-advanced-toggle'))
+    expect(screen.getByTestId('model-source-native-harnesses')).toHaveTextContent('Hydrogen')
+    const options = screen.getAllByTestId(/^model-option-/)
+    expect(options).toHaveLength(1)
+    expect(options[0]).toHaveTextContent(/4 (?:档推理强度|reasoning levels)/)
+  })
+
   test('shows models from every family in the second-level menu', async () => {
     createShellElement({ hidden: true })
+    const nativeHarnessModel: UnifiedModel = {
+      name: 'antigravity-native-model',
+      displayName: 'Native model',
+      type: 'runtime',
+      provider: 'local',
+      runtime: { family: 'acp' },
+      config: {
+        providerInstanceId: 'antigravity',
+        ui: { family: 'harness-provider:antigravity', familyLabel: 'Antigravity' },
+      },
+    }
 
     render(
       <ModelSelector
-        models={[SAMPLE_MODEL, SECOND_FAMILY_MODEL, CUSTOM_MODEL]}
+        models={[SAMPLE_MODEL, SECOND_FAMILY_MODEL, CUSTOM_MODEL, nativeHarnessModel]}
         selectedModel={SAMPLE_MODEL}
         selectedModelOptions={{}}
         disabled={false}
@@ -345,11 +447,16 @@ describe('ModelSelector desktop layout', () => {
     const localSource = screen.getByTestId('model-source-local-chatgpt')
     const cloudSource = screen.getByTestId('model-source-cloud')
     const customSource = screen.getByTestId('model-source-custom')
+    const nativeSource = screen.getByTestId('model-source-native-harnesses')
     const cloudFamily = screen.getByTestId('model-group-claude')
     const customFamily = screen.getByTestId('model-group-custom')
     expect(localSource.parentElement).toBe(cloudSource.parentElement)
     expect(cloudSource).toContainElement(cloudFamily)
     expect(customSource).toContainElement(customFamily)
+    const nativeOption = screen.getByTestId('model-option-antigravity-native-model')
+    expect(nativeSource).toContainElement(nativeOption)
+    expect(nativeSource).toHaveTextContent('Antigravity')
+    expect(customSource).not.toContainElement(nativeOption)
     expect(localSource).not.toContainElement(cloudFamily)
     expect(localSource.compareDocumentPosition(cloudSource)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
     expect(cloudSource.compareDocumentPosition(customSource)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
@@ -423,11 +530,13 @@ describe('ModelSelector desktop layout', () => {
     fireEvent.click(screen.getByTestId('model-selector-button'))
     await waitFor(() => expect(api.listModels).toHaveBeenCalledTimes(2))
     expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
-    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('Select effort')
+    expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT 5.5')
     fireEvent.click(screen.getByTestId('model-selector-button'))
     expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
     fireEvent.click(screen.getByTestId('model-selector-button'))
-    fireEvent.click(await screen.findByTestId('model-advanced-toggle'))
+    const modelListButton = await screen.findByTestId('model-advanced-toggle')
+    expect(modelListButton).toHaveAccessibleName(/Model list/i)
+    fireEvent.click(modelListButton)
     expect(await screen.findByTestId('model-option-new-cloud-model')).toBeInTheDocument()
     expect(api.listModels).toHaveBeenCalledTimes(3)
     expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT 5.5')

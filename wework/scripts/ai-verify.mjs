@@ -32,6 +32,11 @@ import {
   writeDiagnosticFile,
 } from './ai-verify-devtools.mjs'
 
+import {
+  assertCodexFreeInstallation,
+  desktopResourceDirectory,
+} from './lib/codex-free-installation.mjs'
+
 const scriptDir = dirname(fileURLToPath(import.meta.url))
 const weworkDir = resolve(scriptDir, '..')
 const repositoryDir = resolve(weworkDir, '..')
@@ -167,6 +172,7 @@ function usage() {
 Options:
   --codex-home-initialization true
                             Seed and verify isolated first-run Codex migration
+  --without-codex true      Verify an installation and process PATH without Codex
   --executor-home PATH      Use an explicitly selected existing executor home
   --device-id ID            Preserve that existing home's device identity
   --packaged true           Launch the packaged app instead of Electron source mode
@@ -232,6 +238,7 @@ export function resolveOptionalBoolean(value, optionName) {
 export function validateStartOptions(options) {
   const allowedOptions = new Set([
     'codex-home-initialization',
+    'without-codex',
     'executor-home',
     'device-id',
     'packaged',
@@ -248,6 +255,12 @@ export function validateStartOptions(options) {
   resolveOptionalBoolean(options.packaged, 'packaged')
   resolveOptionalBoolean(options.bombadil, 'bombadil')
   resolveOptionalBoolean(options.prepared, 'prepared')
+  const withoutCodex = resolveOptionalBoolean(options['without-codex'], 'without-codex')
+  if (withoutCodex && (options['codex-home-initialization'] === 'true' || options.rollout)) {
+    throw new Error(
+      '--without-codex cannot be combined with Codex initialization or rollout replay'
+    )
+  }
   if (options.bombadil === 'true' && options['executor-home'])
     throw new Error('Bombadil requires a new isolated executor home')
   resolveOptionalBoolean(options.record, 'record')
@@ -464,15 +477,20 @@ export function resolveHostTarget(platform = process.platform, arch = process.ar
 
 export async function buildSourceRuntimeEnvironment(
   platform = process.platform,
-  arch = process.arch
+  arch = process.arch,
+  withoutCodex = false
 ) {
   const target = resolveHostTarget(platform, arch)
-  const lock = JSON.parse(await readFile(join(weworkDir, 'codex-binaries.lock.json'), 'utf8'))
-  const codex = lock.targets[target]
-  if (!codex?.binaryPath) throw new Error(`Codex binary is not configured for ${target}`)
+  let codexPath
+  if (!withoutCodex) {
+    const lock = JSON.parse(await readFile(join(weworkDir, 'codex-binaries.lock.json'), 'utf8'))
+    const codex = lock.targets[target]
+    if (!codex?.binaryPath) throw new Error(`Codex binary is not configured for ${target}`)
+    codexPath = join(weworkDir, 'resources', 'binaries', 'codex', target, codex.binaryPath)
+  }
   const executorTargetDir = join(repositoryDir, 'executor', 'target', 'ai-verify')
   return {
-    CODEX_BINARY_PATH: join(weworkDir, 'resources', 'binaries', 'codex', target, codex.binaryPath),
+    ...(codexPath ? { CODEX_BINARY_PATH: codexPath } : {}),
     DWS_BINARY_PATH: join(
       weworkDir,
       'resources',
@@ -725,7 +743,14 @@ async function runServer(sessionPath, token) {
   })
   environment.WEWORK_AI_VERIFY_AUTH_OWNER = session.authCleanup.ownerId
   const sourceEnvironment =
-    session.launchMode === 'source' ? await buildSourceRuntimeEnvironment() : {}
+    session.launchMode === 'source'
+      ? await buildSourceRuntimeEnvironment(process.platform, process.arch, session.withoutCodex)
+      : {}
+  if (session.withoutCodex) {
+    environment.WEGENT_INHERIT_PROCESS_ENVIRONMENT = '1'
+    delete environment.CODEX_BINARY_PATH
+    delete environment.CODEX_BIN
+  }
   const launch = resolveElectronLaunch({
     packaged: session.launchMode === 'packaged',
     bombadil: session.bombadil,
@@ -799,11 +824,25 @@ async function main() {
     if (rolloutSource) await readRolloutHeader(rolloutSource)
     const packaged = resolveOptionalBoolean(options.packaged, 'packaged') ?? false
     const record = resolveOptionalBoolean(options.record, 'record') ?? false
-    if (options.prepared !== 'true') await prepareElectronApp({ packaged })
+    const withoutCodex = options['without-codex'] === 'true'
+    if (options.prepared !== 'true') {
+      await prepareElectronApp({
+        packaged,
+        environment: withoutCodex
+          ? { ...process.env, WEWORK_PACKAGE_WITHOUT_CODEX: '1' }
+          : process.env,
+      })
+    }
     const launch = resolveElectronLaunch({
       packaged,
       sourceBinary: packaged ? undefined : await resolveSourceElectronBinary(),
     })
+    if (withoutCodex) {
+      const resources = packaged
+        ? desktopResourceDirectory(launch.command)
+        : join(electronDir, 'resources')
+      await assertCodexFreeInstallation(resources)
+    }
     const directory = join(
       weworkDir,
       'test-results',
@@ -829,6 +868,7 @@ async function main() {
           launchMode: packaged ? 'packaged' : 'source',
           bombadil: options.bombadil === 'true',
           executorHomeOverride: options['executor-home']?.trim(),
+          withoutCodex,
           verifyCodexHomeInitialization: options['codex-home-initialization'] === 'true',
           rolloutReplay,
         },
