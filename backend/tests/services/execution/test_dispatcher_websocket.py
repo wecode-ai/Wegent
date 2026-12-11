@@ -128,6 +128,54 @@ async def test_project_device_close_uses_confirmation_only_for_capable_online_de
         release_fence.assert_not_awaited()
 
 
+@pytest.mark.parametrize("capable_candidate", [False, True])
+async def test_ambiguous_device_alias_only_blocks_when_a_capable_device_is_online(
+    capable_candidate,
+):
+    candidates = (
+        {
+            "first": {
+                "socket_id": "online",
+                "runtime_features": {"projectTaskClose": True},
+            }
+        }
+        if capable_candidate
+        else {}
+    )
+    with (
+        patch(
+            "app.services.device_service.device_service.get_device_online_info",
+            AsyncMock(return_value=None),
+        ),
+        patch(
+            "app.core.cache.cache_manager.set_or_raise", AsyncMock(return_value=True)
+        ),
+        patch(
+            "app.core.cache.cache_manager.mget_or_raise",
+            AsyncMock(return_value=candidates),
+        ) as lookup,
+        patch(
+            "app.services.execution.device_socketio._request_project_task_close",
+            AsyncMock(),
+        ) as close,
+    ):
+        result = await close_project_task_devices(
+            9,
+            {"old-alias"},
+            123,
+            "claim",
+            5.0,
+            ProjectDeviceRoutes(
+                aliases={"old-alias": ("app-record-1", "app-record-2")}
+            ),
+        )
+    assert result is (
+        ProjectDeviceClose.FAILED if capable_candidate else ProjectDeviceClose.CLOSED
+    )
+    lookup.assert_awaited_once()
+    close.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("is_group_chat", [False, True])
 async def test_dispatch_notifies_task_creation_from_request_metadata(

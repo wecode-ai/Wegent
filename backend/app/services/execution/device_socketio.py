@@ -31,11 +31,18 @@ class ProjectDeviceClose(Enum):
     QUEUED_AFTER_CLOSE = auto()
 
 
+def _supports_project_task_close(info: Any) -> bool:
+    if not isinstance(info, dict) or not info.get("socket_id"):
+        return False
+    features = info.get("runtime_features")
+    return isinstance(features, dict) and features.get("projectTaskClose") is True
+
+
 @dataclass
 class ProjectDeviceRoutes:
     """One owner's historical route snapshot for a deletion batch."""
 
-    aliases: dict[str, str | None] | None = None
+    aliases: dict[str, tuple[str, ...]] | None = None
 
     async def online(self, user_id: int, device_id: str) -> dict[str, Any] | None:
         from app.services.device.identity import (
@@ -52,17 +59,28 @@ class ProjectDeviceRoutes:
         if self.aliases is None:
             from app.db.session import SessionLocal
 
-            def load_aliases() -> dict[str, str | None]:
+            def load_aliases() -> dict[str, tuple[str, ...]]:
                 with SessionLocal() as db:
                     return owned_device_route_map(db, user_id)
 
             self.aliases = await run_plugin_sync_db(load_aliases)
-        route = self.aliases.get(device_id, device_id)
-        if route is None:
-            raise DeviceIdentityConflictError("Device cleanup route is ambiguous")
-        if route == device_id:
+        routes = self.aliases.get(device_id, ())
+        if len(routes) > 1:
+            from app.core.cache import cache_manager
+
+            keys = {
+                device_service.generate_online_key(user_id, route) for route in routes
+            }
+            candidates = await cache_manager.mget_or_raise(list(keys))
+            if any(
+                _supports_project_task_close(candidate)
+                for candidate in candidates.values()
+            ):
+                raise DeviceIdentityConflictError("Device cleanup route is ambiguous")
             return None
-        return await device_service.get_device_online_info(user_id, route)
+        if routes and routes[0] != device_id:
+            return await device_service.get_device_online_info(user_id, routes[0])
+        return None
 
 
 async def close_project_task_devices(
@@ -88,16 +106,10 @@ async def close_project_task_devices(
             info = await routes.online(user_id, device_id)
         except DeviceIdentityConflictError:
             return ProjectDeviceClose.FAILED
-        if not info or not info.get("socket_id"):
+        if not info or not _supports_project_task_close(info):
             continue
         socket_id = info["socket_id"]
         if socket_id in closed_sockets:
-            continue
-        features = info.get("runtime_features")
-        if (
-            not isinstance(features, dict)
-            or features.get("projectTaskClose") is not True
-        ):
             continue
         result = await _request_project_task_close(socket_id, task_id, timeout)
         if result is ProjectDeviceClose.QUEUED:

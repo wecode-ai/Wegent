@@ -8,7 +8,7 @@ down_revision = "d91c4a7e2b50"
 branch_labels = None
 depends_on = None
 
-INDEX_NAME = "ix_subtasks_task_cleanup_task_id"
+INDEX_NAME = "idx_task_id"
 
 
 def upgrade() -> None:
@@ -32,8 +32,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    if any(
-        idx["name"] == INDEX_NAME
-        for idx in sa.inspect(op.get_bind()).get_indexes("subtasks")
-    ):
-        op.drop_index(INDEX_NAME, table_name="subtasks")
+    # The index may have existed before this revision. Keep it on downgrade.
+    pass

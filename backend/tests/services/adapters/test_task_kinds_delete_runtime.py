@@ -19,7 +19,10 @@ from app.services.adapters.task_kinds.operations import (
     ProjectTaskQueued,
 )
 from app.services.execution import inprocess_chat
-from app.services.execution.device_socketio import ProjectDeviceClose
+from app.services.execution.device_socketio import (
+    ProjectDeviceClose,
+    ProjectDeviceRoutes,
+)
 
 
 def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
@@ -53,26 +56,43 @@ def _create_mock_task_resource(task_id: int, user_id: int) -> Mock:
     return task
 
 
-@pytest.mark.parametrize("exhausted", [False, True])
-def test_project_cleanup_reports_unprocessed_tasks_as_retryable(exhausted):
+@pytest.mark.parametrize("failure", ["dependency", "budget", "device_lookup"])
+def test_project_cleanup_reports_unprocessed_tasks_as_retryable(failure):
     service = TaskKindsService(Kind)
     db = Mock(spec=Session)
+    response = Mock()
+    response.result.side_effect = TimeoutError
+
+    def dispatch(coroutine, _loop):
+        coroutine.close()
+        return response
+
+    def clean(*_args, **_kwargs):
+        if failure == "device_lookup":
+            return service._confirm_project_device_close(
+                1, {"device"}, 10, "claim", 5.0, ProjectDeviceRoutes()
+            )
+        raise ProjectCleanupUnavailable("Shared dependency unavailable")
+
     with (
+        patch("app.core.async_utils.get_main_event_loop", return_value=Mock()),
+        patch.object(asyncio, "run_coroutine_threadsafe", side_effect=dispatch),
         patch.object(
             service,
             "_delete_scoped_project_task",
-            side_effect=ProjectCleanupUnavailable("Shared dependency unavailable"),
+            side_effect=clean,
         ) as cleanup,
         patch(
             "app.services.adapters.task_kinds.operations.monotonic",
-            side_effect=[0, 21 if exhausted else 0],
+            side_effect=[0, 21 if failure == "budget" else 0],
         ),
     ):
         result = service.bulk_delete_project_tasks(
             db, project_id=7, task_ids=[10, 11, 12], user_id=1, client_origin="frontend"
         )
     assert result == ([], ["10", "11", "12"], [], [])
-    assert cleanup.call_count == (0 if exhausted else 1)
+    assert cleanup.call_count == (0 if failure == "budget" else 1)
+    assert response.cancel.called is (failure == "device_lookup")
 
 
 @pytest.mark.asyncio

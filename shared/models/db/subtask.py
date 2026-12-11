@@ -69,7 +69,7 @@ class Subtask(Base):
     )
 
     __table_args__ = (
-        Index("ix_subtasks_task_cleanup_task_id", "task_id"),
+        Index("idx_task_id", "task_id"),
         {
             "sqlite_autoincrement": True,
             "mysql_engine": "InnoDB",

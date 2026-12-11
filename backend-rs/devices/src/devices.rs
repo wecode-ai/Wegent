@@ -199,6 +199,8 @@ pub struct RuntimeFeatures {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection_events: Option<RuntimeProtocolFeatures>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_task_close: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_task_access: Option<RuntimeRemoteTaskAccessFeatures>,
     #[serde(flatten)]
     pub extensions: serde_json::Map<String, serde_json::Value>,
@@ -364,6 +366,8 @@ struct RuntimeFeatureInput {
     plugin_sync: Option<OpaqueJson>,
     #[serde(rename = "connectionEvents")]
     connection_events: Option<OpaqueJson>,
+    #[serde(rename = "projectTaskClose")]
+    project_task_close: Option<OpaqueJson>,
     #[serde(rename = "remoteTaskAccess")]
     remote_task_access: Option<OpaqueJson>,
 }
@@ -799,6 +803,11 @@ fn project_runtime_features(info: &OnlineStateInput) -> Option<RuntimeFeatures> 
             .as_ref()
             .filter(|_| valid_header)
             .and_then(|value| RuntimeProtocolFeatures::from_value(&value.to_value())),
+        project_task_close: features
+            .project_task_close
+            .as_ref()
+            .filter(|_| valid_header)
+            .and_then(|value| value.to_value().as_bool()),
         extensions: serde_json::Map::new(),
         remote_task_access: features
             .remote_task_access

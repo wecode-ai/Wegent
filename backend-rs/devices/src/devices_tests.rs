@@ -223,6 +223,28 @@ fn remote_task_creation_capability_survives_device_projection() {
 }
 
 #[test]
+fn project_task_close_capability_matches_the_wire_contract() {
+    for (reported, expected) in [
+        (json!(true), Some(json!(true))),
+        (json!(false), Some(json!(false))),
+        (json!("true"), None),
+        (Value::Null, None),
+    ] {
+        let features = super::super::runtime_features::normalize(&json!({
+            "schemaVersion": 4,
+            "project_task_close": reported,
+        }))
+        .unwrap();
+        assert_eq!(features.get("projectTaskClose"), expected.as_ref());
+        let projected = wegent_backend_test_support::serialized(
+            runtime_features(&json!({"runtime_features": features})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(projected.get("projectTaskClose"), expected.as_ref());
+    }
+}
+
+#[test]
 fn malformed_explicit_project_editing_is_preserved_conservatively() {
     for editing in [
         Value::Null,
@@ -329,6 +351,7 @@ fn runtime_features_extensions_follow_the_known_members() {
         project_editing: None,
         plugin_sync: None,
         connection_events: None,
+        project_task_close: None,
         remote_task_access: None,
         extensions: std::iter::once((
             "desktop".to_string(),
