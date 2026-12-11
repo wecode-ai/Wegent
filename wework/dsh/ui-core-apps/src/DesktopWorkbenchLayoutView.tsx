@@ -11,7 +11,6 @@ import { navigateTo } from '@/lib/navigation'
 import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
 import { cn } from '@/lib/utils'
 import { DesktopSidebar } from '@/components/layout/DesktopSidebar'
-import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { ProjectCreateDialog } from '@/components/projects/ProjectCreateDialog'
 import { ExistingLocalProjectImportDialog } from '@/components/projects/ExistingLocalProjectImportDialog'
 import {
@@ -21,12 +20,11 @@ import {
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { TransientNotice } from '@/components/common/TransientNotice'
 import { DesktopWorkbenchMain } from '@/components/layout/DesktopWorkbenchMain'
-import { DesktopWorkbenchFrame } from '@/components/layout/DesktopWorkbenchFrame'
-import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
 import { ConnectionsSettingsPage } from '@/components/settings/ConnectionsSettingsPage'
 import { CloudTodoWorkspace } from '@/features/todo/CloudTodoWorkspace'
 import { TaskBoardView } from '@/features/todo/TaskBoardView'
+import { DesktopWindowControls } from '@/components/layout/DesktopWindowControls'
 import { PersonalStandInWorkspace } from '@/features/todo/PersonalStandInWorkspace'
 import { StandInPreferenceGate } from '@/features/todo/StandInPreferenceGate'
 import { WeworkCollaborationPlatform } from '@/features/todo/WeworkCollaborationPlatform'
@@ -346,46 +344,11 @@ export function DesktopWorkbenchLayoutView({
             }}
           />
         )}
-        <div style={{ display: settingsOpen ? 'none' : 'contents' }} aria-hidden={settingsOpen}>
-          {standInRetention.visited && (
-            <div
-              ref={standInSurface}
-              className={cn('min-h-0 min-w-0 flex-1 flex-col', standInActive ? 'flex' : 'hidden')}
-              tabIndex={-1}
-              aria-hidden={!standInActive}
-              inert={!standInActive}
-            >
-              <DesktopWorkbenchFrame
-                frameless={!isDesktopRuntime()}
-                testId="stand-in-workbench-frame"
-              >
-                {standInActive && (
-                  <DesktopWindowControls
-                    sidebarCollapsed={effectiveSidebarCollapsed}
-                    onToggleSidebar={toggleSidebar}
-                    className={cn('shrink-0', !effectiveSidebarCollapsed && 'md:hidden')}
-                    toggleTestId="stand-in-sidebar-toggle"
-                  />
-                )}
-                <StandInPreferenceGate active={standInActive}>
-                  {experienceEnabled => (
-                    <PersonalStandInWorkspace
-                      key={String(experienceEnabled)}
-                      contentRoute={standInRetention.contentRoute}
-                      entryRequestKey={standInRetention.entryKey}
-                      experienceEnabled={experienceEnabled}
-                      services={services}
-                      user={state.user ?? LOCAL_USER}
-                      devices={state.devices}
-                      active={standInActive}
-                      onClose={() => navigateTo('/')}
-                      onOpenTask={openRuntimeTaskOutsideHarness}
-                    />
-                  )}
-                </StandInPreferenceGate>
-              </DesktopWorkbenchFrame>
-            </div>
-          )}
+        <div
+          style={{ display: settingsOpen ? 'none' : 'contents' }}
+          aria-hidden={settingsOpen}
+          inert={settingsOpen}
+        >
           {taskBoardOpen && routeActive && !settingsOpen ? (
             <TitlebarActionsPortal>
               <TaskBoardCreateButton
@@ -675,13 +638,54 @@ export function DesktopWorkbenchLayoutView({
                 {t('workbench.cloud_board_loading', '正在加载云端看板…')}
               </div>
             ))}
-          {!routeWorkItemsOpen ? (
+          {!routeWorkItemsOpen || standInRetention.visited ? (
             <div
-              style={{ display: taskBoardOpen || standInOpen ? 'none' : 'contents' }}
-              aria-hidden={taskBoardOpen || standInOpen}
+              style={{ display: routeWorkItemsOpen || taskBoardOpen ? 'none' : 'contents' }}
+              aria-hidden={routeWorkItemsOpen || taskBoardOpen}
             >
               <DesktopWorkbenchMain
-                visible={routeActive && !settingsOpen && !taskBoardOpen && !standInOpen}
+                retainTaskPanes={!routeWorkItemsOpen}
+                visible={routeActive && !settingsOpen && !taskBoardOpen && !routeWorkItemsOpen}
+                assistantSurface={
+                  standInRetention.visited
+                    ? {
+                        active: standInActive,
+                        render: rightWorkspaceAction => (
+                          <div
+                            ref={standInSurface}
+                            className="flex min-h-0 min-w-0 flex-1 flex-col"
+                            tabIndex={-1}
+                          >
+                            {standInActive && effectiveSidebarCollapsed && (
+                              <DesktopWindowControls
+                                sidebarCollapsed
+                                onToggleSidebar={toggleSidebar}
+                                className="shrink-0"
+                                toggleTestId="stand-in-sidebar-toggle"
+                              />
+                            )}
+                            <StandInPreferenceGate active={standInActive}>
+                              {experienceEnabled => (
+                                <PersonalStandInWorkspace
+                                  key={String(experienceEnabled)}
+                                  rightWorkspaceAction={rightWorkspaceAction}
+                                  contentRoute={standInRetention.contentRoute}
+                                  entryRequestKey={standInRetention.entryKey}
+                                  experienceEnabled={experienceEnabled}
+                                  services={services}
+                                  user={state.user ?? LOCAL_USER}
+                                  devices={state.devices}
+                                  active={standInActive}
+                                  onClose={() => navigateTo('/')}
+                                  onOpenTask={openRuntimeTaskOutsideHarness}
+                                />
+                              )}
+                            </StandInPreferenceGate>
+                          </div>
+                        ),
+                      }
+                    : undefined
+                }
                 sidebarCollapsed={effectiveSidebarCollapsed}
                 sidebarResizing={sidebarResizing}
                 onSidebarCollapsedChange={updateSidebarCollapsed}

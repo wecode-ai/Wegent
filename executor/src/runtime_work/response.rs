@@ -185,7 +185,10 @@ pub(crate) struct RuntimeTaskLink {
 
 impl RuntimeTaskLink {
     pub fn supervisor_completion_id(&self) -> Option<String> {
-        let supervisor = self.supervisor.as_ref()?;
+        self.completion_id_for(self.supervisor.as_ref()?)
+    }
+
+    fn completion_id_for(&self, supervisor: &RuntimeSupervisorState) -> Option<String> {
         let completed_at = self.completed_at?;
         if supervisor.mode != "auto"
             || supervisor.status == "disabled"
@@ -203,13 +206,15 @@ impl RuntimeTaskLink {
     }
 
     fn supervisor_completion_pending(&self) -> bool {
-        self.supervisor_completion_id()
-            .is_some_and(|completion_id| {
-                self.supervisor
-                    .as_ref()
-                    .and_then(|supervisor| supervisor.reviewed_completion(&completion_id))
-                    != Some(true)
-            })
+        self.supervisor_completion_pending_for(self)
+    }
+
+    pub(super) fn supervisor_completion_pending_for(&self, lifecycle: &Self) -> bool {
+        self.supervisor.as_ref().is_some_and(|supervisor| {
+            lifecycle
+                .completion_id_for(supervisor)
+                .is_some_and(|id| supervisor.reviewed_completion(&id) != Some(true))
+        })
     }
 
     pub fn restore_legacy_supervisor_review(&mut self) {
@@ -547,8 +552,49 @@ impl RuntimeTaskLink {
         self.project_list_summary(false)
     }
 
+    pub(super) fn context_search_summary(&self) -> Self {
+        let mut handle = Map::new();
+        if let Some(origin) = self.runtime_handle.get("origin") {
+            handle.insert("origin".into(), origin.clone());
+        }
+        let request = &self.runtime_handle["executionRequest"];
+        let identity = ["user_id", "standInDelegation", "standInSourceBindings"]
+            .into_iter()
+            .filter_map(|key| {
+                request
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })
+            .collect();
+        handle.insert("executionRequest".into(), Value::Object(identity));
+        self.with_runtime_handle(Value::Object(handle))
+    }
+
     pub(super) fn task_list_summary(&self) -> Self {
         self.project_list_summary(true)
+    }
+
+    pub(crate) fn shell_execution_snapshot(&self) -> Self {
+        let handle = self.runtime_handle.as_object().map(|handle| {
+            handle
+                .iter()
+                .filter(|(field, _)| {
+                    !matches!(
+                        field.as_str(),
+                        "messages"
+                            | "completedTranscriptMessages"
+                            | "transcriptSnapshotMessages"
+                            | "userMessagePresentations"
+                    )
+                })
+                .map(|(field, value)| (field.clone(), value.clone()))
+                .collect()
+        });
+        self.with_runtime_handle(
+            handle
+                .map(Value::Object)
+                .unwrap_or_else(|| self.runtime_handle.clone()),
+        )
     }
 
     fn project_list_summary(&self, share_connection_events: bool) -> Self {
@@ -560,6 +606,22 @@ impl RuntimeTaskLink {
         } else {
             None
         };
+        let runtime_handle = Value::Object(project_runtime_handle_list(
+            &self.runtime_handle,
+            events.is_some(),
+        ));
+        self.with_projected_handle(runtime_handle, events.unwrap_or_default())
+    }
+
+    pub(super) fn with_runtime_handle(&self, runtime_handle: Value) -> Self {
+        self.with_projected_handle(runtime_handle, TaskListEventHistory::default())
+    }
+
+    fn with_projected_handle(
+        &self,
+        runtime_handle: Value,
+        task_list_connection_events: TaskListEventHistory,
+    ) -> Self {
         Self {
             snapshot_revision: self.snapshot_revision.clone(),
             local_task_id: self.local_task_id.clone(),
@@ -581,11 +643,8 @@ impl RuntimeTaskLink {
             updated_at: self.updated_at,
             recency_at: self.recency_at,
             completed_at: self.completed_at,
-            runtime_handle: Value::Object(project_runtime_handle_list(
-                &self.runtime_handle,
-                events.is_some(),
-            )),
-            task_list_connection_events: events.unwrap_or_default(),
+            runtime_handle,
+            task_list_connection_events,
             execution_state: self.execution_state.clone(),
             gateway_binding: self.gateway_binding.clone(),
             execution_backend: self.execution_backend.clone(),
@@ -1372,6 +1431,8 @@ fn runtime_handle_list_payload_key(key: &str) -> bool {
             | CONNECTION_EVENT_SUBSCRIPTIONS
             | "collaborationMemberRuntimeProfiles"
             | "personalPipeline"
+            | super::handler::NATIVE_CHILD_RESULTS
+            | super::handler::NATIVE_CHILD_PARENT_OUTCOME
             | "messages"
             | "userMessagePresentations"
             | "cachedMessage"

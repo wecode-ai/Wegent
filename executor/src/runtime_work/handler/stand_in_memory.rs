@@ -68,7 +68,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         user: i64,
         role: &str,
-        completed_run: Option<&str>,
+        completed_run: Option<&crate::runtime_work::automations::AutomationRun>,
     ) -> Result<Value, AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let identities = self.connection_learning_roles(&store, user)?;
@@ -81,6 +81,9 @@ impl RuntimeWorkRpcHandler {
             .visible_issue_review_sources(&store, user, role)
             .await?;
         self.verify_local_stand_in_owner(user)?;
+        if let Some(run) = completed_run {
+            self.arrangement_definition(run)?;
+        }
         let settings = store
             .configured_personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
@@ -97,7 +100,7 @@ impl RuntimeWorkRpcHandler {
                 &self.device_id,
                 role,
                 role_device,
-                completed_run,
+                completed_run.map(|run| run.id.as_str()),
                 &visible,
             )
             .map_err(settings_error)

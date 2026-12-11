@@ -1,4 +1,5 @@
 import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
+import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { getLocalCodexAuthStatus } from './runtimeAuthStatus'
 
 export interface CodexRateLimitWindow {
@@ -179,14 +180,21 @@ export function emptyCodexUsageDisplay(): CodexUsageDisplay {
 }
 
 export async function getLocalCodexUsageDisplay(): Promise<CodexUsageDisplay> {
-  const authStatus = await getLocalCodexAuthStatus()
+  const authStatus = await getLocalCodexAuthStatus({ startCodex: false })
   if (!authStatus.exists) {
     return emptyCodexUsageDisplay()
   }
 
-  await ensureLocalExecutorStarted()
-  const response = await requestLocalExecutor<CodexRateLimitsResponse>(
-    'runtime.codex.rate_limits.read'
-  )
-  return formatCodexUsageDisplay(response)
+  try {
+    await ensureLocalExecutorStarted()
+    const response = await requestLocalExecutor<CodexRateLimitsResponse>(
+      'runtime.codex.rate_limits.read'
+    )
+    return formatCodexUsageDisplay(response)
+  } catch (error) {
+    if (error instanceof DshExecutorTransportError && error.code === 'codex_not_installed') {
+      return emptyCodexUsageDisplay()
+    }
+    throw error
+  }
 }

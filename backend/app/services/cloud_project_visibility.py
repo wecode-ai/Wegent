@@ -120,6 +120,8 @@ def project_access_query(
     db: Session, user_id: int, project_id: int | str | None = None
 ) -> Query:
     """Creators and public visitors are never implicit administrators."""
+    resource_id = int(project_id) if project_id is not None else None
+    parents = project_parent_relationships(resource_id).cte()
     direct = user_memberships(
         user_id, ResourceType.CLOUD_PROJECT.value
     ).with_only_columns(
@@ -136,17 +138,11 @@ def project_access_query(
         ResourceMember.status == MemberStatus.APPROVED.value,
         ResourceMember.role.in_((BaseRole.Viewer.value, BaseRole.Developer.value)),
     )
-    parents_query = project_parent_relationships()
-    if project_id is not None:
-        direct = direct.where(ResourceMember.resource_id == int(project_id))
-        public = public.where(ResourceMember.resource_id == int(project_id))
-        parents_query = parents_query.where(
-            ResourceMember.resource_id == int(project_id)
-        )
-    parents = parents_query.cte()
     inherited = _inherited_project_grants(user_id, parents)
     if project_id is not None:
+        direct = direct.where(ResourceMember.resource_id == resource_id)
         inherited = inherited.where(CloudProject.id == str(project_id))
+        public = public.where(ResourceMember.resource_id == resource_id)
     grants = union_all(
         direct.add_columns(literal(1).label("authority")),
         inherited.add_columns(
@@ -172,7 +168,7 @@ def project_access_query(
         .group_by(grants.c.project_id)
         .subquery()
     )
-    return (
+    query = (
         db.query(CloudProject, roles.c.priority)
         .join(roles, CloudProject.id == roles.c.project_id)
         .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
@@ -186,6 +182,9 @@ def project_access_query(
             .exists(),
         )
     )
+    if resource_id is not None and str(resource_id) == str(project_id):
+        query = query.filter(CloudProject.id == str(resource_id))
+    return query
 
 
 def accessible_cloud_projects(db: Session, user_id: int) -> Query[CloudProject]:

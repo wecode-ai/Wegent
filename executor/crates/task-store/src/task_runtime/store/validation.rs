@@ -20,10 +20,10 @@ pub(super) fn validate_workspace_policy(value: &str) -> Result<(), TaskRuntimeEr
 }
 
 pub(super) fn validate_chat_agent_runtime(value: &str) -> Result<(), TaskRuntimeError> {
-    matches!(value, "codex" | "claude_code")
+    matches!(value, "codex" | "claude_code" | "acp")
         .then_some(())
         .ok_or_else(|| {
-            TaskRuntimeError::Invalid("Robot runtime must be codex or claude_code".to_owned())
+            TaskRuntimeError::Invalid("Robot runtime must be codex, claude_code, or acp".to_owned())
         })
 }
 

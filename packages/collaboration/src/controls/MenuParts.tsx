@@ -11,12 +11,7 @@ import {
 import type { ComponentProps } from 'react'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { useCollaborationPortalTheme } from '../theme'
-import {
-  controlMenuOption,
-  controlOption,
-  controlPopupLayout,
-  controlPopupSurface,
-} from './recipes'
+import { controlMenuOption, controlOption } from './recipes'
 
 export type {
   MenuApi,
@@ -87,9 +82,8 @@ export function MenuContent<Payload = unknown>({
       className={(state) =>
         cn(
           theme.className,
-          controlPopupLayout,
+          'control-popup-default',
           typeof className === 'function' ? className(state) : className,
-          controlPopupSurface,
         )
       }
       style={(state) => ({
@@ -117,9 +111,8 @@ export function MenuSubContent<Payload = unknown>({
       className={(state) =>
         cn(
           theme.className,
-          controlPopupLayout,
+          'control-popup-default',
           typeof className === 'function' ? className(state) : className,
-          controlPopupSurface,
         )
       }
       style={(state) => ({

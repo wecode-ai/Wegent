@@ -1,5 +1,5 @@
 import { useDialogRequests } from '@/components/common/useDialogRequests'
-import { useWorkbenchCloudDeviceRestarts } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
+import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import type { WorkbenchMessage } from '@/types/workbench'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useDesktopPaneBrowserActions } from './useDesktopPaneBrowserActions'
@@ -171,7 +171,7 @@ export function useDesktopPanePanelActions({
   closeSmartAppDevelopmentPreviewBrowser,
   loadSmartAppDevelopmentPreview,
 }: Input) {
-  const remindOnUse = useWorkbenchCloudDeviceRestarts()?.remindOnUse
+  const remindOnUse = useCloudDeviceUpgradeReminder()
   const terminalDeviceId = workspacePanelPrefersLocalTerminal
     ? null
     : workspacePanelTarget?.deviceId

@@ -19,7 +19,7 @@ BotVisibility = Literal["public", "creator_admin", "private"]
 BotExecutionEnvironment = Literal["local", "cloud"]
 BotExecutionMode = Literal["auto", "manual_approval"]
 BotCapabilityMode = Literal["follow_device", "manual"]
-BotRuntime = Literal["codex", "claude_code", "wegent"]
+BotRuntime = Literal["codex", "claude_code", "acp", "wegent"]
 BotWorkspacePolicy = Literal["project", "git_worktree"]
 WorkspaceBindingType = Literal["backend_project", "device_project", "standalone"]
 

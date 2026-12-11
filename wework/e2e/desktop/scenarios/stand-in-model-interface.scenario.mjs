@@ -8,6 +8,7 @@ import { until } from '../modules/plugin-regression-fixture.mjs'
 import { MODEL_API_KEY } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { nativeApprovalModelResponse } from '../modules/native-approval-model.mjs'
+import { streamingEvents, textDeltaEvents } from '../modules/streaming-text-fixture.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
@@ -30,6 +31,9 @@ const DONE = 'STAND_IN_MODEL_INTERFACE_DONE'
 const RESUME_CHAT = 'STAND_IN_MODEL_INTERFACE_CHAT_RESUME'
 const RESUME_WORK = 'STAND_IN_MODEL_INTERFACE_WORK_RESUME'
 const RESUMED = 'STAND_IN_MODEL_INTERFACE_RESUMED'
+const RETRY_PROMPT = '请整理 0.7.0 的发布说明，我要发微博'
+const DISCARDED_DRAFT = '废弃的发布说明草稿，写到这个'
+const RETRY_RESULT = '0.7.0 发布说明，完整版本'
 const MODEL = 'stand-in-interface-upstream'
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
 
@@ -42,6 +46,8 @@ export function createDesktopScenario(options) {
   let primaryAddressReady
   let resolvePrimaryAddress
   let modelCalls = 0
+  let retryAttempts = 0
+  const disconnect = Promise.withResolvers()
   const interfaceRequests = []
   return {
     ...existing,
@@ -115,6 +121,22 @@ export function createDesktopScenario(options) {
       }
       if (handleModelMaintenanceRequest(body, response)) return true
       if (handleEmptyReplyPrediction(body, response)) return true
+      if (latestText.includes(RETRY_PROMPT)) {
+        retryAttempts += 1
+        const first = retryAttempts === 1
+        const text = first ? DISCARDED_DRAFT : RETRY_RESULT
+        const stream = streamingEvents('stand-in-retry-' + retryAttempts, text)
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.write(createSse([...stream.start, ...textDeltaEvents(stream.itemId, text)]))
+        if (first) {
+          // Finish the HTTP body without completing the Codex response.
+          await disconnect.promise
+          response.end()
+        } else {
+          response.end(createSse(stream.finish))
+        }
+        return true
+      }
       const resultEvents = delegatedTaskResultEvents(body)
       if (resultEvents) {
         const id = `interface-result-${Date.now()}`
@@ -286,6 +308,34 @@ export function createDesktopScenario(options) {
         const transcript = await rpc('runtime.tasks.transcript', { taskId: concreteTaskId })
         assert.ok(JSON.stringify(transcript).includes(DONE))
         assert.ok(modelCalls >= 4)
+        const assistantChat = selector('stand-in-conversation')
+        const assistantReply = assistantChat + ' ' + selector('message-assistant')
+        await control.command('fill', assistantChat + ' ' + selector('chat-message-input'), {
+          value: RETRY_PROMPT,
+        })
+        await control.command(
+          'clickWhenEnabled',
+          assistantChat + ' ' + selector('send-message-button')
+        )
+        await control.command('waitFor', assistantReply, {
+          text: DISCARDED_DRAFT,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        disconnect.resolve()
+        await control.command('waitFor', assistantReply, {
+          text: RETRY_RESULT,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        const finished = await until(
+          () => rpc('runtime.tasks.transcript', { taskId: primaryTaskId }),
+          result => !result.running && JSON.stringify(result.messages).includes(RETRY_RESULT),
+          'The retried reply was not saved in the original assistant conversation',
+          options.modelResponseTimeoutMs
+        )
+        assert.equal(retryAttempts, 2, 'The assistant must retry the incomplete response once')
+        const visible = await control.command('getText', assistantChat)
+        assert.ok(!visible.includes(DISCARDED_DRAFT), 'The abandoned draft is still visible')
+        assert.ok(!JSON.stringify(finished.messages).includes(DISCARDED_DRAFT))
         await options.restartDesktopApp()
         await until(
           () => rpc('executor.backend.status', {}),
@@ -307,6 +357,7 @@ export function createDesktopScenario(options) {
           'Continuation must retain the original work conversation'
         )
       } finally {
+        disconnect.resolve()
         const latest = await rpc('runtime.stand_in.personal.get', { userId })
         await rpc('runtime.stand_in.personal.save', {
           userId,

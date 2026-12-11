@@ -55,11 +55,18 @@ pub fn extract_claude_mcp_templates(
     extract_mcp_templates(request, global_mcps, normalize_mcp_server_for_claude)
 }
 
-pub fn extract_codex_mcp_templates(
+pub fn extract_raw_mcp_templates(
     request: &ExecutionRequest,
     global_mcps: &BTreeMap<String, Value>,
 ) -> BTreeMap<String, Value> {
     extract_mcp_templates(request, global_mcps, Value::clone)
+}
+
+/// Extract a single authorized Bot's definitions without resolving names from credentials.
+pub fn raw_bot_mcp_definitions(bot: &Value) -> BTreeMap<String, Value> {
+    let mut servers = Vec::new();
+    append_mcp_servers(&mut servers, bot_mcp_servers(bot));
+    convert_mcp_servers_to_dict_with(&Value::Array(servers), Value::clone)
 }
 
 fn extract_mcp_templates(
@@ -270,8 +277,11 @@ pub fn normalize_mcp_server_for_claude(server: &Value) -> Value {
             if let Some(url) = config.get("url").or_else(|| config.get("base_url")) {
                 normalized.insert("url".to_owned(), url.clone());
             }
+            // Request-level MCP servers carry auth headers under 'auth'; Claude
+            // expects them under 'headers'.
             if let Some(headers) = config
                 .get("headers")
+                .or_else(|| config.get("auth"))
                 .filter(|headers| headers.as_object().is_some_and(|object| !object.is_empty()))
             {
                 normalized.insert("headers".to_owned(), headers.clone());

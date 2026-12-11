@@ -111,6 +111,7 @@ export function WorkspaceGroupsPanel({
   const groupCommands = useMemo<WorkspaceResourceCommands>(
     () => ({
       ...commands,
+      listTemplateEnvironments: () => api.workspaces!.listExecutionEnvironments(workspace.id),
       loadTemplateAgents: async group =>
         readTemplateAgents(
           await api.workspaces!.listAgents(workspace.id, { forceRefresh: true }),

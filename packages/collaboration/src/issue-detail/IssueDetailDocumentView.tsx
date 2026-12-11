@@ -12,6 +12,7 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronRight,
+  Clock,
   FileText,
   Link2,
   LockKeyhole,
@@ -273,7 +274,25 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             ) : null}
           </div>
           {workspacePanel && item ? (
-            <IssueDetailMetadata model={model} />
+            <>
+              <IssueDetailMetadata model={model} />
+              {item.execution_state === 'waiting_approval' ? (
+                <dl className="task-detail-property-grid">
+                  <div className="task-detail-property">
+                    <dt>{t('todo.execution_status')}</dt>
+                    <dd className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {t('activity.queue_state_pending_approval')}
+                      </span>
+                      {extensions?.executionApprovalTargetRef ? (
+                        <div ref={extensions.executionApprovalTargetRef} className="empty:hidden" />
+                      ) : null}
+                    </dd>
+                  </div>
+                </dl>
+              ) : null}
+            </>
           ) : !isCreate ? (
             milestonePicker
           ) : null}

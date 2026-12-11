@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import {
   createTemplateProjectEnvironmentResource,
+  createTemplateWorkspaceEnvironmentResource,
   type TemplateProjectEnvironmentResource,
 } from './templateProjectEnvironmentResource'
 import type { CollaborationExecutionEnvironment, CollaborationProject } from '../types'
@@ -83,4 +84,21 @@ it('does not auto-select an environment after detaching its pending catalog', as
   expect(resource.getSelection()).toBeUndefined()
   expect(changed).not.toHaveBeenCalled()
   stopSelection()
+})
+
+it('offers only authorized online workspace devices and binds their runner ID', async () => {
+  const available = { ...device('grant'), device_id: 41, device_key: 'executor' }
+  const list = vi.fn(async () => [
+    available,
+    { ...device('denied'), device_id: 42, can_use: false },
+    { ...device('offline'), device_id: 43, status: 'offline' as const },
+  ])
+  const resource = createTemplateWorkspaceEnvironmentResource(list)
+  expect(list).not.toHaveBeenCalled()
+  const stop = await startCatalog(resource)
+  expect(list).toHaveBeenCalledOnce()
+  expect(resource.getSelection()).toBe('41')
+  resource.select('42')
+  expect(resource.getSelectedEnvironment()).toEqual({ ...available, id: '41' })
+  stop()
 })

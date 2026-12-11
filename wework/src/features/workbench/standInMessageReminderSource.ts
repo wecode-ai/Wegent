@@ -4,7 +4,7 @@ import {
   subscribeRuntimeConversation,
 } from './runtimeConversationCache'
 import { synchronizeRuntimeConversation } from './runtimeConversationSynchronization'
-import { conversationOutcomePresentation } from '@/components/layout/workspace-panels/conversationOutcomePresentation'
+import { projectConversationOutcomeTurn } from '@/components/layout/workspace-panels/conversationOutcomePresentation'
 import i18n from '@/i18n'
 import { sendSystemNotification } from './runtimeTaskSystemNotifications'
 import type { RuntimeTaskAddress } from '@/types/api'
@@ -23,10 +23,8 @@ export interface StandInMessageReminderIdentity {
 
 function completedReplies(address: RuntimeTaskAddress): ReceivedAssistantMessage[] {
   const turns = getRuntimeConversationTurns(address)
-  if (!turns.length) return []
-  const visible = conversationOutcomePresentation([], turns).turns
-  return visible.flatMap((turn, index) => {
-    const original = turns[index]
+  return turns.flatMap(original => {
+    const turn = projectConversationOutcomeTurn(original)
     const settled = !isRuntimeTurnRunningStatus(original.status)
     const replies = turn.items.flatMap<ReceivedAssistantMessage>(entry => {
       if (entry.type !== 'assistant_text' || !entry.content.trim()) return []

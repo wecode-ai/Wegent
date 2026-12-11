@@ -7,7 +7,7 @@ import {
   runtimeTaskLifecycleTransitionChanged,
   RuntimeTaskLifecycleStore,
 } from './RuntimeTaskLifecycleStore'
-import { getRuntimeTaskLifecycleKey } from './RuntimeTaskMachine'
+import { getRuntimeTaskLifecycleKey, RuntimeTaskMachine } from './RuntimeTaskMachine'
 import { deriveRuntimePaneStatus } from '../runtimePaneStatus'
 
 const address: RuntimeTaskAddress = {
@@ -330,7 +330,7 @@ describe('RuntimeTaskLifecycleStore', () => {
       running: true,
       phase: 'running',
     })
-    expect(store.getSnapshot().runningTaskKeys).toEqual(
+    expect(new Set(store.getSnapshot().runningTaskKeys)).toEqual(
       new Set([getRuntimeTaskLifecycleKey(address)])
     )
   })
@@ -566,12 +566,80 @@ describe('RuntimeTaskLifecycleStore', () => {
     })
     const previousTitle = store.getTask(address)?.task?.title
 
-    store.syncRuntimeWork(work, address)
+    store.syncRuntimeTask(address, workspace.tasks[0])
 
     expect(store.getTask(address)?.task?.title).toBe('Updated title')
     expect(pointUpdates).toEqual([`${address.taskId}: ${previousTitle} → Updated title`])
     expect(store.getTask(other)?.task?.title).toBe('Newer title')
     expect(store.getTask(other)).toBe(otherSnapshot)
+  })
+
+  test.each([10, 10_000])(
+    'publishes a point change using only the affected machine among %i tasks',
+    count => {
+      const store = new RuntimeTaskLifecycleStore('point-publication-test')
+      const work = runtimeWork(task())
+      const workspace = work.projects[0].deviceWorkspaces[0]
+      workspace.tasks.push(
+        ...Array.from({ length: count - 1 }, (_, index) => task({ taskId: 'historical-' + index }))
+      )
+      store.syncRuntimeWork(work)
+      const before = store.getSnapshot()
+      const sidebar = store.getSidebarSnapshot()
+      const key = getRuntimeTaskLifecycleKey(address)
+      const reads = new Set<RuntimeTaskMachine>()
+      const getSnapshot = RuntimeTaskMachine.prototype.getSnapshot
+      const spy = vi
+        .spyOn(RuntimeTaskMachine.prototype, 'getSnapshot')
+        .mockImplementation(function (this: RuntimeTaskMachine) {
+          reads.add(this)
+          return getSnapshot.call(this)
+        })
+
+      try {
+        store.syncRuntimeTask(address, task({ title: 'New title' }))
+        expect(reads.size).toBe(1)
+        expect(before.tasks.get(key)?.task?.title).toBe('Task')
+        expect(store.getSnapshot().tasks.get(key)?.task?.title).toBe('New title')
+        expect(store.getSnapshot().tasks.size).toBe(count)
+        expect(store.getSidebarSnapshot()).toBe(sidebar)
+
+        store.sendRequested(address)
+        expect(reads.size).toBe(1)
+        expect(store.getSnapshot().runningTaskKeys.has(key)).toBe(true)
+        expect(before.runningTaskKeys.has(key)).toBe(false)
+
+        store.remove(address)
+        expect(reads.size).toBe(1)
+        expect(store.getSnapshot().tasks.size).toBe(count - 1)
+        expect(store.getTaskAddressById(address.taskId)).toBeNull()
+        expect(before.tasks.has(key)).toBe(true)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  )
+
+  test('preserves task creation order across status changes and a same-batch recreation', () => {
+    const store = new RuntimeTaskLifecycleStore('task-insertion-order')
+    const other = { ...address, deviceId: 'another-device' }
+    for (const target of [address, other]) store.syncRuntimeTask(target, task())
+    const oldSnapshot = store.getSnapshot()
+    const originalOrder = [address, other].map(getRuntimeTaskLifecycleKey)
+
+    expect(store.getTaskAddressById(address.taskId)?.deviceId).toBe(address.deviceId)
+    store.sendRequested(other)
+    store.sendRequested(address)
+    expect([...store.getSnapshot().runningTaskKeys]).toEqual(originalOrder)
+
+    store.batch(() => {
+      store.remove(address)
+      store.syncRuntimeTask(address, task())
+    })
+
+    expect([...oldSnapshot.tasks.keys()]).toEqual(originalOrder)
+    expect([...store.getSnapshot().tasks.keys()]).toEqual([...originalOrder].reverse())
+    expect(store.getTaskAddressById(address.taskId)?.deviceId).toBe(other.deviceId)
   })
 
   test('uses one lifecycle machine for canonical workspace and remote host addresses', () => {
@@ -761,10 +829,10 @@ describe('RuntimeTaskLifecycleStore', () => {
       isBusy: true,
       shouldShowSidebarRunning: false,
     })
-    expect(store.getSnapshot().queuedTaskKeys).toEqual(
+    expect(new Set(store.getSnapshot().queuedTaskKeys)).toEqual(
       new Set([getRuntimeTaskLifecycleKey(address)])
     )
-    expect(store.getSnapshot().unreadTaskKeys).toEqual(new Set())
+    expect(new Set(store.getSnapshot().unreadTaskKeys)).toEqual(new Set())
   })
 
   test('records an accepted send as queued before the next executor snapshot', () => {
@@ -2086,7 +2154,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(snapshot?.execution.phase).toBe('running')
     expect(snapshot?.turn.phase).toBe('streaming')
     expect(snapshot?.derived.shouldShowSidebarRunning).toBe(true)
-    expect(store.getSnapshot().runningTaskKeys).toEqual(
+    expect(new Set(store.getSnapshot().runningTaskKeys)).toEqual(
       new Set([getRuntimeTaskLifecycleKey(address)])
     )
   })
@@ -2417,7 +2485,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     expect(snapshot?.execution.running).toBe(true)
     expect(snapshot?.turn.outcome).toBe('succeeded')
     expect(snapshot?.derived.shouldShowSidebarRunning).toBe(true)
-    expect(store.getSnapshot().runningTaskKeys).toEqual(
+    expect(new Set(store.getSnapshot().runningTaskKeys)).toEqual(
       new Set([getRuntimeTaskLifecycleKey(address)])
     )
   })
@@ -2778,7 +2846,7 @@ describe('RuntimeTaskLifecycleStore', () => {
     )
 
     expect(store.getTask(address)?.derived.shouldShowUnread).toBe(false)
-    expect(store.getSnapshot().runningTaskKeys).toEqual(new Set())
+    expect(new Set(store.getSnapshot().runningTaskKeys)).toEqual(new Set())
   })
 
   test('gates every lifecycle mutation through one provider ownership boundary', () => {

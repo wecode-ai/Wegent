@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { scrollContentRoot } from '../readableScrollRequest'
 import { findTaskCommentScrollContainer } from './useIssueActivityScroll'
 
 /** Reserve the sticky composer's inset for browser focus and scrollIntoView. */
@@ -66,10 +67,7 @@ export function useIssueComposerViewport(enabled: boolean) {
     observer.observe(composer)
     observer.observe(viewport)
     // Preceding content can move a question without resizing the question itself.
-    let content = composer
-    while (content.parentElement && content.parentElement !== viewport)
-      content = content.parentElement
-    observer.observe(content)
+    observer.observe(scrollContentRoot(composer, viewport))
     const forms = new MutationObserver((records) => {
       if (
         records.some((record) =>

@@ -342,7 +342,7 @@ function StandInSourceConnectionsContent({
     key: identity(row),
     name: combinePolicies ? t('standIn.workspace.dingtalk_every_message') : row.name,
     policy: row.policy,
-    outbound: role.id !== '@primary' && dingTalk,
+    outbound: dingTalk,
     testId:
       row.scope === 'all'
         ? `${prefix}-policy-all-${combinePolicies ? 'messages' : row.kind}`
@@ -693,7 +693,12 @@ function StandInSourceConnectionsContent({
         processing={
           policyRows.length > 0 &&
           (!dingTalk || editor === 'kind' || editor === 'all' || editor === 'item') && (
-            <StandInProcessingSettings compact={dingTalk} disabled={disabled} rows={policyRows} />
+            <StandInProcessingSettings
+              compact={dingTalk}
+              alwaysVisible={dingTalk && policyRows.length === 1}
+              disabled={disabled}
+              rows={policyRows}
+            />
           )
         }
       />

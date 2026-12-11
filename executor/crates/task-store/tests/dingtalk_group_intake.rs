@@ -107,7 +107,30 @@ fn confirmed_all_messages_persists_both_scopes_and_keeps_mentions_separate() {
     }
     assert!(stand_in_collection_connection(&primary, &mentions).is_none());
 
-    let mut private_only = saved;
+    let mut changed = saved;
+    changed["primary"]["connections"][1]["policy"]["askBeforeAct"] = json!(false);
+    let changed = store.save_personal_stand_in(7, "mac", changed).unwrap();
+    let primary = stand_in_identities(&changed)
+        .into_iter()
+        .find(|role| role["id"] == "@primary")
+        .unwrap();
+    let direct = &primary["connections"][1];
+    assert_eq!(primary["connections"][0]["policy"]["askBeforeAct"], true);
+    assert_eq!(direct["policy"]["askBeforeAct"], false);
+    assert!(!requires_dingtalk_delegation(&primary, direct));
+    let mut legacy = primary.clone();
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("dingTalkConnectionMode");
+    assert!(requires_dingtalk_delegation(&legacy, direct));
+    let mut retired = direct.clone();
+    retired["delegated"] = json!(true);
+    assert!(requires_dingtalk_delegation(&primary, &retired));
+
+    let mut private_only = changed;
+    private_only["primary"]["connections"][1]["excludedResources"] =
+        json!([{"id":"excluded-contact","name":"Excluded Contact"}]);
     private_only["primary"]["connections"]
         .as_array_mut()
         .unwrap()
@@ -123,4 +146,37 @@ fn confirmed_all_messages_persists_both_scopes_and_keeps_mentions_separate() {
     group["collectionKey"] = json!("all-messages");
     assert!(stand_in_collection_connection(&private_only["primary"], &direct).is_some());
     assert!(stand_in_collection_connection(&private_only["primary"], &group).is_none());
+    direct["id"] = json!("excluded-contact");
+    assert!(stand_in_collection_connection(&private_only["primary"], &direct).is_none());
+}
+
+#[test]
+fn primary_dingtalk_policy_recovers_selected_chats_without_granting_broader_intake() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
+    let mut settings = store.personal_stand_in(7, "mac").unwrap();
+    settings["primary"] = json!({"enabled":true,"prompt":"","preferences":""});
+    settings["primary"]["connections"] = json!([
+        {
+            "providerId": DINGTALK_PROVIDER, "profile":"account", "kind":"direct",
+            "id":"self", "name":"Self",
+            "policy":{"automatic":true,"askBeforeAct":false,"immediate":true}
+        },
+        {
+            "providerId": DINGTALK_PROVIDER, "profile":"account", "kind":"group",
+            "id":"*", "scope":"all", "name":"All groups",
+            "policy":{"automatic":true,"askBeforeAct":false,"immediate":true}
+        }
+    ]);
+    let saved = store.save_personal_stand_in(7, "mac", settings).unwrap();
+    let primary = stand_in_identities(&saved).pop().unwrap();
+    let selected = &primary["connections"][0];
+    assert_eq!(
+        selected["policy"],
+        json!({"automatic":true,"askBeforeAct":true,"immediate":true})
+    );
+    assert!(!requires_dingtalk_delegation(&primary, selected));
+    let broad = &primary["connections"][1];
+    assert_eq!(broad["policy"]["askBeforeAct"], false);
+    assert!(requires_dingtalk_delegation(&primary, broad));
 }

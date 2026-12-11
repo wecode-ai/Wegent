@@ -52,13 +52,13 @@ fn tool_messages(turn_id: &str, prefix: &str) -> Vec<Value> {
 }
 
 fn hydrate_cursor(link: &RuntimeTaskLink, cursor: &str, limit: usize, after: bool) -> Value {
-    cached_search_match_response(link, cursor, Some(limit), false, after)
+    cached_search_match_response(link, &[], cursor, Some(limit), false, after)
         .unwrap()
         .unwrap()
 }
 
 fn hydrate_match(link: &RuntimeTaskLink, query: &str, item_id: &str, occurrence: u64) -> Value {
-    let result = search_cached_transcript(&cached_search_messages(link), query, 250);
+    let result = search_cached_transcript(&cached_search_messages(link, &[]), query, 250);
     let matched = result["matches"]
         .as_array()
         .unwrap()
@@ -69,7 +69,7 @@ fn hydrate_match(link: &RuntimeTaskLink, query: &str, item_id: &str, occurrence:
 }
 
 fn assert_complete_page_turns(link: &RuntimeTaskLink, page: &Value) {
-    let messages = cached_search_messages(link);
+    let messages = cached_search_messages(link, &[]);
     let turns = transcript_canonical_turns(&messages, TranscriptTurnItemSource::CachedMessages);
     for actual in page["turns"].as_array().unwrap() {
         let expected = turns
@@ -90,7 +90,7 @@ fn assert_complete_search_turn(link: &RuntimeTaskLink, page: &Value, query: &str
         .unwrap()
         .iter()
         .any(|turn| turn["id"] == turn_id));
-    let messages = cached_search_messages(link);
+    let messages = cached_search_messages(link, &[]);
     assert_eq!(
         search_cached_transcript(page["messages"].as_array().unwrap(), query, 250),
         search_cached_transcript(&messages, query, 250),
@@ -213,7 +213,7 @@ fn cached_async_reply_search_strips_code_comment_context_before_pairing() {
             "role":"user", "content":reply_with_code_comments("yes\nno"),
         }),
     ]);
-    let messages = cached_search_messages(&link);
+    let messages = cached_search_messages(&link, &[]);
     assert_eq!(
         search_cached_transcript(&messages, "commentNumber", 250)["totalMatches"],
         0
@@ -360,7 +360,7 @@ fn cached_search_complete_turn_uses_canonical_aliases_and_pages_outside_interlea
         )
     }));
     let link = cached_link(messages);
-    let result = search_cached_transcript(&cached_search_messages(&link), "needle", 250);
+    let result = search_cached_transcript(&cached_search_messages(&link, &[]), "needle", 250);
     assert_eq!(result["totalMatches"], 4);
     assert!(result["matches"]
         .as_array()

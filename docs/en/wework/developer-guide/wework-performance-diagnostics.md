@@ -57,7 +57,7 @@ Workbench first-paint gating requires the local executor and the current route's
 An idle task starts only when all of these conditions hold:
 
 - The workbench first paint is available.
-- There has been no recent keyboard, pointer, touch, or wheel input, and the renderer receives a sufficiently large idle-callback slice.
+- There has been no recent keyboard, pointer, touch, or wheel input, and the renderer idle callback still has time to start an asynchronous pressure probe.
 - CPU utilization, available memory, and system idle time sampled by the Electron main process remain below the configured pressure limits.
 
 Pending requests with the same task ID are coalesced, and idle tasks start serially. New user input postpones work that has not started, and a failed pressure probe prevents execution. The scheduler only decides when work may begin; a task must not perform synchronous heavy work on the renderer main thread. File scanning and copying belongs in the Executor blocking pool, directory cleanup uses asynchronous I/O in the Electron main process, and network synchronization remains asynchronous.
@@ -78,7 +78,7 @@ Concurrent task reads in the hybrid workbench share an in-flight local device di
 
 `node wework/scripts/profile-renderer.mjs --check` measures process CPU while idle, during one task, and during ten concurrent tasks. The Renderer limits are 3%, 15%, and 20%. The Executor limits for the same phases are 1.5%, 5%, and 10%.
 
-The gate records a bounded renderer thread trace during the ten-task Pending Issues phase. The CI artifact `renderer-threshold-measurements.json` includes those thread CPU lower bounds and trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run. A separate diagnostic capture provides full native stacks.
+The gate records a bounded renderer thread trace during the ten-task conversation and Pending Issues phases. The CI artifact `renderer-threshold-measurements.json` includes those thread CPU lower bounds and trace completeness in `pendingRendererTrace`, alongside the process peaks from the same run. Run the manual `profile:renderer --capture --thread-timing` diagnostic for full native stacks.
 
 Bound Issue refresh permits at most two SQLite statements for status projection. The gate measures the whole refresh by RPC request ID across store readiness, status projection, and board listing. The local baseline used 2,633 Issues, with 480 on the measured board. A refresh reconciled 10 running tasks and two completed tasks and executed 30 statements and 52,844 SQLite virtual machine instructions. The desktop gate explicitly binds the 10 concurrent tasks to the measured board. The warmup and single-task runs finish earlier and are automatically bound to the default work-item board by the Executor, so reconciliation also considers them. The limits are six statements and 10,568 instructions. SQLite reports executed instructions through its statement status counter. The measurements exclude transaction control and the Codex subprocess’s database.
 

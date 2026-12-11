@@ -567,6 +567,28 @@ pub async fn require_issue_with_priority(
     require_issue_with_priority_on(&mut mysql, project, issue, user, priority).await
 }
 
+/// Shared read rule for a bounded set of current Issue rows.
+pub fn issue_visibility_filter(project: &Node, actor: i32, priority: i64) -> String {
+    if priority <= 1 {
+        return String::new();
+    }
+    let default = default_issue_scope(project);
+    let related = crate::loop_tasks::loop_repository::related_item_predicate_sql(actor);
+    format!(
+        " AND (CASE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata,'$.security_level')) \
+           WHEN 'open' THEN 'open' WHEN 'related' THEN 'related' ELSE '{default}' END = 'open' \
+           OR ({related}))"
+    )
+}
+
+fn default_issue_scope(project: &Node) -> &'static str {
+    if project.metadata.0["default_issue_security"] == "related" {
+        "related"
+    } else {
+        "open"
+    }
+}
+
 pub async fn require_issue_with_priority_on(
     query: &mut impl MysqlQuery,
     project: &Node,
@@ -580,13 +602,7 @@ pub async fn require_issue_with_priority_on(
     let security = issue.metadata.0["security_level"]
         .as_str()
         .filter(|v| matches!(*v, "open" | "related"))
-        .unwrap_or(
-            if project.metadata.0["default_issue_security"] == "related" {
-                "related"
-            } else {
-                "open"
-            },
-        );
+        .unwrap_or_else(|| default_issue_scope(project));
     if priority <= 1
         || security == "open"
         || issue.created_by_user_id == user
@@ -626,25 +642,54 @@ pub async fn team_on(
     project_id: &str,
     team_id: i64,
 ) -> Result<KindRow> {
+    require_bound_team(query, project_id, team_id, None).await
+}
+
+async fn require_bound_team(
+    query: &mut impl MysqlQuery,
+    project_id: &str,
+    team_id: i64,
+    binding: Option<&Node>,
+) -> Result<KindRow> {
     let workspace = parent_on(query, project_id).await?;
     let team: KindRow = query
         .fetch_optional(resolution::team_by_id_statement(), (team_id,))
         .await?
         .context("Agent resource authorization is revoked or unavailable")?;
     let grant:Option<Grant>=query.fetch_optional("SELECT status,role FROM resource_members WHERE resource_type='Team' AND resource_id=? AND entity_type='workspace' AND entity_id=? LIMIT 1",(team_id,workspace.to_string())).await?;
+    if let Some(grant) = grant {
+        if !approved(&grant) {
+            bail!("Agent resource authorization is revoked or unavailable")
+        }
+        if binding.is_none() {
+            let found: Option<i64> = query.fetch_optional(format!("SELECT 1 FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS SIGNED)=? LIMIT 1"),(project_id,team_id)).await?;
+            if found.is_none() {
+                bail!("Agent is not enabled in this project")
+            }
+        }
+        return Ok(team);
+    }
+    // Legacy Teams may have a project binding older than explicit workspace grants.
+    // Reuse the exact active binding when it proves the same legacy condition.
+    if binding.is_some_and(|binding| legacy_team_binding(binding, team.user_id)) {
+        return Ok(team);
+    }
     let bindings:Vec<Node>=query.fetch_all(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND cloud_project_id=? AND status='active' AND {LIVE} AND CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.wegent_team_id')) AS SIGNED)=?"),(project_id,team_id)).await?;
     if bindings.is_empty() {
         bail!("Agent is not enabled in this project")
     }
-    match grant {
-        Some(grant) if approved(&grant) => {}
-        None if bindings.iter().any(|binding| {
-            !truthy(&binding.metadata.0["authorization_version"])
-                && (team.user_id == 0 || binding.created_by_user_id == team.user_id)
-        }) => {}
-        _ => bail!("Agent resource authorization is revoked or unavailable"),
+    if !bindings
+        .iter()
+        .any(|binding| legacy_team_binding(binding, team.user_id))
+    {
+        bail!("Agent resource authorization is revoked or unavailable")
     }
     Ok(team)
+}
+
+fn legacy_team_binding(binding: &Node, team_owner: i64) -> bool {
+    !truthy(&binding.metadata.0["authorization_version"])
+        && (team_owner == 0 || binding.created_by_user_id == team_owner)
 }
 
 fn approved(grant: &Grant) -> bool {
@@ -678,7 +723,7 @@ pub async fn agent_on(
         bail!("Private Agent is not shared with this member")
     }
     if let Some(team_id) = integer(&agent.metadata.0["wegent_team_id"]).filter(|v| *v != 0) {
-        team_on(query, project_id, team_id).await?;
+        require_bound_team(query, project_id, team_id, Some(&agent)).await?;
     } else {
         let workspace = parent_on(query, project_id).await?;
         let grant:Option<Grant>=query.fetch_optional("SELECT status,role FROM resource_members WHERE resource_type='Workspace' AND resource_id=? AND entity_type='project_agent' AND entity_id=? LIMIT 1",(workspace,agent_id)).await?;
