@@ -35,7 +35,7 @@ import type { ProjectChatControls } from '@/components/chat/ChatInput'
 import { getPopoutComposerPlaceholder } from '@/features/workbench/popoutWorkspaceContext'
 import {
   findNativeLocalWorkbenchDevice,
-  findWorkbenchDevice,
+  getWorkbenchDeviceSnapshotLookup,
   getWorkbenchDeviceUnavailableDisplayName,
   isWorkbenchDeviceOnline,
 } from '@/lib/workbench-device'
@@ -417,7 +417,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       ? findNativeLocalWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
       : null
   const activeDevice =
-    nativeLocalDevice ?? findWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
+    nativeLocalDevice ??
+    getWorkbenchDeviceSnapshotLookup(paneContext.devices).find(workspaceTargets.activeDeviceId)
   const usesLocalDevice = !deviceIdForTools || (activeDevice && !isRemoteTaskDevice(activeDevice))
   const canUseLocalClaude = Boolean(
     usesLocalDevice &&

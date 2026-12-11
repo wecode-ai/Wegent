@@ -6,6 +6,8 @@ import {
   createWorkbenchDeviceResolver,
   getIssueExecutionDeviceNames,
   getWorkbenchDeviceDisplayName,
+  getWorkbenchDeviceSnapshotLookup,
+  mapWorkbenchDeviceMetadata,
   mergeDeviceLists,
   workbenchDevicesShareRuntimeIdentity,
 } from './workbench-device'
@@ -199,6 +201,56 @@ describe('device identity resolution', () => {
     const resolver = createWorkbenchDeviceResolver([])
     expect(resolver.resolve('remote-ssh:one')).toBeNull()
     expect(resolver.identityKey('remote-ssh:one')).not.toBe(resolver.identityKey('remote-ssh:two'))
+  })
+
+  test('reuses one strict lookup until the Workbench device snapshot changes', () => {
+    const local = device({
+      device_id: 'native',
+      device_type: 'local',
+      runtime_instance_id: 'runtime',
+      app_device_id: 'app-one',
+    })
+    const relay = device({ device_id: 'relay', runtime_instance_id: 'runtime' })
+    const devices = [local, relay]
+    const lookup = getWorkbenchDeviceSnapshotLookup(devices)
+    const resolved = lookup.find('relay')
+    expect(resolved?.device_id).toBe('native')
+    expect(getWorkbenchDeviceSnapshotLookup(devices)).toBe(lookup)
+    expect(lookup.find('app-one')).toBe(resolved)
+    expect(lookup.resolveId(' relay ')).toBe('native')
+    expect(lookup.resolveId('unknown')).toBe('unknown')
+
+    const next = getWorkbenchDeviceSnapshotLookup([
+      { ...local, app_device_id: 'app-two' },
+      { ...relay, runtime_instance_id: 'other-runtime', socket_device_id: 'app-two' },
+    ])
+    expect(next.resolveId('relay')).toBe('relay')
+    expect(next.resolveId('app-one')).toBe('app-one')
+    expect(next.resolveId('app-two')).toBe('app-two')
+    expect(next.find('app-two')).toBeNull()
+    expect(lookup.resolveId('app-one')).toBe('native')
+  })
+
+  test('invalidates the local-device fallback when device availability changes', () => {
+    const first = device({ device_id: 'first', device_type: 'local', status: 'online' })
+    const second = device({ device_id: 'second', device_type: 'local', status: 'offline' })
+    const devices = [first, second]
+    const lookup = getWorkbenchDeviceSnapshotLookup(devices)
+    expect(lookup.find(' local-device ')).toBe(first)
+    expect(lookup.resolveId('local-device')).toBe('first')
+    expect(lookup.find('local-device')).toBe(first)
+    const next = getWorkbenchDeviceSnapshotLookup(
+      mapWorkbenchDeviceMetadata(devices, item => ({
+        ...item,
+        status: item === first ? 'offline' : 'online',
+      }))
+    )
+    expect(next.resolveId('local-device')).toBe('second')
+    expect(next.find(' local-device ')?.device_id).toBe('second')
+    expect(lookup.resolveId('local-device')).toBe('first')
+    const empty = getWorkbenchDeviceSnapshotLookup([])
+    expect(empty.find(' local-device ')).toBeNull()
+    expect(empty.resolveId('local-device')).toBe('local-device')
   })
 
   test('includes only safe candidate identity fields in ambiguity diagnostics', () => {

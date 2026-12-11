@@ -1,7 +1,7 @@
 import { syncTrayMenuState } from '@/desktop/trayNavigation'
 import { stripAppBasePath } from '@/config/runtime'
 import { parseRuntimeTaskRoute } from '@/lib/navigation'
-import { resolveWorkbenchDeviceId } from '@/lib/workbench-device'
+import { getWorkbenchDeviceSnapshotLookup } from '@/lib/workbench-device'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { WorkbenchContextValue } from './workbenchContextTypes'
 import { isSameRuntimeTaskAddress } from './workbenchRuntimeHelpers'
@@ -26,11 +26,12 @@ export function resolveRuntimeTaskRoute(input: RouteInput): RuntimeTaskAddress |
   const location = new URL(locationKey(), window.location.origin)
   const parsed = parseRuntimeTaskRoute(stripAppBasePath(location.pathname), location.search)
   if (!parsed) return null
-  const route = { ...parsed, deviceId: resolveWorkbenchDeviceId(state.devices, parsed.deviceId)! }
+  const devices = getWorkbenchDeviceSnapshotLookup(state.devices)
+  const route = { ...parsed, deviceId: devices.resolveId(parsed.deviceId)! }
   const task = input.resolveTask(route)
   const current = state.currentRuntimeTask
   const currentAddress = current
-    ? { ...current, deviceId: resolveWorkbenchDeviceId(state.devices, current.deviceId)! }
+    ? { ...current, deviceId: devices.resolveId(current.deviceId)! }
     : null
   const currentHasWorkspace = Boolean(current?.workspacePath || current?.workspaceKind === 'chat')
   // Local admission precedes persisted workspace metadata during task creation.

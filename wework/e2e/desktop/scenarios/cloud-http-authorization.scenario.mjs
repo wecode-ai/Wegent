@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { disconnectDesktopCloud, signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
+import { signInDesktopCloud } from '../modules/desktop-cloud-login.mjs'
 import { prepareExternalBrowserFixture } from '../modules/external-browser-fixture.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
@@ -73,7 +73,7 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserData
 
       // Drive the original production sign-in and one-time credential claim.
       // No Backend response, native browser launch, or credential flow is mocked.
-      await signInDesktopCloud(control, cloud, {
+      const user = await signInDesktopCloud(control, cloud, {
         backendUrl: backendProxy.url,
         timeoutMs: uiTimeoutMs,
       })
@@ -92,30 +92,111 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserData
         backendProxy.requests.some(entry => entry.path === '/api/users/me'),
         'The HTTP cloud connection did not verify its authenticated user'
       )
-      // Preserve the real signed-in renderer snapshot by obstructing its
-      // atomic write. The independently persisted logout must still win on
-      // the next process start.
+      // Both durable writes must fail before the UI offers a disconnect retry.
+      // Obstruct only the real atomic-write paths inside this scenario's profile.
+      assert.equal(electronUserDataDirectory, join(resultDir, 'electron-user-data'))
       const storagePath = join(electronUserDataDirectory, 'renderer-local-storage.json')
       const preferencesPath = join(electronUserDataDirectory, 'app-preferences.json')
       assert.ok(appPid > 0)
-      const blocked = `${storagePath}.${appPid}.tmp`
+      const blockedStorage = `${storagePath}.${appPid}.tmp`
+      const blockedPreferences = `${preferencesPath}.${appPid}.tmp`
+      const blockedPaths = new Set()
+      const unblock = async path => {
+        await rm(path, { recursive: true, force: true })
+        blockedPaths.delete(path)
+      }
+      const disconnectButton = testId('settings-cloud-disconnect-button')
+      const connectButton = testId('settings-cloud-connect-button')
+      const statusCard = testId('cloud-connection-status-card')
+      const disconnectAlert = `${statusCard} [role="alert"]`
+      await control.command('navigate', 'body', { value: '/settings/connections' })
+      await control.command('waitFor', statusCard, {
+        text: user.user_name,
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', disconnectButton, {
+        visible: true,
+        enabled: true,
+        stableMs: 250,
+      })
       await control.command('flushRendererStorage', 'body')
-      await until(
-        async () => {
-          try {
-            await mkdir(blocked)
-            return true
-          } catch (error) {
-            if (error.code === 'EEXIST') return false
-            throw error
-          }
-        },
-        Boolean,
-        'Could not obstruct the renderer persistence write',
-        uiTimeoutMs
-      )
       try {
-        await disconnectDesktopCloud(control)
+        for (const path of [blockedStorage, blockedPreferences]) {
+          await until(
+            async () => {
+              try {
+                await mkdir(path)
+                blockedPaths.add(path)
+                return true
+              } catch (error) {
+                if (error.code === 'EEXIST') return false
+                throw error
+              }
+            },
+            Boolean,
+            `Could not obstruct the persistence write: ${path}`,
+            uiTimeoutMs
+          )
+        }
+        const signedIn = JSON.parse(await readFile(storagePath, 'utf8')).entries
+        assert.equal(JSON.parse(signedIn['wework.cloudConnection']).user.id, user.id)
+        const signedInProfile = JSON.parse(await readFile(preferencesPath, 'utf8')).cloudConnection
+        assert.equal(signedInProfile?.user?.id, user.id)
+
+        await control.command('clickWhenEnabled', disconnectButton)
+        await control.command('waitFor', disconnectAlert, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.match(
+          await control.command('getText', statusCard, { visible: true }),
+          /Disconnect failed|断开连接失败/
+        )
+        assert.match(
+          await control.command('getText', disconnectAlert, { visible: true }),
+          /Please retry before restarting the app|请在重启应用前重试/
+        )
+        await control.command('waitFor', disconnectButton, {
+          visible: true,
+          enabled: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        assert.match(
+          await control.command('getText', disconnectButton, { visible: true }),
+          /Retry disconnect|重试断开连接/
+        )
+        assert.equal(
+          await control.command('getLocalStorageItem', 'body', { value: 'wework.cloudConnection' }),
+          '',
+          'The failed durable logout must still clear the active renderer connection'
+        )
+        const failedStorage = JSON.parse(await readFile(storagePath, 'utf8')).entries
+        assert.equal(JSON.parse(failedStorage['wework.cloudConnection']).user.id, user.id)
+        assert.equal(
+          failedStorage['wework.cloudConnection.invalidatedAt'],
+          signedIn['wework.cloudConnection.invalidatedAt'],
+          'The failed invalidation must leave the durable marker unchanged'
+        )
+        const failedProfile = JSON.parse(await readFile(preferencesPath, 'utf8')).cloudConnection
+        assert.equal(failedProfile?.user?.id, user.id)
+        assert.equal(failedProfile?.connectedAt, signedInProfile.connectedAt)
+        console.log('[desktop-e2e] Both durable disconnect writes failed; retry offered')
+
+        // Repair preferences and retry through the same visible button. Keep the
+        // renderer write blocked to prove that one durable logout is sufficient.
+        await unblock(blockedPreferences)
+        await control.command('clickWhenEnabled', disconnectButton)
+        await control.command('waitFor', disconnectButton, {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('waitFor', connectButton, {
+          visible: true,
+          enabled: true,
+          stableMs: 250,
+        })
+        assert.equal(Number(await control.command('getElementCount', disconnectButton)), 0)
         await until(
           async () => JSON.parse(await readFile(preferencesPath, 'utf8')).cloudConnection,
           profile => profile === null,
@@ -131,10 +212,10 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserData
         assert.equal(typeof restartDesktopApp, 'function')
         await restartDesktopApp({
           forceStop: true,
-          afterStop: () => rm(blocked, { recursive: true, force: true }),
+          afterStop: () => unblock(blockedStorage),
         })
         await control.command('navigate', 'body', { value: '/settings/connections' })
-        await control.command('waitFor', testId('settings-cloud-connect-button'), {
+        await control.command('waitFor', connectButton, {
           visible: true,
           enabled: true,
           timeoutMs: uiTimeoutMs,
@@ -148,8 +229,11 @@ export function createDesktopScenario({ resultDir, uiTimeoutMs, electronUserData
         await control.command('flushRendererStorage', 'body')
         const restored = JSON.parse(await readFile(storagePath, 'utf8')).entries
         assert.equal(restored['wework.cloudConnection'], undefined)
+        console.log(
+          '[desktop-e2e] Disconnect retry persisted; account remains cleared after restart'
+        )
       } finally {
-        await rm(blocked, { recursive: true, force: true })
+        await Promise.all([...blockedPaths].map(unblock))
       }
     },
 

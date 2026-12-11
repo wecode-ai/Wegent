@@ -124,33 +124,71 @@ export function findNativeLocalWorkbenchDevice(
   return nativeLocalDevices.length === 1 ? nativeLocalDevices[0] : null
 }
 
-export function findWorkbenchDevice(devices: DeviceInfo[], deviceId: string | null | undefined) {
-  if (!deviceId) return null
+function createWorkbenchDeviceLookup(devices: DeviceInfo[]) {
+  let resolver: WorkbenchDeviceResolver | undefined
+  let localAliasFallback: DeviceInfo | null | undefined
 
-  let resolved: DeviceInfo | null
-  try {
-    resolved = createWorkbenchDeviceResolver(devices).resolve(deviceId.trim())
-  } catch (error) {
-    // Ambiguous addresses are unavailable in the UI; writes keep the strict resolver.
-    if (error instanceof AmbiguousExecutorIdentityError) return null
-    throw error
+  const find = (deviceId: string | null | undefined): DeviceInfo | null => {
+    if (!deviceId) return null
+    const normalized = deviceId.trim()
+
+    let resolved: DeviceInfo | null
+    try {
+      resolver ??= createWorkbenchDeviceResolver(devices)
+      resolved = resolver.resolve(normalized)
+    } catch (error) {
+      // Ambiguous addresses are unavailable in the UI; writes keep the strict resolver.
+      if (error instanceof AmbiguousExecutorIdentityError) return null
+      throw error
+    }
+    if (resolved) return resolved
+
+    if (!isLocalWorkbenchDeviceAlias(normalized)) return null
+
+    if (localAliasFallback === undefined) {
+      const resolvedId = resolveLocalWorkbenchDeviceId(devices, normalized)
+      localAliasFallback =
+        resolvedId && resolvedId !== normalized
+          ? (devices.find(device => device.device_id === resolvedId) ?? null)
+          : null
+    }
+    return localAliasFallback
   }
-  if (resolved) return resolved
 
-  if (!isLocalWorkbenchDeviceAlias(deviceId)) return null
+  return {
+    find,
+    resolveId(deviceId: string | null | undefined): string | null {
+      const normalized = deviceId?.trim()
+      if (!normalized) return null
+      return find(normalized)?.device_id ?? normalized
+    },
+  }
+}
 
-  const resolvedId = resolveLocalWorkbenchDeviceId(devices, deviceId)
-  if (!resolvedId || resolvedId === deviceId) return null
-  return devices.find(device => device.device_id === resolvedId) ?? null
+const deviceSnapshotLookups = new WeakMap<
+  DeviceInfo[],
+  ReturnType<typeof createWorkbenchDeviceLookup>
+>()
+
+/** Workbench state replaces the device snapshot for identity and metadata changes. */
+export function getWorkbenchDeviceSnapshotLookup(devices: DeviceInfo[]) {
+  let lookup = deviceSnapshotLookups.get(devices)
+  if (!lookup) {
+    lookup = createWorkbenchDeviceLookup(devices)
+    deviceSnapshotLookups.set(devices, lookup)
+  }
+  return lookup
+}
+
+export function findWorkbenchDevice(devices: DeviceInfo[], deviceId: string | null | undefined) {
+  return createWorkbenchDeviceLookup(devices).find(deviceId)
 }
 
 export function resolveWorkbenchDeviceId(
   devices: DeviceInfo[],
   deviceId: string | null | undefined
 ): string | null {
-  const normalized = deviceId?.trim()
-  if (!normalized) return null
-  return findWorkbenchDevice(devices, normalized)?.device_id ?? normalized
+  return createWorkbenchDeviceLookup(devices).resolveId(deviceId)
 }
 
 export function isWorkbenchDeviceOnline(device: DeviceInfo | null) {

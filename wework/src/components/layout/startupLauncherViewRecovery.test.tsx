@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
-import type { RuntimeTaskAddress } from '@/types/api'
+import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import { buildRuntimeTaskRoute, toBrowserPath } from '@/lib/navigation'
 import { createDesktopPaneWorkspaceStateForPane } from './desktopPaneWorkspaceState'
 import { StartupLauncherViewProvider } from './StartupLauncherViewProvider'
@@ -13,17 +13,25 @@ vi.mock('@/desktop/localExecutor', async importOriginal => ({
 }))
 
 const localTask: RuntimeTaskAddress = { deviceId: 'local-device', taskId: 'task-1' }
+const emptyDevices: DeviceInfo[] = []
 
 function Pane({
   address,
   ready,
   visible,
+  devices,
 }: {
   address: RuntimeTaskAddress | null
   ready: boolean
   visible: boolean
+  devices: DeviceInfo[]
 }) {
-  const { view, remember, settle } = useStartupLauncherViewRecovery(address, visible, [], ready)
+  const { view, remember, settle } = useStartupLauncherViewRecovery(
+    address,
+    visible,
+    devices,
+    ready
+  )
   const [state] = useState(() => createDesktopPaneWorkspaceStateForPane(undefined, {}, view))
   const subscribe = useCallback(
     (listener: () => void) => {
@@ -64,6 +72,7 @@ function surface({
   ready = true,
   visible = true,
   generation = 0,
+  devices = emptyDevices,
 }: {
   ownershipKey?: string
   address?: RuntimeTaskAddress | null
@@ -72,6 +81,7 @@ function surface({
   ready?: boolean
   visible?: boolean
   generation?: number
+  devices?: DeviceInfo[]
 }) {
   return (
     <StartupLauncherViewProvider
@@ -85,6 +95,7 @@ function surface({
         address={address}
         ready={ready}
         visible={visible}
+        devices={devices}
       />
     </StartupLauncherViewProvider>
   )
@@ -137,6 +148,48 @@ test('preserves the intended launcher until the route target replaces the tempor
   rerender(surface({ ...cloud, generation: 1 }))
   expect(launcher()).toHaveAttribute('aria-pressed', 'true')
   expect(expanded()).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('clears an old launcher only after the selected route alias resolves unambiguously', () => {
+  const alias = 'registered-local'
+  const local: DeviceInfo = {
+    id: 1,
+    device_id: localTask.deviceId,
+    device_type: 'local',
+    status: 'online',
+    name: 'Local executor',
+    is_default: false,
+    socket_device_id: alias,
+    runtime_instance_id: 'runtime',
+  }
+  const conflicting: DeviceInfo = {
+    ...local,
+    id: 2,
+    device_id: 'remote-device',
+    device_type: 'remote',
+    runtime_instance_id: 'other-runtime',
+  }
+  const otherTask = { ...localTask, taskId: 'task-2' }
+  window.history.replaceState(
+    {},
+    '',
+    toBrowserPath(buildRuntimeTaskRoute({ ...otherTask, deviceId: alias }))
+  )
+  const { rerender, unmount } = render(surface({ restoring: true }))
+  fireEvent.click(launcher())
+  rerender(surface({ ...cloud, address: otherTask, devices: [local, conflicting] }))
+  expect(launcher()).toHaveAttribute('aria-pressed', 'false')
+  rerender(surface({ ...cloud, ready: false }))
+  expect(launcher()).toHaveAttribute('aria-pressed', 'true')
+  unmount()
+
+  const resolved = render(surface({ restoring: true }))
+  fireEvent.click(launcher())
+  resolved.rerender(surface({ ...cloud, address: otherTask, devices: [local, conflicting] }))
+  resolved.rerender(surface({ ...cloud, address: otherTask, devices: [local] }))
+  expect(launcher()).toHaveAttribute('aria-pressed', 'false')
+  resolved.rerender(surface({ ...cloud, devices: [local] }))
+  expect(launcher()).toHaveAttribute('aria-pressed', 'false')
 })
 
 test('keeps a closed launcher closed and drops a view on an explicit account switch', () => {

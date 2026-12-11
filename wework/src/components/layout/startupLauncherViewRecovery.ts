@@ -3,7 +3,7 @@ import type { DeviceInfo, RuntimeTaskAddress } from '@/types/api'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { stripAppBasePath } from '@/config/runtime'
 import { parseRuntimeTaskRoute } from '@/lib/navigation'
-import { resolveWorkbenchDeviceId } from '@/lib/workbench-device'
+import { getWorkbenchDeviceSnapshotLookup } from '@/lib/workbench-device'
 import type { DesktopPaneWorkspaceSnapshot } from './desktopPaneWorkspaceState'
 
 type LauncherView = { expanded: boolean }
@@ -34,29 +34,41 @@ export function useStartupLauncherViewRecovery(
     visible && scope?.phase === 'restore' && scope.views.size
       ? startupLocalLauncherKey(address)
       : null
-  let selectionReady = false
-  if (visible && activePaneReady && scope?.phase === 'restore' && scope.views.size) {
-    const route = parseRuntimeTaskRoute(
-      stripAppBasePath(window.location.pathname),
-      window.location.search
-    )
-    // The route coordinator restores the real conversation after bootstrapping;
-    // its interim empty pane has no authority to discard the click.
-    selectionReady =
-      !route ||
-      Boolean(
-        address &&
-        route.taskId === address.taskId &&
-        resolveWorkbenchDeviceId(devices, route.deviceId) === address.deviceId
-      )
-  }
+  const canSettleSelection =
+    visible && activePaneReady && scope?.phase === 'restore' && scope.views.size > 0
+  const route = canSettleSelection
+    ? parseRuntimeTaskRoute(stripAppBasePath(window.location.pathname), window.location.search)
+    : null
+  const routeTaskId = route?.taskId
+  const routeDeviceId = route?.deviceId
+  const taskId = route ? address?.taskId : undefined
+  const deviceId = route ? address?.deviceId : undefined
+  const selectionDevices = route ? devices : undefined
   const settle = useCallback(() => {
     if (scope?.phase !== 'restore') return
     if (restoredKey) scope.views.delete(restoredKey)
+    if (!canSettleSelection || !scope.views.size) return
+    // The route coordinator restores the real conversation after bootstrapping;
+    // its interim empty pane has no authority to discard the click. Resolve the
+    // route at commit through the same device snapshot lookup as the coordinator.
+    const selectionReady =
+      !routeDeviceId ||
+      (selectionDevices &&
+        routeTaskId === taskId &&
+        getWorkbenchDeviceSnapshotLookup(selectionDevices).resolveId(routeDeviceId) === deviceId)
     // Once the recovered owner's active pane is ready, do not apply old startup
     // clicks to a task the user might encounter much later.
     if (selectionReady) scope.views.clear()
-  }, [scope, restoredKey, selectionReady])
+  }, [
+    scope,
+    restoredKey,
+    canSettleSelection,
+    routeTaskId,
+    routeDeviceId,
+    taskId,
+    deviceId,
+    selectionDevices,
+  ])
   return {
     view: restoredKey ? scope?.views.get(restoredKey) : undefined,
     remember:

@@ -639,26 +639,43 @@ export function createCloudConnectionSession(initialTranslate: TFunction) {
       const preference = enqueueDesktopPreferenceWrite(null)
       return { invalidation, preference }
     })
-    const result = Promise.all([writes.invalidation, writes.preference])
-      .then(([invalidated, preference]) => {
-        if (disconnectEpoch !== currentDisconnectEpoch || !disconnectRequested) return false
-        // A cleared profile or a committed marker independently prevents an
-        // old legacy account from being restored by the host and renderer.
-        if (invalidated || preference.status === 'persisted') {
-          setSnapshot(DISCONNECTED_STATE)
-          track('cloud_connection_changed', { connected: false })
-          return true
-        }
-        setSnapshot(current => ({
-          ...current,
-          status: 'disconnect_failed',
-          error: t('workbench.cloud_connection_disconnect_failed_desc'),
-        }))
-        return false
-      })
-      .finally(() => {
+    // Keep the pending marker available to a newer login until both writes
+    // settle. A retryable failure must also release this record before notifying
+    // subscribers, which may immediately retry.
+    const bothSettled = Promise.allSettled([writes.invalidation, writes.preference]).then(
+      ([invalidation, preference]) => {
         if (disconnectInFlight?.result === result) disconnectInFlight = null
-      })
+        return (
+          (invalidation.status === 'fulfilled' && invalidation.value) ||
+          (preference.status === 'fulfilled' && preference.value.status === 'persisted')
+        )
+      }
+    )
+    const result = Promise.race([
+      writes.invalidation.then(
+        persisted => (persisted ? true : bothSettled),
+        () => bothSettled
+      ),
+      writes.preference.then(
+        preference => (preference.status === 'persisted' ? true : bothSettled),
+        () => bothSettled
+      ),
+    ]).then(persisted => {
+      if (disconnectEpoch !== currentDisconnectEpoch || !disconnectRequested) return false
+      // A cleared profile or a committed marker independently prevents an
+      // old legacy account from being restored by the host and renderer.
+      if (persisted) {
+        setSnapshot(DISCONNECTED_STATE)
+        track('cloud_connection_changed', { connected: false })
+        return true
+      }
+      setSnapshot(current => ({
+        ...current,
+        status: 'disconnect_failed',
+        error: t('workbench.cloud_connection_disconnect_failed_desc'),
+      }))
+      return false
+    })
     disconnectInFlight = { invalidation: writes.invalidation, result }
     return result
   }
