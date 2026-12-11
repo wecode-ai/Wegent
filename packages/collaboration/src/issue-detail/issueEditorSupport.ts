@@ -58,7 +58,7 @@ export interface SharedIssueDetailExtensionContext {
   members: CollaborationMember[]
   agents: SharedIssueDetailAgent[]
   selectedTaskId?: string | null
-  onExecutionArtifactsChange(): Promise<void>
+  onExecutionArtifactsChange(propagateFailure?: boolean): Promise<void>
   onItemChange(item: SharedEditorIssue): void
 }
 export interface SharedIssueDetailExtensions {

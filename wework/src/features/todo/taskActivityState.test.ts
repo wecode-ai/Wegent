@@ -141,6 +141,10 @@ test('keeps a failed terminal batch pending without restoring failures supersede
   const firstArtifacts = new Promise<void>(resolve => {
     finishArtifacts = resolve
   })
+  let finishRecovery!: () => void
+  const recoveryArtifacts = new Promise<void>(resolve => {
+    finishRecovery = resolve
+  })
   const artifactResubscribed = vi.fn()
   onRefreshExecutionArtifacts.mockImplementationOnce(async () => {
     await firstArtifacts
@@ -163,9 +167,13 @@ test('keeps a failed terminal batch pending without restoring failures supersede
     expect(onRefreshExecutionArtifacts).toHaveBeenCalledTimes(1)
 
     // A device-list change retries the same batch even with no new message.
+    onRefreshExecutionArtifacts.mockReturnValueOnce(recoveryArtifacts)
     source.subscribe(() => {}, { ...input, devices: [] })()
     await vi.waitFor(() => expect(onTaskUpdated).toHaveBeenCalledWith(updated))
     expect(getLoopItem).toHaveBeenCalledTimes(2)
+    expect(source.getSnapshot().error).toBe('Offline')
+    finishRecovery()
+    await vi.waitFor(() => expect(source.getSnapshot().error).toBeNull())
 
     getLoopItem.mockReturnValueOnce(older).mockResolvedValueOnce(newer)
     source.receiveMessages([terminalMessage(task.id, 3)])
@@ -177,11 +185,128 @@ test('keeps a failed terminal batch pending without restoring failures supersede
 
     source.subscribe(() => {}, input)()
     expect(getLoopItem).toHaveBeenCalledTimes(4)
-    expect(source.getSnapshot().error).toBe('Offline')
+    expect(source.getSnapshot().error).toBeNull()
   } finally {
     finishArtifacts()
+    finishRecovery()
     rejectOlder(new Error('Test finished'))
     await older.catch(() => {})
+    stop()
+  }
+})
+
+test('an artifact failure with an existing binding remains retryable and recovery preserves unrelated errors', async () => {
+  const task = { id: 'issue', version: 1, status: 'pending' } as TaskActivityInput['task']
+  const getLoopItem = vi.fn(async () => task)
+  const onRefreshExecutionArtifacts = vi
+    .fn<(propagateFailure?: boolean) => Promise<void>>()
+    .mockRejectedValueOnce(new Error('Artifacts offline'))
+    .mockRejectedValueOnce(new Error('Artifacts still offline'))
+  let finishRecovery!: () => void
+  const recovery = new Promise<void>(resolve => {
+    finishRecovery = resolve
+  })
+  onRefreshExecutionArtifacts.mockReturnValueOnce(recovery)
+  const source = createTaskActivityState(
+    undefined,
+    { getLoopItem } as unknown as Parameters<typeof createTaskActivityState>[1],
+    undefined,
+    'project',
+    task.id
+  )
+  const input: TaskActivityInput = {
+    task,
+    bindings: [{ device_id: 'device', task_id: 'run' }] as TaskActivityInput['bindings'],
+    devices: [],
+    notification: null,
+    store: 'backend',
+    t: key => key,
+    onRefreshExecutionArtifacts,
+  }
+  const stop = source.subscribe(() => {}, input)
+  let stopCompleted: (() => void) | undefined
+  try {
+    source.receiveMessages([
+      { ...terminalMessage(task.id, 1), runtimeAddress: { deviceId: 'device', taskId: 'run' } },
+      { ...terminalMessage(task.id, 2), runtimeAddress: { deviceId: 'device', taskId: 'run' } },
+    ])
+    await vi.waitFor(() => expect(source.getSnapshot().error).toBe('Artifacts offline'))
+    expect(onRefreshExecutionArtifacts).toHaveBeenCalledExactlyOnceWith(true)
+    source.subscribe(() => {}, input)()
+    expect(getLoopItem).toHaveBeenCalledTimes(1)
+
+    // Completing the Issue while its artifacts were unavailable must not discard the retry.
+    stopCompleted = source.subscribe(() => {}, { ...input, task: { ...task, status: 'completed' } })
+    await vi.waitFor(() => expect(source.getSnapshot().error).toBe('Artifacts still offline'))
+    expect(onRefreshExecutionArtifacts).toHaveBeenCalledTimes(2)
+    // New terminal work cannot discard a previously failed refresh on a completed Issue.
+    source.receiveMessages([terminalMessage(task.id, 3)])
+    await vi.waitFor(() => expect(onRefreshExecutionArtifacts).toHaveBeenCalledTimes(3))
+    // A separate operation may report even the same text while recovery is in progress.
+    source.reportError('Artifacts still offline')
+    finishRecovery()
+    await recovery
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(source.getSnapshot().error).toBe('Artifacts still offline')
+    expect(getLoopItem).toHaveBeenCalledTimes(3)
+  } finally {
+    finishRecovery()
+    stopCompleted?.()
+    stop()
+  }
+})
+
+test('a terminal refresh covers missing bindings without a competing artifact read', async () => {
+  const task = { id: 'issue', version: 1, status: 'pending' } as TaskActivityInput['task']
+  const getLoopItem = vi.fn(async () => task)
+  let failArtifacts!: (cause: Error) => void
+  const artifacts = new Promise<void>((_, reject) => {
+    failArtifacts = reject
+  })
+  const onRefreshExecutionArtifacts = vi
+    .fn<() => Promise<void>>()
+    .mockReturnValueOnce(artifacts)
+    .mockResolvedValue(undefined)
+  const source = createTaskActivityState(
+    undefined,
+    { getLoopItem } as unknown as Parameters<typeof createTaskActivityState>[1],
+    undefined,
+    'project',
+    task.id
+  )
+  const input: TaskActivityInput = {
+    task,
+    bindings: [],
+    devices: [],
+    notification: null,
+    store: 'backend',
+    t: key => key,
+    onRefreshExecutionArtifacts,
+  }
+  const stop = source.subscribe(() => {}, input)
+  try {
+    source.receiveMessages([
+      { ...terminalMessage(task.id, 1), runtimeAddress: { deviceId: 'device', taskId: 'run' } },
+    ])
+    source.subscribe(() => {}, { ...input, bindings: [] })()
+    await vi.waitFor(() => expect(onRefreshExecutionArtifacts).toHaveBeenCalledOnce())
+    expect(onRefreshExecutionArtifacts).toHaveBeenCalledExactlyOnceWith(true)
+    failArtifacts(new Error('Artifacts offline'))
+    await vi.waitFor(() => expect(source.getSnapshot().error).toBe('Artifacts offline'))
+    source.receiveMessages([
+      {
+        ...terminalMessage(task.id, 2),
+        status: 'streaming',
+        runtimeAddress: { deviceId: 'device', taskId: 'new-run' },
+      },
+    ])
+    await vi.waitFor(() => expect(onRefreshExecutionArtifacts).toHaveBeenCalledTimes(2))
+    expect(onRefreshExecutionArtifacts).toHaveBeenLastCalledWith()
+    expect(getLoopItem).toHaveBeenCalledTimes(1)
+  } finally {
+    failArtifacts(new Error('Test finished'))
+    await artifacts.catch(() => {})
     stop()
   }
 })

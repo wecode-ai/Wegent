@@ -24,7 +24,7 @@ export interface TaskActivityInput {
   store: CloudProject['project_store']
   onTaskRead?(task: CloudLoopItem): void
   onTaskUpdated?(task: CloudLoopItem): void
-  onRefreshExecutionArtifacts?(): void | Promise<void>
+  onRefreshExecutionArtifacts?(propagateFailure?: boolean): void | Promise<void>
   t(key: string): string
 }
 interface ActivitySnapshot {
@@ -69,6 +69,9 @@ export function createTaskActivityState(
   const seenTerminalMessages = new Set<string>()
   let pendingTerminalRefresh: ProjectChatMessage | undefined
   let terminalRefreshAttempt = 0
+  let terminalRecoveryRequired = false
+  const terminalCoveredBindings = new Set<string>()
+  let errorFromTerminalRefresh = false
   let failedTerminalInput:
     | {
         generation: number
@@ -79,7 +82,8 @@ export function createTaskActivityState(
     | undefined
   const requestedBindings = new Set<string>()
   const active = () => observers.size > 0
-  const publish = (next: Partial<ActivitySnapshot>) => {
+  const publish = (next: Partial<ActivitySnapshot>, terminalRefreshError = false) => {
+    if ('error' in next) errorFromTerminalRefresh = terminalRefreshError
     snapshot = { ...snapshot, ...next }
     observers.forEach((_, listener) => listener())
   }
@@ -143,7 +147,7 @@ export function createTaskActivityState(
       failedTerminalInput.devices !== current.devices
     if (
       api?.getLoopItem &&
-      current.task.status !== 'completed' &&
+      (current.task.status !== 'completed' || terminalRecoveryRequired) &&
       pendingTerminalRefresh &&
       canRetryTerminal
     ) {
@@ -154,6 +158,18 @@ export function createTaskActivityState(
       failedTerminalInput = undefined
       const attempt = ++terminalRefreshAttempt
       const isCurrent = () => active() && generation === epoch && terminalRefreshAttempt === attempt
+      // This full artifact read covers bindings known when the request starts.
+      // A distinct runtime address arriving later may still need its own read.
+      terminalCoveredBindings.clear()
+      const bound = new Set(
+        current.bindings.map(binding => `${binding.device_id}:${binding.task_id}`)
+      )
+      for (const message of snapshot.messages) {
+        const address = message.sender.type === 'agent' ? message.runtimeAddress : null
+        if (!address) continue
+        const key = `${address.deviceId}:${address.taskId}`
+        if (!bound.has(key)) terminalCoveredBindings.add(key)
+      }
       console.info('[Wework] Task activity terminal AI message received; refreshing task', {
         taskId: issueId,
         messageId: terminal.messageId,
@@ -166,27 +182,43 @@ export function createTaskActivityState(
           if (isCurrent()) input?.onTaskUpdated?.(updated)
         }),
         Promise.resolve().then(() => {
-          if (isCurrent()) return input?.onRefreshExecutionArtifacts?.()
+          if (isCurrent()) return input?.onRefreshExecutionArtifacts?.(true)
         }),
-      ]).catch(cause => {
-        // A newer whole-state refresh supersedes older failures. Binding and
-        // delivery refreshes can resubscribe on their own, so wait for a new
-        // terminal message or a changed task, device list or observation.
-        if (terminalRefreshAttempt !== attempt) return
-        if (!pendingTerminalRefresh) {
-          pendingTerminalRefresh = terminal
-          failedTerminalInput = {
-            generation: epoch,
-            version: current.task.version,
-            status: current.task.status,
-            devices: current.devices,
+      ])
+        .then(() => {
+          if (isCurrent()) {
+            terminalRecoveryRequired = false
+            terminalCoveredBindings.clear()
+            if (errorFromTerminalRefresh) publish({ error: null })
           }
-        }
-        if (isCurrent())
-          reportError(
-            cause instanceof Error ? cause.message : current.t('workbench.project_chat_load_failed')
-          )
-      })
+        })
+        .catch(cause => {
+          // A newer whole-state refresh supersedes older failures. Binding and
+          // delivery refreshes can resubscribe on their own, so wait for a new
+          // terminal message or a changed task, device list or observation.
+          if (terminalRefreshAttempt !== attempt) return
+          terminalRecoveryRequired = true
+          if (!pendingTerminalRefresh) {
+            pendingTerminalRefresh = terminal
+            failedTerminalInput = {
+              generation: epoch,
+              version: current.task.version,
+              status: current.task.status,
+              devices: current.devices,
+            }
+          }
+          if (isCurrent())
+            publish(
+              {
+                error:
+                  cause instanceof Error
+                    ? cause.message
+                    : current.t('workbench.project_chat_load_failed'),
+              },
+              true
+            )
+        })
+      return
     }
     if (!current.onRefreshExecutionArtifacts) return
     const missing = snapshot.messages
@@ -197,7 +229,9 @@ export function createTaskActivityState(
         address =>
           !current.bindings.some(
             binding => binding.device_id === address.deviceId && binding.task_id === address.taskId
-          ) && !requestedBindings.has(`${address.deviceId}:${address.taskId}`)
+          ) &&
+          !requestedBindings.has(`${address.deviceId}:${address.taskId}`) &&
+          !terminalCoveredBindings.has(`${address.deviceId}:${address.taskId}`)
       )
     if (!missing) return
     const key = `${missing.deviceId}:${missing.taskId}`

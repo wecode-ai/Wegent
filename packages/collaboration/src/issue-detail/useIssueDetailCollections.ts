@@ -57,6 +57,7 @@ function createCollections(
   let started = false
   let lifetime = 0
   const revisions = new Map<keyof Collections | 'currentDelivery', number>()
+  const latestLoads = new Map<keyof Collections | 'currentDelivery', Promise<void>>()
   const update = <K extends keyof Collections>(key: K, value: SetStateAction<Collections[K]>) => {
     snapshot = {
       ...snapshot,
@@ -70,25 +71,47 @@ function createCollections(
   const load = async <T>(
     key: keyof Collections | 'currentDelivery',
     read: () => Promise<T>,
-    apply: (value: T) => void
+    apply: (value: T) => void,
+    propagateFailure = false
   ) => {
     if (!listeners.size) return
     const owner = lifetime
     const revision = (revisions.get(key) ?? 0) + 1
     revisions.set(key, revision)
-    try {
+    const completion = (async () => {
       const result = await read()
       if (listeners.size && owner === lifetime && revisions.get(key) === revision) apply(result)
-    } catch {
-      // Detail sources remain independent and retain already available data.
+    })()
+    latestLoads.set(key, completion)
+    let effective = completion
+    for (;;) {
+      try {
+        await effective
+      } catch (cause) {
+        // Background sources remain independent and retain already available data.
+        if (
+          propagateFailure &&
+          listeners.size &&
+          owner === lifetime &&
+          latestLoads.get(key) === effective
+        )
+          throw cause
+      }
+      if (!propagateFailure || !listeners.size || owner !== lifetime) return
+      // An explicit refresh must observe the latest effective result if another
+      // read superseded it, even when that replacement was a background read.
+      const latest = latestLoads.get(key)
+      if (!latest || latest === effective) return
+      effective = latest
     }
   }
-  const refreshTasks = async () => {
+  const refreshTasks = async (propagateFailure = false) => {
     if (issueId)
       await load(
         'tasks',
         () => port.taskBindings.list(issueId, projectId),
-        tasks => update('tasks', tasks.length ? tasks : (observation.initialTasks ?? tasks))
+        tasks => update('tasks', tasks.length ? tasks : (observation.initialTasks ?? tasks)),
+        propagateFailure
       )
   }
   const refreshAttachments = async () => {
@@ -99,7 +122,7 @@ function createCollections(
         rows => update('attachments', rows)
       )
   }
-  const refreshDeliveries = async () => {
+  const refreshDeliveries = async (propagateFailure = false) => {
     if (issueId)
       await load(
         'deliveries',
@@ -110,7 +133,8 @@ function createCollections(
             return existing && !rows.some(row => row.id === existing.id)
               ? [existing, ...rows]
               : rows
-          })
+          }),
+        propagateFailure
       )
   }
   const hydrateCurrentDelivery = () => {
@@ -207,8 +231,8 @@ function createCollections(
     refreshTaskBindings: refreshTasks,
     refreshAttachments,
     refreshDeliveries,
-    refreshExecutionArtifacts: async () => {
-      await Promise.all([refreshTasks(), refreshDeliveries()])
+    refreshExecutionArtifacts: async (propagateFailure = false) => {
+      await Promise.all([refreshTasks(propagateFailure), refreshDeliveries(propagateFailure)])
     },
     setDeliveries: (value: SetStateAction<Collections['deliveries']>) =>
       update('deliveries', value),
