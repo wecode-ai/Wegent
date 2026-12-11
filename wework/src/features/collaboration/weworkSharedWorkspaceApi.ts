@@ -36,6 +36,7 @@ import type {
   ProjectDeliveryFile,
   createDeliveryApi,
 } from '@/api/deliveries'
+import { readCloudProject } from '@/api/deliveries'
 import type { HttpClient } from '@/api/http'
 import type { createProjectAutomationApi } from '@/api/projectAutomations'
 import type { createProjectIncomingHookApi } from '@/api/projectIncomingHooks'
@@ -949,7 +950,7 @@ export function createWeworkSharedWorkspaceApi<
         )
       },
       get(projectId) {
-        return client.get<CloudProject>(`/v1/cloud-projects/${encodeURIComponent(projectId)}`)
+        return readCloudProject(client, projectId)
       },
       async initializeExecutionEnvironment(projectId, input) {
         return toProject(
