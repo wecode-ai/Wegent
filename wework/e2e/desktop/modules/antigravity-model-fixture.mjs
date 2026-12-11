@@ -73,7 +73,7 @@ export function createAntigravityModelFixture() {
       const latest = messages.slice(Math.max(0, userIndex))
       const prompt = latest.map(promptText).join('\n')
       const command = prompt.match(
-        /printf '%s' '[A-Za-z0-9_]+' > 'antigravity-(?:stop|sequence)-[a-f0-9]+\.txt'/
+        /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_SEQUENCE_FIRST_[a-f0-9]+)' > 'antigravity-(?:stop|sequence)-[a-f0-9]+\.txt'/
       )?.[0]
       const marker = prompt.match(
         /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|ASSISTANT|ISSUE)_[a-f0-9]+/
