@@ -1,13 +1,48 @@
 use super::*;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+#[path = "providers/acp/catalog.rs"]
+mod acp_catalog;
+#[path = "providers/claude/catalog.rs"]
+mod claude_catalog;
+#[path = "providers/codex/catalog.rs"]
+mod codex_catalog;
+
+use claude_catalog::add_claude_catalog;
+
+fn unavailable_local_runner_model() -> AppIpcError {
+    AppIpcError::new(
+        "RUNNER_MODEL_UNAVAILABLE",
+        "The selected local model is unavailable on this device",
+    )
+}
+
+#[derive(Default)]
+pub(super) struct LocalRunnerModels {
+    models: Vec<Value>,
+    by_id: BTreeMap<(String, String), (usize, uuid::Uuid)>,
+}
+
+impl LocalRunnerModels {
+    fn config(&self, id: &Value, provider: &Value) -> Option<Value> {
+        self.registration(id, provider)
+            .map(|(config, _)| config.clone())
+    }
+
+    fn registration(&self, id: &Value, provider: &Value) -> Option<(&Value, uuid::Uuid)> {
+        let key = (id.as_str()?.to_owned(), provider.as_str()?.to_owned());
+        let &(position, generation) = self.by_id.get(&key)?;
+        Some((&self.models[position]["modelConfig"], generation))
+    }
+}
 
 impl RuntimeWorkRpcHandler {
     pub(super) fn replace_local_runner_models(&self, payload: Value) -> Result<Value, AppIpcError> {
         let models = payload["models"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
-        let mut identities = std::collections::HashSet::new();
-        for model in models {
+        let mut by_id = BTreeMap::new();
+        for (position, model) in models.iter().enumerate() {
             let id = model["model_id"].as_str().unwrap_or_default();
             let provider = model["provider"].as_str().unwrap_or_default();
             if model["runtime"] != "codex"
@@ -16,7 +51,12 @@ impl RuntimeWorkRpcHandler {
                 || model["local_model_id"] != id
                 || !model["modelConfig"].is_object()
                 || model["modelConfig"]["model_provider"] != provider
-                || !identities.insert((id.to_owned(), provider.to_owned()))
+                || by_id
+                    .insert(
+                        (id.to_owned(), provider.to_owned()),
+                        (position, uuid::Uuid::nil()),
+                    )
+                    .is_some()
             {
                 return Err(AppIpcError::new(
                     "bad_request",
@@ -36,141 +76,158 @@ impl RuntimeWorkRpcHandler {
                     .unwrap_or_else(|| "wework-gpt-6.1-sol".into()));
             }
         }
-        *self
+        let mut registry = self
             .local_runner_models
             .lock()
-            .expect("local runner models lock") = models;
+            .expect("local runner models lock");
+        // A reload keeps the generation of each unchanged live registration.
+        // Removed entries lose their generation even if later restored verbatim.
+        for (key, (position, generation)) in &mut by_id {
+            *generation = registry
+                .by_id
+                .get(key)
+                .filter(|(previous, _)| {
+                    registry.models[*previous]["modelConfig"] == models[*position]["modelConfig"]
+                })
+                .map_or_else(uuid::Uuid::new_v4, |(_, generation)| *generation);
+        }
+        *registry = LocalRunnerModels { models, by_id };
         Ok(json!({"updated":true}))
     }
 
-    pub(super) async fn runner_catalog(&self) -> Result<Value, AppIpcError> {
-        let mut models = Vec::new();
-        let mut runtimes = Vec::new();
-        let mut errors = Vec::new();
-        if !self.codex_app_server.binary_available().await {
-            errors.push("codex_catalog_unavailable");
-        } else {
-            match self
-                .list_codex_models(json!({"includeHidden": false}))
-                .await
-            {
-                Ok(catalog) => {
-                    runtimes.push("codex");
-                    for model in catalog
-                        .get("data")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let Some(id) = model
-                            .get("model")
-                            .or_else(|| model.get("id"))
-                            .and_then(Value::as_str)
-                        else {
-                            continue;
-                        };
-                        let Some(provider) = model.get("providerId").and_then(Value::as_str) else {
-                            continue;
-                        };
-                        if model.get("hidden").and_then(Value::as_bool) == Some(true) {
-                            continue;
-                        }
-                        let mut entry = json!({
-                            "runtime": "codex", "provider": provider, "model_id": id,
-                            "local_model_id": id,
-                            "label": model.get("displayName").and_then(Value::as_str).unwrap_or(id),
-                            "account_label": model.get("providerName").and_then(Value::as_str).unwrap_or(provider),
-                            "is_default": model.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
-                        });
-                        if let Some(effort) =
-                            model.get("defaultReasoningEffort").and_then(Value::as_str)
-                        {
-                            entry["default_reasoning_effort"] = json!(effort);
-                        }
-                        if let Some(efforts) = model
-                            .get("supportedReasoningEfforts")
-                            .and_then(Value::as_array)
-                        {
-                            entry["supported_reasoning_efforts"] = json!(efforts
-                                .iter()
-                                .filter_map(|effort| {
-                                    effort
-                                        .as_str()
-                                        .or_else(|| effort["reasoningEffort"].as_str())
-                                })
-                                .collect::<Vec<_>>());
-                        }
-                        models.push(entry);
-                    }
-                }
-                Err(_) => {
-                    errors.push("codex_catalog_unavailable");
-                    // Installed harnesses can serve cloud models without a native account.
-                    if std::path::Path::new(self.codex_app_server.binary()).is_file() {
-                        runtimes.push("codex");
-                    }
-                }
-            }
+    pub(super) fn local_runner_model_registration(
+        &self,
+        selection: &Value,
+    ) -> Result<(Value, uuid::Uuid), AppIpcError> {
+        if selection["runtime"] != "codex" || selection["source"] == "cloud" {
+            return Err(unavailable_local_runner_model());
         }
-        // Installed harnesses can serve cloud models without a native account.
-        if std::path::Path::new(&wegent_runtime_config::executables::resolve_claude_binary())
-            .is_file()
-        {
-            runtimes.push("claude_code");
-        }
-        let path = std::env::var_os("WEGENT_CLAUDE_HOME")
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".claude"))
-            .join("settings.json");
-        match fs::read_to_string(&path) {
-            Ok(contents) => match serde_json::from_str::<Value>(&contents) {
-                Ok(settings) => match claude_runner_models(&settings) {
-                    Ok(claude_models) => {
-                        if !runtimes.contains(&"claude_code") {
-                            runtimes.push("claude_code");
-                        }
-                        models.extend(claude_models);
-                    }
-                    Err(_) => errors.push("claude_catalog_invalid"),
-                },
-                Err(_) => errors.push("claude_catalog_invalid"),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => errors.push("claude_catalog_unreadable"),
-        }
-        let local_models = self.public_local_runner_models();
-        models.retain(|model| {
-            !local_models.iter().any(|local| {
-                ["runtime", "provider", "model_id"]
-                    .iter()
-                    .all(|key| local[*key] == model[*key])
-            })
-        });
-        models.extend(local_models);
-        if models.iter().any(|model| model["runtime"] == "codex") && !runtimes.contains(&"codex") {
-            runtimes.push("codex");
-        }
-        Ok(json!({"models": models, "runtimes": runtimes, "errors": errors}))
-    }
-
-    fn public_local_runner_models(&self) -> Vec<Value> {
         self.local_runner_models
             .lock()
             .expect("local runner models lock")
+            .registration(&selection["model_id"], &selection["provider"])
+            .map(|(config, generation)| (config.clone(), generation))
+            .ok_or_else(unavailable_local_runner_model)
+    }
+
+    pub(super) fn check_local_runner_model_generation(
+        &self,
+        selection: &Value,
+        generation: uuid::Uuid,
+    ) -> Result<(), AppIpcError> {
+        let registry = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let (_, current) = registry
+            .registration(&selection["model_id"], &selection["provider"])
+            .ok_or_else(unavailable_local_runner_model)?;
+        if current != generation {
+            return Err(AppIpcError::new(
+                "configuration_changed",
+                "The selected local evaluation model changed",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) async fn built_in_runtime_models(&self, runtime: &str) -> Vec<Value> {
+        let mut catalog = RunnerCatalog::default();
+        match runtime {
+            "codex" => self.add_codex_catalog(&mut catalog).await,
+            "claude_code" => add_claude_catalog(&mut catalog),
+            _ => {}
+        }
+        catalog.models
+    }
+
+    pub(super) async fn runner_catalog(&self) -> Result<Value, AppIpcError> {
+        self.runner_catalog_snapshot(true).await
+    }
+
+    pub(super) async fn runner_catalog_available_runtimes(&self) -> Value {
+        let instances = self.local_runner_installation_descriptors();
+        let mut runtimes: BTreeSet<_> = instances
             .iter()
-            .map(|model| {
-                let mut public = json!({"runtime":model["runtime"],"provider":model["provider"],
-                "model_id":model["model_id"],"local_model_id":model["local_model_id"],
-                "label":model["label"],"account_label":model["account_label"],"is_default":false});
-                for key in ["default_reasoning_effort", "supported_reasoning_efforts"] {
-                    if let Some(value) = model.get(key) {
-                        public[key] = value.clone();
-                    }
+            .filter(|instance| instance["available"] == true)
+            .filter_map(|instance| instance["runtime"].as_str())
+            .collect();
+        let mut errors = Vec::new();
+        match tokio::task::spawn_blocking(super::providers::has_configured_acp_provider).await {
+            Ok(Ok(true)) => {
+                runtimes.insert("acp");
+            }
+            Ok(Ok(false)) => {}
+            _ => errors.push("acp_provider_store_unavailable"),
+        }
+        json!({"runtimes": runtimes, "errors": errors})
+    }
+
+    pub(super) async fn runner_catalog_inventory(&self) -> Result<Value, AppIpcError> {
+        let mut provider_instances = self.local_runner_installation_descriptors();
+        let mut errors = Vec::new();
+        match tokio::task::spawn_blocking(|| super::providers::acp_catalog(false, false)).await {
+            Ok(Ok((instances, _))) => provider_instances.extend(instances),
+            _ => errors.push("acp_provider_store_unavailable"),
+        }
+        let runtimes: BTreeSet<_> = provider_instances
+            .iter()
+            .filter(|instance| instance["available"] == true)
+            .filter_map(|instance| instance["runtime"].as_str())
+            .collect();
+        Ok(json!({
+            "models": [], "runtimes": runtimes,
+            "errors": errors, "provider_instances": provider_instances,
+        }))
+    }
+
+    pub(super) async fn runner_catalog_snapshot(
+        &self,
+        include_codex: bool,
+    ) -> Result<Value, AppIpcError> {
+        let mut catalog = if include_codex {
+            self.built_in_runner_catalog().await
+        } else {
+            let mut catalog = RunnerCatalog::default();
+            add_claude_catalog(&mut catalog);
+            catalog
+        };
+        let mut provider_instances = catalog.instance_descriptors();
+        match super::providers::acp_catalog(false, true) {
+            Ok((instances, models)) => {
+                if instances
+                    .iter()
+                    .any(|instance| instance["available"] == true)
+                {
+                    catalog.runtimes.push("acp");
                 }
-                public
-            })
-            .collect()
+                provider_instances.extend(instances);
+                catalog.models.extend(models);
+            }
+            Err(_) => catalog.errors.push("acp_provider_store_unavailable"),
+        }
+        Ok(json!({
+            "models": catalog.models, "runtimes": catalog.runtimes,
+            "errors": catalog.errors, "provider_instances": provider_instances,
+        }))
+    }
+
+    pub(super) fn local_runner_installation_descriptors(&self) -> Vec<Value> {
+        let codex = std::path::Path::new(self.codex_app_server.binary()).is_file();
+        let claude =
+            std::path::Path::new(&wegent_runtime_config::executables::resolve_claude_binary())
+                .is_file();
+        vec![
+            instance_descriptor("codex", "Codex", codex),
+            instance_descriptor("claude_code", "Claude Code", claude),
+        ]
+    }
+
+    async fn built_in_runner_catalog(&self) -> RunnerCatalog {
+        let mut catalog = RunnerCatalog::default();
+        self.add_codex_catalog(&mut catalog).await;
+        add_claude_catalog(&mut catalog);
+        catalog
     }
 
     pub(super) fn materialize_local_runner_models(
@@ -178,7 +235,8 @@ impl RuntimeWorkRpcHandler {
         payload: &mut Value,
     ) -> Result<(), AppIpcError> {
         if let Some(model) = payload.pointer("/runnerRouting/model") {
-            if model["source"] != "cloud"
+            if model["runtime"] == "codex"
+                && model["source"] != "cloud"
                 && model["model_id"]
                     .as_str()
                     .is_some_and(|id| id.starts_with("local-model:"))
@@ -187,13 +245,7 @@ impl RuntimeWorkRpcHandler {
                     .local_runner_models
                     .lock()
                     .expect("local runner models lock")
-                    .iter()
-                    .find(|candidate| {
-                        ["runtime", "provider", "model_id"]
-                            .iter()
-                            .all(|key| candidate[*key] == model[*key])
-                    })
-                    .map(|candidate| candidate["modelConfig"].clone())
+                    .config(&model["model_id"], &model["provider"])
                     .ok_or_else(|| {
                         AppIpcError::new(
                             "RUNNER_MODEL_UNAVAILABLE",
@@ -268,11 +320,7 @@ impl RuntimeWorkRpcHandler {
             .local_runner_models
             .lock()
             .expect("local runner models lock")
-            .iter()
-            .find(|model| {
-                model["model_id"] == *identity && model["provider"] == config["model_provider"]
-            })
-            .map(|model| model["modelConfig"].clone())
+            .config(identity, &config["model_provider"])
             .ok_or_else(|| {
                 AppIpcError::new(
                     "RUNNER_MODEL_UNAVAILABLE",
@@ -282,6 +330,63 @@ impl RuntimeWorkRpcHandler {
         request.model_config = with_request_model_options(&resolved, &request.model_config);
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct RunnerCatalog {
+    models: Vec<Value>,
+    runtimes: Vec<&'static str>,
+    errors: Vec<&'static str>,
+    codex_missing: bool,
+}
+
+pub(super) fn backend_capability_report(mut catalog: Value) -> Value {
+    const REPORT_FIELDS: &[&str] = &["errors", "runtimes", "models"];
+    const MODEL_FIELDS: &[&str] = &[
+        "runtime",
+        "provider",
+        "model_id",
+        "source",
+        "cloud_model",
+        "label",
+        "local_model_id",
+        "account_label",
+        "is_default",
+        "default_reasoning_effort",
+        "supported_reasoning_efforts",
+    ];
+    if let Some(report) = catalog.as_object_mut() {
+        report.retain(|key, _| REPORT_FIELDS.contains(&key.as_str()));
+    }
+    if let Some(models) = catalog.get_mut("models").and_then(Value::as_array_mut) {
+        for model in models.iter_mut().filter_map(Value::as_object_mut) {
+            model.retain(|key, _| MODEL_FIELDS.contains(&key.as_str()));
+        }
+    }
+    catalog
+}
+
+impl RunnerCatalog {
+    fn instance_descriptors(&self) -> Vec<Value> {
+        let mut codex = self.descriptor("codex", "Codex");
+        if self.codex_missing {
+            codex["error"] = json!("not_installed");
+        } else if self.errors.contains(&"codex_catalog_unavailable") {
+            codex["error"] = json!("codex_catalog_unavailable");
+        }
+        vec![codex, self.descriptor("claude_code", "Claude Code")]
+    }
+
+    fn descriptor(&self, runtime: &str, label: &str) -> Value {
+        instance_descriptor(runtime, label, self.runtimes.contains(&runtime))
+    }
+}
+
+fn instance_descriptor(runtime: &str, label: &str, available: bool) -> Value {
+    json!({
+        "id": runtime, "kind": runtime, "runtime": runtime,
+        "label": label, "available": available,
+    })
 }
 
 fn with_request_model_options(authoritative: &Value, requested: &Value) -> Value {
@@ -372,6 +477,26 @@ fn claude_endpoint_provider(env: &Value) -> Result<String, AppIpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backend_capability_report_keeps_acp_model_identity_without_installation_config() {
+        let report = backend_capability_report(json!({
+            "errors": [], "runtimes": ["acp"],
+            "provider_instances": [{"id": "antigravity", "executable": "/private/bin"}],
+            "models": [{
+                "runtime": "acp", "provider": "antigravity", "model_id": "example",
+                "provider_instance_id": "antigravity", "model_family": {"id": "example"},
+                "supported_permission_modes": ["full-access"], "args": ["private"]
+            }]
+        }));
+        assert_eq!(
+            report,
+            json!({
+                "errors": [], "runtimes": ["acp"],
+                "models": [{"runtime": "acp", "provider": "antigravity", "model_id": "example"}]
+            })
+        );
+    }
 
     #[test]
     fn public_local_catalog_preserves_reasoning_metadata_without_secrets() {
@@ -684,7 +809,18 @@ mod tests {
             "WEGENT_CLAUDE_HOME",
             dir.path().join("claude").to_str().unwrap(),
         );
+        let _claude_path = crate::test_env::ScalarEnv::set(
+            "CLAUDE_BINARY_PATH",
+            dir.path().join("missing-claude").to_str().unwrap(),
+        );
+        let _executor_home =
+            crate::test_env::ScalarEnv::set("WEGENT_EXECUTOR_HOME", dir.path().to_str().unwrap());
         let handler = RuntimeWorkRpcHandler::new("cloud-device", failing_codex.to_str().unwrap());
+        let inventory = handler.runner_catalog_inventory().await.unwrap();
+        assert_eq!(inventory["runtimes"], json!(["codex"]));
+        assert_eq!(inventory["models"], json!([]));
+        assert_eq!(inventory["errors"], json!([]));
+        assert!(!codex_home.exists());
         let catalog = handler.runner_catalog().await.unwrap();
         assert!(catalog["errors"]
             .as_array()
@@ -708,6 +844,14 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("codex")));
+        assert_eq!(
+            missing_catalog["provider_instances"][0]["error"],
+            "not_installed"
+        );
+        assert!(!missing_catalog["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("codex_catalog_unavailable")));
         assert!(!missing_home.exists());
     }
 }

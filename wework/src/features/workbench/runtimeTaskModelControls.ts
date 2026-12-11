@@ -48,6 +48,7 @@ interface BlankPaneModelControlSource {
 
 export type RuntimeTaskModelControlOverrides = Pick<
   ProjectChatControls,
+  | 'fixedModelName'
   | 'activeModel'
   | 'selectedModel'
   | 'selectedModelOptions'
@@ -70,11 +71,17 @@ export type RuntimeTaskModelControlOverrides = Pick<
 export function runtimeTaskModelControlOverrides(
   source: RuntimeTaskModelControlSource,
   address: RuntimeTaskAddress,
-  selection: RuntimeTaskModelSelectionControls
+  selection: RuntimeTaskModelSelectionControls,
+  runtime = address.runtime
 ): RuntimeTaskModelControlOverrides {
+  const labelModel = (model: UnifiedModel | null) =>
+    runtime === 'claude_code' && model
+      ? { ...model, config: { ...model.config, harnessProviderLabel: 'Claude Code' } }
+      : model
   return {
-    activeModel: selection.activeModel,
-    selectedModel: selection.selectedModel,
+    fixedModelName: selection.fixedModelName,
+    activeModel: labelModel(selection.activeModel),
+    selectedModel: labelModel(selection.selectedModel),
     selectedModelOptions: selection.selectedModelOptions,
     supportsModelProviderSwitch: selection.supportsModelProviderSwitch,
     isModelSelectionReady: selection.selectionReady,

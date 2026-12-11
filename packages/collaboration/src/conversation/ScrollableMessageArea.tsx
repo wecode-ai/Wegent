@@ -96,6 +96,7 @@ function ScrollableMessagePaneContent({
   onSearchNavigationFailure,
   onLoadMoreBefore,
   onLoadTurnNavigationItem,
+  onRequestTurnNavigation,
   onLoadTranscriptGap,
   initialScrollPosition = 'restore',
 }: ScrollableMessageAreaProps) {
@@ -446,6 +447,7 @@ function ScrollableMessagePaneContent({
         interactionRef={scrollInteractionRef}
         contentRef={contentRef}
         onLoadTurnNavigationItem={onLoadTurnNavigationItem}
+        onRequestTurnNavigation={onRequestTurnNavigation}
         onNavigationLoadStateChange={handleTurnNavigationLoadStateChange}
         onNavigationScrollTargetChange={handleTurnNavigationScrollTargetChange}
         portalTarget={turnNavigationPortalTarget}

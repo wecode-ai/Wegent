@@ -1,4 +1,5 @@
 //! Persistent identity conversations share the ordinary Runtime task lifecycle.
+use super::providers::conversation_runner_model;
 use super::stand_in::settings_error;
 use super::stand_in_shared_conversation::{
     shared_conversation_instructions, shared_conversation_name, SharedConversation,
@@ -233,7 +234,8 @@ impl RuntimeWorkRpcHandler {
         let Some(thread) = link.thread_id.as_deref() else {
             return Ok(());
         };
-        if link.status != "failed"
+        if link.runtime != "codex"
+            || link.status != "failed"
             || link.runtime_handle["origin"]["type"] != "stand_in_identity"
             || !link.runtime_handle["startupFailure"]["message"]
                 .as_str()
@@ -677,7 +679,7 @@ impl RuntimeWorkRpcHandler {
         }
         let previous_task_id = self.store.current_identity_conversation(&identity);
         let mut reserve = !activity;
-        let task_id = if let Some(task) = activity_task {
+        let mut task_id = if let Some(task) = activity_task {
             if !self.store.identity_conversation_matches(&identity, task) {
                 if task == self.store.identity_conversation_target(&identity) {
                     reserve = true;
@@ -700,6 +702,51 @@ impl RuntimeWorkRpcHandler {
                 "conversation_conflict",
                 "Assistant conversation changed; retry the message",
             ));
+        }
+        let options = &payload["options"];
+        let requested = conversation_runner_model(&options["runnerModel"])?;
+        let explicit_provider = string_field(&options["modelOptions"], "providerInstanceId");
+        // Only the direct primary conversation can replace its binding from a saved profile.
+        let profile_model =
+            (!activity && role_id.is_none() && scope.is_null() && options["modelId"].is_null())
+                .then_some(&personal["primary"]["model"]);
+        let requested_runtime = requested
+            .as_ref()
+            .and_then(|model| model["runtime"].as_str())
+            .or_else(|| explicit_provider.as_ref().map(|_| "acp"))
+            .or_else(|| profile_model.and_then(|model| model["runtime"].as_str()));
+        let requested_provider = requested
+            .as_ref()
+            .and_then(|model| string_field(model, "provider_instance_id"))
+            .or(explicit_provider)
+            .or_else(|| {
+                profile_model.and_then(|model| {
+                    string_field(model, "provider_instance_id")
+                        .or_else(|| string_field(model, "provider"))
+                })
+            });
+        let mut replace_identity = false;
+        if let Some(existing) = self.store.get_task_summary(&task_id) {
+            let switching_harness = requested_runtime.is_some_and(|runtime| {
+                existing.runtime != runtime
+                    || (runtime == "acp"
+                        && existing.runtime_handle["providerInstanceId"].as_str()
+                            != requested_provider.as_deref())
+            });
+            if switching_harness && (activity || options["startNewSession"] != true) {
+                return Err(AppIpcError::new(
+                    "provider_binding_changed",
+                    "Start a new conversation to use another execution tool",
+                ));
+            }
+            if !activity
+                && options["startNewSession"] == true
+                && (switching_harness || !is_codex_runtime(&existing.runtime))
+            {
+                self.validate_identity_replacement(&existing, options)?;
+                task_id = self.store.next_identity_conversation(&identity, &task_id);
+                replace_identity = true;
+            }
         }
         let shared_ref = SharedConversation::parse(scope);
         let shared = match &shared_ref {
@@ -741,9 +788,15 @@ impl RuntimeWorkRpcHandler {
             config["teamRef"] = json!(reference);
         }
         config["handlingPolicy"] = json!({"automatic":false,"askBeforeAct":true});
-        let (config, native_catalog) = self.conversation_model(config, &payload["options"]).await?;
+        let choose_primary_runtime = !activity
+            && role_id.is_none()
+            && scope.is_null()
+            && config["model"].is_null()
+            && config["taskModelName"].is_null()
+            && payload["options"]["runnerModel"].is_object();
+        let (config, native_catalog) = self.conversation_model(config, options).await?;
         let client_user_message_id = conversation_client_message_id(&payload);
-        let mut prepared=self.prepare_stand_in_execution_from_catalog(json!({"taskId":task_id,"title":title,"message":message,"origin":origin,"attachments":payload["options"]["attachments"],"clientUserMessageId":client_user_message_id}),&config,false,native_catalog).await?;
+        let mut prepared=self.prepare_stand_in_execution_from_catalog(json!({"taskId":task_id,"title":title,"message":message,"origin":origin,"attachments":payload["options"]["attachments"],"clientUserMessageId":client_user_message_id,"choosePrimaryRuntime":choose_primary_runtime}),&config,false,native_catalog).await?;
         if let Some(source) = payload["options"].get("source") {
             prepared["source"] = source.clone();
         }
@@ -757,7 +810,7 @@ impl RuntimeWorkRpcHandler {
         }
         apply_runtime_model_selection(&mut prepared, &payload["options"]);
         for field in ["startNewSession", "expectedThreadId"] {
-            if let Some(value) = payload["options"].get(field) {
+            if let Some(value) = payload["options"].get(field).filter(|_| !replace_identity) {
                 prepared[field] = value.clone();
             }
         }
@@ -790,18 +843,26 @@ impl RuntimeWorkRpcHandler {
         };
         prepared["executionRequest"]["system_prompt"] = json!(system);
         if reserve {
-            self.store
-                .reserve_identity_conversation_matching(&identity, Some(&task_id))
-                .map_err(|error| {
-                    AppIpcError::new(
-                        if error.kind() == std::io::ErrorKind::WouldBlock {
-                            "conversation_conflict"
-                        } else {
-                            "conversation_save_failed"
-                        },
-                        error.to_string(),
-                    )
-                })?;
+            let reservation = if replace_identity {
+                self.store.reserve_replacement_identity_conversation(
+                    &identity,
+                    &previous_task_id,
+                    &task_id,
+                )
+            } else {
+                self.store
+                    .reserve_identity_conversation_matching(&identity, Some(&task_id))
+            };
+            reservation.map_err(|error| {
+                AppIpcError::new(
+                    if error.kind() == std::io::ErrorKind::WouldBlock {
+                        "conversation_conflict"
+                    } else {
+                        "conversation_save_failed"
+                    },
+                    error.to_string(),
+                )
+            })?;
         }
         if let Err(error) = self
             .dispatch_stand_in_conversation(prepared, activity)
@@ -827,6 +888,37 @@ impl RuntimeWorkRpcHandler {
         }
         Ok(self.identity_conversation_address(&task_id))
     }
+
+    fn validate_identity_replacement(
+        &self,
+        task: &RuntimeTaskLink,
+        options: &Value,
+    ) -> Result<(), AppIpcError> {
+        if task.thread_id.is_some() {
+            return self.validate_session_start(Some(task), options).map(|_| ());
+        }
+        // Shell sessions may publish a provider handle without a Codex thread ID.
+        if options["expectedConversationTaskId"] != task.local_task_id {
+            return Err(AppIpcError::new(
+                "session_conflict",
+                "The conversation changed; refresh before switching tools",
+            ));
+        }
+        if task.running
+            || self.is_busy_local_task(&task.local_task_id)
+            || task
+                .interaction_status
+                .as_deref()
+                .is_some_and(|value| !value.is_empty())
+            || task.goal_status.as_deref() == Some("active")
+        {
+            return Err(AppIpcError::new(
+                "session_busy",
+                "Finish the current execution, questions and approvals before switching tools",
+            ));
+        }
+        Ok(())
+    }
     pub(super) fn identity_conversation_address(&self, task_id: &str) -> Value {
         let mut address = json!({"deviceId":self.device_id,"taskId":task_id});
         if let Some(link) = self.local_task_link(task_id) {
@@ -847,6 +939,16 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(Value, Option<Value>), AppIpcError> {
         if options["modelOptions"].is_object() {
             config["modelOptions"] = options["modelOptions"].clone();
+        }
+        if let Some(model) = conversation_runner_model(&options["runnerModel"])? {
+            // The same runner admission validates the model and fixed Team policy
+            // for private conversations, project leaders and background tasks.
+            config["model"] = model;
+            return Ok((config, None));
+        }
+        if let Some(model) = super::providers::explicit_provider_model(&options["modelOptions"])? {
+            config["model"] = model;
+            return Ok((config, None));
         }
         if let Some(model_id) = options["modelId"].as_str() {
             if matches!(
@@ -878,6 +980,7 @@ impl RuntimeWorkRpcHandler {
                                 || model["model_id"] == model_id)
                             && provider.is_none_or(|provider| model["provider"] == provider)
                     })
+                    .take(2)
                     .collect::<Vec<_>>();
                 if models.len() != 1 {
                     return Err(AppIpcError::new(
@@ -894,6 +997,12 @@ impl RuntimeWorkRpcHandler {
 }
 
 pub(super) fn apply_runtime_model_selection(prepared: &mut Value, options: &Value) {
+    if (options["runnerModel"].is_object()
+        || options["modelOptions"]["providerInstanceId"].is_string())
+        && prepared["modelSelection"].is_object()
+    {
+        return;
+    }
     if !options["modelId"].is_string() {
         return;
     }
@@ -903,6 +1012,24 @@ pub(super) fn apply_runtime_model_selection(prepared: &mut Value, options: &Valu
 #[cfg(test)]
 mod model_selection_tests {
     use super::*;
+
+    #[test]
+    fn explicit_acp_selection_binds_native_model_to_exact_instance() {
+        let mut selection = json!({
+            "runtime": "acp",
+            "provider": "another",
+            "provider_instance_id": "antigravity",
+            "model_id": "gemini-3-pro",
+        });
+        assert_eq!(
+            conversation_runner_model(&selection).unwrap_err().code,
+            "model_unavailable"
+        );
+        selection["provider"] = json!("antigravity");
+        let accepted = conversation_runner_model(&selection).unwrap().unwrap();
+        assert_eq!(accepted["provider_instance_id"], "antigravity");
+        assert_eq!(accepted["model_id"], "gemini-3-pro");
+    }
 
     #[test]
     fn collaboration_history_is_separate_without_changing_identity() {
@@ -1074,21 +1201,56 @@ mod model_selection_tests {
         assert_eq!(prepared["executionRequest"]["model_config"], config);
     }
 
-    #[tokio::test]
-    #[allow(clippy::await_holding_lock)] // Isolate native model discovery from the real desktop profile.
-    async fn account_conversation_keeps_team_and_bot_instructions_in_their_own_scope() {
-        let _lock = crate::test_env::lock();
-        let (mut handler, root) =
+    #[test]
+    fn account_conversation_keeps_team_and_bot_instructions_in_their_own_scope() {
+        const CHILD: &str = "WEGENT_TEST_ACCOUNT_CONVERSATION_INSTRUCTIONS_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Project-state readers use the process-wide executor and Codex homes.
+            let home = tempfile::tempdir().unwrap();
+            let thread = std::thread::current();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", thread.name().unwrap()])
+                .env(CHILD, "1")
+                .env("CODEX_HOME", home.path().join("codex"))
+                .env("WEGENT_CODEX_HOME", home.path().join("codex"))
+                .env("WEGENT_NATIVE_CODEX_HOME", home.path().join("codex"))
+                .env("WEGENT_EXECUTOR_HOME", home.path().join("executor"))
+                .env(
+                    "WEGENT_STANDALONE_WORKSPACE_ROOT",
+                    home.path().join("workspaces"),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            home.close().unwrap();
+            return;
+        }
+        let (handler, root) =
             super::super::tests::isolated_runtime_work_handler("account-conversation");
-        let _homes = [
-            "WEGENT_EXECUTOR_HOME",
-            "WEGENT_CODEX_HOME",
-            "WEGENT_STANDALONE_WORKSPACE_ROOT",
-        ]
-        .map(|key| super::super::tests::ScalarEnv::set(key, root.to_str().unwrap()));
+        // Drop the runtime before removing directories that background tasks can write.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(verify_account_conversation_instruction_scopes(
+                handler, &root,
+            ));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    async fn verify_account_conversation_instruction_scopes(
+        mut handler: RuntimeWorkRpcHandler,
+        root: &std::path::Path,
+    ) {
         super::super::tests::native_history_test_support::install_native_model_discovery(
             &mut handler,
-            &root,
+            root,
         );
         handler
             .turn_scheduler
@@ -1213,12 +1375,8 @@ mod model_selection_tests {
                 .code,
             "cloud_unavailable"
         );
-        handler
-            .codex_app_server
-            .request("test/stop", json!({}))
-            .await
-            .unwrap();
+        handler.codex_app_server.restart().await;
         server.abort();
-        fs::remove_dir_all(root).unwrap();
+        assert!(server.await.unwrap_err().is_cancelled());
     }
 }

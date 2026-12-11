@@ -79,6 +79,7 @@ fn worktree_turn(
         fork_thread_path: None,
         resume_thread_id: None,
         initial_thread_goal: None,
+        claude_edit: None,
     }
 }
 

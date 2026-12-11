@@ -117,6 +117,7 @@
     "remark-gfm": "^4.0.1",
     "remark-parse": "^11.0.0",
     "semver": "7.8.5",
+    "sorted-btree": "2.1.0",
     "tailwind-merge": "^3.6.0",
     "three": "0.184.0",
     "undici": "7.27.2",

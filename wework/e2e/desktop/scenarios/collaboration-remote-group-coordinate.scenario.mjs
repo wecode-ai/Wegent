@@ -31,7 +31,7 @@ import { selectCollaborationProjectView } from '../modules/collaboration-project
 import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
 import {
   assertManagerComment,
-  verifyRecordedMemberTranscript,
+  verifyRecordedMemberAccess,
   assignStoryGroup,
   issueExecution,
   runtimeDeviceId,
@@ -1022,13 +1022,14 @@ export async function createDesktopScenario({
       ).runtimeTaskId
       const memberBinding = bindingsAfterReply.find(binding => binding.task_id === memberTaskId)
       assert.ok(memberBinding, '成员动态没有绑定实际成员会话')
-      await verifyRecordedMemberTranscript({
+      await verifyRecordedMemberAccess({
         request,
         backendUrl,
         projectId: project.id,
         issueId: rootIssue.id,
         memberMessageId,
         memberBinding,
+        memberResult: `${FIRST_TASK} 已完成：证据完整。`,
         timeoutMs: uiTimeoutMs,
       })
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)

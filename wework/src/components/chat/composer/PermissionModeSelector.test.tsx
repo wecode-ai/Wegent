@@ -48,6 +48,28 @@ describe('PermissionModeSelector', () => {
     expect(onChange).toHaveBeenCalledWith('read-only')
   })
 
+  test('explains and disables permission modes the execution tool cannot enforce', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+    render(
+      <PermissionModeSelector
+        value="workspace-write"
+        supportedModes={['full-access']}
+        onChange={onChange}
+      />
+    )
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    const readOnly = screen.getByTestId('permission-mode-read-only')
+    const workspace = screen.getByTestId('permission-mode-workspace-write')
+    expect(readOnly).toHaveAttribute('aria-disabled', 'true')
+    expect(workspace).toHaveAttribute('aria-disabled', 'true')
+    expect(readOnly).toHaveTextContent('当前执行工具无法保障此模式')
+    await user.click(screen.getByTestId('permission-mode-full-access'))
+    expect(onChange).not.toHaveBeenCalled()
+    await user.click(screen.getByTestId('full-access-confirm-submit'))
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('full-access')
+  })
+
   test('requires confirmation before enabling full access', async () => {
     const user = userEvent.setup()
     const onChange = vi.fn()

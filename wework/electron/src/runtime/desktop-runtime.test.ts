@@ -85,6 +85,24 @@ class FakeExecutor implements ManagedExecutorHandle {
     return undefined as Result
   }
 
+  async createScopedPersonalTask(): Promise<never> {
+    throw new Error('Owner task creation is not implemented by the fixture')
+  }
+
+  async respondToScopedPersonalApproval(): Promise<never> {
+    throw new Error('Owner approval is not implemented by the fixture')
+  }
+
+  async sendScopedPersonalMessage(): Promise<never> {
+    throw new Error('Owner message is not implemented by the fixture')
+  }
+
+  async invalidatePortableAccount(): Promise<void> {}
+
+  async readScopedPortableFeed(): Promise<never> {
+    throw new Error('Owner history feed is not implemented by the fixture')
+  }
+
   pid(): number | null {
     return 2
   }

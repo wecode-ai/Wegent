@@ -16,6 +16,7 @@ import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 
 import type { CloudProjectMember } from '@/api/deliveries'
 export interface TaskActivityViewProps {
+  approvalTarget?: HTMLDivElement | null
   commentActions?: import('@wegent/collaboration').CommentIssueActions
   assignmentReceipts?: IssueAssignmentReceiptState | null
   commentAssignment?: import('@wegent/collaboration').CommentAssignment

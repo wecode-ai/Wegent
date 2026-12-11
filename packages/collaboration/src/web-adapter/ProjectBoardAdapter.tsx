@@ -732,7 +732,12 @@ export function ProjectBoardAdapter({
               {...cardProps}
               runtime={runtime}
               work={runtimeWork?.work ?? null}
-              taskBindings={taskBindings.filter(binding => binding.issueId === issue.id)}
+              taskBindings={taskBindings.filter(
+                binding =>
+                  binding.issueId === issue.id &&
+                  (project.project_store !== 'backend' ||
+                    (binding.taskUserId > 0 && binding.taskUserId === project.current_user_id))
+              )}
               focused={focused}
               previewDisabled={previewDisabled}
               childrenAction={childrenAction}

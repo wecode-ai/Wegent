@@ -129,6 +129,18 @@ pub struct ExecutionRequest {
     /// Set by the device from its RuntimeWork task, never from a dispatch payload.
     #[serde(skip)]
     pub agent_home_runtime_task_id: Option<String>,
+    /// Set at launch from the task's locally owned Claude session binding.
+    #[serde(skip)]
+    pub bound_claude_session_id: Option<String>,
+    /// The verified project directory for that locally owned session.
+    #[serde(skip)]
+    pub bound_claude_journal_project: Option<String>,
+    /// An edit prepared by the owning Runtime from its local journal receipt.
+    #[serde(skip)]
+    pub claude_edit: Option<ClaudeEditFork>,
+    /// Identifies the original user input in an owned Claude turn.
+    #[serde(skip)]
+    pub claude_input_id: Option<String>,
     /// Derived by the owning Runtime from its trusted task record before launch.
     #[serde(skip)]
     pub stand_in_task_permissions: Option<StandInTaskPermissions>,
@@ -157,6 +169,19 @@ where
             "expected string or number id, got {other}"
         ))),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeEditFork {
+    pub target_session_id: String,
+    pub replaced_user_id: String,
+    pub boundary: ClaudeEditBoundary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClaudeEditBoundary {
+    First { user_offset: u64, journal_end: u64 },
+    After { parent_id: String },
 }
 
 impl Default for ExecutionRequest {
@@ -196,6 +221,10 @@ impl Default for ExecutionRequest {
             runtime_auth_token: None,
             skill_identity_token: None,
             agent_home_runtime_task_id: None,
+            bound_claude_session_id: None,
+            bound_claude_journal_project: None,
+            claude_input_id: None,
+            claude_edit: None,
             stand_in_task_permissions: None,
             stand_in_command_approval: None,
             owner_stand_in_chat: false,

@@ -59,7 +59,16 @@ pub(crate) const EPOCH_TIME: chrono::NaiveDateTime = chrono::NaiveDate::from_ymd
 pub struct TranscriptListQuery {
     #[serde(default = "default_include_archived", rename = "includeArchived")]
     pub include_archived: bool,
+    #[serde(default, rename = "nativeOnly")]
+    native_only: bool,
+    #[serde(rename = "transcriptId")]
+    transcript_id: Option<String>,
+    before: Option<i64>,
+    limit: Option<u32>,
 }
+
+#[path = "native_catalog.rs"]
+mod native_catalog;
 
 fn default_include_archived() -> bool {
     true
@@ -336,8 +345,12 @@ async fn list_transcripts(
     #[inject(state)] state: &TranscriptState,
     #[auth] user: crate::auth::SessionUser,
     query: brz_http_server::Query<TranscriptListQuery>,
-) -> Result<TranscriptListResponse, FastApiError> {
-    transcripts_list(state, &user, &query).await
+) -> Result<serde_json::Value, FastApiError> {
+    if query.native_only {
+        return native_catalog::list(&state.mysql, user.id, &query).await;
+    }
+    serde_json::to_value(transcripts_list(state, &user, &query).await?)
+        .map_err(|_| internal_error())
 }
 
 /// Handler body for `GET /api/wework-transcripts`.

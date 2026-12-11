@@ -512,7 +512,7 @@ export function createPaneSubmissionCommands(sessionOwner: PaneCommandContext) {
 
     if (submittedInput === '/compact') {
       if (!currentRuntimeTask) {
-        setError('当前对话还没有可压缩的 Codex 线程')
+        setError(i18n.t('workbench.compact_context_not_ready'))
         return false
       }
       if (paneIsBusy) {

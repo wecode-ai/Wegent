@@ -23,6 +23,9 @@ pub async fn write_back_execution_event(
     device_id: &str,
     identity: &RuntimeIdentity<'_>,
 ) -> MysqlResult<Option<super::lifecycle::Effects>> {
+    if identity.is_private_discussion() {
+        return Ok(None);
+    }
     let device_id = device_id.to_owned();
     let result = mysql
         .with_transaction(async |transaction| {

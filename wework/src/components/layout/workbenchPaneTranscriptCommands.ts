@@ -85,6 +85,23 @@ export function createPaneTranscriptCommands(sessionOwner: PaneCommandContext) {
     }
   }
 
+  const loadTurnNavigation = async (signal?: AbortSignal) => {
+    const { isTranscriptScopeCurrent, loadRuntimeTranscriptForPane, runtimeTaskLoadTarget } =
+      sessionOwner.frame
+    if (!runtimeTaskLoadTarget || !isTranscriptScopeCurrent() || signal?.aborted) return
+    const { address } = runtimeTaskLoadTarget
+    try {
+      const transcript = await loadRuntimeTranscriptForPane(address, { navigationOnly: true, signal })
+      if (!signal?.aborted && isTranscriptScopeCurrent() && transcript.turnNavigation) {
+        sessionOwner.actions.setTurnNavigation(transcript.turnNavigation)
+      }
+    } catch (error) {
+      if (!signal?.aborted && isTranscriptScopeCurrent()) {
+        console.error('[Wework] Runtime turn navigation load failed', { address, error })
+      }
+    }
+  }
+
   const loadTranscriptTurnNavigationItem = async (item: RuntimeTurnNavigationItem) => {
     const {
       isTranscriptScopeCurrent,
@@ -183,6 +200,7 @@ export function createPaneTranscriptCommands(sessionOwner: PaneCommandContext) {
     reloadRuntimeTranscript,
     loadMoreTranscriptBefore,
     loadTranscriptTurnNavigationItem,
+    loadTurnNavigation,
     loadTranscriptGap,
   }
 }

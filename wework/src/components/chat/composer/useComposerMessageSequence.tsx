@@ -41,6 +41,7 @@ import { pickComposerWorkspacePaths } from './desktopComposerServices'
 export interface ComposerMessageSequenceTarget {
   scope: string
   draftOwner: ScopedDraftStore
+  normalOnly?: boolean
   queue?: ComposerMessageSequenceQueueState
   prepare?: (
     batch: RuntimeMessageSequenceBatch,
@@ -241,13 +242,22 @@ export function useComposerMessageSequence({
     })
   }
 
+  const hasUnsupportedMode = (steps: ComposerMessageStep[]) =>
+    target.normalOnly === true && steps.some(step => step.mode !== 'normal')
+
   const resolveDraftSteps = (steps: ComposerMessageStep[]) =>
     Promise.all(steps.map(resolveSequenceStepTransfers)).catch(() => {
       throw new Error(t('workbench.message_sequence_attachment_reselect'))
     })
 
   function submit(next: SequenceDraft) {
-    if (!target || !next.steps.length || !next.steps.every(hasMessage)) return
+    if (
+      !target ||
+      !next.steps.length ||
+      !next.steps.every(hasMessage) ||
+      hasUnsupportedMode(next.steps)
+    )
+      return
     const batch = {
       id: next.id,
       steps: next.steps.map(({ id, content, mode: stepMode, attachments: stepAttachments }) => ({
@@ -362,6 +372,8 @@ export function useComposerMessageSequence({
         readStep={readStep}
         getStepEditors={getStepEditors}
         allowFiles={Boolean(target.prepare)}
+        normalOnly={target.normalOnly}
+        hasUnsupportedMode={hasUnsupportedMode(visible.steps)}
         disabled={disabled}
         busy={busy}
         valid={Boolean(valid)}

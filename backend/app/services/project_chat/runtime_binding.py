@@ -429,6 +429,7 @@ def resolve_bound_comment_session(
     if binding is None or not binding.task_user_id or not target.agent_id:
         raise HTTPException(409, "The comment has no valid execution binding")
     selection = binding.model_selection or {}
+    context = binding.execution_context or {}
     team_id = (binding.metadata_json or {}).get("wegent_team_id")
     # A manual binding proves Runtime ownership, not the original execution grant.
     return BoundCommentSession(
@@ -439,7 +440,12 @@ def resolve_bound_comment_session(
         runtime_request={
             "schemaVersion": 3 if team_id is not None else 2,
             **({"wegentTeamId": team_id} if team_id is not None else {}),
-            "runtime": "codex",
+            "runtime": context.get("runtime") or "codex",
+            **(
+                {"providerInstanceId": context["providerInstanceId"]}
+                if context.get("providerInstanceId")
+                else {}
+            ),
             "deviceId": binding.device_id,
             "taskId": binding.task_id,
             "message": "",

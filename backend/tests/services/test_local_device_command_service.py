@@ -2473,10 +2473,19 @@ async def test_execute_configured_device_command_routes_cloud_directory_command_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "command_config,args,env,native",
+    [
+        ({}, None, None, True),
+        ({"home_dir": "pwd"}, None, None, False),
+        ({}, ["extra"], None, False),
+        ({}, None, {"HOME": "/custom-home"}, False),
+    ],
+)
 async def test_execute_configured_device_command_routes_remote_home_directory_command(
-    monkeypatch,
+    monkeypatch, command_config, args, env, native
 ):
-    """Remote devices should use their submitted device ID for dispatch."""
+    """Dispatch the default home query natively and preserve explicit inputs."""
     from app.schemas.device import DeviceType
     from app.services.device import command_service
     from app.services.device.command_registry import DEFAULT_LOCAL_DEVICE_COMMANDS
@@ -2516,6 +2525,9 @@ async def test_execute_configured_device_command_routes_remote_home_directory_co
         user_id=7,
         device_id="remote-device",
         command_key="home_dir",
+        command_config=command_config,
+        args=args,
+        env=env,
     )
 
     assert result["stdout"] == "/home/ubuntu\n"
@@ -2524,11 +2536,14 @@ async def test_execute_configured_device_command_routes_remote_home_directory_co
         "remote-device",
         DeviceType.REMOTE,
     )
-    assert execute_mock.await_args.kwargs["device_id"] == "remote-device"
-    assert (
-        execute_mock.await_args.kwargs["command"]
-        == DEFAULT_LOCAL_DEVICE_COMMANDS["home_dir"].command
+    dispatched = execute_mock.await_args.kwargs
+    assert dispatched["device_id"] == "remote-device"
+    assert dispatched["command"] == command_config.get(
+        "home_dir", DEFAULT_LOCAL_DEVICE_COMMANDS["home_dir"].command
     )
+    assert dispatched.get("command_key") == ("home_dir" if native else None)
+    assert dispatched["args"] == (args or [])
+    assert dispatched["env"] == (env or {})
 
 
 @pytest.mark.asyncio

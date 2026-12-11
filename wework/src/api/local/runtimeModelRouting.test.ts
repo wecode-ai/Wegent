@@ -62,6 +62,38 @@ describe('local model requests with PAC', () => {
     )
   })
 
+  test('routes a Claude task title through its selected cloud text model', async () => {
+    const request = vi.fn().mockResolvedValue({ accepted: true })
+    const services = createLocalAppServices({
+      ensure: vi.fn().mockResolvedValue(ready),
+      request,
+      subscribe: vi.fn(),
+      cloudModelGateway: { baseUrl: gateway, apiKey: 'test-token' },
+    })
+    await services.runtimeWorkApi!.createRuntimeTask({
+      deviceId: 'device-1',
+      workspacePath: '/tmp/project',
+      taskId: 'claude-with-cloud-title',
+      runtime: 'claude_code',
+      message: 'hello',
+      ...cloudModel,
+      friendlyTitle: cloudModel,
+    })
+    const create = request.mock.calls.find(([method]) => method === 'runtime.tasks.create')![1]
+    expect(create.runtime).toBe('claude_code')
+    expect(create.friendlyTitleExecutionRequest).toMatchObject({
+      ephemeral: true,
+      bot: [],
+      model_config: {
+        model_id: 'cloud-model',
+        wework_model_kind: 'cloud',
+      },
+    })
+    expect(request.mock.calls.some(([method]) => String(method).startsWith('runtime.codex.'))).toBe(
+      false
+    )
+  })
+
   test('keeps local project continuation local even with an old cloud Team handle', async () => {
     const request = vi.fn().mockResolvedValue({ accepted: true })
     const materializeRuntimeTask = vi
@@ -134,9 +166,24 @@ describe('local model requests with PAC', () => {
     const send = request.mock.calls.find(([method]) => method === 'runtime.tasks.send')![1]
     expect(create.executionRequest.model_config.proxy).toEqual({ url: 'http://proxy-one:3128' })
     expect(send.executionRequest.model_config.proxy).toBeUndefined()
+    const profileSnapshots = request.mock.calls
+      .filter(([method]) => method === 'runtime.models.sync_creation_profiles')
+      .map(([, { profiles }]) => profiles)
+    expect(profileSnapshots).toHaveLength(2)
+    for (const profiles of profileSnapshots) {
+      expect(profiles.map(({ runtime }: { runtime: string }) => runtime)).toEqual([
+        'codex',
+        'claude_code',
+        'text',
+      ])
+    }
+    for (const profile of profileSnapshots[0]) {
+      expect(profile.modelConfig.proxy).toEqual({ url: 'http://proxy-one:3128' })
+    }
+    for (const profile of profileSnapshots[1]) {
+      expect(profile.modelConfig.proxy).toBeUndefined()
+    }
     expect(resolveProxy.mock.calls).toEqual([
-      ['https://custom.example/v1/custom-responses'],
-      ['https://custom.example/v1/custom-responses'],
       ['https://custom.example/v1/custom-responses'],
       ['https://custom.example/v1/custom-responses'],
       ['https://custom.example/v1/custom-responses'],

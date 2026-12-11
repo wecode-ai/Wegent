@@ -220,6 +220,12 @@ test('Linux scheduling runs desktop smoke coverage and MinIO setup retains full 
     '.github/actions/setup-minio-e2e/action.yml',
     '.github/actions/build-minio-e2e/action.yml',
   ]) assert.deepEqual(classifiedMatrices([path]), matrices, path)
+  const storage = classifiedMatrices(['wework/e2e/desktop/modules/real-object-storage.mjs'])
+  assert.ok(
+    JSON.parse(storage.wework_desktop_core_e2e_matrix).include.some(({ segments }) =>
+      segments.split(',').includes('transcript-sync'),
+    ),
+  )
   const helper = classifiedMatrices(['wework/e2e/desktop/modules/shared.mjs'])
   const core = JSON.parse(helper.wework_desktop_core_e2e_matrix).include
   assert.deepEqual(
@@ -668,7 +674,20 @@ test('one existing producer builds MinIO for exactly the consumers that need it 
       required.push({ scope, segment: match[1] })
     }
   }
-  assert.equal(required.length, 7)
+  const windows = workflow.jobs['wework-desktop-windows-core-e2e'].steps
+  for (const name of [
+    'Restore real object storage for Issue MCP E2E',
+    'Set up Go for real object storage',
+    'Build real object storage',
+    'Enable real object storage',
+  ]) {
+    const step = windows.find((step) => step.name === name)
+    assert.match(step?.if ?? '', /contains\(matrix.segments, 'transcript-sync'\)/, name)
+  }
+  assert.equal(required.length, 8)
+  assert.ok(
+    required.some(({ scope, segment }) => scope === 'core' && segment === 'transcript-sync'),
+  )
   assert.ok(
     required.some(
       ({ scope, segment }) =>
