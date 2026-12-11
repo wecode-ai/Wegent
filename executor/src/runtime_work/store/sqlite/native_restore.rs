@@ -4,11 +4,12 @@
 
 use super::*;
 
-/// Scope-only reader for the event relay. It never shares the task writer's
-/// connection, busy handler, or in-memory catalog.
+/// Scope-only readers for event publication and Issue status projection.
+/// Neither shares the task writer's connection, busy handler, or catalog.
 pub(crate) struct RuntimeEventOwnershipReader {
     path: PathBuf,
     connection: Mutex<Option<Connection>>,
+    issue_status_connection: Mutex<Option<Connection>>,
 }
 
 impl RuntimeEventOwnershipReader {
@@ -16,35 +17,27 @@ impl RuntimeEventOwnershipReader {
         Self {
             path,
             connection: Mutex::new(None),
+            issue_status_connection: Mutex::new(None),
         }
     }
 
     pub(crate) fn addresses_are_public(&self, addresses: &[Option<&str>]) -> bool {
-        let Ok(mut slot) = self.connection.try_lock() else {
-            if crate::runtime_work::codex_stream_debug_enabled() {
-                eprintln!("[streaming-diagnostic] ownership_reader_unavailable");
-            }
+        self.read_addresses(&self.connection, addresses)
+    }
+
+    pub(crate) fn issue_status_address_is_public(&self, task_id: &str) -> bool {
+        self.read_addresses(&self.issue_status_connection, &[Some(task_id)])
+    }
+
+    fn read_addresses(
+        &self,
+        connection: &Mutex<Option<Connection>>,
+        addresses: &[Option<&str>],
+    ) -> bool {
+        let Ok(mut slot) = connection.try_lock() else {
             return false;
         };
-        let result = read_public_event_addresses(&self.path, &mut slot, addresses);
-        drop(slot);
-        match result {
-            Ok(public) => public,
-            Err(error) => {
-                if crate::runtime_work::codex_stream_debug_enabled() {
-                    match error {
-                        rusqlite::Error::SqliteFailure(error, _) => {
-                            eprintln!(
-                                "[streaming-diagnostic] ownership_sqlite_error={:?}",
-                                error.code
-                            );
-                        }
-                        _ => eprintln!("[streaming-diagnostic] ownership_read_error"),
-                    }
-                }
-                false
-            }
-        }
+        read_public_event_addresses(&self.path, &mut slot, addresses).unwrap_or(false)
     }
 }
 
@@ -209,11 +202,24 @@ mod event_reader_tests {
             Some("another-thread"),
         ];
         assert!(reader.addresses_are_public(&ordinary));
+        assert!(reader.issue_status_address_is_public("ordinary-task"));
+
+        // A simultaneous Issue status read must not suppress an ordinary event.
+        {
+            let _status_read = reader.issue_status_connection.lock().unwrap();
+            assert!(reader.addresses_are_public(&ordinary));
+        }
+        {
+            let _event_read = reader.connection.lock().unwrap();
+            assert!(reader.issue_status_address_is_public("ordinary-task"));
+        }
 
         writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
         assert!(!reader.addresses_are_public(&ordinary));
+        assert!(!reader.issue_status_address_is_public("ordinary-task"));
         writer.execute_batch("ROLLBACK").unwrap();
         assert!(reader.addresses_are_public(&ordinary));
+        assert!(reader.issue_status_address_is_public("ordinary-task"));
         let busy_timeout_ms: u64 = reader
             .connection
             .lock()
@@ -236,6 +242,7 @@ mod event_reader_tests {
         assert!(reader.addresses_are_public(&ordinary));
         writer.execute_batch("COMMIT").unwrap();
         assert!(!reader.addresses_are_public(&[Some("restored-task")]));
+        assert!(!reader.issue_status_address_is_public("restored-task"));
         let mut mixed = ordinary;
         mixed[4] = Some("restored-thread");
         assert!(!reader.addresses_are_public(&mixed));

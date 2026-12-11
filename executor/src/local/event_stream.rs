@@ -248,17 +248,6 @@ impl ExecutorEventHub {
             if addresses.iter().any(Option::is_some)
                 && !handler.runtime_event_addresses_are_public(&addresses)
             {
-                if crate::runtime_work::codex_stream_debug_enabled() {
-                    if let Some(
-                        event
-                        @ ("response.created" | "runtime.turn.updated" | "response.completed"),
-                    ) = raw["event"].as_str()
-                    {
-                        eprintln!(
-                            "[streaming-diagnostic] lifecycle_event_not_published event={event}"
-                        );
-                    }
-                }
                 return;
             }
         }
@@ -269,20 +258,6 @@ impl ExecutorEventHub {
                 .expect("executor event journal should not be poisoned");
             state.append(raw)
         };
-        if crate::runtime_work::codex_stream_debug_enabled()
-            && event["event"] == "executor.event_lagged"
-            && event["payload"]["reason"] == "event_too_large"
-        {
-            if let Some(
-                event_name @ ("response.created" | "runtime.turn.updated" | "response.completed"),
-            ) = event["payload"]["originalEvent"].as_str()
-            {
-                eprintln!(
-                    "[streaming-diagnostic] oversized_lifecycle_event event={event_name} sequence={} bytes={}",
-                    event["sequence"], event["payload"]["originalBytes"]
-                );
-            }
-        }
         let _ = self.event_tx.send(event);
     }
 
