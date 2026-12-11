@@ -27,6 +27,11 @@ class Kind(Base):
     """Unified Kind model for all Kubernetes-style resources."""
 
     __tablename__ = "kinds"
+    # Generated keys serve Ghost reference queries. Ordinary Kind reads and
+    # writes also run against earlier schema revisions during recovery.
+    __mapper_args__ = {
+        "exclude_properties": ("referenced_ghost_name", "referenced_ghost_namespace")
+    }
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, nullable=False)

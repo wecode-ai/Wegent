@@ -50,6 +50,27 @@ def _load_empty(_db):
     return {"mode": "merge", "scope": "plugin_delta", "plugins": []}
 
 
+def test_plugin_sync_state_works_before_ghost_reference_index_migration(
+    snapshot_sessions,
+):
+    with snapshot_sessions() as db:
+        connection = db.connection()
+        connection.exec_driver_sql("DROP INDEX ix_kinds_ghost_reference")
+        connection.exec_driver_sql(
+            "ALTER TABLE kinds DROP COLUMN referenced_ghost_name"
+        )
+        connection.exec_driver_sql(
+            "ALTER TABLE kinds DROP COLUMN referenced_ghost_namespace"
+        )
+        state = lock_plugin_sync_state(db, 1)
+        state.json = {"spec": {"generation": 7}}
+        db.commit()
+
+    with snapshot_sessions() as db:
+        state = lock_plugin_sync_state(db, 1)
+        assert state.json["spec"] == {"generation": 7, "revision": 1}
+
+
 def test_slow_snapshot_payload_identifies_transaction_stage(
     snapshot_sessions, monkeypatch, caplog
 ):

@@ -63,13 +63,14 @@ def ghost_reference(bot_json: dict) -> tuple[str, str] | None:
 
 def _ghost_references(db: Session, ghost: Kind, kind: str) -> Query[Kind]:
     # Bound the locking read to this reference even when table statistics are stale.
+    columns = Kind.__table__.c
     return (
         db.query(Kind)
         .with_hint(Kind, "FORCE INDEX (ix_kinds_ghost_reference)", dialect_name="mysql")
         .filter(
             Kind.kind == kind,
-            Kind.referenced_ghost_name == ghost.name,
-            Kind.referenced_ghost_namespace == ghost.namespace,
+            columns.referenced_ghost_name == ghost.name,
+            columns.referenced_ghost_namespace == ghost.namespace,
             Kind.id != ghost.id,
         )
     )
