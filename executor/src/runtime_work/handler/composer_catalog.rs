@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::local::plugin_cache::{native_cache_segment, read_codex_plugin_cache};
 use crate::local::plugin_catalog::list_wegent_store_plugins;
+use crate::local::plugin_import::personal_plugin_source_exists;
 
 const INSTALLED_CATALOG_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -44,6 +46,7 @@ impl RuntimeWorkRpcHandler {
                         .map_err(|error| AppIpcError::new("composer_catalog_read_failed", error))
                 },
                 store,
+                &crate::agents::wework_codex_home(),
                 INSTALLED_CATALOG_TIMEOUT,
             )
             .await
@@ -164,6 +167,7 @@ async fn read_catalog_snapshot<Request, RequestFuture, StoreFuture>(
     force_refresh: bool,
     mut request: Request,
     store: StoreFuture,
+    codex_home: &Path,
     installed_timeout: Duration,
 ) -> Result<Value, AppIpcError>
 where
@@ -206,7 +210,11 @@ where
 
     let (marketplaces, unavailable_sources) = match tokio::time::timeout(
         installed_timeout,
-        read_installed_local_marketplaces(&mut request, &cwds),
+        read_installed_local_marketplaces(
+            &mut request,
+            scope.workspace_path.as_deref(),
+            codex_home,
+        ),
     )
     .await
     {
@@ -281,42 +289,78 @@ fn catalog_snapshot(scope: &ComposerCatalogScope, store: Value, fields: Value) -
 
 async fn read_installed_local_marketplaces<Request, RequestFuture>(
     request: &mut Request,
-    cwds: &[&str],
+    cwd: Option<&str>,
+    codex_home: &Path,
 ) -> Result<Vec<Value>, AppIpcError>
 where
     Request: FnMut(&'static str, Value) -> RequestFuture,
     RequestFuture: Future<Output = Result<Value, AppIpcError>>,
 {
-    // plugin/installed also synchronously reads the account's remote plugins.
-    let listed = request(
-        "plugin/list",
-        json!({"cwds": cwds, "marketplaceKinds": ["local"], "skipFeatured": true, "forceRefetch": false}),
-    )
-    .await?;
-    let mut marketplaces = required_array(&listed, "marketplaces")?.clone();
-    tokio::task::spawn_blocking(move || {
-        for marketplace in &mut marketplaces {
-            let personal = matches!(
-                marketplace["name"].as_str(),
-                Some("wework-personal" | "personal")
-            );
-            marketplace
-                .get_mut("plugins")
-                .and_then(Value::as_array_mut)
-                .ok_or_else(|| invalid_catalog("Catalog field plugins must be an array"))?
-                .retain(|plugin| {
-                    plugin["installed"] == true
-                        && (!personal
-                            || (plugin["source"]["type"] == "local"
-                                && plugin["source"]["path"]
-                                    .as_str()
-                                    .is_some_and(|path| Path::new(path).is_dir())))
-                });
+    // Even the local filter on plugin/list can wait on the account app directory.
+    // Read effective workspace configuration and resolve its active packages locally.
+    let params = json!({"includeLayers": false, "cwd": cwd});
+    let config = request("config/read", params).await?;
+    let home = codex_home.to_owned();
+    tokio::task::spawn_blocking(move || installed_marketplaces_from_config(&config, &home))
+        .await
+        .map_err(|error| invalid_catalog(&error.to_string()))?
+}
+
+fn installed_marketplaces_from_config(
+    response: &Value,
+    codex_home: &Path,
+) -> Result<Vec<Value>, AppIpcError> {
+    let config = response["config"]
+        .as_object()
+        .ok_or_else(|| invalid_catalog("Codex configuration must be an object"))?;
+    let mut marketplaces = BTreeMap::<&str, Vec<Value>>::new();
+    for (id, entry) in config
+        .get("plugins")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let Some((name, marketplace)) = id.rsplit_once('@') else {
+            continue;
+        };
+        if !native_cache_segment(name) || !native_cache_segment(marketplace) {
+            continue;
         }
-        Ok(marketplaces)
-    })
-    .await
-    .map_err(|error| invalid_catalog(&error.to_string()))?
+        if matches!(marketplace, "wework-personal" | "personal")
+            && !response["config"]["marketplaces"][marketplace]["source"]
+                .as_str()
+                .is_some_and(|path| personal_plugin_source_exists(Path::new(path), name))
+        {
+            continue;
+        }
+        let package = match read_codex_plugin_cache(codex_home, marketplace, name) {
+            Ok(Some(package)) => package,
+            Ok(None) => continue,
+            Err(error) => {
+                record_unavailable_source("codex-plugin-cache", &invalid_catalog(&error));
+                continue;
+            }
+        };
+        marketplaces.entry(marketplace).or_default().push(json!({
+            "id": id,
+            "name": name,
+            "installed": true,
+            "enabled": entry["enabled"].as_bool().unwrap_or(true),
+            "localVersion": package.manifest["version"],
+            "interface": package.manifest["interface"],
+            "source": {"type": "local", "path": package.root},
+        }));
+    }
+    Ok(marketplaces
+        .into_iter()
+        .map(|(name, plugins)| {
+            json!({
+                "name": name,
+                "path": codex_home.join("plugins/cache").join(name),
+                "plugins": plugins,
+            })
+        })
+        .collect())
 }
 
 fn record_unavailable_source(source: &'static str, error: &AppIpcError) {

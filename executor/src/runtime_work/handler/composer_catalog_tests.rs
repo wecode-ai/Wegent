@@ -49,6 +49,7 @@ async fn composer_catalog_uses_the_bound_runtime_and_native_acp_commands() {
             panic!("ACP must not launch Codex")
         },
         ready(Ok(empty_store())),
+        Path::new("/unused-composer-test-home"),
         TEST_INSTALLED_TIMEOUT,
     )
     .await
@@ -83,6 +84,7 @@ async fn composer_catalog_reads_claude_workspace_skills_without_codex() {
                 panic!("Claude and unbound workspaces must not launch Codex")
             },
             ready(Ok(empty_store())),
+            Path::new("/unused-composer-test-home"),
             TEST_INSTALLED_TIMEOUT,
         )
         .await
@@ -133,36 +135,52 @@ fn claude_plugin_catalog_requires_an_enabled_native_registration() {
 
 #[tokio::test]
 async fn composer_catalog_reads_installed_membership_without_discovering_global_apps() {
-    let personal = tempfile::tempdir().unwrap();
-    let healthy = json!({"name": "personal-tool", "installed": true, "enabled": true,
-        "source": {"type": "local", "path": personal.path()}});
+    let home = tempfile::tempdir().unwrap();
+    for (marketplace, plugin) in [
+        ("local", "tool"),
+        ("local", "cached-only"),
+        ("wework-personal", "personal-tool"),
+        ("wework-personal", "removed"),
+    ] {
+        let manifest = home.path().join(format!(
+            "plugins/cache/{marketplace}/{plugin}/local/.codex-plugin"
+        ));
+        std::fs::create_dir_all(&manifest).unwrap();
+        std::fs::write(
+            manifest.join("plugin.json"),
+            json!({"name": plugin, "version": "1.0.0", "interface": {"displayName": plugin}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let marketplace_root = home.path().canonicalize().unwrap().join("personal");
+    let personal_manifest = marketplace_root.join("plugins/personal-tool/.codex-plugin");
+    std::fs::create_dir_all(&personal_manifest).unwrap();
+    std::fs::write(
+        personal_manifest.join("plugin.json"),
+        r#"{"name":"personal-tool"}"#,
+    )
+    .unwrap();
     let mut calls = Vec::new();
     let mut replies = VecDeque::from([
         json!({"data": [{"cwd": "/side-workspace", "skills": []}]}),
-        json!({"marketplaces": [
-            {"name": "local", "plugins": [
-                {"name": "tool", "installed": true, "enabled": false},
-                {"name": "available-only", "installed": false, "enabled": true}
-            ]},
-            {"name": "wework-personal", "plugins": [
-                healthy.clone(),
-                {"name": "removed", "installed": true, "enabled": true,
-                 "source": {"type": "local", "path": personal.path().join("removed")}}
-            ]}
-        ]}),
+        json!({"config": {"plugins": {
+            "tool@local": {"enabled": false},
+            "personal-tool@wework-personal": {"enabled": true},
+            "removed@wework-personal": {"enabled": true}
+        }, "marketplaces": {
+            "wework-personal": {"source": marketplace_root}
+        }}}),
     ]);
     let snapshot = read_catalog_snapshot(
         &task(),
         true,
         |method, params| {
-            assert_ne!(
-                method, "app/list",
-                "Chat must not paginate the global directory"
-            );
             calls.push((method, params));
             ready(Ok(replies.pop_front().expect("unexpected catalog request")))
         },
         ready(Ok(empty_store())),
+        home.path(),
         TEST_INSTALLED_TIMEOUT,
     )
     .await
@@ -172,17 +190,25 @@ async fn composer_catalog_reads_installed_membership_without_discovering_global_
     assert_eq!(snapshot["projectPluginIds"], json!(["project-tool@local"]));
     assert_eq!(snapshot["apps"], json!([]));
     assert_eq!(
-        snapshot["marketplaces"][0]["plugins"],
-        json!([{"name": "tool", "installed": true, "enabled": false}])
+        snapshot["marketplaces"][0]["plugins"][0]["id"],
+        "tool@local"
     );
-    assert_eq!(snapshot["marketplaces"][1]["plugins"], json!([healthy]));
+    assert_eq!(snapshot["marketplaces"][0]["plugins"][0]["enabled"], false);
+    let personal = snapshot["marketplaces"][1]["plugins"].as_array().unwrap();
+    assert_eq!(personal.len(), 1);
+    assert_eq!(personal[0]["name"], "personal-tool");
+    assert_eq!(personal[0]["installed"], true);
+    assert_eq!(personal[0]["enabled"], true);
+    assert_eq!(personal[0]["interface"]["displayName"], "personal-tool");
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, "skills/list");
     assert_eq!(calls[0].1["forceReload"], true);
-    assert_eq!(calls[1].0, "plugin/list");
     assert_eq!(
-        calls[1].1,
-        json!({"cwds": ["/side-workspace"], "marketplaceKinds": ["local"], "skipFeatured": true, "forceRefetch": false})
+        calls[1],
+        (
+            "config/read",
+            json!({"includeLayers": false, "cwd": "/side-workspace"})
+        )
     );
     assert_eq!(snapshot["partial"], false);
     assert!(replies.is_empty());
@@ -203,6 +229,7 @@ async fn composer_catalog_keeps_skills_and_store_when_the_local_marketplace_read
             })
         },
         ready(Ok(empty_store())),
+        Path::new("/unused-composer-test-home"),
         TEST_INSTALLED_TIMEOUT,
     )
     .await
@@ -235,6 +262,7 @@ async fn composer_catalog_stops_waiting_for_a_hung_local_marketplace_read() {
             }
         },
         ready(Ok(empty_store())),
+        Path::new("/unused-composer-test-home"),
         Duration::from_secs(8),
     )
     .await
@@ -257,6 +285,7 @@ async fn composer_catalog_surfaces_skill_read_errors() {
         false,
         |_, _| ready(Ok(replies.pop_front().unwrap())),
         ready(Ok(empty_store())),
+        Path::new("/unused-composer-test-home"),
         TEST_INSTALLED_TIMEOUT,
     )
     .await
@@ -297,12 +326,13 @@ async fn composer_catalog_rejects_missing_task_before_starting_the_app_server() 
 
 #[tokio::test]
 async fn composer_catalog_preserves_authoritative_empty_catalogs() {
-    let mut replies = VecDeque::from([json!({"data": []}), json!({"marketplaces": []})]);
+    let mut replies = VecDeque::from([json!({"data": []}), json!({"config": {}})]);
     let result = read_catalog_snapshot(
         &task(),
         false,
         |_, _| ready(Ok(replies.pop_front().unwrap())),
         ready(Ok(empty_store())),
+        Path::new("/unused-composer-test-home"),
         TEST_INSTALLED_TIMEOUT,
     )
     .await
@@ -325,6 +355,7 @@ async fn composer_catalog_degrades_malformed_marketplace_lists() {
             }))
         },
         ready(Ok(empty_store())),
+        Path::new("/unused-composer-test-home"),
         TEST_INSTALLED_TIMEOUT,
     )
     .await
@@ -335,7 +366,7 @@ async fn composer_catalog_degrades_malformed_marketplace_lists() {
 
 #[tokio::test]
 async fn composer_catalog_rejects_store_failure() {
-    let mut replies = VecDeque::from([json!({"data": []}), json!({"marketplaces": []})]);
+    let mut replies = VecDeque::from([json!({"data": []}), json!({"config": {}})]);
     let error = read_catalog_snapshot(
         &task(),
         false,
@@ -344,6 +375,7 @@ async fn composer_catalog_rejects_store_failure() {
             "store_unreadable",
             "Unreadable store",
         ))),
+        Path::new("/unused-composer-test-home"),
         TEST_INSTALLED_TIMEOUT,
     )
     .await
