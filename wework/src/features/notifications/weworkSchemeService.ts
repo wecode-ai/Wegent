@@ -167,7 +167,7 @@ export function createWeworkSchemeService() {
     }
     const cloud = input.connection
     if (
-      (destination.kind === 'assistant-message' ||
+      (destination.kind === 'assistant' ||
         destination.kind === 'platform-task' ||
         destination.kind === 'personal-issue' ||
         (destination.kind === 'board' && destination.projectStore !== 'local')) &&
@@ -330,11 +330,10 @@ export function createWeworkSchemeService() {
     }
     navigateWorkspaceTab(
       input.tabs,
-      destination.kind === 'task' || destination.kind === 'assistant-message' ? 'task' : 'board',
+      destination.kind === 'task' || destination.kind === 'assistant' ? 'task' : 'board',
       weworkDestinationRoute(
         destination,
-        destination.kind === 'assistant-message' ||
-          destination.kind === 'personal-issue' ||
+        destination.kind === 'personal-issue' ||
           (destination.kind === 'board' && destination.itemId)
           ? `${Date.now()}-${++focusRequest}`
           : undefined

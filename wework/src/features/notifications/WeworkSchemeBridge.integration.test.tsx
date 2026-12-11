@@ -14,7 +14,7 @@ import { openWeworkScheme } from './schemeEvents'
 import {
   parseWeworkScheme,
   weworkInteractionScheme,
-  weworkAssistantMessageScheme,
+  weworkAssistantScheme,
   weworkDestinationRoute,
 } from './scheme'
 import {
@@ -548,28 +548,20 @@ test('a connectivity change during an assistant task lookup opens the exact loca
   )
 })
 
-test('assistant message links preserve exact identity and reject malformed external input', () => {
-  const target = {
-    userId: 7,
-    deviceId: 'device-1',
-    roleId: '@primary',
-    scope: 'personal' as const,
-    clientMessageId: '..',
-  }
-  const link = weworkAssistantMessageScheme(target)
+test('assistant links open the existing identity page and reject malformed identities', () => {
+  const target = { userId: 7, deviceId: 'remote-device', roleId: '@primary' }
+  const link = weworkAssistantScheme(target)
   const destination = parseWeworkScheme(link)
-  expect(destination).toEqual({ kind: 'assistant-message', ...target })
-  if (destination?.kind !== 'assistant-message') throw new Error('Expected assistant message')
-  const first = weworkDestinationRoute(destination, 'first')
-  const next = weworkDestinationRoute(destination, 'next')
-  expect(first).not.toBe(next)
-  expect(new URLSearchParams(first.split('?')[1]).get('assistantMessageId')).toBe('..')
+  expect(destination).toEqual({ kind: 'assistant', ...target })
+  if (destination?.kind !== 'assistant') throw new Error('Expected assistant destination')
+  expect(weworkDestinationRoute(destination)).toBe(
+    '/stand-in?userId=7&deviceId=remote-device&profileId=%40primary'
+  )
   for (const invalid of [
-    link + '?userId=8',
     link + '/extra',
+    link + '?userId=8',
     link.replace('/7/', '/9007199254740992/'),
-    link.replace('message-..', 'message-%00'),
-  ]) {
+    link.replace('%40primary', '%00'),
+  ])
     expect(parseWeworkScheme(invalid)).toBeNull()
-  }
 })

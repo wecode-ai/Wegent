@@ -183,29 +183,14 @@ export function createDesktopScenario({
         await control.command('waitFor', CHAT, { text: ANSWER, timeoutMs: modelResponseTimeoutMs })
         assert.equal(contextObserved, true)
         await captureScreenshot(control, 'assistant-message-04-followup-context.png')
-        assert.ok(accepted.messageUrl.startsWith('wework://assistant-messages/'))
+        assert.ok(accepted.messageUrl.startsWith('wework://assistants/'))
         assert.equal(repeated.messageUrl, accepted.messageUrl)
-        const focused =
-          '[data-workspace-tab-content][aria-hidden="false"] [data-testid="assistant-message-focus"]'
+        await control.command('navigate', 'body', { value: '/todo' })
         await control.command('openWeworkScheme', 'body', { value: accepted.messageUrl })
-        await control.command('waitFor', focused, { text: '蓝鲸742', timeoutMs: uiTimeoutMs })
-        assert.equal(
-          await control.command(
-            'getElementCount',
-            focused + ' [data-testid="assistant-message-content"]'
-          ),
-          '1'
-        )
-        await captureScreenshot(control, 'assistant-message-05-scheme-target.png')
-        await reloadMainWindow(control)
-        await control.command('waitFor', focused, { text: '蓝鲸742', timeoutMs: uiTimeoutMs })
-        await control.command('openWeworkScheme', 'body', { value: accepted.messageUrl })
-        await control.command('waitFor', focused, { text: '蓝鲸742', timeoutMs: uiTimeoutMs })
-        await control.command(
-          'clickWhenEnabled',
-          focused + ' [data-testid="assistant-message-return"]'
-        )
-        await control.command('waitFor', CHAT, { text: ANSWER, timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', CHAT + ' [data-testid="chat-message-input"]', {
+          timeoutMs: uiTimeoutMs,
+        })
+        await captureScreenshot(control, 'assistant-message-05-assistant-page.png')
         await writeFile(
           join(resultDir, 'assistant-message-evidence.json'),
           JSON.stringify(

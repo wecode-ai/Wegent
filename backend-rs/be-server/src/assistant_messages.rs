@@ -209,18 +209,13 @@ async fn create_assistant_message(
     )
 }
 
-fn assistant_message_url(payload: &Value) -> String {
-    let mut url = url::Url::parse("wework://assistant-messages").expect("static scheme URL");
+fn assistant_url(payload: &Value) -> String {
+    let mut url = url::Url::parse("wework://assistants").expect("static scheme URL");
     url.path_segments_mut()
         .expect("scheme has a host")
         .push(&payload["userId"].to_string())
         .push(payload["deviceId"].as_str().unwrap_or_default())
-        .push(payload["roleId"].as_str().unwrap_or("@primary"))
-        .push(payload["conversationScope"].as_str().unwrap_or("personal"))
-        .push(&format!(
-            "message-{}",
-            payload["clientMessageId"].as_str().unwrap_or_default()
-        ));
+        .push(payload["roleId"].as_str().unwrap_or("@primary"));
     url.to_string()
 }
 
@@ -232,7 +227,7 @@ fn accepted_response(
     idempotent: bool,
 ) -> Result<Response, FastApiError> {
     let response = json!({
-        "messageUrl": assistant_message_url(payload),
+        "messageUrl":assistant_url(payload),
         "accepted":true,
         "idempotent":idempotent,
         "event":{
@@ -724,22 +719,6 @@ fn internal(error: impl std::fmt::Display) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn message_link_preserves_delivery_identity_and_dot_client_ids() {
-        for client in ["meeting:42", ".", ".."] {
-            let link = assistant_message_url(
-                &json!({"userId":7,"deviceId":"device-1","roleId":"@primary","clientMessageId":client}),
-            );
-            let parsed = url::Url::parse(&link).unwrap();
-            let parts = parsed.path_segments().unwrap().collect::<Vec<_>>();
-            assert_eq!(parts.len(), 5);
-            assert_eq!(parts[0], "7");
-            assert_eq!(parts[1], "device-1");
-            assert_eq!(parts[3], "personal");
-            assert_eq!(parts[4], format!("message-{client}"));
-        }
-    }
 
     #[test]
     fn loop_item_types_fit_the_storage_schema() {

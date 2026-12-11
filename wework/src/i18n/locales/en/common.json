@@ -7274,11 +7274,6 @@
       "changed": "The old profile changed. Review both profiles before retrying; the source is never resumed automatically.",
       "conflict": "A migrated cloud copy has different settings. Review or remove that copy before retrying. Local settings were not overwritten.",
       "same_device": "Choose a different cloud device."
-    },
-    "messageLink": {
-      "title": "Assistant message",
-      "back": "Return to this assistant",
-      "unavailable": "This message is not available yet, has been deleted, or you do not have access. Retry after delivery or check the signed-in account."
     }
   },
   "workbench_error": {

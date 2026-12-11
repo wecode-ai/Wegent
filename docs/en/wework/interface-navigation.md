@@ -277,4 +277,4 @@ Create a child from a comment: **Collaboration → Issue details → top-level c
 
 Choose **Share as issue** above the task composer, or select text in the conversation and choose **Share with others**. Use **Add attachment** or **+** at the left of the attachment row to upload files, use the arrows to browse attachments, or open **More settings** on the left side of the dialog footer. See [conversation sharing](./tasks.md#share-conversation-as-issue).
 
-Wework message link in an external notification → My assistants focused message view; see [Open an assistant message from a notification](./personal-stand-in.md#assistant-message-links).
+Wework assistant link in a notification → corresponding assistant page; see [Open an assistant from a notification](./personal-stand-in.md#assistant-notification-links).

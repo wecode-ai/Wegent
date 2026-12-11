@@ -19,18 +19,7 @@ type StandInIdentityEntry = {
   scheduled: boolean
 }
 
-export type AssistantMessageEntry = {
-  kind: 'message'
-  userId: string
-  deviceId: string
-  profileId: string
-  clientMessageId: string
-  scope: 'personal' | 'collaboration'
-  focusRequest: string
-}
-
 export type StandInEntry =
-  | AssistantMessageEntry
   | { kind: 'home'; scheduled: boolean; create?: boolean }
   | { kind: 'conversation'; deviceId: string; taskId: string; userId?: string }
   | StandInIdentityEntry
@@ -82,14 +71,7 @@ export function parseStandInEntry(route: string): StandInEntry {
   const query = new URLSearchParams(route.split('?', 2)[1])
   const identityKeys = ['deviceId', 'profileId', 'settingsRequest', 'userId'] as const
   const conversationKeys = ['assistantDeviceId', 'assistantTaskId'] as const
-  for (const key of [
-    ...identityKeys,
-    ...conversationKeys,
-    'view',
-    'assistantMessageId',
-    'assistantMessageScope',
-    'focusRequest',
-  ]) {
+  for (const key of [...identityKeys, ...conversationKeys, 'view']) {
     const values = query.getAll(key)
     if (values.length > 1 || values.some(value => !value || value !== value.trim()))
       return { kind: 'error', error: 'conflict' }
@@ -98,27 +80,6 @@ export function parseStandInEntry(route: string): StandInEntry {
   const [deviceId, profileId, settingsRequest, userId] = identityKeys.map(read)
   const [conversationDeviceId, taskId] = conversationKeys.map(read)
   const view = read('view')
-  const clientMessageId = read('assistantMessageId')
-  const scope = read('assistantMessageScope')
-  const focusRequest = read('focusRequest')
-  if (clientMessageId || scope || focusRequest) {
-    if (
-      !clientMessageId ||
-      !/^[a-zA-Z0-9_:.-]{1,160}$/.test(clientMessageId) ||
-      !userId ||
-      !/^[1-9]\d*$/.test(userId) ||
-      !Number.isSafeInteger(Number(userId)) ||
-      !deviceId ||
-      !profileId ||
-      (scope !== 'personal' && scope !== 'collaboration') ||
-      !focusRequest ||
-      conversationKeys.some(read) ||
-      settingsRequest ||
-      view
-    )
-      return { kind: 'error', error: 'conflict' }
-    return { kind: 'message', userId, deviceId, profileId, clientMessageId, scope, focusRequest }
-  }
   if (view === 'messages' && !identityKeys.some(read) && !conversationKeys.some(read))
     return { kind: 'home', scheduled: false }
   if (view === 'create' && !identityKeys.some(read) && !conversationKeys.some(read))

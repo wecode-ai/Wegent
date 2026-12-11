@@ -495,6 +495,6 @@ The DingTalk support template asks you to confirm the account, group, execution 
 
 Request weekly reviews in chat or use the template under **Stand-in settings → Connections → Calendar**. The default is Monday at 09:00 Asia/Shanghai, reviewing the preceding seven days of work and conversations on this device. Edit, pause, or delete it at any time. Deleted arrangements are not restored automatically.
 
-## Open an assistant message from a notification {#assistant-message-links}
+## Open an assistant from a notification {#assistant-notification-links}
 
-Click the Wework message link provided by a notification to view the original message under My assistants. Return to this assistant opens the selected assistant. The focused view shows only that notification, without loading the entire conversation, and remains tied to the original message after conversation changes. Sign in to the recipient account and keep the original executor online; retry if delivery is pending.
+Click the Wework assistant link in a notification to open the corresponding assistant page under My assistants. Sign in to the recipient account; use the existing recovery controls if the device or assistant is unavailable.

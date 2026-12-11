@@ -278,4 +278,4 @@ Issue → 附件 → 图片缩略图，打开后可用左右箭头切换多张�
 
 从任务输入区上方点击 **分享为事项**，或在会话中选中文本后点击 **分享给他人**。点击附件行左侧的 **添加附件** 或 **+** 上传文件，用两侧箭头浏览附件，或从底部操作栏左侧打开 **更多设置**。详见[会话分享](./tasks.md#share-conversation-as-issue)。
 
-外部通知中的 Wework 消息链接 → 我的助理消息定位视图；使用方式见[打开通知中的助理消息](./personal-stand-in.md#assistant-message-links)。
+通知中的 Wework 助理链接 → 对应助理页面，见[从通知打开助理](./personal-stand-in.md#assistant-notification-links)。

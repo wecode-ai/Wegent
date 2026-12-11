@@ -43,7 +43,6 @@ const PERSONAL_TASK_METHODS: [&str; 29] = [
 ];
 // The Executor independently checks the same scoped assistant methods.
 const STAND_IN_OWNER_METHODS: &[&str] = &[
-    "runtime.stand_in.assistant_message.get",
     "runtime.stand_in.personal.get",
     "runtime.stand_in.personal.save",
     "runtime.stand_in.personal.lifecycle",

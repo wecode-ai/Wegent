@@ -291,25 +291,3 @@ describe('stand-in entry links', () => {
     })
   })
 })
-
-it('rejects mixed or duplicated message link identities', () => {
-  const route =
-    '/stand-in?userId=7&deviceId=remote&profileId=%40primary&assistantMessageId=meeting-1&assistantMessageScope=personal&focusRequest=one'
-  expect(parseStandInEntry(route)).toEqual({
-    kind: 'message',
-    userId: '7',
-    deviceId: 'remote',
-    profileId: '@primary',
-    clientMessageId: 'meeting-1',
-    scope: 'personal',
-    focusRequest: 'one',
-  })
-  for (const suffix of [
-    '&userId=8',
-    '&assistantTaskId=other',
-    '&view=scheduled',
-    '&assistantMessageId=other',
-  ]) {
-    expect(parseStandInEntry(route + suffix).kind).toBe('error')
-  }
-})

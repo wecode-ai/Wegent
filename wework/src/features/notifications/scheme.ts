@@ -5,14 +5,7 @@ export { weworkIssueScheme } from '@wegent/collaboration/weworkLinks'
 export type WeworkDestination =
   | { kind: 'collaboration-exp'; contentRoute: string }
   | { kind: 'boards' }
-  | {
-      kind: 'assistant-message'
-      userId: number
-      deviceId: string
-      roleId: string
-      scope: 'personal' | 'collaboration'
-      clientMessageId: string
-    }
+  | { kind: 'assistant'; userId: number; deviceId: string; roleId: string }
   | { kind: 'personal-issue'; issueId: string }
   | {
       kind: 'board'
@@ -38,20 +31,14 @@ export function weworkTaskScheme(address: { deviceId: string; taskId: string }):
   return `wework://tasks/${encodeURIComponent(address.deviceId)}/${encodeURIComponent(address.taskId)}`
 }
 
-export function weworkAssistantMessageScheme(
-  target: Omit<Extract<WeworkDestination, { kind: 'assistant-message' }>, 'kind'>
-): string {
+export function weworkAssistantScheme(target: {
+  userId: number
+  deviceId: string
+  roleId: string
+}): string {
   return (
-    'wework://assistant-messages/' +
-    [
-      String(target.userId),
-      target.deviceId,
-      target.roleId,
-      target.scope,
-      `message-${target.clientMessageId}`,
-    ]
-      .map(encodeURIComponent)
-      .join('/')
+    'wework://assistants/' +
+    [String(target.userId), target.deviceId, target.roleId].map(encodeURIComponent).join('/')
   )
 }
 
@@ -118,23 +105,11 @@ export function parseWeworkScheme(input: string): WeworkDestination | null {
         ? { kind: 'interaction', deviceId, taskId, requestKey }
         : null
     }
-    if (url.hostname === 'assistant-messages' && parts.length === 5) {
-      const [owner, deviceId, roleId, scope, messageSegment] = parts.map(value =>
-        segment(value, 256)
-      )
-      const clientMessageId = messageSegment?.startsWith('message-')
-        ? messageSegment.slice(8)
-        : null
+    if (url.hostname === 'assistants' && parts.length === 3) {
+      const [owner, deviceId, roleId] = parts.map(value => segment(value, 256))
       const userId = Number(owner)
-      return owner &&
-        /^[1-9]\d*$/.test(owner) &&
-        Number.isSafeInteger(userId) &&
-        deviceId &&
-        roleId &&
-        (scope === 'personal' || scope === 'collaboration') &&
-        clientMessageId &&
-        /^[a-zA-Z0-9_:.-]{1,160}$/.test(clientMessageId)
-        ? { kind: 'assistant-message', userId, deviceId, roleId, scope, clientMessageId }
+      return owner && /^[1-9]\d*$/.test(owner) && Number.isSafeInteger(userId) && deviceId && roleId
+        ? { kind: 'assistant', userId, deviceId, roleId }
         : null
     }
     const localBoard = url.hostname === 'boards' && parts[0] === 'local'
@@ -194,16 +169,13 @@ export function weworkDestinationRoute(
   focusRequest?: string
 ): string {
   if (destination.kind === 'collaboration-exp') return destination.contentRoute
-  if (destination.kind === 'assistant-message') {
+  if (destination.kind === 'assistant') {
     return (
       '/stand-in?' +
       new URLSearchParams({
         userId: String(destination.userId),
         deviceId: destination.deviceId,
         profileId: destination.roleId,
-        assistantMessageId: destination.clientMessageId,
-        assistantMessageScope: destination.scope,
-        focusRequest: focusRequest ?? destination.clientMessageId,
       })
     )
   }
