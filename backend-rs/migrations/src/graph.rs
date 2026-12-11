@@ -237,7 +237,12 @@ mod tests {
                 .iter()
                 .map(|revision| revision.revision.as_str())
                 .collect::<Vec<_>>(),
-            ["7ef1392c6bd0", "e2f6c951a40b", "6a21c9de5e74", "a6ce3f190bd2"],
+            [
+                "7ef1392c6bd0",
+                "e2f6c951a40b",
+                "6a21c9de5e74",
+                "a6ce3f190bd2"
+            ],
         );
         let from_providers = graph
             .upgrade(&BTreeSet::from(["7ef1392c6bd0".into()]), &graph.head)
@@ -247,7 +252,12 @@ mod tests {
                 .iter()
                 .map(|revision| revision.revision.as_str())
                 .collect::<Vec<_>>(),
-            ["d91c4a7e2b50", "e2f6c951a40b", "6a21c9de5e74", "a6ce3f190bd2"],
+            [
+                "d91c4a7e2b50",
+                "e2f6c951a40b",
+                "6a21c9de5e74",
+                "a6ce3f190bd2"
+            ],
         );
     }
 
