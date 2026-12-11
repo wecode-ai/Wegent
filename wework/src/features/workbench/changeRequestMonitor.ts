@@ -1,3 +1,4 @@
+import { dequal } from 'dequal'
 import { supportsConnectionEvents } from '@/lib/device-capabilities'
 import { useCallback, useSyncExternalStore } from 'react'
 import {
@@ -173,13 +174,17 @@ export class ChangeRequestMonitor {
   >()
   private readonly branchRemotes = new Map<string, BranchRemote>()
   private readonly listeners = new Set<() => void>()
-  private revision = 0
+  private readonly targetListeners = new Map<string, Set<() => void>>()
+  private changedSnapshots = new Set<string>()
   private cacheDirty = false
-  private readonly refreshes = new Map<boolean, { revision: number; promise: Promise<void> }>()
+  private readonly refreshes = new Map<
+    boolean,
+    { revision: number; complete: boolean; promise: Promise<void> }
+  >()
   private readonly latestObservationRefreshes: ObservationRefreshes = new Map()
   private activeRefreshes = 0
   private leaseRenewalTimer: number | null = null
-  private refreshScheduled = false
+  private pendingTargets = new Set<string>()
   private targetRevision = 0
   private visibilityListener: (() => void) | null = null
   private connectionObservations: ChangeRequestObservation[] = []
@@ -203,7 +208,7 @@ export class ChangeRequestMonitor {
     if (!current) {
       this.updateUiObserverDemand([target])
       this.targetRevision++
-      this.scheduleRefresh()
+      this.scheduleRefresh(key)
     }
     return () => {
       const registered = this.targets.get(key)
@@ -212,6 +217,7 @@ export class ChangeRequestMonitor {
         this.targets.set(key, { ...registered, references: registered.references - 1 })
       } else {
         this.targets.delete(key)
+        this.pendingTargets.delete(key)
         this.branchRemotes.delete(key)
         this.uiObservers.updateDemand([[key, null]], deviceId =>
           this.supportsEventProtocol(deviceId)
@@ -226,13 +232,32 @@ export class ChangeRequestMonitor {
     return () => this.listeners.delete(listener)
   }
 
-  getRevision(): number {
-    return this.revision
+  subscribeTarget(target: TaskChangeRequestTarget, listener: () => void): () => void {
+    const key = targetKey(target)
+    const listeners = this.targetListeners.get(key) ?? new Set()
+    this.targetListeners.set(key, listeners)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) this.targetListeners.delete(key)
+    }
+  }
+
+  private setSnapshot(key: string, snapshot: TaskChangeRequestSnapshot): void {
+    if (dequal(this.snapshots.get(key), snapshot)) return
+    this.snapshots.set(key, snapshot)
+    this.changedSnapshots.add(key)
+  }
+
+  private deleteSnapshot(key: string): void {
+    if (this.snapshots.delete(key)) this.changedSnapshots.add(key)
   }
 
   private publishSnapshots(): void {
-    this.revision++
-    this.cacheDirty = true
+    const changed = this.changedSnapshots
+    this.changedSnapshots = new Set()
+    this.cacheDirty ||= changed.size > 0
+    for (const key of changed) this.targetListeners.get(key)?.forEach(listener => listener())
     this.listeners.forEach(listener => listener())
   }
 
@@ -270,28 +295,30 @@ export class ChangeRequestMonitor {
     const protocols = new Map(
       devices.map(device => [device.device_id, supportsConnectionEvents(device)])
     )
-    const protocolChanged =
-      JSON.stringify([...protocols]) !== JSON.stringify([...this.eventProtocols])
-    const next = structuredClone(changeRequestObservations(work))
-    if (
-      JSON.stringify(next) === JSON.stringify(this.connectionObservations) &&
-      JSON.stringify([...aliases]) === JSON.stringify([...this.deviceAliases]) &&
-      !protocolChanged
-    )
-      return
+    const protocolChanged = !dequal(protocols, this.eventProtocols)
+    const aliasesChanged = !dequal(aliases, this.deviceAliases)
+    const next = changeRequestObservations(work)
     const previous = this.connectionObservations
+    if (!protocolChanged && !aliasesChanged && dequal(next, previous)) return
+    if (aliasesChanged) {
+      for (const key of this.targetListeners.keys()) {
+        const deviceId = key.slice(0, key.indexOf('\0'))
+        if (aliases.get(deviceId) !== this.deviceAliases.get(deviceId))
+          this.changedSnapshots.add(key)
+      }
+    }
     const changed = new Set<string>()
     for (const [key, { target }] of this.targets) {
       if (
         this.resolvedDeviceId(target.deviceId) !== (aliases.get(target.deviceId) ?? target.deviceId)
       ) {
         this.branchRemotes.delete(key)
-        this.snapshots.delete(key)
+        this.deleteSnapshot(key)
         changed.add(key)
         this.targetRevision++
       }
     }
-    this.connectionObservations = next
+    this.connectionObservations = structuredClone(next)
     this.deviceAliases = aliases
     this.eventProtocols = protocols
     this.synchronizeUiObservers()
@@ -301,9 +328,9 @@ export class ChangeRequestMonitor {
       const snapshot = this.getSnapshot(target)
       const shared = this.sharedSnapshot(target)
       if (shared) {
-        this.snapshots.set(targetKey(target), shared)
+        this.setSnapshot(targetKey(target), shared)
       } else if (watch && snapshot) {
-        this.snapshots.set(targetKey(target), {
+        this.setSnapshot(targetKey(target), {
           ...snapshot,
           observation: connectionObservationHealth(watch.subscription),
           resourceEvents: this.resourceEventsFor(target, watch.url),
@@ -320,9 +347,9 @@ export class ChangeRequestMonitor {
       )
         changed.add(targetKey(target))
     }
-    this.revision += 1
-    this.listeners.forEach(listener => listener())
-    if (changed.size || protocolChanged) void this.refresh({ changed })
+    this.publishSnapshots()
+    if (protocolChanged) void this.refresh()
+    else if (changed.size) void this.refresh({ changed })
   }
 
   private observationFor(
@@ -484,7 +511,7 @@ export class ChangeRequestMonitor {
             (current.subscription.last_collected_at ?? -1) <= result.lastCollectedAt
               ? result.error
               : null
-          this.snapshots.set(
+          this.setSnapshot(
             targetKey(target),
             error
               ? {
@@ -617,9 +644,10 @@ export class ChangeRequestMonitor {
             )
               continue
             this.branchRemotes.set(key, resolved)
+            this.changedSnapshots.add(key)
             if (remoteUrl) {
               if (!sameDeviceSnapshot || sameDeviceSnapshot.sourceRemoteUrl !== remoteUrl)
-                this.snapshots.delete(key)
+                this.deleteSnapshot(key)
             } else {
               const host = parseGitRemote(lastRemote ?? target.remoteUrl)?.host ?? ''
               const provider = host.includes('github')
@@ -628,7 +656,7 @@ export class ChangeRequestMonitor {
                   ? 'gitlab'
                   : undefined
               const error = 'git_push_remote_unavailable'
-              this.snapshots.set(key, {
+              this.setSnapshot(key, {
                 target,
                 changeRequest: null,
                 fetchedAt: new Date(0).toISOString(),
@@ -752,6 +780,7 @@ export class ChangeRequestMonitor {
       return
     }
     if (!this.targets.size) return
+    if (!options.changed) this.pendingTargets.clear()
     const refreshed: ObservationRefreshes = new Map()
     this.activeRefreshes++
     try {
@@ -773,7 +802,8 @@ export class ChangeRequestMonitor {
     while (pending) {
       if (
         options.shareInflight !== false &&
-        !options.changed?.size &&
+        !options.changed &&
+        pending.complete &&
         pending.revision === this.targetRevision
       )
         return pending.promise
@@ -781,9 +811,12 @@ export class ChangeRequestMonitor {
       pending = this.refreshes.get(linked)
     }
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
-    const targets = [...this.targets.values()]
-      .map(({ target }) => target)
-      .filter(target => Boolean(target.changeRequestUrl) === linked)
+    const records = options.changed
+      ? Array.from(options.changed, key => this.targets.get(key))
+      : Array.from(this.targets.values())
+    const targets = records.flatMap(record =>
+      record && Boolean(record.target.changeRequestUrl) === linked ? [record.target] : []
+    )
     if (!targets.length) return
     const revision = this.targetRevision
     const run = linked
@@ -800,22 +833,8 @@ export class ChangeRequestMonitor {
     const promise = run.finally(() => {
       this.persistCache()
       this.refreshes.delete(linked)
-      if (
-        linked &&
-        (typeof document === 'undefined' || document.visibilityState === 'visible') &&
-        [...this.targets.values()].some(({ target }) => {
-          const resolved = this.observerTarget(target)
-          return Boolean(
-            resolved?.changeRequestUrl &&
-            this.supportsEventProtocol(target.deviceId) &&
-            !this.observationFor(target) &&
-            !this.uiObservers.has(resolved)
-          )
-        })
-      )
-        this.scheduleRefresh()
     })
-    this.refreshes.set(linked, { revision, promise })
+    this.refreshes.set(linked, { revision, complete: !options.changed, promise })
     return promise
   }
 
@@ -836,15 +855,15 @@ export class ChangeRequestMonitor {
     let projected = false
     for (const target of currentTargets) {
       const shared = this.sharedSnapshot(target)
-      if (shared && JSON.stringify(shared) !== JSON.stringify(this.getSnapshot(target))) {
-        this.snapshots.set(targetKey(target), shared)
+      if (shared && !dequal(shared, this.getSnapshot(target))) {
+        this.setSnapshot(targetKey(target), shared)
         projected = true
       }
       const watch = this.observationFor(target)
       const knownResource =
         this.supportsEventProtocol(target.deviceId) && Boolean(target.changeRequestUrl)
       if ((watch || knownResource) && !this.getSnapshot(target)) {
-        this.snapshots.set(targetKey(target), {
+        this.setSnapshot(targetKey(target), {
           target,
           sourceRemoteUrl: this.branchRemotes.get(targetKey(target))?.remoteUrl ?? undefined,
           sourceDeviceId: this.resolvedDeviceId(target.deviceId),
@@ -863,7 +882,7 @@ export class ChangeRequestMonitor {
       }
       if ((watch || knownResource) && options.shareInflight === false) {
         const current = this.getSnapshot(target)!
-        this.snapshots.set(targetKey(target), {
+        this.setSnapshot(targetKey(target), {
           ...current,
           observation: {
             state: 'refreshing',
@@ -900,7 +919,7 @@ export class ChangeRequestMonitor {
         const shared = this.sharedSnapshot(result.target)
         if (this.observationFor(result.target)) {
           if (shared) {
-            this.snapshots.set(key, shared)
+            this.setSnapshot(key, shared)
             changed = true
           }
           continue
@@ -908,7 +927,7 @@ export class ChangeRequestMonitor {
         if (this.uiObservers.activationIdentity(resolved) !== activation) continue
         const previous = this.getSnapshot(result.target)
         if (!result.changeRequest && result.observation?.state === 'refreshing' && previous) {
-          this.snapshots.set(key, {
+          this.setSnapshot(key, {
             ...previous,
             observation: {
               ...result.observation,
@@ -919,7 +938,7 @@ export class ChangeRequestMonitor {
           continue
         }
         if (result.error && previous) {
-          this.snapshots.set(key, {
+          this.setSnapshot(key, {
             ...previous,
             target: result.target,
             fetchedAt: result.observation ? previous.fetchedAt : result.fetchedAt,
@@ -941,7 +960,7 @@ export class ChangeRequestMonitor {
           changed = true
           continue
         }
-        this.snapshots.set(key, {
+        this.setSnapshot(key, {
           ...result,
           resourceEvents: this.resourceEventsFor(result.target, result.changeRequest?.url),
           observation: result.observation ?? {
@@ -958,12 +977,13 @@ export class ChangeRequestMonitor {
     })
   }
 
-  private scheduleRefresh(): void {
-    if (this.refreshScheduled) return
-    this.refreshScheduled = true
+  private scheduleRefresh(key: string): void {
+    if (this.pendingTargets.add(key).size !== 1) return
     queueMicrotask(() => {
-      this.refreshScheduled = false
-      void this.refresh()
+      if (!this.pendingTargets.size) return
+      const changed = this.pendingTargets
+      this.pendingTargets = new Set()
+      void this.refresh({ changed })
     })
   }
 
@@ -1014,22 +1034,21 @@ export function useTaskChangeRequest(
 
   const subscribe = useCallback(
     (listener: () => void) => {
-      if (!monitor) return () => undefined
-      const unsubscribe = monitor.subscribe(listener)
-      const unregister =
-        deviceId && remoteUrl && (changeRequestUrl || (workspacePath && branch))
-          ? monitor.register({
-              deviceId,
-              taskId: taskId ?? '',
-              workspacePath: workspacePath ?? '',
-              remoteUrl,
-              branch: branch ?? '',
-              ...(changeRequestUrl ? { changeRequestUrl } : {}),
-            })
-          : undefined
+      if (!monitor || !deviceId || !remoteUrl || !(changeRequestUrl || (workspacePath && branch)))
+        return () => undefined
+      const address: TaskChangeRequestTarget = {
+        deviceId,
+        taskId: taskId ?? '',
+        workspacePath: workspacePath ?? '',
+        remoteUrl,
+        branch: branch ?? '',
+        ...(changeRequestUrl ? { changeRequestUrl } : {}),
+      }
+      const unsubscribe = monitor.subscribeTarget(address, listener)
+      const unregister = monitor.register(address)
       return () => {
         unsubscribe()
-        unregister?.()
+        unregister()
       }
     },
     [branch, changeRequestUrl, deviceId, monitor, remoteUrl, taskId, workspacePath]

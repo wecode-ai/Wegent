@@ -532,6 +532,8 @@ async fn native_timeline_keeps_inflight_items_separate_from_historical_page_orde
     let (mut handler, root) = native_handler("native-runtime-inflight");
     handler.active_codex_transcript_items.lock().unwrap().insert("task-1".into(), ActiveCodexTranscriptItems {
         private_discussion: false,
+        item_indexes: HashMap::from([("old-cached".into(), 0), ("current-text".into(), 1), ("live".into(), 2)]),
+        unfinished_response_index: Some(2),
         user_input_requests: HashMap::new(),
                 guidance_references: HashMap::new(),
         thread_id: "thread-1".into(), turn_id: "current".into(), items: vec![
@@ -559,6 +561,7 @@ async fn native_timeline_binds_plain_execution_identity_without_synthesizing_a_p
             &mut link.runtime_handle,
             "client-user",
             "current",
+            None,
         );
     });
     fs::write(root.join("thread_timeline_list.json"), json!({"data":[

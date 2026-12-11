@@ -57,7 +57,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 闲时任务同时满足以下条件才会开始：
 
 - 工作台首屏已经可用。
-- 用户近期没有键盘、指针、触摸或滚轮操作，且 renderer 获得足够的 idle callback 时间片。
+- 用户近期没有键盘、指针、触摸或滚轮操作，且渲染器的空闲回调仍有剩余时间，可以发起异步压力探测。
 - Electron 主进程采样的系统 CPU、可用内存和系统空闲时间未达到压力阈值。
 
 同一任务 ID 的待执行请求会合并，所有闲时任务串行启动。用户重新操作时，尚未开始的任务会延后；压力探测失败时也不会执行任务。调度器只决定何时开始，不允许任务在 renderer 主线程执行同步重活：文件扫描和复制必须进入 Executor 的 blocking 线程池，目录清理使用 Electron 主进程异步 I/O，网络同步保持异步。
@@ -78,7 +78,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
-门禁在十任务的待处理事项阶段同步记录有界的渲染线程时间线。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录这次测量的线程 CPU 下界及捕获完整性，便于与同一次运行的进程峰值对照。完整原生堆栈仍由单独的诊断采样提供。
+门禁在十任务的会话和待处理事项阶段同步记录有界的渲染线程时间线。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录这次测量的线程 CPU 下界及捕获完整性，便于与同一次运行的进程峰值对照。可手动运行 `profile:renderer --capture --thread-timing` 采集完整原生堆栈。
 
 绑定 Issue 刷新的状态投影最多执行 2 条 SQLite 语句。门禁按 RPC 请求 ID 测量整次刷新，覆盖存储就绪检查、状态投影和看板查询。本地基线使用含 2,633 条 Issue 的数据库，被测看板有 480 条 Issue。刷新检查 10 个运行任务和 2 个已完成任务的绑定状态，原实现执行 30 条语句和 52,844 条 SQLite 虚拟机指令。真实性能门禁显式将 10 个并发任务绑定到被测看板。此前完成的预热任务和单任务场景由 Executor 自动绑定到默认事项看板，也参与状态检查。门禁上限分别为 6 条语句和 10,568 条指令。SQLite 通过完成语句的虚拟机计数报告实际执行的指令，事务控制语句和 Codex 子进程的数据库不计入。
 

@@ -7,7 +7,7 @@
 from pathlib import Path
 from typing import Tuple, Type
 
-from pydantic import Field
+from pydantic import AliasChoices, Field
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -61,7 +61,14 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "mysql+asyncmy://user:password@localhost/task_manager"
 
     # Internal service authentication
-    INTERNAL_SERVICE_TOKEN: str = ""
+    # In package mode chat_shell runs inside Backend, whose environment only
+    # exports the unprefixed INTERNAL_SERVICE_TOKEN; accept it as a fallback.
+    INTERNAL_SERVICE_TOKEN: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "CHAT_SHELL_INTERNAL_SERVICE_TOKEN", "INTERNAL_SERVICE_TOKEN"
+        ),
+    )
 
     @property
     def backend_internal_token(self) -> str:

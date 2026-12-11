@@ -253,9 +253,24 @@ test.each(
           data: JSON.stringify({
             traceEvents: [
               { pid: 10, tid: 2, ph: 'M', name: 'thread_name', args: { name: 'CrRendererMain' } },
-              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-start`, ts: 1 },
+              {
+                pid: 10,
+                tid: 2,
+                ph: 'I',
+                name: 'wework-profile:concurrent-conversation-start',
+                ts: 1,
+              },
               { pid: 10, tid: 2, ph: 'X', name: 'RunTask', ts: 2, dur: 2, tdur: 1, tts: 1 },
-              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-end`, ts: 5 },
+              {
+                pid: 10,
+                tid: 2,
+                ph: 'I',
+                name: 'wework-profile:concurrent-conversation-end',
+                ts: 5,
+              },
+              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-start`, ts: 6 },
+              { pid: 10, tid: 2, ph: 'X', name: 'RunTask', ts: 7, dur: 2, tdur: 1, tts: 2 },
+              { pid: 10, tid: 2, ph: 'I', name: `wework-profile:${phase}-end`, ts: 10 },
             ],
           }),
           eof: true,
@@ -312,6 +327,8 @@ test.each(
     expect(closed).toBe(2)
     expect(traces.result.unavailable).toBeUndefined()
     expect(traces.result.complete).toBe(true)
+    if (phase === 'concurrent-pending')
+      expect(traces.result.foregroundThreadCpu.threads[0].observedCpuUnionUs).toBe(1)
   }
 )
 

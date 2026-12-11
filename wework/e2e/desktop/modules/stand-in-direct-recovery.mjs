@@ -288,6 +288,13 @@ export function createDirectRecoveryVerification(options) {
       const database = new DatabaseSync(join(options.executorHome, 'data/tasks.sqlite'))
       database.exec('PRAGMA busy_timeout = 10000')
       try {
+        // Simulate a stored self-chat connection from before policy normalization.
+        const legacy = database
+          .prepare(
+            "UPDATE loop_items SET metadata=json_set(json_remove(metadata,'$.primary.dingTalkConnectionMode'),'$.primary.connections[0].policy.askBeforeAct',json('false')) WHERE id=? AND resource_type='personal_stand_in' AND json_extract(metadata,'$.primary.connections[0].kind')='direct'"
+          )
+          .run(`personal-stand-in:${USER}`)
+        assert.equal(legacy.changes, 1)
         // Establish a historical assessment failure, not a disabled identity or source.
         const changed = database
           .prepare(
@@ -336,6 +343,15 @@ export function createDirectRecoveryVerification(options) {
           )
         assert.equal(workCalls, 2, 'Each incoming source event executes exactly once')
         assertCollectionRecovered()
+        const recoveredSettings = await rpc(control, 'runtime.stand_in.personal.get', {
+          userId: USER,
+        })
+        assert.equal(
+          recoveredSettings.primary.connections.find(item => item.id === source('direct').id)
+            ?.policy.askBeforeAct,
+          true,
+          'Recovering an existing self-chat must preserve native confirmation'
+        )
         const status = await rpc(control, 'runtime.stand_in.processing.status', { userId: USER })
         assert.equal(
           status.error.code,

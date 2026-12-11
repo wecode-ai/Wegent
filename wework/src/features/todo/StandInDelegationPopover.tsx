@@ -14,19 +14,24 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, ClipboardList, List } from 'lucide-react'
+import { AnchorPopover } from './AnchorPopover'
 
-export type StandInSidebarTasks = {
+export type StandInDelegationTasks = {
   items: RuntimeTaskReminderItem[]
   inbox: StandInInboxWork[]
   onAllActivity(): void
 }
 
-export function StandInSidebarTaskList({
+export function StandInDelegationPopover({
+  anchor,
+  onClose,
   tasks,
   delegations,
   onOpenTask,
 }: {
-  tasks?: StandInSidebarTasks
+  anchor: HTMLElement
+  onClose(): void
+  tasks?: StandInDelegationTasks
   delegations: { key: string; createdAt: number; content: ReactNode }[]
   onOpenTask?(address: RuntimeTaskAddress): void | Promise<void>
 }) {
@@ -57,6 +62,7 @@ export function StandInSidebarTaskList({
             type="button"
             data-testid="stand-in-sidebar-task"
             onClick={() => {
+              onClose()
               if (!archived && onOpenTask && (!work || work.task)) void onOpenTask(item.address)
               else tasks.onAllActivity()
             }}
@@ -80,29 +86,37 @@ export function StandInSidebarTaskList({
     }) ?? []
   const rows = [...delegations, ...taskRows].sort((left, right) => right.createdAt - left.createdAt)
   return (
-    <aside
+    <AnchorPopover
+      anchor={anchor}
+      title={title}
       id="stand-in-delegation-panel"
-      aria-label={title}
-      data-testid="stand-in-delegation-panel"
-      className="flex min-w-0 flex-1 flex-col border-border bg-background md:w-80 md:flex-none md:border-l"
+      testId="stand-in-delegation-panel"
+      side="bottom"
+      wide
+      onClose={onClose}
+      header={
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
+          <h2 className="truncate text-sm font-medium">{title}</h2>
+          {tasks && (
+            <Button
+              variant="unstyled"
+              type="button"
+              aria-label={allActivity}
+              title={allActivity}
+              data-testid="stand-in-sidebar-all-tasks"
+              onClick={() => {
+                onClose()
+                tasks.onAllActivity()
+              }}
+              className="flex size-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted md:size-8"
+            >
+              <List aria-hidden="true" className="size-4" />
+            </Button>
+          )}
+        </header>
+      }
     >
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 px-4">
-        <h2 className="truncate text-sm font-medium">{title}</h2>
-        {tasks && (
-          <Button
-            variant="unstyled"
-            type="button"
-            aria-label={allActivity}
-            title={allActivity}
-            data-testid="stand-in-sidebar-all-tasks"
-            onClick={tasks.onAllActivity}
-            className="flex size-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted md:size-8"
-          >
-            <List aria-hidden="true" className="size-4" />
-          </Button>
-        )}
-      </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+      <div className="px-3 pb-3">
         {rows.length ? (
           <ul className="flex flex-col gap-1" data-testid="stand-in-sidebar-activity-list">
             {rows.map(row => (
@@ -113,6 +127,6 @@ export function StandInSidebarTaskList({
           <p className="px-2 py-1 text-sm text-text-muted">{t('standIn.delegation.panelEmpty')}</p>
         )}
       </div>
-    </aside>
+    </AnchorPopover>
   )
 }

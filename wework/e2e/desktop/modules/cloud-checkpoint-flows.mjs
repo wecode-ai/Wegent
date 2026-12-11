@@ -104,6 +104,7 @@ import {
 
 import {
   ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_DEVICE_ID,
   CLOUD_EXECUTION_MODEL_PROTOCOL_MATRIX_CASES,
   LOCAL_MODEL_CASES,
@@ -285,7 +286,12 @@ export async function openCloudProjectConversation(
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await selectE2EModel(control, modelId, modelLabel)
+  await selectE2EModel(
+    control,
+    modelId,
+    modelLabel,
+    ACTIVE_WORKBENCH_SELECTOR + '[data-active-workbench-pane="true"]'
+  )
 }
 
 export async function openRuntimeProjectEditor(control, projectId) {
@@ -1257,7 +1263,8 @@ async function verifyCloudCheckpoint({
           executorLogPath: remoteExecutorLogPath,
           readExecutorProcessId: () => cloudEnvironment.remoteExecutor.pid,
           readRuntimeWork: () => rpc('runtime.tasks.list', {}),
-          setMaxConcurrentTasks: limit => rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
+          setMaxConcurrentTasks: limit =>
+            rpc('runtime.settings.update', { maxConcurrentTasks: limit }),
           restartExecutor: () => cloudEnvironment.restartCloudExecutor({ shutdown: 'forced' }),
           restoredConcurrencyLimit: maxConcurrentTasks,
         })
@@ -1661,6 +1668,8 @@ async function verifyCloudCheckpoint({
         control,
         otherTaskRowTestId,
         newChatSelector,
+        resultDir,
+        verifyModifierWheel: false,
         verifyCompletedTask: verifyTaskOwner,
       })
       setPhase('cloud-foreground-guidance')

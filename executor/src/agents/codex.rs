@@ -1227,12 +1227,6 @@ impl CodexAppServerClient {
         Ok(())
     }
 
-    pub(crate) async fn subscribe_notifications(
-        &self,
-    ) -> Result<broadcast::Receiver<CodexNotification>, String> {
-        Ok(self.ensure_process().await?.notifications.subscribe_all())
-    }
-
     pub(crate) async fn subscribe_runtime_notifications(
         &self,
     ) -> Result<mpsc::Receiver<CodexNotification>, String> {

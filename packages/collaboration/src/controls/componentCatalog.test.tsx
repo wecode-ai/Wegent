@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createAgent } from '@ui-sdk/react/agent'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip'
 import { act, useState } from 'react'
@@ -7,6 +9,7 @@ import { expect, it, vi } from 'vitest'
 import { Field, FieldLabel, FieldDescription } from './Field'
 import { Button } from '../markdown/Button'
 import { Checkbox } from './Checkbox'
+import { Popover, PopoverContent } from './Popover'
 import { SearchableSelect } from './SearchableSelect'
 import { SelectField } from './SelectField'
 import { Switch } from './Switch'
@@ -339,5 +342,97 @@ it('supports keyboard selection after a pointer open, skips disabled choices and
   } finally {
     await act(async () => root.unmount())
     container.remove()
+  }
+})
+
+it('lets caller CSS and Tailwind classes override PopoverContent defaults without losing Preflight border', async () => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  const controlPopupCss = readFileSync(resolve(__dirname, 'control-popup.css'), 'utf8')
+  const style = document.createElement('style')
+  // Mirror the real host stylesheet order (main.tsx):
+  // 1. @wegent/collaboration/styles.css (control-popup.css)
+  // 2. Host @import stylesheets (e.g. mobile-app.css) before @tailwind directives
+  // 3. @tailwind base (Preflight)
+  // 4. @tailwind utilities
+  style.textContent = `
+    ${controlPopupCss}
+    .custom-popover {
+      overflow: visible;
+      overflow-y: visible;
+      max-height: 480px;
+      padding: 16px;
+    }
+    *, ::before, ::after {
+      border-width: 0;
+      border-style: solid;
+    }
+    .overflow-y-auto {
+      overflow-y: auto;
+    }
+    .p-1 {
+      padding: 0.25rem;
+    }
+  `
+  document.head.append(style)
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  try {
+    await act(async () =>
+      root.render(
+        <>
+          <Popover open>
+            <PopoverContent anchor={container} data-testid="default-popup-content">
+              Default
+            </PopoverContent>
+          </Popover>
+          <Popover open>
+            <PopoverContent
+              anchor={container}
+              data-testid="custom-popup-content"
+              className="custom-popover"
+            >
+              Custom
+            </PopoverContent>
+          </Popover>
+          <Popover open>
+            <PopoverContent
+              anchor={container}
+              data-testid="utility-override-popup-content"
+              className="z-modal rounded-lg p-4 overflow-visible"
+            >
+              Utility
+            </PopoverContent>
+          </Popover>
+        </>
+      )
+    )
+    const defaultPopup = document.querySelector<HTMLElement>('[data-testid="default-popup-content"]')!
+    const customPopup = document.querySelector<HTMLElement>('[data-testid="custom-popup-content"]')!
+    const utilityPopup = document.querySelector<HTMLElement>(
+      '[data-testid="utility-override-popup-content"]'
+    )!
+
+    const defaultStyle = getComputedStyle(defaultPopup)
+    expect(defaultStyle.overflowY).toBe('auto')
+    expect(defaultStyle.padding).toBe('0.25rem')
+    expect(defaultStyle.borderTopWidth).toBe('1px')
+
+    const customStyle = getComputedStyle(customPopup)
+    expect(customStyle.overflowY).toBe('visible')
+    expect(customStyle.maxHeight).toBe('480px')
+    expect(customStyle.padding).toBe('16px')
+    expect(customPopup.classList.contains('overflow-y-auto')).toBe(false)
+    expect(customPopup.classList.contains('p-1')).toBe(false)
+    expect(customPopup.classList.contains('z-system-popover')).toBe(false)
+
+    expect(utilityPopup.classList.contains('z-modal')).toBe(true)
+    expect(utilityPopup.classList.contains('rounded-lg')).toBe(true)
+    expect(utilityPopup.classList.contains('z-system-popover')).toBe(false)
+    expect(utilityPopup.classList.contains('rounded-xl')).toBe(false)
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    style.remove()
   }
 })

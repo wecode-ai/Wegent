@@ -1,7 +1,6 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 
-const MIN_RENDERER_IDLE_BUDGET_MS = 8
 const MIN_USER_IDLE_MS = 1_500
 const PRESSURE_RETRY_DELAY_MS = 5_000
 const FALLBACK_IDLE_DELAY_MS = 250
@@ -48,8 +47,12 @@ export class IdleTaskScheduler {
   private lastPressure: IdleSystemPressure | null = null
   private lastProbeError: string | null = null
   private lastIdleRequestedAt: number | null = null
-  private lastIdleCallback: { at: number; timeRemainingMs: number } | null = null
+  private lastIdleCallback: { at: number; timeRemainingMs: number | null } | null = null
   private activeTaskId: string | null = null
+  private idleCallbacksRequested = 0
+  private idleCallbacksReceived = 0
+  private insufficientRendererBudgets = 0
+  private lastRendererBudgetMs: number | null = null
 
   constructor(host: IdleTaskSchedulerHost) {
     this.host = host
@@ -101,6 +104,12 @@ export class IdleTaskScheduler {
       lastIdleRequestedAt: this.lastIdleRequestedAt,
       lastIdleCallback: this.lastIdleCallback,
       userIdleMs: this.host.now() - this.lastUserActivityAt,
+      idleCallbacksRequested: this.idleCallbacksRequested,
+      idleCallbacksReceived: this.idleCallbacksReceived,
+      insufficientRendererBudgets: this.insufficientRendererBudgets,
+      lastRendererBudgetMs: this.lastRendererBudgetMs,
+      awaitingIdleCallback: this.idleHandle !== null,
+      awaitingRetry: this.timerHandle !== null,
       lastPressure: this.lastPressure,
       lastProbeError: this.lastProbeError,
     }
@@ -128,7 +137,9 @@ export class IdleTaskScheduler {
       return
     }
     this.lastIdleRequestedAt = this.host.now()
+    this.idleCallbacksRequested++
     this.idleHandle = this.host.requestIdle(deadline => {
+      this.idleCallbacksReceived++
       this.idleHandle = null
       void this.tryRunNext(deadline)
     })
@@ -137,10 +148,14 @@ export class IdleTaskScheduler {
   private async tryRunNext(deadline: IdleDeadlineLike): Promise<void> {
     if (!this.started || this.running || this.tasks.size === 0) return
     const now = this.host.now()
-    const timeRemainingMs = deadline.timeRemaining()
-    this.lastIdleCallback = { at: now, timeRemainingMs }
     const userIdleMs = now - this.lastUserActivityAt
-    if (userIdleMs < MIN_USER_IDLE_MS || timeRemainingMs < MIN_RENDERER_IDLE_BUDGET_MS) {
+    const rendererBudgetMs = userIdleMs < MIN_USER_IDLE_MS ? null : deadline.timeRemaining()
+    this.lastIdleCallback = { at: now, timeRemainingMs: rendererBudgetMs }
+    if (rendererBudgetMs !== null) this.lastRendererBudgetMs = rendererBudgetMs
+    // The callback dispatches an asynchronous pressure probe. Maintenance
+    // itself does not execute within the renderer's idle slice.
+    if (rendererBudgetMs === null || rendererBudgetMs <= 0) {
+      if (rendererBudgetMs !== null) this.insufficientRendererBudgets++
       this.scheduleDrain(Math.max(FALLBACK_IDLE_DELAY_MS, MIN_USER_IDLE_MS - userIdleMs))
       return
     }
@@ -206,7 +221,7 @@ function browserIdleHost(): IdleTaskSchedulerHost {
         return window.requestIdleCallback(callback)
       }
       return globalThis.setTimeout(
-        () => callback({ timeRemaining: () => MIN_RENDERER_IDLE_BUDGET_MS }),
+        () => callback({ timeRemaining: () => 1 }),
         FALLBACK_IDLE_DELAY_MS
       ) as unknown as number
     },

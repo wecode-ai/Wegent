@@ -315,6 +315,26 @@ impl NativeAdapter {
         working_directory: Option<&Path>,
         timeout: Duration,
     ) -> Result<Vec<u8>, AuthError> {
+        self.run_checked(
+            interpreter,
+            credential,
+            arguments,
+            working_directory,
+            timeout,
+            &|| Ok(()),
+        )
+        .await
+    }
+
+    pub(super) async fn run_checked(
+        &self,
+        interpreter: &Path,
+        credential: Credential,
+        arguments: &[String],
+        working_directory: Option<&Path>,
+        timeout: Duration,
+        admit: &execution::Admission<'_>,
+    ) -> Result<Vec<u8>, AuthError> {
         if arguments.is_empty() {
             return Err(AuthError("plugin_auth_invalid_command"));
         }
@@ -325,13 +345,14 @@ impl NativeAdapter {
         self.validate_credential(&frame["credential"])?;
         let mut argv = vec!["run".to_owned()];
         argv.extend_from_slice(arguments);
-        Ok(process::invoke(
+        Ok(process::invoke_checked(
             self,
             interpreter,
             &argv,
             Some(frame),
             working_directory,
             timeout,
+            admit,
         )
         .await?
         .stdout)

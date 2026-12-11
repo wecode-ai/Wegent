@@ -334,6 +334,7 @@ interface ElementMetricsSamplePoint {
 interface ElementMetricsSample {
   done: boolean
   frames: ElementMetricsSamplePoint[]
+  startedAt?: number
   stop: () => void
 }
 
@@ -1307,6 +1308,21 @@ async function waitForDesktopControlTick(): Promise<void> {
   await new Promise<void>(resolve => window.setTimeout(resolve, 16))
 }
 
+async function sampleDesktopControlPresence(selector: string, durationMs: number): Promise<string> {
+  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+    throw new Error('Presence sampling requires a finite positive durationMs')
+  }
+  const startedAt = performance.now()
+  let maxCount = 0
+  let samples = 0
+  while (performance.now() - startedAt < durationMs) {
+    maxCount = Math.max(maxCount, findDesktopControlElements(selector).length)
+    samples += 1
+    await waitForDesktopControlTick()
+  }
+  return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+}
+
 function desktopControlEventOptions(element: HTMLElement) {
   const rect = element.getBoundingClientRect()
   const clientX = Math.max(0, Math.floor(rect.left + rect.width / 2))
@@ -1492,6 +1508,48 @@ async function pressNativeDesktopControlKey(
         )
       : readNativeTerminalViewport(viewportTarget)
   return JSON.stringify({ viewportBefore, viewportAfter })
+}
+
+async function measureNativeKeyReveal(command: DesktopControlCommand): Promise<string> {
+  const viewport = findDesktopControlElements(command.target ?? '')[0]
+  const attribute = 'data-show-task-numbers'
+  if (!viewport || viewport.hasAttribute(attribute)) {
+    throw new Error('Task shortcut numbers must be hidden before the native keydown')
+  }
+  const key = command.key ?? ''
+  const expectedKey = parseDesktopControlKey(key).key
+  let keydownAt: number | undefined
+  const observeKeydown = (event: KeyboardEvent) => {
+    if (event.isTrusted && event.key === expectedKey) keydownAt ??= performance.now()
+  }
+  let resolveReveal!: (elapsedMs: number) => void
+  let rejectReveal!: (error: Error) => void
+  const reveal = new Promise<number>((resolve, reject) => {
+    resolveReveal = resolve
+    rejectReveal = reject
+  })
+  const observer = new MutationObserver(() => {
+    if (viewport.hasAttribute(attribute)) {
+      resolveReveal(keydownAt === undefined ? -1 : performance.now() - keydownAt)
+    }
+  })
+  window.addEventListener('keydown', observeKeydown, true)
+  observer.observe(viewport, { attributes: true, attributeFilter: [attribute] })
+  const timeout = window.setTimeout(
+    () => rejectReveal(new Error('Task shortcut numbers did not appear after native keydown')),
+    command.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS
+  )
+  try {
+    const [, elapsedMs] = await Promise.all([
+      pressNativeDesktopControlKey(command.selector, key, 'down'),
+      reveal,
+    ])
+    return String(Math.round(elapsedMs))
+  } finally {
+    window.clearTimeout(timeout)
+    observer.disconnect()
+    window.removeEventListener('keydown', observeKeydown, true)
+  }
 }
 
 let activeDesktopControlPointer: {
@@ -3251,18 +3309,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       )
     case 'sampleElementPresence': {
       const durationMs = Number(command.value)
-      if (!Number.isFinite(durationMs) || durationMs <= 0) {
-        throw new Error('sampleElementPresence requires a finite positive durationMs')
-      }
-      const startedAt = performance.now()
-      let maxCount = 0
-      let samples = 0
-      while (performance.now() - startedAt < durationMs) {
-        maxCount = Math.max(maxCount, findDesktopControlElements(command.selector).length)
-        samples += 1
-        await waitForDesktopControlTick()
-      }
-      return JSON.stringify({ observed: maxCount > 0, maxCount, samples })
+      return sampleDesktopControlPresence(command.selector, durationMs)
     }
     case 'getElementMetrics': {
       if (!command.value?.startsWith('{'))
@@ -3353,7 +3400,6 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         : initialElements[0]
       if (!initialElement) throw new Error(`Unable to find selector "${command.selector}"`)
       activeElementMetricsSample?.stop()
-      let startedAt: number | undefined
       let animationFrame = 0
       const sampleElements = command.target
         ? createElementFrameSampler(initialElement, command.target)
@@ -3369,7 +3415,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         if (animationFrame) window.cancelAnimationFrame(animationFrame)
       }
       const captureFrame = (time: number) => {
-        startedAt ??= time
+        sample.startedAt ??= time
         const element = initialElement
         const rect = element?.getBoundingClientRect()
         const testIds = element
@@ -3388,12 +3434,12 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           label: element?.dataset.weworkBrowserWebview ?? null,
           left: rect?.left ?? 0,
           testIds,
-          time: time - startedAt,
+          time: time - sample.startedAt,
           top: rect?.top ?? 0,
           visibility: element ? window.getComputedStyle(element).visibility : '',
           width: rect?.width ?? 0,
         })
-        if (time - startedAt >= durationMs) {
+        if (time - sample.startedAt >= durationMs) {
           finish()
           return
         }
@@ -3422,12 +3468,20 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           recentWidths: sample.frames.slice(-2).map(frame => frame.clientWidth),
         })
       }
+      if (command.action === 'getElementMetricsSample' && command.value === 'motionProgress') {
+        return JSON.stringify({
+          done: sample.done,
+          first: sample.frames[0]?.elements,
+          last: sample.frames.at(-1)?.elements,
+        })
+      }
       const stopping = command.action === 'stopElementMetricsSampling'
       const expired = sample.done
       if (stopping) sample.stop()
       return JSON.stringify({
         done: sample.done,
         frames: sample.frames,
+        startedAt: sample.startedAt,
         ...(stopping ? { expired } : {}),
       })
     }
@@ -4288,6 +4342,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'nativeKeyDownOnly': {
       return pressNativeDesktopControlKey(command.selector, command.key ?? '', 'down')
     }
+    case 'measureTaskShortcutReveal':
+      return measureNativeKeyReveal(command)
     case 'nativeKeyUp': {
       return pressNativeDesktopControlKey(command.selector, command.key ?? '', 'up')
     }

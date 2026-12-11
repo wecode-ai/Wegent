@@ -1,7 +1,11 @@
+import type { AssistantMessageMotion } from '@/components/layout/workspace-panels/assistantMessageMotion'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { ExperiencePrivateConversation } from '../model'
 
-const accepted = new Map<string, ExperiencePrivateConversation>()
+const accepted = new Map<
+  string,
+  { conversation: ExperiencePrivateConversation; motion?: AssistantMessageMotion }
+>()
 
 function receiptKey(accountKey: string, address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>) {
   return JSON.stringify([accountKey, address.deviceId, address.taskId])
@@ -13,7 +17,8 @@ export function recordAcceptedAssistantConversation(
   ownerUserId: number,
   address: RuntimeTaskAddress,
   title: string,
-  roleId = '@primary'
+  roleId = '@primary',
+  motion?: AssistantMessageMotion
 ) {
   const conversation: ExperiencePrivateConversation = {
     key: JSON.stringify([address.deviceId, address.taskId]),
@@ -25,7 +30,7 @@ export function recordAcceptedAssistantConversation(
     sourceNodeIds: [],
     linkedAt: null,
   }
-  accepted.set(receiptKey(accountKey, address), conversation)
+  accepted.set(receiptKey(accountKey, address), { conversation, motion })
   return conversation
 }
 

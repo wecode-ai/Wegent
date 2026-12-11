@@ -1378,10 +1378,15 @@ export function createDesktopScenario({
           })
         }
         const unreachableToggle = `[data-testid="stand-in-project-toggle-${probeRoleId}"][disabled]`
-        await control.command('waitFor', unreachableToggle, { timeoutMs: uiTimeoutMs })
+        const disabledToggles = JSON.parse(
+          await control.command('getElementMetrics', unreachableToggle, {
+            value: JSON.stringify({ waitForMatch: true }),
+            timeoutMs: uiTimeoutMs,
+          })
+        )
         assert.equal(
-          await control.command('getElementCount', unreachableToggle),
-          '1',
+          disabledToggles.length,
+          1,
           'Assistant on an unreachable device must have its project toggle disabled'
         )
         await control.command('clickWhenEnabled', '[data-testid="stand-in-reload"]')
