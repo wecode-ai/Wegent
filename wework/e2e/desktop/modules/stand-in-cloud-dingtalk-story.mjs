@@ -275,10 +275,14 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
         typeof readiness.component?.version === 'string' && readiness.component.version.length > 0,
         'Process remote device DingTalk readiness must include a valid DWS component version'
       )
-      await support.verifyDingTalk(control, {
-        name: CLOUD_MULTIMODAL_VISION_CASE.mainOptionId,
-        modelId: CLOUD_MULTIMODAL_VISION_CASE.mainModelId,
-      })
+      await support.verifyDingTalk(
+        control,
+        {
+          name: CLOUD_MULTIMODAL_VISION_CASE.mainOptionId,
+          modelId: CLOUD_MULTIMODAL_VISION_CASE.mainModelId,
+        },
+        { accountLabel: SYNCED_ACCOUNT_ID }
+      )
       if (firstUseDevice !== CLOUD_DEVICE_ID) await select(firstUseDevice)
     },
   }
