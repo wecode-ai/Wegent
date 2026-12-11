@@ -77,52 +77,6 @@ pub(in crate::runtime_work::handler) fn prepared_coordination_is_current(
                 == Some(&plan["scope"]))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coordination_retains_formal_assignment_across_mentions_but_rejects_reassignment() {
-        let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"parent","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","trigger":"assignment","humanAssignmentId":"issue-1"});
-        let scope = issue_coordination_scope(&origin).unwrap();
-        origin["coordinationAssignmentId"] =
-            json!(formal_coordination_assignment(&origin).unwrap());
-        origin["trigger"] = json!("mention");
-        origin["triggerCommentId"] = json!("comment");
-        origin["humanAssignmentId"] = json!("mention:comment");
-        assert_eq!(issue_coordination_scope(&origin), Some(scope));
-        let mut actor = RuntimeTaskLink::new_pending("parent".into(), "".into(), "Issue".into());
-        actor.runtime_handle = json!({"origin":origin,"standInRoleConsumedResults":["consumed"]});
-        let mut issue = json!({"assignee_user_id":7,"metadata":{"assignment_history":[{}]}});
-        assert!(validate_coordination_assignment(&actor, &issue).is_ok());
-        issue["metadata"]["assignment_history"] = json!([{}, {}]);
-        assert!(validate_coordination_assignment(&actor, &issue).is_err());
-        assert!(result_was_consumed(&actor, &json!({}), &json!("consumed")));
-        assert!(!result_was_consumed(
-            &actor,
-            &json!({"resultConsumedReceipt":"old"}),
-            &json!("new")
-        ));
-    }
-
-    #[test]
-    fn activation_reconciles_a_concurrent_acceptance_but_rejects_a_replacement() {
-        let plan = json!({"scope":{"userId":7},"triggerTaskId":"build","triggerRoot":"build-root","triggerAttempt":0});
-        let pending = json!({"attempt":0,"pendingPreparedCoordination":{"baseAttempt":0,"intent":{"message":"test","preparedCoordination":plan}}});
-        let mut activation = plan.clone();
-        activation["receipt"] = json!("verified-result");
-        let mut running = json!({"attempt":1,"preparedCoordination":plan,"taskAddress":{"deviceId":"mac"},"dependencyEvidence":[{"taskId":"build","attempt":0}]});
-        running["preparedCoordination"]["activatedReceipt"] = activation["receipt"].clone();
-        assert!(!reconcile_activation(&pending, &pending, 1, &activation).unwrap());
-        assert!(reconcile_activation(&pending, &running, 1, &activation).unwrap());
-        let mut replacement = pending.clone();
-        replacement["pendingPreparedCoordination"]["intent"]["message"] = json!("different test");
-        assert!(reconcile_activation(&pending, &replacement, 1, &activation).is_err());
-        activation["receipt"] = json!("different-result");
-        assert!(reconcile_activation(&pending, &running, 1, &activation).is_err());
-    }
-}
-
 fn selectable_plan(record: &Value, expected_attempt: u64) -> Option<&Value> {
     let attempt = record["attempt"].as_u64().unwrap_or(0);
     if attempt == expected_attempt && record["preparedCoordination"]["activatedReceipt"].is_string()
@@ -515,5 +469,51 @@ impl RuntimeWorkRpcHandler {
             }
             Ok(json!({"tasks":tasks,"nextCursor":null}))
         }).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coordination_retains_formal_assignment_across_mentions_but_rejects_reassignment() {
+        let mut origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"parent","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue","trigger":"assignment","humanAssignmentId":"issue-1"});
+        let scope = issue_coordination_scope(&origin).unwrap();
+        origin["coordinationAssignmentId"] =
+            json!(formal_coordination_assignment(&origin).unwrap());
+        origin["trigger"] = json!("mention");
+        origin["triggerCommentId"] = json!("comment");
+        origin["humanAssignmentId"] = json!("mention:comment");
+        assert_eq!(issue_coordination_scope(&origin), Some(scope));
+        let mut actor = RuntimeTaskLink::new_pending("parent".into(), "".into(), "Issue".into());
+        actor.runtime_handle = json!({"origin":origin,"standInRoleConsumedResults":["consumed"]});
+        let mut issue = json!({"assignee_user_id":7,"metadata":{"assignment_history":[{}]}});
+        assert!(validate_coordination_assignment(&actor, &issue).is_ok());
+        issue["metadata"]["assignment_history"] = json!([{}, {}]);
+        assert!(validate_coordination_assignment(&actor, &issue).is_err());
+        assert!(result_was_consumed(&actor, &json!({}), &json!("consumed")));
+        assert!(!result_was_consumed(
+            &actor,
+            &json!({"resultConsumedReceipt":"old"}),
+            &json!("new")
+        ));
+    }
+
+    #[test]
+    fn activation_reconciles_a_concurrent_acceptance_but_rejects_a_replacement() {
+        let plan = json!({"scope":{"userId":7},"triggerTaskId":"build","triggerRoot":"build-root","triggerAttempt":0});
+        let pending = json!({"attempt":0,"pendingPreparedCoordination":{"baseAttempt":0,"intent":{"message":"test","preparedCoordination":plan}}});
+        let mut activation = plan.clone();
+        activation["receipt"] = json!("verified-result");
+        let mut running = json!({"attempt":1,"preparedCoordination":plan,"taskAddress":{"deviceId":"mac"},"dependencyEvidence":[{"taskId":"build","attempt":0}]});
+        running["preparedCoordination"]["activatedReceipt"] = activation["receipt"].clone();
+        assert!(!reconcile_activation(&pending, &pending, 1, &activation).unwrap());
+        assert!(reconcile_activation(&pending, &running, 1, &activation).unwrap());
+        let mut replacement = pending.clone();
+        replacement["pendingPreparedCoordination"]["intent"]["message"] = json!("different test");
+        assert!(reconcile_activation(&pending, &replacement, 1, &activation).is_err());
+        activation["receipt"] = json!("different-result");
+        assert!(reconcile_activation(&pending, &running, 1, &activation).is_err());
     }
 }
