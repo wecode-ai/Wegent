@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, expect, test, vi } from 'vitest'
+import { readProjectChatMessages } from '../../e2e/desktop/modules/project-chat-snapshot.mjs'
 import { createDesktopScenario } from '../../e2e/desktop/scenarios/issue-notification-read.scenario.mjs'
 import { createBarrier } from '../test/async-barrier'
 
@@ -8,7 +9,14 @@ const close = `${active} [data-testid="cloud-todo-detail-close"]`
 const detail = `${active} [data-testid="collaboration-issue-detail"]`
 const badge = '[data-testid="wework-notifications-unread"]'
 
-afterEach(() => vi.unstubAllGlobals())
+vi.mock('../../e2e/desktop/modules/project-chat-snapshot.mjs', () => ({
+  readProjectChatMessages: vi.fn(),
+}))
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.resetAllMocks()
+})
 
 async function fixture(closeError?: Error) {
   const notices: { id: string; item_id: string; read_at: string | null }[] = []
@@ -21,12 +29,28 @@ async function fixture(closeError?: Error) {
   let currentIssue = ''
   let replyDraft = ''
   let projectAccessRevoked = false
+  let longIssueId = ''
+  let progressIssueId = ''
+  let progressExpanded = false
+  const progressMessages: { messageId: string; sequenceNumber: number }[] = []
   const commentSequences: number[] = []
   const unfoldedComments = new Set<string>()
   const closed: string[] = []
   const entered = [createBarrier(), createBarrier()]
   const ready = [createBarrier(), createBarrier()]
   const unread = () => notices.filter(item => !item.read_at).length
+  const executeDatabase = async (_statement: string, parameters: string[]) => {
+    const [messageId, , , issueId] = parameters
+    progressIssueId = issueId
+    const entry = items.get(issueId)!
+    entry.is_unread = true
+    progressMessages.push({ messageId, sequenceNumber: commentCount + progressMessages.length + 1 })
+  }
+  vi.mocked(readProjectChatMessages).mockImplementation(async (_, issueId) => {
+    expect(issueId).toBe(progressIssueId)
+    return progressMessages
+  })
+
   const readIssue = (id: string) => {
     currentIssue = id
     notices.filter(item => item.item_id === id).forEach(item => (item.read_at = 'read'))
@@ -59,6 +83,7 @@ async function fixture(closeError?: Error) {
         value = { user_id: 1, role: 'Developer' }
       } else if (path.endsWith('/activity-comments')) {
         const issueId = path.split('/').at(-2)!
+        longIssueId = issueId
         const seq = ++commentCount
         commentSequences.push(seq)
         const entry = items.get(issueId)
@@ -71,7 +96,7 @@ async function fixture(closeError?: Error) {
         value = record
       } else if (path.startsWith('/api/v1/loop-items/')) {
         const id = path.split('/').at(-1)!
-        if (projectAccessRevoked && id === 'issue-4') {
+        if (projectAccessRevoked) {
           return Response.json({ detail: 'Issue not found' }, { status: 404 })
         }
         value = items.get(id) ?? { id, is_unread: false, activity_read_sequence: 0 }
@@ -99,6 +124,7 @@ async function fixture(closeError?: Error) {
         return undefined
       }
       if (action === 'getElementCount') {
+        if (selector.includes('data-activity-sequence=')) return progressExpanded ? 1 : 0
         const messageMatch = selector.match(/cloud-task-activity-message-([^"]+)/)
         if (messageMatch) return unfoldedComments.has(messageMatch[1]) ? 1 : 0
         if (selector.includes('issue-discussion-mark-read')) {
@@ -128,22 +154,33 @@ async function fixture(closeError?: Error) {
           entry.is_unread = false
           entry.activity_read_sequence = commentCount
         }
+      } else if (
+        action === 'clickWhenEnabled' &&
+        selector.includes('issue-agent-progress-trigger')
+      ) {
+        progressExpanded = true
+      } else if (action === 'scrollIntoViewAsUser' && progressExpanded) {
+        const entry = items.get(progressIssueId)!
+        entry.is_unread = false
+        entry.activity_read_sequence = progressMessages.at(-1)!.sequenceNumber
       } else if (selector === close) {
         // The badge has updated while the refreshed drawer control is still absent.
         if (action === 'click') throw new Error('The close control is not mounted yet')
         expect(action).toBe('clickWhenEnabled')
         if (closeError) throw closeError
         const index = closed.length
-        entered[index].release()
-        await ready[index].promise
+        if (index < entered.length) {
+          entered[index].release()
+          await ready[index].promise
+        }
         closed.push(currentIssue)
       } else if (action === 'waitFor' && selector === detail && options?.visible === false) {
         expect(closed).toContain(currentIssue)
       } else if (
         action === 'click' &&
-        selector.endsWith('[data-testid="cloud-todo-card-issue-3"]')
+        selector.endsWith(`[data-testid="cloud-todo-card-${notices[2].item_id}"]`)
       ) {
-        readIssue('issue-3')
+        readIssue(notices[2].item_id)
       } else if (action === 'waitFor' && selector === badge) {
         expect(unread()).toBe(options?.visible === false ? 0 : Number(options?.text))
       }
@@ -156,8 +193,12 @@ async function fixture(closeError?: Error) {
     awaitReadyAfter: async () => undefined,
   }
   const scenario = createDesktopScenario({ uiTimeoutMs: 1000 })
-  await scenario.prepareCloud({ backendUrl: 'http://fixture.test', authToken: 'fixture-token' })
-  return { command, control, scenario, notices, closed, entered, ready }
+  await scenario.prepareCloud({
+    backendUrl: 'http://fixture.test',
+    authToken: 'fixture-token',
+    executeDatabase,
+  })
+  return { command, control, scenario, notices, closed, entered, ready, longIssueId }
 }
 
 test('both notification entry points wait for the refreshed drawer before closing it', async () => {
@@ -176,7 +217,12 @@ test('both notification entry points wait for the refreshed drawer before closin
       state.ready[index].release()
     }
     await verification
-    expect(state.closed).toEqual(['issue-1', 'issue-2'])
+    expect(state.closed).toEqual([
+      state.notices[0].item_id,
+      state.notices[1].item_id,
+      state.longIssueId,
+      state.longIssueId,
+    ])
     expect(state.notices).toHaveLength(5)
     expect(state.notices.every(item => item.read_at === 'read')).toBe(true)
   } finally {
