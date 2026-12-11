@@ -295,7 +295,7 @@ function FullAccessConfirmDialog({
           <p className="mt-3 text-sm leading-5 text-text-secondary">
             {t(
               'workbench.command_approval_confirm_description',
-              'Codex 识别出的高危命令（例如强制删除文件）可以直接运行，可能造成不可恢复的数据丢失。'
+              '符合自动执行条件的高危命令（例如强制删除文件）可以直接运行，可能造成不可恢复的数据丢失。'
             )}
           </p>
         )}
