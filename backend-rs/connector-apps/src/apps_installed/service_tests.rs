@@ -176,6 +176,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
         serde_json::json!({"authType": "oauth2", "transport": "streamable-http"}),
     ));
     let stored = ConnectorConnection {
+        slug: app.slug.clone(),
         status: "connected".to_string(),
         external_account_name: None,
         granted_scopes: Vec::new(),
@@ -183,6 +184,7 @@ fn expired_connection_stays_visible_with_cached_tools() {
         expires_at: Some(chrono::NaiveDateTime::default()),
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
+        oauth_registration_id: Some(42),
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__list_bases".to_string(),
@@ -221,6 +223,7 @@ fn cached_tools_respect_the_current_allowlist_for_connected_and_expired_grants()
             "dingtalk",
             serde_json::json!({
                 "status": status,
+                "oauthRegistrationId": 42,
                 "toolSummaries": [
                     {"name": "dingtalk__read_doc", "rawToolName": "read_doc"},
                     {"name": "dingtalk__delete_doc", "rawToolName": "delete_doc"},
@@ -248,7 +251,8 @@ fn cached_names_are_rebuilt_from_the_app_identity_after_reload() {
             10,
             "reports__archive",
             serde_json::json!({
-                "status": status, "toolsDiscoveredAt": chrono::Utc::now().to_rfc3339(),
+                "status": status, "oauthRegistrationId": 42,
+                "toolsDiscoveredAt": chrono::Utc::now().to_rfc3339(),
                 "toolSummaries":[{"name":"reports__archive__lookup","rawToolName":"lookup","inputSchema":{"type":"object"}}]
             }),
         ));
@@ -309,12 +313,14 @@ fn live_tools_win_over_the_connection_cache() {
         serde_json::json!({"authType": "oauth2", "transport": "streamable-http"}),
     ));
     let stored = ConnectorConnection {
+        slug: app.slug.clone(),
         status: "connected".to_string(),
         external_account_name: None,
         granted_scopes: Vec::new(),
         expires_at: None,
         access_token_encrypted: String::new(),
         refresh_token_encrypted: None,
+        oauth_registration_id: Some(42),
         token_type: "bearer".to_string(),
         tool_summaries: vec![ToolSummary {
             name: "dingtalk__cached".to_string(),
@@ -390,35 +396,39 @@ fn compact_lazy_catalog_retains_refreshable_grants_but_not_unusable_grants() {
         "records",
         serde_json::json!({"authType": "oauth2", "toolLoadingMode": "lazy"}),
     ));
-    for refresh in [None, Some("encrypted-refresh")] {
+    for (refresh, registration, callable) in [
+        (None, None, false),
+        (Some("encrypted-refresh"), None, false),
+        (Some("encrypted-refresh"), Some(42), true),
+    ] {
         let stored = ConnectorConnection::from_row(&app_row(
             15,
             "records",
-            serde_json::json!({"status": "expired", "refreshTokenEncrypted": refresh}),
+            serde_json::json!({
+                "status": "expired", "refreshTokenEncrypted": refresh,
+                "oauthRegistrationId": registration,
+            }),
         ));
         let item = installed_app_projection(&app, Some(&stored), None, true).unwrap();
-        assert_eq!(item.callable, refresh.is_some());
+        assert_eq!(item.callable, callable);
         assert!(item.tool_summaries.is_empty());
     }
 }
 
 #[tokio::test]
-async fn app_connected_looks_up_the_stored_authorization() {
+async fn connected_apps_batches_authorization_reads() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    let none = app_row(1, "a", serde_json::json!({"authType": "none"}));
-    let oauth = app_row(2, "b", serde_json::json!({"authType": "oauth2"}));
-    assert!(app_connected(&mysql, &row_to_app(&none), 83).await.unwrap());
-    // The capture returns no connection row, so the OAuth app is not
-    // connected.
-    assert!(
-        !app_connected(&mysql, &row_to_app(&oauth), 83)
-            .await
-            .unwrap()
-    );
-    // Only the authorized app needs a stored connection lookup.
+    let apps = [
+        row_to_app(&app_row(1, "a", serde_json::json!({"authType": "none"}))),
+        row_to_app(&app_row(2, "b", serde_json::json!({"authType": "oauth2"}))),
+        row_to_app(&app_row(3, "c", serde_json::json!({"authType": "oauth2"}))),
+    ];
+    let connected = connected_apps(&mysql, &apps, &user()).await.unwrap();
+    assert_eq!(connected.len(), 1);
+    assert_eq!(connected[0].slug, "a");
     assert_eq!(mysql.queries().len(), 1);
     assert!(mysql.queries()[0].sql.contains("ConnectorConnection"));
-    assert_eq!(mysql.queries()[0].args, 2);
+    assert_eq!(mysql.queries()[0].args, 3);
 }
 
 #[tokio::test]

@@ -58,12 +58,16 @@
   background: transparent;
 }
 
-.issue-conversation-drawers-embedded .issue-drawer-viewport {
+.issue-conversation-drawers-embedded .issue-drawer-viewport,
+.issue-conversation-drawers-embedded
+  .issue-drawer-viewport:has(.task-detail-workspace-panel-shell.is-expanded) {
   --issue-drawer-width: 100cqw;
 }
 
 .issue-conversation-drawers-embedded:has([data-has-conversation="true"])
-  .issue-drawer-viewport {
+  .issue-drawer-viewport,
+.issue-conversation-drawers-embedded:has([data-has-conversation="true"])
+  .issue-drawer-viewport:has(.task-detail-workspace-panel-shell.is-expanded) {
   --issue-drawer-width: calc((100cqw - var(--issue-drawer-gap)) / 2);
 }
 
@@ -126,14 +130,25 @@
 }
 
 @container issue-workspace (max-width: 1023px) {
-  .issue-drawer-viewport {
+  .issue-conversation-drawers-backdrop:not(.issue-conversation-drawers-embedded)
+    .issue-drawer-viewport {
     --issue-drawer-width: min(560px, 100cqw);
     left: auto;
     width: var(--issue-drawer-width);
   }
 
-  .issue-drawer-viewport:has(.task-detail-workspace-panel-shell.is-expanded) {
+  .issue-conversation-drawers-backdrop:not(.issue-conversation-drawers-embedded)
+    .issue-drawer-viewport:has(.task-detail-workspace-panel-shell.is-expanded) {
     --issue-drawer-width: min(640px, 100cqw);
+  }
+}
+
+@container issue-workspace (max-width: 719px) {
+  .issue-conversation-drawers-embedded:has([data-has-conversation="true"])
+    .issue-drawer-viewport,
+  .issue-conversation-drawers-embedded:has([data-has-conversation="true"])
+    .issue-drawer-viewport:has(.task-detail-workspace-panel-shell.is-expanded) {
+    --issue-drawer-width: 100cqw;
   }
 }
 

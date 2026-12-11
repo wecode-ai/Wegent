@@ -23,13 +23,13 @@ type CompactPanel = { open: boolean; toggle(): void }
 type ProgressSegment = { count: number; state: 'approval' | 'active' | 'idle' | 'done' }
 
 function ExecutionProgress({ segments }: { segments: readonly ProgressSegment[] }) {
+  const activeSegments = segments.filter(segment => segment.count > 0)
+  if (activeSegments.length <= 1) return null
   return (
     <span className="desktop-issue-work-progress" aria-hidden="true">
-      {segments
-        .filter(segment => segment.count > 0)
-        .map(segment => (
-          <i key={segment.state} data-state={segment.state} style={{ flexGrow: segment.count }} />
-        ))}
+      {activeSegments.map(segment => (
+        <i key={segment.state} data-state={segment.state} style={{ flexGrow: segment.count }} />
+      ))}
     </span>
   )
 }
@@ -86,6 +86,9 @@ function ExecutionListSection({
           {progress ? <ExecutionProgress segments={progress} /> : null}
           <ChevronRight aria-hidden="true" size={12} />
         </ControlButton>
+        {compact.open && actions ? (
+          <div className="desktop-issue-work-inline-actions">{actions}</div>
+        ) : null}
         <div
           id={id}
           role="region"
@@ -96,9 +99,6 @@ function ExecutionListSection({
         >
           {compact.open ? (
             <>
-              {actions ? (
-                <div className="task-detail-workspace-section-actions">{actions}</div>
-              ) : null}
               {children(expanded)}
               {canExpand ? (
                 <ControlButton
@@ -262,7 +262,9 @@ export function IssueLinkedTasks({
       compact={compact}
       title={
         childOnly
-          ? translate('todo.sub_issues', '子 Issue')
+          ? compact
+            ? translate('todo.sub_issues_short', '子 Issue')
+            : translate('todo.sub_issues', '子 Issue')
           : compact && !showCurrentTaskOnly
             ? translate('todo.my_tasks', '我的任务')
             : showCurrentTaskOnly
@@ -272,7 +274,7 @@ export function IssueLinkedTasks({
       count={tasks.length + childItems.length}
       countLabel={childOnly && progress ? progress.done + '/' + childItems.length : undefined}
       progress={
-        progress && (childOnly || tasks.length > 1)
+        progress && ((childOnly && childItems.length > 0) || tasks.length > 1)
           ? (['approval', 'active', 'idle', 'done'] as const).map(state => ({
               state,
               count: progress[state],
@@ -293,7 +295,7 @@ export function IssueLinkedTasks({
                 variant="unstyled"
                 ref={createTaskRef}
                 type="button"
-                data-testid={childOnly ? 'issue-hierarchy-add-child' : 'cloud-todo-create-task'}
+                data-testid={childOnly ? 'issue-children-add-child' : 'cloud-todo-create-task'}
                 onClick={() => onCreateTask()}
                 className="task-detail-workspace-ghost-action"
               >

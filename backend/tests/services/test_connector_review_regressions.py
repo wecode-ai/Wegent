@@ -12,8 +12,10 @@ import pytest
 from fastapi import HTTPException
 
 from app.core.cache import cache_manager
+from app.core.config import settings
 from app.models.kind import Kind
 from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
+from app.services import connector_oauth_registrations as registrations
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService, _authorization_url
@@ -25,6 +27,8 @@ RESOURCE = "https://review.example.test/mcp"
 
 
 def connect(db, user, *, token="account-a", expired=False):
+    app = connector_app_service.get_app_by_slug(db, SLUG)
+    registration = registrations.compatible_client(db, app, "fixture")
     return connector_connection_service.save_oauth_connection(
         db,
         slug=SLUG,
@@ -39,22 +43,36 @@ def connect(db, user, *, token="account-a", expired=False):
             if expired
             else None
         ),
+        oauth_registration_id=registration["registration_id"],
     )
 
 
 @pytest.fixture
 def app(test_db, test_admin_user):
-    return connector_app_service.create_app(
+    app = connector_app_service.create_app(
         test_db,
         ConnectorAppWrite(
             slug=SLUG, name="Review", auth_type="oauth2", mcp_url=RESOURCE
         ),
         test_admin_user,
     )
+    registrations.save_registration(
+        test_db,
+        app,
+        "fixture",
+        {
+            "client_id": "review-client",
+            "resource": RESOURCE,
+            "token_endpoint": "https://review.example.test/token",
+            "redirect_uri": settings.CONNECTOR_OAUTH_REDIRECT_URI,
+        },
+    )
+    test_db.commit()
+    return app
 
 
 @pytest.fixture
-def oauth_session(app, monkeypatch):
+def oauth_session(app, test_db, monkeypatch):
     sessions = {}
 
     async def get(key):
@@ -86,9 +104,11 @@ def oauth_session(app, monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        ConnectorOAuthService,
-        "_dynamic_client",
-        AsyncMock(return_value={"client_id": "review-client"}),
+        registrations,
+        "dynamic_client",
+        AsyncMock(
+            return_value=registrations.compatible_client(test_db, app, "fixture")
+        ),
     )
     monkeypatch.setattr(ConnectorOAuthService, "_cache_authorized_tools", AsyncMock())
     return sessions
@@ -206,14 +226,6 @@ async def test_protocol_or_configuration_errors_preserve_the_refresh_grant(
     app, test_db, test_user, monkeypatch, response
 ):
     connection = connect(test_db, test_user, expired=True)
-    monkeypatch.setattr(
-        ConnectorOAuthService,
-        "_stored_dynamic_client",
-        lambda _app: {
-            "token_endpoint": "https://review.example.test/token",
-            "client_id": "review-client",
-        },
-    )
 
     async def send(_client, request, **kwargs):
         response.request = request
@@ -234,17 +246,25 @@ async def test_protocol_or_configuration_errors_preserve_the_refresh_grant(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mutation", ["delete", "replace", "disable", "resource"])
+@pytest.mark.parametrize(
+    "mutation", ["delete", "replace", "disable", "resource", "disconnect"]
+)
 async def test_callback_cannot_authorize_a_removed_or_changed_app(
     app, test_db, test_user, test_admin_user, monkeypatch, oauth_session, mutation
 ):
+    if mutation == "disconnect":
+        connect(test_db, test_user)
     session = await ConnectorOAuthService.create_session(
         test_db, slug=SLUG, user_id=test_user.id
     )
     state = parse_qs(urlsplit(session.authorize_url).query)["state"][0]
 
     async def exchange(**kwargs):
-        if mutation in {"delete", "replace"}:
+        if mutation == "disconnect":
+            assert connector_connection_service.disconnect(
+                test_db, slug=SLUG, user_id=test_user.id
+            )
+        elif mutation in {"delete", "replace"}:
             connector_app_service.delete_app(test_db, app)
             if mutation == "replace":
                 connector_app_service.create_app(

@@ -64,11 +64,13 @@ async def list_apps(
     start = _parse_cursor(cursor)
     page = apps[start : start + limit]
     tools_by_app = await _tool_summaries_by_app(db, user)
+    user_views = connector_app_service.user_responses(db, user, page)
     data = []
-    for app in page:
-        user_view = connector_app_service.user_response(db, app, user)
+    for app, user_view in zip(page, user_views):
         connected = user_view.connection.status == "connected"
-        callable_app = bool(tools_by_app.get(_app_id(app)))
+        callable_app = bool(tools_by_app.get(_app_id(app))) and (
+            connected or user_view.can_refresh
+        )
         data.append(
             ConnectorAppListItem(
                 id=_app_id(app),

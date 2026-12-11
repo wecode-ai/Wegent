@@ -12,9 +12,14 @@ export function sampleNativeProcess(pid, seconds, directory, name) {
   assert.ok(Number.isSafeInteger(pid) && pid > 0, 'Native sampling requires an owned PID')
   assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 30)
   assert.ok(
-    ['renderer-single', 'renderer-foreground', 'executor-pending', 'renderer-pending'].includes(
-      name
-    )
+    [
+      'renderer-single',
+      'renderer-foreground',
+      'executor-pending',
+      'renderer-pending',
+      'renderer-idle-exceeded',
+      'executor-idle-exceeded',
+    ].includes(name)
   )
   let markReady
   const ready = new Promise(resolve => (markReady = resolve))
@@ -35,7 +40,7 @@ export function sampleNativeProcess(pid, seconds, directory, name) {
             killed: error.killed,
             signal: error.signal,
           })
-        resolve()
+        resolve(!error)
       }
     )
     let output = ''
@@ -51,8 +56,8 @@ export function sampleNativeProcess(pid, seconds, directory, name) {
       if (!settled) child.kill('SIGINT')
       return completed
     },
-    cancel: () => {
-      if (!settled) child.kill('SIGTERM')
+    cancel: (signal = 'SIGTERM') => {
+      if (!settled) child.kill(signal)
     },
   }
 }
@@ -358,6 +363,9 @@ export async function archiveRendererAssets(report, { appBinary, userDataDirecto
   for (const node of report.cpuProfile?.nodes ?? []) include(node.callFrame?.asset)
   for (const node of report.allocations?.nodes ?? []) include(node.callFrame?.asset)
   for (const event of report.traceEvents ?? []) include(event.bundle)
+  for (const frames of Object.values(report.concurrentLongFrames ?? {})) {
+    for (const frame of frames) for (const script of frame.scripts ?? []) include(script.source)
+  }
   const destination = join(directory, 'renderer-assets')
   await mkdir(join(destination, 'assets'), { recursive: true, mode: 0o700 })
   const files = []

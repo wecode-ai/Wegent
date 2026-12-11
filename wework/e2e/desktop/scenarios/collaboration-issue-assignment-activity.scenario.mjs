@@ -14,6 +14,7 @@ import { createLocalCollaborationProject, reloadMainWindow } from '../modules/wo
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { openIssueSection } from '../modules/issue-linked-tasks.mjs'
+import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT_NAME = '负责人分配动态验收'
@@ -198,6 +199,52 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     } finally {
       await control.command('setMainWindowSize', 'body', { value: previousSize })
     }
+  }
+
+  async function verifyScheduleDatePersistence(control) {
+    const trigger = scoped('[data-testid="cloud-todo-detail-start-date-trigger"]')
+    const startInput = '[data-testid="cloud-todo-detail-start-date"]'
+    const dueInput = '[data-testid="cloud-todo-detail-due-date"]'
+    const clearButton = '[data-testid="cloud-todo-detail-start-date-clear"]'
+    const readSchedule = async () => {
+      const current = await request(`/api/v1/loop-items/${issue.id}`)
+      return [current.start_at ? current.start_at.slice(0, 10) : null, current.due_at ? current.due_at.slice(0, 10) : null]
+    }
+    await control.command('clickWhenEnabled', trigger, { timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', startInput, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', dueInput, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('fill', startInput, { value: '2026-12-15' })
+    await control.command('fill', dueInput, { value: '2026-12-20' })
+    await waitForBoardValue(
+      readSchedule,
+      ['2026-12-15', '2026-12-20'],
+      'Date range input must persist both start_at and due_at to backend',
+      uiTimeoutMs
+    )
+    // Clearing mid-edit without committing must restore the saved value instead of saving empty.
+    await control.command('focusMainWindow', 'body')
+    await control.command('fill', dueInput, { value: '' })
+    await control.command('focus', startInput)
+    await waitForBoardValue(
+      () => control.command('getValue', dueInput),
+      '2026-12-20',
+      'Blurring a transiently emptied date field must restore the persisted date',
+      uiTimeoutMs
+    )
+    assert.deepEqual(
+      await readSchedule(),
+      ['2026-12-15', '2026-12-20'],
+      'Transiently clearing a date input mid-edit must not clear the persisted backend date'
+    )
+    // Explicit clear action must clear both persisted dates.
+    await control.command('clickWhenEnabled', clearButton, { timeoutMs: uiTimeoutMs })
+    await waitForBoardValue(
+      readSchedule,
+      [null, null],
+      'Explicit clear must persist cleared start_at and due_at to backend',
+      uiTimeoutMs
+    )
+    await control.command('press', startInput, { key: 'Escape' })
   }
 
   async function verifyLocalProject(control) {
@@ -391,6 +438,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       assert.equal(String(persisted.assignee_user_id), String(owner.id))
       assert.deepEqual(await request(`/api/v1/loop-items/${issue.id}/tasks`), [])
       await captureScreenshot(control, 'assignment-activity-01-cloud-persisted.png', CONTENT)
+      await verifyScheduleDatePersistence(control)
       await verifyCommentTypingKeepsReadingPosition(control)
       await verifyIssueIdCopy(control, issue.id)
       await verifyIssueWebLink(control, { request, project, issue })

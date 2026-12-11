@@ -154,7 +154,6 @@ pub async fn execution_apps(
         if !service::is_visible(&config, &user) {
             continue;
         }
-        let available = service::app_connected(mysql, &config, user_id).await?;
         if config.auth_type == "oauth2" && !unmatched.is_empty() {
             let endpoint = mcp_endpoint_key(&config.mcp_url);
             // Match the authorization lookup's byte ordering, independent of SQL collation.
@@ -176,7 +175,7 @@ pub async fn execution_apps(
         apps.push(ExecutionApp {
             config,
             keywords,
-            available,
+            available: false,
             provider_slug: None,
         });
     }
@@ -184,6 +183,11 @@ pub async fn execution_apps(
         if db::load_connector_app(mysql, slug, true).await?.is_none() {
             apps[index].provider_slug = Some(slug);
         }
+    }
+    let available =
+        service::available_app_ids(mysql, apps.iter().map(|app| &app.config), user_id).await?;
+    for app in &mut apps {
+        app.available = available.contains(&app.config.id);
     }
     Ok(ExecutionApps::Visible(apps))
 }

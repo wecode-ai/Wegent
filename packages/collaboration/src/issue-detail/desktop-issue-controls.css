@@ -83,6 +83,7 @@
 .desktop-issue-facepile > span {
   width: 16px;
   height: 16px;
+  border-radius: 50%;
   box-shadow: 0 0 0 1.5px rgb(var(--color-bg-base));
 }
 
@@ -125,9 +126,13 @@
   }
 
   .desktop-issue-detail .desktop-issue-primary-chips,
-  .desktop-issue-detail .task-detail-expanded-properties:has([aria-expanded='true']),
+  .desktop-issue-detail .desktop-issue-more-properties-panel,
   .desktop-issue-detail .task-detail-state-metrics {
     grid-column: 1 / -1;
+  }
+
+  .desktop-issue-detail .desktop-issue-more-properties-panel {
+    order: 4;
   }
 
   .desktop-issue-detail .desktop-issue-primary-chips {

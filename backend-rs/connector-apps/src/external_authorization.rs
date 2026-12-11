@@ -5,10 +5,13 @@
 //! Stored authorization for the external Connector App API.
 
 use brz_http_server::StatusCode;
-use brz_mysql::{Mysql, MysqlError};
+use brz_mysql::{Mysql, MysqlError, MysqlResult};
 use serde::Serialize;
 
-use crate::apps_installed::{db, service};
+use crate::apps_installed::{
+    connection::{self, ConnectorConnection},
+    db, service,
+};
 use crate::http_compat::FastApiError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -39,7 +42,7 @@ pub async fn lookup<M: Mysql>(
     let status = match app.auth_type.as_str() {
         "none" => AuthorizationStatus::NotRequired,
         "oauth2" => {
-            if service::app_connected(mysql, &app, user_id)
+            if has_current_grant(mysql, &app, user_id)
                 .await
                 .map_err(lookup_failed)?
             {
@@ -56,6 +59,28 @@ pub async fn lookup<M: Mysql>(
         }
     };
     Ok((app.id, status))
+}
+
+pub(crate) async fn has_current_grant<M: Mysql>(
+    mysql: &M,
+    app: &service::ConnectorApp,
+    user_id: i64,
+) -> MysqlResult<bool> {
+    let row = db::find_connector_connection(mysql, &app.slug, user_id).await?;
+    let grant = row.as_ref().map(ConnectorConnection::from_row);
+    if !connection::is_usable(grant.as_ref()) {
+        return Ok(false);
+    }
+    if app.slug == "github" {
+        return Ok(true);
+    }
+    let Some(id) = grant.and_then(|grant| grant.oauth_registration_id) else {
+        return Ok(false);
+    };
+    Ok(db::oauth_registration_owners(mysql, vec![id])
+        .await?
+        .into_iter()
+        .any(|owner| owner.app_id == app.id))
 }
 
 fn lookup_failed(error: MysqlError) -> FastApiError {

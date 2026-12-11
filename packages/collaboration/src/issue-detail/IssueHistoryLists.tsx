@@ -41,16 +41,20 @@ export function IssueStatusActivity({
   index,
   labels,
   memberName,
+  dateGroup,
 }: Pick<
   ComponentProps<typeof IssueStatusHistoryList>,
   "labels" | "memberName"
 > & {
   entry: IssueStatusHistoryEntry;
   index: number;
+  dateGroup?: "same" | "new";
 }) {
   return (
     <div
       data-testid={`cloud-task-status-event-${index}`}
+      data-history-same-day={dateGroup === "same" ? "true" : undefined}
+      data-history-new-day={dateGroup === "new" ? "true" : undefined}
       className="task-detail-timeline-system-event"
     >
       <span className="task-detail-timeline-marker" aria-hidden="true" />
@@ -102,7 +106,10 @@ export function IssueAssignmentHistoryList({
               : labels.agent))
         : (entry.to_name ?? memberName(Number(entry.to_id)));
     return (
-      <div key={`${entry.at}-${index}`} className="rounded-md px-1.5 py-1.5">
+      <div
+        key={`${entry.at}-${index}`}
+        className="issue-assignment-history-entry rounded-md px-1.5 py-1.5"
+      >
         <div className="issue-assignment-history-route flex items-center gap-1.5 text-xs text-text-primary">
           <span className="truncate font-medium">
             {byName ?? `#${entry.by_user_id}`}
@@ -113,7 +120,11 @@ export function IssueAssignmentHistoryList({
           <span className="truncate">{toName ?? labels.unassigned}</span>
         </div>
         <p className="mt-0.5 text-xs text-text-secondary">
-          {labels.actions[entry.redeliver ? "redeliver" : entry.action]} ·{" "}
+          {labels.actions[entry.redeliver ? "redeliver" : entry.action]}
+          <span className="issue-history-time-separator" aria-hidden="true">
+            {" "}
+            ·{" "}
+          </span>
           <IssueHistoryTimestamp at={entry.at} />
         </p>
       </div>
@@ -178,7 +189,11 @@ export function IssueStatusHistoryList({
           )}
         </div>
         <p className="mt-0.5 text-xs text-text-secondary">
-          {isAccept ? labels.accept : labels.action(entry.trigger)} ·{" "}
+          {isAccept ? labels.accept : labels.action(entry.trigger)}
+          <span className="issue-history-time-separator" aria-hidden="true">
+            {" "}
+            ·{" "}
+          </span>
           <IssueHistoryTimestamp at={entry.at} />
         </p>
       </div>

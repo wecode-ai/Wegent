@@ -1903,6 +1903,37 @@ export function createDesktopScenario({
           })()`).catch(error => ({ unavailable: true, error: error.name }))
           : undefined
         const idleMaintenanceEnd = await readStartupMaintenance(control, readCatalogActivity)
+        let idleFailureSamples
+        if (
+          enforceBudgets &&
+          (cpuPercent(idleStart, idleEnd) >= limits.idleCpuPercent ||
+            cpuPercent(idleStart, idleEnd, 'executorSeconds') >= limits.executorIdleCpuPercent)
+        ) {
+          // Capture the same idle presentation after the measured window.
+          // Diagnostic samples never change the recorded budget result.
+          const startedAtUnixMs = Date.now()
+          const nativeSamples = [
+            sampleNativeProcess(rendererTarget.pid, 1, resultDir, 'renderer-idle-exceeded'),
+            sampleNativeProcess(executorPid, 1, resultDir, 'executor-idle-exceeded'),
+          ]
+          try {
+            const [renderer, executor] = await withTimeout(
+              Promise.all(nativeSamples.map(sample => sample.completed)),
+              5000,
+              'Idle failure native sampling did not complete'
+            )
+            idleFailureSamples = {
+              startedAtUnixMs,
+              completedAtUnixMs: Date.now(),
+              renderer,
+              executor,
+            }
+          } catch (error) {
+            nativeSamples.forEach(sample => sample.cancel('SIGKILL'))
+            await Promise.all(nativeSamples.map(sample => sample.completed))
+            idleFailureSamples = { startedAtUnixMs, unavailable: true, error: error.name }
+          }
+        }
         if (threadTiming && !enforceBudgets) {
           // This comparison runs in the post-failure capture with the composer still focused.
           try {
@@ -2171,6 +2202,7 @@ export function createDesktopScenario({
             gcTrace: idleGcTrace?.result,
             animations: idleAnimations,
             presentation: idlePresentation,
+            failureSamples: idleFailureSamples,
           },
           singleTaskWindow: {
             start: { ...start, ...singleTaskStartMetrics },
@@ -2266,6 +2298,17 @@ export function createDesktopScenario({
         }
         await writeDiagnosticFile(join(resultDir, 'renderer-threshold-measurements.json'), report)
         reportWritten = true
+        if (concurrentCpuExceeded && report.concurrentLongFrames) {
+          try {
+            await archiveRendererAssets(report, {
+              appBinary: process.env.WEWORK_E2E_APP_BIN,
+              userDataDirectory: electronUserDataDirectory,
+              directory: resultDir,
+            })
+          } catch (error) {
+            console.warn('[renderer-profile] Long-frame asset archive unavailable:', error.name)
+          }
+        }
         console.log('[renderer-profile]', JSON.stringify(measurements))
         assert.ok(validPresentation, 'The presentation path changed during the run')
         if (recording) {

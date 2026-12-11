@@ -317,7 +317,11 @@ function ConnectedNotificationCenter({
   useDOMEvent('window', 'focus', () => {
     if (!anchor) void refresh()
   })
-  useDOMEvent('window', 'wework-notifications-changed', () => {
+  useDOMEvent('window', 'wework-notifications-changed', event => {
+    if (event instanceof CustomEvent && event.detail?.notificationsMarkedRead === 0) {
+      void feed.reloadAfterIssueRead(event.detail.issueId)
+      return
+    }
     void reload()
   })
   useDOMEvent('window', OPEN_NOTIFICATION_SETTINGS_EVENT, openSettings)

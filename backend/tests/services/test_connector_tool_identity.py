@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.schemas.connector import ConnectorAppWrite
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
+from app.services.connector_oauth_registrations import save_registration
 from app.services.connector_runtime import ConnectorRuntimeService
 from shared.utils.connector_tools import qualify_connector_tool
 
@@ -22,7 +23,7 @@ async def test_listing_cache_and_calls_do_not_alias_another_app(
 ) -> None:
     targets = TARGETS[1:] if only_target else TARGETS
     for slug, raw_name in targets:
-        connector_app_service.create_app(
+        app = connector_app_service.create_app(
             test_db,
             ConnectorAppWrite(
                 slug=slug,
@@ -32,6 +33,16 @@ async def test_listing_cache_and_calls_do_not_alias_another_app(
                 tool_allowlist=[raw_name],
             ),
             test_admin_user,
+        )
+        registration = save_registration(
+            test_db,
+            app,
+            slug,
+            {
+                "client_id": slug,
+                "resource": app.mcp_url,
+                "token_endpoint": f"{app.mcp_url}/token",
+            },
         )
         connector_connection_service.save_oauth_connection(
             test_db,
@@ -43,6 +54,7 @@ async def test_listing_cache_and_calls_do_not_alias_another_app(
             granted_scopes=[],
             external_account_name=None,
             expires_at=None,
+            oauth_registration_id=registration["registration_id"],
         )
     discoveries = []
     calls = []
