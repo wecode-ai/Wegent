@@ -168,9 +168,10 @@ class ConnectorOAuthService:
     """Create and complete OAuth sessions without exposing provider tokens."""
 
     @staticmethod
-    def _has_usable_grant(
+    def has_usable_grant(
         db: Session, app: ConnectorApp, connection: ConnectorConnection
     ) -> bool:
+        """Whether the grant can be used or renewed with its bound client."""
         if not connector_connection_service.is_usable(connection):
             return False
         if app.slug == "github":
@@ -209,7 +210,7 @@ class ConnectorOAuthService:
             if (
                 connection
                 and connection.row.is_active
-                and ConnectorOAuthService._has_usable_grant(db, app, connection)
+                and ConnectorOAuthService.has_usable_grant(db, app, connection)
             ):
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
@@ -494,7 +495,7 @@ class ConnectorOAuthService:
                 oauth_registration_id=session.get("oauth_registration_id"),
                 expected_oauth_disconnect_id=session.get("oauth_disconnect_id"),
                 preserve_usable_connection=(
-                    partial(ConnectorOAuthService._has_usable_grant, db, app)
+                    partial(ConnectorOAuthService.has_usable_grant, db, app)
                     if session.get("external") is True
                     else None
                 ),
@@ -857,7 +858,7 @@ class ConnectorOAuthService:
             # Rate limiting and other transient answers must not invalidate a
             # refresh token the user could reuse once the upstream recovers.
             code = None
-            if error.response.status_code < 500 and error.response.status_code != 429:
+            if error.response.status_code < 500:
                 try:
                     failure = error.response.json()
                     if (
@@ -869,7 +870,8 @@ class ConnectorOAuthService:
                             connection.slug, error.response, None
                         )
                         raise _UncertainRefresh()
-                    code = _refresh_rejection_code(failure)
+                    if error.response.status_code != 429:
+                        code = _refresh_rejection_code(failure)
                 except ValueError:
                     pass
             _report_refresh_response_failure(connection.slug, error.response, code)

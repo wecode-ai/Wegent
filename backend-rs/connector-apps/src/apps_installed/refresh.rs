@@ -515,9 +515,7 @@ async fn parse_token_response(
     let status = response.status();
     let metadata = TokenResponseMetadata::from_response(&response);
     let status_error = || RefreshError::Provider(format!("token endpoint answered {status}"));
-    if !status.is_success()
-        && (!status.is_client_error() || status == StatusCode::TOO_MANY_REQUESTS)
-    {
+    if !status.is_success() && !status.is_client_error() {
         exchange.failure(Some(&metadata), None, "http_status", None);
         return Err(if status.is_server_error() {
             RefreshError::ProviderUncertain(format!("token endpoint answered {status}"))
@@ -526,10 +524,24 @@ async fn parse_token_response(
         });
     }
 
-    let body = match read_token_response(response).await {
+    let body_result = if status == StatusCode::TOO_MANY_REQUESTS {
+        // Look for rotation evidence without waiting on a stalled throttle response.
+        match tokio::time::timeout(Duration::from_secs(1), read_token_response(response)).await {
+            Ok(result) => result,
+            Err(_) => Err("response_timeout"),
+        }
+    } else {
+        read_token_response(response).await
+    };
+    let body = match body_result {
         Ok(body) => body,
         Err(stage) => {
             exchange.failure(Some(&metadata), None, stage, None);
+            if status == StatusCode::TOO_MANY_REQUESTS && stage == "response_timeout" {
+                return Err(RefreshError::ProviderUncertain(format!(
+                    "token endpoint answered {status}"
+                )));
+            }
             return Err(if status.is_success() {
                 RefreshError::ProviderUncertain(stage.into())
             } else {
@@ -548,7 +560,9 @@ async fn parse_token_response(
             "OAuth response contains an error and a refresh token".into(),
         ));
     }
-    if let Some(code) = rejected_grant(&body) {
+    if status != StatusCode::TOO_MANY_REQUESTS
+        && let Some(code) = rejected_grant(&body)
+    {
         exchange.failure(Some(&metadata), Some(&body), "rejected_grant", Some(code));
         return Err(RefreshError::Rejected);
     }

@@ -14,7 +14,8 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.models.user import User
-from app.schemas.connector import ConnectorAppWrite
+from app.schemas.connector import ConnectorAppUpdate, ConnectorAppWrite
+from app.services import connector_oauth_registrations as registrations
 from app.services.connector_apps import (
     CONNECTOR_CONNECT_RETRIES,
     _encrypt_json,
@@ -942,6 +943,62 @@ async def test_oauth_server_config_uses_user_token_with_identity_headers(
         "X-Wegent-Username": test_user.user_name,
         "X-Wegent-User-Id": str(test_user.id),
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("binding_valid", "expected_status"), [(False, 401), (True, 503)]
+)
+async def test_expired_oauth_credential_reports_reauthorization_only_for_stale_binding(
+    test_db: Session,
+    test_admin_user: User,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    binding_valid: bool,
+    expected_status: int,
+) -> None:
+    app = _create_app(
+        test_db, test_admin_user, slug="tickets", name="Tickets", auth_type="oauth2"
+    )
+    registration = registrations.save_registration(
+        test_db,
+        app,
+        "tickets-client",
+        {
+            "client_id": "tickets-client",
+            "resource": app.mcp_url,
+            "token_endpoint": "https://example.test/oauth/token",
+        },
+    )
+    connector_connection_service.save_oauth_connection(
+        test_db,
+        slug=app.slug,
+        user_id=test_user.id,
+        access_token="expired-access",
+        refresh_token="stored-refresh",
+        token_type="bearer",
+        granted_scopes=[],
+        external_account_name=None,
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+        - timedelta(seconds=1),
+        oauth_registration_id=registration["registration_id"],
+    )
+    if not binding_valid:
+        connector_app_service.update_app(
+            test_db, app, ConnectorAppUpdate(clear_oauth_client=True)
+        )
+    send = AsyncMock(side_effect=httpx.ConnectError("provider temporarily unavailable"))
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+
+    with pytest.raises(HTTPException) as failure:
+        await ConnectorRuntimeService._server_config(test_db, app, test_user)
+
+    assert failure.value.status_code == expected_status
+    assert send.await_count == int(binding_valid)
+    grant = connector_connection_service.get(
+        test_db, slug=app.slug, user_id=test_user.id
+    )
+    assert grant.refresh_token() == "stored-refresh"
 
 
 @pytest.mark.asyncio

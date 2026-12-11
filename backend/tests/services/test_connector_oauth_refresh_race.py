@@ -532,17 +532,22 @@ def _rate_limit_error(
 
 
 @pytest.mark.asyncio
-async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
+@pytest.mark.parametrize("rotated", [False, True])
+async def test_rate_limited_refresh_retries_only_without_rotation(
     test_db: Session,
     test_user: User,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    rotated: bool,
 ) -> None:
     """A 429 is temporary throttling, not a revoked refresh token."""
     _create_app(test_db, test_user)
     stale = _connect(test_db, test_user, access="A0", refresh="R0")
+    failure = {"error": "invalid_grant"}
+    if rotated:
+        failure["refresh_token"] = "private-rotated-token"
     responses = [
-        _rate_limit_error(429, {"error": "invalid_grant"}),
+        _rate_limit_error(429, failure),
         {
             "access_token": "A1",
             "refresh_token": "R1",
@@ -561,14 +566,21 @@ async def test_rate_limited_refresh_keeps_the_grant_for_a_successful_retry(
     assert await ConnectorOAuthService.refresh_connection(test_db, stale) is None
     throttled = _current(test_db, test_user)
     assert throttled is not None
-    assert throttled.status == "expired"
+    assert connector_connection_service.response(throttled).status == "expired"
+    assert throttled.status == ("connected" if rotated else "expired")
     assert throttled.refresh_token() == "R0"
     assert f"connector={SLUG} upstream_http_status=429" in caplog.text
     assert "upstream_request_id=upstream-429-test" in caplog.text
     assert "invalid_grant" not in caplog.text
+    assert "private-rotated-token" not in caplog.text
 
     refreshed = await ConnectorOAuthService.refresh_connection(test_db, throttled)
 
+    if rotated:
+        assert throttled.row.json["spec"]["oauthRefreshOwner"]
+        assert refreshed is None
+        assert len(responses) == 1
+        return
     assert refreshed is not None
     assert refreshed.access_token() == "A1"
     assert refreshed.refresh_token() == "R1"

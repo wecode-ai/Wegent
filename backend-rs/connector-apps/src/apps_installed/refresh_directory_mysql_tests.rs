@@ -3,6 +3,68 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::apps_installed::connection::ConnectorConnection;
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn compact_catalog_projects_stale_lazy_oauth_binding_as_expired() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let result = tokio::spawn({
+        let mysql = mysql.clone();
+        async move {
+            seed_current_grant(&mysql).await;
+            let mut app = oauth_app_at("http://127.0.0.1:1");
+            app.id = 2;
+            app.tool_loading_mode = "lazy".into();
+            mysql.execute(
+                "INSERT INTO kinds (id, user_id, kind, name, namespace, json, created_at, updated_at) \
+                 VALUES (2, 0, 'ConnectorApp', ?, 'system', \
+                 JSON_OBJECT('spec', JSON_OBJECT('authType', 'oauth2', 'oauthClientEpoch', 'old')), NOW(), NOW()), \
+                 (9002, 0, 'ConnectorOAuthRegistration', 'dcr', 'system', \
+                 JSON_OBJECT('spec', JSON_OBJECT('appId', 2, 'epoch', 'old')), NOW(), NOW())",
+                (SLUG,),
+            ).await.unwrap();
+            let apps = [app];
+            let before = service::installed_apps(&mysql, &apps, &user(), true)
+                .await
+                .unwrap();
+            assert!(before.apps[0].callable);
+            assert!(service::available_app_ids(&mysql, apps.iter(), USER_ID)
+                .await
+                .unwrap()
+                .contains(&apps[0].id));
+            assert!(crate::external_authorization::has_current_grant(&mysql, &apps[0], USER_ID)
+                .await
+                .unwrap());
+            mysql.execute(
+                "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'new') WHERE id = 2",
+                (),
+            ).await.unwrap();
+            let after = service::installed_apps(&mysql, &apps, &user(), true)
+                .await
+                .unwrap();
+            assert_eq!(after.apps[0].connection.status, "expired");
+            assert!(!after.apps[0].callable);
+            assert!(!service::available_app_ids(&mysql, apps.iter(), USER_ID)
+                .await
+                .unwrap()
+                .contains(&apps[0].id));
+            assert!(!crate::external_authorization::has_current_grant(&mysql, &apps[0], USER_ID)
+                .await
+                .unwrap());
+            let grant = db::find_connector_connection(&mysql, SLUG, USER_ID)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(ConnectorConnection::from_row(&grant).oauth_registration_id, Some(9002));
+        }
+    })
+    .await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
 
 /// Refreshing HTTP connectors caches their current inline definitions without
 /// calling an MCP endpoint or invoking a potentially mutating HTTP operation.

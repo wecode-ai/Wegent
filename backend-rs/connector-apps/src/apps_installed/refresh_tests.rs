@@ -63,7 +63,7 @@ async fn token_endpoint_invalid_client_keeps_the_grant() {
 }
 
 #[tokio::test]
-async fn token_endpoint_transient_status_returns_before_the_body() {
+async fn token_endpoint_transient_status_does_not_wait_for_a_stalled_body() {
     let redirect_target = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     redirect_target.set_nonblocking(true).unwrap();
     let redirect_location = format!(
@@ -100,7 +100,7 @@ async fn token_endpoint_transient_status_returns_before_the_body() {
         server.await.unwrap();
         let result = result.expect("refresh must return without waiting for the error body");
         let message = format!("token endpoint answered {status}");
-        if status.is_server_error() {
+        if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS {
             assert!(
                 matches!(result, Err(RefreshError::ProviderUncertain(value)) if value == message)
             );
@@ -171,7 +171,7 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
         assert!(fields.contains(&"request_id=\"retry-client-42\""));
         assert!(fields.contains(&"upstream_request_id=\"retry-42\""));
         assert!(fields.contains(&"retry_after_seconds=1"));
-        assert!(fields.contains(&"json_body_parsed=false"));
+        assert!(fields.contains(&"json_body_parsed=true"));
         assert!(!events.iter().any(|event| {
             event.contains("private")
                 || event.contains("invalid_grant")
@@ -197,6 +197,20 @@ async fn a_rate_limited_grant_is_reused_for_a_successful_retry() {
     .expect("the original grant can refresh after throttling clears");
     assert_eq!(grant.access_token, "renewed-access");
     assert_eq!(grant.refresh_token.as_deref(), Some("renewed-refresh"));
+}
+
+#[tokio::test]
+async fn a_rate_limit_response_with_rotation_has_an_uncertain_outcome() {
+    let body = r#"{"error":"rate_limited","refresh_token":"replacement"}"#;
+    let endpoint = serve_owned_response(format!(
+        "HTTP/1.1 429 Too Many Requests\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    ))
+    .await;
+    assert!(matches!(
+        request_tokens("documents", &endpoint, &[]).await,
+        Err(RefreshError::ProviderUncertain(_))
+    ));
 }
 
 /// A rejection clears exactly the grant it replaced, and only while that

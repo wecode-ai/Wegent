@@ -902,10 +902,16 @@ class ConnectorRuntimeService:
                         db, slug=app.slug, user_id=user.id
                     )
                     if current and current.can_refresh:
-                        raise HTTPException(
-                            status.HTTP_503_SERVICE_UNAVAILABLE,
-                            f"Connector '{app.slug}' token refresh is unavailable",
+                        current_app = ConnectorAppService.get_app_by_slug(
+                            db, app.slug, refresh_snapshot=True
                         )
+                        if current_app and connector_oauth_service.has_usable_grant(
+                            db, current_app, current
+                        ):
+                            raise HTTPException(
+                                status.HTTP_503_SERVICE_UNAVAILABLE,
+                                f"Connector '{app.slug}' token refresh is unavailable",
+                            )
             if (
                 not connection
                 or connector_connection_service.response(connection).status

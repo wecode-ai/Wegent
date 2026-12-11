@@ -84,9 +84,78 @@ where
         .await
 }
 
+/// Active grants for one user, fetched together for execution availability.
+pub(crate) async fn list_connector_connections<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    slugs: Vec<&str>,
+) -> MysqlResult<Vec<KindRow>> {
+    if slugs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; slugs.len()].join(",");
+    let user_id = user_id.to_string();
+    let args: Vec<_> = std::iter::once(user_id.as_str()).chain(slugs).collect();
+    mysql
+        .fetch_all(
+            format!(
+                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+             kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+             kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+             kinds.updated_at AS kinds_updated_at \
+             FROM kinds \
+             WHERE kinds.user_id = CAST(? AS SIGNED) AND kinds.kind = 'ConnectorConnection' \
+             AND kinds.namespace = 'system' AND kinds.is_active = 1 \
+             AND kinds.name IN ({placeholders}) ORDER BY kinds.id"
+            ),
+            args,
+        )
+        .await
+}
+
 #[derive(FromMysqlRow)]
 pub(crate) struct OAuthRegistration {
     pub client_encrypted: String,
+}
+
+const REGISTRATION_OWNER: &str = "registration.kind = 'ConnectorOAuthRegistration' \
+    AND registration.namespace = 'system' AND registration.user_id = 0 AND registration.is_active = 1 \
+    AND app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0 AND app.is_active = 1 \
+    AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.enabled')), 'true') = 'true' \
+    AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2' \
+    AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
+    AND JSON_EXTRACT(registration.json, '$.spec.appId') = CAST(app.id AS JSON) \
+    AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = 'STRING' \
+    AND BINARY JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = \
+        COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')";
+
+#[derive(FromMysqlRow)]
+pub(crate) struct OAuthRegistrationOwner {
+    pub registration_id: i64,
+    pub app_id: i64,
+}
+
+pub(crate) async fn oauth_registration_owners<M: Mysql>(
+    mysql: &M,
+    registration_ids: Vec<i64>,
+) -> MysqlResult<Vec<OAuthRegistrationOwner>> {
+    if registration_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = vec!["?"; registration_ids.len()].join(",");
+    mysql
+        .fetch_all(
+            format!(
+                "SELECT registration.id AS registration_id, app.id AS app_id \
+                 FROM kinds AS registration JOIN kinds AS app ON app.id = CASE \
+                    WHEN JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
+                    THEN CAST(JSON_EXTRACT(registration.json, '$.spec.appId') AS SIGNED) END \
+                 WHERE registration.id IN ({placeholders}) AND {REGISTRATION_OWNER}"
+            ),
+            registration_ids,
+        )
+        .await
 }
 
 pub(crate) async fn find_oauth_registration<M: Mysql>(
@@ -97,20 +166,11 @@ pub(crate) async fn find_oauth_registration<M: Mysql>(
 ) -> MysqlResult<Option<OAuthRegistration>> {
     mysql
         .fetch_optional(
+            format!(
             "SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.clientEncrypted')) AS CHAR CHARACTER SET utf8mb4) AS client_encrypted \
              FROM kinds AS registration JOIN kinds AS app ON app.id = ? \
-             WHERE registration.id = ? \
-             AND registration.kind = 'ConnectorOAuthRegistration' \
-             AND registration.namespace = 'system' AND registration.user_id = 0 AND registration.is_active = 1 \
-             AND app.kind = 'ConnectorApp' AND app.namespace = 'system' AND app.user_id = 0 \
-             AND app.name = ? AND app.is_active = 1 \
-             AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.enabled')), 'true') = 'true' \
-             AND JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.authType')) = 'oauth2' \
-             AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.appId')) = 'INTEGER' \
-             AND JSON_EXTRACT(registration.json, '$.spec.appId') = CAST(app.id AS JSON) \
-             AND JSON_TYPE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = 'STRING' \
-             AND BINARY JSON_UNQUOTE(JSON_EXTRACT(registration.json, '$.spec.epoch')) = \
-                 COALESCE(JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.oauthClientEpoch')), '')",
+             WHERE registration.id = ? AND app.name = ? AND {REGISTRATION_OWNER}"
+            ),
             (app_id, registration_id, slug),
         )
         .await

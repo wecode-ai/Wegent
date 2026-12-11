@@ -10,7 +10,7 @@
 //! `list_visible_apps` (enabled + role visibility), `user_response`
 //! (connection view), `_connected_apps`, and `list_tools` (MCP discovery per
 //! streamable-http app with `toolAllowlist` filtering).
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use brz_mysql::{Mysql, MysqlError, MysqlResult};
@@ -277,6 +277,51 @@ where
     // `is_usable` keeps an expired grant visible while its refresh token can
     // still renew it; discovery refreshes it before the upstream call.
     Ok(connection::is_usable(connection.as_ref()))
+}
+
+/// Resolve usable grants for task construction in at most two queries.
+pub(crate) async fn available_app_ids<'a, M: Mysql>(
+    mysql: &M,
+    apps: impl Iterator<Item = &'a ConnectorApp>,
+    user_id: i64,
+) -> MysqlResult<HashSet<i64>> {
+    let mut available = HashSet::new();
+    let mut oauth_apps = HashMap::new();
+    for app in apps {
+        if app.auth_type == "none" {
+            available.insert(app.id);
+        } else {
+            oauth_apps.insert(app.slug.as_str(), app.id);
+        }
+    }
+    if oauth_apps.is_empty() {
+        return Ok(available);
+    }
+    let mut registrations = HashMap::new();
+    let rows = db::list_connector_connections(mysql, user_id, oauth_apps.keys().copied().collect())
+        .await?;
+    for row in rows {
+        let Some(app_id) = oauth_apps.remove(row.kinds_name.as_str()) else {
+            continue;
+        };
+        let grant = ConnectorConnection::from_row(&row);
+        if !connection::is_usable(Some(&grant)) {
+            continue;
+        }
+        if grant.slug == "github" {
+            available.insert(app_id);
+        } else if let Some(id) = grant.oauth_registration_id {
+            registrations.insert(app_id, id);
+        }
+    }
+    let owners =
+        db::oauth_registration_owners(mysql, registrations.values().copied().collect()).await?;
+    for owner in owners {
+        if registrations.get(&owner.app_id) == Some(&owner.registration_id) {
+            available.insert(owner.app_id);
+        }
+    }
+    Ok(available)
 }
 
 /// `_connected_apps`: the visible apps whose connection view is `connected`.
@@ -647,7 +692,8 @@ where
     // "expired"; expired apps stay visible with their cached tool summaries
     // so users can see the integration exists and re-authorize it.
     let visible = visible_apps(apps, user);
-    let mut items = Vec::new();
+    let mut stored_apps = Vec::with_capacity(visible.len());
+    let mut registration_ids = Vec::new();
     for app in visible {
         let stored = if app.auth_type == "none" {
             None
@@ -657,6 +703,30 @@ where
                 .as_ref()
                 .map(ConnectorConnection::from_row)
         };
+        let validate_registration =
+            compact && app.tool_loading_mode == "lazy" && app.slug != "github";
+        if validate_registration {
+            registration_ids.extend(
+                stored
+                    .as_ref()
+                    .and_then(|grant| grant.oauth_registration_id),
+            );
+        }
+        stored_apps.push((app, stored, validate_registration));
+    }
+    let owners: HashMap<_, _> = db::oauth_registration_owners(mysql, registration_ids)
+        .await?
+        .into_iter()
+        .map(|owner| (owner.registration_id, owner.app_id))
+        .collect();
+    let mut items = Vec::with_capacity(stored_apps.len());
+    for (app, mut stored, validate_registration) in stored_apps {
+        if validate_registration && let Some(grant) = stored.as_mut() {
+            // Project the invalid binding as expired without changing the saved grant.
+            grant.oauth_registration_id = grant
+                .oauth_registration_id
+                .filter(|id| owners.get(id) == Some(&app.id));
+        }
         let live_tools = tools_by_app.get(app.slug.as_str()).map(Vec::as_slice);
         if let Some(item) = installed_app_projection(app, stored.as_ref(), live_tools, compact) {
             items.push(item);
