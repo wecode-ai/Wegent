@@ -53,7 +53,12 @@ type RefreshKey = (i64, String);
 /// The database's conditional writes still guard against concurrent grant changes.
 struct RefreshLock {
     key: RefreshKey,
-    mutex: tokio::sync::Mutex<()>,
+    mutex: tokio::sync::Mutex<Option<PendingRefresh>>,
+}
+
+struct PendingRefresh {
+    completed_at: Instant,
+    refresh_token_encrypted: String,
 }
 
 fn refresh_locks() -> &'static Mutex<HashMap<RefreshKey, Weak<RefreshLock>>> {
@@ -70,7 +75,7 @@ impl RefreshLock {
         }
         let lock = Arc::new(Self {
             key: key.clone(),
-            mutex: tokio::sync::Mutex::new(()),
+            mutex: tokio::sync::Mutex::new(None),
         });
         locks.insert(key, Arc::downgrade(&lock));
         lock
@@ -248,8 +253,9 @@ pub(crate) async fn refresh_with<M>(
 where
     M: Mysql,
 {
+    let started_at = Instant::now();
     let lock = RefreshLock::for_grant(user_id, &app.slug);
-    let _guard = lock.mutex.lock().await;
+    let mut pending = lock.mutex.lock().await;
     // Re-read after waiting: another request may have refreshed or revoked the
     // grant. Never exchange a credential again just because the caller saw it expire.
     let row = load_refresh_row(mysql, app, user_id).await?;
@@ -264,13 +270,6 @@ where
         "expired" if connection::has_oauth_client(&previous) => {}
         _ => return Err(RefreshError::Unavailable),
     }
-    let refresh_token = previous.refresh_token().ok_or_else(|| {
-        if previous.refresh_token_encrypted.is_some() {
-            RefreshError::Crypto(CryptoError::Unreadable)
-        } else {
-            RefreshError::Unavailable
-        }
-    })?;
     // The stored ciphertext identifies the credential this attempt replaces.
     // Every write below is conditional on it, so a slower request cannot
     // overwrite a grant that another request (or a disconnect) already
@@ -279,6 +278,16 @@ where
         .refresh_token_encrypted
         .as_deref()
         .ok_or(RefreshError::Unavailable)?;
+    // Only callers already queued during a wait share its result. Always
+    // check the current grant first; a later caller can try again.
+    if pending.as_ref().is_some_and(|wait| {
+        started_at <= wait.completed_at && expected == wait.refresh_token_encrypted
+    }) {
+        return Err(lease::in_progress());
+    }
+    let refresh_token = previous
+        .refresh_token()
+        .ok_or(RefreshError::Crypto(CryptoError::Unreadable))?;
     let (request, registration) = token_request(mysql, app, &previous, config).await?;
     let owner = if app.slug == GITHUB_SLUG {
         None
@@ -289,7 +298,16 @@ where
         {
             lease::Claim::Acquired(owner) => Some(owner),
             lease::Claim::Expired => return Err(RefreshError::Rejected),
-            lease::Claim::Pending => return lease::wait_for_refresh(mysql, app, user_id).await,
+            lease::Claim::Pending => {
+                if let Some(outcome) = lease::wait_for_refresh(mysql, app, user_id).await? {
+                    return Ok(outcome);
+                }
+                *pending = Some(PendingRefresh {
+                    completed_at: Instant::now(),
+                    refresh_token_encrypted: expected.to_owned(),
+                });
+                return Err(lease::in_progress());
+            }
         }
     };
     let form = request.form(&refresh_token);

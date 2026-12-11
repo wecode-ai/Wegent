@@ -70,21 +70,23 @@ pub(super) async fn wait_for_refresh<M: Mysql>(
     mysql: &M,
     app: &ConnectorApp,
     user_id: i64,
-) -> Result<RefreshOutcome, RefreshError> {
+) -> Result<Option<RefreshOutcome>, RefreshError> {
     for delay in [150, 300, 550] {
         tokio::time::sleep(Duration::from_millis(delay)).await;
         let current = reload(mysql, app, user_id).await?;
         if connection::response(Some(&current)).status == "connected" {
-            return Ok(RefreshOutcome {
+            return Ok(Some(RefreshOutcome {
                 connection: current,
                 disposition: RefreshDisposition::Reused,
-            });
+            }));
         }
         if current.refresh_token_encrypted.is_none() {
             return Err(RefreshError::Unavailable);
         }
     }
-    Err(RefreshError::Provider(
-        "connector refresh already in progress".into(),
-    ))
+    Ok(None)
+}
+
+pub(super) fn in_progress() -> RefreshError {
+    RefreshError::Provider("connector refresh already in progress".into())
 }

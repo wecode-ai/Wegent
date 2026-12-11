@@ -166,6 +166,57 @@ async fn concurrent_refreshes_share_the_current_grant() {
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn queued_refreshes_share_one_wait_for_a_remote_lease() {
+    const QUEUED_USER_ID: i64 = USER_ID + 1;
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let worker = mysql.clone();
+    let result = tokio::spawn(async move {
+        seed_current_grant(&worker).await;
+        expire_refresh_fixture(&worker).await;
+        let mut app = oauth_app();
+        app.id = 9001;
+        bind_registration(&worker, &app, "http://127.0.0.1:1/token").await;
+        worker
+            .execute(
+                "UPDATE kinds SET user_id = ?, json = JSON_SET(json, '$.spec.oauthRefreshOwner', 'remote',
+                 '$.spec.oauthRefreshDeadline', UNIX_TIMESTAMP() + 90) WHERE kind = 'ConnectorConnection'",
+                (QUEUED_USER_ID,),
+            )
+            .await
+            .unwrap();
+        let mut callers = tokio::task::JoinSet::new();
+        for _ in 0..12 {
+            let (worker, app) = (worker.clone(), app.clone());
+            callers.spawn(async move {
+                let config = refresh::OAuthConfig::from_env();
+                refresh::refresh_with(&worker, &app, QUEUED_USER_ID, &config).await
+            });
+        }
+        let outcomes = tokio::time::timeout(std::time::Duration::from_secs(4), callers.join_all())
+            .await
+            .expect("queued callers should share one bounded wait");
+        for outcome in outcomes {
+            assert!(matches!(
+                outcome,
+                Err(refresh::RefreshError::Provider(ref message))
+                    if message == "connector refresh already in progress"
+            ));
+        }
+        let row = db::find_connector_connection(&worker, SLUG, QUEUED_USER_ID)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.kinds_json.0.to_value()["spec"]["oauthRefreshOwner"], "remote");
+    })
+    .await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
 async fn registration_lookup_requires_typed_owner_and_exact_epoch() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));
