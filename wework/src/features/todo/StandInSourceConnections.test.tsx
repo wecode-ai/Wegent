@@ -577,3 +577,47 @@ test('remote sync stops within the overall wall-clock timeout even when readines
     unsubscribe()
   }
 })
+
+test('remote sync enforces its deadline with a monotonic clock even if wall-clock time jumps backward', async () => {
+  const { createSourceConnectionsModel } = await import('./sourceConnectionsModel')
+  const { services } = personalStandInFixture()
+  const dateNowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+  const onReady = vi.fn(async () => {
+    // Jump wall clock backward by an hour on every check.
+    dateNowSpy.mockReturnValue(1_000_000 - 3_600_000)
+  })
+  const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
+  const input = {
+    role,
+    provider: {
+      id: STAND_IN_DINGTALK_PROVIDER,
+      displayName: 'DingTalk',
+      resourceKinds: ['group', 'direct'],
+      allResourceKinds: ['group', 'direct'],
+      dependencies: [],
+      authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
+      availability: { status: 'auth_required' },
+    },
+    api: services.standInApi!,
+    deviceId: 'cloud-1',
+    localDeviceId: 'local',
+    disabled: false,
+    onChange: () => {},
+    onReady,
+    allResourcesLabel: 'All',
+    allMessagesLabel: 'All messages',
+    remoteSyncIntervalMs: 15,
+    remoteSyncMaxAttempts: 50,
+    remoteSyncTimeoutMs: 45,
+  }
+  const model = createSourceConnectionsModel(input)
+  const unsubscribe = model.subscribe(() => {}, input)
+  try {
+    model.authorized()
+    await waitFor(() => expect(model.getSnapshot().syncing).toBe(false), { timeout: 500 })
+    expect(onReady.mock.calls.length).toBeLessThan(10)
+  } finally {
+    dateNowSpy.mockRestore()
+    unsubscribe()
+  }
+})

@@ -4484,7 +4484,22 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
             )
             return { success: true }
           } catch (error) {
-            await setCoreDshPluginEnabled(packageName, false).catch(() => undefined)
+            try {
+              await setCoreDshPluginEnabled(packageName, false)
+            } catch (rollbackError) {
+              console.warn('[Stand-in] Failed to roll back connection plugin enablement', {
+                packageName,
+                error: rollbackError,
+              })
+              if (error instanceof Error) {
+                throw Object.assign(new Error(error.message, { cause: error }), error, {
+                  rollbackError,
+                })
+              }
+              throw Object.assign(new Error(String(error), { cause: error }), {
+                rollbackError,
+              })
+            }
             throw error
           }
         },

@@ -243,7 +243,16 @@ export function createBackendWorkbenchServices(
     },
     personalAssistantAccountApi: createPersonalAssistantAccountApi(client),
     standInApi: createStandInExecutorApi(
-      (method, payload, deviceId) => composerRuntimeIpc.request(method, payload, deviceId),
+      (method, payload, deviceId, options) =>
+        options?.signal
+          ? composerRuntimeIpc.request(
+              method,
+              payload,
+              deviceId,
+              method === 'runtime.connections.catalog' ? 15_000 : undefined,
+              options.signal
+            )
+          : composerRuntimeIpc.request(method, payload, deviceId),
       cloudPluginApi
     ),
     composerCatalogApi: createRuntimeComposerApi(composerRuntimeIpc, deviceId =>

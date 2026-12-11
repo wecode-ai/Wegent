@@ -141,6 +141,52 @@ describe('createLocalAppServices', () => {
     }
   })
 
+  test('preserves rollback failure details when disabling after failed hot activation fails', async () => {
+    const rollbackFailure = new Error('manifest write failed')
+    const setEnabled = vi
+      .spyOn(coreDshPlugins, 'setCoreDshPluginEnabled')
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(rollbackFailure)
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({
+        code: 'connection_unavailable',
+        rollbackError: rollbackFailure,
+      })
+      expect(warn).toHaveBeenCalledWith(
+        '[Stand-in] Failed to roll back connection plugin enablement',
+        expect.objectContaining({
+          packageName: '@wegent/dsh-connection-dingtalk',
+          error: rollbackFailure,
+        })
+      )
+    } finally {
+      warn.mockRestore()
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
+  })
+
   test('keeps the selected DingTalk profile on readiness and resource requests', async () => {
     const request = vi.fn()
     const services = createLocalAppServices({

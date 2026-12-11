@@ -672,7 +672,7 @@ function ConnectionProviderStatus({
             enabling ? 'standIn.workspace.enabling_plugin' : 'standIn.workspace.enable_dependencies'
           )}
         </ControlButton>
-      ) : status === 'plugin_disabled' && canEnablePlugin ? (
+      ) : (status === 'plugin_disabled' || status === 'plugin_unavailable') && canEnablePlugin ? (
         <ControlButton
           variant="primary"
           size="sm"

@@ -61,6 +61,10 @@ interface State {
 const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 2_000
 const DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS = 15
 const DEFAULT_REMOTE_SYNC_TIMEOUT_MS = 30_000
+const monotonicNow = () =>
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
 /** Discovery and explicit selection share one provider/device/role authority. */
 export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   let input = initial
@@ -170,12 +174,12 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     const maxAttempts = Math.max(1, input.remoteSyncMaxAttempts ?? DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS)
     const intervalMs = input.remoteSyncIntervalMs ?? DEFAULT_REMOTE_SYNC_INTERVAL_MS
     const totalTimeoutMs = Math.max(1, input.remoteSyncTimeoutMs ?? DEFAULT_REMOTE_SYNC_TIMEOUT_MS)
-    const deadlineAt = Date.now() + totalTimeoutMs
+    const deadlineAt = monotonicNow() + totalTimeoutMs
     void (async () => {
       try {
         for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
           if (!isSyncActive(generation)) return
-          const remainingForCheck = deadlineAt - Date.now()
+          const remainingForCheck = deadlineAt - monotonicNow()
           if (remainingForCheck <= 0) return
           syncInFlight = true
           try {
@@ -184,6 +188,10 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
             await Promise.race([
               check,
               new Promise<void>(resolve => {
+                if (generation !== syncGeneration) {
+                  resolve()
+                  return
+                }
                 syncDeadlineResolve = resolve
                 syncDeadlineTimer = setTimeout(() => {
                   syncDeadlineTimer = null
@@ -193,13 +201,13 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
                 }, remainingForCheck)
               }),
             ])
-            clearSyncDeadline()
+            if (generation === syncGeneration) clearSyncDeadline()
             if (checkTimedOut) return
           } finally {
             if (generation === syncGeneration) syncInFlight = false
           }
           if (!isSyncActive(generation)) return
-          const remainingForWait = deadlineAt - Date.now()
+          const remainingForWait = deadlineAt - monotonicNow()
           if (attempt < maxAttempts && remainingForWait > 0) {
             await waitSyncInterval(Math.min(intervalMs, remainingForWait), generation)
           }
@@ -249,7 +257,10 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     try {
       let localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
       if (!listeners.size) return
-      if (localProvider.availability.status === 'plugin_disabled') {
+      if (
+        localProvider.availability.status === 'plugin_disabled' ||
+        localProvider.availability.status === 'plugin_unavailable'
+      ) {
         const packageName = providerPackageName(localProvider)
         if (!packageName || !ownerApi.enableConnectionPlugin) {
           throw Object.assign(new Error('connection_unavailable'), {

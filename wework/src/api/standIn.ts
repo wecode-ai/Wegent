@@ -834,7 +834,7 @@ export function createStandInExecutorApi(
   }
 ): StandInExecutorApi {
   const personalReads = new Map<string, Promise<PersonalStandInSettings>>()
-  const request: Request = async (method, payload, deviceId) => {
+  const request: Request = async (method, payload, deviceId, requestOptions) => {
     const changesProfile = [
       'runtime.stand_in.personal.save',
       'runtime.stand_in.share.copy',
@@ -850,8 +850,11 @@ export function createStandInExecutorApi(
     }
     invalidate()
     try {
-      return await transport(method, payload, deviceId)
+      return await (requestOptions
+        ? transport(method, payload, deviceId, requestOptions)
+        : transport(method, payload, deviceId))
     } catch (error) {
+      if (requestOptions?.signal?.aborted) throw error
       console.warn('[Stand-in] Executor request failed', {
         method,
         deviceId,

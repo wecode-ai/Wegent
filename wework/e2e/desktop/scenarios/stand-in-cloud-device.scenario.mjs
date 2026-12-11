@@ -664,18 +664,8 @@ export function createDesktopScenario({
     },
     async prepareRemoteEnvironment(environment) {
       await support.prepareEnvironment(environment)
-      environment.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_INTERVAL_MS = '1000'
-      environment.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_MARKER = join(
-        resultDir,
-        'cloud-account-reconcile.log'
-      )
     },
     async prepareApp(context) {
-      context.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_INTERVAL_MS = '1000'
-      context.appEnvironment.WEWORK_E2E_PLUGIN_ACCOUNT_RECONCILE_MARKER = join(
-        resultDir,
-        'local-account-reconcile.log'
-      )
       electronUserDataDir = context.appEnvironment.WEWORK_USER_DATA_DIR
       return peerClient.prepareApp(context)
     },

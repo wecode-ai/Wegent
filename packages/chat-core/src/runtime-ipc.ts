@@ -46,6 +46,7 @@ export interface CloudRuntimeIpcClient {
     params?: Record<string, unknown>,
     deviceId?: string,
     timeoutMs?: number,
+    signal?: AbortSignal,
   ) => Promise<T>;
   subscribe: (handler: (event: RuntimeEvent) => void) => Promise<() => void>;
   reconnect: () => Promise<void>;
@@ -75,6 +76,7 @@ export function createCloudRuntimeIpcClient(
       timeoutMs = method === "runtime.tasks.transcript.search"
         ? TRANSCRIPT_SEARCH_TIMEOUT_MS
         : ACK_TIMEOUT_MS,
+      signal?: AbortSignal,
     ): Promise<T> {
       if (
         method === "runtime.tasks.transcript" &&
@@ -87,10 +89,18 @@ export function createCloudRuntimeIpcClient(
             query,
             deviceId,
             timeoutMs,
+            signal,
           ),
         );
       }
-      return emitRuntimeRequest<T>(client, method, params, deviceId, timeoutMs);
+      return emitRuntimeRequest<T>(
+        client,
+        method,
+        params,
+        deviceId,
+        timeoutMs,
+        signal,
+      );
     },
     async subscribe(
       handler: (event: RuntimeEvent) => void,
@@ -137,7 +147,15 @@ async function emitRuntimeRequest<T>(
   params: Record<string, unknown>,
   deviceId?: string,
   timeoutMs = ACK_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<T> {
+  const abortError = () =>
+    signal?.reason instanceof Error
+      ? signal.reason
+      : Object.assign(new Error(`${method} aborted`), { name: "AbortError" });
+  if (signal?.aborted) {
+    throw abortError();
+  }
   const requestId = `cloud-runtime-${globalThis.crypto.randomUUID()}`;
   const startedAt = Date.now();
   const targetDeviceId = deviceId ?? deviceIdFromParams(params);
@@ -150,8 +168,26 @@ async function emitRuntimeRequest<T>(
     device_id: targetDeviceId,
   });
   try {
-    await client.ensureConnected();
+    if (signal) {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(abortError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        client.ensureConnected().then(
+          () => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          (error) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(error);
+          },
+        );
+      });
+    } else {
+      await client.ensureConnected();
+    }
   } catch (error) {
+    if (signal?.aborted) throw abortError();
     console.warn("[Wework] Cloud runtime RPC connection failed", {
       request_id: requestId,
       method,
@@ -159,6 +195,9 @@ async function emitRuntimeRequest<T>(
       elapsed_ms: Date.now() - startedAt,
     });
     throw error;
+  }
+  if (signal?.aborted) {
+    throw abortError();
   }
   const relayTimeoutSeconds = resolveRelayTimeoutSeconds(
     method,
@@ -173,9 +212,16 @@ async function emitRuntimeRequest<T>(
 
   return new Promise<T>((resolve, reject) => {
     let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(abortError());
+    };
     const cleanup = () => {
       globalThis.clearTimeout(timeout);
       client.socket.off("disconnect", onDisconnect);
+      signal?.removeEventListener("abort", onAbort);
     };
     const onDisconnect = (reason: string) => {
       if (settled) return;
@@ -203,6 +249,11 @@ async function emitRuntimeRequest<T>(
       reject(new Error(`${method} timed out`));
     }, acknowledgementTimeoutMs);
 
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
     client.socket.on("disconnect", onDisconnect);
     if (!client.socket.connected) {
       onDisconnect("connection closed before request");

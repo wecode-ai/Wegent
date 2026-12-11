@@ -142,10 +142,6 @@ export function createConnectionSettingsModel(
   let scheduleDirty = false
   let emailDirty = false
   const pendingOperationsByDevice = new Map<string, Map<string, PendingConnectionOperation>>()
-  const pendingSnapshotsByDevice = new Map<
-    string,
-    ReadonlyMap<string, PendingConnectionOperation>
-  >()
   const hasPendingOperation = (deviceId: string, providerId: string) =>
     pendingOperationsByDevice.get(deviceId)?.has(providerId) ?? false
   const setPendingOperation = (
@@ -159,20 +155,15 @@ export function createConnectionSettingsModel(
       pendingOperationsByDevice.set(deviceId, deviceMap)
     }
     deviceMap.set(providerId, kind)
-    pendingSnapshotsByDevice.set(deviceId, new Map(deviceMap))
   }
   const deletePendingOperation = (deviceId: string, providerId: string) => {
     const deviceMap = pendingOperationsByDevice.get(deviceId)
     if (!deviceMap) return
     deviceMap.delete(providerId)
-    if (deviceMap.size === 0) {
-      pendingOperationsByDevice.delete(deviceId)
-      pendingSnapshotsByDevice.delete(deviceId)
-    } else {
-      pendingSnapshotsByDevice.set(deviceId, new Map(deviceMap))
-    }
+    if (deviceMap.size === 0) pendingOperationsByDevice.delete(deviceId)
   }
   let mutationError: string | null = null
+  let catalogMutationEpoch = 0
   const listeners = new Set<() => void>()
   const internalWaiters = new Set<() => void>()
   const catalogSources = ['device', 'account'] as const
@@ -186,8 +177,15 @@ export function createConnectionSettingsModel(
     let inFlight: {
       promise: Promise<ConnectionProviderDescriptor[]>
       controller: AbortController
+      epoch: number
     } | null = null
-    return createAsyncResource(
+    const abortInFlight = () => {
+      const current = inFlight
+      if (!current) return
+      inFlight = null
+      current.controller.abort()
+    }
+    const resource = createAsyncResource(
       JSON.stringify([
         'connection-providers',
         owner.deviceId,
@@ -198,6 +196,10 @@ export function createConnectionSettingsModel(
       ]),
       async signal => {
         if (!owner.api) return []
+        const epoch = catalogMutationEpoch
+        if (inFlight && (inFlight.epoch !== epoch || inFlight.controller.signal.aborted)) {
+          abortInFlight()
+        }
         const active =
           inFlight ??
           (() => {
@@ -212,7 +214,7 @@ export function createConnectionSettingsModel(
               .then(result =>
                 result.items.map(item => ({ ...item, ...item.locales?.[owner.locale] }))
               )
-            const entry = { promise, controller }
+            const entry = { promise, controller, epoch }
             inFlight = entry
             const clearInFlight = () => {
               if (inFlight === entry) inFlight = null
@@ -220,11 +222,17 @@ export function createConnectionSettingsModel(
             void promise.then(clearInFlight, clearInFlight)
             return entry
           })()
-        const onAbort = () => active.controller.abort()
+        const onAbort = () => {
+          if (!resource.hasSubscribers() || active.epoch !== catalogMutationEpoch) {
+            if (inFlight === active) inFlight = null
+            active.controller.abort()
+          }
+        }
         if (signal.aborted) onAbort()
         else signal.addEventListener('abort', onAbort, { once: true })
         try {
           return await raceWithTimeout(active.promise, 15_000, () => {
+            if (inFlight === active) inFlight = null
             active.controller.abort()
             return Object.assign(new Error('App catalog timed out'), {
               code: 'app_catalog_timeout',
@@ -239,6 +247,7 @@ export function createConnectionSettingsModel(
       },
       { refreshOnSubscribe: true }
     )
+    return Object.assign(resource, { invalidate: abortInFlight })
   }
   const createDirectories = (owner: ConnectionSettingsInput) =>
     catalogSources.map(source => ({ source, query: createCatalog(owner, source) }))
@@ -316,7 +325,7 @@ export function createConnectionSettingsModel(
           ? input.projectsTitle
           : (provider?.displayName ?? (view ? input.unavailableTitle : null))
     const devicePendingOperations =
-      pendingSnapshotsByDevice.get(input.deviceId) ?? EMPTY_PENDING_OPERATIONS
+      pendingOperationsByDevice.get(input.deviceId) ?? EMPTY_PENDING_OPERATIONS
     const currentPending = view ? devicePendingOperations.get(view) : undefined
     return {
       view,
@@ -513,10 +522,15 @@ export function createConnectionSettingsModel(
     publish()
     try {
       await action(owner.api, owner.deviceId)
-      if (isSelected()) {
-        observeAccount()
-      } else if (sameOwner() && !view) {
-        void directories.find(({ source }) => source === 'device')?.query.reload()
+      if (sameOwner()) {
+        catalogMutationEpoch += 1
+        const deviceDirectory = directories.find(({ source }) => source === 'device')?.query
+        deviceDirectory?.invalidate()
+        if (view === item.id) {
+          observeAccount()
+        } else if (!view) {
+          void deviceDirectory?.reload()
+        }
       }
     } catch (cause) {
       if (isSelected()) mutationError = getStandInErrorMessage(cause)

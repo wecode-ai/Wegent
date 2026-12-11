@@ -156,6 +156,14 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
     prepareEnvironment: support.prepareEnvironment ?? support.prepareApp,
     handleHttp: (req, res, url) => support.handlingDingTalk && support.handleHttp(req, res, url),
     async verify(control, firstUseDevice, cloud) {
+      const logTiming = (stage, startedAt) =>
+        console.info(
+          `[stand-in-cloud-dingtalk] ${JSON.stringify({
+            stage,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          })}`
+        )
+      const totalStartedAt = performance.now()
       const select = device =>
         chooseStandInExecutionDevice(control, device, uiTimeoutMs, () =>
           assertStandInAccountDevice(userId, device, uiTimeoutMs, cloud)
@@ -163,6 +171,7 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
       if (firstUseDevice !== CLOUD_DEVICE_ID) await select(CLOUD_DEVICE_ID)
       // Publish a real accountAuth + localAuth DingTalk plugin and install it on the remote
       // device without sharing any local auth state file between local and remote executors.
+      const setupStartedAt = performance.now()
       const syncedPluginRoot = join(resultDir, 'dingtalk-synced-plugin')
       await buildSyncedDingTalkPlugin(syncedPluginRoot, support.dingTalkFixturePaths())
       await support.setDingTalkAuthState('expired')
@@ -190,7 +199,9 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
         'Remote cloud device DingTalk must report auth_required before local sign-in',
         workbenchReadyTimeoutMs
       )
+      logTiming('publish-and-install', setupStartedAt)
       // Verify cross-device inline login preparation failure recovery and real cloud credential sync.
+      const authStartedAt = performance.now()
       const gates = runtimeTransportGates(control)
       try {
         await control.command('clickWhenEnabled', testId('stand-in-primary-open'))
@@ -264,6 +275,8 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
         await gates.reset()
         await support.setDingTalkAuthState('scoped-ready')
       }
+      logTiming('cross-device-inline-auth', authStartedAt)
+      const verifyStartedAt = performance.now()
       const readiness = await remoteRpc('runtime.connections.readiness', {
         providerId: DINGTALK_PROVIDER_ID,
         sources: [{ kind: 'group', id: 'scoped-group' }],
@@ -283,7 +296,9 @@ export function createCloudDingTalkStory(options, remoteRpc, userId) {
         },
         { accountLabel: SYNCED_ACCOUNT_ID }
       )
+      logTiming('verify-dingtalk-flow', verifyStartedAt)
       if (firstUseDevice !== CLOUD_DEVICE_ID) await select(firstUseDevice)
+      logTiming('total', totalStartedAt)
     },
   }
 }

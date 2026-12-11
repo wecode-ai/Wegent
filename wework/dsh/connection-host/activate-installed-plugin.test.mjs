@@ -223,3 +223,51 @@ test('times out hanging plugin activation and disposes late-mounted fibers so re
     await rm(home, { recursive: true, force: true })
   }
 })
+
+test('bounds hanging fiber cleanup and evicts timed-out operations so retry succeeds', async () => {
+  const { home, profileRoot } = await createProfileFixture()
+  try {
+    const entries = new Map()
+    let attempt = 0
+    const ctx = {
+      weworkConnections: {
+        register(id) {
+          entries.set(id, { id })
+        },
+      },
+      plugin(mod) {
+        attempt += 1
+        if (attempt === 1) {
+          const hung = new Promise(() => {})
+          return Object.assign(hung, {
+            dispose() {
+              return new Promise(() => {})
+            },
+          })
+        }
+        const promise = Promise.resolve(mod.apply(ctx))
+        return Object.assign(promise, { dispose: () => {} })
+      },
+    }
+    const activate = createInstalledPluginActivator({
+      ctx,
+      profileRoot,
+      registry: { entries },
+      parseConnections,
+      publishHost: async () => {},
+      activationTimeoutMs: 25,
+      cleanupTimeoutMs: 25,
+    })
+
+    const startedAt = performance.now()
+    await assert.rejects(() => activate('@test/mail'), { code: 'connection_unavailable' })
+    assert.ok(performance.now() - startedAt < 500, 'Hanging cleanup must be bounded')
+
+    const retried = await activate('@test/mail')
+    assert.deepEqual(retried, { activated: true, providerIds: ['@test/mail/inbox'] })
+    assert.equal(attempt, 2)
+    assert.equal(entries.has('@test/mail/inbox'), true)
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})

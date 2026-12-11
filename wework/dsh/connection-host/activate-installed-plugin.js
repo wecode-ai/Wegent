@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url'
 
 const PACKAGE_PATTERN = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/i
 const DEFAULT_ACTIVATION_TIMEOUT_MS = 15_000
+const DEFAULT_CLEANUP_TIMEOUT_MS = 2_000
 
 function defaultConnectionError(code, message, options) {
   return Object.assign(new Error(message, options), { name: 'ConnectionError', code })
@@ -12,6 +13,16 @@ function defaultConnectionError(code, message, options) {
 function abortReason(signal, createError) {
   if (signal.reason instanceof Error) return signal.reason
   return createError('connection_unavailable', 'Connection plugin activation timed out')
+}
+
+function waitWithTimeout(promise, timeoutMs) {
+  let timer
+  const timeout = new Promise(resolve => {
+    timer = setTimeout(resolve, timeoutMs)
+  })
+  return Promise.race([Promise.resolve(promise).catch(() => undefined), timeout]).finally(() => {
+    clearTimeout(timer)
+  })
 }
 
 function raceWithSignal(promise, signal, createError) {
@@ -68,17 +79,17 @@ export function createInstalledPluginActivator({
   createError = defaultConnectionError,
   importModule = specifier => import(specifier),
   activationTimeoutMs = DEFAULT_ACTIVATION_TIMEOUT_MS,
+  cleanupTimeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS,
 }) {
   const pending = new Map()
 
-  async function activate(packageName, externalSignal) {
+  async function activate(packageName, controller, externalSignal) {
     if (typeof packageName !== 'string' || !PACKAGE_PATTERN.test(packageName)) {
       throw createError('invalid_connection', 'Invalid installed plugin identity')
     }
     if (!profileRoot) {
       throw createError('connection_unavailable', 'Connection profile root is required')
     }
-    const controller = new AbortController()
     const onExternalAbort = () =>
       controller.abort(
         externalSignal?.reason instanceof Error
@@ -193,7 +204,7 @@ export function createInstalledPluginActivator({
     } catch (error) {
       if (fiber) {
         const disposeFiber = () => Promise.resolve(fiber?.dispose?.()).catch(() => undefined)
-        await disposeFiber()
+        await waitWithTimeout(disposeFiber(), cleanupTimeoutMs)
         void Promise.resolve(fiber).then(disposeFiber, () => undefined)
       }
       throw error
@@ -205,11 +216,18 @@ export function createInstalledPluginActivator({
 
   return function activateInstalledPlugin(packageName, signal) {
     const existing = pending.get(packageName)
-    if (existing) return existing
-    const operation = activate(packageName, signal).finally(() => {
-      if (pending.get(packageName) === operation) pending.delete(packageName)
-    })
-    pending.set(packageName, operation)
+    if (existing && !existing.controller.signal.aborted) {
+      return signal ? raceWithSignal(existing.promise, signal, createError) : existing.promise
+    }
+    const controller = new AbortController()
+    const entry = { controller, promise: null }
+    const clearPending = () => {
+      if (pending.get(packageName) === entry) pending.delete(packageName)
+    }
+    controller.signal.addEventListener('abort', clearPending, { once: true })
+    const operation = activate(packageName, controller, signal).finally(clearPending)
+    entry.promise = operation
+    if (!controller.signal.aborted) pending.set(packageName, entry)
     return operation
   }
 }

@@ -337,7 +337,7 @@ it('refreshes the catalog directory when returning to the list before an enable 
   }
 })
 
-it('reuses an in-flight account check and forwards abort signals on reload', async () => {
+it('deduplicates an in-flight account check on reload and aborts on unmount', async () => {
   const pendingAccount = Promise.withResolvers<{ items: unknown[] }>()
   const signals: Array<AbortSignal | undefined> = []
   let accountCalls = 0
@@ -376,7 +376,7 @@ it('reuses an in-flight account check and forwards abort signals on reload', asy
     expect(signals[0]?.aborted).toBe(false)
     const reloadPromise = model.reload()
     expect(accountCalls).toBe(1)
-    expect(signals[0]?.aborted).toBe(true)
+    expect(signals[0]?.aborted).toBe(false)
     pendingAccount.resolve({
       items: [{ ...provider, availability: { status: 'ready' } }],
     })
@@ -386,6 +386,98 @@ it('reuses an in-flight account check and forwards abort signals on reload', asy
     pendingAccount.resolve({ items: [] })
     stop()
   }
+})
+
+it('aborts a stale directory query and fetches fresh state after enabling a plugin', async () => {
+  const staleDirectory = Promise.withResolvers<{ items: unknown[] }>()
+  const pendingEnable = Promise.withResolvers<unknown>()
+  let enabled = false
+  let deviceCatalogCalls = 0
+  const deviceSignals: Array<AbortSignal | undefined> = []
+  const makeProvider = () => ({
+    id: '@wegent/dsh-connection-runtime/email',
+    packageName: '@wegent/dsh-connection-runtime',
+    displayName: 'Email',
+    resourceKinds: ['inbox'],
+    availability: { status: enabled ? 'ready' : 'plugin_disabled' },
+    dependencies: [],
+  })
+  const api = {
+    connectionProviders: vi.fn(
+      async (
+        _deviceId: string,
+        options?: { catalogSource?: string; providerId?: string; signal?: AbortSignal }
+      ) => {
+        if (options?.catalogSource === 'account') return { items: [] }
+        if (!options?.providerId) {
+          deviceCatalogCalls += 1
+          deviceSignals.push(options?.signal)
+          if (deviceCatalogCalls === 2) return staleDirectory.promise
+        }
+        return { items: [makeProvider()] }
+      }
+    ),
+    enableConnectionPlugin: vi.fn(async () => {
+      await pendingEnable.promise
+      enabled = true
+      return { success: true }
+    }),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'local',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() =>
+      expect(model.getSnapshot().providers[0]?.availability.status).toBe('plugin_disabled')
+    )
+    const provider = model.getSnapshot().providers[0]
+    model.setView(provider.id)
+    const attempt = model.enablePlugin(provider)
+    model.setView(null)
+    await waitFor(() => expect(deviceCatalogCalls).toBe(2))
+    expect(deviceSignals[1]?.aborted).toBe(false)
+
+    pendingEnable.resolve(undefined)
+    await attempt
+
+    expect(deviceSignals[1]?.aborted).toBe(true)
+    await waitFor(() => expect(deviceCatalogCalls).toBe(3))
+    await waitFor(() => expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready'))
+  } finally {
+    staleDirectory.resolve({ items: [] })
+    pendingEnable.resolve(undefined)
+    stop()
+  }
+})
+
+it('forwards abort signals through createStandInExecutorApi.connectionProviders', async () => {
+  const { createStandInExecutorApi } = await import('@/api/standIn')
+  const controller = new AbortController()
+  const transport = vi.fn().mockResolvedValue({ items: [] })
+  const api = createStandInExecutorApi(transport)
+
+  await api.connectionProviders('cloud-1', {
+    providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
+    checkAccounts: true,
+    signal: controller.signal,
+  })
+
+  expect(transport).toHaveBeenCalledExactlyOnceWith(
+    'runtime.connections.catalog',
+    {
+      providerId: '@wegent/dsh-connection-dingtalk/dingtalk',
+      checkAccounts: true,
+    },
+    'cloud-1',
+    { signal: controller.signal }
+  )
 })
 
 it('renders inline enable and refresh actions for disabled and unavailable connection plugins', async () => {
@@ -437,6 +529,37 @@ it('renders inline enable and refresh actions for disabled and unavailable conne
     '@wegent/dsh-connection-runtime/email',
     '@wegent/dsh-connection-runtime'
   )
+
+  rerender(
+    <StandInConnectionSettings
+      role={newStandInPrimaryRole('local')}
+      projects={[]}
+      api={
+        {
+          ...api,
+          connectionProviders: vi.fn(async () => ({
+            items: [
+              {
+                id: '@wegent/dsh-connection-runtime/email',
+                packageName: '@wegent/dsh-connection-runtime',
+                displayName: 'Email',
+                resourceKinds: ['inbox'],
+                availability: { status: 'plugin_unavailable' },
+                dependencies: [],
+              },
+            ],
+          })),
+        } as unknown as StandInExecutorApi
+      }
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  expect(
+    await screen.findByTestId('stand-in-enable-plugin-@wegent/dsh-connection-runtime/email')
+  ).toBeInTheDocument()
 
   rerender(
     <StandInConnectionSettings

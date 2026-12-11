@@ -387,7 +387,8 @@ export function createHybridWorkbenchServices(
       method: string,
       params?: Record<string, unknown>,
       deviceId?: string,
-      timeoutMs?: number
+      timeoutMs?: number,
+      signal?: AbortSignal
     ): Promise<T> =>
       isNativeModelRuntimeMethod(method) && hasNativeModelReference(params)
         ? invokeDesktopHost<T>('modelConfiguration.requestRuntime', {
@@ -402,12 +403,14 @@ export function createHybridWorkbenchServices(
               socketPath: options.socketPath,
             },
           })
-        : cloudRuntimeTransport.request<T>(
-            method,
-            params,
-            deviceId,
-            ...(timeoutMs === undefined ? [] : [timeoutMs])
-          ),
+        : signal !== undefined
+          ? cloudRuntimeTransport.request<T>(method, params, deviceId, timeoutMs, signal)
+          : cloudRuntimeTransport.request<T>(
+              method,
+              params,
+              deviceId,
+              ...(timeoutMs === undefined ? [] : [timeoutMs])
+            ),
   }
   const cloudServices = createBackendWorkbenchServices({
     apiBaseUrl: options.apiBaseUrl,
@@ -2115,7 +2118,10 @@ export function createHybridWorkbenchServices(
         return (await standInApiForDevice(deviceId)).retrySource(userId, deviceId, source)
       },
       async connectionProviders(deviceId, options) {
-        return (await standInApiForDevice(deviceId)).connectionProviders(deviceId, options)
+        options?.signal?.throwIfAborted()
+        const api = await standInApiForDevice(deviceId)
+        options?.signal?.throwIfAborted()
+        return api.connectionProviders(deviceId, options)
       },
       async connectionReadiness(deviceId, providerId, profile, sources) {
         return (await standInApiForDevice(deviceId)).connectionReadiness(
