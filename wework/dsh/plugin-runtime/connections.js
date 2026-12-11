@@ -458,6 +458,15 @@ export class ConnectionRegistry {
     return dispose
   }
 
+  revokeEntry(id, expectedEntry) {
+    const current = this.entries.get(id)
+    if (!current || current !== expectedEntry) return false
+    this.entries.delete(id)
+    this.revision++
+    current.controller.abort()
+    return true
+  }
+
   checkAccount(entry, dependencies) {
     const pending = this.accountChecks.get(entry)
     if (pending) return pending

@@ -235,7 +235,11 @@ export function createDesktopScenario(options) {
     return call(body, 'propose_profile', proposal, 'welcome-add')
   }
 
-  async function verifyDingTalk(control, cloudModel) {
+  async function verifyDingTalk(
+    control,
+    cloudModel,
+    { accountLabel = 'Fixture · Fixture Organization' } = {}
+  ) {
     await chooseExample(control, 'dingtalk_reply')
     await captureScreenshot(control, '02-dingtalk-editable-draft.png')
     const before = await storyUntil(
@@ -268,7 +272,7 @@ export function createDesktopScenario(options) {
     })
     await control.command('waitFor', proposal, { text: supportName })
     await control.command('waitFor', proposal, { text: '每条新消息', timeoutMs: uiTimeoutMs })
-    await control.command('waitFor', proposal, { text: 'Fixture · Fixture Organization' })
+    await control.command('waitFor', proposal, { text: accountLabel })
     await control.command('waitFor', proposal, { text: '自动帮我处理' })
     assert.deepEqual((await load(control)).primary.connections, before.primary.connections)
     assert.ok(!(await load(control)).roles.some(role => role.id === roleId))
@@ -295,7 +299,7 @@ export function createDesktopScenario(options) {
       sessionStrategy: 'reuse',
     })
     await control.command('waitFor', byId('stand-in-proposal-result'), {
-      text: 'Fixture · Fixture Organization',
+      text: accountLabel,
       timeoutMs: uiTimeoutMs,
     })
     await captureScreenshot(control, '04-dingtalk-configuration-saved.png')
@@ -514,6 +518,12 @@ export function createDesktopScenario(options) {
       await fixture.install(control, rpc, target)
       await fixture.setAuthState('scoped-ready')
     },
+    setDingTalkAuthState: state => fixture.setAuthState(state),
+    dingTalkAuthState: () => fixture.authState(),
+    dingTalkFixturePaths: () => ({
+      ...fixture.paths(),
+      messagesPath,
+    }),
     async prepareApp(context) {
       await fixture.prepareApp(context)
       await writeFile(messagesPath, dingTalkMessages([]))

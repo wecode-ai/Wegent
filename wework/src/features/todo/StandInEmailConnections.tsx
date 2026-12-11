@@ -16,7 +16,7 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Plus, X } from 'lucide-react'
+import { Loader2, Plus } from 'lucide-react'
 import {
   useCallback,
   useImperativeHandle,
@@ -132,82 +132,86 @@ function StandInEmailConnectionsContent({
       <StandInConnectionForm
         compact
         account={
-          <>
-            {!local && <p role="status">{t('standIn.email.local_device')}</p>}
-            {local && !adding && accounts.length === 1 && (
-              <p className="text-sm">{accounts[0].email}</p>
-            )}
-            {local && !adding && accounts.length > 0 && (
-              <CollapsibleRoot className="space-y-2">
-                <CollapsibleTrigger
-                  data-testid="stand-in-email-manage"
-                  className="min-h-11 cursor-pointer text-sm text-text-secondary md:min-h-9"
-                >
-                  {t('standIn.email.manage')}
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  {accounts.map(account => (
-                    <div
-                      key={account.id}
-                      className="flex flex-wrap items-center gap-2 py-1 text-sm"
-                    >
-                      <span className="min-w-0 flex-1 truncate">{account.email}</span>
-                      <ControlButton
-                        variant="unstyled"
-                        type="button"
-                        disabled={disabled || busy}
-                        data-testid={`stand-in-email-edit-${account.id}`}
-                        className="min-h-9 underline"
-                        onClick={() =>
-                          requestLeave(() => {
-                            setForm({ ...account, password: '' })
-                            setBaseline({ ...account, password: '' })
-                            setAdding(true)
-                            setSaved(null)
-                          })
-                        }
+          adding ? undefined : (
+            <div className="flex flex-col items-start gap-2.5">
+              {!local && (
+                <p role="status" className="text-sm text-text-secondary">
+                  {t('standIn.email.local_device')}
+                </p>
+              )}
+              {local && accounts.length === 1 && <p className="text-sm">{accounts[0].email}</p>}
+              {local && accounts.length > 0 && (
+                <CollapsibleRoot className="w-full space-y-2">
+                  <CollapsibleTrigger
+                    data-testid="stand-in-email-manage"
+                    className="min-h-11 cursor-pointer text-sm text-text-secondary md:min-h-9"
+                  >
+                    {t('standIn.email.manage')}
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    {accounts.map(account => (
+                      <div
+                        key={account.id}
+                        className="flex flex-wrap items-center gap-2 py-1 text-sm"
                       >
-                        {t('standIn.email.update')}
-                      </ControlButton>
-                      {canManageAccounts && (
+                        <span className="min-w-0 flex-1 truncate">{account.email}</span>
                         <ControlButton
                           variant="unstyled"
                           type="button"
                           disabled={disabled || busy}
-                          data-testid={`stand-in-email-delete-${account.id}`}
-                          className="min-h-9 text-error underline"
-                          onClick={() => setRemoving(account)}
+                          data-testid={`stand-in-email-edit-${account.id}`}
+                          className="min-h-9 underline"
+                          onClick={() =>
+                            requestLeave(() => {
+                              setForm({ ...account, password: '' })
+                              setBaseline({ ...account, password: '' })
+                              setAdding(true)
+                              setSaved(null)
+                            })
+                          }
                         >
-                          {t('standIn.email.remove_account')}
+                          {t('standIn.email.update')}
                         </ControlButton>
-                      )}
-                    </div>
-                  ))}
-                </CollapsiblePanel>
-              </CollapsibleRoot>
-            )}
-            {local && (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="stand-in-email-add"
-                disabled={disabled || busy}
-                aria-expanded={adding}
-                onClick={() =>
-                  requestLeave(() => {
-                    setBaseline(initialForm)
-                    setForm(initialForm)
-                    setAdding(value => !value)
-                    setSaved(null)
-                  })
-                }
-                className="inline-flex min-h-9 items-center gap-2 text-sm hover:underline"
-              >
-                {adding ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                {t(adding ? 'standIn.email.cancel_edit' : 'standIn.email.add_account')}
-              </ControlButton>
-            )}
-          </>
+                        {canManageAccounts && (
+                          <ControlButton
+                            variant="unstyled"
+                            type="button"
+                            disabled={disabled || busy}
+                            data-testid={`stand-in-email-delete-${account.id}`}
+                            className="min-h-9 text-error underline"
+                            onClick={() => setRemoving(account)}
+                          >
+                            {t('standIn.email.remove_account')}
+                          </ControlButton>
+                        )}
+                      </div>
+                    ))}
+                  </CollapsiblePanel>
+                </CollapsibleRoot>
+              )}
+              {local && (
+                <ControlButton
+                  variant={accounts.length === 0 ? 'primary' : 'outline'}
+                  size="sm"
+                  type="button"
+                  data-testid="stand-in-email-add"
+                  disabled={disabled || busy}
+                  aria-expanded={adding}
+                  onClick={() =>
+                    requestLeave(() => {
+                      setBaseline(initialForm)
+                      setForm(initialForm)
+                      setAdding(true)
+                      setSaved(null)
+                    })
+                  }
+                >
+                  {accounts.length > 0 && <Plus className="size-3.5" aria-hidden="true" />}
+                  {t('standIn.email.add_account')}
+                </ControlButton>
+              )}
+            </div>
+          )
         }
         accountDetails={
           <>
@@ -355,28 +359,48 @@ function StandInEmailConnectionsContent({
                       {t(`standIn.email.${error}`)}
                     </p>
                   )}
-                  <ControlButton
-                    variant="primary"
-                    size="sm"
-                    type="submit"
-                    disabled={
-                      disabled ||
-                      busy ||
-                      !form.password ||
-                      (!form.id &&
-                        (!form.email.trim() || !form.imap.host.trim() || !form.smtp.host.trim()))
-                    }
-                    data-testid="stand-in-email-save"
-                    className="min-h-9 rounded-md bg-text-primary px-3 text-sm text-background disabled:opacity-40"
-                  >
-                    {t(
-                      busy
-                        ? 'standIn.email.verifying'
-                        : form.id
-                          ? 'standIn.email.verify_update'
-                          : 'standIn.email.verify_connect'
-                    )}
-                  </ControlButton>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ControlButton
+                      variant="primary"
+                      size="sm"
+                      type="submit"
+                      disabled={
+                        disabled ||
+                        busy ||
+                        !form.password ||
+                        (!form.id &&
+                          (!form.email.trim() || !form.imap.host.trim() || !form.smtp.host.trim()))
+                      }
+                      data-testid="stand-in-email-save"
+                    >
+                      {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+                      {t(
+                        busy
+                          ? 'standIn.email.verifying'
+                          : form.id
+                            ? 'standIn.email.verify_update'
+                            : 'standIn.email.verify_connect'
+                      )}
+                    </ControlButton>
+                    <ControlButton
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      data-testid="stand-in-email-add"
+                      disabled={disabled || busy}
+                      aria-expanded={adding}
+                      onClick={() =>
+                        requestLeave(() => {
+                          setBaseline(initialForm)
+                          setForm(initialForm)
+                          setAdding(false)
+                          setSaved(null)
+                        })
+                      }
+                    >
+                      {t('standIn.email.cancel')}
+                    </ControlButton>
+                  </div>
                 </fieldset>
               </form>
             )}
@@ -390,11 +414,11 @@ function StandInEmailConnectionsContent({
                 <p>{t(`standIn.email.${error}`)}</p>
                 {error === 'email_unavailable' && (
                   <ControlButton
-                    variant="unstyled"
+                    variant="outline"
+                    size="sm"
                     type="button"
                     data-testid="stand-in-email-retry"
                     disabled={busy}
-                    className="min-h-9 underline"
                     onClick={() => {
                       model.reload()
                     }}

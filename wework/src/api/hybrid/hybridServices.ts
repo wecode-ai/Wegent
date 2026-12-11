@@ -2129,6 +2129,22 @@ export function createHybridWorkbenchServices(
           aliases
         )
       },
+      async enableConnectionDependencies(deviceId, providerId, aliases) {
+        const api = await standInApiForDevice(deviceId)
+        if (!api.enableConnectionDependencies) {
+          throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
+        }
+        return api.enableConnectionDependencies(deviceId, providerId, aliases)
+      },
+      async enableConnectionPlugin(deviceId, providerId, packageName) {
+        const api = await standInApiForDevice(deviceId)
+        if (!api.enableConnectionPlugin) {
+          throw Object.assign(new Error('connection_unavailable'), {
+            code: 'connection_unavailable',
+          })
+        }
+        return api.enableConnectionPlugin(deviceId, providerId, packageName)
+      },
       async searchConnectionResources(deviceId, providerId, kind, query, cursor, scope, profile) {
         return (await standInApiForDevice(deviceId)).searchConnectionResources(
           deviceId,

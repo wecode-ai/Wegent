@@ -8,6 +8,9 @@ import { runtimeProjectRefFromWorkspace } from '../../../../packages/chat-core/s
 import type { RuntimeTaskArchiveRequest } from '../../../../packages/chat-core/src/runtime-management-types'
 import type { ConnectionDependencyPluginApi } from '@/api/standInConnectionDependencies'
 import { createStandInExecutorApi } from '@/api/standIn'
+import { setCoreDshPluginEnabled } from '@/features/dsh-plugins/coreDshPlugins'
+import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
+import { raceWithTimeout } from '@/lib/promise-timeout'
 import {
   modelInterfaceRuntimeConfig,
   modelHarnessUpstream,
@@ -4611,7 +4614,49 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     runtimeWorkApi,
     standInApi: createStandInExecutorApi(
       (method, payload) => request(method, payload),
-      deps.connectionDependencyPlugins
+      deps.connectionDependencyPlugins,
+      {
+        enableConnectionPlugin: async (_deviceId, _providerId, packageName) => {
+          await setCoreDshPluginEnabled(packageName, true)
+          try {
+            const host = getDshExtensionHost()
+            if (!host) {
+              throw Object.assign(new Error('connection_unavailable'), {
+                code: 'connection_unavailable',
+              })
+            }
+            await raceWithTimeout(
+              host.backend
+                .scope('wework-connection-host')
+                .request('activateInstalledPlugin', { packageName }),
+              20_000,
+              () =>
+                Object.assign(new Error('connection_unavailable'), {
+                  code: 'connection_unavailable',
+                })
+            )
+            return { success: true }
+          } catch (error) {
+            try {
+              await setCoreDshPluginEnabled(packageName, false)
+            } catch (rollbackError) {
+              console.warn('[Stand-in] Failed to roll back connection plugin enablement', {
+                packageName,
+                error: rollbackError,
+              })
+              if (error instanceof Error) {
+                throw Object.assign(new Error(error.message, { cause: error }), error, {
+                  rollbackError,
+                })
+              }
+              throw Object.assign(new Error(String(error), { cause: error }), {
+                rollbackError,
+              })
+            }
+            throw error
+          }
+        },
+      }
     ),
     composerCatalogApi: createRuntimeComposerApi(
       {

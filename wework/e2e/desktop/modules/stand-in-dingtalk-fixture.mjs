@@ -17,6 +17,7 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
   const binaryName = process.platform === 'win32' ? 'dws-fixture.exe' : 'dws-fixture'
   const authStatePath = join(root, 'dingtalk-auth-state')
   const operationsPath = join(root, 'dingtalk-operations')
+  let binaryPath
   let codexHome
   const rpc = (control, method, params, timeout = uiTimeoutMs) =>
     requestExecutor(control, method, params, timeout)
@@ -25,6 +26,7 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
       codexHome = context.codexHome
       const preparedBinary = process.env.WEWORK_E2E_DWS_FIXTURE_BIN
       const binary = preparedBinary ?? join(resultDir, binaryName)
+      binaryPath = binary
       if (!preparedBinary) {
         await run('rustc', [
           fileURLToPath(new URL('../fixtures/connection-dingtalk-cli.rs', import.meta.url)),
@@ -93,6 +95,13 @@ export function createStandInDingTalkFixture({ resultDir, uiTimeoutMs, workbench
     },
     async operations() {
       return (await readFile(operationsPath, 'utf8')).trim().split('\n').filter(Boolean)
+    },
+    paths() {
+      return {
+        binary: binaryPath,
+        authStatePath,
+        operationsPath,
+      }
     },
     publish(cloud) {
       return cloud.publishPluginRelease({

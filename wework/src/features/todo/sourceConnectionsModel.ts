@@ -6,6 +6,7 @@ import {
 import type { StandInExecutorApi, ConnectionProviderDescriptor } from '@/api/standIn'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { ConnectionScopeRule } from './ConnectionScopeFields'
+import { invalidateDeviceCatalog, providerPackageName } from './standInConnectionSettingsModel'
 export type SourceConnection = Pick<
   StandInSourceConnection,
   | 'id'
@@ -25,12 +26,16 @@ export interface SourceConnectionsInput {
   provider: ConnectionProviderDescriptor
   api: StandInExecutorApi
   deviceId: string
+  localDeviceId: string
   disabled: boolean
   onChange(role: StandInRole): void
-  onReady?(): void
+  onReady?(): void | Promise<unknown>
   allResourcesLabel: string
   allMessagesLabel: string
   cliUnavailableLabel?: string
+  remoteSyncIntervalMs?: number
+  remoteSyncMaxAttempts?: number
+  remoteSyncTimeoutMs?: number
 }
 
 export function hasAllDingTalkMessages(rows: StandInSourceConnection[]) {
@@ -47,10 +52,19 @@ interface State {
   results: Connection[]
   nextCursor: string | undefined
   busy: boolean
-  error: { message: string; code?: unknown } | null
+  error: { message: string; code?: unknown; source?: 'search' | 'prepare' } | null
   searched: boolean
   authOpen: boolean
+  syncing: boolean
+  preparingLocalAuth: boolean
 }
+const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 2_000
+const DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS = 15
+const DEFAULT_REMOTE_SYNC_TIMEOUT_MS = 30_000
+const monotonicNow = () =>
+  typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
 /** Discovery and explicit selection share one provider/device/role authority. */
 export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   let input = initial
@@ -63,8 +77,16 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     error: null,
     searched: false,
     authOpen: false,
+    syncing: false,
+    preparingLocalAuth: false,
   }
   let searchSequence = 0
+  let syncGeneration = 0
+  let syncTimer: ReturnType<typeof setTimeout> | null = null
+  let syncSleepResolve: (() => void) | null = null
+  let syncDeadlineTimer: ReturnType<typeof setTimeout> | null = null
+  let syncDeadlineResolve: (() => void) | null = null
+  let syncInFlight = false
   let authorizationRequired = initial.provider.availability.status === 'auth_required'
   const listeners = new Set<() => void>()
   const publish = () => listeners.forEach(listener => listener())
@@ -94,6 +116,216 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const setAuthOpen = (
     value: State['authOpen'] | ((current: State['authOpen']) => State['authOpen'])
   ) => set('authOpen', value)
+  const setSyncing = (
+    value: State['syncing'] | ((current: State['syncing']) => State['syncing'])
+  ) => set('syncing', value)
+  const setPreparingLocalAuth = (
+    value:
+      | State['preparingLocalAuth']
+      | ((current: State['preparingLocalAuth']) => State['preparingLocalAuth'])
+  ) => set('preparingLocalAuth', value)
+  const clearSyncSleep = () => {
+    if (syncTimer !== null) {
+      clearTimeout(syncTimer)
+      syncTimer = null
+    }
+    const resolve = syncSleepResolve
+    syncSleepResolve = null
+    resolve?.()
+  }
+  const clearSyncDeadline = () => {
+    if (syncDeadlineTimer !== null) {
+      clearTimeout(syncDeadlineTimer)
+      syncDeadlineTimer = null
+    }
+    const resolve = syncDeadlineResolve
+    syncDeadlineResolve = null
+    resolve?.()
+  }
+  const stopRemoteSync = () => {
+    syncGeneration += 1
+    syncInFlight = false
+    clearSyncSleep()
+    clearSyncDeadline()
+    setSyncing(false)
+  }
+  const waitSyncInterval = (ms: number, generation: number) =>
+    new Promise<void>(resolve => {
+      if (generation !== syncGeneration) {
+        resolve()
+        return
+      }
+      syncSleepResolve = resolve
+      syncTimer = setTimeout(() => {
+        syncTimer = null
+        syncSleepResolve = null
+        resolve()
+      }, ms)
+    })
+  const isSyncActive = (generation: number) =>
+    generation === syncGeneration &&
+    listeners.size > 0 &&
+    input.provider.availability.status !== 'ready'
+  const startRemoteSync = () => {
+    const generation = ++syncGeneration
+    clearSyncSleep()
+    clearSyncDeadline()
+    setSyncing(true)
+    const maxAttempts = Math.max(1, input.remoteSyncMaxAttempts ?? DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS)
+    const intervalMs = input.remoteSyncIntervalMs ?? DEFAULT_REMOTE_SYNC_INTERVAL_MS
+    const totalTimeoutMs = Math.max(1, input.remoteSyncTimeoutMs ?? DEFAULT_REMOTE_SYNC_TIMEOUT_MS)
+    const deadlineAt = monotonicNow() + totalTimeoutMs
+    void (async () => {
+      try {
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          if (!isSyncActive(generation)) return
+          const remainingForCheck = deadlineAt - monotonicNow()
+          if (remainingForCheck <= 0) return
+          syncInFlight = true
+          try {
+            const check = Promise.resolve(input.onReady?.()).catch(() => undefined)
+            let checkTimedOut = false
+            await Promise.race([
+              check,
+              new Promise<void>(resolve => {
+                if (generation !== syncGeneration) {
+                  resolve()
+                  return
+                }
+                syncDeadlineResolve = resolve
+                syncDeadlineTimer = setTimeout(() => {
+                  syncDeadlineTimer = null
+                  syncDeadlineResolve = null
+                  checkTimedOut = true
+                  resolve()
+                }, remainingForCheck)
+              }),
+            ])
+            if (generation === syncGeneration) clearSyncDeadline()
+            if (checkTimedOut) return
+          } finally {
+            if (generation === syncGeneration) syncInFlight = false
+          }
+          if (!isSyncActive(generation)) return
+          const remainingForWait = deadlineAt - monotonicNow()
+          if (attempt < maxAttempts && remainingForWait > 0) {
+            await waitSyncInterval(Math.min(intervalMs, remainingForWait), generation)
+          }
+        }
+      } finally {
+        if (generation === syncGeneration) {
+          syncInFlight = false
+          clearSyncSleep()
+          clearSyncDeadline()
+          setSyncing(false)
+        }
+      }
+    })()
+  }
+  const fetchLocalProvider = async (
+    api: StandInExecutorApi,
+    localDeviceId: string,
+    providerId: string
+  ) => {
+    const localCatalog = await api.connectionProviders(localDeviceId, {
+      providerId,
+      catalogSource: 'device',
+      checkAccounts: false,
+    })
+    const localProvider = localCatalog.items.find(item => item.id === providerId)
+    if (!localProvider) {
+      throw Object.assign(new Error('connection_unavailable'), { code: 'connection_unavailable' })
+    }
+    return localProvider
+  }
+  const openAuth = async () => {
+    if (!listeners.size || input.disabled || state.syncing || state.preparingLocalAuth) return
+    setError(null)
+    const ownerApi = input.api
+    const ownerLocalDeviceId = input.localDeviceId
+    const ownerProviderId = input.provider.id
+    const isRemote = Boolean(ownerLocalDeviceId) && input.deviceId !== ownerLocalDeviceId
+    if (
+      !isRemote ||
+      !input.provider.dependencies.length ||
+      typeof ownerApi.connectionProviders !== 'function'
+    ) {
+      setAuthOpen(true)
+      return
+    }
+    setPreparingLocalAuth(true)
+    try {
+      let localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+      if (!listeners.size) return
+      if (
+        localProvider.availability.status === 'plugin_disabled' ||
+        localProvider.availability.status === 'plugin_unavailable'
+      ) {
+        const packageName = providerPackageName(localProvider)
+        if (!packageName || !ownerApi.enableConnectionPlugin) {
+          throw Object.assign(new Error('connection_unavailable'), {
+            code: 'connection_unavailable',
+          })
+        }
+        await ownerApi.enableConnectionPlugin(ownerLocalDeviceId, ownerProviderId, packageName)
+        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
+        if (!listeners.size) return
+        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+        if (!listeners.size) return
+      }
+      const missing = localProvider.dependencies
+        .filter(dependency => dependency.status === 'missing')
+        .map(dependency => dependency.alias)
+      if (missing.length) {
+        await ownerApi.installConnectionDependencies(ownerLocalDeviceId, ownerProviderId, missing)
+        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
+        if (!listeners.size) return
+        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+        if (!listeners.size) return
+      }
+      const disabledDependencies = localProvider.dependencies
+        .filter(dependency => dependency.status === 'disabled')
+        .map(dependency => dependency.alias)
+      if (disabledDependencies.length) {
+        if (!ownerApi.enableConnectionDependencies) {
+          throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
+        }
+        await ownerApi.enableConnectionDependencies(
+          ownerLocalDeviceId,
+          ownerProviderId,
+          disabledDependencies
+        )
+        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
+        if (!listeners.size) return
+        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+        if (!listeners.size) return
+      }
+      const unreadyDependency = localProvider.dependencies.find(
+        dependency => dependency.status !== 'ready'
+      )
+      if (
+        unreadyDependency ||
+        !['unchecked', 'ready', 'auth_required'].includes(localProvider.availability.status)
+      ) {
+        const code =
+          localProvider.availability.code ??
+          (unreadyDependency?.status === 'disabled'
+            ? 'dependency_conflict'
+            : unreadyDependency?.status === 'missing'
+              ? 'dependency_not_ready'
+              : 'connection_unavailable')
+        throw Object.assign(new Error(code), { code })
+      }
+      if (listeners.size) setAuthOpen(true)
+    } catch (cause) {
+      if (!listeners.size) return
+      const code =
+        cause && typeof cause === 'object' && 'code' in cause ? String(cause.code) : undefined
+      setError({ message: getStandInErrorMessage(cause), code, source: 'prepare' })
+    } finally {
+      if (listeners.size) setPreparingLocalAuth(false)
+    }
+  }
   const isCurrent = (sequence: number) => listeners.size > 0 && sequence === searchSequence
   const invalidateSearch = () => {
     searchSequence += 1
@@ -385,12 +617,28 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     },
     identity,
     invalidateSearch,
+    openAuth,
     authorized() {
       if (!listeners.size) return
       invalidateSearch()
       setAuthOpen(false)
       setError(null)
-      input.onReady?.()
+      if (input.localDeviceId && input.deviceId !== input.localDeviceId && input.onReady) {
+        startRemoteSync()
+      } else {
+        stopRemoteSync()
+        input.onReady?.()
+      }
+    },
+    refreshAuthorization() {
+      if (!listeners.size) return
+      invalidateSearch()
+      setError(null)
+      if (state.syncing) {
+        if (!syncInFlight) clearSyncSleep()
+        return
+      }
+      void input.onReady?.()
     },
     subscribe(listener: () => void, next: SourceConnectionsInput) {
       input = next
@@ -398,11 +646,21 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       const nextAuthorizationRequired = next.provider.availability.status === 'auth_required'
       const lostAuthorization = nextAuthorizationRequired && !authorizationRequired
       authorizationRequired = nextAuthorizationRequired
+      if (next.provider.availability.status === 'ready') {
+        syncGeneration += 1
+        syncInFlight = false
+        clearSyncSleep()
+        clearSyncDeadline()
+        if (state.syncing) state = { ...state, syncing: false }
+      }
       if (lostAuthorization) invalidateSearch()
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
-          if (!listeners.size) invalidateSearch()
+          if (!listeners.size) {
+            stopRemoteSync()
+            invalidateSearch()
+          }
         })
       }
     },
