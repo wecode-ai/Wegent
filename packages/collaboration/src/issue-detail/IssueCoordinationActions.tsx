@@ -5,6 +5,7 @@ import { Button } from '../markdown/Button'
 import type { CollaborationTranslate } from '../i18n'
 import type { CoordinationAssignment, SharedWorkspaceIssuesApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationIssue, IssueCoordination } from '../types'
+import { taskExecutionStatusLabel } from './taskBindingPresentation'
 
 type Decision = Parameters<NonNullable<SharedWorkspaceIssuesApi['decideRound']>>[1]['targetStatus']
 
@@ -103,7 +104,7 @@ export function IssueCoordinationActions({
                   member => member.kind === row.assigneeType && member.id === row.assigneeId
                 )?.name || row.assigneeId}
                 {' · '}
-                {t('todo.status_' + row.status, row.status)}
+                {taskExecutionStatusLabel(row.status, t)}
               </li>
             ))}
           </ul>

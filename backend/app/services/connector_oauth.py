@@ -615,7 +615,7 @@ class ConnectorOAuthService:
         if row is None or user is None or not user.is_active:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         app = ConnectorAppService._row_to_app(row)
-        if not ConnectorAppService.is_visible(app, user):
+        if not ConnectorAppService.is_visible_to_user(app, user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         if app.auth_type != "oauth2" or (
             session.get("oauth") == "dynamic" and app.mcp_url != session["resource"]

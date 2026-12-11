@@ -363,9 +363,9 @@ class ConnectorAppService:
         return [ConnectorAppService._row_to_app(row) for row in rows]
 
     @staticmethod
-    def is_visible(app: ConnectorApp, user: User) -> bool:
+    def is_visible_to_user(app: ConnectorApp, user: User) -> bool:
         return app.enabled and (
-            app.visibility == "all" or user.role in app.allowed_roles
+            app.visibility == "all" or user.role in (app.allowed_roles or [])
         )
 
     @staticmethod
@@ -373,7 +373,7 @@ class ConnectorAppService:
         return [
             app
             for app in ConnectorAppService.list_all_apps(db)
-            if ConnectorAppService.is_visible(app, user)
+            if ConnectorAppService.is_visible_to_user(app, user)
         ]
 
     @staticmethod

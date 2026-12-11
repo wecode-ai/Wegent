@@ -1,4 +1,4 @@
-import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
+import { ensureLocalExecutorAvailable, requestLocalExecutor } from '@/desktop/localExecutor'
 import type { DeviceCommandResponse } from '@/types/api'
 import { isElectronRuntime } from './runtime-environment'
 
@@ -48,7 +48,7 @@ async function runDeviceCommand(
   args: string[] = [],
   options: { timeoutSeconds?: number; maxOutputBytes?: number } = {}
 ): Promise<DeviceCommandResponse> {
-  await ensureLocalExecutorStarted()
+  await ensureLocalExecutorAvailable()
   return requestLocalExecutor<DeviceCommandResponse>('device.execute_command', {
     command_key: commandKey,
     args,

@@ -4,6 +4,8 @@ import { describe, expect, test, vi } from 'vitest'
 import type { DeviceInfo } from '@/types/api'
 import {
   createWorkbenchDeviceResolver,
+  getIssueExecutionDeviceNames,
+  getWorkbenchDeviceDisplayName,
   mergeDeviceLists,
   workbenchDevicesShareRuntimeIdentity,
 } from './workbench-device'
@@ -19,6 +21,53 @@ const device = (overrides: Partial<DeviceInfo>): DeviceInfo => ({
 })
 
 describe('device identity resolution', () => {
+  test('localizes the synthetic device name and preserves registered names', () => {
+    const local = device({
+      id: 0,
+      device_id: 'local-identity',
+      device_type: 'local',
+      name: 'Local Executor',
+      runtime_instance_id: 'shared-runtime',
+    })
+    const registeredLocal = mergeDeviceLists(
+      [local],
+      [
+        device({
+          device_id: 'app-identity',
+          device_type: 'app',
+          name: 'Studio Mac',
+          runtime_instance_id: local.runtime_instance_id,
+        }),
+      ]
+    )
+    expect(getWorkbenchDeviceDisplayName(local, local.device_id, 'This computer')).toBe(
+      'This computer'
+    )
+    const runtimeWork = {
+      projects: [],
+      chats: [
+        {
+          deviceId: local.device_id,
+          deviceName: 'Local Executor',
+          available: true,
+          workspacePath: '/workspace',
+          tasks: [],
+        },
+      ],
+      totalTasks: 0,
+    }
+    expect(getIssueExecutionDeviceNames([local], runtimeWork, 'This computer')).toMatchObject({
+      'local-identity': 'This computer',
+    })
+    expect(getIssueExecutionDeviceNames(registeredLocal, null, 'This computer')).toMatchObject({
+      'local-identity': 'Studio Mac',
+      'app-identity': 'Studio Mac',
+    })
+    expect(
+      getWorkbenchDeviceDisplayName(device({ name: 'Local Executor' }), 'remote', 'This computer')
+    ).toBe('Local Executor')
+  })
+
   test('preserves independent source groups with malformed record ids and rejects their shared alias', () => {
     const one = device({
       id: undefined as never,

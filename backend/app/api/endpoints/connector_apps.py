@@ -43,7 +43,7 @@ async def create_connector_oauth_session(
     user: User = Depends(get_current_user),
 ) -> ConnectorOAuthSessionCreateResponse:
     app = connector_app_service.get_app_by_slug(db, slug)
-    if not app or not connector_app_service.is_visible(app, user):
+    if not app or not connector_app_service.is_visible_to_user(app, user):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
     if app.auth_type != "oauth2":
         raise HTTPException(

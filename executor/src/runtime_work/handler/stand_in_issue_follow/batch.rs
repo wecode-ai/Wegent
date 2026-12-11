@@ -530,6 +530,7 @@ mod tests {
         let mut request = execution_request(&payload).unwrap();
         apply_runtime_payload_metadata(&mut request, &payload);
         let turn = SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,

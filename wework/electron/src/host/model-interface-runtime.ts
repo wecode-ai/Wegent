@@ -108,6 +108,10 @@ export function modelInterfaceRunnerModels(entries: ResolvedProviderModel[]) {
   const enabled = entries.filter(
     ({ model, provider }) => model.enabled !== false && provider.enabled !== false
   )
+  const enabledById = new Map<string, ResolvedProviderModel>()
+  for (const entry of enabled) {
+    if (!enabledById.has(entry.model.id)) enabledById.set(entry.model.id, entry)
+  }
   const normalize = ({ model, provider }: ResolvedProviderModel): ModelInterfaceRuntimeInput => ({
     id: model.id,
     modelId: model.model_id,
@@ -136,7 +140,7 @@ export function modelInterfaceRunnerModels(entries: ResolvedProviderModel[]) {
   return enabled.flatMap(entry => {
     const config = normalize(entry)
     const vision = entry.model.vision_model_config_id
-      ? enabled.find(row => row.model.id === entry.model.vision_model_config_id)
+      ? enabledById.get(entry.model.vision_model_config_id)
       : undefined
     if (entry.model.vision_model_config_id && !vision) return []
     const visionConfig = vision ? normalize(vision) : null

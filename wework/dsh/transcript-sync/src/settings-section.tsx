@@ -7,7 +7,6 @@ import type { WeworkLocalizationService } from '../../app-wework/client'
 
 interface SyncStatus {
   pendingTurns: number
-  transcripts: number
   syncing: boolean
   lastError: string | null
   lastSuccessAt: string | null
@@ -71,8 +70,8 @@ function SyncSettingsSection({
           <span className="font-semibold">{label}</span>
           <span className="text-muted-foreground">
             {translate({
-              en: 'When disabled, Wework keeps working locally and does not upload or download cloud data.',
-              'zh-CN': '关闭后 Wework 仍可在本机正常工作，但不会上传或下载云端数据。',
+              en: 'Turning this off pauses syncing conversation history and supported settings on this device.',
+              'zh-CN': '关闭后，本机暂停同步会话记录和可同步的配置。',
             })}
           </span>
           <span
@@ -107,13 +106,15 @@ function SyncSettingsSection({
           <Button
             className="self-start"
             data-testid="transcript-sync-retry-button"
-            disabled={snapshot.statusRefreshing}
+            disabled={!status || status.syncing || snapshot.pending || snapshot.statusRefreshing}
             onClick={() => void store.retry()}
             size="sm"
             type="button"
             variant="outline"
           >
-            {translate({ en: 'Retry now', 'zh-CN': '立即重试' })}
+            {status?.lastError
+              ? translate({ en: 'Retry now', 'zh-CN': '立即重试' })
+              : translate({ en: 'Sync now', 'zh-CN': '立即同步' })}
           </Button>
         ) : null}
         {snapshot.error ? (
@@ -153,12 +154,6 @@ function SyncStatusDetails({
       </span>
       <span>
         {translate({
-          en: `${status.transcripts} cloud conversations discovered`,
-          'zh-CN': `已发现 ${status.transcripts} 个云端会话`,
-        })}
-      </span>
-      <span>
-        {translate({
           en: `Last successful sync: ${formatTimestamp(status.lastSuccessAt, 'Never')}`,
           'zh-CN': `最近成功：${formatTimestamp(status.lastSuccessAt, '暂无')}`,
         })}
@@ -182,6 +177,9 @@ function synchronizationStatus(
   }
   if (status && status.pendingTurns > 0) {
     return translate({ en: 'Waiting to synchronize', 'zh-CN': '等待同步' })
+  }
+  if (!status?.lastSuccessAt) {
+    return translate({ en: 'Waiting for the first sync', 'zh-CN': '等待首次同步' })
   }
   return translate({ en: 'Synchronization is up to date', 'zh-CN': '同步正常' })
 }

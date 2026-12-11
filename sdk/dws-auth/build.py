@@ -108,6 +108,7 @@ def main() -> None:
             "upstreamVersion": VERSION,
             "upstreamSourceSha256": SOURCE_SHA256,
             "nativeProtocolVersion": 1,
+            "capabilities": ["download-source-image"],
             "buildFlags": ["-trimpath", "-ldflags=-s -w"],
             "target": "/".join(target),
             "sources": compiled_sources,

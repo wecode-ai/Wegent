@@ -234,6 +234,62 @@ describe('shared tool output without a desktop host', () => {
     expect(ignore).not.toBeNull()
     expect(ignore?.disabled).toBe(true)
   })
+  it.each([
+    ['pending', undefined, 'Waiting for approval'],
+    ['answered', 'Decline', 'Operation denied'],
+    ['expired', undefined, 'Approval expired'],
+    ['cancelled', undefined, 'Approval cancelled'],
+    ['answered', 'Allow', 'Could not create report.md'],
+  ] as const)(
+    'shows %s approval separately from an execution failure',
+    (status, decision, label) => {
+      const request: ToolBlock = {
+        ...block('request'),
+        toolName: 'request_user_input',
+        status: status === 'pending' ? 'pending' : 'done',
+        renderPayload: {
+          kind: 'request_user_input',
+          requestId: 'approval',
+          toolCallId: 'linked',
+          interactionKind: 'mcp_form',
+          interactionStatus: status,
+          questions: [
+            {
+              id: '__mcp_approval',
+              question: 'Create report.md?',
+              options: [{ label: 'Allow' }, { label: 'Decline' }],
+            },
+          ],
+          response: decision ? { answers: { __mcp_approval: { answers: [decision] } } } : undefined,
+        },
+      }
+      const write: ToolBlock = {
+        ...block('linked'),
+        toolName: 'write',
+        toolInput: { file_path: '/work/report.md' },
+        status: status === 'pending' ? 'pending' : 'error',
+      }
+      render(
+        <ToolBlocksDisplay
+          blocks={[write, request, { ...write, id: 'unlinked', status: 'error' }]}
+          isStreaming={status === 'pending'}
+          hideRequestUserInputBlocks={status === 'pending'}
+          forceExpanded={status !== 'pending'}
+        />
+      )
+      expect(
+        container.querySelector('[data-processing-block-id="linked"]')?.textContent
+      ).toContain(label)
+      expect(
+        container.querySelector('[data-processing-block-id="unlinked"]')?.textContent
+      ).toContain('Could not create report.md')
+      if (decision !== 'Allow') {
+        expect(
+          container.querySelector('[data-testid="processing-summary-header"]')?.textContent
+        ).toContain('Tool activity')
+      }
+    }
+  )
   it('keeps a user-opened approval rationale when the conversation remounts', () => {
     const review: ToolBlock = {
       ...block('review-retained-details'),

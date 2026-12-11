@@ -74,6 +74,44 @@ const summary: TurnFileChangesSummary = {
 };
 
 describe("shared conversation cards without Electron", () => {
+  it.each([undefined, "team_tool_permissions_conflict"])(
+    "shows team configuration guidance for a tool permission conflict (%s)",
+    (code) => {
+      render(
+        <AssistantErrorCard
+          error="Codex native subagents cannot isolate distinct Bot tool grants (member: reviewer-2, field: mcp_servers)"
+          errorInfo={code ? { code } : undefined}
+          message={{
+            id: "team-error",
+            role: "assistant",
+            content: "",
+            status: "failed",
+          }}
+          onRetry={vi.fn()}
+          onSwitchModel={vi.fn()}
+        />,
+      );
+      expect(element("assistant-error-title").textContent).toBe(
+        "Team tool permissions cannot be isolated",
+      );
+      expect(element("assistant-error-description").textContent).toContain(
+        "Review the members’ tool settings",
+      );
+      expect(
+        container.querySelector(
+          '[data-testid="assistant-error-switch-model-retry"]',
+        ),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-testid="assistant-error-retry"]'),
+      ).toBeNull();
+      act(() => element("assistant-error-details-toggle").click());
+      expect(element("assistant-error-details").textContent).toContain(
+        "reviewer-2",
+      );
+    },
+  );
+
   it("opens the correct Git account from the error card and preserves retry", async () => {
     const openUrl = vi.fn();
     const retry = vi.fn();

@@ -59,6 +59,11 @@ contextBridge.exposeInMainWorld('weworkElectronCloudCredentials', {
   clear: () => ipcRenderer.invoke('cloud-credentials:clear'),
 })
 
+contextBridge.exposeInMainWorld('weworkElectronPortableHistory', {
+  list: (input: unknown) => ipcRenderer.invoke('portable-history:list', input),
+  read: (input: unknown) => ipcRenderer.invoke('portable-history:read', input),
+})
+
 contextBridge.exposeInMainWorld('weworkElectronPluginAuth', {
   configure: (apiBaseUrl: string, accountToken: string) =>
     ipcRenderer.invoke('plugin-auth:configure', apiBaseUrl, accountToken),

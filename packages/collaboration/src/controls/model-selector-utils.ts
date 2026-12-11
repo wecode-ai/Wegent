@@ -378,9 +378,10 @@ export function isCloudModel(model: UnifiedModel): boolean {
   return model.provider !== "local";
 }
 
-export function codexProviderId(
+export function modelProviderId(
   model: UnifiedModel | null,
 ): string | undefined {
-  const providerId = model?.config?.codexProviderId;
+  const providerId =
+    model?.config?.providerInstanceId ?? model?.config?.codexProviderId;
   return typeof providerId === "string" ? providerId : undefined;
 }
