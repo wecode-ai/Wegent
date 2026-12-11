@@ -351,9 +351,7 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       assert.ok(
-        modelFixture.requests.some(
-          request => request.marker === firstReply && request.toolResult === 'call_wework_shell'
-        ),
+        modelFixture.receivedShellResult(firstReply),
         'The real shell result must return through the Antigravity gateway'
       )
       await verifyAcpMessageSequence(
@@ -386,9 +384,7 @@ export function createDesktopScenario({
         timeoutMs: modelResponseTimeoutMs,
       })
       assert.ok(
-        modelFixture.requests.some(
-          request => request.marker === automaticReply && request.toolResult === 'call_wework_shell'
-        ),
+        modelFixture.receivedShellResult(automaticReply),
         'The automatically approved shell result must return through the Antigravity gateway'
       )
 
@@ -437,9 +433,7 @@ export function createDesktopScenario({
       })
       for (const marker of [reply, firstReply, secondReply, assistantReply, issueReply]) {
         assert.ok(
-          modelFixture.requests.some(
-            request => request.marker === marker && request.model === model.model_id
-          ),
+          modelFixture.receivedModel(marker, model.model_id),
           'The selected Antigravity model did not reach the upstream for ' + marker
         )
       }

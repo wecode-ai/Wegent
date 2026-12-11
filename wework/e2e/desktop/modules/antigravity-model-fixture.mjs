@@ -62,8 +62,12 @@ function writeCompletion(response, body, delta, reason) {
 
 export function createAntigravityModelFixture() {
   const requests = []
+  const models = new Set()
+  const toolResults = new Set()
   return {
     requests,
+    receivedModel: (marker, model) => models.has(`${marker}:${model}`),
+    receivedShellResult: marker => toolResults.has(marker),
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || url.pathname !== ANTIGRAVITY_UPSTREAM_PATH) return false
       const body = await readRequestBody(request)
@@ -84,6 +88,10 @@ export function createAntigravityModelFixture() {
       const marker = prompt.match(markerPattern)?.[0]
       const toolResult = messages.slice(userIndex + 1).find(message => message.role === 'tool')
       requests.push({ model: body.model, marker, command, toolResult: toolResult?.tool_call_id })
+      if (marker) {
+        models.add(`${marker}:${body.model}`)
+        if (toolResult?.tool_call_id === 'call_wework_shell') toolResults.add(marker)
+      }
       if (command && !toolResult && body.tools?.length) {
         writeCompletion(
           response,
