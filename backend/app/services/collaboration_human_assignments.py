@@ -266,6 +266,7 @@ def notify_collaboration_human_assignment(
         .filter(
             WeworkNotification.user_id == human.id,
             WeworkNotification.kind == "issue_dispatch_assignment",
+            WeworkNotification.human_assignment_key == assignment_id_bytes[:72],
             func.substr(stored_assignment_id, 1, 1) == '"',
             func.hex(stored_assignment_id.as_string()) == assignment_id_bytes,
         )

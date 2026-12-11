@@ -6,14 +6,17 @@ from sqlalchemy import (
     JSON,
     Boolean,
     Column,
+    Computed,
     DateTime,
     Index,
     Integer,
     String,
     Text,
+    case,
     func,
     text,
 )
+from sqlalchemy.orm import deferred
 
 from app.db.base import Base
 
@@ -35,6 +38,12 @@ class WeworkNotification(Base):
             "kind",
         ),
         Index("idx_wework_notifications_inbox", "user_id", "created_at", "id"),
+        Index(
+            "idx_wework_notifications_assignment",
+            "user_id",
+            "kind",
+            "human_assignment_key",
+        ),
         {
             "comment": "Persistent Wework inbox notifications",
             "mysql_engine": "InnoDB",
@@ -66,6 +75,23 @@ class WeworkNotification(Base):
         comment="Click destination; empty means no navigation",
     )
     payload = Column(JSON, nullable=False, comment="Structured source context")
+    human_assignment_key = deferred(
+        Column(
+            String(72),
+            Computed(
+                case(
+                    (
+                        kind == "issue_dispatch_assignment",
+                        func.substr(
+                            func.hex(payload["humanAssignmentId"].as_string()), 1, 72
+                        ),
+                    )
+                ),
+                persisted=False,
+            ),
+            comment="Hex prefix of the human assignment ID for notification lookup",
+        )
+    )
     created_at = Column(
         DateTime,
         nullable=False,
