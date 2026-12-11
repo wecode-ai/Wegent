@@ -11,6 +11,8 @@ import {
   pressFocusedIssueKey,
 } from '../modules/independent-issue-draft.mjs'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
@@ -23,7 +25,12 @@ import {
 
 // Stories: start a private Issue without a project, invite a colleague, revoke access,
 // find work through the three lists, restore/delete, and associate a real project.
-export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenchReadyTimeoutMs }) {
+export function createDesktopScenario({
+  captureScreenshot,
+  uiTimeoutMs,
+  workbenchReadyTimeoutMs,
+  resultDir,
+}) {
   let deviceEnvironment
   let cloud,
     owner,
@@ -826,16 +833,47 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           `First page should contain at most 30 rows before scrolling, got ${initialRowCount}`
         )
         await wait(control, `${projectSection} [data-virtualized="true"]`)
+        const viewport = '[data-testid="personal-home"]'
+        const loadMore = '[data-testid="personal-home-load-more"]:not(:disabled)'
+        await control.command('scrollToRatioAsUser', viewport, { value: '0' })
+        await wait(control, loadMore)
+        const backendLog = join(resultDir, 'cloud-backend.log')
+        const logOffset = (await readFile(backendLog, 'utf8')).length
+        const pageRequests = async () =>
+          (await readFile(backendLog, 'utf8'))
+            .slice(logOffset)
+            .split('\n')
+            .filter(
+              line =>
+                line.includes('request : GET /api/v1/cloud-work-items/my-work ') &&
+                line.includes('scope=participating') &&
+                line.includes('limit=30') &&
+                line.includes('cursor=')
+            )
         await control.command('clickWhenEnabled', projectRows, { timeoutMs: uiTimeoutMs })
         await wait(control, '[data-testid="work-item-context-panel"]', { visible: true })
-        // Opening detail can already bring the list boundary into view and finish
-        // the next page. Scroll to the stable list region even after its footer is removed.
+        // Establish the pre-scroll state with the real cursor still available.
+        // An in-flight or completed page caused by opening the detail fails here.
+        await wait(control, loadMore)
+        assert.equal(
+          await loadedCount(),
+          initialRowCount,
+          'Opening detail must retain the first page'
+        )
+        assert.equal(
+          Number(await control.command('getElementCount', nextProjectRows.join(', '))),
+          0,
+          'The second page must not be mounted before the user scrolls'
+        )
+        assert.equal(
+          (await pageRequests()).length,
+          0,
+          'Opening detail must not request the next server cursor'
+        )
         await control.command(
           'scrollIntoViewAsUser',
           '[data-testid="personal-home-items-region"]',
-          {
-            value: 'end',
-          }
+          { value: 'end' }
         )
         await waitForBoardValue(
           async () => (await loadedCount()) > initialRowCount,
@@ -843,8 +881,13 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
           'Narrow Personal Home must auto-load the next page on scroll while detail is open',
           uiTimeoutMs
         )
+        await waitForBoardValue(
+          async () => (await pageRequests()).length > 0,
+          true,
+          'User scroll must request the next cursor from the real Backend',
+          uiTimeoutMs
+        )
         await wait(control, '[data-testid="work-item-context-panel"]')
-        const viewport = '[data-testid="personal-home"]'
         const [viewportMetrics] = JSON.parse(await control.command('getElementMetrics', viewport))
         assert.ok(
           viewportMetrics.scrollHeight > viewportMetrics.clientHeight,

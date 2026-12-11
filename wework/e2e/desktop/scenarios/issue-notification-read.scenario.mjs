@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readProjectChatMessages } from '../modules/project-chat-snapshot.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 
@@ -16,6 +18,10 @@ export function createDesktopScenario({ uiTimeoutMs }) {
   let notices
   let owner
   let memberToken
+  let longIssue
+  let longComments
+  let progressIssue
+  let progressMessages
 
   async function api(path, { method = 'GET', body, token = ownerToken, expectedStatus } = {}) {
     const response = await fetch(`${backendUrl}${path}`, {
@@ -49,17 +55,9 @@ export function createDesktopScenario({ uiTimeoutMs }) {
     assert.fail(`${description}: ${JSON.stringify(latest)}`)
   }
 
-  async function waitForInbox(predicate) {
-    return waitForValue(
-      () => request('/api/v1/wework-notifications'),
-      predicate,
-      'Issue notification read state did not settle'
-    )
-  }
-
   return {
     requiresCloudEnvironment: true,
-    async prepareCloud({ backendUrl: url, authToken }) {
+    async prepareCloud({ backendUrl: url, authToken, executeDatabase }) {
       backendUrl = url
       ownerToken = authToken
       owner = await api('/api/users/me')
@@ -94,11 +92,78 @@ export function createDesktopScenario({ uiTimeoutMs }) {
           visibility: 'private',
         },
       })
+      // Prepare the shared discussion before the reader joins the private project.
+      // This avoids 24 live activity broadcasts and inbox refreshes during verification.
+      // The earliest long-discussion collapse occurs after 20 activities. Use a later
+      // draft anchor and earlier notification anchor to exercise two windows with one thread.
+      longIssue = await api(`/api/v1/cloud-projects/${project.id}/loop-items`, {
+        method: 'POST',
+        token: memberToken,
+        body: {
+          title: 'Long unread discussion dual-anchor and explicit read',
+          notify_assignee: false,
+        },
+      })
+      longComments = []
+      for (let index = 1; index <= 24; index += 1) {
+        longComments.push(
+          await api(
+            `/api/v1/cloud-projects/${project.id}/loop-items/${longIssue.id}/activity-comments`,
+            {
+              method: 'POST',
+              body: { body: `Long discussion comment #${index}` },
+              token: memberToken,
+            }
+          )
+        )
+      }
+
+      // Historical progress is a persisted fixture; the desktop subscription and
+      // every acknowledgement below use the real Backend, including its read cursor.
+      progressIssue = await api(`/api/v1/cloud-projects/${project.id}/loop-items`, {
+        method: 'POST',
+        token: memberToken,
+        body: { title: 'Collapsed agent progress read cursor', notify_assignee: false },
+      })
+      const progressIds = [1, 2].map(index => `read-progress-${process.pid}-${index}`)
+      for (const [index, id] of progressIds.entries()) {
+        await executeDatabase(
+          'INSERT INTO project_chat_messages (message_id, client_message_id, project_id, task_id, sender_type, sender_id, sender_name, message_type, content, metadata, runtime_activity_key, status) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)',
+          [
+            id,
+            id,
+            String(project.id),
+            progressIssue.id,
+            'agent',
+            'read-progress-agent',
+            'Progress reviewer',
+            'agent_status',
+            `Checked step ${index + 1}`,
+            '{}',
+            createHash('sha256')
+              .update('message\0' + id)
+              .digest('hex'),
+            'completed',
+          ]
+        )
+      }
+
       await api(`/api/v1/cloud-projects/${project.id}/members`, {
         method: 'POST',
         body: { user_id: owner.id, role: 'Developer' },
         token: memberToken,
       })
+      const history = await readProjectChatMessages(
+        { backendUrl, authToken: ownerToken, projectId: String(project.id) },
+        progressIssue.id,
+        uiTimeoutMs
+      )
+      progressMessages = history.filter(message => progressIds.includes(message.messageId))
+      assert.equal(
+        progressMessages.length,
+        2,
+        'Progress fixture must be persisted and returned by the real Backend'
+      )
       issues = []
       notices = []
       for (const title of [
@@ -136,13 +201,12 @@ export function createDesktopScenario({ uiTimeoutMs }) {
           value: `wework://boards/${project.id}/issues/${issues[index].id}`,
         })
         await control.command('waitFor', `${ACTIVE} [data-testid="cloud-task-status-event-0"]`)
-        const inbox = await waitForInbox(
-          value => value.items.find(item => item.id === notices[index].id)?.read_at != null
-        )
+        // Wait for the real read response to update the badge before sampling persistence.
+        await control.command('waitFor', BADGE, { text: String(2 - index) })
+        const inbox = await request('/api/v1/wework-notifications')
+        assert.ok(inbox.items.find(item => item.id === notices[index].id)?.read_at)
         assert.equal(inbox.unread_count, 2 - index)
         assert.equal(inbox.items.find(item => item.id === notices[2].id).read_at, null)
-        // No manual notification refresh: the read response must update the badge immediately.
-        await control.command('waitFor', BADGE, { text: String(2 - index) })
         await control.command(
           'clickWhenEnabled',
           `${ACTIVE} [data-testid="cloud-todo-detail-close"]`
@@ -154,8 +218,8 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       }
       await control.command('click', `${ACTIVE} [data-testid="cloud-todo-card-${issues[2].id}"]`)
       await control.command('waitFor', `${ACTIVE} [data-testid="cloud-task-status-event-0"]`)
-      await waitForInbox(value => value.unread_count === 0)
       await control.command('waitFor', BADGE, { visible: false })
+      assert.equal((await request('/api/v1/wework-notifications')).unread_count, 0)
 
       const later = await request('/api/v1/wework-notifications', {
         project_id: String(project.id),
@@ -169,32 +233,11 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       await control.command('waitFor', BADGE, { text: '1' })
       await control.command('click', '[data-testid="wework-notifications-button"]')
       await control.command('activateSystemNotification', 'body', { value: later.url })
-      await waitForInbox(value => value.items.find(item => item.id === later.id)?.read_at != null)
       await control.command('waitFor', BADGE, { visible: false })
-
-      // The earliest long-discussion collapse occurs after 20 activities. Use a later
-      // draft anchor and earlier notification anchor to exercise two windows with one thread.
-      const longIssue = await api(`/api/v1/cloud-projects/${project.id}/loop-items`, {
-        method: 'POST',
-        token: memberToken,
-        body: {
-          title: 'Long unread discussion dual-anchor and explicit read',
-          notify_assignee: false,
-        },
-      })
-      const longComments = []
-      for (let index = 1; index <= 24; index += 1) {
-        longComments.push(
-          await api(
-            `/api/v1/cloud-projects/${project.id}/loop-items/${longIssue.id}/activity-comments`,
-            {
-              method: 'POST',
-              body: { body: `Long discussion comment #${index}` },
-              token: memberToken,
-            }
-          )
-        )
-      }
+      assert.ok(
+        (await request('/api/v1/wework-notifications')).items.find(item => item.id === later.id)
+          ?.read_at
+      )
 
       // Story 1: Collapsed unread comments must remain unread; focusing a far comment via
       // notification while keeping a reply draft must unfold both anchors without losing the draft.
@@ -226,15 +269,15 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         0,
         'Collapsed middle comments must stay unmounted before focus or expand'
       )
+      const unreadBefore = await request(`/api/v1/loop-items/${longIssue.id}`)
       assert.equal(
-        (await request(`/api/v1/loop-items/${longIssue.id}`)).is_unread,
+        unreadBefore.is_unread,
         true,
         'Opening an Issue with collapsed unread messages must not auto-clear unread state'
       )
 
       // Revoke and restore the desktop user's project grant on the same unread thread.
       // The member owns the project and Issue, so the desktop user cannot retain creator access.
-      const unreadBefore = await request(`/api/v1/loop-items/${longIssue.id}`)
       const firstHiddenSequence = Number(
         await control.command(
           'getAttribute',
@@ -275,11 +318,12 @@ export function createDesktopScenario({ uiTimeoutMs }) {
           unreadAfter.activity_read_sequence < firstHiddenSequence,
         'Failed explicit mark-read must leave the hidden activity unread on the backend'
       )
-      await reloadMainWindow(control, 'The desktop did not reconnect after restoring Issue access')
-      await control.command('openWeworkScheme', 'body', {
-        value: `wework://boards/${project.id}/issues/${longIssue.id}`,
+      // Reopen the restored discussion directly at the draft anchor. Keep the one
+      // full renderer reload for the final persisted-read assertion.
+      await control.command('clickWhenEnabled', `${ACTIVE} [data-testid="cloud-todo-detail-close"]`)
+      await control.command('waitFor', `${ACTIVE} [data-testid="collaboration-issue-detail"]`, {
+        visible: false,
       })
-      await control.command('waitFor', longMarkRead, { timeoutMs: uiTimeoutMs })
 
       // Focus comment #4, open reply composer and keep an unsent draft.
       await control.command('openWeworkScheme', 'body', {
@@ -287,6 +331,7 @@ export function createDesktopScenario({ uiTimeoutMs }) {
       })
       const draftCardReplyToggle = `${longActivity} [data-testid="cloud-task-activity-reply-toggle-${draftAnchor.id}"]`
       await control.command('waitFor', draftCardReplyToggle, { timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', longMarkRead, { timeoutMs: uiTimeoutMs })
       await control.command('scrollIntoView', draftCardReplyToggle)
       await control.command('click', draftCardReplyToggle)
       const replyComposer = `${ACTIVE} [data-testid="issue-reply-composer"]`
@@ -355,9 +400,10 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         count => count === 0,
         'Explicit mark-read must remove the mark-read action from the DOM'
       )
-      const persistedRead = await waitForValue(
-        () => request(`/api/v1/loop-items/${longIssue.id}`),
-        item => item.is_unread === false,
+      const persistedRead = await request(`/api/v1/loop-items/${longIssue.id}`)
+      assert.equal(
+        persistedRead.is_unread,
+        false,
         'Explicit mark-read must persist is_unread=false on backend'
       )
       assert.ok(
@@ -378,6 +424,48 @@ export function createDesktopScenario({ uiTimeoutMs }) {
         0,
         'Explicit mark-read must remain cleared after reloading the window'
       )
+
+      await control.command('clickWhenEnabled', `${ACTIVE} [data-testid="cloud-todo-detail-close"]`)
+      await control.command('waitFor', `${ACTIVE} [data-testid="collaboration-issue-detail"]`, {
+        visible: false,
+      })
+      await control.command('openWeworkScheme', 'body', {
+        value: `wework://boards/${project.id}/issues/${progressIssue.id}`,
+      })
+      const progressActivity = `${ACTIVE} [data-testid="cloud-task-activity-${progressIssue.id}"]`
+      const progressTrigger = `${progressActivity} [data-testid="issue-agent-progress-trigger-${progressMessages[0].messageId}"]`
+      const progressMarkRead = `${progressActivity} [data-testid="issue-discussion-mark-read"]`
+      const first = progressMessages[0].sequenceNumber
+      const last = progressMessages.at(-1).sequenceNumber
+      const lastRow = `${progressActivity} [data-activity-sequence="${last}"]`
+      await control.command(
+        'waitFor',
+        `${progressTrigger}[data-activity-collapsed-last-sequence="${last}"]`,
+        { visible: true }
+      )
+      await control.command('waitFor', progressMarkRead)
+      assert.equal(Number(await control.command('getElementCount', lastRow)), 0)
+      const collapsed = await request(`/api/v1/loop-items/${progressIssue.id}`)
+      assert.equal(collapsed.is_unread, true)
+      assert.ok(
+        collapsed.activity_read_sequence < first,
+        'Collapsed progress must not advance the Backend read cursor'
+      )
+      await control.command('clickWhenEnabled', progressTrigger)
+      await control.command('waitFor', lastRow)
+      await control.command('scrollIntoViewAsUser', lastRow)
+      await control.command('waitFor', lastRow, { visible: true })
+      await waitForValue(
+        async () => Number(await control.command('getElementCount', progressMarkRead)),
+        count => count === 0,
+        'Expanded progress must persist read acknowledgement before removing the action'
+      )
+      const expanded = await request(`/api/v1/loop-items/${progressIssue.id}`)
+      assert.ok(
+        expanded.activity_read_sequence >= last,
+        'Visible expanded progress must advance the Backend cursor'
+      )
+      assert.equal(expanded.is_unread, false)
     },
   }
 }

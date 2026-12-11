@@ -152,6 +152,43 @@ export class OrderedItemList<T> {
     return true
   }
 
+  /** Retain the first count entries with a single path-copy to the boundary. */
+  truncate(count: number): void {
+    if (count >= this.root.count) return
+    if (count <= 0) {
+      this.clear()
+      return
+    }
+    this.root = this.prefixNode(this.root, count)
+    while (!this.root.leaf && this.root.children.length === 1) this.root = this.root.children[0]
+  }
+
+  private prefixNode(node: BPlusNode<T>, count: number): BPlusNode<T> {
+    if (count >= node.count) return node
+    const result = cloneNode(node)
+    if (result.leaf) {
+      result.items.length = count
+    } else {
+      let remaining = count
+      let index = 0
+      while (remaining > 0) {
+        const child = result.children[index]
+        if (remaining < child.count) {
+          const prefix = this.prefixNode(child, remaining)
+          result.children[index] = prefix
+          result.maxKeys[index] = nodeMaxKey(prefix)
+        }
+        remaining -= child.count
+        index++
+      }
+      result.children.length = index
+      result.maxKeys.length = index
+    }
+    result.count = count
+    this.updateWeight(result)
+    return result
+  }
+
   getAt(index: number): T | undefined {
     if (index < 0 || index >= this.root.count) return undefined
     let remaining = index
@@ -172,20 +209,29 @@ export class OrderedItemList<T> {
   }
 
   indexOf(item: T): number {
-    if (this.root.count === 0) return -1
+    const { index, found } = this.findItem(item)
+    return found ? index : -1
+  }
+
+  /** Index where the key would be inserted, even when it is absent. */
+  lowerBoundIndex(item: T): number {
+    return this.findItem(item).index
+  }
+
+  private findItem(item: T): { index: number; found: boolean } {
     let offset = 0
-    let node: BPlusNode<T> = this.root
+    let node = this.root
     while (!node.leaf) {
       const childIndex = lowerBound(node.maxKeys, item, this.compare)
-      if (childIndex >= node.children.length) return -1
+      if (childIndex >= node.children.length) return { index: offset + node.count, found: false }
       for (let i = 0; i < childIndex; i += 1) offset += node.children[i].count
       node = node.children[childIndex]
     }
-    const itemIndex = lowerBound(node.items, item, this.compare)
-    if (itemIndex < node.items.length && this.compare(node.items[itemIndex], item) === 0) {
-      return offset + itemIndex
+    const index = lowerBound(node.items, item, this.compare)
+    return {
+      index: offset + index,
+      found: index < node.items.length && this.compare(node.items[index], item) === 0,
     }
-    return -1
   }
 
   slice(start: number, end: number): T[] {

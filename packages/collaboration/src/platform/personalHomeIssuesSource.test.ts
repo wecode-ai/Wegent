@@ -20,6 +20,7 @@ import { PersonalHomeGroupStore } from './personalHomeGroups'
 import { PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
 import { PersonalIssueGroupsViewport } from './PersonalIssueGroupsViewport'
 import { PersonalIssueGroupRows } from './PersonalIssueGroupRows'
+import { PersonalIssueBlockLayout } from './personalIssueBlockLayout'
 import type { CollaborationProject } from '../types'
 
 function issue(id: string): WorkspaceMyWorkItem {
@@ -480,6 +481,35 @@ it('preserves a focused issue when independently loaded groups trigger virtualiz
   }
 })
 
+it('extends a measured block layout across pages and recalculates only the partial tail', () => {
+  let layout = new PersonalIssueBlockLayout(6).measure(0, 5, 410).measure(1, 1, 100)
+  expect(layout.height).toBe(510)
+  layout = layout.resize(10)
+  expect(layout.height).toBe(790)
+  const initial = layout
+  for (let rows = 40; rows <= 30010; rows += 30) layout = layout.resize(rows)
+  expect(layout.offsetAt(1)).toBe(410)
+  expect(layout.height).toBe(410 + (layout.count - 1) * 380)
+  const middle = Math.floor(layout.count / 2)
+  layout = layout.measure(middle, 5, 450)
+  expect(layout.indexAt(layout.offsetAt(middle))).toBe(middle)
+  expect(layout.offsetAt(middle + 1) - layout.offsetAt(middle)).toBe(450)
+  expect(initial.height).toBe(790)
+  expect(layout.resize(7).height).toBe(410 + 2 * 76)
+  expect(layout.resize(7).resize(12).height).toBe(410 + 7 * 76)
+
+  let measured = new PersonalIssueBlockLayout(500)
+  for (let index = 0; index < measured.count; index++) {
+    measured = measured.measure(index, 5, 400 + index)
+  }
+  const prefixHeight = measured.offsetAt(41)
+  const truncated = measured.resize(207)
+  expect(truncated.height).toBe(prefixHeight + 2 * 76)
+  expect(truncated.indexAt(prefixHeight)).toBe(41)
+  expect(truncated.resize(400).height).toBe(prefixHeight + 39 * 380)
+  expect(measured.count).toBe(100)
+})
+
 it('keeps the shared scroll position when an inactive issue virtualizer attaches', async () => {
   const items = Array.from({ length: 35 }, (_, index) => issue(String(index)))
   const group = {
@@ -520,7 +550,7 @@ it('keeps the shared scroll position when an inactive issue virtualizer attaches
     await act(async () => render(false))
     expect(container.scrollTop).toBe(500)
     await act(async () => render(true))
-    expect(container.scrollTo).toHaveBeenCalled()
+    expect(container.querySelector('[data-personal-home-block-index="0"]')).not.toBeNull()
     expect(container.scrollTop).toBe(500)
     await act(async () => render(false))
     container.scrollTop = 1000

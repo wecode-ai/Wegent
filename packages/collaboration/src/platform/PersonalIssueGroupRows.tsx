@@ -1,11 +1,4 @@
 import {
-  useVirtualizer,
-  defaultRangeExtractor,
-  observeElementOffset,
-  type VirtualItem,
-  type Virtualizer,
-} from '@tanstack/react-virtual'
-import {
   useCallback,
   useLayoutEffect,
   useRef,
@@ -18,16 +11,10 @@ import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { PersonalHomeGroupView } from './personalHomeGroups'
 import { ProjectIssueTable } from './ProjectIssueTable'
 import { ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT } from './personalHomeGroupLayout'
+import { PersonalIssueBlockLayout, ROWS_PER_BLOCK } from './personalIssueBlockLayout'
 
-const ROWS_PER_BLOCK = 5
-
-const savedGroupMeasurements = new WeakMap<
-  PersonalHomeGroupView,
-  {
-    blocks: VirtualItem[]
-    height: number
-  }
->()
+const BLOCK_OVERSCAN = ROWS_PER_BLOCK * ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT
+const savedGroupMeasurements = new WeakMap<PersonalHomeGroupView, PersonalIssueBlockLayout>()
 
 export function personalHomeScrollOwner(node: HTMLElement | null): HTMLElement | null {
   for (let parent = node?.parentElement; parent; parent = parent.parentElement) {
@@ -102,22 +89,19 @@ function VirtualGroupRows({
   const bindRegion = useCallback(
     (node: HTMLDivElement | null) => {
       region.current = node
-      listLayout.current = node?.closest<HTMLElement>('[data-issue-count]')?.parentElement ?? null
+      listLayout.current =
+        node?.closest<HTMLElement>('[data-personal-home-group-key]')?.parentElement ??
+        node?.closest<HTMLElement>('[data-issue-count]')?.parentElement ??
+        null
       if (node) updateOwner()
     },
     [updateOwner]
   )
   const [nearViewport, setNearViewport] = useState(false)
   const [focusedBlock, setFocusedBlock] = useState<number | null>(null)
-  const saved = savedGroupMeasurements.get(group)
-  const measurements = useRef<VirtualItem[]>(saved?.blocks ?? [])
-  const virtualizerRef = useRef<Virtualizer<HTMLElement, HTMLDivElement> | null>(null)
   const onIntersection = useCallback<IntersectionObserverCallback>(
     entries => {
       const visible = entries.some(entry => entry.isIntersecting)
-      if (!visible && virtualizerRef.current?.options.enabled) {
-        measurements.current = virtualizerRef.current.takeSnapshot()
-      }
       if (visible) updateOwner()
       setNearViewport(visible)
     },
@@ -127,95 +111,108 @@ function VirtualGroupRows({
   const observe =
     nearViewport || Boolean(revealFirst || pinFirst || pinLast) || focusedBlock !== null
   useWindowEvent('resize', updateOwner, { enabled: observe })
-  // Capture both the scroll offset and bounds in the same observation. The content
-  // coordinate must remain constant as the user scrolls within the viewport.
-  const readContentRect = useCallback((element: HTMLElement) => {
-    const rect = element.getBoundingClientRect()
-    const viewport = ownerRef.current
-    const top = viewport
-      ? rect.top - viewport.getBoundingClientRect().top + viewport.scrollTop - viewport.clientTop
-      : rect.top
-    return DOMRectReadOnly.fromRect({ x: 0, y: top, width: rect.width, height: rect.height })
-  }, [])
-  const geometry = useElementGeometry([region, listLayout], observe, readContentRect)
-  const scrollMargin = geometry?.elements[0]?.top ?? 0
-  const enabled = observe && Boolean(owner && geometry)
-  const blockCount = Math.ceil(group.count / ROWS_PER_BLOCK)
-  const blockKey = useCallback(
-    (index: number) => `${index}:${Math.min(ROWS_PER_BLOCK, group.count - index * ROWS_PER_BLOCK)}`,
-    [group.count]
+  const geometry = useElementGeometry([region, ownerRef, listLayout], observe)
+  const viewportStart =
+    geometry?.elements[0] && geometry.elements[1] && owner
+      ? geometry.elements[1].top + owner.clientTop - geometry.elements[0].top
+      : 0
+  const [layout, setLayout] = useState(
+    () => savedGroupMeasurements.get(group) ?? new PersonalIssueBlockLayout(group.count)
   )
-  // eslint-disable-next-line react-hooks/incompatible-library
-  const virtualizer = useVirtualizer<HTMLElement, HTMLDivElement>({
-    count: blockCount,
-    getItemKey: blockKey,
-    getScrollElement: () => owner,
-    // Each group borrows the same scrolling element. Attaching an observer must
-    // start at its live offset, including after an offscreen group reactivates.
-    initialOffset: () => ownerRef.current?.scrollTop ?? 0,
-    observeElementOffset(instance, onOffset) {
-      const unsubscribe = observeElementOffset(instance, onOffset)
-      if (instance.scrollElement) onOffset(instance.scrollElement.scrollTop, false)
-      return unsubscribe
-    },
-    estimateSize: index =>
-      Math.min(ROWS_PER_BLOCK, group.count - index * ROWS_PER_BLOCK) *
-      ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT,
-    scrollMargin,
-    overscan: 1,
-    enabled,
-    initialMeasurementsCache: measurements.current,
-    rangeExtractor: range => {
-      const indices = defaultRangeExtractor(range)
-      if ((revealFirst || pinFirst) && !indices.includes(0)) indices.unshift(0)
-      if (pinLast && blockCount > 0 && !indices.includes(blockCount - 1))
-        indices.push(blockCount - 1)
-      // Keep the focused block and its adjacent blocks in DOM order so native
-      // Tab / Shift+Tab can reach the next or previous row across block boundaries.
-      if (focusedBlock !== null) {
-        for (
-          let index = Math.max(0, focusedBlock - 1);
-          index <= Math.min(blockCount - 1, focusedBlock + 1);
-          index++
-        ) {
-          if (!indices.includes(index)) indices.push(index)
-        }
-        indices.sort((left, right) => left - right)
+  const current = layout.resize(group.count)
+  if (current !== layout) setLayout(current)
+  const layoutRef = useRef(current)
+  const pendingScrollCorrection = useRef(0)
+  const scrollDirection = useRef({ offset: 0, backward: false })
+  useLayoutEffect(() => {
+    if (!observe || !owner) return
+    scrollDirection.current = { offset: owner.scrollTop, backward: false }
+    pendingScrollCorrection.current = 0
+    let scrollEnd: ReturnType<typeof setTimeout> | undefined
+    const onScroll = () => {
+      const offset = owner.scrollTop
+      if (offset !== scrollDirection.current.offset) {
+        pendingScrollCorrection.current = 0
+        scrollDirection.current = { offset, backward: offset < scrollDirection.current.offset }
       }
-      return indices
-    },
-    useAnimationFrameWithResizeObserver: true,
-  })
-  virtualizerRef.current = virtualizer
-  const lastHeight = useRef(saved?.height ?? 0)
-  const lastCount = useRef(saved ? group.count : 0)
-  const blocks = enabled ? virtualizer.getVirtualItems() : []
-  const estimate =
-    lastHeight.current + (group.count - lastCount.current) * ESTIMATED_PERSONAL_ISSUE_ROW_HEIGHT
-  const height = enabled ? virtualizer.getTotalSize() : Math.max(0, estimate)
-  if (enabled && height > 0) {
-    lastHeight.current = height
-    lastCount.current = group.count
-  }
+      clearTimeout(scrollEnd)
+      scrollEnd = setTimeout(() => {
+        scrollDirection.current.backward = false
+      }, 150)
+    }
+    owner.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      owner.removeEventListener('scroll', onScroll)
+      clearTimeout(scrollEnd)
+    }
+  }, [observe, owner])
+  const measure = useCallback((index: number, rows: number, height: number) => {
+    const previous = layoutRef.current
+    const next = previous.measure(index, rows, height)
+    if (next === previous) return
+    const viewport = ownerRef.current
+    const root = region.current
+    if (viewport && root) {
+      const start =
+        viewport.getBoundingClientRect().top + viewport.clientTop - root.getBoundingClientRect().top
+      const anchor = start + pendingScrollCorrection.current
+      // Match the prior virtualizer's anchoring policy: an initial estimate can
+      // shift the viewport; remeasurement only adjusts a fully preceding block.
+      const adjust = previous.isMeasured(index)
+        ? previous.offsetAt(index + 1) <= anchor && !scrollDirection.current.backward
+        : previous.offsetAt(index) < anchor
+      if (adjust) pendingScrollCorrection.current += next.height - previous.height
+    }
+    layoutRef.current = next
+    setLayout(next)
+  }, [])
+  useLayoutEffect(() => {
+    layoutRef.current = current
+  }, [current])
+  useLayoutEffect(() => {
+    const delta = pendingScrollCorrection.current
+    const viewport = ownerRef.current
+    if (!delta || !viewport) return
+    const previous = viewport.scrollTop
+    viewport.scrollTop = previous + delta
+    scrollDirection.current.offset = viewport.scrollTop
+    // A virtualized outer group may publish its new height after this commit.
+    // Retry the unapplied forward correction when its scroll range grows.
+    const remaining = delta - (viewport.scrollTop - previous)
+    pendingScrollCorrection.current = remaining > 1 ? remaining : 0
+  }, [current, geometry])
   useLayoutEffect(
     () => () => {
-      // The outer group range may unmount this table while its immutable view is
-      // still loaded. Reuse measured rows when it returns to the viewport.
-      const activeVirtualizer = virtualizerRef.current
-      if (lastCount.current !== group.count || lastHeight.current <= 0) return
-      const blocks = activeVirtualizer?.options.enabled
-        ? activeVirtualizer.takeSnapshot()
-        : measurements.current
-      savedGroupMeasurements.set(group, { blocks, height: lastHeight.current })
+      if (layoutRef.current.rows === group.count)
+        savedGroupMeasurements.set(group, layoutRef.current)
     },
     [group]
   )
+
+  const indices = new Set<number>()
+  if (observe && owner && geometry && current.count) {
+    const start = current.indexAt(viewportStart - BLOCK_OVERSCAN)
+    const end = current.indexAt(viewportStart + owner.clientHeight + BLOCK_OVERSCAN)
+    for (let index = start; index <= end; index++) indices.add(index)
+    if (revealFirst || pinFirst) indices.add(0)
+    if (pinLast) indices.add(current.count - 1)
+    if (focusedBlock !== null) {
+      // Keep keyboard neighbours mounted across block boundaries.
+      for (
+        let index = Math.max(0, focusedBlock - 1);
+        index <= Math.min(current.count - 1, focusedBlock + 1);
+        index++
+      ) {
+        indices.add(index)
+      }
+    }
+  }
   return (
     <div
       ref={bindRegion}
       className="relative"
       data-virtualized="true"
-      style={{ height }}
+      style={{ height: current.height, overflowAnchor: 'none' }}
       onFocusCapture={event => {
         const block = event.target.closest<HTMLElement>('[data-personal-home-block-index]')
         setFocusedBlock(block ? Number(block.dataset.personalHomeBlockIndex) : null)
@@ -224,18 +221,55 @@ function VirtualGroupRows({
         if (!event.currentTarget.contains(event.relatedTarget)) setFocusedBlock(null)
       }}
     >
-      {blocks.map(block => (
-        <div
-          key={block.index}
-          data-index={block.index}
-          data-personal-home-block-index={block.index}
-          ref={virtualizer.measureElement}
-          className="absolute inset-x-0 top-0"
-          style={{ transform: `translateY(${block.start - scrollMargin}px)` }}
-        >
-          {children(group.slice(block.index * ROWS_PER_BLOCK, (block.index + 1) * ROWS_PER_BLOCK))}
-        </div>
-      ))}
+      {[...indices]
+        .sort((left, right) => left - right)
+        .map(index => (
+          <MeasuredIssueBlock
+            key={index}
+            index={index}
+            rows={Math.min(ROWS_PER_BLOCK, group.count - index * ROWS_PER_BLOCK)}
+            top={current.offsetAt(index)}
+            measure={measure}
+          >
+            {children(group.slice(index * ROWS_PER_BLOCK, (index + 1) * ROWS_PER_BLOCK))}
+          </MeasuredIssueBlock>
+        ))}
+    </div>
+  )
+}
+
+function MeasuredIssueBlock({
+  index,
+  rows,
+  top,
+  measure,
+  children,
+}: {
+  index: number
+  rows: number
+  top: number
+  measure(index: number, rows: number, height: number): void
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = ref.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() =>
+      measure(index, rows, element.getBoundingClientRect().height)
+    )
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [index, rows, measure])
+  return (
+    <div
+      ref={ref}
+      data-index={index}
+      data-personal-home-block-index={index}
+      className="absolute inset-x-0 top-0"
+      style={{ transform: `translateY(${top}px)` }}
+    >
+      {children}
     </div>
   )
 }
