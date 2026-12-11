@@ -365,13 +365,13 @@ pub(super) fn preserve_archived_worktree_metadata(
     }
 }
 
-pub(super) struct KeyedOperationGuard {
+pub(super) struct WorktreeLifecycleGuard {
     key: String,
     gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
-impl Drop for KeyedOperationGuard {
+impl Drop for WorktreeLifecycleGuard {
     fn drop(&mut self) {
         drop(self.guard.take());
         if let Ok(mut map) = self.gates.lock() {
@@ -386,28 +386,16 @@ impl Drop for KeyedOperationGuard {
 }
 
 impl RuntimeWorkRpcHandler {
-    pub(super) async fn lock_assistant_delivery(&self, key: String) -> KeyedOperationGuard {
-        let gate = {
-            let mut gates = self.task_send_gates.lock().expect("task send gate lock");
-            if let Some(gate) = gates.get(&key).and_then(Weak::upgrade) {
-                gate
-            } else {
-                let gate = Arc::new(AsyncMutex::new(()));
-                gates.insert(key.clone(), Arc::downgrade(&gate));
-                gate
-            }
-        };
-        KeyedOperationGuard {
-            key,
-            gates: self.task_send_gates.clone(),
-            guard: Some(gate.lock_owned().await),
-        }
+    pub(super) async fn lock_assistant_delivery(&self, key: String) -> TaskSendGuard {
+        self.task_send_gate_for_canonical_id(&key)
+            .lock_owned()
+            .await
     }
 
     pub(super) async fn lock_worktree_lifecycle_paths(
         &self,
         paths: &[String],
-    ) -> Vec<KeyedOperationGuard> {
+    ) -> Vec<WorktreeLifecycleGuard> {
         let mut keys: Vec<String> = paths
             .iter()
             .map(|path| {
@@ -443,7 +431,7 @@ impl RuntimeWorkRpcHandler {
         let mut guards = Vec::with_capacity(gates.len());
         for (key, gate) in gates {
             let guard = gate.lock_owned().await;
-            guards.push(KeyedOperationGuard {
+            guards.push(WorktreeLifecycleGuard {
                 key,
                 gates: self.worktree_lifecycle_gates.clone(),
                 guard: Some(guard),
