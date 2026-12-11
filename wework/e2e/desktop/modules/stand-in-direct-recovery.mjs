@@ -189,14 +189,14 @@ export function createDirectRecoveryVerification(options) {
           typeof content === 'string' ? content : content.map(item => item.text).join('\n')
         const sourceEvents = text.split('\n').find(line => line.startsWith('New events: '))
         if (sourceEvents?.includes(GROUP_RECOVERY_RECENT)) {
-          assert.ok(text.includes("Treat that source's history in the range as incomplete"))
+          assert.ok(text.includes("Treat that source's history in those ranges as incomplete"))
           const messages = JSON.parse(sourceEvents.slice('New events: '.length))
           assert.deepEqual(
             messages.map(message => message.id),
             [GROUP_RECOVERY_RECENT]
           )
           assert.ok(!text.includes(GROUP_RECOVERY_SKIPPED))
-          groupModelGap = messages[0].collectionGap
+          groupModelGap = messages[0].collectionGaps
           events = [assistantMessage('Handled the recent group message with incomplete history.')]
         }
       }

@@ -68,8 +68,13 @@ export async function verifyStandInGroupCatchUp({
     'The all-message group must establish its collection checkpoint'
   )
   const staleStart = new Date(Date.now() - 15 * 60_000).toISOString()
+  const earlierGap = {
+    from: new Date(Date.parse(staleStart) - 2 * 60_000).toISOString(),
+    until: new Date(Date.parse(staleStart) - 60_000).toISOString(),
+    reason: 'recovery_window_limit',
+  }
   await writeFile(join(root, 'group-catch-up-start'), staleStart)
-  // Seed an already-active subscription and the checkpoint left by a prior timeout.
+  // An earlier recovery succeeded, but its gap still awaits an eligible message.
   database.exec('BEGIN IMMEDIATE')
   try {
     const seededRole = database
@@ -81,11 +86,11 @@ export async function verifyStandInGroupCatchUp({
        ) WHERE resource_type='personal_stand_in' AND json_extract(metadata,'$.userId')=?
        RETURNING metadata`
       )
-      .get(roleId, staleStart, userId)
+      .get(roleId, earlierGap.from, userId)
     assert.equal(
       JSON.parse(seededRole.metadata).roles.find(item => item.id === roleId).connections[0]
         .enabledAfter,
-      staleStart
+      earlierGap.from
     )
     const checkpoint = {
       after: staleStart,
@@ -96,9 +101,10 @@ export async function verifyStandInGroupCatchUp({
     assert.equal(
       database
         .prepare(
-          "UPDATE loop_items SET metadata=json_set(metadata,'$.source.enabledAfter',?,'$.checkpoint',json(?)) WHERE id=?"
+          "UPDATE loop_items SET metadata=json_set(metadata,'$.source.enabledAfter',?,'$.checkpoint',json(?),'$.collectionGaps',json(?)) WHERE id=?"
         )
-        .run(staleStart, JSON.stringify(checkpoint), row.id).changes,
+        .run(earlierGap.from, JSON.stringify(checkpoint), JSON.stringify([earlierGap]), row.id)
+        .changes,
       1
     )
     database.exec('COMMIT')
@@ -154,7 +160,10 @@ export async function verifyStandInGroupCatchUp({
   )
   assert.equal(message.get(userId, GROUP_RECOVERY_SKIPPED), undefined)
   const record = JSON.parse(collected.rows[0].metadata)
-  const gap = record.collectionGap
+  const gaps = record.collectionGaps
+  assert.equal(gaps.length, 2)
+  const [previousGap, gap] = gaps
+  assert.deepEqual(previousGap, earlierGap)
   assert.equal(gap.reason, 'recovery_window_limit')
   assert.equal(Date.parse(gap.from), Date.parse(staleStart))
   assert.ok(Date.parse(skippedAt) < Date.parse(gap.until))
@@ -168,5 +177,5 @@ export async function verifyStandInGroupCatchUp({
     modelTimeoutMs,
     'Codex must complete the group turn using the recent message and recovery gap'
   )
-  assert.deepEqual(readModelGap(), gap)
+  assert.deepEqual(readModelGap(), gaps)
 }

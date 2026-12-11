@@ -284,12 +284,15 @@ impl RuntimeWorkRpcHandler {
                 Value::Null
             }
         });
-        let mut gap = state["collectionGap"].clone();
+        let mut gaps = state["collectionGaps"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         if is_dingtalk_all_message_group(source) {
             bound_dingtalk_group_recovery(
                 source,
                 &mut checkpoint,
-                &mut gap,
+                &mut gaps,
                 chrono::Utc::now(),
                 is_dingtalk_group_timeout(source, &state["error"]["code"]),
             );
@@ -313,7 +316,7 @@ impl RuntimeWorkRpcHandler {
             scope.as_deref(),
         )
         .await?;
-        let mut messages = page["events"]
+        let messages = page["events"]
             .as_array()
             .ok_or_else(|| {
                 AppIpcError::new("connection_response_invalid", "Missing connection events")
@@ -327,15 +330,8 @@ impl RuntimeWorkRpcHandler {
         })?;
         validate_collection_version(store, user, &self.device_id, settings_version)?;
         let mut next = json!({"checkpoint":checkpoint});
-        if gap.is_object() {
-            for message in &mut messages {
-                if let Some(message) = message.as_object_mut() {
-                    message.insert("collectionGap".into(), gap.clone());
-                }
-            }
-            if messages.is_empty() || next["checkpoint"]["until"].is_string() {
-                next["collectionGap"] = gap;
-            }
+        if !gaps.is_empty() {
+            next["collectionGaps"] = Value::Array(gaps);
         }
         let event_count = messages.len();
         let page = (messages, next);
@@ -366,9 +362,11 @@ impl RuntimeWorkRpcHandler {
         roles: &[Value],
         page: (Vec<Value>, Value),
     ) -> Result<Value, AppIpcError> {
-        let (messages, next) = page;
+        let (messages, mut next) = page;
+        let has_gaps = next["collectionGaps"].is_array();
+        let mut gaps_stored = false;
         let mut failure = None;
-        for message in messages {
+        for mut message in messages {
             let concrete = concrete_connection_source(source, &message)?;
             let source = &concrete;
             if git_message_is_echo(store, user, source, &message)? {
@@ -386,6 +384,7 @@ impl RuntimeWorkRpcHandler {
             LocalTaskStore::validate_connection_message_version(&message)
                 .map_err(settings_error)?;
             message_time(&message["at"])?;
+            let mut gaps_attached = false;
             let mut manual_roles = Vec::new();
             let mut matched = false;
             for role in roles {
@@ -418,6 +417,10 @@ impl RuntimeWorkRpcHandler {
                     );
                     continue;
                 }
+                if has_gaps && !gaps_attached {
+                    message["collectionGaps"] = next["collectionGaps"].clone();
+                    gaps_attached = true;
+                }
                 if grant["policy"]["automatic"] != true {
                     log_dingtalk_group_intake(source, &message, role_id, "manual_only");
                     manual_roles.push(role);
@@ -446,6 +449,9 @@ impl RuntimeWorkRpcHandler {
                         log_dingtalk_group_intake(source, &message, role_id, "enqueue_failed");
                         settings_error(error)
                     })?;
+                gaps_stored |= !gaps_stored
+                    && gaps_attached
+                    && record["message"]["collectionGaps"] == message["collectionGaps"];
                 log_dingtalk_group_intake(
                     source,
                     &message,
@@ -457,21 +463,27 @@ impl RuntimeWorkRpcHandler {
                 log_dingtalk_group_intake(source, &message, "", "no_matching_subscription");
             }
             for role in manual_roles {
-                if let Err(error) = self
+                match self
                     .collect_connection_message(store, user, role, source, &message)
                     .await
                 {
-                    log_executor_event(
-                        "Connection message persistence failed",
-                        &[
-                            ("role_id", role["id"].to_string()),
-                            ("message_id", message["id"].to_string()),
-                            ("error", error.message.clone()),
-                        ],
-                    );
-                    failure.get_or_insert(error);
+                    Ok(stored) => gaps_stored |= stored,
+                    Err(error) => {
+                        log_executor_event(
+                            "Connection message persistence failed",
+                            &[
+                                ("role_id", role["id"].to_string()),
+                                ("message_id", message["id"].to_string()),
+                                ("error", error.message.clone()),
+                            ],
+                        );
+                        failure.get_or_insert(error);
+                    }
                 }
             }
+        }
+        if gaps_stored {
+            next.as_object_mut().unwrap().remove("collectionGaps");
         }
         failure.map_or(Ok(next), Err)
     }
@@ -483,10 +495,10 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         source: &Value,
         message: &Value,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<bool, AppIpcError> {
         let role_id = role["id"].as_str().unwrap_or_default();
         if git_message_is_echo(store, user, source, message)? {
-            return Ok(());
+            return Ok(false);
         }
         let target = self.connection_session_target(store, user, role, source, message)?;
         let connection = stand_in_collection_connection(role, source)
@@ -503,10 +515,17 @@ impl RuntimeWorkRpcHandler {
                 )
                 .map_err(settings_error)?;
         }
-        store
-            .ingest_stand_in_message(user, role_id, &connection, message, target.as_deref())
+        let (_, stored) = store
+            .ingest_stand_in_message_with_record(
+                user,
+                role_id,
+                &connection,
+                message,
+                target.as_deref(),
+            )
             .map_err(settings_error)?;
-        Ok(())
+        Ok(message["collectionGaps"].is_array()
+            && stored["collectionGaps"] == message["collectionGaps"])
     }
 }
 
@@ -613,7 +632,7 @@ fn is_dingtalk_all_message_group(source: &Value) -> bool {
 fn bound_dingtalk_group_recovery(
     source: &Value,
     checkpoint: &mut Value,
-    gap: &mut Value,
+    gaps: &mut Vec<Value>,
     now: chrono::DateTime<chrono::Utc>,
     timed_out: bool,
 ) {
@@ -635,15 +654,19 @@ fn bound_dingtalk_group_recovery(
     if after >= cutoff {
         return;
     }
-    let previous_end = gap["until"]
-        .as_str()
-        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
-    let from = gap["from"]
-        .as_str()
-        .filter(|_| previous_end == Some(after))
-        .map_or_else(|| after.to_rfc3339(), str::to_owned);
     let until = cutoff.to_rfc3339();
-    *gap = json!({"from":from,"until":until,"reason":"recovery_window_limit"});
+    if let Some(previous) = gaps.last_mut().filter(|gap| {
+        gap["until"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            == Some(after)
+    }) {
+        previous["until"] = json!(until);
+    } else {
+        gaps.push(
+            json!({"from":after.to_rfc3339(),"until":until,"reason":"recovery_window_limit"}),
+        );
+    }
     let window = checkpoint["windowMinutes"].clone();
     *checkpoint = json!({"after":until,"cursor":"0"});
     if window.is_number() {

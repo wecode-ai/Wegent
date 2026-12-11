@@ -529,42 +529,45 @@ fn dingtalk_group_recovery_caps_stale_windows_and_extends_pending_gap() {
     let source = json!({"enabledAfter":"2026-11-20T10:00:00Z"});
     let now = "2026-11-20T10:30:00Z".parse().unwrap();
     let mut checkpoint = json!({"after":source["enabledAfter"],"until":"2026-11-20T10:05:00Z","cursor":"page-two","windowMinutes":1});
-    let mut gap = Value::Null;
+    let mut gaps = Vec::new();
     let paginated = checkpoint.clone();
-    bound_dingtalk_group_recovery(&source, &mut checkpoint, &mut gap, now, false);
+    bound_dingtalk_group_recovery(&source, &mut checkpoint, &mut gaps, now, false);
     assert_eq!(checkpoint, paginated);
-    assert!(gap.is_null());
+    assert!(gaps.is_empty());
 
-    bound_dingtalk_group_recovery(&source, &mut checkpoint, &mut gap, now, true);
+    bound_dingtalk_group_recovery(&source, &mut checkpoint, &mut gaps, now, true);
     assert_eq!(
         checkpoint,
         json!({"after":"2026-11-20T10:25:00+00:00","cursor":"0","windowMinutes":1})
     );
     assert_eq!(
-        gap,
+        gaps[0],
         json!({"from":"2026-11-20T10:00:00+00:00","until":checkpoint["after"],"reason":"recovery_window_limit"})
     );
     bound_dingtalk_group_recovery(
         &source,
         &mut checkpoint,
-        &mut gap,
+        &mut gaps,
         now + chrono::Duration::minutes(1),
         false,
     );
     assert_eq!(checkpoint["after"], "2026-11-20T10:26:00+00:00");
-    assert_eq!(gap["until"], checkpoint["after"]);
-    assert_eq!(gap["from"], "2026-11-20T10:00:00+00:00");
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0]["until"], checkpoint["after"]);
+    assert_eq!(gaps[0]["from"], "2026-11-20T10:00:00+00:00");
 
     checkpoint["after"] = json!("2026-11-20T10:29:00Z");
     bound_dingtalk_group_recovery(
         &source,
         &mut checkpoint,
-        &mut gap,
+        &mut gaps,
         now + chrono::Duration::minutes(10),
         false,
     );
-    assert_eq!(gap["from"], "2026-11-20T10:29:00+00:00");
-    assert_eq!(gap["until"], "2026-11-20T10:35:00+00:00");
+    assert_eq!(gaps.len(), 2);
+    assert_eq!(gaps[0]["until"], "2026-11-20T10:26:00+00:00");
+    assert_eq!(gaps[1]["from"], "2026-11-20T10:29:00+00:00");
+    assert_eq!(gaps[1]["until"], "2026-11-20T10:35:00+00:00");
 }
 
 #[test]
@@ -981,6 +984,29 @@ async fn dingtalk_blacklist_filters_shared_pages_per_role_for_manual_and_automat
             let (source, receiving) = sources.values().next().unwrap();
             let messages = ["blocked", "allowed"].map(|id| json!({"id":id,"text":"New matter","at":"2099-01-01T00:00:00Z","resource":{"kind":kind,"id":id,"name":id}}));
             let checkpoint = json!({"checkpoint":{"after":"2099-01-01T00:00:00Z","cursor":"0"}});
+            let mut pending = checkpoint.clone();
+            if kind == "group" {
+                pending["collectionGaps"] = json!([
+                    {"from":"2098-12-31T23:00:00Z","until":"2098-12-31T23:30:00Z","reason":"recovery_window_limit"}
+                ]);
+                let restricted = receiving
+                    .iter()
+                    .find(|role| role["id"] == "restricted")
+                    .unwrap();
+                assert_eq!(
+                    handler
+                        .collect_connection_page(
+                            &store,
+                            7,
+                            source,
+                            std::slice::from_ref(restricted),
+                            (vec![messages[0].clone()], pending.clone()),
+                        )
+                        .await
+                        .unwrap(),
+                    pending
+                );
+            }
             assert_eq!(
                 handler
                     .collect_connection_page(
@@ -988,7 +1014,7 @@ async fn dingtalk_blacklist_filters_shared_pages_per_role_for_manual_and_automat
                         7,
                         source,
                         receiving,
-                        (messages.to_vec(), checkpoint.clone())
+                        (messages.to_vec(), pending)
                     )
                     .await
                     .unwrap(),
