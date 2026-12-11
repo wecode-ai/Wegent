@@ -992,6 +992,7 @@
     "comment": "Comment",
     "workspace_file_search": "Filter files...",
     "workspace_file_refresh": "Refresh files",
+    "workspace_file_refresh_preview": "Refresh preview",
     "workspace_file_loading": "Loading files...",
     "workspace_file_retry": "Retry",
     "workspace_file_empty": "No files",

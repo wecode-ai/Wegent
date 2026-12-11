@@ -990,6 +990,7 @@
     "comment": "评论",
     "workspace_file_search": "筛选文件...",
     "workspace_file_refresh": "刷新文件",
+    "workspace_file_refresh_preview": "刷新预览",
     "workspace_file_loading": "正在加载文件...",
     "workspace_file_retry": "重试",
     "workspace_file_empty": "没有文件",
