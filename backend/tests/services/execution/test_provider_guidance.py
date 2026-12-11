@@ -234,10 +234,17 @@ def builder_context(test_db, mocker):
 
     def resolve_skills(**kwargs):
         names = [ref["name"] for ref in kwargs["user_preload_skills"] or []]
+        public_skills = {
+            skill.name: skill for skill in (public_skill("docs"), public_skill("table"))
+        }
         configs = [
-            builder._build_skill_data(public_skill(), user=kwargs["user"])
+            builder._build_skill_data(
+                public_skills[name],
+                user=kwargs["user"],
+                load_connector_availability=kwargs.get("load_connector_availability"),
+            )
             for name in names
-            if name == "dingtalk-docs"
+            if name in public_skills
         ]
         return configs, names, names, {}
 
@@ -295,6 +302,31 @@ def test_initial_request_build_handles_missing_and_ready_services(
     if expected_guidance:
         assert request.system_prompt.count(MODAL_LINK) == 1
         assert request.skill_configs[0]["prompt_in_system_prompt"] is True
+
+
+def test_chat_build_shares_connector_availability_across_skills(
+    builder_context, mocker
+):
+    builder, user, team, _ = builder_context
+    mocker.patch.object(builder, "_resolve_shell_type", return_value="Chat")
+    mocker.patch.object(
+        builder, "_build_bot_config", return_value=[{"shell_type": "Chat"}]
+    )
+    catalog = mocker.spy(builder, "_load_connector_availability")
+
+    request = builder.build(
+        subtask=SimpleNamespace(id=2, message_id=33),
+        task=SimpleNamespace(id=1, user_id=7, json={"spec": {}}, project_id=None),
+        user=user,
+        team=team,
+        message="帮我处理钉钉里的内容",
+        new_session=True,
+    )
+
+    assert {"dingtalk-docs", "dingtalk-table"} <= {
+        skill["name"] for skill in request.skill_configs
+    }
+    catalog.assert_called_once_with(user)
 
 
 @pytest.mark.parametrize("shell_type", PLATFORM_SHELLS)

@@ -54,4 +54,6 @@ Production deployments must protect `GIT_TOKEN_AES_KEY` and `GIT_TOKEN_AES_IV` a
 
 Built-in DingTalk docs, sheets, AI tables, and wiki are enabled with lazy loading by default. Deleting an app physically removes its definition and every user connection; built-in apps are restored at the next backend startup, while administrator-disabled apps remain disabled.
 
+If an older connection shows as expired after an upgrade and cannot refresh, authorize the app again under **Settings → Integrations**.
+
 For architecture, database tables, and security boundaries, see [Connector Apps Architecture and Deployment](../../developer-guide/connector-apps.md).
