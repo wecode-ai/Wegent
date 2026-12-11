@@ -19,7 +19,7 @@ PUBLIC_SHELLS_PATH = (
 )
 
 
-def test_codex_and_claude_code_are_available_as_public_coding_shells() -> None:
+def test_native_coding_shells_are_available_as_public_resources() -> None:
     resources = [
         document
         for document in yaml.safe_load_all(PUBLIC_SHELLS_PATH.read_text())
@@ -31,7 +31,7 @@ def test_codex_and_claude_code_are_available_as_public_coding_shells() -> None:
         if resource.get("kind") == "Shell"
     }
 
-    for shell_name in ("Codex", "ClaudeCode"):
+    for shell_name in ("Codex", "ClaudeCode", "ACP"):
         shell = shells[shell_name]
         assert shell["metadata"]["labels"]["type"] == "local_engine"
         assert shell["spec"]["shellType"] == shell_name

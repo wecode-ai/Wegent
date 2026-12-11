@@ -290,23 +290,14 @@ impl ConnectorRuntime {
         } else {
             Value::Null
         };
-        if connector_mcp_config_matches(&self.codex_home.join("config.toml"), &value)? {
+        let path = self.codex_home.join("config.toml");
+        if connector_mcp_config_matches(&path, &value)? {
             return Ok(false);
         }
         self.codex_app_server
-            .request(
-                "config/batchWrite",
-                json!({
-                    "edits": [{
-                        "keyPath": "mcp_servers.wegent_apps",
-                        "value": value,
-                        "mergeStrategy": "replace",
-                    }],
-                    "filePath": Value::Null,
-                    "expectedVersion": Value::Null,
-                    "reloadUserConfig": true,
-                }),
-            )
+            .write_live_connector_config(value, |value| {
+                write_inactive_codex_connector(&path, value)
+            })
             .await
             .map(|_| true)
             .map_err(|error| AppIpcError::new("connector_mcp_config_failed", error))
@@ -329,6 +320,34 @@ impl ConnectorRuntime {
             .await
             .map_err(|error| AppIpcError::new(error.code, error.message))
     }
+}
+
+fn write_inactive_codex_connector(path: &Path, value: Value) -> Result<(), String> {
+    use toml_edit::{DocumentMut, Item};
+
+    let content = crate::local::codex_home::read_optional_config(path)?;
+    let mut document = content
+        .parse::<DocumentMut>()
+        .map_err(|_| "Invalid Codex config TOML")?;
+    if value.is_null() {
+        if let Some(servers) = document
+            .get_mut("mcp_servers")
+            .and_then(Item::as_table_like_mut)
+        {
+            servers.remove("wegent_apps");
+        }
+    } else {
+        let server = toml_edit::ser::to_document(&value)
+            .map_err(|_| "Cannot encode Codex connector configuration")?;
+        if document.get("mcp_servers").is_none() {
+            document["mcp_servers"] = Item::Table(toml_edit::Table::new());
+        }
+        let servers = document["mcp_servers"]
+            .as_table_like_mut()
+            .ok_or("Invalid Codex MCP server table")?;
+        servers.insert("wegent_apps", Item::Table(server.into_table()));
+    }
+    crate::agents::replace_config(path, document.to_string())
 }
 
 fn connector_mcp_server_config(command: &Path, executor_home: Option<std::ffi::OsString>) -> Value {

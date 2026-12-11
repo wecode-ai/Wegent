@@ -8,6 +8,17 @@ impl LocalTaskStore {
         status_filter: Option<&str>,
         include_terminal: bool,
     ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
+        self.list_executions_with_issue(project_id, None, agent_id, status_filter, include_terminal)
+    }
+
+    pub fn list_executions_with_issue(
+        &self,
+        project_id: &str,
+        issue_id: Option<&str>,
+        agent_id: Option<&str>,
+        status_filter: Option<&str>,
+        include_terminal: bool,
+    ) -> Result<Vec<LocalExecution>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut sql = String::from(
             "SELECT e.id, e.loop_item_id, e.cloud_project_id, e.agent_id,
@@ -26,13 +37,20 @@ impl LocalTaskStore {
              FROM loop_item_executions e
              LEFT JOIN loop_items t ON t.id = e.loop_item_id
              LEFT JOIN loop_items a ON a.id = e.agent_id
-             WHERE e.cloud_project_id = ?1",
+             WHERE e.cloud_project_id = ?",
         );
-        if agent_id.is_some() {
-            sql.push_str(" AND e.agent_id = ?2");
+        let mut parameters = vec![project_id];
+        if let Some(issue_id) = issue_id {
+            sql.push_str(" AND e.loop_item_id = ?");
+            parameters.push(issue_id);
         }
-        if status_filter.is_some() {
-            sql.push_str(" AND e.status = ?3");
+        if let Some(agent_id) = agent_id {
+            sql.push_str(" AND e.agent_id = ?");
+            parameters.push(agent_id);
+        }
+        if let Some(status) = status_filter {
+            sql.push_str(" AND e.status = ?");
+            parameters.push(status);
         } else if !include_terminal {
             sql.push_str(
                 " AND e.status IN ('pending_approval', 'queued', 'claimed', 'running',
@@ -41,20 +59,7 @@ impl LocalTaskStore {
         }
         sql.push_str(" ORDER BY e.priority_weight DESC, e.queued_at ASC, e.id ASC");
         let mut statement = connection.prepare(&sql)?;
-        let rows = match (agent_id, status_filter) {
-            (Some(agent_id), Some(status)) => {
-                statement.query_map(params![project_id, agent_id, status], map_execution)?
-            }
-            (Some(agent_id), None) => {
-                statement.query_map(params![project_id, agent_id], map_execution)?
-            }
-            (None, Some(status)) => {
-                // The SQL always references ?3 for the status filter; bind an
-                // explicit NULL agent so the placeholder count stays aligned.
-                statement.query_map(params![project_id, None::<String>, status], map_execution)?
-            }
-            (None, None) => statement.query_map(params![project_id], map_execution)?,
-        };
+        let rows = statement.query_map(params_from_iter(parameters), map_execution)?;
         let mut executions = Vec::new();
         for execution in rows {
             executions.push(execution?);

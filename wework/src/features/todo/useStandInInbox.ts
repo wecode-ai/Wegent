@@ -18,7 +18,7 @@ export function inboxRuntimeItem(
   const task = work.task ?? {
     taskId: work.taskId,
     title: work.title,
-    runtime: 'codex' as const,
+    runtime: 'unassigned',
     workspacePath: '',
     status: work.status === 'sent' ? 'done' : 'pending',
     running: false,

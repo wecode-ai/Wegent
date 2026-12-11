@@ -27,6 +27,7 @@ import { resolveHarnessRuntimeCachePaths } from '../../scripts/lib/harness-runti
 import { normalizeFileViewerAssetManifest } from '../../scripts/lib/harness-runtime-metadata.mjs'
 import { extractWeworkAppStaticResources } from '../../scripts/lib/wework-app-component-resources.mjs'
 import { buildLauncher } from './build-launcher.mjs'
+import { prepareCodexComponent } from './prepare-codex-component.mjs'
 import { withTemporaryBuildDirectory } from '../../scripts/lib/temporary-build-directory.mjs'
 import { packagedHarnessRuntimeCatalog } from '../../scripts/lib/packaged-harness-runtime.mjs'
 import {
@@ -57,6 +58,7 @@ const {
   materializedRoot: harnessRuntimeMaterializedRoot,
 } = resolveHarnessRuntimeCachePaths(weworkRoot, packageEnvironment)
 const configuredExecutorPath = process.env.WEWORK_EXECUTOR_PATH?.trim()
+const withoutCodex = process.env.WEWORK_PACKAGE_WITHOUT_CODEX === '1'
 await withTemporaryBuildDirectory({
   prefix: 'wework-package-web-',
   builds: [
@@ -67,7 +69,9 @@ await withTemporaryBuildDirectory({
             process.env.WEWORK_EXECUTOR_WAIT_SECONDS
           )
         : buildExecutor(executorProfile, packageTargets.cargoTarget, executorTargetDirectory),
-    () => run(pnpmCommand, ['prepare:codex', '--materialize'], weworkRoot, packageEnvironment),
+    ...(!withoutCodex
+      ? [() => run(pnpmCommand, ['prepare:codex', '--materialize'], weworkRoot, packageEnvironment)]
+      : []),
     () => run(pnpmCommand, ['prepare:dws'], weworkRoot, packageEnvironment),
     () =>
       run(
@@ -121,17 +125,12 @@ await withTemporaryBuildDirectory({
     }
     const weworkAppStaticRoot = join(resourcesRoot, 'wework-app-static')
     await extractWeworkAppStaticResources(corePluginsRoot, weworkAppStaticRoot)
-    const codexTarget = packageTargets.codexTarget
-    const codexSource = join(sharedResourcesRoot, 'binaries', 'codex', codexTarget)
-    const codexResources = join(resourcesRoot, 'codex')
-    await cp(codexSource, codexResources, { recursive: true, dereference: true })
-    await cp(
-      join(sharedResourcesRoot, 'binaries', 'codex', 'legal'),
-      join(codexResources, 'legal'),
-      {
-        recursive: true,
-      }
-    )
+    const codex = await prepareCodexComponent({
+      sharedResourcesRoot,
+      resourcesRoot,
+      target: packageTargets.codexTarget,
+      enabled: !withoutCodex,
+    })
     const executorName = targetExecutableName(packageTargets.cargoTarget, 'wegent-executor')
     const packagedExecutor = join(resourcesRoot, 'bin', executorName)
     await cp(executorPath, packagedExecutor)
@@ -156,9 +155,6 @@ await withTemporaryBuildDirectory({
       throw new Error(`Invalid Wework source SHA: ${sourceSha}`)
     }
     const weworkRuntimeVersion = `wework-${sourceSha.slice(0, 12)}`
-    const codexRuntime = JSON.parse(
-      await readFile(join(codexResources, 'WEGENT_CODEX_BINARY.json'), 'utf8')
-    )
     await writeFile(
       join(resourcesRoot, 'components.json'),
       `${JSON.stringify(
@@ -199,11 +195,7 @@ await withTemporaryBuildDirectory({
               path: `bin/${executorName}`,
               sha256: executorSha256,
             },
-            codex: {
-              version: codexRuntime.codexVersion,
-              path: 'codex',
-              sha256: await hashComponentPath(codexResources),
-            },
+            ...(codex ? { codex } : {}),
             dws: {
               version: weworkPackage.devDependencies['dingtalk-workspace-cli'],
               path: `bin/${dwsName}`,

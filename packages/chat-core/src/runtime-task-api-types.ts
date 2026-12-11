@@ -315,6 +315,7 @@ export interface RuntimeTaskCreateIntent {
   initialMessageSequence?: RuntimeMessageSequenceBatch;
   schemaVersion?: 1 | 2 | 3
   wegentTeamId?: number
+  providerInstanceId?: string
   runtime: RuntimeName
   message: string
   taskId?: string

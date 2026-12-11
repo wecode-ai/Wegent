@@ -687,6 +687,7 @@ export function OwnedWorkbenchProvider({
     workspaceTabId,
     user,
     setDraftInputForScope,
+    setModelForScope: modelSelection.setSelectedModelAndOptionsForScope,
   })
 
   const localSkillsWorkspacePath =

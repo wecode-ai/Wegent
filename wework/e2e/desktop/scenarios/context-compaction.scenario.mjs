@@ -314,7 +314,7 @@ export function createDesktopScenario(options) {
 
         await waitForDisabled(control, '[data-testid="context-usage-button"]', uiTimeoutMs)
         await control.command('waitFor', '[data-testid="context-compaction-indicator"]', {
-          text: '正在自动压缩上下文',
+          text: '正在压缩上下文',
           timeoutMs: uiTimeoutMs,
         })
         let compactionStartTimeout
@@ -358,12 +358,12 @@ export function createDesktopScenario(options) {
         await captureScreenshot(control, 'context-compaction-03-running.png', 'body')
         releaseCompaction()
         await control.command('waitFor', '[data-testid="context-compaction-indicator"]', {
-          text: '上下文已自动压缩',
+          text: '上下文已压缩',
           timeoutMs: modelResponseTimeoutMs,
         })
         assert.match(
           await control.command('getText', '[data-testid="context-compaction-indicator"]'),
-          /上下文已自动压缩|Context compacted/
+          /上下文已压缩|Context compacted/
         )
         assert.equal(compactionRequests, 1, 'Context compaction was submitted more than once')
         assert.equal(

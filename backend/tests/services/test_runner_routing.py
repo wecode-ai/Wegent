@@ -783,6 +783,7 @@ async def test_queue_explains_offline_capacity_and_revoked_model(
     )
     test_db.add(run)
     test_db.flush()
+    executions = {run.id: run}
 
     async def offline(devices):
         return {device.id: "offline" for device in devices}
@@ -791,7 +792,7 @@ async def test_queue_explains_offline_capacity_and_revoked_model(
         "app.services.runner_catalog.execution_environment_statuses", offline
     )
     rows = [{"id": run.id}]
-    await annotate_queue(test_db, rows)
+    await annotate_queue(test_db, rows, executions)
     assert rows[0]["waiting_runtime_reason"].startswith("RUNNER_OFFLINE:")
 
     async def online(devices):
@@ -801,12 +802,12 @@ async def test_queue_explains_offline_capacity_and_revoked_model(
         "app.services.runner_catalog.execution_environment_statuses", online
     )
     rows = [{"id": run.id}]
-    await annotate_queue(test_db, rows)
+    await annotate_queue(test_db, rows, executions)
     assert rows[0]["waiting_runtime_reason"].startswith("RUNNER_BUSY:")
     for device in devices:
         device.json = {"spec": {"runnerCatalog": {"models": []}}}
     rows = [{"id": run.id}]
-    await annotate_queue(test_db, rows)
+    await annotate_queue(test_db, rows, executions)
     assert rows[0]["error_message"].startswith("RUNNER_CONFIGURATION_CONFLICT:")
 
 
@@ -1140,3 +1141,33 @@ def test_new_user_selection_still_requires_the_visible_catalog(
     )
 
     assert calls == [False]
+
+
+def test_acp_catalog_models_keep_instance_identity_through_materialization():
+    from app.services.runner_cloud_models import execution_model_values
+
+    rows = [
+        {
+            "runtime": "acp",
+            "provider": instance_id,
+            "provider_instance_id": instance_id,
+            "model_id": "model/shared",
+            "local_model_id": "model/shared",
+            "label": "Local model",
+            "is_default": True,
+        }
+        for instance_id in ("antigravity", "acp-other")
+    ]
+    catalog = RunnerCatalog.model_validate({"runtimes": ["acp"], "models": rows})
+    device = SimpleNamespace(json={"spec": {"runnerCatalog": catalog.model_dump()}})
+
+    model_id, model_type, options, _ = execution_model_values(
+        None, 1, device, catalog.models[1]
+    )
+
+    assert model_id == "model/shared"
+    assert model_type == "runtime"
+    assert options == {
+        "runnerModelProvider": "acp-other",
+        "providerInstanceId": "acp-other",
+    }

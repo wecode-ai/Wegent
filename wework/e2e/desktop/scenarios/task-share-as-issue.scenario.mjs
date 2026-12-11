@@ -1,12 +1,14 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { selectedToolCall } from '../modules/model-tool-calls.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import { writeStoppedRunningHistoryFixtures } from '../modules/running-history-fixtures.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
 import { reloadMainWindow, waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { selectWorkbenchTheme } from '../modules/appearance-theme.mjs'
@@ -863,14 +865,10 @@ export function createDesktopScenario({
       const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
       const sourceTaskId = snapshot.workbench.currentRuntimeTask.taskId
       await restartDesktopApp(async () => {
-        const indexPath = join(executorHome, 'runtime-work', 'index.json')
-        const index = JSON.parse(await readFile(indexPath, 'utf8'))
-        const task = Object.values(index.tasks).find(item => item.local_task_id === sourceTaskId)
+        const task = readPersistedRuntimeWorkTask(executorHome, sourceTaskId)
         assert.ok(task?.thread_id, 'The completed source conversation must have native history')
         seedNativeTerminalHistory(codexSqliteHome, task.thread_id)
-        delete task.runtime_handle?.completedTranscriptMessages
-        delete task.runtime_handle?.completedTranscriptThreadId
-        await writeFile(indexPath, `${JSON.stringify(index)}\n`, 'utf8')
+        writeStoppedRunningHistoryFixtures(executorHome, [task])
       })
       const sourceRow = selector(`runtime-local-task-row-${sourceTaskId}`)
       await wait(control, sourceRow, { visible: true })

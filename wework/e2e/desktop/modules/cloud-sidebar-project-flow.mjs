@@ -222,8 +222,10 @@ export async function verifyGitCloneDeviceRecovery(control, workspacePath, cloud
   }
 }
 
-async function readCodexGlobalState(codexHome) {
-  return JSON.parse(await readFile(join(codexHome, '.codex-global-state.json'), 'utf8'))
+async function readProjectState(executorHome) {
+  return JSON.parse(
+    await readFile(join(executorHome, 'runtime-work', 'project-state.json'), 'utf8')
+  )
 }
 
 async function readWorkbenchDebugSnapshot(control) {
@@ -288,7 +290,7 @@ async function runTimedStage(stage, fn) {
 export async function verifyDeletedCloudDeviceProjectPruning(
   control,
   cloud,
-  codexHome,
+  executorHome,
   homePath,
   restartDesktopApp
 ) {
@@ -361,7 +363,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
 
     return waitForE2ECondition(
       async () => {
-        const state = await readCodexGlobalState(codexHome).catch(() => null)
+        const state = await readProjectState(executorHome).catch(() => null)
         const remoteProjects = state?.['remote-projects'] ?? []
         const cloudMirrors = remoteProjects.filter(project => project.hostId === CLOUD_DEVICE_ID)
         const editedCloudMirror = cloudMirrors.find(project => project.label === deletedProjectName)
@@ -456,7 +458,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
             // while Electron and the local Executor are stopped cleanly.
             await restartDesktopApp({
               afterStop: async () => {
-                const statePath = join(codexHome, '.codex-global-state.json')
+                const statePath = join(executorHome, 'runtime-work', 'project-state.json')
                 const state = JSON.parse(await readFile(statePath, 'utf8'))
                 state['remote-projects'] = [
                   ...(state['remote-projects'] ?? []),
@@ -516,7 +518,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               true,
               'Device discovery failure hid the same-path local workspace'
             )
-            const stateDuringFailure = await readCodexGlobalState(codexHome)
+            const stateDuringFailure = await readProjectState(executorHome)
             assert.ok(
               (stateDuringFailure['remote-projects'] ?? []).some(
                 project => project.hostId === CLOUD_DEVICE_ID
@@ -592,7 +594,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
 
             await waitForE2ECondition(
               async () => {
-                const state = await readCodexGlobalState(codexHome)
+                const state = await readProjectState(executorHome)
                 const remoteProjects = state['remote-projects'] ?? []
                 const deletedRemains = remoteProjects.some(
                   project => project.hostId === CLOUD_DEVICE_ID || project.id === legacyMirrorId
@@ -709,7 +711,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               'Local workspace disappeared after switching accounts'
             )
 
-            const stateAfterSwitch = await readCodexGlobalState(codexHome)
+            const stateAfterSwitch = await readProjectState(executorHome)
             const preservedOffline = (stateAfterSwitch['remote-projects'] ?? []).filter(project =>
               offlineMirrorIds.includes(project.id)
             )

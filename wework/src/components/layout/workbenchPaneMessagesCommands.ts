@@ -42,6 +42,7 @@ import type {
 } from '@/types/api'
 
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
+import { isFailedClaudeEdit } from '@wegent/chat-core/runtime-conversation'
 
 import {
   applyRuntimeConversationAction,
@@ -454,6 +455,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       setError('未找到可重试的失败消息')
       return false
     }
+    if (isFailedClaudeEdit(failedMessage)) return false
     track('failed_message_retry_requested', { surface: 'workbench' })
     debugRuntimePaneMessageFlow('retry-failed-message', {
       address: runtimeAddressDebug(currentRuntimeTask),
@@ -547,10 +549,12 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       ...(additionalContext ? { additionalContext } : {}),
     }
 
-    replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
-      ...editedMessage,
-      role: 'user',
-    })
+    if (currentRuntimeTask.runtime !== 'claude_code') {
+      replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
+        ...editedMessage,
+        role: 'user',
+      })
+    }
     try {
       const sent = await editLastUserMessage(request)
       if (sent) {

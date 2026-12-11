@@ -121,6 +121,10 @@ impl ResponsesEventBuilder {
         self.envelope("response.created", data)
     }
 
+    pub fn output_item_id(&self) -> &str {
+        &self.item_id
+    }
+
     pub fn response_completed(&self, content: &str) -> EventEnvelope {
         let output = json!([{
             "type": "message",
@@ -309,6 +313,23 @@ impl ResponsesEventBuilder {
             json!({
                 "type": "response.block.created",
                 "block": block
+            }),
+        )
+    }
+
+    pub fn response_context_compaction_completed(&self, id: &str) -> EventEnvelope {
+        self.envelope(
+            "response.block.created",
+            json!({
+                "type": "response.block.created",
+                "block": {
+                    "id": id,
+                    "type": "tool",
+                    "tool_use_id": id,
+                    "tool_name": "context_compaction",
+                    "status": "done",
+                    "timestamp": current_epoch_millis()
+                }
             }),
         )
     }

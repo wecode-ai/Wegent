@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import { ComponentUpdateManager } from './component-update-manager.js'
 import { migrateCodexProviderState } from './codex-provider-upgrade.js'
 import { completeExecutorSnapshot } from './release-snapshot.js'
+import { migrateRuntimeWorkStorage } from './runtime-work-storage-upgrade.js'
 import {
   optionalText,
   ReleaseStore,
@@ -68,17 +69,16 @@ export async function prepareStoppedReleaseData(
     throw new Error('Stopped-release preparation has no unstarted activation ownership')
   if (!(await sameReleasePath(resources, saved.resources)))
     throw new Error('Stopped-release preparation has no unstarted activation ownership')
-  if (activation.restoreRequired) {
-    const executorHome = resolveWorkbenchExecutorHome({
-      environment: {
-        WEGENT_WORKBENCH_HOME: request.workbenchRoot,
-        WEGENT_EXECUTOR_HOME: request.executorHome,
-      },
-      metadata,
-      homeDirectory: '',
-    })
+  const executorHome = resolveWorkbenchExecutorHome({
+    environment: {
+      WEGENT_WORKBENCH_HOME: request.workbenchRoot,
+      WEGENT_EXECUTOR_HOME: request.executorHome,
+    },
+    metadata,
+    homeDirectory: '',
+  })
+  if (activation.restoreRequired)
     await completeExecutorSnapshot(store.root, activation.snapshot, executorHome)
-  }
   const manager = new ComponentUpdateManager({
     resourcesRoot: resources,
     dataDirectory: store.slot(saved.id),
@@ -104,6 +104,9 @@ export async function prepareStoppedReleaseData(
     undefined,
     true
   )
+  if (saved.dataSchema >= 3) {
+    await migrateRuntimeWorkStorage(components.executor, executorHome)
+  }
   if (
     (await store.activation())?.token !== request.token ||
     (await store.active())?.id !== saved.id
