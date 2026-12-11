@@ -104,7 +104,7 @@ function validateModelInterfaces(value: unknown, path: string): void {
     const item = record(entry, entryPath)
     knownFields(item, new Set(['provider_id', 'model_id', 'request_path']), entryPath)
     optionalText(item, 'provider_id', entryPath)
-    optionalText(item, 'model_id', entryPath)
+    if (item.model_id !== undefined) item.model_id = text(item.model_id, entryPath + '.model_id')
     validatePath(item.request_path, entryPath + '.request_path')
   }
 }

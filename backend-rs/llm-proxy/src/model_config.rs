@@ -58,13 +58,25 @@ pub fn extract_and_process_model_config(
     user_id: i64,
     user_name: &str,
 ) -> Result<ModelConfig, FastApiError> {
+    extract_effective_model_config(spec, user_id, user_name, None)
+}
+
+pub(super) fn extract_effective_model_config(
+    spec: &Value,
+    user_id: i64,
+    user_name: &str,
+    interface: Option<&str>,
+) -> Result<ModelConfig, FastApiError> {
     let mut config = extract_model_config(spec)?;
+    if let Some(interface) = interface {
+        select_model_interface(spec, &mut config, interface)?;
+    }
     process_placeholders(&mut config, user_id, user_name);
     Ok(config)
 }
 
 /// Resolve an explicitly selected interface on the already-authorized Model.
-pub fn select_model_interface(
+fn select_model_interface(
     spec: &Value,
     config: &mut ModelConfig,
     interface: &str,
@@ -721,6 +733,24 @@ mod tests {
             Protocol::AnthropicMessages
         );
         assert!(select_model_interface(&spec, &mut config, "openai-chat-completions").is_err());
+    }
+
+    #[test]
+    fn validates_passthrough_and_expands_headers_against_the_selected_interface() {
+        let spec = json!({"protocol":"openai-chat-completions","modelConfig":{
+            "env":{"model_id":"primary","DEFAULT_HEADERS":{"x-route-model":"${model_config.model_id}"}},
+            "codex_request_mode":"passthrough",
+            "interfaces":{"openai-responses":{"model_id":"alias"}}
+        }});
+        let preferred =
+            extract_effective_model_config(&spec, 7, "owner", Some("openai-responses")).unwrap();
+        assert!(validate_wework_model_config_options(&spec, "model", &preferred).is_ok());
+        assert_eq!(
+            preferred.default_headers,
+            [("x-route-model".into(), "alias".into())]
+        );
+        let primary = extract_effective_model_config(&spec, 7, "owner", None).unwrap();
+        assert!(validate_wework_model_config_options(&spec, "model", &primary).is_err());
     }
 
     #[test]

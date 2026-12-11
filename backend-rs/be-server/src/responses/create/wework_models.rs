@@ -462,22 +462,22 @@ pub(super) async fn cloud_model_config(
         .get("weworkCloudModelResourceUserId")
         .and_then(Value::as_i64)
         .unwrap_or(0);
-    let (mut config, spec, _) = crate::llm_proxy::resolve_model_config_with_spec(
+    let preferred = "openai-responses";
+    let (config, spec, _) = crate::llm_proxy::resolve_model_config_with_spec(
         &state.llm_model_lookup(),
         &user,
         &selection.model_name,
         &selection.model_type,
         namespace,
         owner,
+        Some(crate::llm_proxy::ModelInterfaceSelection::Preferred(
+            preferred,
+        )),
     )
     .await?;
-    let preferred = "openai-responses";
     let selected_interface = spec["modelConfig"]["interfaces"][preferred]
         .is_object()
         .then_some(preferred);
-    if let Some(interface) = selected_interface {
-        crate::llm_proxy::model_config::select_model_interface(&spec, &mut config, interface)?;
-    }
     let protocol =
         crate::llm_proxy::model_config::resolve_llm_proxy_protocol(&selection.model_name, &config)
             .map_err(|error| {
@@ -535,6 +535,7 @@ pub(super) async fn cloud_model_config(
         "codex_responses_compat_proxy": true,
     });
     if let Some(interface) = selected_interface {
+        model_config["wework_model_interface"] = json!(interface);
         model_config["default_headers"]["X-Wegent-Model-Interface"] = json!(interface);
     }
     if let Some(object) = model_config.as_object_mut() {

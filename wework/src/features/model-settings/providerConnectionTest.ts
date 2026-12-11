@@ -22,7 +22,11 @@ export async function testProviderConnection(
     'modelConfiguration.test',
     { provider: draft }
   )
-  if (results.length !== provider.models.length)
+  const expected = provider.models.reduce(
+    (count, model) => count + 1 + Object.keys(model.interfaces ?? {}).length,
+    0
+  )
+  if (results.length !== expected)
     throw new Error('The saved API Key is unavailable. Enter a replacement key.')
   return results
 }

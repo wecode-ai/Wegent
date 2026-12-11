@@ -1229,6 +1229,9 @@ fn prepare_claude_cloud_model_route(
     ] {
         model_config.insert(key.to_owned(), value);
     }
+    if let Some(interface) = interface {
+        model_config.insert("wework_model_interface".to_owned(), json!(interface));
+    }
     let default_headers = model_config
         .entry("default_headers".to_owned())
         .or_insert_with(|| Value::Object(Default::default()));

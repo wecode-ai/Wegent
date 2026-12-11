@@ -258,7 +258,8 @@ async fn proxy_llm_responses(
         MODEL_NAMESPACE_HEADER,
     )?;
     let resource_user_id = resource_user_id(headers.first(MODEL_USER_ID_HEADER))?;
-    let (mut model_config, model_spec, model_kind_id) = timeout_at(
+    let interface = headers.first("x-wegent-model-interface");
+    let (model_config, _, _) = timeout_at(
         deadline,
         resolve_model_config_with_spec(
             &state.model_lookup(),
@@ -267,20 +268,15 @@ async fn proxy_llm_responses(
             &model_type,
             &namespace,
             resource_user_id,
+            Some(ModelInterfaceSelection::Gateway {
+                protocol: interface.as_deref(),
+                bound_model_id: principal.1,
+            }),
         ),
     )
     .await
     .map_err(|_| httpx_request_error("model lookup exceeded the request deadline"))??;
 
-    if principal.1.is_some_and(|bound| bound != model_kind_id) {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Cloud model access denied",
-        ));
-    }
-    if let Some(interface) = headers.first("x-wegent-model-interface") {
-        model_config::select_model_interface(&model_spec, &mut model_config, &interface)?;
-    }
     let provider_base_url = model_config.base_url.trim().to_string();
     let provider_model_id = model_config.model_id.trim().to_string();
     if provider_base_url.is_empty() || provider_model_id.is_empty() {
@@ -404,14 +400,22 @@ pub async fn resolve_model_config(
         model_type,
         namespace,
         resource_user_id,
+        None,
     )
     .await?
     .0)
 }
 
-/// [`resolve_model_config`] plus the raw Model CRD spec. The Wework cloud
-/// gateway config reads `modelConfig` token limits and native-tool flags from
-/// the same row instead of issuing a second Model read.
+pub enum ModelInterfaceSelection<'a> {
+    Gateway {
+        protocol: Option<&'a str>,
+        bound_model_id: Option<i64>,
+    },
+    Preferred(&'a str),
+}
+
+/// Resolve the effective configuration and return the same Model CRD for callers
+/// that also need to inspect token limits or native-tool flags.
 pub async fn resolve_model_config_with_spec(
     state: &ModelLookup<'_>,
     user: &UserRow,
@@ -419,6 +423,7 @@ pub async fn resolve_model_config_with_spec(
     model_type: &str,
     namespace: &str,
     resource_user_id: i64,
+    interface: Option<ModelInterfaceSelection<'_>>,
 ) -> Result<(model_config::ModelConfig, Value, i64), FastApiError> {
     validate_model_access(state, user, model_type, namespace, resource_user_id).await?;
     let row: Option<ModelKindRow> = state
@@ -448,8 +453,31 @@ pub async fn resolve_model_config_with_spec(
         .get("spec")
         .cloned()
         .unwrap_or(Value::Null);
-    let config =
-        model_config::extract_and_process_model_config(&spec, i64::from(user.id), &user.user_name)?;
+    let interface = match interface {
+        Some(ModelInterfaceSelection::Gateway {
+            protocol,
+            bound_model_id,
+        }) => {
+            if bound_model_id.is_some_and(|id| id != row.id) {
+                return Err(FastApiError::detail(
+                    StatusCode::FORBIDDEN,
+                    "Cloud model access denied",
+                ));
+            }
+            protocol
+        }
+        Some(ModelInterfaceSelection::Preferred(protocol)) => spec["modelConfig"]["interfaces"]
+            [protocol]
+            .is_object()
+            .then_some(protocol),
+        None => None,
+    };
+    let config = model_config::extract_effective_model_config(
+        &spec,
+        i64::from(user.id),
+        &user.user_name,
+        interface,
+    )?;
     model_config::validate_wework_model_config_options(&spec, model_name, &config)?;
     Ok((config, spec, row.id))
 }

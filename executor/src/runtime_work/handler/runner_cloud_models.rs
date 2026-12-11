@@ -141,7 +141,7 @@ pub(super) fn restore_stand_in_gateway_credential(
     }
     let mut headers =
         cloud_gateway_headers(model_type, namespace, resource_owner.to_string(), claude);
-    if let Some(interface) = config["default_headers"]["X-Wegent-Model-Interface"].as_str() {
+    if let Some(interface) = config["wework_model_interface"].as_str() {
         headers["X-Wegent-Model-Interface"] = json!(interface);
     }
     if rebind_gateway {
@@ -533,6 +533,7 @@ fn cloud_model_gateway_config(
         "api_format":"responses", "protocol":"openai-responses", "upstream_api_format":protocol,
         "base_url":base_url, "api_key":token, "default_headers":headers});
     if let Some(interface) = interface {
+        config["wework_model_interface"] = json!(interface);
         config["default_headers"]["X-Wegent-Model-Interface"] = json!(interface);
     }
     if let Some(window) = model
@@ -631,6 +632,7 @@ mod tests {
         let mut request = ExecutionRequest {
             model_config: json!({
                 "wework_model_kind":"cloud", "model_id":"model-a",
+                "wework_model_interface":"openai-responses",
                 "base_url":format!("https://connected.example{GATEWAY_PATH}"),
                 "api_key":"previous-session", "default_headers":{"Authorization":"private"},
                 "proxy":{"url":"http://127.0.0.1:7890"}, "proxy_url":"http://127.0.0.1:7890",
@@ -657,6 +659,10 @@ mod tests {
         request = execution_request(&profile).unwrap();
         assert!(request.model_config["api_key"].is_null());
         assert!(request.model_config["default_headers"].is_null());
+        assert_eq!(
+            request.model_config["wework_model_interface"],
+            "openai-responses"
+        );
         // Persistence preserves transport proxy settings so non-direct snapshot
         // restorations (such as Claude cloud requests) retain custom/PAC proxies.
         assert_eq!(
@@ -846,10 +852,9 @@ mod tests {
 
         restore_stand_in_gateway_credential(&mut request, &connection);
         assert_eq!(request.model_config["api_key"], "active-session");
-        assert_eq!(
-            request.model_config["default_headers"],
-            cloud_gateway_headers("group", "team", "23".into(), false)
-        );
+        let mut expected = cloud_gateway_headers("group", "team", "23".into(), false);
+        expected["X-Wegent-Model-Interface"] = json!("openai-responses");
+        assert_eq!(request.model_config["default_headers"], expected);
     }
 
     #[tokio::test]

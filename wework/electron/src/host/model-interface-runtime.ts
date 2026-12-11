@@ -162,7 +162,11 @@ export function resolveModelInterface(
     apiKey: provider.api_key,
     requestPath:
       alternate.request_path ??
-      (provider.api_format === protocol ? provider.request_path : undefined),
+      (provider.id === entry.provider.id && primary.apiFormat === protocol
+        ? primary.requestPath
+        : provider.api_format === protocol
+          ? provider.request_path
+          : undefined),
     codexToolCompatibility:
       primary.apiFormat === protocol ? primary.codexToolCompatibility : 'standard',
     toolProfile: primary.apiFormat === protocol ? primary.toolProfile : 'function',

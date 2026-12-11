@@ -242,14 +242,6 @@ impl LocalModelProxyUpstream {
     pub fn resolved_request_url(&self) -> String {
         self.request_url.clone().unwrap_or_else(|| {
             let base = self.base_url.trim_end_matches('/');
-            if base.ends_with("/api/runtime-work/llm-responses-proxy")
-                && self
-                    .default_headers
-                    .iter()
-                    .any(|(name, _)| name.eq_ignore_ascii_case("x-wegent-model-interface"))
-            {
-                return format!("{base}/responses");
-            }
             let path = match self.api_format.as_str() {
                 "anthropic-messages" => "/messages",
                 "openai-chat-completions" => "/chat/completions",
@@ -361,12 +353,18 @@ pub fn upstream_from_model_config(
     {
         default_headers.push(("X-Wegent-Request-Mode".to_owned(), "passthrough".to_owned()));
     }
+    let base_url = base_url.trim_end_matches('/').to_owned();
     Ok(Some(LocalModelProxyUpstream {
-        base_url: base_url.trim_end_matches('/').to_owned(),
         request_url: non_empty_string(model_config, "responses_url")
             .or_else(|| non_empty_string(model_config, "responsesUrl"))
             .or_else(|| non_empty_string(model_config, "request_url"))
-            .or_else(|| non_empty_string(model_config, "requestUrl")),
+            .or_else(|| non_empty_string(model_config, "requestUrl"))
+            .or_else(|| {
+                (base_url.ends_with("/api/runtime-work/llm-responses-proxy")
+                    && model_config["wework_model_interface"].is_string())
+                .then(|| format!("{base_url}/responses"))
+            }),
+        base_url,
         api_format,
         codex_request_mode,
         convert_custom_tools: non_empty_string(model_config, "tool_profile")
