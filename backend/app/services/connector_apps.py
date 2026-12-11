@@ -491,12 +491,9 @@ class ConnectorAppService:
         db: Session,
         app: ConnectorApp,
     ) -> None:
-        """Permanently delete an app and every user connection bound to it.
+        """Permanently delete an app, its user connections and local registrations."""
+        from app.services.connector_oauth_registrations import delete_app_registrations
 
-        Connector apps are shared by all users, so deletion also removes the
-        stored OAuth client and the connections of every user. Built-in apps
-        are re-created by the next startup bootstrap.
-        """
         # Match the callback lock order: app first, then user connections.
         row = ConnectorAppService._lock_app_row(db, app)
         db.query(Kind).filter(
@@ -504,6 +501,7 @@ class ConnectorAppService:
             Kind.namespace == CONNECTOR_CONNECTION_NAMESPACE,
             Kind.name == app.slug,
         ).delete(synchronize_session=False)
+        delete_app_registrations(db, row.id)
         db.delete(row)
         db.commit()
 

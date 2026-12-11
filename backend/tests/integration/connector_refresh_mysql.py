@@ -6,7 +6,6 @@ import os
 import uuid
 from collections import Counter
 from contextvars import ContextVar
-from datetime import timedelta
 from math import ceil
 from time import perf_counter
 from urllib.parse import parse_qs
@@ -14,7 +13,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -241,50 +240,45 @@ def test_rejection_expires_only_the_used_grant(mysql_engine) -> None:
     verify_rejection_expires_only_the_used_grant(mysql_engine)
 
 
-def test_registration_cleanup_retires_then_deletes_only_obsolete_rows(mysql_engine):
+def test_delete_app_removes_only_its_own_registrations_across_epochs(mysql_engine):
     from app.schemas.connector import ConnectorAppUpdate
     from app.services.connector_apps import connector_app_service
-    from app.services.connector_oauth_cleanup import cleanup_oauth_registrations
     from app.services.connector_oauth_registrations import save_registration
 
     with Session(mysql_engine) as db:
-        connector = app(db, 1, f"{SLUG}-gc")
-        deleted_app = app(db, 1, f"{SLUG}-gc-deleted")
-        registration = {"client_id": "fixture", "resource": connector.mcp_url}
-        old = save_registration(db, connector, "old", registration)["registration_id"]
-        orphan = save_registration(db, deleted_app, "orphan", registration)[
-            "registration_id"
-        ]
+        connector = app(db, 1, f"{SLUG}-delete")
+        other = app(db, 1, f"{SLUG}-keep")
+        client = {"client_id": "fixture", "resource": connector.mcp_url}
+        old = save_registration(db, connector, "old", client)["registration_id"]
+        kept = save_registration(db, other, "other", client)["registration_id"]
         db.commit()
+
         connector_app_service.update_app(
             db, connector, ConnectorAppUpdate(clear_oauth_client=True)
         )
-        connector_app_service.delete_app(db, deleted_app)
-        current = save_registration(db, connector, "new", registration)[
+        current = save_registration(db, connector, "new", client)["registration_id"]
+        another_callback = save_registration(db, connector, "preview", client)[
             "registration_id"
         ]
-        connector_app_service.update_app(
-            db, connector, ConnectorAppUpdate(enabled=False)
+        db.get(Kind, old).is_active = False
+        seed_connection(
+            db,
+            1,
+            slug=connector.slug,
+            access="A0",
+            refresh="R0",
+            registration_id=current,
         )
+        assert db.get(Kind, old) is not None
 
-        # Batches of one must eventually reach old and orphaned registrations
-        # while retaining the disabled app's unbound current registration.
-        for _ in range(12):
-            report = cleanup_oauth_registrations(db, batch_size=1)
-            assert report["scanned"] <= 2
-            assert report["deleted"] == 0
-        for row_id in (old, orphan):
-            row = db.get(Kind, row_id)
-            assert row is not None and not row.is_active
-            row.updated_at = db.query(func.current_timestamp()).scalar() - timedelta(
-                days=1
-            )
-        db.commit()
-        for _ in range(12):
-            cleanup_oauth_registrations(db, batch_size=1)
+        connector_app_service.delete_app(db, connector)
         assert db.get(Kind, old) is None
-        assert db.get(Kind, orphan) is None
-        assert db.get(Kind, current).is_active
+        assert db.get(Kind, current) is None
+        assert db.get(Kind, another_callback) is None
+        assert db.get(Kind, kept) is not None
+        assert (
+            connector_connection_service.get(db, slug=connector.slug, user_id=1) is None
+        )
 
 
 @pytest.mark.asyncio

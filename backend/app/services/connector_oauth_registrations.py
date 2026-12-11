@@ -11,6 +11,7 @@ import time
 
 import httpx
 from fastapi import HTTPException, status
+from sqlalchemy import text
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -191,9 +192,50 @@ def binding_owners(
     }
 
 
+def _name_prefix(app_id: int) -> str:
+    return f"dcr:{app_id}:"
+
+
+def delete_app_registrations(db: Session, app_id: int) -> None:
+    """Delete all epochs after the caller locks the owning app row."""
+    prefix = _name_prefix(app_id)
+    # Both optimizers can otherwise scan the whole registration catalog using
+    # the kind/namespace index. Restrict the delete to the app's name range.
+    if db.get_bind().dialect.name == "sqlite":
+        target = "DELETE FROM kinds INDEXED BY idx_kinds_name_kind_ns_active"
+        ownership = (
+            "name GLOB :pattern AND json_extract(json, '$.spec.appId') = :app_id"
+        )
+        pattern = f"{prefix}*"
+    else:
+        target = "DELETE kinds FROM kinds FORCE INDEX (idx_kinds_name_kind_ns_active)"
+        ownership = (
+            "name LIKE :pattern AND JSON_EXTRACT(json, '$.spec.appId') "
+            "= CAST(:app_id AS JSON)"
+        )
+        pattern = f"{prefix}%"
+    db.execute(
+        text(
+            f"{target} WHERE {ownership} "
+            "AND kind = :kind AND namespace = :namespace AND user_id = :user_id"
+        ),
+        {
+            "pattern": pattern,
+            "app_id": app_id,
+            "kind": REGISTRATION_KIND,
+            "namespace": CONNECTOR_APP_NAMESPACE,
+            "user_id": CONNECTOR_APP_USER_ID,
+        },
+    )
+
+
 def compatible_client(db: Session, app: ConnectorApp, key: str) -> dict | None:
     return _read(
-        _rows(db).filter(Kind.name == key).order_by(Kind.id.desc()).first(), app
+        _rows(db)
+        .filter(Kind.name == f"{_name_prefix(app.id)}{key}")
+        .order_by(Kind.id.desc())
+        .first(),
+        app,
     )
 
 
@@ -207,7 +249,7 @@ def save_registration(
         kind=REGISTRATION_KIND,
         namespace=CONNECTOR_APP_NAMESPACE,
         user_id=CONNECTOR_APP_USER_ID,
-        name=key,
+        name=f"{_name_prefix(app.id)}{key}",
         is_active=True,
         json={
             "spec": {

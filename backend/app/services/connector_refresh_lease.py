@@ -14,7 +14,6 @@ from app.models.kind import Kind
 
 OWNER = "$.spec.oauthRefreshOwner"
 DEADLINE = "$.spec.oauthRefreshDeadline"
-REFRESH_LEASE_SECONDS = 90
 
 
 def claim(
@@ -32,9 +31,7 @@ def claim(
     acquired = db.execute(
         row.where(Kind.json["spec"]["oauthRefreshOwner"].as_string().is_(None))
         .values(
-            json=func.json_set(
-                Kind.json, OWNER, owner, DEADLINE, now + REFRESH_LEASE_SECONDS
-            ),
+            json=func.json_set(Kind.json, OWNER, owner, DEADLINE, now + 90),
             updated_at=Kind.updated_at,
         )
         .execution_options(synchronize_session=False)
