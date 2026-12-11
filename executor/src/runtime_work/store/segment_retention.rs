@@ -290,12 +290,16 @@ impl RuntimeWorkStore {
         read: impl FnOnce(&RuntimeTaskLink) -> T,
     ) -> std::io::Result<Option<T>> {
         if self.persistence_unavailable {
-            return Err(std::io::Error::other("Runtime work persistence is unavailable"));
+            return Err(std::io::Error::other(
+                "Runtime work persistence is unavailable",
+            ));
         }
         let use_legacy_index = match self.refresh_database_index() {
             Some(true) => false,
             Some(false) => {
-                return Err(std::io::Error::other("Runtime task database cannot be read"));
+                return Err(std::io::Error::other(
+                    "Runtime task database cannot be read",
+                ));
             }
             None => {
                 self.refresh_index_from_disk_if_changed();
