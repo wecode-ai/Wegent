@@ -179,9 +179,8 @@ async fn verify_collations(
                 result
             })
             .await?;
-        assert_eq!(
+        assert!(
             plan.contains("idx_plugin_auth_local_grant"),
-            true,
             "client collation changed target lookup: {collation}"
         );
     }
