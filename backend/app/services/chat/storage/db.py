@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Dict, Generator, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, Optional, TypeVar
 
 from sqlalchemy.orm import Session
 
@@ -32,7 +32,9 @@ from app.models.kind import Kind
 from app.models.subtask import Subtask, SubtaskRole
 from app.models.task import TaskResource
 from app.schemas.kind import TaskStatus
-from app.services.adapters.collaboration_strategy import CollaborationStrategy
+
+if TYPE_CHECKING:
+    from app.services.adapters.collaboration_strategy import CollaborationStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -470,9 +472,7 @@ class DatabaseHandler:
 
         if task_crd.status:
             # Use collaboration strategy to determine task status
-            strategy: CollaborationStrategy = (
-                CollaborationStrategyFactory.get_strategy_for_task(db, task_id)
-            )
+            strategy = CollaborationStrategyFactory.get_strategy_for_task(db, task_id)
             self._apply_status_update(
                 db, task_id, task_crd.status, last_subtask, strategy
             )
@@ -513,7 +513,7 @@ class DatabaseHandler:
         task_id: int,
         status_obj: TaskStatus,
         last_subtask: Subtask,
-        strategy: CollaborationStrategy,
+        strategy: "CollaborationStrategy",
     ) -> None:
         """Apply status update based on last subtask using collaboration strategy.
 

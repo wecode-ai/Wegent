@@ -8,12 +8,14 @@ Task CRUD operations.
 This module contains methods for creating, updating, deleting, and canceling tasks.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json as json_lib
 import logging
 from datetime import datetime
 from time import monotonic, time
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 from uuid import uuid4
 
 import httpx
@@ -41,11 +43,6 @@ from app.services.adapters.pipeline_stage import (
     pipeline_stage_service,
     validate_pipeline_team,
 )
-from app.services.execution.device_socketio import (
-    ProjectDeviceClose,
-    ProjectDeviceRoutes,
-    close_project_task_devices,
-)
 from app.services.execution_permission_scope import execution_resource_scope
 from app.services.readers.kinds import KindType, kindReader
 from app.services.task_skill_selection import build_task_skill_labels
@@ -57,6 +54,12 @@ from app.stores.tasks.interfaces import TaskIdAllocationError
 
 from .converters import convert_to_task_dict
 from .helpers import create_subtasks
+
+if TYPE_CHECKING:
+    from app.services.execution.device_socketio import (
+        ProjectDeviceClose,
+        ProjectDeviceRoutes,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -797,6 +800,11 @@ class TaskOperationsMixin:
             if not name.startswith("device-")
         }
         if project_claim is not None and device_ids:
+            from app.services.execution.device_socketio import (
+                ProjectDeviceClose,
+                ProjectDeviceRoutes,
+            )
+
             result = self._confirm_project_device_close(
                 user_id,
                 device_ids,
@@ -1183,6 +1191,8 @@ class TaskOperationsMixin:
         loop = get_main_event_loop()
         if loop is None or not loop.is_running():
             raise ProjectCleanupUnavailable("Device session cleanup loop unavailable")
+        from app.services.execution.device_socketio import close_project_task_devices
+
         future = asyncio.run_coroutine_threadsafe(
             close_project_task_devices(
                 user_id, device_ids, task_id, token, timeout, routes
@@ -1372,6 +1382,8 @@ class TaskOperationsMixin:
     ) -> tuple[list[str], list[str], list[str], list[str]]:
         deleted, failed, busy, queued = [], [], [], []
         deadline = monotonic() + PROJECT_DELETION_BATCH_SECONDS
+        from app.services.execution.device_socketio import ProjectDeviceRoutes
+
         device_routes = ProjectDeviceRoutes()
         pending = iter(dict.fromkeys(task_ids))
         for task_id in pending:
