@@ -274,27 +274,26 @@ pub async fn persist_terminal_transition<M: Mysql, R: Redis>(
         {
             return Ok(None);
         }
-        if let Some((Delivery::Device(stream), _)) = delivery
-            && !task_column::<Json<Value>>(&task, "json").is_some_and(|json| {
-                stream.matches(
-                    &json.0,
-                    subtask_id,
-                    subtask_column::<String>(&row, "executor_namespace").as_deref(),
-                    subtask_column::<String>(&row, "executor_name").as_deref(),
-                )
-            })
-        {
-            return Ok(None);
-        }
-        if device_result && task_column::<i64>(&task, "is_active") == Some(4) {
-            if task_column::<Json<Value>>(&task, "json")
-                .is_some_and(|json| json.0["_project_deletion_claim"]["token"].is_string())
-            {
-                return Err(MysqlError::InvalidQuery {
-                    reason: "Device task deletion is pending".into(),
-                });
+        if let Some((Delivery::Device(stream), _)) = delivery {
+            let Some(Json(task_json)) = task_column::<Json<Value>>(&task, "json") else {
+                return Ok(None);
+            };
+            if !stream.matches(
+                &task_json,
+                subtask_id,
+                subtask_column::<String>(&row, "executor_namespace").as_deref(),
+                subtask_column::<String>(&row, "executor_name").as_deref(),
+            ) {
+                return Ok(None);
             }
-            return Ok(None);
+            if device_result && task_column::<i64>(&task, "is_active") == Some(4) {
+                if task_json["_project_deletion_claim"]["token"].is_string() {
+                    return Err(MysqlError::InvalidQuery {
+                        reason: "Device task deletion is pending".into(),
+                    });
+                }
+                return Ok(None);
+            }
         }
         if let Some((delivery, _)) = delivery
             && subtask_column::<String>(&row, "status").as_deref() == Some(&normalized_status)
