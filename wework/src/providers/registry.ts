@@ -43,10 +43,11 @@ export function getRegisteredRuntimeProvider(id: RuntimeProviderId): RuntimeProv
 export function findRegisteredRuntimeProvider(
   runtime: string | null | undefined
 ): RuntimeProvider | undefined {
-  if (typeof runtime !== 'string') return undefined
+  if (typeof runtime !== 'string' || !runtime) return undefined
+  const direct = providersByName.get(runtime)
+  if (direct) return direct
   const normalized = runtime.trim().toLowerCase()
-  if (!normalized) return undefined
-  return providersByName.get(normalized)
+  return normalized ? providersByName.get(normalized) : undefined
 }
 
 export function findRegisteredRuntimeProviderByShell(

@@ -3,8 +3,12 @@ import {
   listRuntimeProviders,
   resolveRuntimeProvider,
   supportsRuntimeCapability,
+  type RuntimeProvider,
   type RuntimeProviderId,
 } from '@/providers'
+
+const EMPTY_PROVIDERS: readonly RuntimeProvider[] = []
+const EMPTY_RUNTIME_IDS: ReadonlySet<RuntimeProviderId> = new Set()
 import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
@@ -140,17 +144,15 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.experimentalFeaturesEnabled && props.pane.surface !== 'assistant',
     localHarnessPreferences
   )
-  const configuredFallbackProviders = useMemo(
-    () =>
-      paneContext.experimentalFeaturesEnabled
-        ? listRuntimeProviders().filter(
-            provider =>
-              provider.capabilities.supportsNativeCliFallback &&
-              enabledLocalHarnesses.some(preference => preference.id === provider.id)
-          )
-        : [],
-    [paneContext.experimentalFeaturesEnabled, enabledLocalHarnesses]
-  )
+  const configuredFallbackProviders = useMemo(() => {
+    if (!paneContext.experimentalFeaturesEnabled) return EMPTY_PROVIDERS
+    const matched = listRuntimeProviders().filter(
+      provider =>
+        provider.capabilities.supportsNativeCliFallback &&
+        enabledLocalHarnesses.some(preference => preference.id === provider.id)
+    )
+    return matched.length > 0 ? matched : EMPTY_PROVIDERS
+  }, [paneContext.experimentalFeaturesEnabled, enabledLocalHarnesses])
 
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const [additionalHarnessError, setAdditionalHarnessError] = useState<string | null>(null)
@@ -411,15 +413,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const activeDevice =
     nativeLocalDevice ?? findWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
   const usesLocalDevice = !deviceIdForTools || (activeDevice && !isRemoteTaskDevice(activeDevice))
-  const localFallbackProviders = useMemo(
-    () =>
-      usesLocalDevice
-        ? configuredFallbackProviders.filter(provider =>
-            localHarnesses.some(harness => harness.id === provider.id && harness.installed)
-          )
-        : [],
-    [usesLocalDevice, configuredFallbackProviders, localHarnesses]
-  )
+  const localFallbackProviders = useMemo(() => {
+    if (!usesLocalDevice || configuredFallbackProviders.length === 0) return EMPTY_PROVIDERS
+    const matched = configuredFallbackProviders.filter(provider =>
+      localHarnesses.some(harness => harness.id === provider.id && harness.installed)
+    )
+    return matched.length > 0 ? matched : EMPTY_PROVIDERS
+  }, [usesLocalDevice, configuredFallbackProviders, localHarnesses])
   const providerInstances = useConversationToolCatalog(
     deviceIdForTools,
     paneContext.services.standInApi?.catalog,
@@ -445,6 +445,12 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     return tools
   }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders])
   const nativeFallbackRuntimes = useMemo(() => {
+    if (
+      localFallbackProviders.length === 0 &&
+      (usesLocalDevice || configuredFallbackProviders.length === 0)
+    ) {
+      return EMPTY_RUNTIME_IDS
+    }
     const runtimes = new Set<RuntimeProviderId>()
     for (const provider of localFallbackProviders) {
       runtimes.add(provider.id)
@@ -456,7 +462,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         }
       }
     }
-    return runtimes
+    return runtimes.size > 0 ? runtimes : EMPTY_RUNTIME_IDS
   }, [localFallbackProviders, usesLocalDevice, configuredFallbackProviders, toolIndex])
   const currentRuntime =
     paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime

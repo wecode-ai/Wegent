@@ -249,12 +249,14 @@ export function resolveRuntimeProviderExtension<K extends RuntimeProviderExtensi
   return provider[extension] as NonNullable<RuntimeProvider[K]>
 }
 
+const EMPTY_RUNTIME_FIELD: Record<string, never> = Object.freeze({})
+
 export function taskAddressRuntimeField(
   runtime: string | null | undefined
 ): { runtime: string } | Record<string, never> {
-  if (!runtime) return {}
+  if (!runtime) return EMPTY_RUNTIME_FIELD
   return resolveRuntimeProvider(runtime).conversationPolicy.omitRuntimeInTaskAddress
-    ? {}
+    ? EMPTY_RUNTIME_FIELD
     : { runtime }
 }
 

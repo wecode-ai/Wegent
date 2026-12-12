@@ -42,7 +42,9 @@ for (const descriptor of ORDERED_PROVIDER_DESCRIPTORS) {
 export function resolveProviderDescriptor(
   runtime: string | null | undefined
 ): RuntimeProviderDescriptor {
-  if (typeof runtime !== 'string') return DEFAULT_PROVIDER_DESCRIPTOR
+  if (typeof runtime !== 'string' || !runtime) return DEFAULT_PROVIDER_DESCRIPTOR
+  const direct = descriptorsByName.get(runtime)
+  if (direct) return direct
   const normalized = runtime.trim().toLowerCase()
   return (normalized ? descriptorsByName.get(normalized) : undefined) ?? DEFAULT_PROVIDER_DESCRIPTOR
 }
@@ -50,13 +52,17 @@ export function resolveProviderDescriptor(
 export function findHarnessLaunchPolicy(
   harnessId: string | null | undefined
 ): RuntimeProviderHarnessLaunchPolicy | undefined {
-  if (typeof harnessId !== 'string') return undefined
+  if (typeof harnessId !== 'string' || !harnessId) return undefined
+  const direct = harnessLaunchById.get(harnessId)
+  if (direct) return direct
   const normalized = harnessId.trim().toLowerCase()
   return normalized ? harnessLaunchById.get(normalized) : undefined
 }
 
 export function findHarnessLabel(harnessId: string | null | undefined): string | undefined {
-  if (typeof harnessId !== 'string') return undefined
+  if (typeof harnessId !== 'string' || !harnessId) return undefined
+  const direct = harnessLabelById.get(harnessId)
+  if (direct) return direct
   const normalized = harnessId.trim().toLowerCase()
   return normalized ? harnessLabelById.get(normalized) : undefined
 }
