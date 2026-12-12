@@ -7,6 +7,7 @@ import { Check } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import { PersonalAssistantDefinitionSaveError } from './personalAssistantDeviceSettings'
 import { StandInSettingsError } from './StandInSettingsLayout'
 
 export function StandInReviewUndo({
@@ -50,6 +51,7 @@ export function StandInReviewAdoption({
   receiptKey,
   version,
   linked,
+  reload,
   requestLeave,
   save,
 }: {
@@ -60,6 +62,7 @@ export function StandInReviewAdoption({
   receiptKey: string
   version: number
   linked: boolean
+  reload(): void
   requestLeave(action: () => void): void
   save(previous: string, next: string, expectedVersion?: number): Promise<number>
 }) {
@@ -112,6 +115,10 @@ export function StandInReviewAdoption({
     hasReceipt ||
     (current !== undefined && current !== baseline && current === candidate)
   const stale = current !== undefined && current !== baseline && !applied
+  const recordReceipt = (value: string) => {
+    localStorage.setItem(receiptKey, value)
+    setSavedReceipt(value)
+  }
   const saveReview = async (restoreFrom?: string) => {
     setSaving(true)
     setError(null)
@@ -131,12 +138,22 @@ export function StandInReviewAdoption({
         prompt: next,
         pendingFromVersion: savedVersion !== version ? version : undefined,
       })
-      const receiptValue = savedVersion + ':' + digest
-      setSavedReceipt(receiptValue)
-      localStorage.setItem(receiptKey, receiptValue)
+      recordReceipt(savedVersion + ':' + digest)
       setExpanded(false)
     } catch (cause) {
       setError(getStandInErrorMessage(cause))
+      if (
+        restoreFrom !== undefined &&
+        cause instanceof PersonalAssistantDefinitionSaveError &&
+        cause.code === 'cloud_definition_save_unconfirmed' &&
+        cause.saved.version === version + 1 &&
+        savedReceipt &&
+        localStorage.getItem(receiptKey) === savedReceipt
+      ) {
+        // Advance only the device version. The original digest must still match after reload.
+        recordReceipt(cause.saved.version + savedReceipt.slice(savedReceipt.indexOf(':')))
+        reload()
+      }
     } finally {
       setSaving(false)
     }

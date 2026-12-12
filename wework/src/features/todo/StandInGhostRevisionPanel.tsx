@@ -435,6 +435,7 @@ export function StandInGhostRevisionPanel({
           ])}
           linked={teamPrompt.linked}
           requestLeave={requestLeave}
+          reload={onUndo}
           save={onApply}
         />
       )}

@@ -376,6 +376,7 @@ test('StandInReviewAdoption clears applied confirmation when adopted duties are 
   const save = vi.fn(async () => 2)
   const props = {
     name: 'Assistant',
+    reload: vi.fn(),
     baseline: 'Original duties',
     candidate: 'Improved duties',
     receiptKey,
@@ -401,10 +402,22 @@ test('StandInReviewAdoption clears applied confirmation when adopted duties are 
   expect(screen.queryByTestId('stand-in-review-undo')).toBeNull()
   expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
   rerender(<StandInReviewAdoption {...props} version={2} current="Edited duties" />)
+  save.mockRejectedValueOnce(
+    new PersonalAssistantDefinitionSaveError(
+      { ...personalStandInFixture().settings, version: 3 },
+      new Error('Cloud is offline')
+    )
+  )
+  fireEvent.click(await screen.findByTestId('stand-in-review-undo'))
+  await waitFor(() => expect(props.reload).toHaveBeenCalledOnce())
+  rerender(<StandInReviewAdoption {...props} version={3} current="Cloud edit" />)
+  expect(await screen.findByText('职责已在整理后发生变化。请按当前职责重新整理。')).toBeVisible()
+  expect(screen.queryByTestId('stand-in-review-undo')).toBeNull()
+  rerender(<StandInReviewAdoption {...props} version={3} current="Edited duties" />)
   fireEvent.click(await screen.findByTestId('stand-in-review-undo'))
   await waitFor(() => expect(localStorage.getItem(receiptKey)).toBeNull())
-  expect(save).toHaveBeenLastCalledWith('Edited duties', 'Original duties', 2)
-  rerender(<StandInReviewAdoption {...props} version={3} current="Original duties" />)
+  expect(save).toHaveBeenLastCalledWith('Edited duties', 'Original duties', 3)
+  rerender(<StandInReviewAdoption {...props} version={4} current="Original duties" />)
   expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
   expect(screen.getByTestId('stand-in-review-confirm')).toBeVisible()
   localStorage.removeItem(receiptKey)
