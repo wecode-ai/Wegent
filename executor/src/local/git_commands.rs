@@ -671,13 +671,11 @@ pub(crate) fn resolve_cli_executable(tool: &str, env: &HashMap<String, String>) 
     #[cfg(not(windows))]
     let extensions: Vec<String> = Vec::new();
 
+    let check_exact_name = extensions.is_empty() || Path::new(tool).extension().is_some();
     for directory in std::env::split_paths(path) {
         let base = directory.join(tool);
-        if extensions.is_empty() || Path::new(tool).extension().is_some() {
-            if base.is_file() {
-                return Some(base);
-            }
-            continue;
+        if check_exact_name && base.is_file() {
+            return Some(base);
         }
         for extension in &extensions {
             let candidate = PathBuf::from(format!("{}{}", base.display(), extension));
@@ -922,6 +920,26 @@ mod tests {
     use std::process::Command as StdCommand;
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn cli_lookup_checks_dotted_names_before_appending_pathext() {
+        let directory = tempfile::tempdir().unwrap();
+        let executable = directory.path().join("agy.exe");
+        let versioned = directory.path().join("agy.v2.cmd");
+        std::fs::write(&executable, "").unwrap();
+        std::fs::write(&versioned, "").unwrap();
+        let env = HashMap::from([
+            ("PATH".to_owned(), directory.path().display().to_string()),
+            ("PATHEXT".to_owned(), ".exe;.cmd".to_owned()),
+        ]);
+        assert_eq!(
+            resolve_cli_executable("agy", &env),
+            Some(executable.clone())
+        );
+        assert_eq!(resolve_cli_executable("agy.exe", &env), Some(executable));
+        assert_eq!(resolve_cli_executable("agy.v2", &env), Some(versioned));
+    }
 
     fn git_setup_env(home: &Path) -> HashMap<String, String> {
         // Build a minimal environment so ambient GIT_* variables or a parent
