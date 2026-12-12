@@ -247,6 +247,10 @@ pub fn project_group_task_labels(labels: &Value) -> bool {
 }
 
 impl ExecutionRequest {
+    pub fn is_subscription(&self) -> bool {
+        self.extra.get("is_subscription").and_then(Value::as_bool) == Some(true)
+    }
+
     /// Project groups use their assigned Bot capabilities on every resumed turn.
     pub fn project_group_execution(&self) -> bool {
         self.extra

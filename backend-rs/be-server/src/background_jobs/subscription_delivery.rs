@@ -33,7 +33,7 @@ pub(crate) async fn notify(
     app: &AppState,
     execution: &Execution,
     status: &str,
-    summary: &str,
+    directives: &super::directives::Directives,
 ) -> Result<()> {
     // `_dispatch_notifications` (`task_completion_handler.py:524-529`) reads the
     // active subscription, then resolves the Team its `teamRef` names
@@ -59,7 +59,6 @@ pub(crate) async fn notify(
         .as_str()
         .filter(|v| !v.is_empty())
         .unwrap_or(&subscription.name);
-    let directives = super::directives::parse(summary);
     let message = public_links(app, &format_message(name, status, &directives.content))?;
     let http = brz_http::Client::builder()
         .read_timeout(Duration::from_secs(30))
@@ -123,7 +122,7 @@ pub(crate) async fn notify(
                         &binding_config,
                         name,
                         &message,
-                        &directives,
+                        directives,
                     )
                     .await
                 }

@@ -478,6 +478,133 @@ async fn stream_process_engine_ignores_root_text_while_async_agent_is_running() 
 }
 
 #[tokio::test]
+async fn subscription_completion_preserves_the_agent_report_after_a_monitor_notice() {
+    assert_subscription_report_delivery(false).await;
+}
+
+#[tokio::test]
+async fn subscription_completion_deduplicates_report_text_in_a_tool_use_message() {
+    assert_subscription_report_delivery(true).await;
+}
+
+async fn assert_subscription_report_delivery(report_already_visible: bool) {
+    let report = "Playback normal.\n【静默】";
+    let follow_up = "The monitor expired.";
+    let assistant = |text: &str| {
+        json!({"type":"assistant", "message":{"role":"assistant",
+            "content":[{"type":"text", "text":text}]}})
+    };
+    let result = |text: &str, origin, structured_output| {
+        json!({"type":"result", "subtype":"success", "is_error":false,
+            "stop_reason":"end_turn", "result":text, "origin":origin,
+            "structured_output":structured_output})
+    };
+    let notification = json!({"kind":"task-notification"});
+    let mut child_result = result(
+        "",
+        notification.clone(),
+        json!({"final_report":"Child output"}),
+    );
+    child_result["parentToolUseId"] = json!("Agent_0");
+    let mut spec = CommandSpec::new("sh")
+        .arg("-c")
+        .arg(
+            r#"while [ "${1#--}" = "$1" ]; do printf '%s\n' "$1"; shift; done
+[ "$1" = "--append-system-prompt" ] && [ "$3" = "--json-schema" ]"#,
+        )
+        .arg("claude");
+    let mut frames = vec![
+        json!({"type":"system","subtype":"task_started","task_type":"local_agent",
+            "task_id":"agent-1","tool_use_id":"Agent_0"}),
+        result(
+            "Preliminary output",
+            json!(null),
+            json!({"final_report":"Draft"}),
+        ),
+        json!({"type":"system","subtype":"task_notification","status":"completed",
+            "task_id":"agent-1","tool_use_id":"Agent_0"}),
+        child_result,
+        json!({"type":"system","subtype":"task_notification","status":"completed",
+            "task_id":"monitor-1","tool_use_id":"Monitor_0"}),
+    ];
+    if report_already_visible {
+        frames.push(json!({
+            "type": "assistant",
+            "message": {"id":"report-and-tool", "role":"assistant", "content":[
+                {"type":"text","text":report},
+                {"type":"tool_use","id":"structured","name":"StructuredOutput",
+                    "input":{"final_report":report}}
+            ]}
+        }));
+    }
+    frames.extend([
+        result("", notification.clone(), json!({"final_report":report})),
+        assistant(follow_up),
+        result(follow_up, notification, json!({})),
+    ]);
+    for frame in frames {
+        spec = spec.arg(frame.to_string());
+    }
+    let engine = StreamProcessEngine::new(
+        spec,
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let builder = ResponsesEventBuilder::new("task", "subtask", "model");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..ExecutionRequest::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events: Arc::clone(&events),
+            },
+            builder.clone(),
+        )
+        .await;
+
+    let ExecutionOutcome::Completed { content } = outcome else {
+        panic!("Expected a completed subscription, got {outcome:?}");
+    };
+    assert!(content.starts_with(report) && content.ends_with(follow_up));
+    let events = events.lock().await;
+    let visible_reports = events
+        .iter()
+        .filter(|event| match event.event_type.as_str() {
+            "response.block.created" => event.data["block"]["content"] == report,
+            "response.output_text.delta" => event.data["delta"] == report,
+            _ => false,
+        });
+    assert_eq!(visible_reports.count(), 1);
+    let mut output = events
+        .iter()
+        .filter(|event| event.event_type == "response.output_text.delta");
+    if !report_already_visible {
+        let report_delta = output.next().unwrap();
+        assert_eq!(report_delta.data["delta"], report);
+        let monitor_delta = output.next().unwrap();
+        assert_eq!(monitor_delta.data["delta"], follow_up);
+        assert_ne!(report_delta.data["item_id"], monitor_delta.data["item_id"]);
+    } else {
+        assert_eq!(output.next().unwrap().data["delta"], follow_up);
+    }
+    assert!(output.next().is_none());
+    let event = builder.response_completed(&content);
+    assert_eq!(event.data["response"]["final_report"], report);
+    assert_eq!(
+        event.data["response"]["output"][0]["content"][0]["text"],
+        content
+    );
+}
+
+#[tokio::test]
 async fn stream_process_engine_fails_when_claude_stdout_ends_without_result() {
     let engine = StreamProcessEngine::new(
         CommandSpec::new("sh").arg("-c").arg(

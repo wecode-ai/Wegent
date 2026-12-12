@@ -16,6 +16,9 @@ pub(super) fn emit_claude_message_blocks(
     for block in blocks {
         match block {
             ClaudeMessageBlock::Root(block) if block.block_type != "text" || emit_root_text => {
+                if block.block_type == "text" {
+                    output_text_state.observe_visible_text(&block.content);
+                }
                 output_text_state.finish_segment();
                 emit_claude_root_block(
                     dispatcher,
@@ -70,6 +73,7 @@ pub(super) fn emit_claude_output_text(
     task_id: &str,
     subtask_id: &str,
 ) {
+    state.observe_visible_text(text);
     let item_id = state.item_id(task_id, subtask_id);
     emit_text_chunks_with_log(
         dispatcher,

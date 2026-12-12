@@ -162,7 +162,7 @@ async fn assert_init_is_saved_and_parent_cancel_stops_the_reader() {
             sink,
             ResponsesEventBuilder::new("42", "43", "test"),
             ("42".into(), "43".into()),
-            None,
+            super::super::StreamingOutputOptions::default(),
             Some(recorder.clone()),
             None,
         ));
