@@ -646,8 +646,7 @@ pub async fn worktree_remove(
     build_result(started_at, success, stdout, stderr, None)
 }
 
-/// Locate `gh` or `glab` using the executor PATH with Windows PATHEXT
-/// handling, mirroring `shutil.which` in the removed Python detection script.
+/// Locate a CLI using the executor PATH with Windows PATHEXT handling.
 pub(crate) fn resolve_cli_executable(tool: &str, env: &HashMap<String, String>) -> Option<PathBuf> {
     let path = env.get("PATH").map(String::as_str).unwrap_or_default();
     #[cfg(windows)]
@@ -674,7 +673,7 @@ pub(crate) fn resolve_cli_executable(tool: &str, env: &HashMap<String, String>) 
 
     for directory in std::env::split_paths(path) {
         let base = directory.join(tool);
-        if extensions.is_empty() {
+        if extensions.is_empty() || Path::new(tool).extension().is_some() {
             if base.is_file() {
                 return Some(base);
             }

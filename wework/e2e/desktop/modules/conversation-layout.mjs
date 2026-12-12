@@ -424,7 +424,8 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
     originalTitle,
     'Escape saved the discarded rename draft'
   )
-  // A cloud rename includes a native Codex update and the subsequent work-list refresh.
+  // Cloud CI run 48948500738 recorded the rename RPC completing 18 seconds after Enter,
+  // before the work-list refresh. Allow both acknowledgments before reopening the dialog.
   const renameSaveTimeoutMs = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
   const changedTitle = `${originalTitle} keyboard check`
   await control.command('fill', renameInput, { value: changedTitle })
