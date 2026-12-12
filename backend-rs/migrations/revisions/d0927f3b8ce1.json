@@ -1,0 +1,29 @@
+{
+  "revision": "d0927f3b8ce1",
+  "parents": [
+    "e478f1c692ab"
+  ],
+  "source": "20261213_d0927f3b8ce1_order_scoped_kinds_by_name.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX ix_kinds_user_kind_ns_active_name (user_id, kind, namespace, is_active, name)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='ix_kinds_user_kind_ns_active_name'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX ix_kinds_user_kind_ns_active_name"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='ix_kinds_user_kind_ns_active_name'",
+        "nonzero": true
+      }
+    }
+  ]
+}

@@ -40,6 +40,15 @@ class Kind(Base):
         Index(
             "ix_kinds_user_kind_ns_active", "user_id", "kind", "namespace", "is_active"
         ),
+        # Keep the ID cursor above intact. InnoDB appends the PK after name here.
+        Index(
+            "ix_kinds_user_kind_ns_active_name",
+            "user_id",
+            "kind",
+            "namespace",
+            "is_active",
+            "name",
+        ),
         # Composite index for group resources query:
         # SELECT * FROM kinds WHERE kind=? AND namespace=? AND is_active=1
         Index("ix_kinds_kind_ns_active", "kind", "namespace", "is_active"),
