@@ -252,6 +252,8 @@ Click a file in the **Files** sidebar to open it in the current preview. To open
 1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
 2. Select a file and right-click its path/path-toolbar region for supported actions.
 
+After an assistant or another app changes a file, click **Refresh preview** in the toolbar above the preview to reread the current file while keeping its source or preview mode.
+
 | Action                         | Result and conditions                                                                                 |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------- |
 | Open with                      | Choose an available local application for the file/directory; requires a local target and application |
