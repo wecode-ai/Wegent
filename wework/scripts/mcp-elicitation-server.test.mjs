@@ -48,6 +48,10 @@ for (const action of ['accept', 'cancel']) {
       // An unrelated request is serviced while the original tools/call is held.
       send({ id: 2, method: 'tools/list' })
       assert.equal((await receive()).id, 2)
+      assert.equal(
+        await readFile(`${evidencePath}.concurrent.${scenario}.entered`, 'utf8'),
+        'entered'
+      )
       await assert.rejects(stat(`${evidencePath}.concurrent`), { code: 'ENOENT' })
       await writeFile(`${evidencePath}.concurrent.${scenario}.ready`, 'ready')
       const elicitation = await receive()

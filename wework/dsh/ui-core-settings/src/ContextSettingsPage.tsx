@@ -1,7 +1,4 @@
-import {
-  getLocalCodexInstructions,
-  saveLocalCodexInstructions,
-} from '@/api/local/codexInstructions'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import {
   clampContextCompactionThreshold,
   CONTEXT_COMPACTION_THRESHOLD_MAX,
@@ -32,7 +29,9 @@ export function ContextSettingsPage() {
     createAsyncResource('settings/context-preferences', () => getAppPreferences())
   )
   const [instructionsResource] = useState(() =>
-    createAsyncResource('settings/context-instructions', () => getLocalCodexInstructions())
+    createAsyncResource('settings/context-instructions', () =>
+      resolveRuntimeProviderExtension('instructions').getInstructions()
+    )
   )
   const preferencesSnapshot = useSyncExternalStore(
     preferencesResource.subscribe,
@@ -103,7 +102,8 @@ export function ContextSettingsPage() {
     setInstructionsError(null)
     const submitted = instructions
     try {
-      const receipt = await saveLocalCodexInstructions(submitted)
+      const receipt =
+        await resolveRuntimeProviderExtension('instructions').saveInstructions(submitted)
       instructionsResource.update(() => receipt)
       setInstructions(current => (current === submitted ? null : current))
       setInstructionsSaved(true)

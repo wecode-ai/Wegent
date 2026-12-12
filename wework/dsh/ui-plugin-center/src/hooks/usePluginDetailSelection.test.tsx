@@ -5,9 +5,25 @@ import type { PluginMarketplaceItem } from '@/types/api'
 import { mergeMarketplaceCatalog } from '@/components/plugins/marketplaceCatalogMerge'
 import { usePluginDetailSelection } from './usePluginDetailSelection'
 
-vi.mock('@/api/local/codexPlugins', () => ({
-  applyInstalledPluginsToMarketplaceItems: (items: PluginMarketplaceItem[]) => items,
-}))
+vi.mock('@/providers', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/providers')>()
+  return {
+    ...actual,
+    resolveRuntimeProviderExtension: (extension: string, preferredRuntime?: string | null) => {
+      const resolved = actual.resolveRuntimeProviderExtension(
+        extension as Parameters<typeof actual.resolveRuntimeProviderExtension>[0],
+        preferredRuntime
+      )
+      if (extension === 'plugins') {
+        return {
+          ...resolved,
+          applyInstalledPluginsToMarketplaceItems: (items: PluginMarketplaceItem[]) => items,
+        }
+      }
+      return resolved
+    },
+  }
+})
 vi.mock('@/desktop/localExecutor', () => ({ getInitializedBundledPluginMarketplace: () => null }))
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }))
 

@@ -17,7 +17,7 @@ import { readElementVisibility, readSelectionVisibility } from './element-visibi
 import { startScrollStabilitySampler, type ScrollStabilitySample } from './scroll-stability-sampler'
 import { removeToken, setToken } from '@/api/auth'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
-import type { LocalPluginImportPreview } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension, type LocalPluginImportPreview } from '@/providers'
 import {
   testLocalModelConnection,
   type TestLocalModelConnectionInput,
@@ -2675,7 +2675,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     }
     case 'restartLocalCodexAppServerIfIdle':
       return JSON.stringify(
-        await requestLocalExecutor('runtime.codex.app_server.restart', { ifIdle: true })
+        await resolveRuntimeProviderExtension('lifecycle').restartRuntime(requestLocalExecutor, {
+          ifIdle: true,
+        })
       )
     case 'configureLocalExecutorConnectors': {
       const input = JSON.parse(command.value ?? '{}') as {
@@ -2788,8 +2790,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       await waitForDesktopControlTick()
       return ''
     case 'failNextLocalCodexModelList': {
-      const failedRequest = failNextLocalExecutorRequestForE2E(
-        'runtime.codex.models.list',
+      const failedRequest = resolveRuntimeProviderExtension('lifecycle').failNextModelListForE2E(
+        failNextLocalExecutorRequestForE2E,
         'Desktop E2E intentional local Codex catalog failure'
       )
       window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
@@ -3058,7 +3060,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'setLocalProxyUrl': {
       const proxyUrl = command.value?.trim() ?? ''
       const config = saveLocalProxyUrl(proxyUrl)
-      await requestLocalExecutor('runtime.codex.runtime_config.update', {
+      await resolveRuntimeProviderExtension('lifecycle').updateRuntimeConfig(requestLocalExecutor, {
         proxyUrl: proxyUrl || null,
       })
       return JSON.stringify(config)
@@ -4116,7 +4118,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         await import('@/features/plugins/pluginMarketplaceCache')
       const { getPluginCatalogRevalidationDiagnostics } =
         await import('@/features/plugins/pluginRefreshDiagnostics')
-      const { peekLocalInstalledPluginInventory } = await import('@/api/local/codexPlugins')
+      const pluginService = resolveRuntimeProviderExtension('plugins')
+      const peekLocalInstalledPluginInventory = () => pluginService.peekInstalledInventory()
       const installed = peekLocalInstalledPluginInventory()
       return JSON.stringify({
         sharedInventory: getPluginInventoryDiagnostics(),
@@ -4141,16 +4144,18 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       })
     }
     case 'reconcileLocalPluginCatalog': {
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
-      const state = await createLocalCodexPluginApi().readState({
-        mergeAllMarketplaces: true,
-        marketplaceKinds: ['local'],
-        refresh: true,
-      })
+      const state = await resolveRuntimeProviderExtension('plugins')
+        .createLocalPluginApi()
+        .readState({
+          mergeAllMarketplaces: true,
+          marketplaceKinds: ['local'],
+          refresh: true,
+        })
       return JSON.stringify(state.marketplaceItems.map(item => String(item.id)))
     }
     case 'readLocalPluginDiskInventory': {
-      const { readLocalInstalledInventoryFromDisk } = await import('@/api/local/codexPlugins')
+      const readLocalInstalledInventoryFromDisk = () =>
+        resolveRuntimeProviderExtension('plugins').readLocalInstalledInventoryFromDisk()
       const read = await readLocalInstalledInventoryFromDisk()
       return JSON.stringify({
         deviceId: read.deviceId,
@@ -4273,8 +4278,9 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
     case 'uninstallInstalledPlugin': {
       const pluginId = command.value ?? ''
       if (!pluginId) throw new Error('uninstallInstalledPlugin requires a plugin id')
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
-      await createLocalCodexPluginApi().uninstallInstalledPlugin(pluginId)
+      await resolveRuntimeProviderExtension('plugins')
+        .createLocalPluginApi()
+        .uninstallInstalledPlugin(pluginId)
       return ''
     }
     case 'getLocalExecutorLog':
@@ -4302,12 +4308,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       if (!input.preview?.valid) {
         throw new Error('importPluginPackage requires a valid import preview')
       }
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
       return JSON.stringify(
-        await createLocalCodexPluginApi().importPluginPackage(
-          input.preview,
-          input.overwrite === true
-        )
+        await resolveRuntimeProviderExtension('plugins')
+          .createLocalPluginApi()
+          .importPluginPackage(input.preview, input.overwrite === true)
       )
     }
     case 'deleteLocalPluginPackage': {
@@ -4318,8 +4322,7 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       if (!input.pluginId || !input.pluginName) {
         throw new Error('deleteLocalPluginPackage requires pluginId and pluginName')
       }
-      const { createLocalCodexPluginApi } = await import('@/api/local/codexPlugins')
-      const api = createLocalCodexPluginApi()
+      const api = resolveRuntimeProviderExtension('plugins').createLocalPluginApi()
       await api.uninstallInstalledPlugin(input.pluginId)
       await api.deletePersonalPlugin(input.pluginName)
       return ''
