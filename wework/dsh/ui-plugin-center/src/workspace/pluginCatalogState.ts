@@ -1,11 +1,9 @@
 import { createPluginRecoveryNotice } from './pluginRecoveryNotice'
 import type { PluginMarketplaceItem, PluginAccessResponse } from '@/types/api'
 import { restorePluginComponentState } from '@/features/plugins/pluginSettingsRequest'
-import {
-  createLocalCodexPluginApi,
-  peekLocalCodexPluginsReadState,
-  clearLocalCodexPluginsReadStateCache,
-} from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension, type RuntimeLocalPluginApi } from '@/providers'
+
+const getPluginService = () => resolveRuntimeProviderExtension('plugins')
 import type { createLocalDevicePluginApi } from '@/features/plugins/pluginDeviceApi'
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import {
@@ -54,7 +52,7 @@ import { recordPluginCatalogRevalidation } from '@/features/plugins/pluginRefres
 
 export interface PluginCatalogInput {
   pluginApi: ReturnType<typeof createLocalDevicePluginApi>
-  localPluginApi: ReturnType<typeof createLocalCodexPluginApi>
+  localPluginApi: RuntimeLocalPluginApi
   cloudMarketplaceAvailable: boolean
   recoveryScopeKey?: string
   cloudToken: string | null | undefined
@@ -125,7 +123,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
   const device = initial.knownExecutorDeviceId
   const account = getPluginMarketplaceCache(key)
   const cached = device && account?.deviceId !== device ? null : account
-  const peek = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
+  const peek = getPluginService().peekReadState({ mergeAllMarketplaces: true })
   const local = device && peek?.deviceId !== device ? null : peek
   const installed = (cached?.installedPlugins ?? []).map(toInstalledPluginItem)
   const warm = mergeWarmMarketplaceItems(cached, local)
@@ -309,7 +307,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
       const prefix = `${key}:${state.currentDeviceId}:`
       for (const attempt of context.ledger.autoUpdateAttemptKeys)
         if (attempt.startsWith(prefix)) context.ledger.autoUpdateAttemptKeys.delete(attempt)
-      clearLocalCodexPluginsReadStateCache()
+      getPluginService().clearReadStateCache()
       context.ledger.manualReconciliationTick = {
         tick: state.marketplaceRefreshTick + 1,
         accountKey: key,
@@ -400,7 +398,7 @@ export function createPluginCatalogState(key: string, initial: PluginCatalogInpu
         localRequestKey = ''
         context.ledger.deferredCodexCatalogRequest = ''
         const cached = getPluginMarketplaceCache(key)
-        const peek = peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })
+        const peek = getPluginService().peekReadState({ mergeAllMarketplaces: true })
         const matchingPeek = device && peek?.deviceId !== device ? null : peek
         const options = mergeWarmMarketplaceOptions(
           cached,

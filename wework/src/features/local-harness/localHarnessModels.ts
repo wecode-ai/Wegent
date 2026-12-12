@@ -1,28 +1,14 @@
+import {
+  findHarnessLaunchPolicy,
+  type HarnessProxyRegistration,
+  type LocalHarnessModelLaunchConfig,
+  type LocalHarnessModelOption,
+} from '@/providers'
 import type { LocalHarnessId } from '@/lib/local-harness'
 import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
 import type { ModelOptions, UnifiedModel } from '@/types/api'
-import type { HarnessContextRegistration } from '@/features/harness-apps/harnessContext'
 
-export interface LocalHarnessModelOption {
-  key: string
-  label: string
-  source: 'local' | 'cloud'
-  model: UnifiedModel
-  options: ModelOptions
-}
-
-export interface LocalHarnessModelLaunchConfig {
-  modelId: string
-  env: Record<string, string>
-  proxyToken: string
-  baseUrl: string
-  context?: HarnessContextRegistration
-}
-
-export interface HarnessProxyRegistration {
-  token: string
-  baseUrl: string
-}
+export type { HarnessProxyRegistration, LocalHarnessModelLaunchConfig, LocalHarnessModelOption }
 
 const HARNESS_MODEL_ALIAS = 'wework-selected'
 
@@ -89,73 +75,26 @@ export function harnessLaunchThroughMessagesProxy(
   option: LocalHarnessModelOption,
   registration: HarnessProxyRegistration
 ): LocalHarnessModelLaunchConfig {
-  if (harnessId === 'claude_code') {
-    return {
-      modelId: HARNESS_MODEL_ALIAS,
-      proxyToken: registration.token,
-      baseUrl: registration.baseUrl,
-      env: {
-        ANTHROPIC_BASE_URL: registration.baseUrl,
-        ANTHROPIC_API_KEY: 'wework-local-router',
-      },
-    }
+  const providerLaunch = findHarnessLaunchPolicy(harnessId)
+  if (providerLaunch) {
+    return providerLaunch.buildProxyLaunchConfig(option, registration)
   }
-  if (harnessId === 'kimi_code') {
-    return {
-      modelId: '__kimi_env_model__',
-      proxyToken: registration.token,
-      baseUrl: registration.baseUrl,
-      env: {
-        KIMI_MODEL_NAME: HARNESS_MODEL_ALIAS,
-        KIMI_MODEL_PROVIDER_TYPE: 'anthropic',
-        KIMI_MODEL_BASE_URL: registration.baseUrl,
-        KIMI_MODEL_API_KEY: 'wework-local-router',
-        KIMI_MODEL_DISPLAY_NAME: option.label,
-        ...(option.model.contextWindow
-          ? { KIMI_MODEL_MAX_CONTEXT_SIZE: String(option.model.contextWindow) }
-          : {}),
-        ...(option.model.maxOutputTokens
-          ? { KIMI_MODEL_MAX_OUTPUT_SIZE: String(option.model.maxOutputTokens) }
-          : {}),
-      },
-    }
-  }
-
-  const providerId = 'wework-messages'
   return {
-    modelId: `${providerId}/${HARNESS_MODEL_ALIAS}`,
+    modelId: '__kimi_env_model__',
     proxyToken: registration.token,
     baseUrl: registration.baseUrl,
     env: {
-      OPENCODE_CONFIG_CONTENT: JSON.stringify({
-        provider: {
-          [providerId]: {
-            npm: '@ai-sdk/anthropic',
-            name: 'Wework model router',
-            options: {
-              baseURL: `${registration.baseUrl.replace(/\/+$/, '')}/v1`,
-              apiKey: 'wework-local-router',
-            },
-            models: {
-              [HARNESS_MODEL_ALIAS]: {
-                name: option.label,
-                ...(option.model.contextWindow || option.model.maxOutputTokens
-                  ? {
-                      limit: {
-                        ...(option.model.contextWindow
-                          ? { context: option.model.contextWindow }
-                          : {}),
-                        ...(option.model.maxOutputTokens
-                          ? { output: option.model.maxOutputTokens }
-                          : {}),
-                      },
-                    }
-                  : {}),
-              },
-            },
-          },
-        },
-      }),
+      KIMI_MODEL_NAME: HARNESS_MODEL_ALIAS,
+      KIMI_MODEL_PROVIDER_TYPE: 'anthropic',
+      KIMI_MODEL_BASE_URL: registration.baseUrl,
+      KIMI_MODEL_API_KEY: 'wework-local-router',
+      KIMI_MODEL_DISPLAY_NAME: option.label,
+      ...(option.model.contextWindow
+        ? { KIMI_MODEL_MAX_CONTEXT_SIZE: String(option.model.contextWindow) }
+        : {}),
+      ...(option.model.maxOutputTokens
+        ? { KIMI_MODEL_MAX_OUTPUT_SIZE: String(option.model.maxOutputTokens) }
+        : {}),
     },
   }
 }

@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider } from '@/providers'
 import { runnerModelKey } from '@wegent/collaboration'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { useAgentRouting } from './useAgentRouting'
@@ -24,8 +25,12 @@ export function useAgentRuntimeSettings(routing: ReturnType<typeof useAgentRouti
   const modelLabel =
     routing.modelMode === 'user_select'
       ? t('workbench.runner_user_select')
-      : routing.model?.runtime === 'acp'
-        ? `${selectedModel?.account_label || routing.model.provider} · ${modelName}`
+      : routing.model
+        ? resolveRuntimeProvider(routing.model.runtime).routingPolicy.formatAgentModelLabel(
+            routing.model,
+            selectedModel,
+            modelName
+          )
         : modelName
   const error =
     routing.error ||

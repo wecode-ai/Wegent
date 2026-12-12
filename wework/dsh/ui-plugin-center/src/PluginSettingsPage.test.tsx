@@ -2,18 +2,34 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import i18n from '@/i18n'
-import type { LocalCodexLocalConfig } from '@/api/local/codexPlugins'
+import type { RuntimeLocalPluginConfig as LocalCodexLocalConfig } from '@/providers'
 import PluginSettingsPage from './PluginSettingsPage'
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn() }))
-vi.mock('@/api/local/codexPlugins', () => ({
-  createLocalCodexPluginApi: () => ({
-    readCodexLocalConfig: mocks.read,
-    updateCodexLocalConfig: mocks.save,
-  }),
-}))
+vi.mock('@/providers', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/providers')>()
+  return {
+    ...actual,
+    resolveRuntimeProviderExtension: (extension: string, preferredRuntime?: string | null) => {
+      const resolved = actual.resolveRuntimeProviderExtension(
+        extension as Parameters<typeof actual.resolveRuntimeProviderExtension>[0],
+        preferredRuntime
+      )
+      if (extension === 'plugins') {
+        return {
+          ...resolved,
+          createLocalPluginApi: () => ({
+            readLocalConfig: mocks.read,
+            updateLocalConfig: mocks.save,
+          }),
+        }
+      }
+      return resolved
+    },
+  }
+})
 const config: LocalCodexLocalConfig = {
-  codexHome: '/codex',
+  runtimeHome: '/codex',
   configPath: '/codex/config.toml',
   remoteAppsEnabled: false,
 }

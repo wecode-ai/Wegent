@@ -17,9 +17,8 @@ import { TextField as ControlInput } from '@wegent/collaboration/controls/TextFi
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AlertCircle, Laptop, Loader2, Network, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { SettingsPage, SettingsPageHeader } from '@/components/settings/settings-ui'
-
-const RESTART_CODEX_APP_SERVER_METHOD = 'runtime.codex.app_server.restart'
 
 interface CloudProxySettingsConnection {
   isConnected: boolean
@@ -343,7 +342,9 @@ function LocalProxySettingsSection() {
     try {
       const proxyUrl = await resolveLocalCodexProxyUrl()
       if (!resource.hasSubscribers()) return
-      await requestLocalExecutor(RESTART_CODEX_APP_SERVER_METHOD, { proxyUrl })
+      await resolveRuntimeProviderExtension('lifecycle').restartRuntime(requestLocalExecutor, {
+        proxyUrl,
+      })
       if (!resource.hasSubscribers()) return
       if (revision.current === appliedRevision) {
         setLocalRestartRequired(false)

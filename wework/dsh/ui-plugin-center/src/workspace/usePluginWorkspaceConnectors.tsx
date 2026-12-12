@@ -20,12 +20,9 @@ import {
   pluginLocalConnectorAuthTarget,
 } from '@/api/local/localConnectorAuth'
 import { isGithubCliTarget } from '@/api/local/githubCli'
-import {
-  codexAppAuthorizationUrl,
-  codexAuthorizationErrorKey,
-  readCodexAuthorizationApps,
-  resolveCodexConnectorApp,
-} from '@/features/plugins/codexConnectorAuthorization'
+import { resolveRuntimeProviderExtension } from '@/providers'
+
+const getConnectorAuth = () => resolveRuntimeProviderExtension('plugins').connectorAuth
 import type { LocalDeviceApp } from '@/types/api'
 import { openExternalUrl } from '@/lib/external-links'
 import { getErrorMessage } from '@/lib/error-message'
@@ -399,12 +396,13 @@ export function usePluginWorkspaceConnectors({
         const connector = connectors.find(item => item.slug === slug)
         const components =
           plugin && 'raw' in plugin ? plugin.raw.spec.components : plugin?.components
-        const apps = await readCodexAuthorizationApps(localPluginApi.listApps)
+        const connectorAuth = getConnectorAuth()
+        const apps = await connectorAuth.readAuthorizationApps(localPluginApi.listApps)
         if (!detailIsCurrent()) return
         const app = connector
-          ? resolveCodexConnectorApp(apps, connector, components?.apps ?? [])
+          ? connectorAuth.resolveConnectorApp(apps, connector, components?.apps ?? [])
           : null
-        const url = app && codexAppAuthorizationUrl(app)
+        const url = app && connectorAuth.appAuthorizationUrl(app)
         if (!app || !url) {
           reportDetailError(
             t('workbench.plugins_connector_auth_unavailable', { name: connectorDisplayName(slug) })
@@ -423,7 +421,7 @@ export function usePluginWorkspaceConnectors({
         if (detailIsCurrent()) setPendingCodexAuthorization({ app })
       } catch (error) {
         if (!detailIsCurrent()) return
-        reportDetailError(t(codexAuthorizationErrorKey(error)))
+        reportDetailError(t(getConnectorAuth().errorKey(error)))
       }
       return
     }
@@ -495,7 +493,7 @@ export function usePluginWorkspaceConnectors({
     if (!pending || checkingCodexAuthorization) return
     setCheckingCodexAuthorization(true)
     try {
-      const apps = await readCodexAuthorizationApps(localPluginApi.listApps, true)
+      const apps = await getConnectorAuth().readAuthorizationApps(localPluginApi.listApps, true)
       if (!isCurrent()) return
       if (apps.find(app => app.id === pending.app.id)?.isAccessible !== true) {
         setPendingCodexAuthorization({
@@ -510,7 +508,7 @@ export function usePluginWorkspaceConnectors({
       if (!isCurrent()) return
       setPendingCodexAuthorization({
         ...pending,
-        error: t(codexAuthorizationErrorKey(error)),
+        error: t(getConnectorAuth().errorKey(error)),
       })
     } finally {
       if (isCurrent()) setCheckingCodexAuthorization(false)

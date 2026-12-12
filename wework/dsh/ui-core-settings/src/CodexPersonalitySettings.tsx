@@ -1,9 +1,4 @@
-import {
-  DEFAULT_CODEX_PERSONALITY,
-  getLocalCodexPersonality,
-  saveLocalCodexPersonality,
-  type CodexPersonality,
-} from '@/features/model-settings/localCodexSettings'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
@@ -12,17 +7,17 @@ import { Button } from '@wegent/collaboration/markdown/Button'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { SettingsGroup, SettingsRow } from '@/components/settings/settings-ui'
 
-const PERSONALITIES: CodexPersonality[] = ['friendly', 'pragmatic']
 export function CodexPersonalitySettings() {
+  const settingsService = resolveRuntimeProviderExtension('settings')
   const { t } = useTranslation('common')
   const [resource] = useState(() =>
-    createAsyncResource('codex/personality', getLocalCodexPersonality, {
+    createAsyncResource('codex/personality', () => settingsService.getPersonality(), {
       failure: error => console.error('[Wework] Failed to read Codex personality', error),
     })
   )
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
-  const [selection, setSelection] = useState<CodexPersonality | null>(null)
-  const personality = selection ?? snapshot.data ?? DEFAULT_CODEX_PERSONALITY
+  const [selection, setSelection] = useState<string | null>(null)
+  const personality = selection ?? snapshot.data ?? settingsService.defaultPersonality
   const loading = !snapshot.settled
   const [saving, setSaving] = useState(false)
   const [writeError, setError] = useState<string | null>(null)
@@ -38,7 +33,7 @@ export function CodexPersonalitySettings() {
     { enabled: open }
   )
 
-  const selectPersonality = async (nextPersonality: CodexPersonality) => {
+  const selectPersonality = async (nextPersonality: string) => {
     if (pending.current) return
     pending.current = true
     setSelection(nextPersonality)
@@ -46,7 +41,7 @@ export function CodexPersonalitySettings() {
     setSaving(true)
     setError(null)
     try {
-      const receipt = await saveLocalCodexPersonality(nextPersonality)
+      const receipt = await settingsService.savePersonality(nextPersonality)
       resource.update(() => receipt)
     } catch (error) {
       console.error('[Wework] Failed to write Codex personality', error)
@@ -64,13 +59,13 @@ export function CodexPersonalitySettings() {
         description={t('workbench.codex_personality_description')}
         error={error ?? undefined}
       >
-        <SelectField<CodexPersonality>
+        <SelectField<string>
           value={personality}
           onChange={next => void selectPersonality(next)}
           disabled={loading || saving}
           testId="codex-personality-select"
           accessibleLabel={t('workbench.codex_personality_title')}
-          options={PERSONALITIES.map(value => ({
+          options={settingsService.supportedPersonalities.map(value => ({
             value,
             label: t(`workbench.codex_personality_${value}`),
             description: t(`workbench.codex_personality_${value}_description`),

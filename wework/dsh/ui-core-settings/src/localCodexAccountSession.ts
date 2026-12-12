@@ -1,13 +1,12 @@
 import {
-  cancelLocalCodexLogin,
-  startLocalCodexLogin,
-  switchLocalCodexAccount,
-  type LocalCodexAccounts,
-} from '@/api/local/codexAuth'
-import { getLocalCodexAuthStatus, type LocalRuntimeAuthStatus } from '@/api/local/runtimeAuthStatus'
+  getDefaultRuntimeProvider,
+  requireRuntimeProviderExtension,
+  type RuntimeProviderAccounts as LocalCodexAccounts,
+  type RuntimeProviderAuthStatus as LocalRuntimeAuthStatus,
+  type RuntimeProviderId,
+} from '@/providers'
 import { openExternalUrl } from '@/lib/external-links'
 import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
-import { invalidateOpenAiRemoteCatalogAccount } from '@/features/plugins/pluginMarketplaceCache'
 import type { useTranslation } from '@/hooks/useTranslation'
 
 type Translate = ReturnType<typeof useTranslation>['t']
@@ -29,7 +28,10 @@ const errorMessage = (error: unknown, fallback: string) =>
   error instanceof Error && error.message ? error.message : fallback
 
 /** Own one settings surface's login process; detached results cannot reopen a login page. */
-export function createLocalCodexAccountSession() {
+export function createLocalCodexAccountSession(
+  runtimeId: RuntimeProviderId = getDefaultRuntimeProvider().id
+) {
+  const getAuthService = () => requireRuntimeProviderExtension(runtimeId, 'auth')
   const listeners = new Set<() => void>()
   let snapshot = initialOperation
   let generation = 0
@@ -69,7 +71,7 @@ export function createLocalCodexAccountSession() {
           stopDelay()
           const previous = loginId
           loginId = null
-          if (previous) void cancelLocalCodexLogin(previous)
+          if (previous) void getAuthService().cancelLogin(previous)
         }
       }
     },
@@ -79,9 +81,10 @@ export function createLocalCodexAccountSession() {
       publish({ loginState: 'starting', loginError: null })
       try {
         const initialHash = status?.sha256 ?? null
-        const login = await startLocalCodexLogin()
+        const authService = getAuthService()
+        const login = await authService.startLogin()
         if (!current(version)) {
-          void cancelLocalCodexLogin(login.loginId)
+          void authService.cancelLogin(login.loginId)
           return
         }
         loginId = login.loginId
@@ -92,10 +95,10 @@ export function createLocalCodexAccountSession() {
         publish({ loginState: 'waiting' })
         const deadline = Date.now() + 5 * 60 * 1000
         while (current(version)) {
-          const next = await getLocalCodexAuthStatus()
+          const next = await authService.getAuthStatus()
           if (!current(version)) return
           if (next.exists && next.sha256 && next.sha256 !== initialHash) {
-            if (next.catalogScope !== status?.catalogScope) invalidateOpenAiRemoteCatalogAccount()
+            if (next.catalogScope !== status?.catalogScope) authService.notifyCatalogScopeChanged()
             loginId = null
             publish({ loginState: 'idle' })
             await reload()
@@ -111,7 +114,7 @@ export function createLocalCodexAccountSession() {
         loginId = null
         if (previous) {
           try {
-            await cancelLocalCodexLogin(previous)
+            await getAuthService().cancelLogin(previous)
           } catch {
             /* Preserve the primary login failure. */
           }
@@ -134,8 +137,9 @@ export function createLocalCodexAccountSession() {
       if (!listeners.size || snapshot.switchingAccountId || snapshot.loginState !== 'idle') return
       publish({ switchingAccountId: accountId, loginError: null })
       try {
-        const accounts = await switchLocalCodexAccount(accountId)
-        const status = await getLocalCodexAuthStatus()
+        const authService = getAuthService()
+        const accounts = await authService.switchAccount(accountId)
+        const status = await authService.getAuthStatus()
         if (listeners.size) accept({ status, accounts })
         window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
       } catch (error) {
@@ -160,7 +164,7 @@ export function createLocalCodexAccountSession() {
       loginId = null
       publish({ loginState: 'cancelling', loginError: null })
       try {
-        await cancelLocalCodexLogin(previous)
+        await getAuthService().cancelLogin(previous)
       } catch (error) {
         publish({
           loginError: errorMessage(

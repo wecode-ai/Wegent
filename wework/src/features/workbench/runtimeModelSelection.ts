@@ -1,40 +1,26 @@
-import {
-  hasProviderKeyPrefix,
-  providerExecutionToolId,
-} from '@wegent/chat-core/runtime-model-selection'
 export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
-import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
-import { CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME } from '@/features/model-settings/codexOfficialModels'
+import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { isModelPickerDefault } from '@/lib/model-ui'
-import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
+import {
+  findRuntimeProvider,
+  getDefaultRuntimeProvider,
+  getRuntimeProvider,
+  getRuntimeProviderForModel,
+  getRuntimeProviderForToolId,
+  listRuntimeProviders,
+  type ConversationExecutionTool,
+  type ConversationToolInstance,
+} from '@/providers'
+import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
+
+export type { ConversationExecutionTool, ConversationToolInstance }
 
 export function supportsLocalTextGeneration(model: UnifiedModel): boolean {
   if (model.isActive === false || model.compatibilityDisabled) return false
-  return (
-    isCloudModelType(model.type) ||
-    model.config?.weworkModelKind === 'model-interface' ||
-    model.config?.weworkModelKind === 'codex-provider' ||
-    model.config?.weworkModelKind === 'codex-official'
-  )
-}
-
-export interface ConversationToolInstance {
-  id: string
-  label: string
-  runtime: 'codex' | 'claude_code' | 'acp'
-  available?: boolean
-}
-
-export interface ConversationExecutionTool extends ConversationToolInstance {
-  models: UnifiedModel[]
-  preferredModel: UnifiedModel | null
-}
-
-const nativeExecutionToolLabels = {
-  codex: 'Codex',
-  claude_code: 'Claude Code',
+  if (isCloudModelType(model.type)) return true
+  return Boolean(getRuntimeProviderForModel(model)?.modelPolicy.supportsLocalTextGeneration(model))
 }
 
 export function conversationExecutionToolLabel(
@@ -44,10 +30,8 @@ export function conversationExecutionToolLabel(
 ): string | undefined {
   if (catalogTool) return catalogTool.label
   if (modelTool && modelTool.id === selectedToolId) return modelTool.label
-  if (selectedToolId === 'codex' || selectedToolId === 'claude_code') {
-    return nativeExecutionToolLabels[selectedToolId]
-  }
-  return hasProviderKeyPrefix(selectedToolId) ? 'ACP' : undefined
+  if (!selectedToolId) return undefined
+  return getRuntimeProviderForToolId(selectedToolId)?.modelPolicy.formatToolLabel(selectedToolId)
 }
 
 export function conversationExecutionTool(
@@ -55,17 +39,7 @@ export function conversationExecutionTool(
 ): ConversationToolInstance | null {
   if (!model) return null
   const runtime = inferRuntimeName(model)
-  if (runtime === 'acp') {
-    const label = model.config?.harnessProviderLabel
-    const instance = model.config?.providerInstanceId ?? model.runtime?.provider
-    if (typeof instance !== 'string' || !instance) return null
-    return {
-      id: providerExecutionToolId(instance),
-      runtime,
-      label: typeof label === 'string' && label.trim() ? label : 'ACP',
-    }
-  }
-  return { id: runtime, runtime, label: nativeExecutionToolLabels[runtime] }
+  return getRuntimeProvider(runtime).modelPolicy.resolveExecutionTool(model)
 }
 
 export function conversationExecutionTools(
@@ -74,7 +48,7 @@ export function conversationExecutionTools(
 ) {
   const tools = new Map<string, ConversationExecutionTool>()
   for (const instance of instances) {
-    const id = instance.runtime === 'acp' ? providerExecutionToolId(instance.id) : instance.runtime
+    const id = getRuntimeProvider(instance.runtime).modelPolicy.resolveToolIdForInstance(instance)
     tools.set(id, { ...instance, id, models: [], preferredModel: null })
   }
   for (const model of models) {
@@ -97,52 +71,20 @@ export function conversationExecutionTools(
   return tools
 }
 
-function codexConversationProvider(
-  model: UnifiedModel | null | undefined
-): 'openai' | 'router' | null {
-  if (!model || model.name === CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME) return null
-  const configuredKind =
-    typeof model.config?.weworkModelKind === 'string'
-      ? model.config.weworkModelKind
-      : typeof (model.config?.ui as Record<string, unknown> | undefined)?.family === 'string'
-        ? ((model.config?.ui as Record<string, unknown>).family as string)
-        : ''
-  if (configuredKind === 'codex-official') return 'openai'
-  if (configuredKind === 'codex-provider' || configuredKind === 'model-interface') return 'router'
-  return model.provider && model.provider !== 'local' ? 'router' : null
-}
-
 export function savedConversationProvider(
   activeSelection?: ModelSelectionConfig | null
 ): string | null {
-  const savedProviderId =
-    activeSelection?.options?.runnerModelProvider ?? activeSelection?.options?.codexProviderId
-  return activeSelection?.modelType && activeSelection.modelType !== 'runtime'
-    ? 'router'
-    : savedProviderId || null
+  return getDefaultRuntimeProvider().modelPolicy.resolveSavedProvider?.(activeSelection) ?? null
 }
 
-function harnessInstanceId(model: UnifiedModel | null | undefined): string | null {
-  const provider = model?.config?.providerInstanceId
-  return typeof provider === 'string' && provider ? provider : null
+function nonInstanceBoundProviderId(runtime: string | null | undefined) {
+  const provider = findRuntimeProvider(runtime)
+  return provider && !provider.capabilities.isInstanceBound ? provider.id : null
 }
 
-function nativeHarnessFamily(runtime: string | null | undefined): 'codex' | 'claude_code' | null {
-  if (runtime === 'codex') return runtime
-  if (runtime === 'claude_code' || runtime === 'claude') return 'claude_code'
-  return null
-}
-
-function modelHarnessFamily(model: UnifiedModel | null): 'codex' | 'claude_code' | null {
-  if (model?.name === CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME) return null
-  const family = nativeHarnessFamily(model?.runtime?.family)
-  const kind = model?.config?.weworkModelKind
-  return (
-    family ??
-    (kind === 'codex-official' || kind === 'codex-provider' || kind === 'model-interface'
-      ? 'codex'
-      : null)
-  )
+function modelNativeProviderId(model: UnifiedModel | null) {
+  const provider = getRuntimeProviderForModel(model)
+  return provider && !provider.capabilities.isInstanceBound ? provider.id : null
 }
 
 export function requiresNewConversationForModelSwitch(
@@ -153,28 +95,23 @@ export function requiresNewConversationForModelSwitch(
   supportsModelProviderSwitch = false,
   activeRuntime?: string
 ): boolean {
-  const activeHarness =
-    harnessInstanceId(activeModel) ?? activeSelection?.options?.providerInstanceId
-  const targetHarness = harnessInstanceId(targetModel)
-  if (
-    targetModel &&
-    (activeHarness || (targetHarness && (activeModel || activeSelection || activeProviderId)))
-  ) {
-    return activeHarness !== targetHarness
+  const context = {
+    activeModel,
+    targetModel,
+    activeSelection,
+    activeProviderId,
+    supportsModelProviderSwitch,
+    activeRuntime,
+  }
+  for (const provider of listRuntimeProviders()) {
+    if (!provider.capabilities.isInstanceBound) continue
+    const decision = provider.modelPolicy.requiresNewConversationForModelSwitch(context)
+    if (decision !== null) return decision
   }
   // The task runtime is authoritative even when the saved model is absent from the catalog.
-  const currentFamily = nativeHarnessFamily(activeRuntime)
-  const targetFamily = modelHarnessFamily(targetModel)
+  const currentFamily = nonInstanceBoundProviderId(activeRuntime)
+  const targetFamily = modelNativeProviderId(targetModel)
   if (currentFamily && targetFamily && currentFamily !== targetFamily) return true
-  // Upgraded runtimes bind every inference profile to one native provider identity.
-  if (supportsModelProviderSwitch) return false
-  // A session's provider identity outlives its selectable catalog entry.
-  const providerId = activeProviderId ?? savedConversationProvider(activeSelection)
-  const activeProvider = providerId
-    ? providerId === 'openai'
-      ? 'openai'
-      : 'router'
-    : codexConversationProvider(activeModel)
-  const targetProvider = codexConversationProvider(targetModel)
-  return Boolean(activeProvider && targetProvider && activeProvider !== targetProvider)
+  const owner = findRuntimeProvider(activeRuntime) ?? getDefaultRuntimeProvider()
+  return owner.modelPolicy.requiresNewConversationForModelSwitch(context) ?? false
 }

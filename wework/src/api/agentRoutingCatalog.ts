@@ -1,3 +1,4 @@
+import { isKnownRuntimeProviderId } from '@/providers'
 import { getClientRequestCache } from '@wegent/chat-core/request-cache'
 import {
   createSharedWorkspaceHttpApi,
@@ -35,10 +36,7 @@ export function createAgentRoutingCatalog(client: HttpClient, readCatalog?: Read
       device.status === 'online' ? 'online' : device.status === 'offline' ? 'offline' : 'unknown',
     project_authorized: authorized,
     models: [],
-    runtimes: device.coding_tools.filter(
-      (runtime): runtime is 'codex' | 'claude_code' | 'acp' =>
-        runtime === 'codex' || runtime === 'claude_code' || runtime === 'acp'
-    ),
+    runtimes: device.coding_tools.filter(isKnownRuntimeProviderId),
   })
 
   return {

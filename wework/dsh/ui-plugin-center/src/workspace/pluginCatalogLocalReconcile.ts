@@ -1,4 +1,4 @@
-import { ExpiredPluginInventoryRequest } from '@/api/local/codexInstalledCatalog'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { getPluginMarketplaceCache } from '@/features/plugins/pluginMarketplaceCache'
 import { pluginInstallationReadIsCurrent } from '@/features/plugins/pluginInventory'
 import { sameLocalPluginSources } from '@/features/plugins/pluginInventorySources'
@@ -65,7 +65,11 @@ export function reconcileLocalPluginCatalog(ctx: PluginCatalogContext) {
       ctx.applyLiveCodexCatalog(localState)
     })
     .catch(error => {
-      if (!isCurrent() || error instanceof ExpiredPluginInventoryRequest) return
+      if (
+        !isCurrent() ||
+        resolveRuntimeProviderExtension('plugins').isExpiredInventoryRequestError(error)
+      )
+        return
       ctx.publish({
         marketplaceCatalogState: (previous => ({ ...previous, isLoading: false }))(
           ctx.state.marketplaceCatalogState

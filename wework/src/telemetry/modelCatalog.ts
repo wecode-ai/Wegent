@@ -1,3 +1,5 @@
+import { listRuntimeProviders } from '@/providers'
+
 // Bounded enums for AI generation telemetry.
 //
 // `$ai_provider` is a genuinely finite set of known model providers; anything
@@ -75,9 +77,13 @@ export function toKnownAiProvider(
       if (normalizedModelId.startsWith(prefix)) return known
     }
   }
-  // Official Codex catalog models are routed through Wework's openai-responses
-  // proxy regardless of their id prefix.
-  if (weworkModelKind === 'codex-official') return 'openai'
+  for (const runtimeProvider of listRuntimeProviders()) {
+    const telemetryProvider =
+      runtimeProvider.modelPolicy.resolveTelemetryProvider?.(weworkModelKind)
+    if (telemetryProvider && telemetryProvider in PROVIDER_ALIASES) {
+      return PROVIDER_ALIASES[telemetryProvider]
+    }
+  }
   if (!provider) return 'other'
   const normalized = provider.trim().toLowerCase()
   return PROVIDER_ALIASES[normalized] ?? 'other'

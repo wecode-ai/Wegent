@@ -1,4 +1,10 @@
-import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
+import {
+  findRuntimeProvider,
+  listRuntimeProviders,
+  resolveRuntimeProvider,
+  supportsRuntimeCapability,
+  type RuntimeProviderId,
+} from '@/providers'
 import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
@@ -114,7 +120,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const [turnNavigationPortalTarget, setTurnNavigationPortalTarget] =
     useState<HTMLDivElement | null>(null)
 
-  const [newChatLauncher, setNewChatLauncher] = useState<'conversation' | 'claude_code'>(
+  const [newChatLauncher, setNewChatLauncher] = useState<'conversation' | RuntimeProviderId>(
     'conversation'
   )
   const modelTool = conversationExecutionTool(paneContext.paneModelChat.selectedModel)
@@ -134,9 +140,17 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.experimentalFeaturesEnabled && props.pane.surface !== 'assistant',
     localHarnessPreferences
   )
-  const claudeConfigured =
-    paneContext.experimentalFeaturesEnabled &&
-    enabledLocalHarnesses.some(preference => preference.id === 'claude_code')
+  const configuredFallbackProviders = useMemo(
+    () =>
+      paneContext.experimentalFeaturesEnabled
+        ? listRuntimeProviders().filter(
+            provider =>
+              provider.capabilities.supportsNativeCliFallback &&
+              enabledLocalHarnesses.some(preference => preference.id === provider.id)
+          )
+        : [],
+    [paneContext.experimentalFeaturesEnabled, enabledLocalHarnesses]
+  )
 
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const [additionalHarnessError, setAdditionalHarnessError] = useState<string | null>(null)
@@ -397,10 +411,14 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const activeDevice =
     nativeLocalDevice ?? findWorkbenchDevice(paneContext.devices, workspaceTargets.activeDeviceId)
   const usesLocalDevice = !deviceIdForTools || (activeDevice && !isRemoteTaskDevice(activeDevice))
-  const canUseLocalClaude = Boolean(
-    usesLocalDevice &&
-    claudeConfigured &&
-    localHarnesses.some(harness => harness.id === 'claude_code' && harness.installed)
+  const localFallbackProviders = useMemo(
+    () =>
+      usesLocalDevice
+        ? configuredFallbackProviders.filter(provider =>
+            localHarnesses.some(harness => harness.id === provider.id && harness.installed)
+          )
+        : [],
+    [usesLocalDevice, configuredFallbackProviders, localHarnesses]
   )
   const providerInstances = useConversationToolCatalog(
     deviceIdForTools,
@@ -413,41 +431,50 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       paneContext.paneModelChat.models,
       providerInstances ?? []
     )
-    if (canUseLocalClaude && !tools.has('claude_code')) {
-      tools.set('claude_code', {
-        id: 'claude_code',
-        label: 'Claude Code',
-        runtime: 'claude_code',
-        models: [],
-        preferredModel: null,
-      })
+    for (const provider of localFallbackProviders) {
+      if (!tools.has(provider.id)) {
+        tools.set(provider.id, {
+          id: provider.id,
+          label: provider.label,
+          runtime: provider.id,
+          models: [],
+          preferredModel: null,
+        })
+      }
     }
     return tools
-  }, [paneContext.paneModelChat.models, providerInstances, canUseLocalClaude])
-  const canUseNativeClaude =
-    canUseLocalClaude ||
-    Boolean(!usesLocalDevice && claudeConfigured && toolIndex.get('claude_code')?.available)
+  }, [paneContext.paneModelChat.models, providerInstances, localFallbackProviders])
+  const nativeFallbackRuntimes = useMemo(() => {
+    const runtimes = new Set<RuntimeProviderId>()
+    for (const provider of localFallbackProviders) {
+      runtimes.add(provider.id)
+    }
+    if (!usesLocalDevice) {
+      for (const provider of configuredFallbackProviders) {
+        if (toolIndex.get(provider.id)?.available) {
+          runtimes.add(provider.id)
+        }
+      }
+    }
+    return runtimes
+  }, [localFallbackProviders, usesLocalDevice, configuredFallbackProviders, toolIndex])
   const currentRuntime =
     paneContext.runtimeTaskSummary?.runtime ?? paneContext.currentRuntimeTask?.runtime
-  const boundInstance =
-    paneContext.runtimeTaskSummary?.runtimeHandle?.providerInstanceId ??
-    paneContext.currentRuntimeTask?.runtimeHandle?.providerInstanceId
-  const boundToolId =
-    currentRuntime === 'acp' && typeof boundInstance === 'string'
-      ? providerExecutionToolId(boundInstance)
-      : currentRuntime === 'codex' || currentRuntime === 'claude_code'
-        ? currentRuntime
-        : undefined
+  const currentProvider = findRuntimeProvider(currentRuntime)
+  const boundToolId = currentProvider?.modelPolicy.resolveToolIdForTask(
+    paneContext.currentRuntimeTask,
+    paneContext.runtimeTaskSummary
+  )
   const selectedToolId = boundToolId ?? draftToolId
   const conversationTool = selectedToolId ? toolIndex.get(selectedToolId) : undefined
   const unavailableDraftTool =
     !paneContext.currentRuntimeTask &&
     conversationTool?.available === false &&
-    !(conversationTool.id === 'claude_code' && canUseNativeClaude)
+    !nativeFallbackRuntimes.has(conversationTool.runtime)
   const chooseConversationTool = (tool: ConversationExecutionTool) => {
     setNewChatLauncher(
-      tool.id === 'claude_code' && !tool.preferredModel && canUseNativeClaude
-        ? 'claude_code'
+      !tool.preferredModel && nativeFallbackRuntimes.has(tool.runtime)
+        ? tool.runtime
         : 'conversation'
     )
     panelState.setCentralHarnessError(null)
@@ -566,29 +593,22 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     paneContext.background.imagePath && paneContext.background.inMain
   )
   const activeDeviceSupportsGoal = Boolean(activeDevice && isClaudeCodeDevice(activeDevice))
-  const currentRuntimeUsesCodex =
-    (
-      paneContext.runtimeTaskSummary?.runtime ??
-      paneContext.currentRuntimeTask?.runtime ??
-      'codex'
-    ).toLowerCase() === 'codex'
-  const currentRuntimeSupportsGoal =
-    currentRuntimeUsesCodex || paneContext.currentRuntimeTask?.runtime === 'claude_code'
+  const resolvedCurrentProvider = resolveRuntimeProvider(currentRuntime)
+  const currentRuntimeSupportsGoal = resolvedCurrentProvider.capabilities.supportsGoal
   const currentRuntimeTaskSupportsGoal = Boolean(
     paneContext.currentRuntimeTask && currentRuntimeSupportsGoal && activeDeviceSupportsGoal
   )
-  const nativeSession = paneContext.runtimeTaskSummary?.runtimeHandle?.executorSession as
-    | { runtimeTaskId?: string; lastUserInput?: { turnId?: string } }
-    | undefined
-  const editableClaudeTurnId =
-    paneContext.currentRuntimeTask?.runtime === 'claude_code' &&
-    nativeSession?.runtimeTaskId === paneContext.currentRuntimeTask.taskId
-      ? nativeSession.lastUserInput?.turnId
-      : undefined
-  const canEditClaudeMessage = useCallback(
+  const messageEditPolicy = paneContext.currentRuntimeTask
+    ? resolvedCurrentProvider.conversationPolicy.resolveMessageEditPolicy(
+        paneContext.currentRuntimeTask,
+        paneContext.runtimeTaskSummary
+      )
+    : { kind: 'none' as const }
+  const editableTurnId = messageEditPolicy.kind === 'turn' ? messageEditPolicy.turnId : undefined
+  const canEditTurnMessage = useCallback(
     (message: { turnId?: string | null; subtaskId?: string | null }) =>
-      editableClaudeTurnId === (message.turnId ?? message.subtaskId),
-    [editableClaudeTurnId]
+      editableTurnId === (message.turnId ?? message.subtaskId),
+    [editableTurnId]
   )
   const canEditLastUserMessage =
     Boolean(
@@ -597,7 +617,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       activeDevice?.device_type !== 'app' &&
       !paneContext.paneSession.status.isBusy
     ) &&
-    (currentRuntimeUsesCodex || (Boolean(editableClaudeTurnId) && canEditClaudeMessage))
+    (messageEditPolicy.kind === 'all' || (messageEditPolicy.kind === 'turn' && canEditTurnMessage))
   const { activeNewChatLauncher } = harnessActions
   const activeNewChatRuntime =
     activeNewChatLauncher === 'conversation' ? conversationTool?.runtime : activeNewChatLauncher
@@ -608,8 +628,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     (!selectedToolId || unavailableDraftTool)
   const composerSupportsGoal = paneContext.currentRuntimeTask
     ? currentRuntimeTaskSupportsGoal
-    : (activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code') &&
-      activeDeviceSupportsGoal
+    : supportsRuntimeCapability(activeNewChatRuntime, 'supportsGoal') && activeDeviceSupportsGoal
   const activeDeviceUnavailable =
     Boolean(workspaceTargets.activeDeviceId) && !isWorkbenchDeviceOnline(activeDevice)
   const showConversationDeviceBanner =
@@ -660,6 +679,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       void retryFailedMessage(message)
     })
   }, [panelSession, retryFailedMessage])
+  const fallbackSelectedModel =
+    currentProvider?.modelPolicy.resolveFallbackSelectedModel(
+      paneContext.paneModelChat.activeModel
+    ) ?? null
   const projectChatWithModelSelectorSignal = useMemo<ProjectChatControls>(
     () => ({
       ...paneContext.paneModelChat,
@@ -670,9 +693,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
               ? null
               : modelTool?.id === selectedToolId
                 ? paneContext.paneModelChat.selectedModel
-                : currentRuntime === 'claude_code'
-                  ? (paneContext.paneModelChat.activeModel ?? null)
-                  : null,
+                : fallbackSelectedModel,
           }
         : {}),
       scopeKey: paneContext.paneSession.scopeKey,
@@ -704,7 +725,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       modelTool?.id,
       filterByConversationTool,
       selectedToolId,
-      currentRuntime,
+      fallbackSelectedModel,
       conversationTool?.models,
       unavailableDraftTool,
       paneContext.paneSession.scopeKey,
@@ -1063,7 +1084,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     conversationTools: [...toolIndex.values()],
     selectedToolId,
     chooseConversationTool,
-    canUseNativeClaude,
+    nativeFallbackRuntimes,
     setToolMenuOpen,
     requiresConversationToolSelection,
     selectedConversationToolUnavailable: Boolean(
@@ -1132,7 +1153,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     isCreatingWorktree,
     hasMainBackground,
     activeDevice,
-    currentRuntimeUsesCodex,
+    currentRuntimeProvider: resolvedCurrentProvider,
     canEditLastUserMessage,
     composerSupportsGoal,
     showConversationDeviceBanner,

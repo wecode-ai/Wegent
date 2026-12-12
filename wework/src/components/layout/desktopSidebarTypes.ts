@@ -1,6 +1,6 @@
 import type { MouseEventHandler, PointerEvent, PointerEventHandler } from 'react'
 
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
 
 import {
   type StandaloneRemoteDialogIntent,

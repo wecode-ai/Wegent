@@ -1,3 +1,5 @@
+import { PROVIDER_BACKGROUND_EXECUTOR_METHODS } from '@/providers/transportMetadata'
+
 export type DshRequestPriority = 'foreground' | 'background'
 
 const BACKGROUND_SLOTS = ['wework.dsh.background.0', 'wework.dsh.background.1'] as const
@@ -151,12 +153,11 @@ const BACKGROUND_DEVICE_COMMANDS = new Set([
 ])
 
 const BACKGROUND_EXECUTOR_METHODS = new Set([
-  'runtime.codex.models.list',
+  ...PROVIDER_BACKGROUND_EXECUTOR_METHODS,
   'runtime.runner.catalog',
   'runtime.tasks.list',
   'runtime.stand_in.work.list',
   'runtime.stand_in.telemetry.list',
   'runtime.tasks.archive',
-  'runtime.codex.plugin.sync_bundled',
   'executor.plugins.initialize_bundled_marketplace',
 ])

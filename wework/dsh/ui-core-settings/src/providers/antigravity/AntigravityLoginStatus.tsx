@@ -2,16 +2,16 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { TextField } from '@wegent/collaboration/controls/TextField'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import type {
-  AntigravityLoginSnapshot,
-  createAntigravityAccountSession,
-} from './antigravityAccountSession'
+  ProviderAccountLoginSnapshot as AntigravityLoginSnapshot,
+  ProviderAccountSession,
+} from '@/providers'
 
 export function AntigravityLoginStatus({
   session,
   status: { phase, error, verification },
 }: {
   status: AntigravityLoginSnapshot
-  session: ReturnType<typeof createAntigravityAccountSession>
+  session: ProviderAccountSession
 }) {
   const { t } = useTranslation('common')
   const busy = phase !== 'idle'

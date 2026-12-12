@@ -1,3 +1,4 @@
+import { normalizeRuntimeProviderId } from '@/providers'
 import type { Milestone, MilestoneInput } from '@wegent/collaboration'
 import type { IssueAttachmentContext } from '@wegent/collaboration'
 import type { IssueAssignmentReceipt } from '@/api/deliveries'
@@ -517,8 +518,7 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
     name: record.name ?? 'AI',
     displayName: record.display_name ?? record.name ?? 'AI',
     namespace: record.namespace ?? 'default',
-    runtime:
-      record.runtime === 'claude_code' || record.runtime === 'acp' ? record.runtime : 'codex',
+    runtime: normalizeRuntimeProviderId(record.runtime),
     executionPolicy: record.execution_policy,
     modelPolicy: record.model_policy,
     model: record.model ?? null,

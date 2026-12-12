@@ -1,3 +1,4 @@
+import { findElectronRuntimeProvider } from '../providers/index.js'
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import * as fs from 'node:fs/promises'
@@ -312,10 +313,10 @@ async function copyRuntimeHistory(
     for (const value of Object.values(tasks)) {
       const task = record(value)
       if (!task) throw new Error('Invalid development task record')
-      if (!['codex', 'claude_code', 'acp'].includes(String(task.runtime)))
-        throw new Error('Unsupported development runtime history provider')
+      const provider = findElectronRuntimeProvider(String(task.runtime))
+      if (!provider) throw new Error('Unsupported development runtime history provider')
       // External native sessions belong to their source device. Preserve imported transcripts.
-      if (task.runtime !== 'codex') {
+      if (!provider.preservesImportedNativeSession) {
         task.continuable = false
         delete task.thread_id
       }

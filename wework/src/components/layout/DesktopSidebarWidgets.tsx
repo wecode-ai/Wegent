@@ -1,3 +1,4 @@
+import { findHarnessLaunchPolicy } from '@/providers'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, Loader2, Sparkles, SquareTerminal, X } from 'lucide-react'
@@ -217,7 +218,9 @@ export function LocalHarnessSessionRow({
   onClose?: (sessionId: string) => void | Promise<void>
 }) {
   const { t } = useTranslation('common')
-  const canArchive = session.harnessId === 'opencode'
+  const canArchive = Boolean(
+    findHarnessLaunchPolicy(session.harnessId)?.supportsArchiveSessionButton
+  )
   const canClose = !session.isPrimary
   const useArchiveTestId = canArchive && session.isPrimary
 

@@ -16,10 +16,24 @@ vi.mock('@/desktop/appPreferences', async importOriginal => ({
   getAppPreferences: mocks.preferences,
   updateAppPreferences: mocks.update,
 }))
-vi.mock('@/api/local/codexInstructions', () => ({
-  getLocalCodexInstructions: mocks.instructions,
-  saveLocalCodexInstructions: mocks.saveInstructions,
-}))
+vi.mock('@/providers', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/providers')>()
+  return {
+    ...actual,
+    resolveRuntimeProviderExtension: (extension: string, preferredRuntime?: string | null) => {
+      if (extension === 'instructions') {
+        return {
+          getInstructions: mocks.instructions,
+          saveInstructions: mocks.saveInstructions,
+        }
+      }
+      return actual.resolveRuntimeProviderExtension(
+        extension as Parameters<typeof actual.resolveRuntimeProviderExtension>[0],
+        preferredRuntime
+      )
+    },
+  }
+})
 vi.mock('./CodexPersonalitySettings', () => ({ CodexPersonalitySettings: () => null }))
 
 beforeEach(() => {

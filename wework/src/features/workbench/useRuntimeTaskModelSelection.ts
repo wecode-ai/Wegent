@@ -1,4 +1,4 @@
-import { protectedTaskModelName } from '../../../dsh/ui-core-settings/src/providers'
+import { resolveProtectedTaskModelName as protectedTaskModelName } from '@/providers'
 import { useCallback, useMemo } from 'react'
 import { modelSelectionKey } from '@/lib/model-ui'
 import { resolveAutomaticModel } from '@/features/workbench/runtimeModelSelection'

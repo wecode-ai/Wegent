@@ -25,7 +25,7 @@ import {
   listLocalModelConfigs,
 } from '@/features/model-settings/localModelSettings'
 import { replaceProviderModelConfigs } from '@/features/model-settings/providerModelState'
-import * as codexPlugins from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension, type RuntimeLocalPluginsState } from '@/providers'
 import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
 
 afterEach(() => {
@@ -185,7 +185,8 @@ describe('Electron desktop E2E automation', () => {
     'empty-inventory',
     'no-inventory',
   ] as const)('reads live plugin inventory diagnostics with a %s catalog', async mode => {
-    const snapshot = (name: string): codexPlugins.LocalCodexPluginsState => {
+    const pluginService = resolveRuntimeProviderExtension('plugins')
+    const snapshot = (name: string): RuntimeLocalPluginsState => {
       const plugin = toInstalledPlugin(
         { name: 'wegent', path: '/plugins', plugins: [] },
         { name, installed: true, enabled: true },
@@ -206,19 +207,17 @@ describe('Electron desktop E2E automation', () => {
     const local = snapshot('local-tool')
     const all = snapshot('older-all-tool')
     const selected = snapshot('selected-tool')
-    const peek = vi
-      .spyOn(codexPlugins, 'peekLocalCodexPluginsReadState')
-      .mockImplementation(params => {
-        if (params?.marketplaceKinds?.includes('local'))
-          return mode === 'local-only' || mode === 'prefer-local' ? local : null
-        if (params?.mergeAllMarketplaces)
-          return mode === 'prefer-local' || mode === 'legacy-all' ? all : null
-        return mode === 'legacy-selected' ? selected : null
-      })
+    const peek = vi.spyOn(pluginService, 'peekReadState').mockImplementation(params => {
+      if (params?.marketplaceKinds?.includes('local'))
+        return mode === 'local-only' || mode === 'prefer-local' ? local : null
+      if (params?.mergeAllMarketplaces)
+        return mode === 'prefer-local' || mode === 'legacy-all' ? all : null
+      return mode === 'legacy-selected' ? selected : null
+    })
     const live = snapshot('live-tool')
     const expectedKeys = mode === 'empty-inventory' || mode === 'no-inventory' ? [] : ['live-tool']
     const liveItems = mode === 'empty-inventory' ? [] : live.installedPlugins
-    const inventory = vi.spyOn(codexPlugins, 'peekLocalInstalledPluginInventory').mockReturnValue(
+    const inventory = vi.spyOn(pluginService, 'peekInstalledInventory').mockReturnValue(
       mode === 'no-inventory'
         ? null
         : {

@@ -1,3 +1,4 @@
+import { getRuntimeProviderLabel, taskAddressRuntimeField } from '@/providers'
 import type { RuntimeTaskSummary, RuntimeDeviceWorkspace, RuntimeTaskAddress } from '@/types/api'
 import {
   isPersonalStandInConversation,
@@ -133,9 +134,7 @@ export function sortRuntimeTasks(tasks: RuntimeTaskSummary[] = []) {
 }
 
 export function getRuntimeTaskRuntimeLabel(runtime: string) {
-  if (runtime === 'claude_code') return 'Claude Code'
-  if (runtime === 'codex') return 'Codex'
-  return runtime
+  return getRuntimeProviderLabel(runtime)
 }
 
 // Workbench inventory updates replace workspace snapshots. Share the derived order
@@ -258,7 +257,7 @@ export function getRuntimeTaskAddress(
   return {
     deviceId: workspace.deviceId,
     taskId: task.taskId,
-    ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+    ...taskAddressRuntimeField(task.runtime),
     workspacePath: getRuntimeTaskWorkspacePath(workspace, task),
     ...(task.runtimeHandle ? { runtimeHandle: task.runtimeHandle } : {}),
   }

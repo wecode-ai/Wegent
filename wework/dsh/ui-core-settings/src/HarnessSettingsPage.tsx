@@ -1,3 +1,4 @@
+import { findHarnessLaunchPolicy } from '@/providers'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { ExperimentalBadge } from '@/features/experimental-features/ExperimentalBadge'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -248,52 +249,49 @@ export function HarnessSettingsPage() {
                       </div>
                     }
                   />
-                  {id === 'claude_code' ? (
-                    <SettingsRow
-                      label={t('workbench.harness_permission_mode', '权限模式')}
-                      description={t(
-                        'workbench.harness_permission_mode_description',
-                        '启动 Claude Code 时应用；危险绕过模式会跳过权限确认。'
-                      )}
-                      children={
-                        <SelectRoot
-                          value={normalizeSelectValue(draft.preference.permissionMode)}
-                          onValueChange={selectedValue => {
-                            if (selectedValue !== null)
-                              return updateDraft(id, current => ({
-                                ...current,
-                                preference: {
-                                  ...current.preference,
-                                  permissionMode: selectedValue as ClaudeCodePermissionMode,
-                                },
-                              }))
-                          }}
-                        >
-                          <SelectTrigger
-                            aria-label={t('workbench.harness_permission_mode')}
-                            data-testid="harness-permission-mode-claude_code"
-                          />
-                          <SelectContent>
-                            <SelectItem value="default">
-                              {t('workbench.harness_permission_default', '默认')}
-                            </SelectItem>
-                            <SelectItem value="acceptEdits">
-                              {t('workbench.harness_permission_accept_edits', '自动接受编辑')}
-                            </SelectItem>
-                            <SelectItem value="plan">
-                              {t('workbench.harness_permission_plan', '计划模式')}
-                            </SelectItem>
-                            <SelectItem value="auto">
-                              {t('workbench.harness_permission_auto', '自动模式')}
-                            </SelectItem>
-                            <SelectItem value="bypass">
-                              {t('workbench.harness_permission_bypass', '跳过权限确认（危险）')}
-                            </SelectItem>
-                          </SelectContent>
-                        </SelectRoot>
-                      }
-                    />
-                  ) : null}
+                  {(() => {
+                    const launchPolicy = findHarnessLaunchPolicy(id)
+                    const permissionModes = launchPolicy?.permissionModes
+                    if (!launchPolicy || !permissionModes?.length) return null
+                    return (
+                      <SettingsRow
+                        label={t('workbench.harness_permission_mode', '权限模式')}
+                        description={t(
+                          'workbench.harness_permission_mode_description',
+                          '启动 Claude Code 时应用；危险绕过模式会跳过权限确认。'
+                        )}
+                        children={
+                          <SelectRoot
+                            value={normalizeSelectValue(draft.preference.permissionMode)}
+                            onValueChange={selectedValue => {
+                              if (selectedValue !== null)
+                                return updateDraft(id, current => ({
+                                  ...current,
+                                  preference: {
+                                    ...current.preference,
+                                    permissionMode: selectedValue as ClaudeCodePermissionMode,
+                                  },
+                                }))
+                            }}
+                          >
+                            <SelectTrigger
+                              aria-label={t('workbench.harness_permission_mode')}
+                              data-testid={
+                                launchPolicy.permissionModeTestId ?? `harness-permission-mode-${id}`
+                              }
+                            />
+                            <SelectContent>
+                              {permissionModes.map(mode => (
+                                <SelectItem key={mode.value} value={mode.value}>
+                                  {t(mode.labelKey, mode.defaultLabel)}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </SelectRoot>
+                        }
+                      />
+                    )
+                  })()}
                   <SettingsRow
                     label={t('workbench.harness_default_args', '默认参数')}
                     description={t(

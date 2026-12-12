@@ -1,3 +1,9 @@
+import {
+  getDefaultRuntimeProvider,
+  getRuntimeProviderByShell,
+  listRuntimeProviders,
+  resolveRuntimeProvider,
+} from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
 import { AgentEnvironmentFields, AgentModelFields } from './AgentRoutingFields'
@@ -22,7 +28,6 @@ import {
 } from '@wegent/collaboration'
 
 import {
-  agentRuntimeByShell,
   type AgentResourceDetail,
   type createAgentResourceApi,
   type UnifiedAgentRuntime,
@@ -91,9 +96,12 @@ function AgentResourceFormContent({
   const [selectedNamespace, setSelectedNamespace] = useState(namespace)
   const [name, setName] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
-  const [runtime, setRuntime] = useState<UnifiedAgentRuntime>('Codex')
-  const instanceBound = runtime === 'ACP'
-  const routing = useAgentRouting(api, agentRuntimeByShell[runtime], projectId, {
+  const [runtime, setRuntime] = useState<UnifiedAgentRuntime>(
+    () => getDefaultRuntimeProvider().shellType
+  )
+  const runtimeProvider = getRuntimeProviderByShell(runtime) ?? resolveRuntimeProvider(undefined)
+  const instanceBound = runtimeProvider.capabilities.isInstanceBound
+  const routing = useAgentRouting(api, runtimeProvider.id, projectId, {
     defer: true,
     creation: !editing,
   })
@@ -101,11 +109,10 @@ function AgentResourceFormContent({
   const loadRouting = routing.load
   const routingReady =
     routing.valid &&
-    (!instanceBound ||
-      (routing.executionPolicy?.mode === 'fixed' &&
-        routing.modelPolicy?.mode === 'fixed' &&
-        routing.modelPolicy.model?.source === 'native' &&
-        routing.modelPolicy.model.runtime === 'acp'))
+    runtimeProvider.routingPolicy.validateAgentRouting({
+      executionPolicy: routing.executionPolicy,
+      modelPolicy: routing.modelPolicy,
+    })
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
   const [systemPrompt, setSystemPrompt] = useState('')
@@ -260,7 +267,7 @@ function AgentResourceFormContent({
                 }))
           : [],
       plugins:
-        capabilityMode === 'manual' && runtime === 'Codex'
+        capabilityMode === 'manual' && runtimeProvider.capabilities.supportsAgentPlugins
           ? availablePlugins
               .filter(plugin => effectiveSelectedPluginSet.has(plugin.id))
               .map(agentPluginBinding)
@@ -355,7 +362,7 @@ function AgentResourceFormContent({
               )
             }
             pluginError={pluginLoadError}
-            pluginsEnabled={runtime === 'Codex'}
+            pluginsEnabled={runtimeProvider.capabilities.supportsAgentPlugins}
             plugins={availablePlugins}
             selectedPluginIds={effectiveSelectedPluginSet}
             selectedSkillKeys={new Set([...effectiveSelectedSkillIds].map(String))}
@@ -480,18 +487,21 @@ function AgentResourceFormContent({
         label: t('workbench.agent_creator_runtime'),
         value: runtime,
         testId: 'wework-agent-runtime',
-        options: [
-          { value: 'Codex', label: 'Codex' },
-          { value: 'ClaudeCode', label: 'Claude Code' },
-          { value: 'ACP', label: 'ACP' },
-        ],
+        options: listRuntimeProviders().map(provider => ({
+          value: provider.shellType,
+          label: provider.label,
+        })),
         onChange: value => {
-          if (value !== 'Codex' && value !== 'ClaudeCode' && value !== 'ACP') return
-          if (value === runtime) return
-          setRuntime(value)
-          if (value === 'ACP' && routing.executionPolicy?.mode !== 'fixed') {
+          const nextProvider = getRuntimeProviderByShell(value)
+          if (!nextProvider) return
+          if (nextProvider.shellType === runtime) return
+          setRuntime(nextProvider.shellType)
+          if (
+            nextProvider.capabilities.isInstanceBound &&
+            routing.executionPolicy?.mode !== 'fixed'
+          ) {
             routing.setExecutionPolicy(null)
-          } else if (value !== 'ACP' && !routing.executionPolicy) {
+          } else if (!nextProvider.capabilities.isInstanceBound && !routing.executionPolicy) {
             routing.setExecutionPolicy({ mode: 'project_pool' })
           }
           routing.setModelMode('fixed')

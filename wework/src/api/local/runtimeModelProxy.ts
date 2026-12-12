@@ -1,8 +1,9 @@
+import { listRuntimeProvidersWith } from '@/providers'
 import { CODEX_API_URL } from '@/desktop/systemProxy'
 
 export type RuntimeProxyResolver = (
   targetUrl: string,
-  codexProviderId?: string
+  providerId?: string
 ) => Promise<string | null>
 
 function requestUrl(config: Record<string, unknown>): string {
@@ -22,23 +23,22 @@ export async function resolveRuntimeModelProxy(
 ): Promise<Record<string, unknown>> {
   // Remote execution must use the executing device's network configuration.
   if (!resolveProxy) return modelConfig
-  const provider = modelConfig.model_provider
-  const proxyUrl =
-    modelConfig.wework_model_kind === 'codex-provider' && typeof provider === 'string'
-      ? await resolveProxy(requestUrl(modelConfig), provider)
-      : await resolveProxy(requestUrl(modelConfig))
-  const result = { ...modelConfig }
+  const proxyProviders = listRuntimeProvidersWith('providerProxy')
+  let providerId: string | undefined
+  for (const provider of proxyProviders) {
+    providerId = provider.providerProxy.resolveConfigProviderId(modelConfig)
+    if (providerId) break
+  }
+  const proxyUrl = providerId
+    ? await resolveProxy(requestUrl(modelConfig), providerId)
+    : await resolveProxy(requestUrl(modelConfig))
+  let result: Record<string, unknown> = { ...modelConfig }
   delete result.proxy_url
   if (proxyUrl) result.proxy = { url: proxyUrl }
   else delete result.proxy
 
-  const runtimeConfig = (result.runtime_config ?? {}) as Record<string, unknown>
-  const codexConfig = (runtimeConfig.codex ?? {}) as Record<string, unknown>
-  if (proxyUrl || 'use_proxy' in codexConfig || 'proxy_configured' in codexConfig) {
-    result.runtime_config = {
-      ...runtimeConfig,
-      codex: { ...codexConfig, use_proxy: Boolean(proxyUrl), proxy_configured: Boolean(proxyUrl) },
-    }
+  for (const provider of proxyProviders) {
+    result = provider.providerProxy.applyRuntimeProxyConfig(result, proxyUrl)
   }
   const sidecar = (modelConfig.vision_sidecar ?? modelConfig.visionSidecar) as
     | Record<string, unknown>

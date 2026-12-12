@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
 import {
@@ -549,7 +550,10 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       ...(additionalContext ? { additionalContext } : {}),
     }
 
-    if (currentRuntimeTask.runtime !== 'claude_code') {
+    if (
+      resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy
+        .optimisticReplaceOnMessageEdit
+    ) {
       replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
         ...editedMessage,
         role: 'user',
@@ -666,7 +670,9 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       )
       return false
     }
-    if (currentRuntime && currentRuntime !== 'codex') return false
+    if (currentRuntime && !supportsRuntimeCapability(currentRuntime, 'supportsQueuedGuidance')) {
+      return false
+    }
 
     if (queuedMessage.status === 'sending') return false
 

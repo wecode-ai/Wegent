@@ -1,55 +1,36 @@
-export { createAntigravityAccountSession as createProviderAccountSession } from './antigravity/antigravityAccountSession'
-export { AntigravityLoginStatus as ProviderAccountStatus } from './antigravity/AntigravityLoginStatus'
-export { protectedTaskModelName, usesReadOnlyModelBinding } from './opencode/rolePolicy'
+import { createElement, type ComponentType } from 'react'
+import {
+  resolveRuntimeProviderExtension,
+  type ManagedProviderKind,
+  type ProviderAccountLoginSnapshot,
+  type ProviderAccountSession,
+} from '@/providers'
+import { AntigravityLoginStatus } from './antigravity/AntigravityLoginStatus'
 
-export type ProviderKind = 'codex' | 'claude_code' | 'antigravity' | 'opencode' | 'acp'
-export const CUSTOM_PROVIDER_KIND = 'acp'
+export type ProviderKind = ManagedProviderKind
 
-const defaultStatus = 'workbench.conversation_provider_ready'
-
-const configuration = {
-  codex: {},
-  claude_code: {},
-  opencode: {
-    connectInstalled: true,
-    disconnectedStatus: 'workbench.opencode_provider_disconnected',
-    connectLabel: 'workbench.opencode_provider_connect',
-    connectTestId: 'conversation-provider-connect-opencode',
-    missingExecutable: 'workbench.opencode_provider_not_installed',
-  },
-  antigravity: {
-    editable: true,
-    account: {
-      connectedStatus: 'workbench.antigravity_provider_connected',
-      disconnectedStatus: 'workbench.antigravity_provider_sign_in_required',
-      signInLabel: 'workbench.antigravity_login',
-      signInAgainLabel: 'workbench.antigravity_sign_in_again',
-      verifyLabel: 'workbench.antigravity_verify_account',
-      signInTestId: 'antigravity-login',
-      verifyTestId: 'antigravity-verify-account',
-      formSignInTestId: 'antigravity-login-in-form',
-      setupTestId: 'conversation-provider-setup-antigravity',
-    },
-  },
-  acp: { editable: true, custom: true },
-} as const
-
-type ProviderCapabilities = {
-  readonly editable?: true
-  readonly custom?: true
-  readonly connectInstalled?: true
-  readonly account?: typeof configuration.antigravity.account
-  readonly disconnectedStatus?: typeof configuration.opencode.disconnectedStatus
-  readonly connectLabel?: typeof configuration.opencode.connectLabel
-  readonly connectTestId?: typeof configuration.opencode.connectTestId
+interface ProviderAccountStatusProps {
+  kind?: ManagedProviderKind
+  status: ProviderAccountLoginSnapshot
+  session: ProviderAccountSession
 }
 
-export const INSTALLED_PROVIDER_MISSING_EXECUTABLE = configuration.opencode.missingExecutable
+const ACCOUNT_STATUS_COMPONENTS = new Map<
+  string,
+  ComponentType<{ status: ProviderAccountLoginSnapshot; session: ProviderAccountSession }>
+>([['antigravity', AntigravityLoginStatus]])
 
-export function providerCapabilities(kind: ProviderKind | undefined): ProviderCapabilities {
-  return kind ? (configuration[kind] ?? {}) : {}
+export function ProviderAccountStatus({ kind, status, session }: ProviderAccountStatusProps) {
+  const Component = kind
+    ? ACCOUNT_STATUS_COMPONENTS.get(kind.toLowerCase())
+    : ACCOUNT_STATUS_COMPONENTS.values().next().value
+  return Component ? createElement(Component, { status, session }) : null
 }
 
-export function connectedProviderStatus(kind: ProviderKind) {
-  return providerCapabilities(kind).account?.connectedStatus ?? defaultStatus
+export function getProviderInstanceManager(runtime?: string | null) {
+  return resolveRuntimeProviderExtension('instanceManagement', runtime)
+}
+
+export function createProviderAccountSession(kind?: ManagedProviderKind, runtime?: string | null) {
+  return resolveRuntimeProviderExtension('accountAuth', runtime).createAccountSession(kind)
 }

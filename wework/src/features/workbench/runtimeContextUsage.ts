@@ -1,5 +1,5 @@
 import type { RuntimeContextUsage, UnifiedModel } from '@/types/api'
-import { builtinCodexCatalogModel } from '@wegent/chat-core/codex-catalog'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { getCloudModelUpstreamApiFormat } from '@wegent/chat-core/model-execution'
 import { resolveCodexCatalogModelId } from '@/lib/model-ui'
 
@@ -63,7 +63,10 @@ function modelCatalogContextWindow(model?: UnifiedModel | null): number | null {
   const catalogId =
     resolveCodexCatalogModelId(model) ?? (model.type !== 'runtime' ? 'wework-gpt-6.1-sol' : null)
   if (!catalogId?.startsWith('wework-')) return null
-  return positiveInteger(builtinCodexCatalogModel(catalogId)?.context_window)
+  return positiveInteger(
+    resolveRuntimeProviderExtension('officialModels').resolveBuiltinCatalogModel(catalogId)
+      ?.context_window
+  )
 }
 
 /**

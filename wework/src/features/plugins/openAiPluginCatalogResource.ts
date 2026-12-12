@@ -1,9 +1,8 @@
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
 import {
-  openAiRemoteCatalog,
-  RemotePluginCatalogIdentityChanged,
+  resolveRuntimeProviderExtension,
   type RemotePluginCatalogSnapshot,
-} from '@/api/local/codexRemoteCatalog'
+  type RuntimeLocalPluginApi as LocalCodexPluginApi,
+} from '@/providers'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import {
   detachOpenAiRemoteCatalog,
@@ -29,7 +28,8 @@ export function createOpenAiPluginCatalogResource(
     const epoch = getPluginMarketplaceAccountEpoch()
     const restoreOnly = cacheOnly
     const isCurrent = () => !signal.aborted && epoch === getPluginMarketplaceAccountEpoch()
-    if (restoreOnly && !(await openAiRemoteCatalog.hasSnapshotOrRefresh())) return
+    const pluginService = resolveRuntimeProviderExtension('plugins')
+    if (restoreOnly && !(await pluginService.hasRemoteCatalogSnapshotOrRefresh())) return
     if (!isCurrent()) return
 
     const force = !restoreOnly && refreshEpoch === epoch
@@ -52,7 +52,7 @@ export function createOpenAiPluginCatalogResource(
       if (isCurrent() && result.deviceId && result.snapshot && result.snapshot !== cached)
         projectOpenAiRemoteCatalog(cacheKey, result.deviceId, result.snapshot)
     } catch (error) {
-      if (!(error instanceof RemotePluginCatalogIdentityChanged) || !isCurrent()) throw error
+      if (!pluginService.isRemoteCatalogIdentityChangedError(error) || !isCurrent()) throw error
       detachOpenAiRemoteCatalog(cacheKey)
       void resource.reload()
     }

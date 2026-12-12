@@ -2,8 +2,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
 import i18n from '@/i18n'
-import type { CodexOfficialModelList } from '@/features/model-settings/codexOfficialModels'
-import type { CodexModelCatalogOverride } from '@/api/local/codexOfficialModels'
+import type {
+  RuntimeModelCatalogOverride as CodexModelCatalogOverride,
+  RuntimeOfficialModelList as CodexOfficialModelList,
+} from '@/providers'
 import { CodexOfficialModelsSection } from './CodexOfficialModelsSection'
 
 const mocks = vi.hoisted(() => ({
@@ -13,11 +15,27 @@ const mocks = vi.hoisted(() => ({
   restart: vi.fn(),
   refresh: vi.fn(),
 }))
-vi.mock('@/api/local/codexOfficialModels', () => ({
-  getLocalCodexModelCatalogOverrides: mocks.read,
-  saveLocalCodexModelCatalogOverride: mocks.save,
-  deleteLocalCodexModelCatalogOverride: mocks.remove,
-}))
+vi.mock('@/providers', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/providers')>()
+  return {
+    ...actual,
+    resolveRuntimeProviderExtension: (extension: string, preferredRuntime?: string | null) => {
+      const resolved = actual.resolveRuntimeProviderExtension(
+        extension as Parameters<typeof actual.resolveRuntimeProviderExtension>[0],
+        preferredRuntime
+      )
+      if (extension === 'officialModels') {
+        return {
+          ...resolved,
+          getCatalogOverrides: mocks.read,
+          saveCatalogOverride: mocks.save,
+          deleteCatalogOverride: mocks.remove,
+        }
+      }
+      return resolved
+    },
+  }
+})
 vi.mock('@/desktop/localExecutor', () => ({ requestLocalExecutor: mocks.restart }))
 function list(slug: string): CodexOfficialModelList {
   const model = {

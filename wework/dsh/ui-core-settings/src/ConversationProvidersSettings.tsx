@@ -1,5 +1,4 @@
 import { SettingsGroup, SettingsRow } from '@/components/settings/settings-ui'
-import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { LOCAL_MODEL_SETTINGS_CHANGED_EVENT } from '@/features/model-settings/localModelSettings'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openNativeExecutablePicker } from '@/lib/native-executable-picker'
@@ -9,23 +8,17 @@ import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useId, useState, useSyncExternalStore } from 'react'
 import {
-  connectedProviderStatus,
   createProviderAccountSession,
-  CUSTOM_PROVIDER_KIND,
-  INSTALLED_PROVIDER_MISSING_EXECUTABLE,
+  getProviderInstanceManager,
   ProviderAccountStatus,
-  providerCapabilities,
   type ProviderKind,
 } from './providers'
-interface ProviderInstance {
-  id: string
-  kind: ProviderKind
-  label: string
-  executable?: string
-  args?: string[]
-  available: boolean
-  error?: string
-}
+import type { ManagedProviderInstance as ProviderInstance } from '@/providers'
+
+const providerManager = getProviderInstanceManager()
+const CUSTOM_PROVIDER_KIND = providerManager.customKind
+const providerCapabilities = (kind: ProviderKind | undefined) => providerManager.capabilities(kind)
+const connectedProviderStatus = (kind: ProviderKind) => providerManager.connectedStatus(kind)
 interface ProviderDraft {
   id?: string
   kind: ProviderKind
@@ -62,11 +55,7 @@ export function ConversationProvidersSettings() {
   const { t } = useTranslation('common')
   const executableErrorId = useId()
   const [catalog] = useState(() =>
-    createAsyncResource('settings/conversation-providers', () =>
-      requestLocalExecutor<{ provider_instances?: ProviderInstance[] }>(
-        'runtime.runner.acp_provider.list'
-      )
-    )
+    createAsyncResource('settings/conversation-providers', () => providerManager.listInstances())
   )
   const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot)
   const [login] = useState(createProviderAccountSession)
@@ -106,7 +95,7 @@ export function ConversationProvidersSettings() {
           executable: draft?.id
             ? 'workbench.conversation_provider_existing_executable_not_found'
             : 'workbench.conversation_provider_executable_not_found',
-          'installed-executable': INSTALLED_PROVIDER_MISSING_EXECUTABLE,
+          'installed-executable': providerManager.missingExecutableKey(draft?.kind),
           probe: 'workbench.conversation_provider_probe_failed',
           timeout: 'workbench.conversation_provider_timed_out',
           refresh: 'workbench.conversation_provider_refresh_failed',
@@ -134,10 +123,9 @@ export function ConversationProvidersSettings() {
     setFailure(null)
     try {
       if (action === 'remove') {
-        await requestLocalExecutor('runtime.runner.acp_provider.remove', { id: draft.id })
+        if (draft.id) await providerManager.removeInstance(draft.id)
       } else {
-        const result = await requestLocalExecutor<ProviderInstance>(
-          'runtime.runner.acp_provider.save',
+        const result = await providerManager.saveInstance(
           providerCapabilities(draft.kind).connectInstalled
             ? { id: draft.id, kind: draft.kind }
             : {
@@ -200,7 +188,11 @@ export function ConversationProvidersSettings() {
                             : 'workbench.conversation_provider_unavailable'))
                   )}
                   {account && !draftCapabilities.account ? (
-                    <ProviderAccountStatus session={login} status={loginStatus} />
+                    <ProviderAccountStatus
+                      kind={instance.kind}
+                      session={login}
+                      status={loginStatus}
+                    />
                   ) : null}
                 </>
               }
@@ -401,7 +393,7 @@ export function ConversationProvidersSettings() {
                       const selected = await openNativeExecutablePicker(
                         draft.executable || undefined,
                         t('workbench.harness_executable_picker_title', {
-                          name: draft.label || 'ACP',
+                          name: draft.label || providerManager.providerLabel(draft.kind),
                         })
                       )
                       if (selected) {
@@ -508,7 +500,9 @@ export function ConversationProvidersSettings() {
           </div>
         </form>
       ) : null}
-      {account ? <ProviderAccountStatus session={login} status={loginStatus} /> : null}
+      {account ? (
+        <ProviderAccountStatus kind={draft?.kind} session={login} status={loginStatus} />
+      ) : null}
     </section>
   )
 }
