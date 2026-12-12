@@ -918,7 +918,15 @@ export function DocumentList({
       const result = await refreshWebDocument(doc.id)
 
       if (!result.success) {
-        throw new Error(result.error_message || t('document.upload.web.refetchFailed'))
+        toast({
+          variant: 'destructive',
+          title: t('document.upload.web.refetchFailed'),
+          description:
+            result.error_code === 'REFRESH_IN_PROGRESS'
+              ? t('document.upload.web.refetchBusy')
+              : (result.error_message ?? undefined),
+        })
+        return
       }
 
       // Refresh document list to show updated data

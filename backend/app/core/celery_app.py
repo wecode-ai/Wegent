@@ -112,6 +112,14 @@ def build_beat_schedule() -> dict:
             "options": {"expires": 24 * 60 * 60},
         }
 
+    if settings.WEB_AUTO_UPDATE_SCHEDULE_ENABLED:
+        schedule["refresh-web-documents"] = {
+            "task": "app.tasks.web_auto_update_tasks.scan_web_documents",
+            # 03:00 in China.
+            "schedule": crontab(minute=0, hour=19),
+            "options": {"expires": 24 * 60 * 60},
+        }
+
     return schedule
 
 
@@ -124,6 +132,7 @@ celery_app = Celery(
         "app.tasks.knowledge_tasks",
         "app.tasks.external_document_sync_tasks",
         "app.tasks.dingtalk_auto_sync_tasks",
+        "app.tasks.web_auto_update_tasks",
         "app.tasks.robot_queue_tasks",
         "app.tasks.project_automation_tasks",
         "app.tasks.plugin_marketplace_tasks",

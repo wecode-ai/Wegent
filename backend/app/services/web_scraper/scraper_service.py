@@ -82,6 +82,7 @@ class ScrapedContent(BaseModel):
     content_length: int = Field(0, description="Content length in characters")
     description: Optional[str] = Field(None, description="Page description")
     success: bool = Field(True, description="Whether scraping succeeded")
+    http_validators: dict[str, str] | None = Field(default=None, exclude=True)
     error_code: Optional[str] = Field(None, description="Error code if failed")
     error_message: Optional[str] = Field(None, description="Error message if failed")
 
@@ -156,7 +157,7 @@ class WebScraperService:
             crawler = AsyncWebCrawler(config=browser_config)
             try:
                 await crawler.start()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 close = getattr(crawler, "close", None)
                 if close is not None:
                     close_result = close()
@@ -280,7 +281,21 @@ class WebScraperService:
 
     def _build_success(self, result: InternalScrapeResult) -> ScrapedContent:
         final_url = result.final_url or result.url
+        validators = None
+        if result.extraction_method == "crawl4ai" and result.status_code == 200:
+            headers = {
+                key.lower(): value for key, value in result.response_headers.items()
+            }
+            etag, last_modified = headers.get("etag"), headers.get("last-modified")
+            vary = headers.get("vary", "").strip().lower()
+            if (etag or last_modified) and vary in {"", "accept-encoding"}:
+                validators = {"url": final_url}
+                if etag:
+                    validators["etag"] = etag
+                if last_modified:
+                    validators["last_modified"] = last_modified
         return ScrapedContent(
+            http_validators=validators,
             title=result.title or None,
             content=result.markdown,
             url=final_url,

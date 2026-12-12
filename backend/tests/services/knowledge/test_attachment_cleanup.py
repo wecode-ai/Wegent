@@ -4,7 +4,7 @@
 
 """Tests for scoped, retryable knowledge attachment orphan cleanup."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 from sqlalchemy.orm import Session
@@ -16,6 +16,7 @@ from app.services.context.context_service import context_service
 from app.services.knowledge.attachment_cleanup import (
     EXTERNAL_WIKI_ATTACHMENT_LIFECYCLE_OWNER,
     cleanup_orphaned_knowledge_attachments,
+    mark_attachments_for_orphan_cleanup,
 )
 from app.services.knowledge.external_refresh_snapshot import (
     EXTERNAL_REFRESH_SNAPSHOT_KEY,
@@ -153,11 +154,13 @@ def test_cleanup_preserves_attachments_referenced_by_pending_refresh_snapshot(
     previous_converted = _attachment(
         test_db, test_user.id, created_at=now - timedelta(days=2)
     )
+    staged = _attachment(test_db, test_user.id, created_at=now - timedelta(days=2))
     current = _attachment(test_db, test_user.id, created_at=now - timedelta(days=2))
     document = _document(test_db, test_user.id, attachment_id=current.id)
     document.source_config = {
         EXTERNAL_REFRESH_SNAPSHOT_KEY: {
             "generation": 2,
+            "staged_attachment_id": staged.id,
             "previous_attachment_id": previous.id,
             "previous_converted_attachment_id": previous_converted.id,
         }
@@ -261,3 +264,33 @@ def test_storage_delete_failure_preserves_default_delete_contract(
 
     assert deleted is True
     assert test_db.get(SubtaskContext, context_id) is None
+
+
+def test_previously_old_web_attachment_is_retained_from_unlink_time(
+    test_db, test_user, monkeypatch
+):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    orphan = _attachment(
+        test_db, test_user.id, created_at=now - timedelta(days=3), owned=False
+    )
+    mark_attachments_for_orphan_cleanup(
+        test_db, {orphan.id}, owner_user_id=test_user.id
+    )
+    test_db.commit()
+    delete_context = MagicMock(return_value=True)
+    monkeypatch.setattr(context_service, "delete_context", delete_context)
+
+    assert (
+        cleanup_orphaned_knowledge_attachments(
+            test_db, retention_hours=24, batch_size=100, now=now + timedelta(hours=23)
+        ).deleted
+        == 0
+    )
+    delete_context.assert_not_called()
+
+    assert (
+        cleanup_orphaned_knowledge_attachments(
+            test_db, retention_hours=24, batch_size=100, now=now + timedelta(hours=25)
+        ).deleted
+        == 1
+    )

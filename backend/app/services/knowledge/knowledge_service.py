@@ -20,6 +20,8 @@ from sqlalchemy.orm.attributes import flag_modified
 from app.core.exceptions import ValidationException
 from app.models.kind import Kind
 from app.models.knowledge import (
+    PRIVATE_SOURCE_CONFIG_KEYS,
+    WEB_CHECK_KEY,
     ContentOrigin,
     DocumentIndexStatus,
     DocumentSourceType,
@@ -37,7 +39,11 @@ from app.models.resource_member import (
 from app.models.user import User
 from app.schemas.base_role import BaseRole, has_permission
 from app.schemas.kind import KnowledgeBase as KnowledgeBaseCRD
-from app.schemas.kind import KnowledgeBaseSpec, ObjectMeta
+from app.schemas.kind import (
+    KnowledgeBaseSpec,
+    ObjectMeta,
+    has_indexable_retrieval_config,
+)
 from app.schemas.knowledge import (
     AccessibleKnowledgeBase,
     AccessibleKnowledgeResponse,
@@ -336,6 +342,7 @@ class KnowledgeService:
             ).value,
             "retrievalConfig": _to_json_dict(data.retrieval_config),
             "dingtalkAutoSyncEnabled": data.dingtalk_auto_sync_enabled,
+            "webAutoUpdateEnabled": data.web_auto_update_enabled,
             "summaryEnabled": data.summary_enabled,
         }
         if data.allow_document_download is not None:
@@ -997,6 +1004,12 @@ class KnowledgeService:
 
         if data.dingtalk_auto_sync_enabled is not None:
             spec["dingtalkAutoSyncEnabled"] = data.dingtalk_auto_sync_enabled
+        if data.web_auto_update_enabled is not None:
+            if data.web_auto_update_enabled and not has_indexable_retrieval_config(
+                spec.get("retrievalConfig")
+            ):
+                raise ValueError("Web auto update requires a retrieval configuration")
+            spec["webAutoUpdateEnabled"] = data.web_auto_update_enabled
 
         # Update summary_enabled if provided
         if data.summary_enabled is not None:
@@ -1714,7 +1727,11 @@ class KnowledgeService:
         # into source_config under the same key the reindex path and re-analyze
         # dialog read. Blank clears the override (inherit KB default); None
         # leaves source_config untouched (no multimodal override requested).
-        source_config = dict(data.source_config) if data.source_config else {}
+        source_config = {
+            key: value
+            for key, value in (data.source_config or {}).items()
+            if key not in PRIVATE_SOURCE_CONFIG_KEYS and key != WEB_CHECK_KEY
+        }
         prompt_override = getattr(data, "multimodal_analysis_prompt", None)
         if prompt_override is not None:
             prompt_text = prompt_override.strip()
@@ -2182,6 +2199,10 @@ class KnowledgeService:
 
         from app.services.knowledge.attachment_cleanup import (
             delete_attachment_best_effort,
+            mark_attachments_for_orphan_cleanup,
+        )
+        from app.services.knowledge.external_refresh_snapshot import (
+            snapshot_attachment_ids,
         )
         from app.services.knowledge.index_runtime import get_kb_index_info_by_record
 
@@ -2308,6 +2329,14 @@ class KnowledgeService:
         from app.services.knowledge.wiki_reporting import emit_binding_snapshot
 
         binding_snapshot = binding_fact(db, doc, "deleted", committed=True)
+        is_web = doc.source_type == DocumentSourceType.WEB.value
+        if is_web:
+            orphan_ids = snapshot_attachment_ids(doc) | {
+                value for value in (attachment_id, converted_attachment_id) if value
+            }
+            mark_attachments_for_orphan_cleanup(
+                db, orphan_ids, owner_user_id=context_owner_user_id
+            )
         db.delete(doc)
 
         # Update cached document count in knowledge base spec
@@ -2327,7 +2356,7 @@ class KnowledgeService:
 
         attachment_cleanup_started_at = perf_counter()
         # Delete associated attachment (context) if exists
-        if attachment_id:
+        if attachment_id and not is_web:
             delete_attachment_best_effort(
                 db=db,
                 owner_user_id=context_owner_user_id,
@@ -2336,7 +2365,7 @@ class KnowledgeService:
             )
 
         # Delete converted attachment if exists
-        if converted_attachment_id:
+        if converted_attachment_id and not is_web:
             delete_attachment_best_effort(
                 db=db,
                 owner_user_id=context_owner_user_id,

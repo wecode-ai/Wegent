@@ -14,6 +14,7 @@ const mockFolderTree = jest.fn()
 const mockKnowledgeDocumentTreeGrid = jest.fn()
 const mockDocumentDetailDialog = jest.fn()
 const mockCreateWebDocument = jest.fn()
+const mockRefreshWebDocument = jest.fn()
 const mockRefreshDocuments = jest.fn()
 const mockGetDocumentProtection = jest.fn()
 const mockSynchronizeExternalDocument = jest.fn()
@@ -27,6 +28,7 @@ jest.mock('@/hooks/use-toast', () => ({
 jest.mock('@/apis/knowledge', () => ({
   ...jest.requireActual('@/apis/knowledge'),
   createWebDocument: (...args: unknown[]) => mockCreateWebDocument(...args),
+  refreshWebDocument: (...args: unknown[]) => mockRefreshWebDocument(...args),
   getDocumentProtection: (...args: unknown[]) => mockGetDocumentProtection(...args),
   synchronizeExternalDocument: (...args: unknown[]) => mockSynchronizeExternalDocument(...args),
 }))
@@ -311,11 +313,26 @@ describe('DocumentList summary header', () => {
     mockKnowledgeDocumentTreeGrid.mockClear()
     mockDocumentDetailDialog.mockClear()
     mockCreateWebDocument.mockReset()
+    mockRefreshWebDocument.mockReset()
     mockRefreshDocuments.mockReset()
     mockGetDocumentProtection.mockReturnValue(new Promise(() => {}))
     mockSynchronizeExternalDocument.mockReset()
     mockToast.mockReset()
     mockBatchDelete.mockReset()
+  })
+
+  it('shows feedback when a manual webpage refresh is deferred', async () => {
+    const document = createDocument({ source_type: 'web' })
+    mockDocuments = [document]
+    mockRefreshWebDocument.mockResolvedValue({ success: false, error_code: 'REFRESH_IN_PROGRESS' })
+    render(<DocumentList knowledgeBase={createKnowledgeBase()} canManageAllDocuments />)
+
+    await act(async () => mockKnowledgeDocumentTreeGrid.mock.lastCall?.[0].onRefresh(document))
+
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({ description: 'document.upload.web.refetchBusy' })
+    )
+    expect(mockRefreshDocuments).not.toHaveBeenCalled()
   })
 
   it('deletes the checked management selection and removes only acknowledged successes', async () => {

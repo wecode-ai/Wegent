@@ -241,6 +241,16 @@ def _prepare_indexing_runtime(
         if document:
             file_extension = document.file_extension
             file_size = document.file_size
+            from app.services.knowledge.external_refresh_snapshot import (
+                get_staged_web_refresh_snapshot,
+            )
+
+            snapshot = get_staged_web_refresh_snapshot(
+                document, document.index_generation
+            )
+            if snapshot and snapshot.get("staged_attachment_id") == attachment_id:
+                file_extension = "md"
+                file_size = snapshot["staged_file_size"]
     elif attachment_id:
         attachment = (
             db.query(SubtaskContext)

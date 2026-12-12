@@ -77,6 +77,10 @@
     "document": "文档知识"
   },
   "document": {
+    "webAutoUpdate": {
+      "label": "网页文档自动更新",
+      "description": "部署启用每日调度后，会检查已索引的网页文档，并重新索引有变化的正文。"
+    },
     "dingtalkAutoSync": {
       "label": "自动更新钉钉文档",
       "description": "每天检查已导入的钉钉文档，有更新时同步到知识库。"
@@ -611,6 +615,7 @@
         "refetching": "抓取中...",
         "refetchSuccess": "网页内容已更新",
         "refetchFailed": "重新抓取失败",
+        "refetchBusy": "网页正在刷新，或该网站刚刚被检查过。请稍后重试。",
         "refetchConfirm": "确定要重新抓取此网页吗？系统将重新获取网页内容并更新文档。"
       },
       "dingtalk": {

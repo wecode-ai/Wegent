@@ -129,6 +129,14 @@ def library_state(owner: Actor, member: Actor) -> dict:
 def test_unsynced_mcp_copy_indexes_reimports_and_refreshes_daily(actor: Actor) -> None:
     actor.authorize()
     kb_id = actor.create_knowledge_base()
+    kb_path = f"/api/knowledge-bases/{kb_id}"
+    assert ok(actor.client.get(kb_path))["web_auto_update_enabled"] is False
+    for enabled in (True, False):
+        updated = ok(
+            actor.client.put(kb_path, json={"web_auto_update_enabled": enabled})
+        )
+        assert updated["web_auto_update_enabled"] is enabled
+        assert ok(actor.client.get(kb_path))["web_auto_update_enabled"] is enabled
 
     created = asyncio.run(import_node(actor))
 

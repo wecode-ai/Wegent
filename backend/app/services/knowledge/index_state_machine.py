@@ -19,11 +19,12 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from pydantic import ValidationError
-from sqlalchemy.orm import Session, defer, load_only
+from sqlalchemy.orm import Session, defer, lazyload, load_only
 
 from app.core.config import settings
 from app.db.timezone import database_datetime_now
 from app.models.knowledge import (
+    INDEX_REPLACEMENT_GENERATION_KEY,
     INDEX_SUBMISSION_KEY,
     DocumentIndexStatus,
     DocumentStatus,
@@ -31,12 +32,20 @@ from app.models.knowledge import (
 )
 from app.schemas.knowledge import DocumentProcessingError, DocumentProcessingStage
 from app.services.knowledge.external_refresh_snapshot import (
+    StagedWebRefresh,
     advance_external_refresh_snapshot,
     capture_external_refresh_snapshot,
     finalize_external_refresh_snapshot,
+    get_staged_web_refresh_snapshot,
     restore_external_refresh_snapshot,
+    stage_web_refresh,
 )
 from app.services.knowledge.processing_errors import generic_processing_error
+from app.services.knowledge.web_refresh_state import (
+    apply_web_refresh,
+    emit_manual_web_refresh,
+    record_web_check,
+)
 from shared.knowledge_module import (
     CONVERSION_COMPLETE_STATUSES,
     IndexStateSnapshot,
@@ -49,19 +58,17 @@ from shared.knowledge_module.index_state import (
 )
 from shared.telemetry.decorators import add_span_event, set_span_attribute, trace_sync
 
-_INDEX_REPLACEMENT_GENERATION = "_index_replacement_generation"
-
 
 def _index_replacement_started(document: KnowledgeDocument, generation: int) -> bool:
     return (document.source_config or {}).get(
-        _INDEX_REPLACEMENT_GENERATION
+        INDEX_REPLACEMENT_GENERATION_KEY
     ) == generation
 
 
 def _clear_index_replacement(document: KnowledgeDocument) -> None:
-    if _INDEX_REPLACEMENT_GENERATION in (document.source_config or {}):
+    if INDEX_REPLACEMENT_GENERATION_KEY in (document.source_config or {}):
         config = dict(document.source_config)
-        config.pop(_INDEX_REPLACEMENT_GENERATION)
+        config.pop(INDEX_REPLACEMENT_GENERATION_KEY)
         document.source_config = config
 
 
@@ -93,7 +100,7 @@ def update_running_index(
     if event == "replace":
         if not _index_replacement_started(document, generation):
             config = dict(document.source_config or {})
-            config[_INDEX_REPLACEMENT_GENERATION] = generation
+            config[INDEX_REPLACEMENT_GENERATION_KEY] = generation
             document.source_config = config
             document.is_active = False
     elif event == "check" and not _index_replacement_started(document, generation):
@@ -250,7 +257,7 @@ def _record_transition(
 @trace_sync(
     span_name="knowledge.prepare_document_index_enqueue",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None, capture_refresh_snapshot=False: {
+    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None, capture_refresh_snapshot=False, staged_web_refresh=None: {
         "knowledge.document_id": document_id,
         "knowledge.allow_if_success": allow_if_success,
         "knowledge.replace_active": replace_active,
@@ -264,6 +271,7 @@ def _prepare_document_index_enqueue(
     replace_active: bool = False,
     expected_generation: Optional[int] = None,
     capture_refresh_snapshot: bool = False,
+    staged_web_refresh: StagedWebRefresh | None = None,
 ) -> IndexEnqueueDecision:
     """
     Implement the atomic transition into a new indexing generation.
@@ -304,7 +312,22 @@ def _prepare_document_index_enqueue(
 
     superseded_attachment_ids = None
     previous_snapshot_status = current_status
-    if _index_replacement_started(document, document.index_generation):
+    if get_staged_web_refresh_snapshot(document, document.index_generation):
+        current_status_setting = document.status
+        restore_external_refresh_snapshot(
+            document, generation=document.index_generation
+        )
+        document.status = current_status_setting
+        record_web_check(
+            document, datetime.now(timezone.utc), error="Web refresh was superseded"
+        )
+        if _index_replacement_started(document, document.index_generation):
+            document.is_active = False
+            previous_snapshot_status = DocumentIndexStatus.FAILED
+            _clear_index_replacement(document)
+        else:
+            previous_snapshot_status = document.index_status
+    elif _index_replacement_started(document, document.index_generation):
         superseded_attachment_ids = finalize_external_refresh_snapshot(
             document, generation=document.index_generation
         )
@@ -327,6 +350,8 @@ def _prepare_document_index_enqueue(
             generation=decision.generation,
             previous_index_status=previous_snapshot_status,
         )
+    if staged_web_refresh is not None:
+        stage_web_refresh(document, decision.generation, staged_web_refresh)
     document.index_generation = decision.generation
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.clear_processing_error_payload()
@@ -371,6 +396,7 @@ def prepare_external_refresh_enqueue(
     document_id: int,
     *,
     expected_generation: Optional[int] = None,
+    staged_web_refresh: StagedWebRefresh | None = None,
 ) -> IndexEnqueueDecision:
     """Atomically preserve the live body and queue a synchronized refresh.
 
@@ -384,6 +410,7 @@ def prepare_external_refresh_enqueue(
         allow_if_success=True,
         expected_generation=expected_generation,
         capture_refresh_snapshot=True,
+        staged_web_refresh=staged_web_refresh,
     )
 
 
@@ -604,6 +631,15 @@ def mark_document_index_succeeded(
         )
         return False
 
+    snapshot = get_staged_web_refresh_snapshot(document, generation)
+    web_refresh = snapshot is not None
+    if web_refresh:
+        apply_web_refresh(
+            document,
+            snapshot["web_metadata"],
+            attachment_id=snapshot["staged_attachment_id"],
+            file_size=snapshot["staged_file_size"],
+        )
     cleanup_attachment_ids = finalize_external_refresh_snapshot(
         document,
         generation=generation,
@@ -611,7 +647,10 @@ def mark_document_index_succeeded(
     _clear_index_replacement(document)
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.is_active = True
-    document.status = DocumentStatus.ENABLED
+    if not (
+        web_refresh and document.status.value != snapshot["previous_document_status"]
+    ):
+        document.status = DocumentStatus.ENABLED
     if chunk_storage_enabled:
         document.chunks = chunks
     else:
@@ -627,8 +666,27 @@ def mark_document_index_succeeded(
     _finalize_external_source_on_success(document)
 
     event_kb_id = document.__dict__.get("kind_id")
+    if web_refresh:
+        from app.services.knowledge.attachment_cleanup import (
+            mark_attachments_for_orphan_cleanup,
+        )
+
+        mark_attachments_for_orphan_cleanup(
+            db,
+            cleanup_attachment_ids or set(),
+            owner_user_id=document.user_id,
+            published_attachment_id=document.attachment_id,
+        )
     db.commit()
-    if cleanup_attachment_ids:
+    if (
+        snapshot
+        and snapshot.get("web_manual")
+        and snapshot["staged_attachment_id"] != snapshot["previous_attachment_id"]
+    ):
+        emit_manual_web_refresh(
+            event_kb_id, document_id, snapshot["staged_file_size"], reindexed=True
+        )
+    if cleanup_attachment_ids and not web_refresh:
         _cleanup_external_refresh_attachments(
             db,
             owner_user_id=document.user_id,
@@ -653,12 +711,15 @@ def mark_document_index_succeeded(
     return True
 
 
-def lock_index_document(db: Session, document_id: int) -> KnowledgeDocument | None:
+def lock_index_document(
+    db: Session, document_id: int, *, load_external_source: bool = True
+) -> KnowledgeDocument | None:
     """Lock indexing metadata without transferring the stored chunk contents."""
+    query = db.query(KnowledgeDocument).options(defer(KnowledgeDocument.chunks))
+    if not load_external_source:
+        query = query.options(lazyload(KnowledgeDocument.external_source))
     return (
-        db.query(KnowledgeDocument)
-        .options(defer(KnowledgeDocument.chunks))
-        .filter(KnowledgeDocument.id == document_id)
+        query.filter(KnowledgeDocument.id == document_id)
         .with_for_update()
         .populate_existing()
         .first()
@@ -777,7 +838,18 @@ def mark_document_index_failed(
         stage=DocumentProcessingStage.SYSTEM,
     )
     replacement_started = _index_replacement_started(document, generation)
-    if replacement_started:
+    web_refresh = get_staged_web_refresh_snapshot(document, generation) is not None
+    if web_refresh:
+        current_status_setting = document.status
+        restore_external_refresh_snapshot(document, generation=generation)
+        document.status = current_status_setting
+        # Staged web attachments are already marked for reaping.
+        cleanup_attachment_ids = None
+        record_web_check(document, datetime.now(timezone.utc), error=candidate.message)
+        if replacement_started:
+            _clear_index_replacement(document)
+            document.is_active = False
+    elif replacement_started:
         cleanup_attachment_ids = finalize_external_refresh_snapshot(
             document, generation=generation
         )
@@ -787,7 +859,9 @@ def mark_document_index_failed(
         cleanup_attachment_ids = restore_external_refresh_snapshot(
             document, generation=generation
         )
-    snapshot_restored = not replacement_started and cleanup_attachment_ids is not None
+    snapshot_restored = not replacement_started and (
+        web_refresh or cleanup_attachment_ids is not None
+    )
     external = document.external_source_config
     sync = external.get("sync")
     has_active_sync_index = bool(

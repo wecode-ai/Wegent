@@ -380,6 +380,7 @@ export interface KnowledgeBase {
   /** Default generation strategy for this code wiki. */
   generation_strategy?: string | null
   dingtalk_auto_sync_enabled?: boolean
+  web_auto_update_enabled?: boolean
   summary_enabled: boolean
   summary_model_ref?: SummaryModelRef | null
   /** Which model this knowledge base's own generation runs on. */
@@ -423,6 +424,7 @@ export interface KnowledgeBaseCreate {
   retrieval_config?: RetrievalConfigDraft
   rag_config_mode?: RagConfigMode
   dingtalk_auto_sync_enabled?: boolean
+  web_auto_update_enabled?: boolean
   summary_enabled?: boolean
   summary_model_ref?: SummaryModelRef | null
   /** Default opening view: 'notebook' or 'classic' (documents) */
@@ -492,6 +494,7 @@ export interface KnowledgeBaseUpdate {
   allow_document_download?: boolean
   retrieval_config?: RetrievalConfigUpdate
   dingtalk_auto_sync_enabled?: boolean
+  web_auto_update_enabled?: boolean
   summary_enabled?: boolean
   summary_model_ref?: SummaryModelRef | null
   /** Editable: applies to the next run, not one already going. */
