@@ -5412,9 +5412,14 @@ async function verifyPermissionModes(control, runtime) {
 
 async function verifyPermissionModeCheckpoint(control, workspacePath, runtime) {
   await verifyPermissionModes(control, runtime)
-  await verifyRiskyCommandApproval(control, workspacePath, async taskId => {
-    assert.equal((await runtime.readTask(taskId))?.taskId, taskId)
-  })
+  await verifyRiskyCommandApproval(
+    control,
+    workspacePath,
+    async taskId => {
+      assert.equal((await runtime.readTask(taskId))?.taskId, taskId)
+    },
+    { localDesktop: true }
+  )
 }
 
 export { main }

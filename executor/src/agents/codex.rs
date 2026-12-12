@@ -66,7 +66,7 @@ const EXECUTOR_INTERNAL_ENV_KEYS: &[&str] = &[
     "WEWORK_CODEX_SUBSCRIPTION_ENABLED",
     "WEWORK_EXECUTOR_SIDECAR",
 ];
-const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str = "wework_computer";
+pub(super) const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str = "wework_computer";
 const WEWORK_COMPUTER_USE_RUNTIME_FILE: &str = "runtime/computer-use-bridge.json";
 const CODEX_APPLY_PATCH_STREAMING_EVENTS_OVERRIDE: &str =
     "features.apply_patch_streaming_events=true";
@@ -395,7 +395,7 @@ pub(crate) use mcp_apps::CodexAppToolError;
 mod connection_mcp;
 
 #[path = "codex/mcp_config.rs"]
-mod mcp_config;
+pub(super) mod mcp_config;
 
 mod mcp_recovery;
 #[path = "codex/mcp_reload.rs"]
@@ -6399,6 +6399,15 @@ fn configure_global_mcps(
     request: &ExecutionRequest,
     thread_config: &mut Map<String, Value>,
 ) -> Result<bool, String> {
+    let (mut servers, registry_unavailable) = global_mcp_templates(request)?;
+    let configured_count = servers.len();
+    runtime_capabilities::configure_codex_mcp_servers(&mut servers, request, thread_config)?;
+    Ok(registry_unavailable || configured_count != servers.len())
+}
+
+pub(super) fn global_mcp_templates(
+    request: &ExecutionRequest,
+) -> Result<(BTreeMap<String, Value>, bool), String> {
     let records = runtime_capabilities::load_global_mcp_records();
     let registry_unavailable = records.is_err();
     let mcps = records.unwrap_or_else(|_| {
@@ -6410,7 +6419,7 @@ fn configure_global_mcps(
         BTreeMap::new()
     });
     let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
-    let mut servers = mcps
+    let servers = mcps
         .into_iter()
         // Requested definitions replace matching globals even when unavailable.
         .filter(|(name, _)| !requested.contains_key(name))
@@ -6421,9 +6430,7 @@ fn configure_global_mcps(
                 .map(|server| (name, Value::Object(server.clone())))
         })
         .collect::<BTreeMap<_, _>>();
-    let configured_count = servers.len();
-    runtime_capabilities::configure_codex_mcp_servers(&mut servers, request, thread_config)?;
-    Ok(registry_unavailable || configured_count != servers.len())
+    Ok((servers, registry_unavailable))
 }
 
 fn cdp_browser_mcp_config_overrides(
@@ -6543,13 +6550,18 @@ fn codex_base_process_environment() -> BTreeMap<String, String> {
     environment
 }
 
-fn computer_use_mcp_config_overrides(task_id: &str) -> Vec<String> {
+pub(super) fn computer_use_server() -> Option<(PathBuf, PathBuf)> {
     let path = executor_home().join(WEWORK_COMPUTER_USE_RUNTIME_FILE);
-    if crate::computer_use_mcp::read_bridge_record(&path).is_err() {
-        return Vec::new();
-    }
+    crate::computer_use_mcp::read_bridge_record(&path).ok()?;
     let command =
         env::current_exe().unwrap_or_else(|_| executor_home().join("bin/wegent-executor"));
+    Some((command, path))
+}
+
+fn computer_use_mcp_config_overrides(task_id: &str) -> Vec<String> {
+    let Some((command, path)) = computer_use_server() else {
+        return Vec::new();
+    };
     vec![
         format!(
             "{}=false",
@@ -6732,7 +6744,7 @@ fn append_managed_mcp_config(
     }
 }
 
-fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
+pub(super) fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
     let task_id = super::task_identity::effective_local_task_id(request);
     if task_id.is_empty() {
         return None;
@@ -6931,7 +6943,7 @@ pub(crate) async fn codex_guidance_input(request: &ExecutionRequest) -> Result<V
     Ok(input)
 }
 
-async fn ensure_codex_mcp_endpoints() -> Result<(), String> {
+pub(super) async fn ensure_codex_mcp_endpoints() -> Result<(), String> {
     if crate::browser_mcp::bridge_is_available()
         && crate::browser_mcp::http::ensure_browser_mcp_http_endpoint()
             .await
@@ -7425,7 +7437,7 @@ pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value
     }
 }
 
-fn codex_has_full_access(request: &ExecutionRequest) -> bool {
+pub(crate) fn codex_has_full_access(request: &ExecutionRequest) -> bool {
     codex_runtime_permission_profile(request) == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
 }
 

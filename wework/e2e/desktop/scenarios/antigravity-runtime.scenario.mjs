@@ -1,3 +1,4 @@
+import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
@@ -28,7 +29,8 @@ import {
 } from '../modules/runtime-task-evidence.mjs'
 import {
   selectRiskyCommandApproval,
-  verifyShellCommandResult,
+  verifyToolResult,
+  verifyFullAccessTools,
 } from '../modules/risky-command-approval-flow.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, fetchJson } from '../modules/shared.mjs'
 import {
@@ -275,7 +277,22 @@ export function createDesktopScenario({
   workspacePath,
 }) {
   const { executable } = antigravityPrerequisites()
-  const modelFixture = createAntigravityModelFixture()
+  let deviceId
+  const devices = {
+    id: 'control_devices',
+    prompt: 'List the online Wework devices using the control service.',
+    completion: 'Device catalog checked',
+    server: 'wework_control',
+    tool: 'invoke_capability',
+    args: () => ({ name: 'list_devices', arguments: { status: ['online', 'busy'] } }),
+    verify: result => {
+      assert.ok(
+        result.includes('device_id') && result.includes(deviceId),
+        'The device list must include the local executor'
+      )
+    },
+  }
+  const modelFixture = createAntigravityModelFixture(workspacePath, [devices, ...desktopToolChecks])
   let modelProxy
   let cloud
   return {
@@ -302,6 +319,7 @@ export function createDesktopScenario({
         .filter(Boolean)
         .join(delimiter)
       await saveCloudCatalogModel(cloud)
+      modelFixture.desktopUrl = control.url
       modelProxy = await new TransportFaultProxy(control.url).start()
     },
     async cleanup() {
@@ -558,83 +576,99 @@ export function createDesktopScenario({
       )
       await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model)
-      await selectRiskyCommandApproval(control, 'manual')
-      await submitAcpMessageSequence(control, first, second)
-      await control.command('waitFor', APPROVAL, {
-        text: sequenceLeaf,
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      await assert.rejects(access(sequenceArtifact), { code: 'ENOENT' })
-      const { taskId: sequenceTaskId } =
-        currentRuntimeTaskFromDebugSnapshot(
-          JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-        ) ?? {}
-      assert.ok(sequenceTaskId)
-      assert.notEqual(sequenceTaskId, taskId)
-      const sequenceHandle = await until(
-        () => readHandle(sequenceTaskId),
-        row => Boolean(row?.executorSession?.sessionId),
-        'The Antigravity message group did not create a native session',
-        uiTimeoutMs
-      )
-      assert.equal(sequenceHandle.providerInstanceId, PROVIDER)
-      const allowOption = testId('request-user-input-option-__mcp_approval-0') + ':enabled'
-      const allow = `${testId('request-user-input-card')}:has(${APPROVAL}) ${allowOption}`
-      await control.command('waitFor', allow)
-      assert.match(await control.command('getText', allow), /Allow once|仅允许一次/i)
-      await verifyShellCommandResult(control, {
-        completionText: secondReply,
-        allow,
-        verifyBeforeApproval: () => assert.rejects(access(sequenceArtifact), { code: 'ENOENT' }),
-        verifyExecuted: async () =>
-          assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply),
-        timeoutMs: modelResponseTimeoutMs,
-      })
-      assert.ok(
-        modelFixture.receivedShellResult(firstReply),
-        'The real shell result must return through the Antigravity gateway'
-      )
-      await verifyAcpMessageSequence(
-        control,
-        executorHome,
-        sequenceTaskId,
-        [
-          [first, firstReply],
-          [second, secondReply],
-        ],
-        uiTimeoutMs
-      )
-      assert.equal(
-        readHandle(sequenceTaskId)?.executorSession?.sessionId,
-        sequenceHandle.executorSession.sessionId
-      )
-      await capture('antigravity-03-message-sequence.png')
+      deviceId = JSON.parse(await control.command('getLocalExecutorStatus', 'body')).deviceId
+      assert.ok(deviceId, 'The signed desktop must expose its local execution device')
+      const manualCommand = async () => {
+        await submitAcpMessageSequence(control, first, second)
+        await control.command('waitFor', APPROVAL, {
+          text: sequenceLeaf,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        await assert.rejects(access(sequenceArtifact), { code: 'ENOENT' })
+        const { taskId: sequenceTaskId } =
+          currentRuntimeTaskFromDebugSnapshot(
+            JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+          ) ?? {}
+        assert.ok(sequenceTaskId)
+        assert.notEqual(sequenceTaskId, taskId)
+        const sequenceHandle = await until(
+          () => readHandle(sequenceTaskId),
+          row => Boolean(row?.executorSession?.sessionId),
+          'The Antigravity message group did not create a native session',
+          uiTimeoutMs
+        )
+        assert.equal(sequenceHandle.providerInstanceId, PROVIDER)
+        const allowOption = testId('request-user-input-option-__mcp_approval-0') + ':enabled'
+        const allow = `${testId('request-user-input-card')}:has(${APPROVAL}) ${allowOption}`
+        await control.command('waitFor', allow)
+        assert.match(await control.command('getText', allow), /Allow once|仅允许一次/i)
+        await verifyToolResult(control, {
+          completionText: secondReply,
+          allow,
+          verifyBeforeApproval: () => assert.rejects(access(sequenceArtifact), { code: 'ENOENT' }),
+          verifyExecuted: async () =>
+            assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedShellResult(firstReply),
+          'The real shell result must return through the Antigravity gateway'
+        )
+        await verifyAcpMessageSequence(
+          control,
+          executorHome,
+          sequenceTaskId,
+          [
+            [first, firstReply],
+            [second, secondReply],
+          ],
+          uiTimeoutMs
+        )
+        assert.equal(
+          readHandle(sequenceTaskId)?.executorSession?.sessionId,
+          sequenceHandle.executorSession.sessionId
+        )
+        await capture('antigravity-03-message-sequence.png')
 
-      await selectRiskyCommandApproval(control, 'automatic')
-      const automaticLeaf = `antigravity-automatic-${nonce}.txt`
-      const automaticReply = `ANTIGRAVITY_AUTOMATIC_${nonce}`
-      await verifyShellCommandResult(control, {
-        completionText: automaticReply,
-        send: () =>
-          sendTask(
-            `Use one terminal command: printf '%s' '${automaticReply}' > '${automaticLeaf}'. After it finishes, reply with this exact token: ${automaticReply}`
-          ),
-        verifyExecuted: async () =>
-          assert.equal(await readFile(join(workspacePath, automaticLeaf), 'utf8'), automaticReply),
+        await verifyToolResult(control, {
+          send: () => sendTask(devices.prompt),
+          completionText: devices.completion,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+      }
+      const automaticCommand = async () => {
+        const automaticLeaf = `antigravity-automatic-${nonce}.txt`
+        const automaticReply = `ANTIGRAVITY_AUTOMATIC_${nonce}`
+        await verifyToolResult(control, {
+          completionText: automaticReply,
+          send: () =>
+            sendTask(
+              `Use one terminal command: printf '%s' '${automaticReply}' > '${automaticLeaf}'. After it finishes, reply with this exact token: ${automaticReply}`
+            ),
+          verifyExecuted: async () =>
+            assert.equal(
+              await readFile(join(workspacePath, automaticLeaf), 'utf8'),
+              automaticReply
+            ),
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.ok(
+          modelFixture.receivedShellResult(automaticReply),
+          'The automatically approved shell result must return through the Antigravity gateway'
+        )
+      }
+      await verifyFullAccessTools(control, workspacePath, {
+        verifyCommand: mode => (mode === 'manual' ? manualCommand() : automaticCommand()),
+        sendEdit: edit => sendTask(edit.prompt),
+        sendDesktopTool: check => sendTask(check.prompt),
         timeoutMs: modelResponseTimeoutMs,
       })
-      assert.ok(
-        modelFixture.receivedShellResult(automaticReply),
-        'The automatically approved shell result must return through the Antigravity gateway'
-      )
 
       assert.ok(cloud, 'The Antigravity assistant requires the real Backend fixture')
       const { id: userId } = await fetchJson(cloud.backendUrl + '/api/users/me', {
         headers: { Authorization: 'Bearer ' + cloud.authToken },
         signal: AbortSignal.timeout(uiTimeoutMs),
       })
-      const { deviceId } = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
-      assert.ok(deviceId, 'The signed desktop must expose its local execution device')
       await initializeFixtureAssistant(cloud.backendUrl, cloud.authToken, deviceId)
       await prepareStandInOnboardingFixture(control, cloud, uiTimeoutMs)
       await openStoryPrimary(control)

@@ -1,4 +1,49 @@
 use super::*;
+use crate::task_runtime::mcp::ContextAuthority;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(super) struct Registry {
+    pub(super) entries: HashMap<String, RegisteredContext>,
+    handles: HashMap<ContextAuthority, String>,
+    deadlines: BTreeSet<(Instant, String)>,
+}
+
+impl Registry {
+    pub(super) fn release(&mut self, handle: &str) {
+        if let Some(entry) = self.entries.get_mut(handle) {
+            entry.active_executions -= 1;
+            if entry.active_executions == 0 {
+                self.deadlines
+                    .remove(&(entry.expires_at, handle.to_owned()));
+                entry.expires_at = Instant::now() + control_context_idle_ttl();
+                self.deadlines.insert((entry.expires_at, handle.to_owned()));
+            }
+        }
+    }
+
+    pub(super) fn expire(&mut self, now: Instant) {
+        // Limit lock hold time even after a long idle interval. Lookups also check is_live.
+        for _ in 0..8 {
+            if self.deadlines.first().is_none_or(|(time, _)| *time > now) {
+                break;
+            }
+            let (_, handle) = self.deadlines.pop_first().unwrap();
+            let entry = &self.entries[&handle];
+            if entry.active_executions != 0 {
+                // The last execution reinstates the idle deadline on release.
+                continue;
+            }
+            if let Some(key) = entry
+                .context
+                .reuse_authority(entry.lifetime == ContextLifetime::Conversation)
+            {
+                self.handles.remove(&key);
+            }
+            self.entries.remove(&handle);
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContextLifetime {
@@ -8,7 +53,7 @@ pub(super) enum ContextLifetime {
 
 #[cfg(test)]
 pub(super) fn register_context(
-    contexts: &mut HashMap<String, RegisteredContext>,
+    contexts: &mut Registry,
     context: SpaceMcpRequestContext,
     now: Instant,
 ) -> String {
@@ -16,36 +61,40 @@ pub(super) fn register_context(
 }
 
 pub(super) fn register_context_with_lifetime(
-    contexts: &mut HashMap<String, RegisteredContext>,
+    contexts: &mut Registry,
     context: SpaceMcpRequestContext,
     now: Instant,
     lifetime: ContextLifetime,
 ) -> String {
-    let reused = contexts.iter_mut().find(|(_, registered)| {
-        registered.lifetime == lifetime
-            && (registered.context.shares_unbound_authority(&context)
-                || (lifetime == ContextLifetime::Conversation
-                    && registered.context.shares_control_conversation(&context)))
-    });
-    if let Some((handle, registered)) = reused {
-        // Keep only the transport identity; execution data always belongs to the current turn.
-        registered.context = context;
-        registered.expires_at = now + CONTEXT_HANDLE_TTL;
-        let handle = handle.clone();
-        contexts.retain(|_, registered| registered.is_live(now));
-        return handle;
+    let key = context.reuse_authority(lifetime == ContextLifetime::Conversation);
+    let handle = match key {
+        Some(key) => contexts
+            .handles
+            .entry(key)
+            .or_insert_with(|| Uuid::new_v4().to_string())
+            .clone(),
+        None => Uuid::new_v4().to_string(),
+    };
+    let expires_at = now + CONTEXT_HANDLE_TTL;
+    if let Some(entry) = contexts.entries.get_mut(&handle) {
+        contexts
+            .deadlines
+            .remove(&(entry.expires_at, handle.clone()));
+        entry.context = context;
+        entry.expires_at = expires_at;
+    } else {
+        contexts.entries.insert(
+            handle.clone(),
+            RegisteredContext {
+                context,
+                expires_at,
+                lifetime,
+                active_executions: 0,
+            },
+        );
     }
-    contexts.retain(|_, registered| registered.is_live(now));
-    let handle = Uuid::new_v4().to_string();
-    contexts.insert(
-        handle.clone(),
-        RegisteredContext {
-            context,
-            expires_at: now + CONTEXT_HANDLE_TTL,
-            lifetime,
-            active_executions: 0,
-        },
-    );
+    contexts.deadlines.insert((expires_at, handle.clone()));
+    contexts.expire(now);
     handle
 }
 
@@ -69,9 +118,9 @@ mod tests {
 
     #[test]
     fn conversation_handles_preserve_authority_and_execution_isolation() {
-        let mut contexts = HashMap::new();
+        let mut contexts = Registry::default();
         let now = Instant::now();
-        let register = |contexts: &mut HashMap<_, _>, request: &ExecutionRequest| {
+        let register = |contexts: &mut Registry, request: &ExecutionRequest| {
             register_context_with_lifetime(
                 contexts,
                 SpaceMcpRequestContext::control(ControlContext::from_request(request).unwrap()),
