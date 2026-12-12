@@ -28,7 +28,6 @@ _BUSY_MESSAGES = frozenset(
         "temporarily overloaded",
         "server busy",
         "service busy",
-        "service temporarily unavailable",
         "服务繁忙",
         "系统繁忙",
     }
@@ -74,9 +73,7 @@ def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
         marker in detail
         for marker in ("请求额度已用完", "每天限制", "daily quota", "daily limit")
     ):
-        return ToolFailure(
-            "The image provider's daily request quota is exhausted.", code
-        )
+        return ToolFailure("The provider's daily request quota is exhausted.", code)
     if code in _QUOTA_CODES:
         return ToolFailure("The provider's request quota is exhausted.", code)
     if code in _PARAMETER_CODES or any(
@@ -105,7 +102,7 @@ def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
         code in {"429", "503", "service_unavailable", "unknown"}
         and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
     ):
-        return ToolFailure("The image provider is temporarily busy.", code, True)
+        return ToolFailure("The provider is temporarily busy.", code, True)
     if code in {"503", "service_unavailable"}:
         return ToolFailure(
             "The provider reported service unavailability without confirming the original "
@@ -163,6 +160,8 @@ def _tool_failure(
             code,
         )
     message = fields.get("message")
+    if not isinstance(message, str):
+        message = payload.get("message")
     if isinstance(message, str):
         detail = message
     elif isinstance(error, str):

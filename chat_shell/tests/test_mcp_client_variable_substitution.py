@@ -317,6 +317,16 @@ class TestMCPClientToolNamePrefix:
             ),
             ('{"code":503,"message":"image request timed out"}', "original request", 1),
             ('{"code":503,"message":"gateway unavailable"}', "original request", 1),
+            (
+                '{"code":503,"message":"service temporarily unavailable"}',
+                "original request",
+                1,
+            ),
+            (
+                '{"error":{"code":"server_busy"},"message":"image request timed out"}',
+                "original request",
+                1,
+            ),
             ('{"code":502,"message":"bad gateway"}', "original request", 1),
             (
                 '{"code":503,"data":{"status":"running","job_id":"job-one"}}',
