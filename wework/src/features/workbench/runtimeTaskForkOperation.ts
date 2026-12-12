@@ -37,6 +37,7 @@ interface ForkAckTicket {
   source: Pick<RuntimeTaskForkRequest['source'], 'deviceId' | 'taskId' | 'threadId'>
   lastTurnId: string
   acknowledgement: ForkAcknowledgement
+  standalone?: true
 }
 interface ForkRouting {
   aliases: readonly string[]
@@ -45,6 +46,17 @@ interface ForkRouting {
 interface ForkAckRoute {
   deviceId: string
   runtimeInstanceId: string | null
+}
+interface ForkAckTicketLocation {
+  owner: string
+  key: string
+  standalone?: true
+  runtimeInstanceId?: string | null
+}
+interface ForkAckRetry {
+  request: Pick<RuntimeTaskForkRequest, 'source' | 'target' | 'lastTurnId'>
+  acknowledgement: ForkAcknowledgement
+  ticket: ForkAckTicketLocation
 }
 interface ForkState {
   pending: ForkAttempt | null
@@ -57,6 +69,19 @@ interface StoredForkState {
 
 const REPAIR_TOKEN_PREFIX = 'local-pending-repair:'
 const acknowledging = new Map<string, Promise<void>>()
+const failedForkAcks = new Map<string, ForkAckRetry>()
+
+function failedForkAckKey(key: string, runtimeInstanceId?: string | null): string {
+  return `${key}:${runtimeInstanceId ?? ''}`
+}
+
+function retryFailedForkAck(key: string, send: ForkRequest, runtimeInstanceId?: string | null) {
+  const retry =
+    failedForkAcks.get(failedForkAckKey(key, runtimeInstanceId)) ??
+    failedForkAcks.get(failedForkAckKey(key))
+  if (retry)
+    void retryAcknowledgement(key, retry.request, retry.acknowledgement, send, retry.ticket)
+}
 
 function validAcknowledgement(entry: unknown): entry is ForkAcknowledgement {
   return (
@@ -207,19 +232,21 @@ function retryAcknowledgement(
   request: RuntimeTaskForkRequest,
   acknowledgement: ForkAcknowledgement,
   send: ForkRequest,
-  ticket?: { owner: string; key: string }
+  ticket?: ForkAckTicketLocation
 ): Promise<void> {
   const current = acknowledging.get(acknowledgement.operationId)
   if (current) return current
   const storageKey = forkStorageKey(key)
+  const retryKey = ticket?.standalone ? failedForkAckKey(key, ticket.runtimeInstanceId) : undefined
   // Ack-only requests avoid model materialization and never create a child.
   const operation = applyAttempt(request, acknowledgement)
   const source = { ...operation.source }
   delete source.runtimeHandle
   const threadId = runtimeThreadId(operation.source)
+  if (threadId) source.threadId = threadId
   const pending = send({
     ...operation,
-    source: { ...source, ...(threadId ? { threadId } : {}) },
+    source,
     forkRecoveryToken: undefined,
     forkRecoveryAbandon: undefined,
     ...('childId' in acknowledgement
@@ -228,19 +255,36 @@ function retryAcknowledgement(
   })
     .then(async ack => {
       if (!ack.accepted) throw new Error(ack.error || 'Fork receipt acknowledgement failed')
-      await navigator.locks.request(`${storageKey}.record`, async () => {
-        const stored = await readForkState(key, storageKey)
-        const state = parseForkState(stored)
-        if (!state) return
-        const acknowledgements = state.acknowledgements.filter(
-          entry => entry.operationId !== acknowledgement.operationId
-        )
-        if (acknowledgements.length !== state.acknowledgements.length)
-          await writeForkState(key, storageKey, stored, { ...state, acknowledgements })
-      })
+      if (!ticket?.standalone) {
+        await navigator.locks.request(`${storageKey}.record`, async () => {
+          const stored = await readForkState(key, storageKey)
+          const state = parseForkState(stored)
+          if (!state) return
+          const acknowledgements = state.acknowledgements.filter(
+            entry => entry.operationId !== acknowledgement.operationId
+          )
+          if (acknowledgements.length !== state.acknowledgements.length)
+            await writeForkState(key, storageKey, stored, { ...state, acknowledgements })
+        })
+      }
       if (ticket) await removeForkAckTicket(ticket.owner, ticket.key)
+      if (
+        retryKey &&
+        failedForkAcks.get(retryKey)?.acknowledgement.operationId === acknowledgement.operationId
+      )
+        failedForkAcks.delete(retryKey)
     })
-    .catch(error => console.warn('[Wework] Could not acknowledge accepted fork receipt', error))
+    .catch(error => {
+      // Remember one settled failure for the next click; the durable tickets
+      // remain independently discoverable on startup and reconnect.
+      if (retryKey && ticket && !failedForkAcks.has(retryKey))
+        failedForkAcks.set(retryKey, {
+          request: { source, target: acknowledgement.target, lastTurnId: operation.lastTurnId },
+          acknowledgement,
+          ticket,
+        })
+      console.warn('[Wework] Could not acknowledge accepted fork receipt', error)
+    })
     .finally(() => acknowledging.delete(acknowledgement.operationId))
   acknowledging.set(acknowledgement.operationId, pending)
   return pending
@@ -260,6 +304,7 @@ function parseAckTicket(raw: string | null): ForkAckTicket | null {
     typeof value.routeDeviceId !== 'string' ||
     typeof value.lastTurnId !== 'string' ||
     (value.runtimeInstanceId != null && typeof value.runtimeInstanceId !== 'string') ||
+    (value.standalone !== undefined && value.standalone !== true) ||
     !validAcknowledgement(value.acknowledgement)
   )
     return null
@@ -274,6 +319,7 @@ function parseAckTicket(raw: string | null): ForkAckTicket | null {
     },
     lastTurnId: value.lastTurnId,
     acknowledgement: value.acknowledgement,
+    standalone: value.standalone,
   }
 }
 
@@ -294,9 +340,15 @@ async function saveAckTicket(
     source: { deviceId, taskId, threadId: runtimeThreadId(operation.source) ?? undefined },
     lastTurnId: operation.lastTurnId!,
     acknowledgement,
+    standalone: true,
   }
-  await writeForkAckTicket(owner, key, JSON.stringify(ticket))
-  return { owner, key }
+  if (await writeForkAckTicket(owner, key, JSON.stringify(ticket)))
+    return {
+      owner,
+      key,
+      standalone: ticket.standalone,
+      runtimeInstanceId: ticket.runtimeInstanceId,
+    }
 }
 
 async function retrySavedForkAcknowledgement(
@@ -319,7 +371,10 @@ async function retrySavedForkAcknowledgement(
     const stored = await readForkState(recordKey, storageKey)
     const state = parseForkState(stored)
     if (!state || state.pending?.operationId === acknowledgement.operationId) return false
-    if (state.acknowledgements.some(entry => entry.operationId === acknowledgement.operationId)) {
+    if (
+      ticket.standalone ||
+      state.acknowledgements.some(entry => entry.operationId === acknowledgement.operationId)
+    ) {
       // Reconfirm durable retirement if the prior renderer stopped during the write.
       await writeForkState(recordKey, storageKey, stored, state)
     }
@@ -339,7 +394,7 @@ async function retrySavedForkAcknowledgement(
     { source, target: acknowledgement.target, lastTurnId },
     acknowledgement,
     transport.replayRuntimeTaskFork ?? transport.forkRuntimeTask,
-    { owner, key }
+    { owner, key, standalone: ticket.standalone, runtimeInstanceId }
   )
 }
 
@@ -538,6 +593,7 @@ async function runPendingFork(
   })
   if (!prepared) return
   const { attempt, operation, oldAck } = prepared
+  retryFailedForkAck(key, acknowledge, routing.runtimeInstanceId)
   if (oldAck) void retryAcknowledgement(key, request, oldAck, acknowledge)
   const releaseUndispatched = async () => {
     try {
@@ -589,7 +645,7 @@ async function runPendingFork(
     const ticket = acknowledgement
       ? await saveAckTicket(ownershipKey, key, operation, acknowledgement, routing)
       : undefined
-    await completeForkAttempt(key, storageKey, attempt, acknowledgement)
+    await completeForkAttempt(key, storageKey, attempt, ticket ? null : acknowledgement)
     if (acknowledgement)
       void retryAcknowledgement(key, request, acknowledgement, acknowledge, ticket)
   } catch (error) {
@@ -601,14 +657,20 @@ async function runPendingFork(
   if (deleted) await consume(operation, response)
 }
 
-function withForkLock(
-  key: string,
+function withForkLocks(
+  keys: string[],
   operation: () => Promise<RuntimeTaskForkOutcome>
 ): Promise<RuntimeTaskForkOutcome> {
-  return navigator.locks.request(forkStorageKey(key), { ifAvailable: true }, async lock => {
-    if (!lock) throw new Error('This fork is already in progress')
-    return operation()
-  })
+  const ordered = [...new Set(keys)].sort()
+  function acquire(index: number): Promise<RuntimeTaskForkOutcome> {
+    const key = ordered[index]
+    if (key === undefined) return operation()
+    return navigator.locks.request(forkStorageKey(key), { ifAvailable: true }, async lock => {
+      if (!lock) throw new Error('This fork is already in progress')
+      return acquire(index + 1)
+    })
+  }
+  return acquire(0)
 }
 
 /** Retain one durable operation ID until its result is observed. */
@@ -651,16 +713,26 @@ export async function runRuntimeTaskFork(
       }))
     )
   )
-  const taskKey = keys[0]!.key
   const preferredKey = keys[sourceIds.length - 1]!.key
 
-  return withForkLock(taskKey, async () => {
-    const resume = async () => {
+  // A discovery refresh may add a canonical device while the previous alias is
+  // still writing its first record. Own every candidate before looking for it.
+  return withForkLocks(
+    keys.map(({ key }) => key),
+    async () => {
       for (const { deviceId, sourceId, key } of keys) {
         if (key === preferredKey && aliases.length === 1 && supportsTurnReceipts) continue
         const storageKey = forkStorageKey(key)
         const record = await readForkState(key, storageKey)
-        if (!record) continue
+        if (!record) {
+          if (supportsTurnReceipts && key !== preferredKey)
+            retryFailedForkAck(
+              key,
+              transport.replayRuntimeTaskFork ?? send,
+              route.runtimeInstanceId
+            )
+          continue
+        }
         // The UUID fingerprints the originally submitted source and device.
         const source = { ...request.source, deviceId }
         if (sourceId !== threadId) {
@@ -671,11 +743,15 @@ export async function runRuntimeTaskFork(
         const state = parseForkState(record)
         if (!state || state.pending) {
           if (!supportsTurnReceipts) throw new RuntimeTaskForkReplayUnsupportedError()
-          const recover = () =>
-            runPendingFork(ownershipKey, key, savedRequest, transport, consume, route)
-          return key === taskKey || key === preferredKey ? recover() : withForkLock(key, recover)
+          return runPendingFork(ownershipKey, key, savedRequest, transport, consume, route)
         }
         if (supportsTurnReceipts) {
+          if (key !== preferredKey)
+            retryFailedForkAck(
+              key,
+              transport.replayRuntimeTaskFork ?? send,
+              route.runtimeInstanceId
+            )
           const oldAck = state.acknowledgements.find(entry => !acknowledging.has(entry.operationId))
           if (oldAck)
             void retryAcknowledgement(
@@ -690,6 +766,5 @@ export async function runRuntimeTaskFork(
         return runPendingFork(ownershipKey, preferredKey, freshRequest, transport, consume, route)
       return runUnkeyed()
     }
-    return taskKey === preferredKey ? resume() : withForkLock(preferredKey, resume)
-  })
+  )
 }

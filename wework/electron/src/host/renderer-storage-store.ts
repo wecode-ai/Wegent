@@ -66,7 +66,6 @@ export class RendererStorageStore {
       const previous = await readForkOperation(path)
       if ((previous && forkOperationRevision(previous)) !== expected)
         throw new Error('The pending fork record has changed')
-      if (raw === null && !previous) return
       const directory = dirname(path)
       await mkdir(directory, { recursive: true, mode: 0o700 })
       // Make the newly created operation directory reachable before dispatch.

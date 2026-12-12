@@ -1,8 +1,13 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RendererStorageStore } from './renderer-storage-store.js'
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, open: vi.fn(fs.open) }
+})
 
 const roots: string[] = []
 
@@ -46,6 +51,39 @@ describe('RendererStorageStore', () => {
     )
     await reopened.close()
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'confirms an absent fork record only after an interrupted directory sync succeeds',
+    async () => {
+      const { root, store } = await createStore()
+      const key = 'a'.repeat(64)
+      const directory = join(root, 'runtime-fork-operations')
+      await store.writePendingForkOperation(key, null, 'pending')
+      const pending = await store.readPendingForkOperation(key)
+      const fsOpen = vi.mocked(open)
+      const realOpen = fsOpen.getMockImplementation()!
+      const error = new Error('Fork directory sync failed')
+      fsOpen.mockImplementation((path, ...args) =>
+        path === directory ? Promise.reject(error) : realOpen(path, ...args)
+      )
+      try {
+        await expect(store.writePendingForkOperation(key, pending!.revision, null)).rejects.toBe(
+          error
+        )
+        expect(await store.readPendingForkOperation(key)).toBeNull()
+        await store.close()
+
+        const reopened = new RendererStorageStore(root)
+        await expect(reopened.writePendingForkOperation(key, null, null)).rejects.toBe(error)
+        fsOpen.mockImplementation(realOpen)
+        await reopened.writePendingForkOperation(key, null, null)
+        expect(await reopened.readPendingForkOperation(key)).toBeNull()
+        await reopened.close()
+      } finally {
+        fsOpen.mockImplementation(realOpen)
+      }
+    }
+  )
 
   it('preserves exact damaged fork bytes when replacing the confirmed revision', async () => {
     const { root, store } = await createStore()

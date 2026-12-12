@@ -48,7 +48,11 @@ function readDesktopTicket(owner: string, key: string) {
   })
 }
 
-export async function writeForkAckTicket(owner: string, key: string, raw: string) {
+export async function writeForkAckTicket(
+  owner: string,
+  key: string,
+  raw: string
+): Promise<boolean> {
   if (isElectronRuntime()) {
     const previous = await readDesktopTicket(owner, key)
     await invokeDesktopHost('rendererStorage.writePendingForkOperation', {
@@ -58,9 +62,11 @@ export async function writeForkAckTicket(owner: string, key: string, raw: string
       raw,
       preserveDamaged: false,
     })
-  } else if (typeof indexedDB !== 'undefined') {
+  } else {
+    if (typeof indexedDB === 'undefined') return false
     await browserStore(true, store => store.put(raw, [owner, key]))
   }
+  return true
 }
 
 export async function removeForkAckTicket(owner: string, key: string) {
