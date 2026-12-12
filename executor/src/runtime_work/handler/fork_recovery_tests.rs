@@ -57,11 +57,14 @@ fn archived_fork_journal_retires_after_restart_only_when_the_row_is_absent() {
             .unwrap()
             .finished
     );
+    let mut changed = pending();
+    changed.revision = Some("new revision".into());
+    assert!(read_matching_archived_fork_deletion(&path, &changed).is_err());
     retire_orphaned_archived_fork_record(&reopened, operation).unwrap();
     assert!(path.is_file());
 
     reopened
-        .finish_archived_fork_task_deletion(&archived)
+        .finish_archived_fork_task_deletion(&archived, None)
         .unwrap();
     let reopened = RuntimeWorkStore::new(index);
     assert_eq!(

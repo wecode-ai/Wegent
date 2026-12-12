@@ -56,7 +56,7 @@ struct ArchivedForkCleanup {
 }
 
 #[derive(Deserialize, Serialize)]
-struct ArchivedForkDeletion {
+pub(in crate::runtime_work::handler) struct ArchivedForkDeletion {
     task_id: String,
     thread_id: String,
     parent: Value,
@@ -68,6 +68,31 @@ struct ArchivedForkDeletion {
     generation: Option<uuid::Uuid>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     rollback_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleanup_scope: Option<ArchivedForkCleanupScope>,
+}
+
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
+struct ArchivedForkCleanupScope {
+    runtime: String,
+    codex_home: Option<PathBuf>,
+    worktrees: Vec<String>,
+}
+
+impl ArchivedForkCleanupScope {
+    fn from_link(link: &RuntimeTaskLink) -> Self {
+        let mut worktrees = link.associated_worktree_paths();
+        worktrees.sort_unstable();
+        Self {
+            runtime: link.runtime.to_ascii_lowercase(),
+            codex_home: RuntimeWorkRpcHandler::codex_task_home(link),
+            worktrees,
+        }
+    }
+
+    fn matches(&self, link: &RuntimeTaskLink) -> bool {
+        self == &Self::from_link(link)
+    }
 }
 
 impl ArchivedForkDeletion {
@@ -81,13 +106,38 @@ impl ArchivedForkDeletion {
             cancelled: false,
             generation: None,
             rollback_errors: Vec::new(),
+            cleanup_scope: None,
         }
+    }
+
+    pub(in crate::runtime_work::handler) fn generation(&self) -> Option<uuid::Uuid> {
+        self.generation
+    }
+
+    pub(in crate::runtime_work::handler) fn matches_cleanup_scope(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> bool {
+        // An unchanged archived snapshot already passed the admission check.
+        (link.local_task_id == self.task_id
+            && self.revision.is_some()
+            && link.snapshot_revision == self.revision)
+            || self
+                .cleanup_scope
+                .as_ref()
+                .is_none_or(|scope| scope.matches(link))
+    }
+
+    pub(in crate::runtime_work::handler) fn matches_codex_home(&self, home: Option<&Path>) -> bool {
+        self.cleanup_scope
+            .as_ref()
+            .is_none_or(|scope| scope.codex_home.as_deref() == home)
     }
 }
 
 pub(in crate::runtime_work::handler) enum ArchivedForkCleanupState {
     Unrecorded,
-    Pending(Option<uuid::Uuid>),
+    Pending(ArchivedForkDeletion),
     Finished(Option<uuid::Uuid>),
     Cancelled(ArchivedDeleteRollback),
 }
@@ -446,11 +496,11 @@ impl RuntimeWorkRpcHandler {
             {
                 return Ok(ArchivedForkCleanupState::Finished(generation));
             }
-            let remaining = if deletion.is_some() {
+            let remaining = if let Some(entry) = deletion {
                 // A visible entry after an uncertain replacement cannot
                 // authorize native deletion until directory sync succeeds.
                 sync_archived_fork_directory(&deletion_path)?;
-                ArchivedForkCleanupState::Pending(generation)
+                ArchivedForkCleanupState::Pending(entry)
             } else {
                 ArchivedForkCleanupState::Unrecorded
             };
@@ -495,7 +545,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         link: &RuntimeTaskLink,
         generation: Option<uuid::Uuid>,
-    ) -> Result<Option<Vec<String>>, AppIpcError> {
+    ) -> Result<Option<(String, Vec<String>)>, AppIpcError> {
         let Some((operation, child)) = Self::archived_fork_backlink(link) else {
             return Ok(None);
         };
@@ -509,7 +559,7 @@ impl RuntimeWorkRpcHandler {
             let path = archived_fork_deletion_path(&store, operation);
             // Snapshot revisions can advance while Codex deletes the thread.
             // Record the native result for this generation before checking the live row.
-            let existing = read_archived_fork_deletion_for_child(&path, &deletion)?;
+            let mut existing = read_archived_fork_deletion_for_child(&path, &deletion)?;
             if existing.is_none() && generation.is_some() {
                 // A retired generation cannot be recreated by a queued retry.
                 return Ok(None);
@@ -517,15 +567,28 @@ impl RuntimeWorkRpcHandler {
             if let Some(saved) = &existing {
                 require_archived_fork_deletion_generation(saved, generation)?;
             }
+            if existing.is_none() {
+                deletion.cleanup_scope = Some(ArchivedForkCleanupScope::from_link(&link));
+            }
             persist_or_sync_archived_fork_deletion(
                 &path,
                 &deletion,
-                existing,
+                existing.as_mut(),
                 sync_archived_fork_directory,
             )?;
             drop(guard);
+            let saved = existing.as_ref().unwrap_or(&deletion);
+            let scope_matches = |current: &RuntimeTaskLink| saved.matches_cleanup_scope(current);
             store
-                .unshared_archived_fork_worktree_paths(&link)
+                .unshared_archived_fork_worktree_paths(
+                    &link,
+                    &saved.task_id,
+                    saved
+                        .cleanup_scope
+                        .as_ref()
+                        .map(|scope| (scope.worktrees.as_slice(), &scope_matches as _)),
+                )
+                .map(|paths| paths.map(|paths| (saved.task_id.clone(), paths)))
                 .map_err(archived_finish_error)
         })
         .await
@@ -570,22 +633,26 @@ impl RuntimeWorkRpcHandler {
             let _journal_guard =
                 lock_archived_fork_journal(&archived_fork_deletion_directory(&store))?;
             let deletion_path = archived_fork_deletion_path(&store, operation_id);
-            if let Some(saved) = read_matching_archived_fork_deletion(&deletion_path, &deletion)? {
-                require_archived_fork_deletion_generation(&saved, generation)?;
-                if !saved.finished || saved.cancelled {
-                    return Err(AppIpcError::new(
-                        ARCHIVED_FORK_CLEANUP_CONFLICT,
-                        "Archived fork native deletion is not complete",
-                    ));
-                }
-            } else {
+            let Some(saved) = read_matching_archived_fork_deletion(&deletion_path, &deletion)?
+            else {
                 return store
                     .verify_archived_fork_task_absent(&link)
                     .map_err(archived_finish_error);
+            };
+            require_archived_fork_deletion_generation(&saved, generation)?;
+            if !saved.finished || saved.cancelled {
+                return Err(AppIpcError::new(
+                    ARCHIVED_FORK_CLEANUP_CONFLICT,
+                    "Archived fork native deletion is not complete",
+                ));
             }
             let cleanup = record_archived_fork_cleanup(&store, operation_id, &deletion)?;
+            let scope_matches = |current: &RuntimeTaskLink| saved.matches_cleanup_scope(current);
             store
-                .finish_archived_fork_task_deletion(&link)
+                .finish_archived_fork_task_deletion(
+                    &link,
+                    saved.cleanup_scope.as_ref().map(|_| &scope_matches as _),
+                )
                 .map_err(archived_finish_error)?;
             if let Some(path) = cleanup {
                 retire_archived_fork_file(&path)?;
@@ -786,7 +853,7 @@ fn record_pending_archived_fork_deletion(
     store: &RuntimeWorkStore,
     operation: uuid::Uuid,
     link: &RuntimeTaskLink,
-    deletion: ArchivedForkDeletion,
+    mut deletion: ArchivedForkDeletion,
 ) -> Result<(), AppIpcError> {
     let _journal_guard = lock_archived_fork_journal(&archived_fork_deletion_directory(store))?;
     if !store
@@ -804,12 +871,22 @@ fn record_pending_archived_fork_deletion(
         ));
     }
     let path = archived_fork_deletion_path(store, operation);
-    let existing = read_matching_archived_fork_deletion(&path, &deletion)?;
+    let mut existing = read_matching_archived_fork_deletion(&path, &deletion)?;
     if existing.as_ref().is_some_and(|entry| entry.cancelled) {
         return Err(AppIpcError::new(
             ARCHIVED_FORK_CLEANUP_CONFLICT,
             "Archived fork deletion is being rolled back",
         ));
+    }
+    if let Some(entry) = &existing {
+        if !entry.matches_cleanup_scope(link) {
+            return Err(AppIpcError::new(
+                ARCHIVED_FORK_CLEANUP_CONFLICT,
+                "Fork deletion journal does not match the archived cleanup scope",
+            ));
+        }
+    } else {
+        deletion.cleanup_scope = Some(ArchivedForkCleanupScope::from_link(link));
     }
     // Serialize publishing the marker with rollback across store instances.
     store
@@ -818,7 +895,7 @@ fn record_pending_archived_fork_deletion(
     if let Err(error) = persist_or_sync_archived_fork_deletion(
         &path,
         &deletion,
-        existing,
+        existing.as_mut(),
         sync_archived_fork_directory,
     ) {
         if error.code != ARCHIVED_FORK_DELETION_UNCERTAIN {
@@ -900,8 +977,12 @@ fn read_matching_archived_fork_deletion(
     identity: &ArchivedForkDeletion,
 ) -> Result<Option<ArchivedForkDeletion>, AppIpcError> {
     let entry = read_archived_fork_deletion_for_child(path, identity)?;
+    // Completed cleanup can validate a newer snapshot against its saved scope.
+    // Pending, cancelled, and older records still need the admitted revision.
     if entry.as_ref().is_some_and(|entry| {
-        entry.task_id == identity.task_id && entry.revision != identity.revision
+        entry.task_id == identity.task_id
+            && entry.revision != identity.revision
+            && !(entry.finished && !entry.cancelled && entry.cleanup_scope.is_some())
     }) {
         return Err(AppIpcError::new(
             ARCHIVED_FORK_CLEANUP_CONFLICT,
@@ -954,17 +1035,17 @@ fn write_archived_fork_deletion_with(
     deletion: &ArchivedForkDeletion,
     sync_existing: impl FnOnce(&Path) -> Result<(), AppIpcError>,
 ) -> Result<(), AppIpcError> {
-    let existing = read_matching_archived_fork_deletion(path, deletion)?;
-    persist_or_sync_archived_fork_deletion(path, deletion, existing, sync_existing)
+    let mut existing = read_matching_archived_fork_deletion(path, deletion)?;
+    persist_or_sync_archived_fork_deletion(path, deletion, existing.as_mut(), sync_existing)
 }
 
 fn persist_or_sync_archived_fork_deletion(
     path: &Path,
     deletion: &ArchivedForkDeletion,
-    existing: Option<ArchivedForkDeletion>,
+    existing: Option<&mut ArchivedForkDeletion>,
     sync_existing: impl FnOnce(&Path) -> Result<(), AppIpcError>,
 ) -> Result<(), AppIpcError> {
-    if let Some(mut entry) = existing {
+    if let Some(entry) = existing {
         if entry.cancelled {
             return Err(AppIpcError::new(
                 ARCHIVED_FORK_CLEANUP_CONFLICT,
@@ -977,7 +1058,7 @@ fn persist_or_sync_archived_fork_deletion(
             });
         }
         entry.finished = true;
-        return persist_archived_fork_deletion(path, &entry);
+        return persist_archived_fork_deletion(path, entry);
     }
     let directory = path.parent().expect("fork deletion path has a parent");
     fs::create_dir_all(directory)

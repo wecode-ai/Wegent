@@ -13,7 +13,7 @@ use crate::runtime_work::conversation_sessions::PENDING_ISSUE_START;
 
 #[path = "fork_recovery.rs"]
 mod fork_recovery;
-pub(super) use fork_recovery::ArchivedForkCleanupState;
+pub(super) use fork_recovery::{ArchivedForkCleanupState, ArchivedForkDeletion};
 #[path = "startup_recovery.rs"]
 mod startup_recovery;
 use fork_recovery::{fork_thread_not_found, ForkDispatchReceipt, ForkReceipt, ForkReceiptState};

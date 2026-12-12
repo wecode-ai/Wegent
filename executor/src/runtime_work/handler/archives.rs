@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use super::tasks::ArchivedForkCleanupState;
+use super::tasks::{ArchivedForkCleanupState, ArchivedForkDeletion};
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,12 +258,16 @@ impl RuntimeWorkRpcHandler {
         self.named_codex_task(link)
     }
 
-    fn named_codex_task(&self, link: &RuntimeTaskLink) -> Result<Option<NamedCodexTask>, String> {
+    pub(super) fn codex_task_home(link: &RuntimeTaskLink) -> Option<PathBuf> {
         if !is_codex_runtime(&link.runtime) {
-            return Ok(None);
+            return None;
         }
         let request = runtime_event_request_from_link(link);
-        let Some(home) = crate::agents::instance_home::request_home(&request) else {
+        crate::agents::instance_home::request_home(&request)
+    }
+
+    fn named_codex_task(&self, link: &RuntimeTaskLink) -> Result<Option<NamedCodexTask>, String> {
+        let Some(home) = Self::codex_task_home(link) else {
             return Ok(None);
         };
         let client = self.codex_app_server.for_home(home.clone())?;
@@ -1163,12 +1167,11 @@ impl RuntimeWorkRpcHandler {
                 self.resume_archived_rollback(link, rollback, report_failure)
                     .await
             }
-            Ok(ArchivedForkCleanupState::Pending(generation)) => {
+            Ok(ArchivedForkCleanupState::Pending(intent)) => {
                 self.delete_archived_link_native(
                     link.clone(),
                     allow_fork_reference_retry,
-                    true,
-                    generation,
+                    Some(intent),
                     report_failure,
                 )
                 .await
@@ -1179,7 +1182,6 @@ impl RuntimeWorkRpcHandler {
                 self.delete_archived_link_native(
                     link.clone(),
                     allow_fork_reference_retry,
-                    false,
                     None,
                     report_failure,
                 )
@@ -1212,7 +1214,7 @@ impl RuntimeWorkRpcHandler {
                 .resume_interrupted_archived_cleanup(&link, true, allow_fork_reference_retry, true)
                 .await;
         }
-        self.delete_archived_link_native(link, allow_fork_reference_retry, false, None, true)
+        self.delete_archived_link_native(link, allow_fork_reference_retry, None, true)
             .await
     }
 
@@ -1220,15 +1222,14 @@ impl RuntimeWorkRpcHandler {
         &self,
         link: RuntimeTaskLink,
         allow_fork_reference_retry: bool,
-        has_intent: bool,
-        generation: Option<uuid::Uuid>,
+        intent: Option<ArchivedForkDeletion>,
         report_failure: bool,
     ) -> ArchivedDeleteOutcome {
         let is_fork = Self::archived_fork_backlink(&link).is_some();
         let current = if is_fork {
             match self
                 .store
-                .current_archived_fork_cleanup_target(&link, has_intent)
+                .current_archived_fork_cleanup_target(&link, intent.is_some())
             {
                 Ok(current) => current,
                 Err(error) => {
@@ -1262,6 +1263,17 @@ impl RuntimeWorkRpcHandler {
             }
             return ArchivedDeleteOutcome::Completed;
         };
+        if intent
+            .as_ref()
+            .is_some_and(|intent| !intent.matches_cleanup_scope(&current))
+        {
+            self.report_archived_cleanup(
+                &current,
+                vec!["Fork deletion journal does not match the archived cleanup scope".into()],
+            );
+            return ArchivedDeleteOutcome::Failed;
+        }
+        let generation = intent.as_ref().and_then(ArchivedForkDeletion::generation);
         let link = current;
         // Resolving the named Home does not contact Codex. A bad Home needs
         // configuration repair, not a paced retry that repeats local cleanup.
@@ -1273,6 +1285,15 @@ impl RuntimeWorkRpcHandler {
                 return ArchivedDeleteOutcome::Failed;
             }
         };
+        if intent.as_ref().is_some_and(|intent| {
+            !intent.matches_codex_home(named.as_ref().map(|named| named.home.as_path()))
+        }) {
+            self.report_archived_cleanup(
+                &link,
+                vec!["Archived fork Codex Home changed before cleanup".into()],
+            );
+            return ArchivedDeleteOutcome::Failed;
+        }
         let mut errors = Vec::new();
 
         let unshared_worktree_paths: Vec<String> = link
@@ -1434,7 +1455,7 @@ impl RuntimeWorkRpcHandler {
 
         if errors.is_empty() && !is_fork {
             if let Err(error) = self
-                .clean_archived_task_after_native(&link, unshared_worktree_paths)
+                .clean_archived_task_after_native(&link.local_task_id, unshared_worktree_paths)
                 .await
             {
                 errors.push(error.message);
@@ -1454,7 +1475,7 @@ impl RuntimeWorkRpcHandler {
 
     async fn clean_archived_task_after_native(
         &self,
-        link: &RuntimeTaskLink,
+        sequence_task: &str,
         unshared_worktree_paths: Vec<String>,
     ) -> Result<(), AppIpcError> {
         if !unshared_worktree_paths.is_empty() {
@@ -1481,8 +1502,7 @@ impl RuntimeWorkRpcHandler {
                 return Err(AppIpcError::new("storage_error", error));
             }
         }
-        self.delete_archived_message_sequence(&link.local_task_id)
-            .await
+        self.delete_archived_message_sequence(sequence_task).await
     }
 
     async fn finish_archived_local_cleanup(
@@ -1491,13 +1511,13 @@ impl RuntimeWorkRpcHandler {
         generation: Option<uuid::Uuid>,
     ) -> Result<(), AppIpcError> {
         // Native success must survive any later local failure or restart.
-        let Some(unshared_worktree_paths) = self
+        let Some((sequence_task, unshared_worktree_paths)) = self
             .prepare_archived_fork_local_cleanup(link, generation)
             .await?
         else {
             return Ok(());
         };
-        self.clean_archived_task_after_native(link, unshared_worktree_paths)
+        self.clean_archived_task_after_native(&sequence_task, unshared_worktree_paths)
             .await
     }
 
@@ -1883,11 +1903,13 @@ mod tests {
                 })
                 .unwrap();
             handler.record_archived_fork_deletion(&link).await.unwrap();
-            let ArchivedForkCleanupState::Pending(generation @ Some(_)) =
+            let ArchivedForkCleanupState::Pending(intent) =
                 handler.archived_fork_cleanup_state(&link).await.unwrap()
             else {
                 panic!("Expected a pending deletion generation");
             };
+            let generation = intent.generation();
+            assert!(generation.is_some());
             assert_eq!(
                 handler
                     .finalize_archived_cleanup(
@@ -1935,9 +1957,8 @@ mod tests {
             );
             assert!(reopened.store.get_task("child").is_none());
 
-            // A transcript ACK can advance the original task's revision while
-            // native deletion is in flight. Keep its native result even if
-            // that revision now prevents local cleanup.
+            // A transcript ACK advances the revision while native deletion
+            // is in flight. The queue failure forces recovery after restart.
             let changed = reopened
                 .store
                 .try_insert_fork_task(RuntimeTaskLink {
@@ -1955,26 +1976,31 @@ mod tests {
                 .record_archived_fork_deletion(&changed)
                 .await
                 .unwrap();
-            let ArchivedForkCleanupState::Pending(generation @ Some(_)) = reopened
+            let ArchivedForkCleanupState::Pending(intent) = reopened
                 .archived_fork_cleanup_state(&changed)
                 .await
                 .unwrap()
             else {
                 panic!("Expected a pending deletion generation");
             };
-            let updated = reopened
-                .store
-                .update_task("changed-child", |current| {
-                    current.runtime_handle["cloudTranscript"] = json!({
-                        "transcriptId": "changed-child",
-                        "importedThrough": 1,
-                        "rolloutBytes": 1024,
-                        "requiresSnapshot": false,
-                    });
-                    current.updated_at += 1;
-                })
+            let generation = intent.generation();
+            assert!(generation.is_some());
+            let ack = reopened
+                .acknowledge_transcript_turn(json!({
+                    "taskId": "changed-child",
+                    "transcriptId": "changed-child",
+                    "nativeThreadId": "changed-child",
+                    "sequence": 1,
+                    "rolloutEnd": 1024,
+                }))
                 .unwrap();
+            assert_eq!(ack["reason"], "acknowledged");
+            let updated = reopened.store.get_task("changed-child").unwrap();
             assert_ne!(changed.snapshot_revision, updated.snapshot_revision);
+            assert!(matches!(
+                reopened.archived_fork_cleanup_state(&updated).await,
+                Err(error) if error.code == ARCHIVED_FORK_CLEANUP_CONFLICT
+            ));
             assert_eq!(
                 reopened
                     .finalize_archived_cleanup(
@@ -1983,9 +2009,12 @@ mod tests {
                         true
                     )
                     .await,
-                ArchivedDeleteOutcome::Failed
+                ArchivedDeleteOutcome::FinalizationPending(
+                    ArchivedDeleteFinalization::LocalCleanup(generation)
+                )
             );
             drop(reopened);
+            fs::remove_dir(&queue).unwrap();
             let restarted = open_handler();
             assert_eq!(
                 restarted
@@ -2000,9 +2029,94 @@ mod tests {
                 ArchivedForkCleanupState::Finished(saved) if saved == generation
             ));
             assert!(matches!(
-                restarted.archived_fork_cleanup_state(&updated).await,
+                restarted.archived_fork_cleanup_state(&updated).await.unwrap(),
+                ArchivedForkCleanupState::Finished(saved) if saved == generation
+            ));
+
+            let changed_worktree = restarted
+                .store
+                .update_task("changed-child", |current| {
+                    current.workspace_path =
+                        root.path().join("other-worktree").display().to_string();
+                })
+                .unwrap();
+            assert!(matches!(
+                restarted.record_archived_fork_deletion(&changed_worktree).await,
                 Err(error) if error.code == ARCHIVED_FORK_CLEANUP_CONFLICT
             ));
+            assert_eq!(
+                restarted
+                    .resume_interrupted_archived_cleanup(&changed_worktree, true, false, true)
+                    .await,
+                ArchivedDeleteOutcome::Failed
+            );
+            let current = restarted
+                .store
+                .update_task("changed-child", |current| {
+                    current.workspace_path.clone_from(&updated.workspace_path);
+                })
+                .unwrap();
+            restarted
+                .record_archived_fork_deletion(&current)
+                .await
+                .unwrap();
+            assert!(matches!(
+                restarted.archived_fork_cleanup_state(&current).await.unwrap(),
+                ArchivedForkCleanupState::Finished(saved) if saved == generation
+            ));
+            assert_eq!(
+                restarted
+                    .resume_interrupted_archived_cleanup(&current, true, false, true)
+                    .await,
+                ArchivedDeleteOutcome::Completed
+            );
+            assert!(restarted.store.get_task("changed-child").is_none());
+
+            let pending = restarted
+                .store
+                .try_insert_fork_task(RuntimeTaskLink {
+                    local_task_id: "pending-child".into(),
+                    thread_id: Some("pending-child".into()),
+                    parent: Some(json!({
+                        "forkOperationId": uuid::Uuid::new_v4(),
+                        "threadId": "parent",
+                        "lastTurnId": "turn",
+                    })),
+                    ..link
+                })
+                .unwrap();
+            restarted
+                .record_archived_fork_deletion(&pending)
+                .await
+                .unwrap();
+            let rekeyed = restarted
+                .store
+                .rekey_task_when(
+                    "pending-child",
+                    "rekeyed-child",
+                    |_| true,
+                    |current| {
+                        current
+                            .workspace_path
+                            .clone_from(&changed_worktree.workspace_path)
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                restarted
+                    .resume_interrupted_archived_cleanup(&rekeyed, true, false, true)
+                    .await,
+                ArchivedDeleteOutcome::Failed
+            );
+            assert!(matches!(
+                restarted
+                    .archived_fork_cleanup_state(&rekeyed)
+                    .await
+                    .unwrap(),
+                ArchivedForkCleanupState::Pending(_)
+            ));
+            assert!(restarted.store.get_task("rekeyed-child").is_some());
         });
     }
 
