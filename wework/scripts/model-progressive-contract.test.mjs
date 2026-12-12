@@ -8,6 +8,7 @@ import {
   assertProgressiveHi,
   assertCodeModeMatrixRequest,
   assertRequiredToolInventory,
+  MATRIX_GOAL_READER,
   MATRIX_REQUIRED_TOOLS,
   INITIAL_CONTEXT_TOKEN_LIMIT,
   MATRIX_UNUSED_SKILL_CANARY,
@@ -132,7 +133,7 @@ for (const protocol of ['responses', 'chat', 'anthropic']) {
       MATRIX_MCP_DESCRIPTION,
       MATRIX_SKILL_CANARY,
       MATRIX_UNUSED_SKILL_CANARY,
-      '### `get_goal`',
+      `### \`${MATRIX_GOAL_READER}\``,
     ]) {
       test(`rejects a body leaked inside a converted description: ${marker}`, () => {
         const body = request(protocol)
@@ -224,7 +225,7 @@ test('required capabilities cannot disappear, duplicate or expand unrelated capa
     )
   ).toThrow()
   const missingSignature = requiredInventory.map(tool =>
-    tool.name === 'get_goal' ? { ...tool, description: 'Schema missing' } : tool
+    tool.name === MATRIX_GOAL_READER ? { ...tool, description: 'Schema missing' } : tool
   )
   expect(() => assertRequiredToolInventory(result(missingSignature))).toThrow('signature')
 })

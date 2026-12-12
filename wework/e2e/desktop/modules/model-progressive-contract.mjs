@@ -24,9 +24,10 @@ import {
 
 export const MATRIX_UNUSED_SKILL_CANARY = 'MATRIX_UNUSED_SKILL_BODY_MUST_NEVER_BE_LOADED_29BD'
 export const INITIAL_CONTEXT_TOKEN_LIMIT = 12_000
-export const MATRIX_REQUIRED_TOOLS = ['get_goal', 'exec_command', 'apply_patch']
-const MATRIX_DISCOVERY_SCRIPT =
-  'text(ALL_TOOLS.filter(tool => tool.name.includes("get_issue_details") || ["get_goal","exec_command","apply_patch"].includes(tool.name)))'
+export const MATRIX_GOAL_READER = 'goals__get_goal'
+const MATRIX_IMMEDIATE_TOOLS = ['exec_command', 'apply_patch']
+export const MATRIX_REQUIRED_TOOLS = [MATRIX_GOAL_READER, ...MATRIX_IMMEDIATE_TOOLS]
+const MATRIX_DISCOVERY_SCRIPT = `text(ALL_TOOLS.filter(tool => tool.name.endsWith("get_issue_details") || ${JSON.stringify(MATRIX_REQUIRED_TOOLS)}.includes(tool.name)))`
 export const MATRIX_SKILL_DESCRIPTION = 'Model protocol matrix verification skill.'
 export const MATRIX_SKILL_CANARY = 'MATRIX_SKILL_BODY_MUST_ONLY_APPEAR_AFTER_READ_7C46'
 export const MATRIX_MCP_DESCRIPTION = 'Get deterministic issue details for the Wework desktop E2E.'
@@ -81,7 +82,7 @@ export function assertProgressiveHi(body, model, budget = countModelRequest(body
     progressiveBody = structuredClone(body)
     const exec = execSelection(progressiveBody, model.protocol)
     assert.equal(exec.type, 'custom')
-    for (const name of MATRIX_REQUIRED_TOOLS) {
+    for (const name of MATRIX_IMMEDIATE_TOOLS) {
       assert.ok(
         exec.description.includes('### `' + name + '`'),
         'Missing native exec entry: ' + name
@@ -116,7 +117,7 @@ export function assertProgressiveHi(body, model, budget = countModelRequest(body
     if (text.includes(marker)) failures.push(`unloaded capability body leaked: ${marker}`)
   }
   const progressiveText = strings(progressiveBody).join('\n')
-  for (const name of ['get_goal', 'create_goal', 'update_goal']) {
+  for (const name of [MATRIX_GOAL_READER, 'goals__create_goal', 'goals__update_goal']) {
     const marker = '### `' + name + '`'
     if (progressiveText.includes(marker))
       failures.push('unloaded capability body leaked: ' + marker)
@@ -256,10 +257,16 @@ export function handleProgressiveMatrixTurn(control, response, model, body) {
       /^[A-Za-z_$][A-Za-z0-9_$]*$/,
       'Discovery returned an unsafe JavaScript tool identifier'
     )
-    assert.ok(output.includes('get_goal'), 'The built-in goal reader was not discoverable')
     state.progressiveToolName = name
     state.progressive = 'goal'
-    writeExec(control, response, model, body, 'matrix-goal', 'text(await tools.get_goal({}))')
+    writeExec(
+      control,
+      response,
+      model,
+      body,
+      'matrix-goal',
+      `text(await tools.${MATRIX_GOAL_READER}({}))`
+    )
     return true
   }
   if (state.progressive === 'goal') {

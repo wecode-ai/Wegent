@@ -27,15 +27,31 @@ export async function respondToConcurrentMcpInput(
   responseId,
   modelRequest
 ) {
-  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
-  const count = control.scenarioRequests.get(CONCURRENT_SCENARIO).length
+  const count = (control.scenarioRequests.get(CONCURRENT_SCENARIO)?.length ?? 0) + 1
   assert.ok(count <= CONCURRENT_CASES.length * 5, 'Unexpected concurrent elicitation model request')
   const action = CONCURRENT_CASES[Math.floor((count - 1) / 5)]
   const stage = (count - 1) % 5
   const scenario = `concurrent_${action}`
   const questionId = `ordinary-${scenario}`
+  const questionWaitId = `wait-${questionId}`
   const mcpId = `mcp-${scenario}`
   assert.ok(JSON.stringify(body).includes(concurrentPrompt(action)))
+  const awaitedAnswer = toolOutputText(body, questionWaitId)
+  const ordinaryAnswer = awaitedAnswer ?? toolOutputText(body, questionId)
+  const ordinaryCell = ordinaryAnswer?.match(/^Script running with cell ID (\S+)/)?.[1]
+  if (stage === 3 && ordinaryCell && awaitedAnswer === null) {
+    // Code Mode may yield while the ordinary question is open. Wait only once
+    // both user actions have settled, then verify the actual answer below.
+    await control.concurrentMcpReady
+    const wait = selectTool(body, 'wait', { cell_id: ordinaryCell, yield_time_ms: 1000 })
+    control.writeSse(response, [
+      responseCreated(responseId),
+      ...selectedToolCall(questionWaitId, wait),
+      responseCompleted(responseId),
+    ])
+    return
+  }
+  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
   if (stage === 0) {
     const search = selectToolSearch(body, MCP_ELICITATION_TOOL_NAME)
     control.writeSse(response, [
@@ -91,7 +107,7 @@ export async function respondToConcurrentMcpInput(
     return
   }
   assert.deepEqual(
-    JSON.parse(toolOutputText(body, questionId)),
+    JSON.parse(ordinaryAnswer),
     {
       answers: { [CONCURRENT_QUESTION_ID]: { answers: ['Continue'] } },
     },
