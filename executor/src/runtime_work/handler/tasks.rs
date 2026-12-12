@@ -336,6 +336,14 @@ impl RuntimeWorkRpcHandler {
         mut payload: Value,
         receipt_only: bool,
     ) -> Result<Value, AppIpcError> {
+        for field in ["forkReceiptAckAbandoned", "forkRecoveryAbandon"] {
+            if payload.get(field).is_some_and(|value| !value.is_boolean()) {
+                return Err(AppIpcError::new(
+                    "bad_request",
+                    format!("{field} must be a boolean"),
+                ));
+            }
+        }
         let keyed_receipt = ForkReceipt::keyed(&self.store, &payload)?;
         let acknowledges_abandoned = payload["forkReceiptAckAbandoned"] == true;
         let acknowledges_child = payload.get("forkReceiptAckChildId").is_some();
@@ -537,14 +545,18 @@ impl RuntimeWorkRpcHandler {
                 recovery_token,
                 turn_id,
             }) => {
-                let turn_unavailable = || match turn_id.as_deref() {
-                    Some(saved) if saved != requested_turn_id => {
-                        // The legacy alias scan can only resolve to the raw
-                        // input, which could not match this saved native turn.
-                        indexed_codex_turn_id(&source, &requested_turn_id).as_deref() != Some(saved)
+                let turn_unavailable = |confirmed: bool| {
+                    let saved_turn = turn_id.as_deref();
+                    if let Some(live) = indexed_codex_turn_id(&source, &requested_turn_id) {
+                        return saved_turn.is_some_and(|saved| saved != live);
                     }
-                    Some(saved) => resolve_live_turn() != Some(saved),
-                    None => resolve_live_turn().is_none(),
+                    // A legacy value lookup can only match the submitted ID
+                    // itself. Defer that scan until a retry is confirmed.
+                    saved_turn.is_some_and(|saved| saved != requested_turn_id)
+                        || source.runtime_handle["turnIdsBySubtask"]
+                            .as_object()
+                            .is_none_or(|aliases| aliases.is_empty())
+                        || (confirmed && resolve_live_turn().is_none())
                 };
                 if let Some(confirmed) = confirmed_recovery {
                     if recovery_token.as_deref() != Some(confirmed) {
@@ -557,7 +569,7 @@ impl RuntimeWorkRpcHandler {
                         receipt.write(&ForkReceiptState::Abandoned).await?;
                         return Ok(fork_abandoned_response(&source, receipt));
                     }
-                    if turn_unavailable() {
+                    if turn_unavailable(true) {
                         return Ok(fork_recovery_response(
                             &source,
                             receipt,
@@ -588,7 +600,7 @@ impl RuntimeWorkRpcHandler {
                             token
                         }
                     };
-                    let (code, message) = if turn_unavailable() {
+                    let (code, message) = if turn_unavailable(false) {
                         (
                             "fork_recovery_turn_unavailable",
                             "The original reply is no longer available for forking.",

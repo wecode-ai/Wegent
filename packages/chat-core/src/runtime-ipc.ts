@@ -404,16 +404,38 @@ function readRejectedTaskReceipt(
   ) {
     return undefined;
   }
-  if (
-    turnFork &&
-    (!("forkOperationId" in receipt) ||
-      typeof receipt.forkOperationId !== "string" ||
-      !receipt.forkOperationId ||
-      receipt.forkOperationId !== params.forkOperationId)
-  ) {
+  if (!turnFork) return receipt;
+  const requestedId = params.forkOperationId;
+  const receiptId =
+    "forkOperationId" in receipt ? receipt.forkOperationId : undefined;
+  const requestedUuid = normalizedForkUuid(requestedId);
+  if (!requestedUuid || requestedUuid !== normalizedForkUuid(receiptId)) {
     return undefined;
   }
-  return receipt;
+  return receiptId === requestedId
+    ? receipt
+    : { ...receipt, forkOperationId: requestedId };
+}
+
+// Accept the same UUID spellings as the executor, which sends hyphenated lowercase IDs.
+function normalizedForkUuid(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  if (value.length === 32 && /^[0-9a-f]{32}$/i.test(value)) {
+    return value.toLowerCase();
+  }
+  const id =
+    value.length === 38 && value.startsWith("{") && value.endsWith("}")
+      ? value.slice(1, -1)
+      : value.length === 45 && value.startsWith("urn:uuid:")
+        ? value.slice(9)
+        : value;
+  if (
+    id.length === 36 &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+  ) {
+    return id.replaceAll("-", "").toLowerCase();
+  }
+  return undefined;
 }
 
 function formatRuntimeIpcError(ack: RuntimeIpcAck<unknown>): string {

@@ -438,6 +438,39 @@ impl RuntimeWorkRpcHandler {
         may_exist(archived_fork_cleanup_path(store, operation_id))
             || may_exist(archived_fork_receipt_path(store, &operation_id.to_string()))
     }
+
+    pub(in crate::runtime_work::handler) fn archived_fork_receipt_inventory(
+        store: &RuntimeWorkStore,
+        candidate_count: usize,
+    ) -> io::Result<Option<HashSet<uuid::Uuid>>> {
+        if candidate_count < 2 {
+            return Ok(None);
+        }
+        let root = store.index_path().parent().unwrap_or(Path::new("."));
+        let mut entries = fs::read_dir(root)?;
+        let mut operations = HashSet::new();
+        // Bound directory work by known candidates. Fall back to exact
+        // lookups when the inventory is incomplete.
+        for _ in 0..candidate_count {
+            let Some(entry) = entries.next() else {
+                return Ok(Some(operations));
+            };
+            let name = entry?.file_name();
+            let operation = name
+                .to_str()
+                .and_then(|name| {
+                    name.strip_prefix("fork-pending-")
+                        .or_else(|| name.strip_prefix("fork-cleanup-"))
+                })
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|id| uuid::Uuid::parse_str(id).ok());
+            operations.extend(operation);
+        }
+        match entries.next().transpose()? {
+            None => Ok(Some(operations)),
+            Some(_) => Ok(None),
+        }
+    }
 }
 
 fn record_archived_fork_cleanup(
@@ -625,6 +658,27 @@ pub(super) fn fork_thread_not_found(error: &str, thread_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archived_fork_inventory_uses_only_complete_results() {
+        let root = tempfile::tempdir().unwrap();
+        let store = RuntimeWorkStore::new(root.path().join("index.json"));
+        let pending = uuid::Uuid::new_v4();
+        let cleanup = uuid::Uuid::new_v4();
+        fs::write(archived_fork_receipt_path(&store, &pending.to_string()), []).unwrap();
+        fs::write(archived_fork_cleanup_path(&store, cleanup), []).unwrap();
+        fs::write(root.path().join("unrelated"), []).unwrap();
+
+        assert_eq!(
+            RuntimeWorkRpcHandler::archived_fork_receipt_inventory(&store, 2).unwrap(),
+            None,
+            "a partial scan cannot exclude known archived forks"
+        );
+        assert_eq!(
+            RuntimeWorkRpcHandler::archived_fork_receipt_inventory(&store, 8).unwrap(),
+            Some(HashSet::from([pending, cleanup]))
+        );
+    }
 
     #[tokio::test]
     async fn fork_acknowledgement_retries_failed_retirement() {

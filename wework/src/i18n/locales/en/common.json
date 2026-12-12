@@ -897,6 +897,7 @@
     "task_fork_recovery_confirm": "No task was created. Retry",
     "task_fork_recovery_unavailable": "The original reply is unavailable for forking.",
     "task_fork_recovery_abandon": "No task was created. Close attempt",
+    "task_fork_recovery_closed": "Fork attempt closed",
     "task_fork_setup_failed": "The task was copied, but setup could not finish. Reopen the copied task to continue.",
     "task_fork_submitting": "Copying",
     "task_fork_stop_and_confirm": "Stop and copy",

@@ -260,7 +260,7 @@ function DesktopWorkbenchConversationSurface({
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
-  const { forkTurn, forkRecoveryDialog } = useRuntimeTaskTurnFork({
+  const { forkTurn, forkRecoveryDialog, forkRecoveryNotice } = useRuntimeTaskTurnFork({
     scopeKey: paneSession.scopeKey,
     enabled: paneActive && paneVisible && workbenchVisible && !issueExecutionReadOnly,
     forkCurrentRuntimeTask: model.forkCurrentRuntimeTask,
@@ -389,6 +389,7 @@ function DesktopWorkbenchConversationSurface({
     >
       <>
         {forkRecoveryDialog}
+        {forkRecoveryNotice}
         {pendingRequestUserInput && (
           <PendingInteractionView
             deviceId={currentRuntimeTask?.deviceId}

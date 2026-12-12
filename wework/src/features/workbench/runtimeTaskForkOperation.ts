@@ -7,6 +7,7 @@ import { runtimeThreadId } from './useWorkbenchRuntimeMessaging'
 import { isRecord } from './workbenchRuntimeHelpers'
 
 type ForkRequest = RuntimeTaskForkTransport['forkRuntimeTask']
+export type RuntimeTaskForkOutcome = 'closed' | void
 type ForkResponseConsumer = (
   request: RuntimeTaskForkRequest,
   response: RuntimeTaskForkResponse
@@ -234,7 +235,7 @@ async function runPendingFork(
   request: RuntimeTaskForkRequest,
   transport: RuntimeTaskForkTransport,
   consume: ForkResponseConsumer
-): Promise<void> {
+): Promise<RuntimeTaskForkOutcome> {
   const { forkRuntimeTask: send, replayRuntimeTaskFork: replay } = transport
   const storageKey = forkStorageKey(key)
   const prepared = await navigator.locks.request(`${storageKey}.record`, async () => {
@@ -325,25 +326,30 @@ async function runPendingFork(
     if (acknowledgement) retryAcknowledgement(key, storageKey, request, acknowledgement, send)
   } catch (error) {
     // Retain the pending ID if local persistence failed to transition it.
+    if (abandoned) throw error
     console.warn('[Wework] Could not retire pending fork operation', error)
   }
+  if (abandoned) return 'closed'
   if (deleted) await consume(operation, response)
 }
 
-function withForkLock(key: string, operation: () => Promise<void>): Promise<void> {
+function withForkLock(
+  key: string,
+  operation: () => Promise<RuntimeTaskForkOutcome>
+): Promise<RuntimeTaskForkOutcome> {
   return navigator.locks.request(forkStorageKey(key), { ifAvailable: true }, async lock => {
     if (!lock) throw new Error('This fork is already in progress')
-    await operation()
+    return operation()
   })
 }
 
-/** Retain one durable operation ID until its accepted child is observed. */
+/** Retain one durable operation ID until its result is observed. */
 export async function runRuntimeTaskFork(
   ownershipKey: string,
   request: RuntimeTaskForkRequest,
   transport: RuntimeTaskForkTransport,
   consume: ForkResponseConsumer
-): Promise<void> {
+): Promise<RuntimeTaskForkOutcome> {
   const { forkRuntimeTask: send, supportsTurnReceipts } = transport
   if (!supportsTurnReceipts || !supportsForkReceipt(request)) {
     await consume(request, await send(request))
@@ -357,9 +363,9 @@ export async function runRuntimeTaskFork(
       ? await pendingForkStorageKey(ownershipKey, request, threadId)
       : taskKey
 
-  await withForkLock(taskKey, async () => {
+  return withForkLock(taskKey, async () => {
     if (nativeKey === taskKey) return runPendingFork(taskKey, request, transport, consume)
-    await withForkLock(nativeKey, async () => {
+    return withForkLock(nativeKey, async () => {
       const taskStorageKey = forkStorageKey(taskKey)
       const taskRecord = await readForkState(taskKey, taskStorageKey)
       if (taskRecord) {
@@ -377,7 +383,7 @@ export async function runRuntimeTaskFork(
         )
         if (oldAck) retryAcknowledgement(taskKey, taskStorageKey, taskRequest, oldAck, send)
       }
-      await runPendingFork(nativeKey, request, transport, consume)
+      return runPendingFork(nativeKey, request, transport, consume)
     })
   })
 }

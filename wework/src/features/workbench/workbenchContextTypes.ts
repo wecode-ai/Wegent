@@ -3,6 +3,7 @@ import type { EnvironmentDiffMode, EnvironmentInfoLoadOptions } from '@/api/envi
 import type { PersonalHomeTaskDraftStore } from '../todo/personalHomeTaskDrafts'
 import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import type { RuntimeTaskForkOutcome } from './runtimeTaskForkOperation'
 import type { ModelSelectionDiagnostics } from './modelSelectionDiagnostics'
 import type {
   Attachment,
@@ -432,7 +433,7 @@ export interface WorkbenchContextValue {
       forkRecoveryAbandon?: boolean
       forkOperationId?: string
     }
-  ) => Promise<void>
+  ) => Promise<RuntimeTaskForkOutcome>
   getRuntimeGoal: (address: RuntimeTaskAddress) => Promise<RuntimeGoalGetResponse>
   setRuntimeGoal: (request: RuntimeGoalSetRequest) => Promise<RuntimeGoalSetResponse>
   clearRuntimeGoal: (address: RuntimeTaskAddress) => Promise<RuntimeGoalClearResponse>

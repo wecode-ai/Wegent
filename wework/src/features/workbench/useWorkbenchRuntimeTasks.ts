@@ -529,7 +529,7 @@ export function useWorkbenchRuntimeTasks({
       ) {
         throw new Error(t('workbench.task_fork_failed'))
       }
-      await runRuntimeTaskFork(
+      return runRuntimeTaskFork(
         ownershipKey,
         request,
         transport ?? {

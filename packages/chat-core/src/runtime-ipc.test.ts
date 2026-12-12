@@ -188,46 +188,44 @@ describe("createCloudRuntimeIpcClient", () => {
       fields: { workspacePath: "/workspace" },
       message: "runtime task session is not ready",
     },
-  ])("preserves the Executor rejection for $method", async ({
-    method,
-    code,
-    fields,
-    message,
-  }) => {
-    const receipt = {
-      success: false,
-      accepted: false,
-      taskId: "task-1",
-      runtime: "codex",
-      error: message,
-      ...fields,
-    };
-    socket.emit.mockImplementation((_event, _request, acknowledge) => {
-      acknowledge({
-        ok: false,
-        error: { code, message, details: { taskReceipt: receipt } },
+  ])(
+    "preserves the Executor rejection for $method",
+    async ({ method, code, fields, message }) => {
+      const receipt = {
+        success: false,
+        accepted: false,
+        taskId: "task-1",
+        runtime: "codex",
+        error: message,
+        ...fields,
+      };
+      socket.emit.mockImplementation((_event, _request, acknowledge) => {
+        acknowledge({
+          ok: false,
+          error: { code, message, details: { taskReceipt: receipt } },
+        });
       });
-    });
-    const client = createCloudRuntimeIpcClient({
-      socketBaseUrl: "https://cloud.example.com",
-      socketPath: "/socket.io",
-      getToken: () => "token",
-    });
-    await expect(
-      client.request(method, { taskId: "task-1" }, "cloud-device"),
-    ).resolves.toEqual(receipt);
+      const client = createCloudRuntimeIpcClient({
+        socketBaseUrl: "https://cloud.example.com",
+        socketPath: "/socket.io",
+        getToken: () => "token",
+      });
+      await expect(
+        client.request(method, { taskId: "task-1" }, "cloud-device"),
+      ).resolves.toEqual(receipt);
 
-    socket.emit.mockImplementation((_event, _request, acknowledge) => {
-      acknowledge({
-        ok: false,
-        error: { code: "forbidden", message: "Device access denied" },
+      socket.emit.mockImplementation((_event, _request, acknowledge) => {
+        acknowledge({
+          ok: false,
+          error: { code: "forbidden", message: "Device access denied" },
+        });
       });
-    });
-    await expect(
-      client.request(method, { taskId: "task-1" }, "cloud-device"),
-    ).rejects.toMatchObject({ code: "forbidden" });
-    client.dispose();
-  });
+      await expect(
+        client.request(method, { taskId: "task-1" }, "cloud-device"),
+      ).rejects.toMatchObject({ code: "forbidden" });
+      client.dispose();
+    },
+  );
 
   it("preserves only the rejected receipt for the requested turn fork", async () => {
     const method = "runtime.tasks.replay_fork_at_turn";
@@ -259,13 +257,34 @@ describe("createCloudRuntimeIpcClient", () => {
     await expect(
       client.request(method, params, "cloud-device"),
     ).resolves.toEqual(receipt);
-    await expect(
-      client.request(
-        method,
-        { ...params, forkOperationId: "another-operation" },
-        "cloud-device",
-      ),
-    ).rejects.toMatchObject({ code: receipt.code });
+    for (const requestedId of [
+      forkOperationId.toUpperCase(),
+      forkOperationId.replaceAll("-", ""),
+      `{${forkOperationId}}`,
+      `urn:uuid:${forkOperationId}`,
+    ]) {
+      await expect(
+        client.request(
+          method,
+          { ...params, forkOperationId: requestedId },
+          "cloud-device",
+        ),
+      ).resolves.toEqual({ ...receipt, forkOperationId: requestedId });
+    }
+    for (const requestedId of [
+      "550e8400-e29b-41d4-a716-446655440005",
+      `{${forkOperationId.replaceAll("-", "")}}`,
+      `URN:UUID:${forkOperationId}`,
+      `${forkOperationId}\n`,
+    ]) {
+      await expect(
+        client.request(
+          method,
+          { ...params, forkOperationId: requestedId },
+          "cloud-device",
+        ),
+      ).rejects.toMatchObject({ code: receipt.code });
+    }
     await expect(
       client.request("runtime.tasks.list", params, "cloud-device"),
     ).rejects.toMatchObject({ code: receipt.code });

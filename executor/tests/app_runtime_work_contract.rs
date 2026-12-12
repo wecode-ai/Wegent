@@ -2022,16 +2022,25 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     drop(handler);
 
     // Restart from the interrupted durable state after the ordinary deletion
-    // marker has expired. The exact receipt still permits local finalization.
+    // marker has expired. Report an unreadable receipt before retrying it.
     let mut expired = interrupted;
     expired["deleted_archived_task_ids"]["thread-2"] = json!(1);
     fs::write(&index_path, serde_json::to_vec(&expired).unwrap()).unwrap();
+    fs::rename(&next_receipt, &retained_receipt).unwrap();
+    fs::create_dir(&next_receipt).unwrap();
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
     let handler = RuntimeWorkRpcHandler::with_event_sender(
         "device-1",
         restart_binary.display().to_string(),
         event_tx,
     );
+    let event = wait_for_cleanup(&mut event_rx, "thread-2", false).await;
+    assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
+        .as_str()
+        .is_some_and(|error| error.contains("read fork receipt")));
+    assert_eq!(delete_count(), 2);
+    fs::remove_dir(&next_receipt).unwrap();
+    fs::rename(&retained_receipt, &next_receipt).unwrap();
     wait_for_cleanup(&mut event_rx, "thread-2", true).await;
     assert_eq!(
         delete_count(),
@@ -2300,6 +2309,16 @@ async fn app_runtime_fork_requires_exact_confirmation_for_unknown_native_outcome
     let operation_id = "550e8400-e29b-41d4-a716-446655440004";
     let mut replay = request.clone();
     replay["payload"]["forkOperationId"] = json!(operation_id);
+    for invalid in [json!("true"), Value::Null] {
+        let mut malformed = replay.clone();
+        malformed["payload"]["forkReceiptAckAbandoned"] = invalid;
+        let rejected = handler.handle_runtime_rpc(malformed).await.unwrap_err();
+        assert_eq!(rejected.code, "bad_request");
+        assert_eq!(
+            rejected.message,
+            "forkReceiptAckAbandoned must be a boolean"
+        );
+    }
     replay["method"] = json!("runtime.tasks.replay_fork_at_turn");
     let no_receipt = handler.handle_runtime_rpc(replay.clone()).await.unwrap();
     assert_eq!(no_receipt["accepted"], false);
@@ -2341,6 +2360,8 @@ async fn app_runtime_fork_requires_exact_confirmation_for_unknown_native_outcome
     assert_eq!(fork_count(), 1);
 
     confirmed["payload"]["forkRecoveryToken"] = json!(token);
+    confirmed["payload"]["forkReceiptAckAbandoned"] = json!(false);
+    confirmed["payload"]["forkRecoveryAbandon"] = json!(false);
     fs::write(format!("{}.fail-retire", log_path.display()), "").unwrap();
     let result = handler.handle_runtime_rpc(confirmed.clone()).await.unwrap();
     assert_eq!(result["accepted"], true);
@@ -2392,6 +2413,38 @@ async fn app_runtime_fork_requires_exact_confirmation_for_unknown_native_outcome
     let receipt = receipts().pop().unwrap();
     let native_calls = read_json_lines(&log_path);
     fork["method"] = json!("runtime.tasks.replay_fork_at_turn");
+
+    // A legacy Creating receipt lacks a saved native turn. Older imported
+    // opaque IDs may appear only as values, so defer checking those until confirmation.
+    let saved_receipt = fs::read(&receipt).unwrap();
+    let mut legacy_receipt: Value = serde_json::from_slice(&saved_receipt).unwrap();
+    legacy_receipt["receipt"]
+        .as_object_mut()
+        .unwrap()
+        .remove("turn_id");
+    fs::write(&receipt, serde_json::to_vec(&legacy_receipt).unwrap()).unwrap();
+    for (mapping, confirmed_code) in [
+        (json!({"imported-reply":alias}), "fork_model_required"),
+        (
+            json!({"other-reply":"a-different-opaque-native-turn"}),
+            "fork_recovery_turn_unavailable",
+        ),
+    ] {
+        set_alias(&mut index, mapping);
+        let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
+        let prompt = handler.handle_runtime_rpc(fork.clone()).await.unwrap();
+        assert_eq!(prompt["code"], "fork_recovery_required");
+        assert_eq!(prompt["forkRecoveryToken"], token);
+        let mut confirm = fork.clone();
+        confirm["payload"]["forkRecoveryToken"] = json!(token);
+        let confirmed = handler.handle_runtime_rpc(confirm).await.unwrap();
+        assert_eq!(confirmed["code"], confirmed_code);
+        assert_eq!(confirmed["forkOperationId"], operation_id);
+        assert_eq!(read_json_lines(&log_path), native_calls);
+        assert!(receipt.is_file());
+    }
+    fs::write(&receipt, saved_receipt).unwrap();
+
     for mapping in [json!({(alias):"remapped-native-turn"}), json!({})] {
         set_alias(&mut index, mapping);
         let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
@@ -2416,6 +2469,16 @@ async fn app_runtime_fork_requires_exact_confirmation_for_unknown_native_outcome
     let handler = RuntimeWorkRpcHandler::new("device-1", binary.display().to_string());
     let mut close = fork.clone();
     close["payload"]["forkRecoveryToken"] = json!(token);
+    for invalid in [json!("true"), Value::Null] {
+        let mut malformed = close.clone();
+        malformed["method"] = json!("runtime.tasks.fork_at_turn");
+        malformed["payload"]["forkRecoveryAbandon"] = invalid;
+        let rejected = handler.handle_runtime_rpc(malformed).await.unwrap_err();
+        assert_eq!(rejected.code, "bad_request");
+        assert_eq!(rejected.message, "forkRecoveryAbandon must be a boolean");
+        assert_eq!(read_json_lines(&log_path), native_calls);
+        assert!(receipt.is_file());
+    }
     close["payload"]["forkRecoveryAbandon"] = json!(true);
     let terminal = handler.handle_runtime_rpc(close).await.unwrap();
     assert_eq!(terminal["accepted"], false);

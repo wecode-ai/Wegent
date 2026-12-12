@@ -895,6 +895,7 @@
     "task_fork_recovery_confirm": "确认未创建，重试",
     "task_fork_recovery_unavailable": "原回复已无法用于创建分支任务。",
     "task_fork_recovery_abandon": "确认未创建，结束尝试",
+    "task_fork_recovery_closed": "已结束分支尝试",
     "task_fork_setup_failed": "任务已复制，但后续准备未完成。请重新打开复制后的任务继续。",
     "task_fork_submitting": "正在复制",
     "task_fork_stop_and_confirm": "停止并复制",
