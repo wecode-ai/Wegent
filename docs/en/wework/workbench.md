@@ -41,6 +41,8 @@ Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A foc
 
 With the right workspace hidden and the bottom terminal open, the shortcut ends the active terminal session just like clicking **×** on its tab. Other terminals keep running. Closing the last terminal hides the bottom panel. With both panels hidden, the shortcut closes the current top-level tab if it is unpinned. To close a top-level tab directly, click its **×**.
 
+On Linux, `Ctrl+W` closes the active unpinned top-level tab without first dismissing a dialog or closing a workspace panel.
+
 The Tasks sidebar no longer includes Cross-device history. Updating Wework also removes any pinned Cross-device history tab from the top tab bar.
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.

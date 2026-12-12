@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
 import { verifyTrayPositionPersistence } from './tray-position.mjs'
 import { waitForClosedStartupSplash, waitForWindowState } from '../modules/native-window-state.mjs'
-import { createSingleRootLocalProject } from '../modules/shared.mjs'
+import { createSingleRootLocalProject, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
-
-const step = { timeoutMs: 5_000 }
 
 async function verifyRightTabCloseOrder(control, pressFromTerminal, shell) {
   const files = '[data-testid="right-workspace-file-tab"]'
@@ -14,21 +12,21 @@ async function verifyRightTabCloseOrder(control, pressFromTerminal, shell) {
 
   // Focus stays outside the right workspace to verify panel priority over the terminal.
   await pressFromTerminal('T')
-  await control.command('waitFor', `${firstBrowser}[aria-selected="true"]`, step)
+  await control.command('waitFor', `${firstBrowser}[aria-selected="true"]`)
   await pressFromTerminal('Alt+F')
-  await control.command('waitFor', `${files}[aria-selected="true"]`, step)
+  await control.command('waitFor', `${files}[aria-selected="true"]`)
   await pressFromTerminal('T')
-  await control.command('waitFor', `${secondBrowser}[aria-selected="true"]`, step)
+  await control.command('waitFor', `${secondBrowser}[aria-selected="true"]`)
   await control.command('click', '[data-testid="right-workspace-browser-tab-1-select-button"]')
-  await control.command('waitFor', `${firstBrowser}[aria-selected="true"]`, step)
+  await control.command('waitFor', `${firstBrowser}[aria-selected="true"]`)
   await pressFromTerminal('W')
-  await control.command('waitFor', `${files}[aria-selected="true"]`, step)
+  await control.command('waitFor', `${files}[aria-selected="true"]`)
   assert.equal(Number(await control.command('getElementCount', firstBrowser)), 0)
   await pressFromTerminal('W')
-  await control.command('waitFor', `${secondBrowser}[aria-selected="true"]`, step)
+  await control.command('waitFor', `${secondBrowser}[aria-selected="true"]`)
   assert.equal(Number(await control.command('getElementCount', files)), 0)
   await pressFromTerminal('W')
-  await control.command('waitFor', `${shell}[data-panel-present="false"]`, step)
+  await control.command('waitFor', `${shell}[data-panel-present="false"]`)
   assert.equal(Number(await control.command('getElementCount', secondBrowser)), 0)
 }
 
@@ -43,7 +41,7 @@ async function readShellPid(control, terminal, platform) {
       Number(/<shell:(\d+)>/.exec(await control.command('getTerminalText', terminal))?.[1]),
     value => value > 0,
     'The bottom terminal did not print its shell PID',
-    step.timeoutMs
+    DEFAULT_STEP_TIMEOUT_MS
   )
   assert.ok(processIsAlive(pid), 'The bottom terminal shell must be running before close')
   return pid
@@ -63,7 +61,7 @@ async function verifyTerminalCloseOrder(control, platform, modifier) {
       () => processIsAlive(pid),
       alive => !alive,
       `The close shortcut left terminal shell ${pid} running`,
-      step.timeoutMs
+      DEFAULT_STEP_TIMEOUT_MS
     )
   }
 
@@ -72,7 +70,7 @@ async function verifyTerminalCloseOrder(control, platform, modifier) {
   const sessionId = await control.command('getAttribute', terminal, { value: 'data-session-id' })
   assert.ok(sessionId)
   await verifyRightTabCloseOrder(control, pressFromTerminal, shell)
-  await control.command('waitFor', `${bottom}[aria-hidden="false"]`, step)
+  await control.command('waitFor', `${bottom}[aria-hidden="false"]`)
   await control.command(
     'clickWhenEnabled',
     `${bottom} [data-testid="workspace-terminal-new-tab-button"]`
@@ -85,10 +83,10 @@ async function verifyTerminalCloseOrder(control, platform, modifier) {
   )
   assert.notEqual(first, second)
   await closeTerminal(second)
-  await control.command('waitFor', `${terminal}[data-session-id="${sessionId}"]`, step)
+  await control.command('waitFor', `${terminal}[data-session-id="${sessionId}"]`)
   assert.ok(processIsAlive(first), 'Closing the active terminal also stopped the other shell')
   await closeTerminal(first)
-  await control.command('waitFor', `${bottom}[aria-hidden="true"]`, step)
+  await control.command('waitFor', `${bottom}[aria-hidden="true"]`)
 }
 
 async function verifyWorkspaceCloseShortcut(control, workspacePath, platform) {
@@ -102,13 +100,22 @@ async function verifyWorkspaceCloseShortcut(control, workspacePath, platform) {
     ),
     true
   )
-  await control.command('waitFor', activeTab, step)
+  await control.command('waitFor', activeTab)
   const tabId = await control.command('getAttribute', activeTab, { value: 'data-testid' })
   const task = `[data-testid="${tabId}"]`
   await createSingleRootLocalProject(control, workspacePath, 'close-shortcut')
   await verifyTerminalCloseOrder(control, platform, modifier)
+
+  const dialog = '[data-testid="projects-create-button-menu"]'
+  const localOption = `${dialog} [data-testid="project-create-local-option"]`
+  await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]')
+  await control.command('waitFor', localOption, { visible: true })
+  await control.command('nativePress', localOption, { key: `${modifier}+W` })
+  await control.command('waitFor', dialog, { visible: false })
+  assert.equal(await control.command('getAttribute', task, { value: 'aria-selected' }), 'true')
+
   await control.command('nativePress', `${task}[aria-selected="true"]`, { key: `${modifier}+W` })
-  await control.command('waitFor', task, { ...step, visible: false })
+  await control.command('waitFor', task, { visible: false })
   assert.equal(Number(await control.command('getElementCount', task)), 0)
 }
 

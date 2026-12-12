@@ -882,7 +882,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
       panelSession.resources.smartAppDevelopmentPreviewRequestsRef,
     temporaryChatInitialInputsRef: panelSession.resources.temporaryChatInitialInputsRef,
     rightPanelView: panelSnapshot.rightPanelView,
-    rightPanelTabs: panelSnapshot.rightPanelTabs,
     browserStates: panelSnapshot.browserStates,
     setRightPanelOpen: panelState.setRightPanelOpen,
     setRightPanelExpanded: panelState.setRightPanelExpanded,
@@ -902,6 +901,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     environmentInfoOpen: paneLayout.environmentInfoOpen,
     setEnvironmentInfoOpen: paneLayout.setEnvironmentInfoOpen,
     effectiveRightPanelTabs: paneLayout.effectiveRightPanelTabs,
+    adjacentRightPanelTab: paneLayout.adjacentRightPanelTab,
     workspacePanelTarget: workspaceTargets.workspacePanelTarget,
     workspacePanelPrefersLocalTerminal:
       workspaceTargets.activeBottomPanelContext.preferLocalTerminal ?? false,

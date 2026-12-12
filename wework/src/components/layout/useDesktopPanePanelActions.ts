@@ -77,7 +77,6 @@ interface Input {
   smartAppDevelopmentPreviewRequestsRef: DesktopPaneWorkspaceSession['resources']['smartAppDevelopmentPreviewRequestsRef']
   temporaryChatInitialInputsRef: DesktopPaneWorkspaceSession['resources']['temporaryChatInitialInputsRef']
   rightPanelView: DesktopPaneWorkspaceSnapshot['rightPanelView']
-  rightPanelTabs: DesktopPaneWorkspaceSnapshot['rightPanelTabs']
   browserStates: DesktopPaneWorkspaceSnapshot['browserStates']
   setRightPanelOpen: DesktopPaneWorkspaceState['setRightPanelOpen']
   setRightPanelExpanded: DesktopPaneWorkspaceState['setRightPanelExpanded']
@@ -97,6 +96,7 @@ interface Input {
   environmentInfoOpen: boolean
   setEnvironmentInfoOpen: (open: boolean) => void
   effectiveRightPanelTabs: RightWorkspacePanelTab[]
+  adjacentRightPanelTab: RightWorkspacePanelTab | undefined
   workspacePanelTarget: WorkspaceTarget | null
   workspacePanelPrefersLocalTerminal: boolean
   bottomPanelOpen: boolean
@@ -139,7 +139,6 @@ export function useDesktopPanePanelActions({
   smartAppDevelopmentPreviewRequestsRef,
   temporaryChatInitialInputsRef,
   rightPanelView,
-  rightPanelTabs,
   browserStates,
   setRightPanelOpen,
   setRightPanelExpanded,
@@ -159,6 +158,7 @@ export function useDesktopPanePanelActions({
   environmentInfoOpen,
   setEnvironmentInfoOpen,
   effectiveRightPanelTabs,
+  adjacentRightPanelTab,
   workspacePanelTarget,
   workspacePanelPrefersLocalTerminal,
   bottomPanelOpen,
@@ -499,11 +499,11 @@ export function useDesktopPanePanelActions({
         return next
       })
     }
-    const closingIndex = effectiveRightPanelTabs.indexOf(tab)
-    const nextTab =
-      effectiveRightPanelTabs[closingIndex + 1] ?? effectiveRightPanelTabs[closingIndex - 1]
-    setRightPanelTabs(rightPanelTabs.filter(openTab => openTab !== tab))
-    if (!nextTab) {
+    setRightPanelTabs(current => current.filter(openTab => openTab !== tab))
+    if (
+      effectiveRightPanelTabs.length === 0 ||
+      (effectiveRightPanelTabs.length === 1 && effectiveRightPanelTabs[0] === tab)
+    ) {
       setRightPanelExpanded(false)
       setRightPanelOpen(false)
       setRightPanelView('launcher')
@@ -513,7 +513,7 @@ export function useDesktopPanePanelActions({
       restoreEnvironmentInfoAfterSubagentsRef.current = false
       setEnvironmentInfoOpen(true)
     }
-    if (rightPanelView === tab) setRightPanelView(nextTab)
+    if (rightPanelView === tab && adjacentRightPanelTab) setRightPanelView(adjacentRightPanelTab)
   }
   const selectBrowserView = useCallback(() => {
     openBrowserTab()

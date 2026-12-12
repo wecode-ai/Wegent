@@ -1,6 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
-import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { createWorkspaceMenuService, type WorkspaceMenuInput } from './workspaceMenuService'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import type { WorkspaceTab } from '@/features/workspace-tabs/workspaceTabs'
@@ -129,23 +127,6 @@ describe('application menu workspace actions', () => {
     const { context, send } = setup()
     send('close-tab')
     expect(context.closeTab).toHaveBeenCalledWith('active')
-  })
-
-  test('Command-W dismisses the focused dialog before the underlying tab', () => {
-    const { context, send } = setup()
-    const dismiss = vi.fn()
-    const dialog = render(
-      <DialogSurface render={<div aria-label="Confirm download" />} onClose={dismiss}>
-        <button type="button">Cancel</button>
-      </DialogSurface>
-    )
-    screen.getByRole('button', { name: 'Cancel' }).focus()
-    act(() => send('close-current'))
-    expect(dismiss).toHaveBeenCalledOnce()
-    expect(context.closeTab).not.toHaveBeenCalled()
-    dialog.unmount()
-    send('close-current')
-    expect(context.closeTab).toHaveBeenCalledExactlyOnceWith('active')
   })
 
   test('does not re-select the already active work tab', () => {

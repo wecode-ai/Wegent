@@ -3,10 +3,7 @@ import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { WorkspaceFileOpenRequest } from '@/types/workspace-files'
-import {
-  type RightWorkspacePanelTab,
-  type RightWorkspacePanelHandle,
-} from './workspace-panels/RightWorkspacePanel'
+import type { RightWorkspacePanelHandle } from './workspace-panels/RightWorkspacePanel'
 import { isRightWorkspaceExtensionTab } from './workspace-panels/rightWorkspaceDshSidebar'
 import {
   RIGHT_SPLIT_MAIN_MIN_WIDTH,
@@ -179,7 +176,7 @@ export function useDesktopPaneLayout({
     openFileRequest?.attachment ||
     Object.keys(fileTabs).length
   )
-  const effectiveRightPanelTabs = useMemo<RightWorkspacePanelTab[]>(() => {
+  const { effectiveRightPanelTabs, adjacentRightPanelTab } = useMemo(() => {
     const availableContextTabs = workItemContextAvailable
       ? rightPanelTabs
       : rightPanelTabs.filter(tab => tab !== 'work-item')
@@ -194,11 +191,20 @@ export function useDesktopPaneLayout({
       (!canBrowseFiles && rightPanelView === 'files') ||
       (!temporaryChatAvailable && rightPanelView.startsWith('chat:'))
     ) {
-      return permittedTabs
+      return { effectiveRightPanelTabs: permittedTabs, adjacentRightPanelTab: permittedTabs[0] }
     }
-    return permittedTabs.includes(rightPanelView)
-      ? permittedTabs
-      : [...permittedTabs, rightPanelView]
+    // Reuse the membership check to cache the active tab's neighbor for both close paths.
+    const index = permittedTabs.indexOf(rightPanelView)
+    if (index === -1) {
+      return {
+        effectiveRightPanelTabs: [...permittedTabs, rightPanelView],
+        adjacentRightPanelTab: permittedTabs.at(-1),
+      }
+    }
+    return {
+      effectiveRightPanelTabs: permittedTabs,
+      adjacentRightPanelTab: permittedTabs[index + 1] ?? permittedTabs[index - 1],
+    }
   }, [
     canBrowseFiles,
     rightPanelTabs,
@@ -428,6 +434,7 @@ export function useDesktopPaneLayout({
     temporaryChatAvailable,
     canBrowseFiles,
     effectiveRightPanelTabs,
+    adjacentRightPanelTab,
     effectiveRightPanelView,
     temporaryChatExpanded,
     shouldRenderRightPanel,
