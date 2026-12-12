@@ -105,6 +105,7 @@ test('loads the default-disabled runtime setting and applies explicit changes', 
   assert.equal(descriptor?.page, 'connections')
   assert.equal(descriptor?.experimental, true)
   assert.equal(descriptor?.module, 'plugins/wework-ui-transcript-sync-settings.js')
+  assert.ok(!registrations.some(entry => entry.options.name === 'wework.sidebar.navigation'))
 
   const { store } = descriptor
   const snapshots = []

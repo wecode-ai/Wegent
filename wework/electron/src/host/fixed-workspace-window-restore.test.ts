@@ -53,6 +53,12 @@ describe('fixedWorkspaceWindowDescriptors', () => {
             windowLabel: 'workspace-research',
           },
           {
+            id: 'history',
+            kind: 'auxiliary',
+            contentRoute: '/portable-history?from=sidebar',
+            windowLabel: 'workspace-history',
+          },
+          {
             id: 'main-task',
             kind: 'task',
             title: 'Tasks',
