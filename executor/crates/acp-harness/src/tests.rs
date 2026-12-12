@@ -18,6 +18,8 @@ expect '"method":"initialize"'
 if [ "$1" = "resume" ]; then
     echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}},"mcpCapabilities":{"http":true}}}}'
     expect '"method":"session/resume"'
+elif [ "$1" = "live" ]; then
+    echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"mcpCapabilities":{"http":true}}}}'
 else
     echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}'
     if [ "$1" = "load" ]; then
@@ -111,6 +113,28 @@ fn standalone_stdio_mcp_keeps_its_transport_and_is_excluded_from_protected_openc
             ))
         ));
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_session_requires_the_same_mcp_grants() {
+    let mut launch = launch("live");
+    launch.add_http_mcp_server(
+        "tools",
+        "http://localhost/tools".into(),
+        BTreeMap::from([("X-Context".into(), "original".into())]),
+    );
+    let session = AcpSession::launch(&launch, None).await.unwrap();
+    assert!(!session.can_resume());
+    assert!(session.can_reuse_for(&launch));
+    let ConfiguredMcpServer::Http { headers, .. } = &mut Arc::make_mut(&mut launch.mcp_servers)[0]
+    else {
+        unreachable!()
+    };
+    headers.insert("X-Context".into(), "changed".into());
+    assert!(!session.can_reuse_for(&launch));
+    Arc::make_mut(&mut launch.mcp_servers).clear();
+    assert!(!session.can_reuse_for(&launch));
 }
 
 #[cfg(unix)]

@@ -165,7 +165,7 @@ pub(crate) struct SpaceMcpRequestContext {
     managed_manager: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) enum WeworkMcpSurface {
     #[default]
     ProjectSpace,
@@ -192,40 +192,63 @@ pub(crate) struct SpaceMcpClientConfig {
     pub(crate) auto_approve: bool,
 }
 
+// Only identical authority may reuse a transport handle. Never log these keys.
+#[derive(Hash, PartialEq, Eq)]
+pub(super) enum ContextAuthority {
+    Unbound {
+        surface: WeworkMcpSurface,
+        backend: Option<String>,
+        token: Option<String>,
+        principal: Option<String>,
+        origin: Option<Value>,
+        device: Option<String>,
+        store: Option<String>,
+        catalog_task: Option<String>,
+    },
+    Conversation {
+        device: String,
+        task: String,
+        backend: Option<String>,
+        token: Option<String>,
+        runtime_token: Option<String>,
+        origin: Option<Value>,
+    },
+}
+
 impl SpaceMcpRequestContext {
-    pub(super) fn shares_unbound_authority(&self, other: &Self) -> bool {
-        matches!(
-            self.surface,
-            WeworkMcpSurface::ProjectSpace | WeworkMcpSurface::Notifications
-        ) && self.surface == other.surface
-            && self.grant.is_none()
-            && other.grant.is_none()
-            && self.backend_url == other.backend_url
-            && self.auth_token == other.auth_token
-            && self.principal_id == other.principal_id
-            && self.local_comment_origin == other.local_comment_origin
-            && self.current_device_id == other.current_device_id
-            && self.bound_project_store == other.bound_project_store
-            && self
+    pub(super) fn reuse_authority(&self, conversation: bool) -> Option<ContextAuthority> {
+        if conversation {
+            let control = self.control.as_ref()?;
+            return Some(ContextAuthority::Conversation {
+                device: control.device_id.clone(),
+                task: control.task_id.clone(),
+                backend: control.request.backend_url.clone(),
+                token: control.request.auth_token.clone(),
+                runtime_token: control.request.runtime_auth_token.clone(),
+                origin: control.request.extra.get("origin").cloned(),
+            });
+        }
+        if self.grant.is_some()
+            || !matches!(
+                self.surface,
+                WeworkMcpSurface::ProjectSpace | WeworkMcpSurface::Notifications
+            )
+        {
+            return None;
+        }
+        Some(ContextAuthority::Unbound {
+            surface: self.surface,
+            backend: self.backend_url.clone(),
+            token: self.auth_token.clone(),
+            principal: self.principal_id.clone(),
+            origin: self.local_comment_origin.clone(),
+            device: self.current_device_id.clone(),
+            store: self.bound_project_store.clone(),
+            catalog_task: self
                 .personal_project_catalog
                 .as_ref()
-                .map(|source| &source.task_id)
-                == other
-                    .personal_project_catalog
-                    .as_ref()
-                    .map(|source| &source.task_id)
-    }
-
-    pub(super) fn shares_control_conversation(&self, other: &Self) -> bool {
-        let (Some(current), Some(next)) = (&self.control, &other.control) else {
-            return false;
-        };
-        current.device_id == next.device_id
-            && current.task_id == next.task_id
-            && current.request.backend_url == next.request.backend_url
-            && current.request.auth_token == next.request.auth_token
-            && current.request.runtime_auth_token == next.request.runtime_auth_token
-            && current.request.extra.get("origin") == next.request.extra.get("origin")
+                .map(|source| source.task_id.clone()),
+        })
     }
 
     pub(crate) fn new(

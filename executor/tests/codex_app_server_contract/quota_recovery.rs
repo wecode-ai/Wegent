@@ -105,6 +105,12 @@ fn quota_goal_read_obeys_the_isolated_rpc_timeout() {
             .unwrap_err();
         assert!(error.contains("thread/goal/get"), "{error}");
         assert!(error.contains("timed out"), "{error}");
+        assert_eq!(
+            fs::read_to_string(binary.with_extension("events"))
+                .unwrap()
+                .trim(),
+            "goal-read"
+        );
     });
 }
 

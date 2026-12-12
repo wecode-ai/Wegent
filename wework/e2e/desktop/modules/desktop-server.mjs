@@ -1,3 +1,4 @@
+import { serveBrowserFixture } from './desktop-tool-checks.mjs'
 import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
@@ -1581,6 +1582,7 @@ class DesktopE2EServer {
         }
       }
       if (await this.desktopScenario?.handleHttp?.(request, response, url)) return
+      if (this.scenario === 'browser_inspect' && serveBrowserFixture(request, response, url)) return
     } catch (error) {
       if (scenarioModelRequest) this.modelRequests.push(scenarioModelRequest)
       console.error(

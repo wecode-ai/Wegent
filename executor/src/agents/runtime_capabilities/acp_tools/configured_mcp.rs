@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// Bind only the currently authorized Bot. Platform MCP endpoints have their own grants.
-pub(super) fn bind(request: &ExecutionRequest, launch: &mut Launch) -> Result<bool, String> {
+pub(crate) fn bind_bot(request: &ExecutionRequest, launch: &mut Launch) -> Result<bool, String> {
     let Some(bot) = request.bot.get(0) else {
         return Ok(false);
     };
@@ -67,6 +67,11 @@ pub(super) fn bind(request: &ExecutionRequest, launch: &mut Launch) -> Result<bo
     Ok(attached)
 }
 
+pub(super) fn bind_global(launch: &mut Launch, name: String, raw: Value) -> Result<(), String> {
+    validate_grant(&name, &raw)?;
+    bind_transport(launch, name, raw)
+}
+
 fn validate_grant(name: &str, raw: &Value) -> Result<(), String> {
     if name.is_empty()
         || !name
@@ -78,7 +83,7 @@ fn validate_grant(name: &str, raw: &Value) -> Result<(), String> {
                 | STAND_IN_MCP_SERVER_NAME
                 | NOTIFICATIONS_MCP_SERVER_NAME
                 | crate::workbench_control::SERVER_NAME
-                | super::protected::COMMAND_SERVER
+                | super::COMMAND_SERVER
         )
     {
         return Err("The ACP Team contains an invalid or reserved MCP service name".into());
@@ -164,11 +169,7 @@ fn bind_transport(launch: &mut Launch, name: String, mut raw: Value) -> Result<(
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("Invalid ACP MCP URL for {name}"));
         }
-        let headers = string_map(
-            raw.get("headers")
-                .filter(|value| !value.is_null())
-                .or_else(|| raw.get("http_headers")),
-        )?;
+        let headers = string_map(raw.get("http_headers").or_else(|| raw.get("headers")))?;
         launch.add_http_mcp_server(name, url.into(), headers);
     }
     Ok(())
@@ -204,7 +205,7 @@ mod tests {
         for reserved in [
             SPACE_MCP_SERVER_NAME,
             STAND_IN_MCP_SERVER_NAME,
-            super::super::protected::COMMAND_SERVER,
+            super::super::COMMAND_SERVER,
         ] {
             assert!(validate_grant(reserved, &json!({"command":"example"})).is_err());
         }
