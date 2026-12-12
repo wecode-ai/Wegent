@@ -121,8 +121,10 @@ impl StandInPermissionAdmission {
                 role_attempt,
                 role_result,
             } => match owner.filter(|_| direct) {
-                Some(OwnerMessage::Direct | OwnerMessage::Interrupt) if !reply => OwnerTurn,
-                Some(OwnerMessage::Direct) => SavedTask,
+                Some(
+                    OwnerMessage::Direct | OwnerMessage::IssueWakeup | OwnerMessage::Interrupt,
+                ) if !reply => OwnerTurn,
+                Some(OwnerMessage::Direct | OwnerMessage::IssueWakeup) => SavedTask,
                 _ if role_attempt || role_result => SavedTask,
                 _ if direct && !turn.request.extra.contains_key("resource_event_keys") => {
                     control_target_scope

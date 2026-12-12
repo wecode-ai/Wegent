@@ -47,6 +47,7 @@ impl LocalChildReceipt {
 pub(super) struct RoleChildrenIndex<'a> {
     handler: &'a RuntimeWorkRpcHandler,
     user: i64,
+    is_busy: fn(&RuntimeWorkRpcHandler, &str) -> bool,
     requests: Option<Result<RequestsByRoot, TaskRuntimeError>>,
 }
 
@@ -55,7 +56,15 @@ impl<'a> RoleChildrenIndex<'a> {
         Self {
             handler,
             user,
+            is_busy: RuntimeWorkRpcHandler::is_busy_local_task,
             requests: None,
+        }
+    }
+
+    pub(super) fn for_history(handler: &'a RuntimeWorkRpcHandler, user: i64) -> Self {
+        Self {
+            is_busy: RuntimeWorkRpcHandler::is_busy_for_message_sequence,
+            ..Self::new(handler, user)
         }
     }
 
@@ -94,7 +103,7 @@ impl<'a> RoleChildrenIndex<'a> {
         // Queued continuations retain the preceding generation until admission.
         // Check scheduler ownership outside the store's role-child index lock.
         for (id, child) in &mut local {
-            if child.receipt.is_string() && self.handler.is_busy_local_task(id) {
+            if child.receipt.is_string() && (self.is_busy)(self.handler, id) {
                 child.receipt = Value::Null;
             }
         }
@@ -217,6 +226,7 @@ impl RuntimeWorkRpcHandler {
                     &task.local_task_id,
                     Some(child_id),
                     receipt_id,
+                    Some(metadata["attempt"].as_u64().unwrap_or(0)),
                 )
                 .is_ok_and(|updated| updated > 0)
         };
@@ -457,11 +467,22 @@ impl RuntimeWorkRpcHandler {
         link: &'a RuntimeTaskLink,
         allow_legacy_completion: bool,
     ) -> &'a str {
+        self.role_execution_status_with_busy(link, allow_legacy_completion, || {
+            self.is_busy_local_task(&link.local_task_id)
+        })
+    }
+
+    pub(super) fn role_execution_status_with_busy<'a>(
+        &self,
+        link: &'a RuntimeTaskLink,
+        allow_legacy_completion: bool,
+        is_busy: impl FnOnce() -> bool,
+    ) -> &'a str {
         if link.interaction_status.is_some() {
             return "waiting_for_user";
         }
         let recorded = &link.runtime_handle["standInResult"];
-        if self.is_busy_local_task(&link.local_task_id) {
+        if is_busy() {
             return "running";
         }
         let status = match recorded["status"].as_str() {
@@ -500,7 +521,8 @@ impl RuntimeWorkRpcHandler {
         user: i64,
     ) -> Result<Value, AppIpcError> {
         let id = &link.local_task_id;
-        let status = self.role_execution_status(link, false);
+        let status = self
+            .role_execution_status_with_busy(link, false, || self.is_busy_for_message_sequence(id));
         if !matches!(status, "done" | "failed" | "cancelled") {
             return Ok(json!({"taskId":id,"status":status}));
         }
@@ -513,7 +535,7 @@ impl RuntimeWorkRpcHandler {
             let transcript = self.transcript(json!({"taskId":id,"limit":24})).await?;
             conclusion = role_conclusion(&transcript, turn);
             // Reading native history can race a retry or cancellation on the target or its child.
-            if self.is_busy_local_task(id)
+            if self.is_busy_for_message_sequence(id)
                 || !self.local_task_link(id).is_some_and(|current| {
                     completion_generation(&current.runtime_handle) == recorded["generation"]
                         && current.runtime_handle["standInResult"] == *recorded

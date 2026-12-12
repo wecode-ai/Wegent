@@ -442,6 +442,91 @@ async fn prior_assignment_binding_blocks_new_cloud_role_executions() {
     server.abort();
 }
 
+#[tokio::test]
+async fn waiting_assignment_skips_revalidation_but_retains_failed_binding_recovery() {
+    let root = tempfile::tempdir().unwrap();
+    let handler = {
+        let _guard = crate::test_env::lock();
+        let _home = super::super::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            root.path().to_str().unwrap(),
+        );
+        RuntimeWorkRpcHandler::new("mac", "unused")
+    };
+    let configs = ["review", "docs"].map(|id| {
+        json!({"id":id,"userId":7,"projectId":"project","projectStore":"cloud","executionDeviceId":"mac","tags":["review"]})
+    });
+    let issue = json!({"id":"issue","assignee_user_id":7,"tags":["review"],
+        "human_task_binding":{"humanAssignmentId":"human","assignmentId":"event"}});
+    let task_id = handler.stand_in_task_id(&configs[0], &issue);
+    let queries = Arc::new(AtomicUsize::new(0));
+    let calls = queries.clone();
+    let returned_task = task_id.clone();
+    let router = Router::new().route(
+        "/api/v1/loop-items/issue/tasks",
+        get(move || {
+            let call = calls.fetch_add(1, Ordering::SeqCst);
+            let returned_task = returned_task.clone();
+            async move {
+                use axum::response::IntoResponse;
+                if call == 0 {
+                    axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    Json(
+                        json!([{"task_id":returned_task,"device_id":"mac","task_user_id":7,
+                        "stand_in_pending":true,"human_assignment_id":"new-human"}]),
+                    )
+                    .into_response()
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let gate = handler.task_send_gate("stand-in-issue:project:issue");
+    let guard = gate.lock().await;
+    let waiting = handler.start_cloud_stand_in_with_roles(&configs, &issue);
+    tokio::pin!(waiting);
+    assert!(futures_util::poll!(waiting.as_mut()).is_pending());
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: task_id.clone(),
+        status: "running".into(),
+        runtime_handle: json!({"origin":{"type":"issue_dispatch","initiatedBy":"stand_in","loopItemId":"issue",
+            "standInId":"review","userId":7,"projectStore":"cloud","cloudProjectId":"project","humanAssignmentId":"human"},
+            "standInIssueWakeups":["human"]}),
+        ..Default::default()
+    });
+    drop(guard);
+    // Reconcile the existing binding directly, without re-reading assignments.
+    // A failed recovery must retain the durable dispatch for the scheduler.
+    assert_eq!(waiting.await.unwrap_err().code, "cloud_request_failed");
+    assert_eq!(queries.load(Ordering::SeqCst), 1);
+    let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+    let pending = store.pending_stand_in_dispatches().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1["roleId"], "review");
+    assert_eq!(pending[0].1["errorCode"], "cloud_request_failed");
+    // Recovery of the old wakeup must not confirm a newer pending assignment.
+    handler
+        .start_cloud_assignment_attempt(&configs, &issue, true)
+        .await
+        .unwrap();
+    assert_eq!(queries.load(Ordering::SeqCst), 2);
+    assert_eq!(handler.local_task_links(true).len(), 1);
+    assert!(handler.stand_in_assignment_is_handled(
+        &configs[0],
+        &task_id,
+        &issue["human_task_binding"]
+    ));
+    server.abort();
+}
+
 #[test]
 fn assignment_tasks_are_owned_by_each_role_and_reuse_existing_execution_identity() {
     let root = tempfile::tempdir().unwrap();

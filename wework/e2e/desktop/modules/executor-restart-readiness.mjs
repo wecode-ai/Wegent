@@ -18,17 +18,34 @@ export async function currentExecutorPid(control) {
   return Number.isInteger(pid) && pid > 0 ? pid : null
 }
 
-function hasRestartedProtocol(logContent, pid) {
-  const spawn = [
-    ...logContent.matchAll(new RegExp(`\\[supervisor\\] spawned pid=${pid}\\b`, 'g')),
-  ].at(-1)
-  if (!spawn) return false
-  const processLog = logContent
-    .slice(spawn.index + spawn[0].length)
-    .split(/\[supervisor\] (?:exited|spawned)\b/)[0]
-  return /app IPC request started request_id=(\S+) method=executor\.protocol\.describe[\s\S]*?app IPC request finished request_id=\1 method=executor\.protocol\.describe[^\n]*ok=true/.test(
-    processLog
-  )
+async function hasRestartedProtocol(path, pid, restartRequestedAt) {
+  let later = ''
+  for (let rotation = 0; ; rotation++) {
+    const chunk = await readFile(rotation ? `${path}.${rotation}` : path, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (chunk === null) {
+      if (rotation === 0) continue // The supervisor may be renaming the active log.
+      return false
+    }
+    const marker = ` [supervisor] spawned pid=${pid} `
+    const spawn = chunk.lastIndexOf(marker)
+    if (spawn >= 0) {
+      const timestamp = chunk.slice(chunk.lastIndexOf('\n', spawn) + 1, spawn)
+      if (timestamp < restartRequestedAt) return false
+      const processLog = (chunk.slice(spawn + marker.length) + later).split(
+        /\[supervisor\] (?:exited|spawned)\b/,
+        1
+      )[0]
+      return /app IPC request started request_id=(\S+) method=executor\.protocol\.describe[\s\S]*?app IPC request finished request_id=\1 method=executor\.protocol\.describe[^\n]*ok=true/.test(
+        processLog
+      )
+    }
+    // Each retained file starts with a timestamp written by the supervisor.
+    if (chunk.length && chunk.slice(0, 24) < restartRequestedAt) return false
+    later = chunk + later
+  }
 }
 
 async function bridgeIsReady(control, origin, timeoutMs) {
@@ -50,18 +67,26 @@ export async function waitForRestartedExecutor({
   control,
   originalPid,
   executorLogPath,
-  logOffset,
+  restartRequestedAt,
   timeoutMs,
 }) {
   const startedAt = Date.now()
   const origin = await control.command('getLocationOrigin', 'body')
+  let negotiatedPid
   while (Date.now() - startedAt < timeoutMs) {
     const pid = await currentExecutorPid(control)
-    const logContent = (await readFile(executorLogPath, 'utf8')).slice(logOffset)
     if (
       pid &&
       pid !== originalPid &&
-      hasRestartedProtocol(logContent, pid) &&
+      pid !== negotiatedPid &&
+      (await hasRestartedProtocol(executorLogPath, pid, restartRequestedAt))
+    ) {
+      negotiatedPid = pid
+    }
+    if (
+      pid &&
+      pid !== originalPid &&
+      pid === negotiatedPid &&
       (await bridgeIsReady(control, origin, Math.max(1, timeoutMs - (Date.now() - startedAt))))
     ) {
       return pid

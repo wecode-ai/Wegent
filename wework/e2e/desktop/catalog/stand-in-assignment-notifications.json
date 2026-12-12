@@ -13,7 +13,7 @@
       "expected": 67164,
       "max": 100746
     },
-    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work."
+    "reason": "Observed in Wework E2E runs 46483107072 and 46487411607, including background work. The Issue delegation story shares one Issue across the local and existing remote Executor to cover prepared continuations, cancellation and concurrent activation. Keep observe mode until CI calibrates the additional relay and model requests."
   },
   "order": 48000,
   "scenario": "./scenarios/stand-in-assignment-suite.scenario.mjs",
@@ -23,6 +23,7 @@
     "wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs",
     "wework/e2e/desktop/scenarios/stand-in-issue-delegation.scenario.mjs",
     "wework/e2e/desktop/modules/issue-delegation-model.mjs",
+    "wework/e2e/desktop/modules/stand-in-issue-delegation-story.mjs",
     "wework/e2e/desktop/modules/stand-in-event-failure-isolation.mjs",
     "wework/e2e/desktop/modules/stand-in-native-subagent-resume.mjs",
     "wework/e2e/desktop/modules/stand-in-participating-issues.mjs",

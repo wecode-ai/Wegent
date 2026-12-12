@@ -215,12 +215,23 @@ impl RuntimeWorkRpcHandler {
             (completion.issue_recipient, completion.role_receipt)
         {
             if let Ok(store) = self.issue_store_pool.open(&self.task_store_path) {
+                let attempt = child_task_id.as_deref().and_then(|id| {
+                    self.store
+                        .read_task(id, |child| {
+                            stand_in_result_completion(child).and_then(|(status, completed)| {
+                                (stand_in_result_command(child, completed, status) == receipt)
+                                    .then(|| super::stand_in_role_delegation::role_attempt(child))
+                            })
+                        })
+                        .flatten()
+                });
                 let _ = store.mark_stand_in_role_result_consumed(
                     user,
                     &self.device_id,
                     &link.local_task_id,
                     child_task_id.as_deref(),
                     &receipt,
+                    attempt,
                 );
             }
         }

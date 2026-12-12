@@ -373,7 +373,10 @@ pub async fn owned_identity_ids<T: MysqlTransaction>(
         let Some(device) = device else {
             return Ok(vec![submitted.to_owned()]);
         };
-        return Ok(record_route_aliases(&device, submitted));
+        return Ok(record_route_aliases(
+            &device_identity_ids(&device),
+            submitted,
+        ));
     }
     let devices: Vec<DeviceKindRow> = transaction
         .fetch_all(KINDS_DEVICE_QUERY, (user_id,))
@@ -381,39 +384,68 @@ pub async fn owned_identity_ids<T: MysqlTransaction>(
     Ok(unambiguous_device_identity_ids(&devices, submitted))
 }
 
-/// `project_chat/service.py:1252-1262`'s identity resolution for a record
-/// route.
-///
-/// The chat projection resolves the owned device through
-/// `resolve_owned_device_alias` and uses `device_identity_ids(device)`; when
-/// the record row is missing the projection returns `None` before any
-/// streaming read. This is a different path from
-/// `runtime_device_identity_ids` ([`owned_identity_ids`]), which falls back to
-/// the submitted id for the execution helper and must not be merged with it.
-async fn project_runtime_identity_ids<T: MysqlTransaction>(
-    transaction: &mut T,
+/// Device identities for one chat projection. The App ownership check still
+/// runs after the execution phase, and a missing record stops chat projection.
+/// Chat uses canonical aliases; recovery includes the submitted transport ID.
+struct ChatProjectionDevices<'a> {
     user_id: i64,
-    record_id: i64,
-) -> MysqlResult<Option<Vec<String>>> {
-    // `resolve_owned_device_alias`: `query.filter_by(id=record_id).one_or_none()`
-    // plus the App filter (`device/identity.py:136`).
-    let sql = format!("{KINDS_DEVICE_QUERY} AND kinds.id = ?");
-    let row: Option<DeviceKindRow> = transaction
-        .fetch_optional(sql, (user_id, record_id))
-        .await?;
-    let Some(device) = row.filter(is_app_device) else {
-        return Ok(None);
-    };
-    Ok(Some(device_identity_ids(&device)))
+    submitted: &'a str,
+    chat_ids: Vec<String>,
+    owner_ids: Option<Vec<String>>,
+}
+
+impl<'a> ChatProjectionDevices<'a> {
+    async fn resolve(
+        transaction: &mut impl MysqlTransaction,
+        user_id: i64,
+        submitted: &'a str,
+    ) -> MysqlResult<Option<Self>> {
+        let (chat_ids, owner_ids) = if let Some(record_id) = record_id_from_route(submitted) {
+            let sql = format!("{KINDS_DEVICE_QUERY} AND kinds.id = ?");
+            let row: Option<DeviceKindRow> = transaction
+                .fetch_optional(sql, (user_id, record_id))
+                .await?;
+            let Some(device) = row.filter(is_app_device) else {
+                return Ok(None);
+            };
+            let aliases = device_identity_ids(&device);
+            let owner_ids = record_route_aliases(&aliases, submitted);
+            (aliases, Some(owner_ids))
+        } else {
+            (vec![submitted.to_owned()], None)
+        };
+        Ok(Some(Self {
+            user_id,
+            submitted,
+            chat_ids,
+            owner_ids,
+        }))
+    }
+
+    async fn owner_ids(
+        &mut self,
+        transaction: &mut impl MysqlTransaction,
+    ) -> MysqlResult<&[String]> {
+        // Legacy routes do not expand aliases for streaming. Resolve them only
+        // if recovery needs them, and share the result inside this chat phase.
+        if self.owner_ids.is_none() {
+            self.owner_ids =
+                Some(owned_identity_ids(transaction, self.user_id, self.submitted).await?);
+        }
+        Ok(self
+            .owner_ids
+            .as_deref()
+            .expect("resolved owner identities"))
+    }
 }
 
 /// `runtime_device_identity_ids`'s resolved branch:
 /// `list(dict.fromkeys([submitted, *device_identity_ids(device)]))`.
-fn record_route_aliases(device: &DeviceKindRow, submitted: &str) -> Vec<String> {
+fn record_route_aliases(device_ids: &[String], submitted: &str) -> Vec<String> {
     let mut aliases = vec![submitted.to_owned()];
-    for alias in device_identity_ids(device) {
-        if !aliases.contains(&alias) {
-            aliases.push(alias);
+    for alias in device_ids {
+        if !aliases.contains(alias) {
+            aliases.push(alias.clone());
         }
     }
     aliases
@@ -655,20 +687,9 @@ async fn project_runtime_event<T: MysqlTransaction>(
     accepted_terminal: bool,
     messages: &mut Vec<Message>,
 ) -> MysqlResult<Option<Projected>> {
-    // `project_runtime_event` expands aliases only for an App record route;
-    // every other transport identity queries the submitted id alone.
-    let device_ids = match record_id_from_route(device_id) {
-        Some(record_id) => {
-            match project_runtime_identity_ids(transaction, user_id, record_id).await? {
-                Some(ids) => ids,
-                // `project_runtime_event` returns `None` when the record route
-                // resolves no owned App device; it never falls back to the
-                // submitted id the way the execution helper does
-                // (`project_chat/service.py:1257-1259`).
-                None => return Ok(None),
-            }
-        }
-        None => vec![device_id.to_owned()],
+    let Some(mut devices) = ChatProjectionDevices::resolve(transaction, user_id, device_id).await?
+    else {
+        return Ok(None);
     };
     // `project_runtime_event`'s completed-activity restore runs before the
     // streaming read (`project_chat/service.py:1263-1385`); a discovered row
@@ -676,9 +697,7 @@ async fn project_runtime_event<T: MysqlTransaction>(
     if identity.event_name == "response.completed" {
         match activity::project_completed(
             transaction,
-            user_id,
-            device_id,
-            &device_ids,
+            &mut devices,
             &identity.runtime_task_id,
             identity,
             accepted_terminal,
@@ -690,8 +709,9 @@ async fn project_runtime_event<T: MysqlTransaction>(
         }
     }
     let candidate: Option<MysqlRow> = transaction
-        .fetch_optional(streaming_candidate_statement(device_ids.len()), {
-            let mut args = device_ids
+        .fetch_optional(streaming_candidate_statement(devices.chat_ids.len()), {
+            let mut args = devices
+                .chat_ids
                 .iter()
                 .cloned()
                 .map(StatementArg::Str)
@@ -710,10 +730,10 @@ async fn project_runtime_event<T: MysqlTransaction>(
         // (`:1384`, `:987`), so the device aliases are expanded for that owner
         // and the execution read carries the owner predicate — the recorded
         // `include_initial_manager` queries bind the owner and every alias.
-        let owner_ids = owned_identity_ids(transaction, user_id, device_id).await?;
+        let owner_ids = devices.owner_ids(transaction).await?;
         let fallback_execution = execution_for_runtime(
             transaction,
-            &owner_ids,
+            owner_ids,
             &identity.runtime_task_id,
             Some(user_id),
             true,
@@ -724,7 +744,7 @@ async fn project_runtime_event<T: MysqlTransaction>(
                 activity::open_runtime_activity(transaction, activities, &execution).await?
             && matches!(opened.status.as_str(), "pending" | "streaming")
             && opened.runtime_task_id == identity.runtime_task_id
-            && device_ids.contains(&opened.runtime_device_id)
+            && devices.chat_ids.contains(&opened.runtime_device_id)
         {
             candidate_id = Some(opened.id);
             messages.push(opened);
@@ -938,18 +958,23 @@ async fn project_in_transaction<T: MysqlTransaction>(
 ) -> MysqlResult<(Option<Projected>, lifecycle::Effects)> {
     let task_id = identity.runtime_task_id.clone();
     let event_name = identity.event_name.to_owned();
-    // `_project_chat_runtime_event_sync` resolves the execution itself before
-    // handing the event to `handle_runtime_event`.
-    let ids = owned_identity_ids(transaction, user_id, device_id).await?;
-    let execution = execution_for_runtime(
-        transaction,
-        &ids,
-        &task_id,
-        Some(user_id),
-        identity.cancels_initial_manager(),
-    )
-    .await?;
     let non_binding = non_binding_runtime_event(&event_name);
+    // Thread, Goal and turn metadata cannot advance the execution aggregate
+    // or acknowledge a human answer. Leave their chat recovery path intact.
+    let (ids, execution) = if non_binding {
+        (Vec::new(), None)
+    } else {
+        let ids = owned_identity_ids(transaction, user_id, device_id).await?;
+        let execution = execution_for_runtime(
+            transaction,
+            &ids,
+            &task_id,
+            Some(user_id),
+            identity.cancels_initial_manager(),
+        )
+        .await?;
+        (ids, execution)
+    };
     let previous_version = if non_binding {
         None
     } else {

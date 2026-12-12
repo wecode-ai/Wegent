@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 
 from app.core.security import create_access_token
 from app.models.cloud_project import CloudProject
@@ -16,6 +17,7 @@ from app.services.cloud_project_visibility import (
     project_membership_rows,
     project_participant_ids,
 )
+from app.services.cloud_projects.access import require_cloud_project_role
 from app.services.cloud_projects.responses import (
     list_project_responses,
     project_response,
@@ -337,6 +339,28 @@ def test_cp05_cp08_batch_sources_keep_role_precedence_and_rejected_grants(
         assert sources[user_id] == collaboration_permission_service.project_sources(
             test_db, project, user_id
         )
+    statements = []
+    project_id = project.id
+    test_db.expire(project, ["workspace_id"])
+    bind = test_db.get_bind()
+
+    def record(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        for user_id in (owner_id, member_id):
+            access = require_cloud_project_role(test_db, project_id, user_id)
+            assert access.project.id == project_id
+            assert access.project.workspace_id == workspace.id
+            assert access.sources == sources[user_id]
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    assert (
+        len(statements) == 2
+    ), "Each project access must read its role and sources together"
+    test_db.refresh(project)
+    assert project.workspace_id == workspace.id
     assert sources[owner_id][0]["role"] == "Maintainer"
     assert sources[member_id][-1] == {"type": "direct", "role": "Viewer"}
     rows = cloud_project_service.list_members(test_db, project.id, owner_id)
@@ -362,6 +386,11 @@ def test_cp05_cp08_batch_sources_keep_role_precedence_and_rejected_grants(
     )
     assert all(source["type"] != "direct" for source in sources[member_id])
     assert bool(sources[member_id]) == (membership_mode == "inherit")
+    decision = collaboration_permission_service.check(
+        test_db, member_id, "read", project_id
+    )
+    assert decision.sources == sources[member_id]
+    assert decision.allowed == bool(sources[member_id])
 
 
 def test_cp08_lower_direct_role_never_masks_space_administration(

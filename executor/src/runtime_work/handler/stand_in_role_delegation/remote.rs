@@ -145,6 +145,7 @@ impl RuntimeWorkRpcHandler {
             if !self.local_task_link(source).is_some_and(|link| {
                 owned_role_task(&link, user, &self.device_id)
                     && !matches!(link.status.as_str(), "archived" | "cancelled")
+                    && prepared_coordination_is_current(&link, &row)
             }) {
                 store
                     .record_stand_in_role_route_failure(
@@ -470,6 +471,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"verified":true}));
         }
         if !settings["lifecycle"]["status"].is_null()
+            || !prepared_coordination_is_current(&actor, &request)
             || (intent["dependsOn"].is_array() && !request["dependencyEvidence"].is_array())
             || (intent["followupRequestId"].is_string() && payload["resumeExistingTask"] != true)
         {
@@ -486,7 +488,7 @@ impl RuntimeWorkRpcHandler {
         if issue_delegation {
             // Descendants verify the provenance of a historical route. For
             // same-device work, that ancestor route is not a new dispatch.
-            let (_, allowed) = self
+            let (issue, allowed) = self
                 .validate_issue_task_source(
                     &store,
                     &actor,
@@ -496,6 +498,10 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await
                 .map_err(|error| log_denial("issue_context", error))?;
+            if request["preparedCoordination"].is_object() {
+                validate_coordination_assignment(&actor, &issue)
+                    .map_err(|error| log_denial("issue_context", error))?;
+            }
             if require_cross_device && !allowed {
                 return Ok(json!({"verified":false,"issueChannelCrossDeviceAllowed":false}));
             }
@@ -609,6 +615,7 @@ impl RuntimeWorkRpcHandler {
                     .is_some_and(|current| {
                         current["attempt"].as_u64().unwrap_or(0) == attempt
                             && current["cancelGroup"] != true
+                            && current["preparedCoordination"] == request["preparedCoordination"]
                             && (primary
                                 || current["dependencyEvidence"] == request["dependencyEvidence"])
                     })

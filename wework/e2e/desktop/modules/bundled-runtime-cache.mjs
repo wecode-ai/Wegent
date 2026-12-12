@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, realpath, stat, symlink, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { extractRuntimeArchive } from '../../../scripts/lib/extract-runtime-archive.mjs'
 import { hashReleaseAsset } from '../../../scripts/lib/portable-desktop-release.mjs'
 
@@ -25,6 +25,14 @@ async function bundledRuntimes(resourcesRoot) {
 export async function bundledRuntimeCacheKey(resourcesRoot) {
   const runtimes = await bundledRuntimes(resourcesRoot)
   return createHash('sha256').update(JSON.stringify(runtimes)).digest('hex')
+}
+
+export function prepareSharedHarnessRuntime(appBinary, parentDirectory) {
+  const resources = resolve(
+    dirname(appBinary),
+    ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources'])
+  )
+  return prepareBundledRuntimeCache(resources, join(parentDirectory, 'harness-runtime'))
 }
 
 /** Install immutable, delivered runtime bytes before preparing mutable source state. */

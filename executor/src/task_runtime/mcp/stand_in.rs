@@ -492,7 +492,7 @@ fn scoped_tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
         tools.extend(super::stand_in_tasks::issue_follow_tools());
         if context.stand_in_role_delegation {
             tools.extend(super::stand_in_tasks::execution_tools());
-            tools.extend(super::stand_in_tasks::role_delegation_tools());
+            tools.extend(super::stand_in_tasks::issue_role_delegation_tools());
             tools.extend(
                 super::stand_in_tasks::read_tools()
                     .into_iter()
@@ -616,7 +616,7 @@ pub(super) async fn call(
     };
     if tools(context).iter().any(|tool| tool["name"] == name)
         && (name != "list_memory_forgetting_rules" || identity.memory_review)
-        && (name == "list_models"
+        && (matches!(name, "list_models" | "activate_prepared_role_task")
             || super::stand_in_tasks::tools()
                 .into_iter()
                 .chain(super::stand_in_tasks::schedule_tools())

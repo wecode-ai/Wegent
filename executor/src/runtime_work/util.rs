@@ -391,6 +391,14 @@ pub(crate) fn restore_origin(request: &mut ExecutionRequest, runtime_handle: &Va
     let Some(stored_origin) = runtime_origin(runtime_handle) else {
         return;
     };
+    if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(stored_origin) {
+        // An Issue continuation retains the original host-selected result recipient.
+        if let Some(report) = runtime_handle.pointer("/executionRequest/standInReportTo") {
+            request
+                .extra
+                .insert("standInReportTo".into(), report.clone());
+        }
+    }
     if matches!(
         stored_origin["type"].as_str(),
         Some("dingtalk_work" | "connection_work")
@@ -1409,6 +1417,28 @@ mod tests {
         assert_eq!(request.extra["origin"], origin);
         assert_eq!(cloud_project_id(&request), Some(json!("assigned-project")));
         assert_eq!(saved_execution_origin(&handle).0, Some(&origin));
+    }
+
+    #[test]
+    fn issue_followup_preserves_the_original_result_recipient() {
+        let mut request = ExecutionRequest::default();
+        request.extra.insert(
+            "standInReportTo".into(),
+            json!({"userId":8,"taskId":"other"}),
+        );
+        let mut handle = json!({"origin":{"type":"issue_dispatch","initiatedBy":"stand_in","publicConversation":true,"runtimeTaskId":"issue-chat","userId":7,"deviceId":"mac","standInId":"role","projectStore":"local","cloudProjectId":"project","loopItemId":"issue"},"executionRequest":{"standInReportTo":{"userId":7,"taskId":"role-chat","resolveIdentityConversation":true}}});
+        restore_origin(&mut request, &handle);
+        assert_eq!(
+            request.extra["standInReportTo"],
+            handle["executionRequest"]["standInReportTo"]
+        );
+        handle["executionRequest"]
+            .as_object_mut()
+            .unwrap()
+            .remove("standInReportTo");
+        request.extra.remove("standInReportTo");
+        restore_origin(&mut request, &handle);
+        assert!(!request.extra.contains_key("standInReportTo"));
     }
 
     #[test]

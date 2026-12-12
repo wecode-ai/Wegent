@@ -64,7 +64,7 @@ export function createParticipatingIssuesStory({ uiTimeoutMs, modelResponseTimeo
         return text ? JSON.parse(text) : null
       }
       const rpc = (method, args) => requestExecutor(control, method, args, uiTimeoutMs)
-      const user = await request('/users/me')
+      const user = cloud.user ?? (await request('/users/me'))
       const workspace = await request('/v1/workspaces', 'POST', { name: MARKER })
       const project = await request('/v1/cloud-projects', 'POST', {
         workspace_id: workspace.id,

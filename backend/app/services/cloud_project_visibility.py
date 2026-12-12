@@ -15,7 +15,7 @@ from sqlalchemy import (
     select,
     union_all,
 )
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Query, Session, with_expression
 from sqlalchemy.sql import Select
 from sqlalchemy.sql.selectable import CTE
 
@@ -117,7 +117,11 @@ def _inherited_project_grants(user_id: int, parents: CTE) -> Select:
 
 
 def project_access_query(
-    db: Session, user_id: int, project_id: int | str | None = None
+    db: Session,
+    user_id: int,
+    project_id: int | str | None = None,
+    *,
+    include_sources: bool = False,
 ) -> Query:
     """Creators and public visitors are never implicit administrators."""
     resource_id = int(project_id) if project_id is not None else None
@@ -157,17 +161,20 @@ def project_access_query(
         ),
         public.add_columns(literal(3).label("authority")),
     ).subquery()
-    priority = func.coalesce(
-        *(
-            func.min(case((grants.c.authority == authority, grants.c.priority)))
-            for authority in range(4)
+    priorities = [
+        func.min(case((grants.c.authority == authority, grants.c.priority)))
+        for authority in range(4)
+    ]
+    role_query = select(
+        grants.c.project_id, func.coalesce(*priorities).label("priority")
+    )
+    if include_sources:
+        admin, direct, inherited, _ = priorities
+        role_query = role_query.add_columns(
+            func.coalesce(admin, inherited).label("workspace_priority"),
+            direct.label("direct_priority"),
         )
-    )
-    roles = (
-        select(grants.c.project_id, priority.label("priority"))
-        .group_by(grants.c.project_id)
-        .subquery()
-    )
+    roles = role_query.group_by(grants.c.project_id).subquery()
     query = (
         db.query(CloudProject, roles.c.priority)
         .join(roles, CloudProject.id == roles.c.project_id)
@@ -184,6 +191,13 @@ def project_access_query(
     )
     if resource_id is not None and str(resource_id) == str(project_id):
         query = query.filter(CloudProject.id == str(resource_id))
+    if include_sources:
+        parent_id = with_expression(CloudProject.workspace_id, parents.c.workspace_id)
+        # A later ORM refresh has its own SELECT without this query's parent join.
+        parent_id.propagate_to_loaders = False
+        return query.options(parent_id).add_columns(
+            parents.c.workspace_id, roles.c.workspace_priority, roles.c.direct_priority
+        )
     return query
 
 

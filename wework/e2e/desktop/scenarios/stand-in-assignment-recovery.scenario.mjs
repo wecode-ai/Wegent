@@ -1,5 +1,6 @@
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
+import { assignmentFixtureOwner } from '../modules/stand-in-onboarding-fixture.mjs'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -186,8 +187,7 @@ export function createDesktopScenario({
     requiresCloudEnvironment: true,
     async prepareCloud(value) {
       cloud = value
-      await request('/admin/setup-complete', {})
-      user = await request('/users/me')
+      user = await assignmentFixtureOwner(cloud, uiTimeoutMs)
       const workspace = await request('/v1/workspaces', { name: 'Reassignment reproduction' })
       project = await request('/v1/cloud-projects', {
         workspace_id: workspace.id,

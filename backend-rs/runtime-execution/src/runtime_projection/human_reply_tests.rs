@@ -52,6 +52,67 @@ pub async fn verify(
             verify_case(mysql, activities, execution, newer, sequence, variant).await?;
         }
     }
+    verify_app_projection(mysql, activities).await?;
+    Ok(())
+}
+
+async fn verify_app_projection(
+    mysql: &brz_mysql::MysqlService,
+    activities: &impl crate::ProjectionActivities<brz_mysql::MysqlTransactionService>,
+) -> anyhow::Result<()> {
+    let alias = "projection-app-alias";
+    let message = "projection-app-stream";
+    let task = "projection-app-conversation";
+    let id = mysql.execute(
+        "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) VALUES (7,'Device',?,'default',?,true,NOW(),NOW())",
+        (alias, Json(json!({"spec":{"deviceType":"app","appDeviceId":alias}}))),
+    ).await?.last_insert_id;
+    let route = format!("app-record-{id}");
+    mysql.execute("INSERT INTO project_chat_messages(message_id,project_id,task_id,sender_type,sender_id,sender_name,message_type,content,metadata,runtime_device_id,runtime_task_id,status) VALUES (?,?,?,'agent','fixture-agent','Fixture agent','agent_chunk','Start',JSON_OBJECT(),?,?,'streaming')", (message, PROJECT, ISSUE, alias, task)).await?;
+    let payload = json!({"eventSeq":1,"data":{"delta":" update"}});
+    let identity = RuntimeIdentity {
+        event_name: "response.output_text.delta",
+        runtime_task_id: task.into(),
+        payload: &payload,
+    };
+    for (user, allowed) in [(7, true), (8, false)] {
+        let (projected, effects) = mysql
+            .with_transaction(async |tx| {
+                project_in_transaction(tx, activities, user, &route, &identity).await
+            })
+            .await?;
+        assert!(effects.matched.is_none());
+        assert_eq!(projected.is_some(), allowed);
+        if let Some(projected) = projected {
+            assert_eq!(projected.message["content"], " update");
+        }
+        let content: String = mysql
+            .fetch_one(
+                "SELECT content FROM project_chat_messages WHERE message_id=?",
+                (message,),
+            )
+            .await?;
+        assert_eq!(content, "Start update");
+    }
+    let completion = json!({"subtaskId":"missing-turn","eventSeq":2,"data":{"value":"Done"}});
+    let identity = RuntimeIdentity {
+        event_name: "response.completed",
+        runtime_task_id: "projection-app-unbound".into(),
+        payload: &completion,
+    };
+    let (projected, effects) = mysql
+        .with_transaction(async |tx| {
+            project_in_transaction(tx, activities, 7, &route, &identity).await
+        })
+        .await?;
+    assert!(projected.is_none() && effects.matched.is_none());
+    mysql
+        .execute(
+            "DELETE FROM project_chat_messages WHERE message_id=?",
+            (message,),
+        )
+        .await?;
+    mysql.execute("DELETE FROM kinds WHERE id=?", (id,)).await?;
     Ok(())
 }
 

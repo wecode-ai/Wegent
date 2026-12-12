@@ -7,6 +7,7 @@ use wegent_local_task_store::StandInProfileDraft;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
 pub(super) const EXPECTED: &str = "standInExpectedOwnerRequest";
+pub(super) const ISSUE_COORDINATION_COMMAND: &str = "standInIssueCoordinationCommand";
 
 fn owner_command_conversation_identity(origin: &Value) -> Option<String> {
     if origin["type"] != "stand_in_identity" {
@@ -76,6 +77,37 @@ fn native_resume_owner(link: &RuntimeTaskLink) -> Option<Value> {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn stamp_direct_issue_coordination(&self, request: &mut ExecutionRequest) {
+        if !super::automatic_turns::is_automatic_input(request)
+            && !request
+                .extra
+                .get("source")
+                .is_some_and(|source| source["source"] == "im")
+            && request.extra.get("issueFeedbackId").is_none()
+            && request
+                .extra
+                .get("resource_event_keys")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            && request
+                .extra
+                .get("origin")
+                .and_then(super::stand_in_role_delegation::issue_coordination_scope)
+                .is_some()
+        {
+            if let Some(command) = request
+                .extra
+                .get("runtime_command_id")
+                .filter(|command| command.is_string())
+                .cloned()
+            {
+                request
+                    .extra
+                    .insert(ISSUE_COORDINATION_COMMAND.into(), command);
+            }
+        }
+    }
+
     pub(super) fn current_stand_in_owner_request(&self, task: &str) -> Option<Value> {
         let link = self.local_task_link(task)?;
         let mut candidates = vec![
@@ -135,6 +167,7 @@ impl RuntimeWorkRpcHandler {
             .filter(|owner| !owner.is_null());
         request.extra.remove(OWNER);
         request.extra.remove(RESUME_MARKER);
+        request.extra.remove(ISSUE_COORDINATION_COMMAND);
         let native_completion = activity
             && request
                 .extra
@@ -148,6 +181,47 @@ impl RuntimeWorkRpcHandler {
             request.extra.remove("standInRoleResultRoot");
         }
         let origin = request.extra.get("origin").cloned().unwrap_or(Value::Null);
+        if crate::task_runtime::personal_stand_in::supports_issue_role_delegation(&origin)
+            && !activity
+            && direct_owner_input
+            && matches!(origin["trigger"].as_str(), Some("assignment" | "manual"))
+            && origin["triggerCommentId"]
+                .as_str()
+                .is_none_or(str::is_empty)
+            && super::stand_in_role_delegation::issue_coordination_scope(&origin).is_some()
+            && request.extra.get("issueFeedbackId").is_none()
+            && request
+                .extra
+                .get("resource_event_keys")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        {
+            let direct = !super::automatic_turns::is_automatic_input(request)
+                && !request
+                    .extra
+                    .get("source")
+                    .is_some_and(|source| source["source"] == "im");
+            if let Some(command) = request
+                .extra
+                .get("runtime_command_id")
+                .and_then(Value::as_str)
+            {
+                use sha2::{Digest, Sha256};
+                let assignment = format!(
+                    "stand-in-wake:{:x}",
+                    Sha256::digest(
+                        json!([task, origin["humanAssignmentId"]])
+                            .to_string()
+                            .as_bytes()
+                    )
+                );
+                if direct || command == assignment {
+                    request
+                        .extra
+                        .insert(ISSUE_COORDINATION_COMMAND.into(), json!(command));
+                }
+            }
+        }
         if origin["type"] != "stand_in_identity" {
             return Ok(());
         }

@@ -105,6 +105,27 @@ pub(super) fn role_delegation_tools() -> Vec<Value> {
     ]
 }
 
+pub(super) fn issue_role_delegation_tools() -> Vec<Value> {
+    let mut tools = role_delegation_tools();
+    for tool in &mut tools {
+        match tool["name"].as_str() {
+            Some("delegate_role_task") => {
+                tool["inputSchema"]["properties"]["prepareAfterTaskId"] = json!({
+                    "type":"string", "description":"In an authorized Issue dispatch or direct owner turn, reserve an exact continuation of taskId for a result from this direct specialist task in a different delegation group. The message is fixed now. The continuation waits for selection in the corresponding result turn. Omit dependsOn and repositories."
+                });
+            }
+            Some("list_role_tasks") => {
+                tool["inputSchema"]["properties"]["scope"]["enum"] =
+                    json!(["conversation", "prepared", null]);
+                tool["description"] = json!(format!("{} In a specialist result turn, scope=prepared lists only previously authorized continuations bound to this result's task and attempt.", tool["description"].as_str().unwrap_or_default()));
+            }
+            _ => {}
+        }
+    }
+    tools.push(json!({"name":"activate_prepared_role_task","description":"Select an already authorized Issue continuation using taskId and attempt from list_role_tasks with scope=prepared. The exact saved instruction runs at most once. A result cannot authorize another action. Use only when the saved action serves the original request.","inputSchema":{"type":"object","properties":{"taskId":{"type":"string"},"attempt":{"type":"integer","minimum":1}},"required":["taskId","attempt"],"additionalProperties":false},"annotations":{"readOnlyHint":false}}));
+    tools
+}
+
 fn read_source_refs_schema() -> Value {
     json!({"type":"array","maxItems":50,"description":"Exact required source references from get_profile. Omit for no source access. The host captures only this selection; wildcard scopes, later added sources and connection changes are never inherited.","items":{"type":"object","additionalProperties":false,"properties":{"providerId":{"type":"string"},"profile":{"type":"string"},"kind":{"type":"string"},"id":{"type":"string"}},"required":["providerId","profile","kind","id"]}})
 }

@@ -1,8 +1,8 @@
 //! Release a specialist only after its declared prerequisites finish successfully.
 use super::stand_in::settings_error;
 use super::stand_in_role_delegation::{
-    actor_role_directory, denied, owned_role_task, retryable_role_dispatch, role_attempt,
-    role_intent_matches_link, role_request_is_retry,
+    actor_role_directory, denied, owned_role_task, prepared_coordination_is_current,
+    retryable_role_dispatch, role_attempt, role_intent_matches_link, role_request_is_retry,
 };
 use super::stand_in_task_permissions::{
     inherited_task_permission_inputs_match, AssistantPermissionAuthority, InitialStandInPermissions,
@@ -528,6 +528,11 @@ impl RuntimeWorkRpcHandler {
         if !settings["lifecycle"]["status"].is_null() {
             return Ok(());
         }
+        if !prepared_coordination_is_current(&actor, &request) {
+            return store
+                .record_stand_in_role_route_failure(id, user, attempt, "permission_denied", false)
+                .map_err(settings_error);
+        }
         if intent["sourceRoute"].is_null() {
             if let Some(link) = self.local_task_link(id) {
                 let outcome =
@@ -624,6 +629,9 @@ impl RuntimeWorkRpcHandler {
         let attempt = request["attempt"].as_u64().unwrap_or(0);
         let intent = &request["intent"];
         let outcome = async {
+            if !prepared_coordination_is_current(actor, request) {
+                return Err(denied());
+            }
             let settings = settings?;
             self.validate_local_role_request_source(store, actor, &settings, intent, user)
                 .await?;

@@ -271,7 +271,7 @@ async function restartExecutorAfterRemovingCwd(
   })
   const originalPid = await currentExecutorPid(control)
   assert.ok(originalPid, 'The initial executor process was not running')
-  const logOffset = (await readFile(executorLogPath, 'utf8').catch(() => '')).length
+  const restartRequestedAt = new Date().toISOString()
 
   await rm(launchWorkingDirectory, { recursive: true })
   process.kill(originalPid, 'SIGTERM')
@@ -280,7 +280,7 @@ async function restartExecutorAfterRemovingCwd(
     control,
     originalPid,
     executorLogPath,
-    logOffset,
+    restartRequestedAt,
     timeoutMs,
   })
 }

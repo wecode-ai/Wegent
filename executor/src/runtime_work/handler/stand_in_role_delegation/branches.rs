@@ -3,6 +3,53 @@ use super::super::stand_in_role_results::RoleChildrenIndex;
 use super::*;
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn project_issue_role_history(
+        &self,
+        store: &LocalTaskStore,
+        user: i64,
+        page: &mut Value,
+        details: &[Value],
+    ) {
+        let roots = details
+            .iter()
+            .filter_map(|record| record["root"].as_str())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let mut children = RoleChildrenIndex::for_history(self, user);
+        let Some(tasks) = page["tasks"].as_array_mut() else {
+            return;
+        };
+        for (task, record) in tasks.iter_mut().zip(details) {
+            let intent = &record["intent"];
+            let mut status = remote_role_status(record);
+            let local = if status == "dispatched" {
+                task["taskId"]
+                    .as_str()
+                    .and_then(|id| self.accepted_local_role_branch(user, id, record))
+            } else {
+                None
+            };
+            if let Some(link) = local.as_ref() {
+                status = self.role_execution_status_with_busy(link, true, || {
+                    self.is_busy_for_message_sequence(&link.local_task_id)
+                });
+                if matches!(status, "done" | "cancelled")
+                    && children.has_unprocessed_children(link, |_| {
+                        store.role_completion_requests_for_roots(user, &self.device_id, &roots)
+                    })
+                {
+                    status = "running";
+                }
+            }
+            task["status"] = json!(status);
+            task["attempt"] = json!(record["attempt"].as_u64().unwrap_or(0));
+            task["deviceId"] = intent["targetDevice"].clone();
+            task["cancelled"] =
+                json!(record["cancelRequested"] == true || record["cancelGroup"] == true);
+        }
+    }
+
     pub(in crate::runtime_work::handler) fn stand_in_role_branches(
         &self,
         payload: &Value,
@@ -168,9 +215,25 @@ mod tests {
                 .unwrap()["items"][0]
                 .clone()
         };
+        let history = |handler: &RuntimeWorkRpcHandler| {
+            let (mut page, details) = store
+                .direct_role_request_details_page(user, "desktop", conversation, None)
+                .unwrap();
+            let details: Vec<Value> = details
+                .iter()
+                .map(|raw| serde_json::from_str(raw).unwrap())
+                .collect();
+            handler.project_issue_role_history(&store, user, &mut page, &details);
+            page["tasks"][0].clone()
+        };
         // A historical local completion may have no recorded outbox result.
         assert_eq!(row(&handler)["status"], "done");
         assert_eq!(row(&handler)["statusSource"], "local_execution");
+        let completed = history(&handler);
+        assert_eq!(completed["status"], "done");
+        assert_eq!(completed["attempt"], 0);
+        assert_eq!(completed["cancelled"], false);
+        assert!(completed.get("intent").is_none());
         // A legacy timestamp repair does not prove that an archived turn succeeded.
         handler.store.update_task("specialist", |link| {
             link.status = "archived".into();
@@ -217,6 +280,7 @@ mod tests {
         let waiting = row(&handler);
         assert_eq!(waiting["status"], "running");
         assert_eq!(waiting["waitingForChildren"], true);
+        assert_eq!(history(&handler)["status"], "running");
         handler.store.update_task("specialist", |link| {
             link.status = "failed".into();
             link.turn_status = Some("failed".into());

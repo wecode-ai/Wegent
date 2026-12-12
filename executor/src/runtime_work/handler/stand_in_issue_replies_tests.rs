@@ -119,6 +119,130 @@ fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, 
 }
 
 #[tokio::test]
+async fn prepared_issue_activation_reconciles_two_waiting_requests_after_worker_starts() {
+    let root = tempfile::tempdir().unwrap();
+    let (handler, store, mut origin, mut settings) = {
+        let _guard = crate::test_env::lock();
+        let _home = super::super::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            root.path().to_str().unwrap(),
+        );
+        paused_issue_fixture(root.path())
+    };
+    settings["roles"][0]["enabled"] = json!(true);
+    settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
+    let mut specialist = crate::test_env::stand_in_role("mac");
+    specialist["id"] = json!("tester");
+    specialist["name"] = json!("Tester");
+    specialist["enabled"] = json!(true);
+    settings["roles"].as_array_mut().unwrap().push(specialist);
+    store.save_personal_stand_in(7, "mac", settings).unwrap();
+    origin["deviceId"] = json!("mac");
+    origin["trigger"] = json!("assignment");
+    let issue = super::stand_in_task_permissions::issue_conversation_identity(&origin);
+    handler
+        .store
+        .bind_issue_conversation(&issue, "issue-chat")
+        .unwrap();
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: "https://example.invalid".into(),
+        auth_token: "fixture".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    });
+
+    let make_intent = |role: &str, batch: &str, device: &str, route: Value| {
+        json!({"roleId":role,"requestId":role,"sourceTaskId":"issue-chat","sourceDevice":"mac",
+            "sourceRoute":route,"targetDevice":device,"title":role,"message":"Initial work",
+            "roleDelegation":{"root":batch,"ancestors":["issue-chat"]},
+            "issueDelegationGrant":{"userId":7,"rootTaskId":"issue-chat","root":batch}})
+    };
+    let mut target = make_intent("tester", "test-root", "mac", Value::Null);
+    let trigger = make_intent("builder", "build-root", "remote", json!("mac"));
+    for (id, batch, intent, device) in [
+        ("test", "test-root", &target, "mac"),
+        ("build", "build-root", &trigger, "remote"),
+    ] {
+        store
+            .reserve_stand_in_role_request(id, 7, batch, intent, 16)
+            .unwrap();
+        store
+            .record_stand_in_role_task_address(id, 7, 0, device)
+            .unwrap();
+    }
+    handler.upsert_local_task(RuntimeTaskLink {
+        local_task_id: "test".into(),
+        thread_id: Some("test-thread".into()),
+        status: "done".into(),
+        completed_at: Some(1),
+        runtime_handle: json!({"origin":{"type":"stand_in_task","userId":7,"deviceId":"mac",
+            "standInId":"tester","sourceTaskId":"issue-chat","roleDelegation":target["roleDelegation"]},
+            "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}}}),
+        ..Default::default()
+    });
+    target["followupRequestId"] = json!("after-build");
+    target["message"] = json!("Run tests after the build");
+    target["preparedCoordination"] = json!({"scope":super::stand_in_role_delegation::issue_coordination_scope(&origin).unwrap(),
+        "triggerTaskId":"build","triggerRoot":"build-root","triggerAttempt":0});
+    store
+        .continue_stand_in_role_request("test", 7, "build-root", &target, Some(0))
+        .unwrap();
+    let receipt = "build-result";
+    assert!(store.stage_remote_stand_in_role_result("build", 7, 0,
+        &json!({"taskId":"build","attempt":0,"status":"done","resultId":receipt,"conclusion":"Build finished"})).unwrap());
+    handler.store.update_task("issue-chat", |link| {
+        link.runtime_handle = json!({"origin":origin,"executionRequest":{"user_id":7,
+            "runtime_command_id":receipt,"standInRoleResultTaskId":"build","standInRoleResultRoot":"build-root"}});
+    });
+    let request: ExecutionRequest =
+        serde_json::from_value(json!({"task_id":"issue-chat","origin":origin})).unwrap();
+    let identity = crate::task_runtime::mcp::stand_in_identity(&request).unwrap();
+    let args = json!({"taskId":"test","attempt":1});
+    let gate = handler.task_send_gate("stand-in-processing:7");
+    let guard = gate.lock().await;
+    // The local Issue and remote result are read synchronously before this gate.
+    // Poll both futures under the held gate to force the same pending snapshot.
+    let first = handler.role_delegation_operation(
+        &identity,
+        "activate_prepared_role_task",
+        &args,
+        Some(receipt),
+    );
+    let second = handler.role_delegation_operation(
+        &identity,
+        "activate_prepared_role_task",
+        &args,
+        Some(receipt),
+    );
+    tokio::pin!(first, second);
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    assert_eq!(
+        store.stand_in_role_request("test", 7).unwrap().unwrap()["pendingPreparedCoordination"]
+            ["baseAttempt"],
+        0
+    );
+    drop(guard);
+    let first = first.await.unwrap();
+    assert_eq!(first["alreadyAccepted"], false);
+    assert_eq!(first["attempt"], 1);
+    // The scheduler may have started the new native attempt before the replay.
+    handler.store.update_task("test", |link| {
+        link.status = "running".into();
+        link.completed_at = None;
+        link.runtime_handle["executionRequest"]["standInDelegation"]["attempt"] = json!(1);
+    });
+    let second = second.await.unwrap();
+    assert_eq!(second["alreadyAccepted"], true);
+    assert_eq!(second["attempt"], 1);
+    let row = store.stand_in_role_request("test", 7).unwrap().unwrap();
+    assert_eq!(row["attempt"], 1);
+    assert_eq!(row["intent"]["message"], "Run tests after the build");
+    assert_eq!(row["preparedCoordination"]["activatedReceipt"], receipt);
+    assert!(row["pendingPreparedCoordination"].is_null());
+}
+
+#[tokio::test]
 async fn remote_issue_admission_rechecks_policy_after_reading_account_permissions() {
     let root = tempfile::tempdir().unwrap();
     let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
