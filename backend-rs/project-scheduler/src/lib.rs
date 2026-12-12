@@ -3,7 +3,7 @@
 
 //! Claims due rules and incoming events, admits runs, then dispatches after commit.
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use brz_mysql::MysqlService;
 use serde_json::Value;
 use std::sync::Arc;
@@ -20,6 +20,25 @@ mod incoming_hooks;
 pub use due::{check, permits_scheduled_run};
 pub use events::AutomationEvent;
 pub use incoming::{pending, process};
+
+pub async fn dispatch_group(state: &Scheduler<'_>, run_id: &str) -> Result<()> {
+    let run = store::get(state.mysql, "automation_run", run_id)
+        .await?
+        .context("Automation run is unavailable")?;
+    let rule = store::get(state.mysql, "automation_rule", &run.parent_id)
+        .await?
+        .context("Automation rule is unavailable")?;
+    if rule.cloud_project_id != run.cloud_project_id {
+        bail!("Automation run and rule belong to different projects");
+    }
+    if rule.metadata.0["dispatch_target"]["kind"] != "collaboration_group" {
+        bail!("Automation target is not a collaboration group");
+    }
+    if !matches!(run.status.as_str(), "pending" | "queued") {
+        return Ok(());
+    }
+    dispatch::dispatch(state, &rule, &run).await
+}
 
 pub struct Scheduler<'a> {
     pub mysql: &'a MysqlService,

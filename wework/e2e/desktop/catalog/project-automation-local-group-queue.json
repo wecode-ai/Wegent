@@ -1,0 +1,19 @@
+{
+  "resourceBudget": {
+    "mode": "observe",
+    "mysqlStatements": { "expected": 1567, "max": 2400 },
+    "mysqlRowsExamined": { "expected": 1182, "max": 1800 },
+    "redisCommands": { "expected": 206, "max": 350 },
+    "reason": "Observed in two Rust handoff runs of the local group automation checkpoint."
+  },
+  "order": 59010,
+  "scenario": "./scenarios/project-automation-local-group-queue.scenario.mjs",
+  "scenarioOnly": true,
+  "ci": {
+    "core": {
+      "order": 52010,
+      "shard": 1,
+      "position": 3010
+    }
+  }
+}

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -110,6 +111,12 @@ class ProjectAutomationExecution:
         if run.status not in {"pending", "queued"}:
             return
         try:
+            dispatch_target = metadata(rule).get("dispatch_target")
+            if not isinstance(dispatch_target, dict):
+                raise RuntimeError("Automation dispatch target is unavailable")
+            if dispatch_target.get("kind") == "collaboration_group":
+                await self._dispatch_group_in_rust(str(run.id))
+                return
             if not permits_scheduled_run(
                 metadata(run), str(metadata(run).get("trigger") or run.source), utcnow()
             ):
@@ -135,9 +142,6 @@ class ProjectAutomationExecution:
                 )
                 run.metadata_json = run_metadata
             self._ensure_run_task(db, project=project, owner=owner, rule=rule, run=run)
-            dispatch_target = metadata(rule).get("dispatch_target")
-            if not isinstance(dispatch_target, dict):
-                raise RuntimeError("Automation dispatch target is unavailable")
             await self._dispatch_configured_target(
                 db,
                 owner=owner,
@@ -154,6 +158,17 @@ class ProjectAutomationExecution:
                 run.id,
             )
             self._fail_run(db, run_id=str(run.id), error=str(exc) or "Dispatch failed")
+
+    @staticmethod
+    async def _dispatch_group_in_rust(run_id: str) -> None:
+        base_url = settings.BACKEND_INTERNAL_URL.rstrip("/")
+        async with httpx.AsyncClient(timeout=60, trust_env=False) as client:
+            response = await client.post(
+                f"{base_url}/api/internal/project-automation/dispatch-group",
+                headers={"Authorization": f"Bearer {settings.INTERNAL_SERVICE_TOKEN}"},
+                json={"run_id": run_id},
+            )
+            response.raise_for_status()
 
     @staticmethod
     def _workflow_definition(
@@ -331,24 +346,6 @@ class ProjectAutomationExecution:
                 workflow_step=workflow_step,
                 context=context,
             )
-            return
-        if target_kind == "collaboration_group":
-            self._assign_non_robot_target(
-                db,
-                owner=owner,
-                rule=rule,
-                run=run,
-                assignee_type="group",
-                assignee_id=target_id,
-                workflow_step=None,
-                context=context,
-            )
-            execution = self._execution_for_run(db, str(run.id))
-            run.status = "queued" if execution else "succeeded"
-            if execution is None:
-                run.completed_at = utcnow()
-            run.version += 1
-            db.commit()
             return
         if target_kind != "agent":
             raise RuntimeError("The automatic-processing target is invalid")
