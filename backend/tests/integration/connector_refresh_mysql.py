@@ -6,6 +6,7 @@ import os
 import uuid
 from collections import Counter
 from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
 from math import ceil
 from time import perf_counter
 from urllib.parse import parse_qs
@@ -39,6 +40,7 @@ def seed_connection(
     access: str,
     refresh: str | None,
     registration_id: int | None = None,
+    expires_at: datetime | None = None,
 ):
     return connector_connection_service.save_oauth_connection(
         db,
@@ -49,7 +51,7 @@ def seed_connection(
         token_type="bearer",
         granted_scopes=["mcp.read"],
         external_account_name=None,
-        expires_at=None,
+        expires_at=expires_at,
         oauth_registration_id=registration_id,
     )
 
@@ -440,26 +442,43 @@ async def test_concurrent_refresh_query_budget(mysql_engine, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_client_clear_blocks_an_unexpired_mysql_grant(mysql_engine) -> None:
+@pytest.mark.parametrize("bound", [True, False])
+async def test_client_clear_blocks_an_unexpired_mysql_grant(
+    mysql_engine, bound: bool
+) -> None:
     from app.schemas.connector import ConnectorAppUpdate
     from app.services.connector_apps import connector_app_service
     from app.services.connector_oauth_registrations import save_registration
 
     with Session(mysql_engine) as db:
-        connector = app(db, 1, f"{SLUG}-clear")
-        registration = save_registration(
-            db,
-            connector,
-            "fixture",
-            {"client_id": "fixture", "resource": connector.mcp_url},
-        )
+        suffix = "bound" if bound else "legacy"
+        connector = app(db, 1, f"{SLUG}-clear-{suffix}")
+        registration_id = None
+        if bound:
+            registration_id = save_registration(
+                db,
+                connector,
+                "fixture",
+                {"client_id": "fixture", "resource": connector.mcp_url},
+            )["registration_id"]
+        else:
+            connector.row.json = {
+                **connector.row.json,
+                "spec": {
+                    **connector.row.json["spec"],
+                    "oauthClientEncrypted": "legacy-client-ciphertext",
+                },
+            }
+            db.commit()
         seed_connection(
             db,
             1,
             slug=connector.slug,
             access="A0",
             refresh="R0",
-            registration_id=registration["registration_id"],
+            registration_id=registration_id,
+            expires_at=datetime.now(timezone.utc).replace(tzinfo=None)
+            + timedelta(hours=1),
         )
         user = db.get(User, 1)
         config, _ = await ConnectorRuntimeService._server_config(db, connector, user)

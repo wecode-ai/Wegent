@@ -7,6 +7,85 @@ use crate::apps_installed::connection::ConnectorConnection;
 
 #[tokio::test]
 #[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
+async fn unbound_legacy_grant_is_access_only_until_expiry_or_revocation() {
+    let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
+    assert!(address.starts_with("127.0.0.1:"));
+    let (admin, mysql, name) = connect(&address).await;
+    let worker = mysql.clone();
+    let result = tokio::spawn(async move {
+        seed_current_grant(&worker).await;
+        worker.execute(
+            "INSERT INTO kinds (id, user_id, kind, name, namespace, json, created_at, updated_at) \
+             VALUES (9001, 0, 'ConnectorApp', ?, 'system', JSON_OBJECT('spec', \
+               JSON_OBJECT('authType', 'oauth2', 'mcpUrl', 'http://127.0.0.1:1', \
+                           'oauthClientEncrypted', 'legacy', 'toolLoadingMode', 'lazy')), NOW(), NOW())",
+            (SLUG,),
+        ).await.unwrap();
+        worker.execute(
+            "UPDATE kinds SET json = JSON_REMOVE(json, '$.spec.oauthRegistrationId') \
+             WHERE kind = 'ConnectorConnection'",
+            (),
+        ).await.unwrap();
+        let read_app = || async {
+            service::row_to_app(&db::find_connector_app(&worker, SLUG).await.unwrap().unwrap())
+        };
+        let app = read_app().await;
+        let apps = [app.clone()];
+        let (headers, _) = service::session_headers(&worker, &app, &user()).await.unwrap();
+        assert!(headers.iter().any(|(key, value)| {
+            key.eq_ignore_ascii_case("authorization") && value == "Bearer A0"
+        }));
+        let catalog = service::installed_apps(&worker, &apps, &user(), true).await.unwrap();
+        assert!(catalog.apps[0].callable);
+        assert!(service::available_app_ids(&worker, apps.iter(), USER_ID).await.unwrap().contains(&app.id));
+        assert!(crate::external_authorization::has_current_grant(&worker, &app, USER_ID).await.unwrap());
+        assert!(matches!(
+            refresh::refresh(&worker, &app, USER_ID).await,
+            Err(refresh::RefreshError::Unavailable)
+        ));
+
+        for (spec_change, expire_app) in [
+            ("'$.spec.expiresAt', '2020-01-01T00:00:00'", false),
+            ("'$.spec.expiresAt', CAST('null' AS JSON)", false),
+            ("'$.spec.oauthRegistrationId', '9002'", false),
+            ("'$.spec.status', 'expired'", false),
+            ("'$.spec.status', 'connected'", true),
+        ] {
+            worker.execute(
+                format!("UPDATE kinds SET json = JSON_SET(JSON_REMOVE(json, '$.spec.oauthRegistrationId'), \
+                    '$.spec.status', 'connected', '$.spec.expiresAt', '2035-01-01T00:00:00', {spec_change}) \
+                    WHERE kind = 'ConnectorConnection'"),
+                (),
+            ).await.unwrap();
+            if expire_app {
+                worker.execute(
+                    "UPDATE kinds SET json = JSON_SET(json, '$.spec.oauthClientEpoch', 'revoked') WHERE id = 9001",
+                    (),
+                ).await.unwrap();
+            }
+            // Runtime must check the current app even when the caller retained an older view.
+            assert!(matches!(
+                service::session_headers(&worker, &app, &user()).await,
+                Err(service::SessionError::AuthorizationRequired)
+            ));
+            if spec_change.starts_with("'$.spec.expiresAt'") {
+                let failure = super::super::refresh_endpoint::refresh_for(&worker, &user(), SLUG)
+                    .await
+                    .unwrap_err();
+                assert_eq!(failure.detail_message(), Some("Connector requires authorization"));
+            }
+            let catalog = service::installed_apps(&worker, &[read_app().await], &user(), true).await.unwrap();
+            assert_eq!(catalog.apps[0].connection.status, "expired");
+            assert!(!catalog.apps[0].callable);
+        }
+    })
+    .await;
+    disconnect(admin, mysql, &name).await;
+    result.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL; included by the existing Rust CI job"]
 async fn stale_binding_blocks_use_of_unexpired_grant_in_all_catalog_modes() {
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS").unwrap();
     assert!(address.starts_with("127.0.0.1:"));

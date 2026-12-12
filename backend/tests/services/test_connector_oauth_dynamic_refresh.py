@@ -17,6 +17,7 @@ from app.services import connector_oauth_registrations as registrations
 from app.services.connector_apps import connector_app_service
 from app.services.connector_connections import connector_connection_service
 from app.services.connector_oauth import ConnectorOAuthService
+from app.services.connector_runtime import ConnectorRuntimeService
 from shared.utils.crypto import encrypt_sensitive_data
 
 
@@ -134,6 +135,93 @@ async def test_dynamic_connection_refreshes_with_pkce_client_and_resource(
     assert renewed_again.oauth_registration_id == client["registration_id"]
     assert "oauthRefreshOwner" not in renewed_again.row.json["spec"]
     release.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        ("valid", "connected"),
+        ("expired", "expired"),
+        ("unknown_expiry", "expired"),
+        ("invalid_binding", "expired"),
+        ("revoked", "expired"),
+        ("client_cleared", "expired"),
+        ("disconnected", "disconnected"),
+    ],
+)
+async def test_legacy_access_matches_settings_and_never_exchanges_the_refresh_token(
+    test_db: Session,
+    test_user: User,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    expected: str,
+) -> None:
+    app = connector_app_service.create_app(
+        test_db,
+        ConnectorAppWrite(
+            slug="legacy-connector",
+            name="Legacy Connector",
+            mcp_url="https://legacy.example.test/mcp",
+            auth_type="oauth2",
+        ),
+        test_user,
+    )
+    app.row.json = {
+        **app.row.json,
+        "spec": {
+            **app.row.json["spec"],
+            "oauthClientEncrypted": encrypt_sensitive_data('{"client_id":"legacy"}'),
+        },
+    }
+    test_db.commit()
+    app = connector_app_service.get_app(test_db, app.id)
+    expires_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
+        hours=-1 if state == "expired" else 1
+    )
+    grant = connector_connection_service.save_oauth_connection(
+        test_db,
+        slug=app.slug,
+        user_id=test_user.id,
+        access_token="legacy-access",
+        refresh_token="legacy-refresh",
+        token_type="bearer",
+        granted_scopes=[],
+        external_account_name=None,
+        expires_at=None if state == "unknown_expiry" else expires_at,
+        oauth_registration_id=999_999 if state == "invalid_binding" else None,
+    )
+    assert grant is not None
+    if state == "revoked":
+        connector_connection_service.reject_credential_if_current(
+            test_db,
+            connection=grant,
+            expected_access_token_encrypted=grant.access_token_encrypted,
+        )
+    if state == "client_cleared":
+        app = connector_app_service.update_app(
+            test_db, app, ConnectorAppUpdate(clear_oauth_client=True)
+        )
+    if state == "disconnected":
+        connector_connection_service.disconnect(
+            test_db, slug=app.slug, user_id=test_user.id
+        )
+
+    exchange = AsyncMock()
+    monkeypatch.setattr(ConnectorOAuthService, "_exchange_refresh", exchange)
+    view = connector_app_service.user_responses(test_db, test_user, [app])[0]
+    assert view.connection.status == expected
+    assert not view.can_refresh
+    if expected == "connected":
+        config, _ = await ConnectorRuntimeService._server_config(
+            test_db, app, test_user
+        )
+        assert config["headers"]["Authorization"] == "Bearer legacy-access"
+    else:
+        with pytest.raises(HTTPException, match="requires authorization") as error:
+            await ConnectorRuntimeService._server_config(test_db, app, test_user)
+        assert error.value.status_code == 401
+    exchange.assert_not_awaited()
 
 
 @pytest.mark.asyncio
