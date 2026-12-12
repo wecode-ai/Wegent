@@ -51,6 +51,141 @@ fn converts_history_tools_and_results() {
 }
 
 #[test]
+fn converts_codex_reasoning_to_adaptive_thinking() {
+    let input = json!({
+        "model": "glm-5.3",
+        "instructions": "Be concise",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
+        "reasoning": {"effort": "high"},
+        "stream": true
+    });
+
+    let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+    assert_eq!(converted["thinking"], json!({"type": "adaptive"}));
+    assert_eq!(converted["output_config"], json!({"effort": "high"}));
+}
+
+#[test]
+fn maps_glm_reasoning_efforts() {
+    for (effort, expected) in [
+        ("low", "low"),
+        ("medium", "high"),
+        ("high", "high"),
+        ("xhigh", "max"),
+        ("max", "max"),
+    ] {
+        let input = json!({
+            "model": "glm-5.3",
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
+            "reasoning": {"effort": effort}
+        });
+        let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+        assert_eq!(
+            converted["output_config"]["effort"], expected,
+            "effort {effort}"
+        );
+    }
+}
+
+#[test]
+fn gates_adaptive_thinking_to_glm_5_3_and_newer() {
+    for model in ["glm-5.3", "provider-glm-5.4", "glm-5.10", "glm-6"] {
+        assert!(supports_glm_adaptive_thinking(model), "{model}");
+    }
+    for model in ["glm-5.2", "glm-4.5", "kimi-for-coding"] {
+        assert!(!supports_glm_adaptive_thinking(model), "{model}");
+    }
+}
+
+#[test]
+fn does_not_enable_adaptive_thinking_for_glm_5_2() {
+    let input = json!({
+        "model": "glm-5.2",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
+        "reasoning": {"effort": "high"}
+    });
+
+    let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+    assert!(converted.get("thinking").is_none());
+    assert!(converted.get("output_config").is_none());
+}
+
+#[test]
+fn omits_thinking_when_reasoning_is_disabled() {
+    let input = json!({
+        "model": "glm-5.3",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
+        "reasoning": {"effort": "none"}
+    });
+
+    let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+    assert!(converted.get("thinking").is_none());
+    assert!(converted.get("output_config").is_none());
+}
+
+#[test]
+fn replays_glm_reasoning_in_assistant_history() {
+    let input = json!({
+        "model": "glm-5.3",
+        "input": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plan"}]},
+            {"type": "custom_tool_call", "call_id": "call_1", "name": "apply_patch", "input": "patch"},
+            {"type": "custom_tool_call_output", "call_id": "call_1", "output": "Done"},
+            {"role": "user", "content": [{"type": "input_text", "text": "Next"}]}
+        ],
+        "reasoning": {"effort": "high"},
+        "tools": [{"type": "custom", "name": "apply_patch"}]
+    });
+
+    let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+    let assistant = &converted["messages"][0];
+    assert_eq!(assistant["content"][0]["type"], "thinking");
+    assert_eq!(assistant["content"][0]["thinking"], "Plan");
+    assert_eq!(assistant["content"][1]["type"], "tool_use");
+}
+
+#[test]
+fn does_not_replay_glm_reasoning_when_reasoning_is_disabled() {
+    let input = json!({
+        "model": "glm-5.3",
+        "input": [
+            {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Plan"}]},
+            {"type": "custom_tool_call", "call_id": "call_1", "name": "apply_patch", "input": "patch"},
+            {"type": "custom_tool_call_output", "call_id": "call_1", "output": "Done"}
+        ],
+        "reasoning": {"effort": "none"},
+        "tools": [{"type": "custom", "name": "apply_patch"}]
+    });
+
+    let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+    let assistant = &converted["messages"][0];
+    assert_eq!(assistant["content"][0]["type"], "tool_use");
+}
+
+#[test]
+fn adds_code_mode_output_notice_to_anthropic_tool_result() {
+    let input = json!({
+        "model": "glm-5.3",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "await tools.apply_patch(patch);"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\n"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_anthropic(&input).expect("request should convert");
+    let content = converted["messages"][1]["content"]
+        .as_array()
+        .and_then(|blocks| blocks.first())
+        .and_then(|block| block.get("content"))
+        .and_then(Value::as_str)
+        .expect("tool result content");
+    assert!(content.contains("Wework Code Mode notice"));
+}
+
+#[test]
 fn converts_tool_output_images_to_anthropic_image_blocks() {
     let input = json!({
         "model": "kimi-k3",

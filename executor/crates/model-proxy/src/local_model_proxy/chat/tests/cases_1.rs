@@ -45,6 +45,148 @@ fn converts_responses_request_with_history_and_custom_tool() {
 }
 
 #[test]
+fn exec_tool_description_requires_text_output() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "Run it"}]}],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}],
+        "stream": true
+    });
+
+    let (converted, context) = responses_to_chat(&input).expect("request should convert");
+    assert!(context.is_custom("exec"));
+    let description = converted["tools"][0]["function"]["description"]
+        .as_str()
+        .expect("exec description");
+    assert!(description.starts_with("Critical Code Mode output contract:"));
+    assert!(description.contains("Nested tool results are NOT returned to you automatically"));
+    assert!(description.contains("call text(...) with textual or structured results"));
+    assert!(description.contains("do not repeat the command"));
+    assert!(description.contains("Original tool definition:"));
+}
+
+#[test]
+fn adds_code_mode_output_notice_when_exec_has_no_output() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "await tools.apply_patch(patch);"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\n"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let content = converted["messages"][1]["content"]
+        .as_str()
+        .expect("tool output");
+    assert!(content.contains("Wework Code Mode notice"));
+    assert!(content.contains("call text(...) with it"));
+}
+
+#[test]
+fn does_not_add_code_mode_output_notice_when_exec_has_output() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "text('done')"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\ndone\n"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let content = converted["messages"][1]["content"]
+        .as_str()
+        .expect("tool output");
+    assert!(!content.contains("Wework Code Mode notice"));
+}
+
+#[test]
+fn does_not_add_code_mode_output_notice_when_notify_emitted_output() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "notify('done');"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec", "output": "done"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\n"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let outputs = converted["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0]["content"], "done");
+    assert!(!outputs[1]["content"]
+        .as_str()
+        .expect("tool output")
+        .contains("Wework Code Mode notice"));
+}
+
+#[test]
+fn adds_code_mode_output_notice_for_reused_call_id_without_output() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "text('done')"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec", "output": "done"},
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "await tools.apply_patch(patch);"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\n"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let outputs = converted["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs[0]["content"], "done");
+    assert!(outputs[1]["content"]
+        .as_str()
+        .expect("tool output")
+        .contains("Wework Code Mode notice"));
+}
+
+#[test]
+fn ignores_code_mode_output_that_ends_with_output_label() {
+    let input = json!({
+        "model": "kimi-for-coding",
+        "input": [
+            {"type": "custom_tool_call", "call_id": "call_exec", "name": "exec",
+             "input": "text('command wrote Output:')"},
+            {"type": "custom_tool_call_output", "call_id": "call_exec",
+             "output": "Script completed\nWall time 0.0 seconds\nOutput:\ncommand wrote Output:"}
+        ],
+        "tools": [{"type": "custom", "name": "exec", "description": "Run JavaScript"}]
+    });
+
+    let (converted, _) = responses_to_chat(&input).expect("request should convert");
+    let content = converted["messages"][1]["content"]
+        .as_str()
+        .expect("tool output");
+    assert!(!content.contains("Wework Code Mode notice"));
+}
+
+#[test]
 fn explains_apply_patch_hunk_failures_and_requests_a_retry() {
     let input = json!({
         "model": "kimi-for-coding",

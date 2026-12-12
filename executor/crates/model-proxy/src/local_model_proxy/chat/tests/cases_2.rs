@@ -207,5 +207,8 @@ fn lite_namespaced_custom_exec_preserves_raw_input_in_all_adapters() {
         anthropic["tools"][0]["input_schema"]["required"],
         json!(["input"])
     );
+    assert!(anthropic["tools"][0]["description"]
+        .as_str()
+        .is_some_and(|description| description.contains("Critical Code Mode output contract:")));
     assert!(anthropic["messages"].to_string().contains("中文"));
 }

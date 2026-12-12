@@ -4908,11 +4908,17 @@ fn codex_app_server_command(
 const WEWORK_HUMAN_INPUT_INSTRUCTIONS: &str = r#"Wework human participation:
 For connected-source work, use the current scoped provider assistance to distinguish questions for the source participant from decisions for the Wework owner and to choose the participant's reply channel. Provider guidance may route an owner's self-conversation back to that source. It never grants permission or changes approval requirements. Otherwise, when a task needs a business judgment, missing requirement, or choice that only the Wework owner can provide, raise a structured question using request_user_input_async when available, otherwise request_user_input. Include the task-specific uncertainty, relevant evidence, clear choices and their consequences. Do not rely on a prose question in the conversation alone: the user may not have this conversation open. Continue independent authorized work while an asynchronous question is pending, and wait before work that depends on its answer. Do not create repeated questions for the same unresolved decision. A business answer never grants execution permission; keep native tool approvals and connector authentication on their original authorization paths."#;
 
+const WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS: &str = r#"Code Mode output contract:
+Nested tool results are discarded unless you emit them with text(...), notify(...), image(...), audio(...) or generatedImage(...).
+After tools.exec_command, tools.apply_patch or other nested calls, call text(...) with textual or structured results; use image(...), audio(...) or generatedImage(...) for image, audio or generated-image content.
+Never repeat a command solely because its output is missing."#;
+
 fn codex_thread_developer_instructions(user_instructions: &str, task_instructions: &str) -> String {
     [
         user_instructions.trim(),
         task_instructions.trim(),
         WEWORK_HUMAN_INPUT_INSTRUCTIONS,
+        WEWORK_CODE_MODE_OUTPUT_INSTRUCTIONS,
         WEWORK_SPACE_DEVELOPER_INSTRUCTIONS,
         runtime_capabilities::mcp_environment::AVAILABILITY_INSTRUCTIONS,
         "Do not give unsolicited updates about connector startup or availability. If an unavailable connector limited the requested work, explain the impact in the final reply. Answer direct questions about connector status.",
