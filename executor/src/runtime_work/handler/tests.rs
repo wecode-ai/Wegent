@@ -6218,7 +6218,7 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
         .commit_native_restore(task("replacement"), Some(&original))
         .unwrap();
     assert_eq!(restored.thread_id.as_deref(), Some("replacement"));
-    assert!(store.finish_archived_task_deletion(&original).is_none());
+    assert!(store.finish_archived_task_deletion(&original).is_err());
     assert!(store
         .commit_native_restore(task("stale"), Some(&original))
         .is_err());
@@ -6226,7 +6226,7 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
     assert!(store
         .commit_native_restore(task("deleted"), Some(&restored))
         .is_err());
-    assert!(store.finish_archived_task_deletion(&restored).is_some());
+    store.finish_archived_task_deletion(&restored).unwrap();
     assert!(store
         .commit_native_restore(task("recreated"), None)
         .is_err());

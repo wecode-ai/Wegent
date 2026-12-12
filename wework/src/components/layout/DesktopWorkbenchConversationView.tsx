@@ -54,6 +54,7 @@ import type { RuntimeTaskAddress } from '@/types/api'
 
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { useRuntimeTaskOwnerKey } from '@/features/workbench/useRuntimeTaskOwnerKey'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
 
 const PendingInteractionView = memo(function PendingInteractionView({
@@ -260,8 +261,9 @@ function DesktopWorkbenchConversationSurface({
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
+  const forkOwnerKey = useRuntimeTaskOwnerKey(currentRuntimeTask, devices)
   const { forkTurn, forkRecoveryDialog, forkRecoveryNotice } = useRuntimeTaskTurnFork({
-    scopeKey: paneSession.scopeKey,
+    scopeKey: forkOwnerKey ?? paneSession.scopeKey,
     enabled: paneActive && paneVisible && workbenchVisible && !issueExecutionReadOnly,
     forkCurrentRuntimeTask: model.forkCurrentRuntimeTask,
     onError: error =>

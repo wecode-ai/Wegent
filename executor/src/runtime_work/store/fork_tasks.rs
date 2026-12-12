@@ -159,16 +159,74 @@ fn archived_fork_cleanup_target<'a>(
     })
 }
 
-fn has_archived_fork_deletion_marker(index: &RuntimeWorkIndex, current: &RuntimeTaskLink) -> bool {
-    let now = current_time_ms();
-    index.has_current_tombstone(&current.local_task_id, now)
-        || current
-            .thread_id
-            .as_deref()
-            .is_some_and(|child| index.has_current_tombstone(child, now))
+fn archived_cleanup_target<'a>(
+    index: &'a RuntimeWorkIndex,
+    original: &RuntimeTaskLink,
+) -> io::Result<Option<&'a RuntimeTaskLink>> {
+    match index.tasks.get(&original.local_task_id) {
+        Some(current)
+            if current.thread_id == original.thread_id
+                && current.status == original.status
+                && current.snapshot_revision == original.snapshot_revision
+                && current.parent == original.parent =>
+        {
+            Ok(Some(current))
+        }
+        None => Ok(None),
+        Some(_) => Err(io::Error::other(ForkIdentityConflict(
+            "Archived task changed before cleanup could finish",
+        ))),
+    }
 }
 
 impl RuntimeWorkStore {
+    pub(in crate::runtime_work) fn lock_fork_deletion_journal(path: &Path) -> io::Result<fs::File> {
+        // The journal must remain writable when the index writer fails.
+        persistence::lock_index_writer(path)
+    }
+
+    pub(in crate::runtime_work) fn archived_fork_deletion_target_matches(
+        &self,
+        task_id: &str,
+        child_id: &str,
+        parent: &Value,
+        revision: Option<&str>,
+    ) -> io::Result<bool> {
+        let matches = |thread: Option<&str>,
+                       archived: bool,
+                       saved_parent: Option<&Value>,
+                       saved_revision: Option<&str>| {
+            thread == Some(child_id)
+                && archived
+                && saved_parent == Some(parent)
+                && saved_revision == revision
+        };
+        self.read_durable_index(
+            false,
+            |index| {
+                index.tasks.get(task_id).is_some_and(|task| {
+                    matches(
+                        task.thread_id.as_deref(),
+                        task.status == "archived",
+                        task.parent.as_ref(),
+                        task.snapshot_revision.as_deref(),
+                    )
+                })
+            },
+            |persisted| {
+                persisted.tasks.get(task_id).is_some_and(|task| {
+                    matches(
+                        task.thread_id.as_deref(),
+                        task.archived,
+                        task.parent.as_ref(),
+                        task.snapshot_revision.as_deref(),
+                    )
+                })
+            },
+            |_| false,
+        )
+    }
+
     pub(in crate::runtime_work) fn is_fork_identity_conflict(error: &io::Error) -> bool {
         error
             .get_ref()
@@ -313,9 +371,18 @@ impl RuntimeWorkStore {
         Err(io::Error::other("Archived fork task is still indexed"))
     }
 
+    pub(in crate::runtime_work) fn archived_fork_identity_absent(
+        &self,
+        local_id: &str,
+        child_id: &str,
+    ) -> io::Result<bool> {
+        self.durable_fork_child_absence(local_id, child_id, false)
+    }
+
     pub(in crate::runtime_work) fn current_archived_fork_cleanup_target(
         &self,
         original: &RuntimeTaskLink,
+        has_intent: bool,
     ) -> io::Result<Option<RuntimeTaskLink>> {
         self.refresh_index_from_disk_if_changed();
         let index = self
@@ -323,10 +390,26 @@ impl RuntimeWorkStore {
             .lock()
             .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
         let current = archived_fork_cleanup_target(&index, original)?;
-        if current.is_some_and(|current| !has_archived_fork_deletion_marker(&index, current)) {
+        let now = current_time_ms();
+        if !has_intent
+            && current.is_some_and(|current| {
+                !index.has_current_tombstone(&current.local_task_id, now)
+                    && !current
+                        .thread_id
+                        .as_deref()
+                        .is_some_and(|child| index.has_current_tombstone(child, now))
+            })
+        {
             return Err(io::Error::other("Archived fork deletion marker expired"));
         }
         Ok(current.cloned())
+    }
+
+    pub(in crate::runtime_work) fn finish_archived_task_deletion(
+        &self,
+        original: &RuntimeTaskLink,
+    ) -> io::Result<()> {
+        self.finish_archived_task_deletion_with(original, false, persistence::sync_parent_directory)
     }
 
     // The caller must record completed native cleanup before removing the backlink.
@@ -340,6 +423,15 @@ impl RuntimeWorkStore {
     fn finish_archived_fork_task_deletion_with(
         &self,
         original: &RuntimeTaskLink,
+        sync_parent: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.finish_archived_task_deletion_with(original, true, sync_parent)
+    }
+
+    fn finish_archived_task_deletion_with(
+        &self,
+        original: &RuntimeTaskLink,
+        fork: bool,
         sync_parent: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
@@ -356,11 +448,30 @@ impl RuntimeWorkStore {
             return Err(io::Error::other("Runtime work SQLite reload failed"));
         }
         let mut index = self.index.lock().map_err(|_| poisoned())?;
-        let Some(current) = archived_fork_cleanup_target(&index, original)? else {
+        let current = if fork {
+            archived_fork_cleanup_target(&index, original)?
+        } else {
+            archived_cleanup_target(&index, original)?
+        };
+        let Some(current) = current else {
             drop(index);
             drop(file_guard);
             drop(writer);
-            return self.verify_archived_fork_task_absent(original);
+            if fork {
+                return self.verify_archived_fork_task_absent(original);
+            }
+            let id = &original.local_task_id;
+            let absent = self.read_durable_index(
+                false,
+                |index| !index.tasks.contains_key(id),
+                |persisted| !persisted.tasks.contains_key(id),
+                |absent| *absent,
+            )?;
+            return if absent {
+                Ok(())
+            } else {
+                Err(io::Error::other("Archived task is still indexed"))
+            };
         };
         let id = current.local_task_id.clone();
         let legacy = self.sqlite.is_none();
@@ -630,10 +741,13 @@ impl RuntimeWorkStore {
             payload,
             |temporary| {
                 if let Ok(mut file) = self.index_file.lock() {
-                    file.staged_signature = index_file_signature(temporary);
+                    file.staged_signature = temporary
+                        .metadata()
+                        .ok()
+                        .map(|metadata| index_metadata_signature(&metadata));
                     #[cfg(windows)]
                     {
-                        file.staged_file_id = persistence::windows_file_id(temporary);
+                        file.staged_file_id = persistence::windows_open_file_id(temporary);
                     }
                 }
             },
@@ -658,6 +772,30 @@ fn legacy_proof_has_file_identity(_: &IndexFileState, _: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_archive_finishes_only_after_the_index_writer_recovers() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("index.json");
+        let writer = persistence::index_writer_path(&path).unwrap();
+        let store = RuntimeWorkStore::new(path.clone());
+        let mut link = fork_link();
+        link.parent = None;
+        link.status = "archived".into();
+        let link = store.try_upsert_task(link).unwrap();
+        let id = &link.local_task_id;
+        let before = fs::read(&path).unwrap();
+
+        fs::remove_file(&writer).unwrap();
+        fs::create_dir(&writer).unwrap();
+        assert!(store.finish_archived_task_deletion(&link).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(store.get_task(id).is_some());
+
+        fs::remove_dir(&writer).unwrap();
+        store.finish_archived_task_deletion(&link).unwrap();
+        assert!(RuntimeWorkStore::new(path).get_task(id).is_none());
+    }
 
     fn fork_link() -> RuntimeTaskLink {
         let mut link =
@@ -721,7 +859,7 @@ mod tests {
             assert!(!store.is_deleted_archived_task_id("cloud-child"));
             assert_eq!(
                 store
-                    .current_archived_fork_cleanup_target(&archived)
+                    .current_archived_fork_cleanup_target(&archived, false)
                     .unwrap()
                     .unwrap()
                     .local_task_id,
@@ -1163,6 +1301,48 @@ mod tests {
             )
             .unwrap();
         assert!(present);
+        assert_eq!(indexed, identity_available);
+
+        let reopened = RuntimeWorkStore::new(store.index_path().to_path_buf());
+        let indexed = reopened
+            .read_durable_index(
+                false,
+                |index| index.native_tasks.contains_key("fork"),
+                |_| false,
+                |indexed| *indexed,
+            )
+            .unwrap();
+        assert_eq!(indexed, identity_available);
+
+        let other_fork = reopened
+            .try_insert_fork_task(RuntimeTaskLink {
+                local_task_id: "other-fork".into(),
+                thread_id: Some("other-fork".into()),
+                ..fork_link()
+            })
+            .unwrap();
+        reopened.mark_deleted_archived_link(&other_fork).unwrap();
+        let other_marker_is_indexed =
+            |index: &RuntimeWorkIndex| index.has_current_tombstone("other-fork", current_time_ms());
+        assert_eq!(
+            reopened
+                .read_durable_index(
+                    false,
+                    other_marker_is_indexed,
+                    |_| false,
+                    |indexed| *indexed,
+                )
+                .unwrap(),
+            identity_available,
+        );
+        let indexed = store
+            .read_durable_index(
+                false,
+                |index| index.native_tasks.contains_key("other-fork"),
+                |_| false,
+                |indexed| *indexed,
+            )
+            .unwrap();
         assert_eq!(indexed, identity_available);
 
         // A live row can change while the visible file signature is unchanged.

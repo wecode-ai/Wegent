@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::services::capability_activation::ActivationGuard;
 
 struct SkillConfigurationUpdate<'a> {
-    _activation: &'a tokio::sync::RwLockWriteGuard<'static, ()>,
+    _activation: &'a ActivationGuard<'static>,
     completed: bool,
 }
 
@@ -20,7 +21,7 @@ impl CodexAppServerClient {
     pub(crate) async fn write_skill_configuration(
         &self,
         params: Value,
-        activation: &tokio::sync::RwLockWriteGuard<'static, ()>,
+        activation: &ActivationGuard<'static>,
     ) -> Result<Value, String> {
         // A cancelled write may already have reached disk before its reply.
         let mut update = SkillConfigurationUpdate {

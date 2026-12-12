@@ -35,6 +35,8 @@ fn bundled_marketplace_native_write_fences_codex_startup() {
         }
         let hold = native.join("marketplace_add.hold");
         fs::write(&hold, "").unwrap();
+        // A Claude startup can hold this shared lease during reconciliation.
+        let claude_startup = crate::services::capability_activation::begin_claude_execution().await;
         let reconcile = handler.reconcile_bundled_plugin_marketplace(json!({
             "marketplaceId":"wework-personal", "source":home.path().join("marketplace"),
         }));
@@ -52,6 +54,7 @@ fn bundled_marketplace_native_write_fences_codex_startup() {
             let startup_blocked =
                 crate::services::capability_activation::try_begin_execution().is_none();
             fs::remove_file(&hold).unwrap();
+            drop(claude_startup);
             (seen, startup_blocked)
         };
         let (result, (seen, startup_blocked)) = tokio::join!(reconcile, observe);

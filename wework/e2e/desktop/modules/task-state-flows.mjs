@@ -1151,6 +1151,7 @@ async function verifyCompletedTurnFork({
   const transportGates = runtimeTransportGates(control)
   const dropGateId = 'completed-turn-fork-response-drop'
   const replayGateId = 'completed-turn-fork-response-replay'
+  const ackGateId = 'completed-turn-fork-receipt-ack'
   const clickFork = () =>
     control.command(
       'clickDescendantInElementWithText',
@@ -1215,12 +1216,32 @@ async function verifyCompletedTurnFork({
       ],
       hold: false,
     })
+    await transportGates.arm({
+      id: ackGateId,
+      kind: 'response',
+      name: 'runtime.tasks.replay_fork_at_turn',
+      where: [
+        { path: 'params.forkOperationId', equals: nativeFork.forkOperationId },
+        { path: 'params.forkReceiptAckChildId', equals: nativeFork.target.threadId },
+      ],
+      hold: false,
+    })
     // The action waits until the first click settles and becomes enabled again.
     await clickFork()
     const replayed = (await transportGates.wait(replayGateId)).value.result
     assert.equal(replayed.accepted, true, JSON.stringify(replayed))
     assert.equal(replayed.forkOperationId, nativeFork.forkOperationId)
     assert.equal(replayed.target?.threadId, nativeFork.target.threadId)
+    const acknowledged = (await transportGates.wait(ackGateId)).value.result
+    assert.equal(acknowledged.accepted, true, JSON.stringify(acknowledged))
+    if (executorHome) {
+      await assert.rejects(
+        readFile(
+          join(executorHome, 'runtime-work', `fork-pending-${nativeFork.forkOperationId}.json`)
+        ),
+        { code: 'ENOENT' }
+      )
+    }
   } finally {
     try {
       await transportGates.reset()

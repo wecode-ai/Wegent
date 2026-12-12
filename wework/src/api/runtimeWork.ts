@@ -98,6 +98,15 @@ export class RuntimeTaskForkPreparationError extends Error {
   }
 }
 
+export class RuntimeTaskForkReplayUnsupportedError extends Error {
+  readonly code = 'fork_replay_unsupported'
+
+  constructor() {
+    super('This fork may already have been created')
+    this.name = 'RuntimeTaskForkReplayUnsupportedError'
+  }
+}
+
 export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 'signal'> {
   preferCached?: boolean
   /** Read unresolved interactions across project/sidebar visibility filters. */

@@ -1357,8 +1357,14 @@ impl RuntimeWorkStore {
     }
 
     pub fn new(index_path: PathBuf) -> Self {
-        let index_signature = index_file_signature(&index_path);
-        let persisted_index = read_persisted_index_from_path(&index_path);
+        #[cfg(not(windows))]
+        let (index_signature, persisted_index) = (
+            index_file_signature(&index_path),
+            read_persisted_index_from_path(&index_path),
+        );
+        #[cfg(windows)]
+        let (index_signature, persisted_index, persisted_file_id) =
+            load_windows_legacy_index(&index_path).unwrap_or_default();
         let readable = persisted_index
             .as_ref()
             .is_some_and(|index| index.version == INDEX_VERSION);
@@ -1375,6 +1381,10 @@ impl RuntimeWorkStore {
             readable,
             last_written_payload,
         );
+        #[cfg(windows)]
+        if readable {
+            store.index_file.lock().unwrap().persisted_file_id = persisted_file_id;
+        }
         if migration_required {
             store.persist_current_index();
         }
@@ -3721,16 +3731,6 @@ impl RuntimeWorkStore {
         self.delete_task_when(local_task_id, |_| true)
     }
 
-    pub(super) fn finish_archived_task_deletion(
-        &self,
-        original: &RuntimeTaskLink,
-    ) -> Option<RuntimeTaskLink> {
-        self.delete_task_when(&original.local_task_id, |current| {
-            current.thread_id == original.thread_id
-                && current.snapshot_revision == original.snapshot_revision
-        })
-    }
-
     fn delete_task_when(
         &self,
         local_task_id: &str,
@@ -3840,13 +3840,35 @@ impl RuntimeWorkStore {
     // the signature so a write cannot bless an index we failed to load or
     // overwrite a newer file.
     fn write_index_payload(&self, payload: &[u8]) -> io::Result<()> {
-        self.write_index_payload_with(payload, |_| {}, persistence::sync_parent_directory)
+        #[cfg(windows)]
+        let mut prepared = (None, None);
+        self.write_index_payload_with(
+            payload,
+            |_temporary| {
+                #[cfg(windows)]
+                {
+                    prepared = (
+                        _temporary
+                            .metadata()
+                            .ok()
+                            .map(|meta| index_metadata_signature(&meta)),
+                        persistence::windows_open_file_id(_temporary),
+                    );
+                }
+            },
+            persistence::sync_parent_directory,
+        )?;
+        #[cfg(windows)]
+        if let Ok(mut file) = self.index_file.lock() {
+            (file.staged_signature, file.staged_file_id) = prepared;
+        }
+        Ok(())
     }
 
     fn write_index_payload_with(
         &self,
         payload: &[u8],
-        prepare_replace: impl FnOnce(&Path),
+        prepare_replace: impl FnOnce(&fs::File),
         sync_parent: impl FnOnce(&Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let signature = index_file_signature(&self.index_path);
@@ -3888,8 +3910,12 @@ impl RuntimeWorkStore {
             return;
         }
 
-        let persisted_index = read_persisted_index_from_path(&self.index_path)
-            .filter(|index| index.version == INDEX_VERSION);
+        #[cfg(not(windows))]
+        let persisted_index = read_persisted_index_from_path(&self.index_path);
+        #[cfg(windows)]
+        let (current_signature, persisted_index, persisted_file_id) =
+            load_windows_legacy_index(&self.index_path).unwrap_or((current_signature, None, None));
+        let persisted_index = persisted_index.filter(|index| index.version == INDEX_VERSION);
         let readable = persisted_index.is_some();
         if let Ok(mut index) = self.index.lock() {
             if let Some(persisted_index) = persisted_index {
@@ -3903,7 +3929,7 @@ impl RuntimeWorkStore {
                     #[cfg(windows)]
                     staged_file_id: None,
                     #[cfg(windows)]
-                    persisted_file_id: None,
+                    persisted_file_id: persisted_file_id.filter(|_| readable),
                     persisted_task_revision: readable.then(|| index.tasks.revision()),
                 };
             }
@@ -3937,7 +3963,9 @@ impl RuntimeWorkStore {
                 #[cfg(windows)]
                 staged_file_id: None,
                 #[cfg(windows)]
-                persisted_file_id: None,
+                persisted_file_id: file
+                    .staged_file_id
+                    .filter(|_| signature.is_some() && file.staged_signature == signature),
                 persisted_task_revision,
             };
         }
@@ -3967,6 +3995,33 @@ fn current_time_ms() -> i64 {
 fn read_persisted_index_from_path(index_path: &Path) -> Option<PersistedRuntimeWorkIndex> {
     let content = fs::read_to_string(index_path).ok()?;
     serde_json::from_str(&content).ok()
+}
+
+#[cfg(windows)]
+type WindowsLegacyIndex = (
+    Option<IndexFileSignature>,
+    Option<PersistedRuntimeWorkIndex>,
+    Option<(u64, [u8; 16])>,
+);
+
+#[cfg(windows)]
+fn load_windows_legacy_index(index_path: &Path) -> Option<WindowsLegacyIndex> {
+    use std::io::Read;
+
+    let mut file = fs::File::open(index_path).ok()?;
+    let identity = persistence::windows_open_file_id(&file);
+    let signature = index_metadata_signature(&file.metadata().ok()?);
+    let mut content = String::new();
+    let persisted = file
+        .read_to_string(&mut content)
+        .ok()
+        .and_then(|_| serde_json::from_str(&content).ok());
+    // Tie the loaded generation to this handle. The indexed proof rechecks
+    // its signature and identity against the live path under the writer guard.
+    let identity = (index_metadata_signature(&file.metadata().ok()?) == signature)
+        .then_some(identity)
+        .flatten();
+    Some((Some(signature), persisted, identity))
 }
 
 fn persisted_index_into_runtime(
@@ -4083,21 +4138,26 @@ fn collection_metadata(index: &RuntimeWorkIndex) -> PersistedRuntimeWorkIndex {
 }
 
 fn index_file_signature(index_path: &Path) -> Option<IndexFileSignature> {
+    fs::metadata(index_path)
+        .ok()
+        .map(|metadata| index_metadata_signature(&metadata))
+}
+
+fn index_metadata_signature(metadata: &fs::Metadata) -> IndexFileSignature {
     #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    let metadata = fs::metadata(index_path).ok()?;
     let modified_ns = metadata
         .modified()
         .ok()
         .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_nanos())
         .unwrap_or_default();
-    Some(IndexFileSignature {
+    IndexFileSignature {
         len: metadata.len(),
         modified_ns,
         #[cfg(unix)]
         file_id: (metadata.dev(), metadata.ino()),
-    })
+    }
 }
 
 fn deserialize_deleted_archived_task_ids<'de, D>(

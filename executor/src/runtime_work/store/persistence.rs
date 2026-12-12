@@ -80,6 +80,11 @@ pub(crate) fn atomic_write_fork_receipt(path: &Path, payload: &[u8]) -> io::Resu
 
 #[cfg(windows)]
 pub(super) fn windows_file_id(path: &Path) -> Option<(u64, [u8; 16])> {
+    windows_open_file_id(&fs::File::open(path).ok()?)
+}
+
+#[cfg(windows)]
+pub(super) fn windows_open_file_id(file: &fs::File) -> Option<(u64, [u8; 16])> {
     use std::{
         mem::{size_of, MaybeUninit},
         os::windows::io::AsRawHandle,
@@ -88,7 +93,6 @@ pub(super) fn windows_file_id(path: &Path) -> Option<(u64, [u8; 16])> {
         FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
     };
 
-    let file = fs::File::open(path).ok()?;
     let mut identity = MaybeUninit::<FILE_ID_INFO>::uninit();
     // SAFETY: The file is open and the output buffer has the size required by FileIdInfo.
     let available = unsafe {
@@ -152,7 +156,7 @@ fn replace_fork_receipt(source: &Path, destination: &Path) -> io::Result<()> {
 pub(super) fn atomic_write_file_with(
     index_path: &Path,
     payload: &[u8],
-    prepare_replace: impl FnOnce(&Path),
+    prepare_replace: impl FnOnce(&fs::File),
     sync_parent: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     atomic_write_file_with_replacement(
@@ -167,7 +171,7 @@ pub(super) fn atomic_write_file_with(
 fn atomic_write_file_with_replacement(
     index_path: &Path,
     payload: &[u8],
-    prepare_replace: impl FnOnce(&Path),
+    prepare_replace: impl FnOnce(&fs::File),
     sync_parent: impl FnOnce(&Path) -> io::Result<()>,
     replace: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -185,15 +189,16 @@ fn atomic_write_file_with_replacement(
     let write_result = temp_file
         .write_all(payload)
         .and_then(|_| temp_file.sync_all());
-    drop(temp_file);
     if let Err(error) = write_result {
+        drop(temp_file);
         return Err(clean_up_temp_file(
             &temp_path,
             io_error_with_context("write and sync temporary index", &temp_path, error),
         ));
     }
 
-    prepare_replace(&temp_path);
+    prepare_replace(&temp_file);
+    drop(temp_file);
     if let Err(error) = replace(&temp_path, index_path) {
         crate::logging::log_executor_event(
             "runtime work index replacement failed",

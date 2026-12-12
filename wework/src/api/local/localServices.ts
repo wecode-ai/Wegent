@@ -64,6 +64,7 @@ import { listLocalInstalledPluginsFromDisk } from '@/api/local/codexPlugins'
 import { getAppPreferences } from '@/desktop/appPreferences'
 import {
   RuntimeTaskForkPreparationError,
+  RuntimeTaskForkReplayUnsupportedError,
   type RuntimeWorkListRequestOptions,
 } from '@/api/runtimeWork'
 import { buildProjectPluginCatalog } from '@/features/plugins/projectPluginCatalog'
@@ -3212,6 +3213,9 @@ export function createRuntimeWorkApiFromIpc(
             )
             if (
               response.accepted ||
+              data.forkReceiptAckChildId ||
+              data.forkReceiptAckAbandoned ||
+              data.forkRecoveryAbandon ||
               (response.code !== 'fork_model_required' &&
                 response.code !== 'fork_receipt_missing') ||
               response.forkOperationId !== data.forkOperationId
@@ -3220,8 +3224,8 @@ export function createRuntimeWorkApiFromIpc(
             }
             if (response.code === 'fork_receipt_missing') undispatched = response
           } catch (error) {
-            // An older cloud executor can only replay through the original
-            // fork call, still with the same operation ID.
+            // An older executor may have created the child without recording
+            // the operation ID. Retain the saved attempt without dispatching.
             if (
               !(error instanceof Error) ||
               !/^(?:(?:unsupported_method|runtime_rpc_failed): )?Unsupported runtime RPC method: runtime\.tasks\.replay_fork_at_turn$/.test(
@@ -3230,6 +3234,7 @@ export function createRuntimeWorkApiFromIpc(
             ) {
               throw error
             }
+            throw new RuntimeTaskForkReplayUnsupportedError()
           }
           try {
             return await this.forkRuntimeTask(data)

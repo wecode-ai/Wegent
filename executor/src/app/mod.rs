@@ -17,6 +17,7 @@ use crate::logging::{
 };
 use crate::process_environment::ShellEnvironmentLoad;
 use crate::server::{self, ServerConfig};
+use crate::services::capability_activation::ActivationGuard;
 use crate::services::updater::UpdaterService;
 use crate::version::get_version;
 use cli::CliArgs;
@@ -24,7 +25,6 @@ use futures_util::future::BoxFuture;
 use std::env;
 use std::fmt;
 use std::net::SocketAddr;
-use tokio::sync::RwLockWriteGuard;
 
 #[derive(Debug)]
 pub enum AppError {
@@ -241,7 +241,7 @@ fn recover_plugin_runtimes() {
 async fn serve_runtime_plan(
     config: crate::config::device::DeviceConfig,
     plan: StartupPlan,
-    desktop_recovery: Option<RwLockWriteGuard<'static, ()>>,
+    desktop_recovery: Option<ActivationGuard<'static>>,
 ) -> Result<(), AppError> {
     match (plan.http_server, plan.local_sidecar) {
         (Some(http_server), None) => server::serve(http_server.server_config())
@@ -291,7 +291,7 @@ fn log_shell_environment_load(result: Option<Result<Option<ShellEnvironmentLoad>
 fn serve_local_sidecar(
     config: crate::config::device::DeviceConfig,
     plan: LocalSidecarPlan,
-    desktop_recovery: Option<RwLockWriteGuard<'static, ()>>,
+    desktop_recovery: Option<ActivationGuard<'static>>,
 ) -> BoxFuture<'static, Result<(), String>> {
     // Select the transport before allocating its future so the startup poll
     // does not carry the stack frames of all transport implementations.
@@ -321,7 +321,7 @@ async fn serve_desktop_endpoint(
     endpoint: &str,
     token: &str,
     owner_token: &str,
-    activation: RwLockWriteGuard<'static, ()>,
+    activation: ActivationGuard<'static>,
     recover_plugins: impl FnOnce() + Send + 'static,
 ) -> Result<(), String> {
     serve_local_app_endpoint(config, endpoint, token, owner_token, move || {

@@ -1603,6 +1603,7 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     )
     .unwrap();
     let delete_blocked = PathBuf::from(format!("{}.delete-blocked", log_path.display()));
+    let child_missing = PathBuf::from(format!("{}.child-missing", log_path.display()));
     let delete_receipt_fault =
         PathBuf::from(format!("{}.delete-receipt-fault", log_path.display()));
     let expected_archived_thread =
@@ -1645,9 +1646,22 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     let action_reply = r#"      printf '%s\n' '{"id":'"$request_id"',"result":{"thread":{"id":"'"$expected"'"}}}'
       continue
 "#;
+    let recovery_guard = r#"      if [ -f "$LOG_PATH.child-missing" ]; then
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"thread not found: thread-1"}}'
+        continue
+      fi
+      if [ "$CODEX_HOME" != "$(cat "$LOG_PATH.expected-home")" ]; then
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"unexpected Codex Home"}}'
+        continue
+      fi
+"#;
     fs::write(
         &binary,
         script
+            .replace(
+                "    *'\"method\":\"thread/read\"'*)\n",
+                &format!("    *'\"method\":\"thread/read\"'*)\n{recovery_guard}"),
+            )
             .replace(
                 "    *'\"method\":\"thread/archive\"'*)\n",
                 &format!("    *'\"method\":\"thread/archive\"'*)\n{action_guard}{action_reply}"),
@@ -1766,8 +1780,60 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
             );
         }
     }
+    index["tasks"]["rekeyed-source"]["status"] = json!("archived");
+    fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+    for stored in [&committed_receipt, &child_receipt] {
+        fs::write(&receipt, stored).unwrap();
+        let archived_source = handler
+            .handle_runtime_rpc(receipt_replay.clone())
+            .await
+            .unwrap();
+        assert_eq!(archived_source["accepted"], true, "{archived_source:?}");
+        assert_eq!(archived_source["target"]["threadId"], "thread-1");
+        assert_eq!(read_json_lines(&log_path), native_calls);
+    }
+
+    // The native child exists but its link did not persist. Its saved native
+    // turn must still recover the child after the submitted alias is removed.
+    index["tasks"]["rekeyed-source"]["status"] = json!("active");
+    let mut missing_link = index.clone();
+    missing_link["tasks"]
+        .as_object_mut()
+        .unwrap()
+        .remove("rekeyed-child");
+    fs::write(&index_path, serde_json::to_vec(&missing_link).unwrap()).unwrap();
+    fs::write(&receipt, &child_receipt).unwrap();
+    let needs_model = handler
+        .handle_runtime_rpc(receipt_replay.clone())
+        .await
+        .unwrap();
+    assert_eq!(needs_model["code"], "fork_model_required");
+    assert_eq!(read_json_lines(&log_path), native_calls);
+    fs::write(&child_missing, b"").unwrap();
+    let missing_child = handler
+        .handle_runtime_rpc(request.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(missing_child.code, "fork_recovery_required");
+    assert!(missing_child
+        .message
+        .contains("original reply is no longer available"));
+    assert_eq!(fs::read(&receipt).unwrap(), child_receipt);
+    assert_eq!(fork_count(), 1);
+    fs::remove_file(&child_missing).unwrap();
+    let recovered = handler.handle_runtime_rpc(request.clone()).await.unwrap();
+    assert_eq!(recovered["accepted"], true, "{recovered:?}");
+    assert_eq!(recovered["target"]["threadId"], "thread-1");
+    let recovered_index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    assert_eq!(
+        recovered_index["tasks"][recovered["target"]["taskId"].as_str().unwrap()]["parent"]
+            ["lastTurnId"],
+        native_turn_id
+    );
+    fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
     fs::write(&receipt, committed_receipt).unwrap();
     assert_eq!(fork_count(), 1);
+    let native_calls = read_json_lines(&log_path);
     let mut stale_source = request.clone();
     stale_source["payload"]["forkOperationId"] = json!("550e8400-e29b-41d4-a716-446655440002");
     stale_source["payload"]["source"]["runtimeHandle"]["threadId"] = json!("stale-thread");
@@ -1854,13 +1920,17 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     );
     child_receipt["receipt"]["source_thread_id"] = json!("source-thread");
     fs::write(&receipt, serde_json::to_vec(&child_receipt).unwrap()).unwrap();
-    for _ in 0..2 {
-        let ack = handler
-            .handle_runtime_rpc(acknowledgement.clone())
-            .await
-            .unwrap();
+    let before_ack = read_json_lines(&log_path);
+    for method in [
+        "runtime.tasks.replay_fork_at_turn",
+        "runtime.tasks.fork_at_turn",
+    ] {
+        let mut ack = acknowledgement.clone();
+        ack["method"] = json!(method);
+        let ack = handler.handle_runtime_rpc(ack).await.unwrap();
         assert_eq!(ack["accepted"], true);
     }
+    assert_eq!(read_json_lines(&log_path), before_ack);
     assert!(!receipt.exists());
     assert!(next_receipt.is_file());
     let next_receipt_bytes = fs::read(&next_receipt).unwrap();
@@ -2116,10 +2186,12 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     assert!(!next_receipt.exists());
     assert_eq!(fork_count(), 2);
 
-    // The first fork was already acknowledged. Exercise a native delete
-    // followed by a real index writer failure in a separate executor runtime.
+    // The first fork was already acknowledged. A receipt read failure blocks
+    // native deletion, but the accepted deletion must survive a restart and
+    // tombstone expiry. The resumed native delete will hit an index fault.
     drop(handler);
     fs::remove_file(&delete_blocked).unwrap();
+    fs::create_dir(&receipt).unwrap();
     fs::write(&expected_archived_thread, b"thread-1").unwrap();
     let writer_lock = index_path.with_file_name("index.json.writer.lock");
     fs::write(
@@ -2155,19 +2227,57 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
                 let event = wait_for_cleanup(&mut event_rx, first_child_id, false).await;
                 assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
                     .as_str()
-                    .is_some_and(|error| error.contains("index writer lock")), "{event:?}");
+                    .is_some_and(|error| error.contains("read fork receipt")), "{event:?}");
             });
     })
     .await
     .unwrap();
-    assert_eq!(delete_count(), 3);
+    assert_eq!(delete_count(), 2);
+    let mut interrupted: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+    interrupted["deleted_archived_task_ids"][first_child_id] = json!(1);
+    interrupted["deleted_archived_task_ids"]["thread-1"] = json!(1);
+    fs::write(&index_path, serde_json::to_vec(&interrupted).unwrap()).unwrap();
+    fs::remove_dir(&receipt).unwrap();
+
+    let resumed_binary = restart_binary.clone();
+    tokio::task::spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
+                let _handler = RuntimeWorkRpcHandler::with_event_sender(
+                    "device-1",
+                    resumed_binary.display().to_string(),
+                    event_tx,
+                );
+                let event = wait_for_cleanup(&mut event_rx, first_child_id, false).await;
+                assert!(
+                    event["payload"]["data"]["archiveCleanup"]["errors"][0]
+                        .as_str()
+                        .is_some_and(|error| error.contains("index writer lock")),
+                    "{event:?}"
+                );
+            });
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        delete_count(),
+        3,
+        "a durable deletion intent survives an expired tombstone"
+    );
     assert!(
         !receipt.exists(),
         "archive cleanup must not recreate the fork receipt"
     );
-    let cleanup_path = index_path.with_file_name(format!("fork-cleanup-{operation_id}.json"));
+    let cleanup_path = index_path
+        .with_file_name("index.json.fork-deletions")
+        .join(format!("{operation_id}.json"));
     let cleanup: Value = serde_json::from_slice(&fs::read(&cleanup_path).unwrap()).unwrap();
     assert_eq!(cleanup["thread_id"], "thread-1");
+    assert_eq!(cleanup["finished"], true);
     let mut index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
     assert_eq!(index["tasks"][first_child_id]["archived"], true);
     assert_eq!(cleanup["parent"], index["tasks"][first_child_id]["parent"]);
@@ -2493,7 +2603,7 @@ async fn app_runtime_fork_requires_exact_confirmation_for_unknown_native_outcome
         restarted.handle_runtime_rpc(fork.clone()).await.unwrap(),
         terminal
     );
-    fork["method"] = json!("runtime.tasks.fork_at_turn");
+    fork["method"] = json!("runtime.tasks.replay_fork_at_turn");
     fork["payload"]["forkReceiptAckAbandoned"] = json!(true);
     assert_eq!(
         restarted.handle_runtime_rpc(fork).await.unwrap()["accepted"],

@@ -53,6 +53,33 @@ struct ArchivedForkCleanup {
     parent: Value,
 }
 
+#[derive(Deserialize, Serialize)]
+struct ArchivedForkDeletion {
+    task_id: String,
+    thread_id: String,
+    parent: Value,
+    revision: Option<String>,
+    finished: bool,
+}
+
+impl ArchivedForkDeletion {
+    fn from_link(link: &RuntimeTaskLink, child_id: &str) -> Self {
+        Self {
+            task_id: link.local_task_id.clone(),
+            thread_id: child_id.to_owned(),
+            parent: link.parent.clone().expect("fork backlink has a parent"),
+            revision: link.snapshot_revision.clone(),
+            finished: false,
+        }
+    }
+}
+
+pub(in crate::runtime_work::handler) enum ArchivedForkCleanupState {
+    Unrecorded,
+    Pending,
+    Finished,
+}
+
 pub(super) struct ForkReceipt {
     key: String,
     path: PathBuf,
@@ -322,12 +349,55 @@ impl RuntimeWorkRpcHandler {
             .zip(link.thread_id.as_deref())
     }
 
-    pub(in crate::runtime_work::handler) async fn archived_fork_cleanup_recorded(
+    pub(in crate::runtime_work::handler) async fn record_archived_fork_deletion(
         &self,
         link: &RuntimeTaskLink,
-    ) -> Result<bool, AppIpcError> {
+    ) -> Result<(), AppIpcError> {
         let Some((operation_id, child_id)) = Self::archived_fork_backlink(link) else {
-            return Ok(false);
+            return Ok(());
+        };
+        let store = self.store.clone();
+        let deletion = ArchivedForkDeletion::from_link(link, child_id);
+        tokio::task::spawn_blocking(move || {
+            record_pending_archived_fork_deletion(&store, operation_id, deletion)
+        })
+        .await
+        .map_err(|error| storage_error("record archived fork deletion", error))?
+    }
+
+    pub(in crate::runtime_work::handler) async fn retire_archived_fork_deletion(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<(), AppIpcError> {
+        let Some((operation_id, child_id)) = Self::archived_fork_backlink(link) else {
+            return Ok(());
+        };
+        let journal = archived_fork_deletion_directory(&self.store);
+        let deletion = ArchivedForkDeletion::from_link(link, child_id);
+        tokio::task::spawn_blocking(move || {
+            let _journal_guard = lock_archived_fork_journal(&journal)?;
+            let path = journal.join(format!("{operation_id}.json"));
+            if let Some(saved) = read_matching_archived_fork_deletion(&path, &deletion)? {
+                if saved.finished {
+                    return Err(AppIpcError::new(
+                        ARCHIVED_FORK_CLEANUP_CONFLICT,
+                        "Archived fork cleanup has already completed",
+                    ));
+                }
+                retire_archived_fork_file(&path)?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|error| storage_error("retire archived fork deletion", error))?
+    }
+
+    pub(in crate::runtime_work::handler) async fn archived_fork_cleanup_state(
+        &self,
+        link: &RuntimeTaskLink,
+    ) -> Result<ArchivedForkCleanupState, AppIpcError> {
+        let Some((operation_id, child_id)) = Self::archived_fork_backlink(link) else {
+            return Ok(ArchivedForkCleanupState::Unrecorded);
         };
         let receipt_guard = self
             .task_send_gate_for_canonical_id(&format!("fork-intent:{operation_id}"))
@@ -336,19 +406,29 @@ impl RuntimeWorkRpcHandler {
         let child_guard = self.task_send_gate(child_id).lock_owned().await;
         let path = archived_fork_receipt_path(&self.store, &operation_id.to_string());
         let cleanup_path = archived_fork_cleanup_path(&self.store, operation_id);
-        let child_id = child_id.to_owned();
-        let parent = link.parent.clone().expect("fork backlink has a parent");
+        let deletion_path = archived_fork_deletion_path(&self.store, operation_id);
+        let identity = ArchivedForkDeletion::from_link(link, child_id);
         tokio::task::spawn_blocking(move || {
             let _guards = (receipt_guard, child_guard);
-            if archived_fork_cleanup_matches(&cleanup_path, &child_id, &parent)? {
-                return Ok(true);
+            let child_id = identity.thread_id.as_str();
+            let parent = &identity.parent;
+            let deletion = read_matching_archived_fork_deletion(&deletion_path, &identity)?;
+            if deletion.as_ref().is_some_and(|entry| entry.finished)
+                || archived_fork_cleanup_matches(&cleanup_path, child_id, parent)?
+            {
+                return Ok(ArchivedForkCleanupState::Finished);
             }
+            let remaining = if deletion.is_some() {
+                ArchivedForkCleanupState::Pending
+            } else {
+                ArchivedForkCleanupState::Unrecorded
+            };
             match read_archived_fork_receipt::<KeyedForkReceipt>(&path)?.map(|keyed| keyed.receipt)
             {
                 Some(
                     ForkReceiptState::CleanupFinished { thread_id }
                     | ForkReceiptState::Deleted { thread_id },
-                ) if thread_id == child_id => Ok(true),
+                ) if thread_id == child_id => Ok(ArchivedForkCleanupState::Finished),
                 Some(
                     ForkReceiptState::Child {
                         thread_id,
@@ -362,14 +442,14 @@ impl RuntimeWorkRpcHandler {
                     },
                 ) if thread_id == child_id
                     && archived_fork_receipt_matches_parent(
-                        &parent,
+                        parent,
                         source_thread_id.as_deref(),
                         turn_id.as_deref(),
                     ) =>
                 {
-                    Ok(false)
+                    Ok(remaining)
                 }
-                None => Ok(false),
+                None => Ok(remaining),
                 _ => Err(AppIpcError::new(
                     ARCHIVED_FORK_CLEANUP_CONFLICT,
                     "Fork receipt does not match the archived child",
@@ -380,13 +460,27 @@ impl RuntimeWorkRpcHandler {
         .map_err(|error| storage_error("resume archived fork cleanup", error))?
     }
 
-    pub(in crate::runtime_work::handler) async fn finish_archived_fork_deletion(
+    pub(in crate::runtime_work::handler) async fn finish_archived_deletion(
         &self,
         link: &RuntimeTaskLink,
     ) -> Result<(), AppIpcError> {
-        let Some((operation_id, thread_id)) = Self::archived_fork_backlink(link) else {
-            self.store.finish_archived_task_deletion(link);
-            return Ok(());
+        let link = RuntimeTaskLink {
+            local_task_id: link.local_task_id.clone(),
+            thread_id: link.thread_id.clone(),
+            status: link.status.clone(),
+            snapshot_revision: link.snapshot_revision.clone(),
+            parent: link.parent.clone(),
+            ..Default::default()
+        };
+        let Some((operation_id, thread_id)) = Self::archived_fork_backlink(&link) else {
+            let store = self.store.clone();
+            return tokio::task::spawn_blocking(move || {
+                store
+                    .finish_archived_task_deletion(&link)
+                    .map_err(archived_finish_error)
+            })
+            .await
+            .map_err(|error| storage_error("finish archived cleanup", error))?;
         };
         // Match replay's lock order. Ack takes the operation gate alone.
         let _receipt_guard = self
@@ -394,42 +488,35 @@ impl RuntimeWorkRpcHandler {
             .lock_owned()
             .await;
         let _child_guard = self.task_send_gate(thread_id).lock_owned().await;
+        let mut deletion = ArchivedForkDeletion::from_link(&link, thread_id);
+        deletion.finished = true;
         let store = self.store.clone();
-        let link = link.clone();
         tokio::task::spawn_blocking(move || {
             let _guards = (_receipt_guard, _child_guard);
             // Preserve native success even if acquiring the index writer
             // fails. Only native completion or a matching saved proof reaches here.
-            let cleanup = record_archived_fork_cleanup(&store, operation_id, &link)?;
+            let _journal_guard =
+                lock_archived_fork_journal(&archived_fork_deletion_directory(&store))?;
+            let deletion_path = archived_fork_deletion_path(&store, operation_id);
+            write_archived_fork_deletion(&deletion_path, &deletion)?;
+            let cleanup = record_archived_fork_cleanup(&store, operation_id, &deletion)?;
             store
                 .finish_archived_fork_task_deletion(&link)
-                .map_err(|error| {
-                    if RuntimeWorkStore::is_fork_identity_conflict(&error) {
-                        AppIpcError::new(ARCHIVED_FORK_CLEANUP_CONFLICT, error.to_string())
-                    } else {
-                        storage_error("finish archived fork cleanup", error)
-                    }
-                })?;
+                .map_err(archived_finish_error)?;
             if let Some(path) = cleanup {
-                match fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(storage_error("retire archived fork cleanup", error)),
-                }
+                retire_archived_fork_file(&path)?;
             }
+            retire_archived_fork_file(&deletion_path)?;
             Ok(())
         })
         .await
         .map_err(|error| storage_error("finish archived fork cleanup", error))?
     }
 
-    pub(in crate::runtime_work::handler) fn may_have_archived_fork_cleanup(
+    pub(in crate::runtime_work::handler) fn may_have_archived_fork_receipt(
         store: &RuntimeWorkStore,
-        link: &RuntimeTaskLink,
+        operation_id: uuid::Uuid,
     ) -> bool {
-        let Some((operation_id, _)) = Self::archived_fork_backlink(link) else {
-            return false;
-        };
         // A failed check can hide an existing proof. Recheck just this fork
         // in the worker instead of losing it or retrying the entire set.
         let may_exist = |path| {
@@ -437,6 +524,86 @@ impl RuntimeWorkRpcHandler {
         };
         may_exist(archived_fork_cleanup_path(store, operation_id))
             || may_exist(archived_fork_receipt_path(store, &operation_id.to_string()))
+    }
+
+    pub(in crate::runtime_work::handler) fn may_have_archived_fork_deletion(
+        store: &RuntimeWorkStore,
+        operation: uuid::Uuid,
+    ) -> bool {
+        !fs::symlink_metadata(archived_fork_deletion_path(store, operation))
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    }
+
+    pub(in crate::runtime_work::handler) fn archived_fork_deletion_inventory(
+        store: &RuntimeWorkStore,
+    ) -> io::Result<HashSet<uuid::Uuid>> {
+        archived_fork_deletions(&archived_fork_deletion_directory(store))
+    }
+
+    pub(in crate::runtime_work::handler) async fn retire_orphaned_archived_fork_deletions(
+        self,
+        inventory: Option<HashSet<uuid::Uuid>>,
+    ) {
+        let mut operations: Vec<_> = match inventory {
+            Some(inventory) => inventory,
+            None => self.retry_archived_fork_deletion_inventory().await,
+        }
+        .into_iter()
+        .collect();
+        while !operations.is_empty() {
+            let mut failed = Vec::new();
+            for operation in operations {
+                if let Err(error) = self.retire_orphaned_archived_fork_deletion(operation).await {
+                    log_executor_event(
+                        "runtime archived fork deletion journal retirement failed",
+                        &[
+                            ("operation", operation.to_string()),
+                            ("error", error.message),
+                        ],
+                    );
+                    if error.code != ARCHIVED_FORK_CLEANUP_CONFLICT {
+                        failed.push(operation);
+                    }
+                }
+            }
+            if !failed.is_empty() {
+                sleep(super::super::archives::ARCHIVED_LOCAL_CLEANUP_RECHECK_INTERVAL).await;
+            }
+            operations = failed;
+        }
+    }
+
+    async fn retry_archived_fork_deletion_inventory(&self) -> HashSet<uuid::Uuid> {
+        loop {
+            sleep(super::super::archives::ARCHIVED_LOCAL_CLEANUP_RECHECK_INTERVAL).await;
+            let directory = archived_fork_deletion_directory(&self.store);
+            match tokio::task::spawn_blocking(move || archived_fork_deletions(&directory)).await {
+                Ok(Ok(operations)) => return operations,
+                result => {
+                    log_executor_event(
+                        "runtime archived fork deletion inventory failed",
+                        &[("error", format!("{result:?}"))],
+                    );
+                }
+            }
+        }
+    }
+
+    async fn retire_orphaned_archived_fork_deletion(
+        &self,
+        operation: uuid::Uuid,
+    ) -> Result<(), AppIpcError> {
+        let operation_guard = self
+            .task_send_gate_for_canonical_id(&format!("fork-intent:{operation}"))
+            .lock_owned()
+            .await;
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = operation_guard;
+            retire_orphaned_archived_fork_record(&store, operation)
+        })
+        .await
+        .map_err(|error| storage_error("verify orphaned archived fork deletion", error))?
     }
 
     pub(in crate::runtime_work::handler) fn archived_fork_receipt_inventory(
@@ -473,30 +640,170 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+fn archived_finish_error(error: io::Error) -> AppIpcError {
+    if RuntimeWorkStore::is_fork_identity_conflict(&error) {
+        AppIpcError::new(ARCHIVED_FORK_CLEANUP_CONFLICT, error.to_string())
+    } else {
+        storage_error("finish archived cleanup", error)
+    }
+}
+
+fn retire_orphaned_archived_fork_record(
+    store: &RuntimeWorkStore,
+    operation: uuid::Uuid,
+) -> Result<(), AppIpcError> {
+    let _journal_guard = lock_archived_fork_journal(&archived_fork_deletion_directory(store))?;
+    let path = archived_fork_deletion_path(store, operation);
+    let Some(entry) = read_archived_fork_receipt::<ArchivedForkDeletion>(&path)? else {
+        return Ok(());
+    };
+    if entry.finished
+        && entry.parent["forkOperationId"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            == Some(operation)
+        && store
+            .archived_fork_identity_absent(&entry.task_id, &entry.thread_id)
+            .map_err(archived_finish_error)?
+    {
+        let cleanup = archived_fork_cleanup_path(store, operation);
+        if archived_fork_cleanup_matches(&cleanup, &entry.thread_id, &entry.parent)? {
+            retire_archived_fork_file(&cleanup)?;
+        }
+        retire_archived_fork_file(&path)?;
+    }
+    Ok(())
+}
+
+fn archived_fork_deletion_directory(store: &RuntimeWorkStore) -> PathBuf {
+    let path = store.index_path();
+    let mut name = path
+        .file_name()
+        .expect("runtime index has a file name")
+        .to_owned();
+    name.push(".fork-deletions");
+    path.with_file_name(name)
+}
+
+fn archived_fork_deletion_path(store: &RuntimeWorkStore, operation: uuid::Uuid) -> PathBuf {
+    archived_fork_deletion_directory(store).join(format!("{operation}.json"))
+}
+
+fn lock_archived_fork_journal(directory: &Path) -> Result<fs::File, AppIpcError> {
+    // Journal transitions take this sibling lock before consulting or updating
+    // the index. A failed index writer must not prevent saving native success.
+    RuntimeWorkStore::lock_fork_deletion_journal(directory)
+        .map_err(|error| storage_error("lock archived fork deletion journal", error))
+}
+
+fn record_pending_archived_fork_deletion(
+    store: &RuntimeWorkStore,
+    operation: uuid::Uuid,
+    deletion: ArchivedForkDeletion,
+) -> Result<(), AppIpcError> {
+    let _journal_guard = lock_archived_fork_journal(&archived_fork_deletion_directory(store))?;
+    if !store
+        .archived_fork_deletion_target_matches(
+            &deletion.task_id,
+            &deletion.thread_id,
+            &deletion.parent,
+            deletion.revision.as_deref(),
+        )
+        .map_err(archived_finish_error)?
+    {
+        return Err(AppIpcError::new(
+            ARCHIVED_FORK_CLEANUP_CONFLICT,
+            "Archived fork changed before recording deletion",
+        ));
+    }
+    write_archived_fork_deletion(&archived_fork_deletion_path(store, operation), &deletion)
+}
+
+fn archived_fork_deletions(directory: &Path) -> io::Result<HashSet<uuid::Uuid>> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        Err(error) => return Err(error),
+    };
+    let mut operations = HashSet::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        operations.extend(
+            name.to_str()
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|id| uuid::Uuid::parse_str(id).ok()),
+        );
+    }
+    Ok(operations)
+}
+
+fn read_matching_archived_fork_deletion(
+    path: &Path,
+    identity: &ArchivedForkDeletion,
+) -> Result<Option<ArchivedForkDeletion>, AppIpcError> {
+    let entry = read_archived_fork_receipt::<ArchivedForkDeletion>(path)?;
+    if entry.as_ref().is_some_and(|entry| {
+        entry.thread_id != identity.thread_id
+            || entry.parent != identity.parent
+            || (entry.task_id == identity.task_id && entry.revision != identity.revision)
+    }) {
+        return Err(AppIpcError::new(
+            ARCHIVED_FORK_CLEANUP_CONFLICT,
+            "Fork deletion journal does not match the archived child",
+        ));
+    }
+    Ok(entry)
+}
+
+fn write_archived_fork_deletion(
+    path: &Path,
+    deletion: &ArchivedForkDeletion,
+) -> Result<(), AppIpcError> {
+    if let Some(mut entry) = read_matching_archived_fork_deletion(path, deletion)? {
+        if !deletion.finished || entry.finished {
+            return Ok(());
+        }
+        entry.finished = true;
+        return persist_archived_fork_receipt(path, &entry);
+    }
+    let directory = path.parent().expect("fork deletion path has a parent");
+    fs::create_dir_all(directory)
+        .and_then(|()| {
+            crate::runtime_work::store::sync_parent_directory(
+                directory
+                    .parent()
+                    .expect("fork deletion directory has a parent"),
+            )
+        })
+        .map_err(|error| storage_error("create fork deletion journal", error))?;
+    persist_archived_fork_receipt(path, deletion)
+}
+
+fn retire_archived_fork_file(path: &Path) -> Result<(), AppIpcError> {
+    match fs::remove_file(path) {
+        Ok(()) => crate::runtime_work::store::sync_parent_directory(
+            path.parent().expect("fork deletion record has a parent"),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+    .map_err(|error| storage_error("retire archived fork cleanup", error))
+}
+
 fn record_archived_fork_cleanup(
     store: &RuntimeWorkStore,
     operation_id: uuid::Uuid,
-    link: &RuntimeTaskLink,
+    deletion: &ArchivedForkDeletion,
 ) -> Result<Option<PathBuf>, AppIpcError> {
     let path = archived_fork_receipt_path(store, &operation_id.to_string());
-    let parent = link.parent.as_ref().expect("fork backlink has a parent");
-    let child_id = link
-        .thread_id
-        .as_deref()
-        .expect("fork backlink has a child");
+    let parent = &deletion.parent;
+    let child_id = deletion.thread_id.as_str();
     let cleanup_path = archived_fork_cleanup_path(store, operation_id);
     if archived_fork_cleanup_matches(&cleanup_path, child_id, parent)? {
         return Ok(Some(cleanup_path));
     }
     let Some(mut keyed) = read_archived_fork_receipt::<KeyedForkReceipt>(&path)? else {
-        persist_archived_fork_receipt(
-            &cleanup_path,
-            &ArchivedForkCleanup {
-                thread_id: child_id.to_owned(),
-                parent: parent.clone(),
-            },
-        )?;
-        return Ok(Some(cleanup_path));
+        return Ok(None);
     };
     match &keyed.receipt {
         ForkReceiptState::Child {
@@ -656,64 +963,5 @@ pub(super) fn fork_thread_not_found(error: &str, thread_id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn archived_fork_inventory_uses_only_complete_results() {
-        let root = tempfile::tempdir().unwrap();
-        let store = RuntimeWorkStore::new(root.path().join("index.json"));
-        let pending = uuid::Uuid::new_v4();
-        let cleanup = uuid::Uuid::new_v4();
-        fs::write(archived_fork_receipt_path(&store, &pending.to_string()), []).unwrap();
-        fs::write(archived_fork_cleanup_path(&store, cleanup), []).unwrap();
-        fs::write(root.path().join("unrelated"), []).unwrap();
-
-        assert_eq!(
-            RuntimeWorkRpcHandler::archived_fork_receipt_inventory(&store, 2).unwrap(),
-            None,
-            "a partial scan cannot exclude known archived forks"
-        );
-        assert_eq!(
-            RuntimeWorkRpcHandler::archived_fork_receipt_inventory(&store, 8).unwrap(),
-            Some(HashSet::from([pending, cleanup]))
-        );
-    }
-
-    #[tokio::test]
-    async fn fork_acknowledgement_retries_failed_retirement() {
-        let root = tempfile::tempdir().unwrap();
-        let store = RuntimeWorkStore::new(root.path().join("index.json"));
-        let receipt = ForkReceipt::keyed(
-            &store,
-            &json!({"forkOperationId": "550e8400-e29b-41d4-a716-446655440000"}),
-        )
-        .unwrap()
-        .unwrap();
-        receipt
-            .write(&ForkReceiptState::Committed {
-                thread_id: "child".into(),
-                source_thread_id: None,
-                turn_id: None,
-            })
-            .await
-            .unwrap();
-
-        let error = receipt
-            .acknowledge_with(store.clone(), "child", |path| {
-                // The receipt must remain readable until unlink. Simulate a
-                // removal failure independently of permissions on the CI user.
-                let contents: Value = serde_json::from_slice(&fs::read(path)?).unwrap();
-                assert_eq!(contents["receipt"]["thread_id"], "child");
-                Err(io::ErrorKind::PermissionDenied.into())
-            })
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, "storage_error");
-        assert!(error.message.contains("retire fork receipt"));
-        assert!(receipt.path.is_file());
-        receipt.acknowledge(store.clone(), "child").await.unwrap();
-        assert!(!receipt.path.exists());
-        receipt.acknowledge(store, "child").await.unwrap();
-    }
-}
+#[path = "fork_recovery_tests.rs"]
+mod tests;

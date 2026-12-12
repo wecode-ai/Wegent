@@ -313,7 +313,7 @@ impl AgentEngine for AgentProcessEngine {
         Box::pin(async move {
             let agent_kind = request.resolved_agent_kind();
             let capability_lease = if agent_kind == AgentKind::ClaudeCode {
-                Some(crate::services::capability_activation::begin_execution().await)
+                Some(crate::services::capability_activation::begin_claude_execution().await)
             } else {
                 None
             };
@@ -461,7 +461,7 @@ impl AgentEngine for AgentProcessEngine {
         Box::pin(async move {
             let agent_kind = request.resolved_agent_kind();
             let capability_lease = if agent_kind == AgentKind::ClaudeCode {
-                Some(crate::services::capability_activation::begin_execution().await)
+                Some(crate::services::capability_activation::begin_claude_execution().await)
             } else {
                 None
             };

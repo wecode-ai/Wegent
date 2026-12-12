@@ -1273,9 +1273,35 @@ describe('registerRendererStorageCapabilities', () => {
       })
       const record = await invoke('rendererStorage.readPendingForkOperation', { key })
       expect(record).toMatchObject({ raw: 'pending', revision: expect.any(String) })
+      const owner = 'b'.repeat(64)
+      expect(await invoke('rendererStorage.listForkAcknowledgements', { owner })).toEqual([])
+      await invoke('rendererStorage.writePendingForkOperation', {
+        key,
+        acknowledgementOwner: owner,
+        expected: null,
+        raw: 'ack',
+        preserveDamaged: false,
+      })
+      expect(await invoke('rendererStorage.listForkAcknowledgements', { owner })).toEqual([key])
+      expect(
+        await invoke('rendererStorage.listForkAcknowledgements', { owner: 'c'.repeat(64) })
+      ).toEqual([])
+      expect(
+        await invoke('rendererStorage.readPendingForkOperation', {
+          key,
+          acknowledgementOwner: owner,
+        })
+      ).toMatchObject({ raw: 'ack' })
+      expect(await invoke('rendererStorage.readPendingForkOperation', { key })).toEqual(record)
       await expect(
         router.invoke('third-party', 'rendererStorage.readPendingForkOperation', { key })
       ).rejects.toMatchObject({ code: 'capability_denied' })
+      await expect(
+        router.invoke('third-party', 'rendererStorage.listForkAcknowledgements', { owner })
+      ).rejects.toMatchObject({ code: 'capability_denied' })
+      await expect(
+        invoke('rendererStorage.listForkAcknowledgements', { owner: '../x' })
+      ).rejects.toThrow('Invalid fork acknowledgement owner')
     } finally {
       await rendererStorage.close()
       await rm(root, { recursive: true, force: true })

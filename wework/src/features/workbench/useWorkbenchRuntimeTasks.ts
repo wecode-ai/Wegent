@@ -13,6 +13,7 @@ import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
 import { getErrorMessage } from '@/lib/error-message'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { getWorkbenchDeviceAliasIndex, getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import type {
   RuntimeTaskSummary,
   ProjectWithTasks,
@@ -523,12 +524,17 @@ export function useWorkbenchRuntimeTasks({
       }
       const runtime = executorClient.runtime
       const transport = await runtime.resolveRuntimeTaskForkTransport?.(target.deviceId)
-      if (
-        !transport?.supportsTurnReceipts &&
-        (request.forkOperationId || request.forkRecoveryToken)
-      ) {
-        throw new Error(t('workbench.task_fork_failed'))
-      }
+      const deviceAliases = options.lastTurnId ? getWorkbenchDeviceAliasIndex(state.devices) : null
+      const sourceDevice = deviceAliases?.get(source.deviceId)
+      const forkDevice =
+        sourceDevice != null && deviceAliases?.get(target.deviceId) === sourceDevice
+          ? state.devices[sourceDevice]
+          : undefined
+      const provenAliases = forkDevice
+        ? [...new Set(getWorkbenchDeviceIds(forkDevice))].filter(
+            alias => deviceAliases?.get(alias) === sourceDevice
+          )
+        : undefined
       return runRuntimeTaskFork(
         ownershipKey,
         request,
@@ -625,6 +631,10 @@ export function useWorkbenchRuntimeTasks({
           } catch (error) {
             reportSetupError(error)
           }
+        },
+        provenAliases && {
+          aliases: provenAliases,
+          runtimeInstanceId: forkDevice?.runtime_instance_id,
         }
       )
     },
@@ -638,6 +648,7 @@ export function useWorkbenchRuntimeTasks({
       setComposerErrorForScope,
       state.currentProject,
       state.currentRuntimeTask,
+      state.devices,
       state.runtimeWork,
       t,
     ]

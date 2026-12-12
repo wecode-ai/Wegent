@@ -226,7 +226,7 @@ impl RuntimeWorkRpcHandler {
         let existing_source = snapshot.app_server_source.or(snapshot.configured_source);
         // Native marketplace edits rewrite config.toml in place. Keep Codex task
         // startup from routing a turn using a partially written configuration.
-        let activation = crate::services::capability_activation::activate().await;
+        let config_write = crate::services::capability_activation::activate_codex_config().await;
         if should_remove_existing_marketplace(
             existing_marketplace_present,
             existing_source.as_deref(),
@@ -280,7 +280,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
-        drop(activation);
+        drop(config_write);
         let added_name = added
             .get("marketplaceName")
             .and_then(Value::as_str)

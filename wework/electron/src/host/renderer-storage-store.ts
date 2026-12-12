@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   isJsonObject,
@@ -32,9 +32,24 @@ export interface RendererStorageCleanup {
 export class RendererStorageStore {
   private retirements?: Map<string, Map<string, string>>
 
-  readPendingForkOperation(key: string): Promise<{ raw: string; revision: string } | null> {
+  async listForkAcknowledgements(owner: string): Promise<string[]> {
+    if (this.closed) throw new Error('Renderer storage is closed')
+    const entries = await readdir(this.forkAcknowledgementDirectory(owner)).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    })
+    return entries.flatMap(name => {
+      const match = /^([a-f0-9]{64})\.uuid$/.exec(name)
+      return match ? [match[1]!] : []
+    })
+  }
+
+  readPendingForkOperation(
+    key: string,
+    acknowledgementOwner?: string
+  ): Promise<{ raw: string; revision: string } | null> {
     return this.serial(async () => {
-      const bytes = await readForkOperation(this.forkOperationPath(key))
+      const bytes = await readForkOperation(this.forkOperationPath(key, acknowledgementOwner))
       return bytes && { raw: bytes.toString('utf8'), revision: forkOperationRevision(bytes) }
     })
   }
@@ -43,10 +58,11 @@ export class RendererStorageStore {
     key: string,
     expected: string | null,
     raw: string | null,
-    preserveDamaged = false
+    preserveDamaged = false,
+    acknowledgementOwner?: string
   ): Promise<void> {
     return this.write(async () => {
-      const path = this.forkOperationPath(key)
+      const path = this.forkOperationPath(key, acknowledgementOwner)
       const previous = await readForkOperation(path)
       if ((previous && forkOperationRevision(previous)) !== expected)
         throw new Error('The pending fork record has changed')
@@ -68,10 +84,19 @@ export class RendererStorageStore {
     })
   }
 
-  private forkOperationPath(key: string): string {
+  private forkAcknowledgementDirectory(owner: string): string {
+    if (!/^[a-f0-9]{64}$/.test(owner)) throw new Error('Invalid fork acknowledgement owner')
+    return join(this.dataDirectory, `runtime-fork-acks-${owner}`)
+  }
+
+  private forkOperationPath(key: string, acknowledgementOwner?: string): string {
     if (key.length !== 64 || !/^[a-f0-9]{64}$/.test(key))
       throw new Error('Invalid pending fork key')
-    return join(this.dataDirectory, 'runtime-fork-operations', `${key}.uuid`)
+    const directory =
+      acknowledgementOwner === undefined
+        ? join(this.dataDirectory, 'runtime-fork-operations')
+        : this.forkAcknowledgementDirectory(acknowledgementOwner)
+    return join(directory, `${key}.uuid`)
   }
 
   private indexRetirement(key: string, value: string | null): void {

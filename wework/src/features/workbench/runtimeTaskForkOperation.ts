@@ -1,12 +1,24 @@
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
-import type { RuntimeTaskForkTransport } from '@/api/executorAccess'
-import { RuntimeTaskForkPreparationError } from '@/api/runtimeWork'
+import type { ExecutorClient, RuntimeTaskForkTransport } from '@/api/executorAccess'
+import {
+  RuntimeTaskForkPreparationError,
+  RuntimeTaskForkReplayUnsupportedError,
+} from '@/api/runtimeWork'
 import { isElectronRuntime } from '@/lib/runtime-environment'
-import type { RuntimeTaskForkRequest, RuntimeTaskForkResponse } from '@/types/api'
+import { getWorkbenchDeviceAliasIndex, isWorkbenchDeviceOnline } from '@/lib/workbench-device'
+import type { DeviceInfo, RuntimeTaskForkRequest, RuntimeTaskForkResponse } from '@/types/api'
 import { runtimeThreadId } from './useWorkbenchRuntimeMessaging'
 import { isRecord } from './workbenchRuntimeHelpers'
+import {
+  listForkAckTickets,
+  readForkAckTicket,
+  removeForkAckTicket,
+  writeForkAckTicket,
+} from './runtimeTaskForkAckStorage'
 
 type ForkRequest = RuntimeTaskForkTransport['forkRuntimeTask']
+type ForkTransportResolver = Pick<ExecutorClient['runtime'], 'resolveRuntimeTaskForkTransport'>
+type ResolveForkTransport = NonNullable<ForkTransportResolver['resolveRuntimeTaskForkTransport']>
 export type RuntimeTaskForkOutcome = 'closed' | void
 type ForkResponseConsumer = (
   request: RuntimeTaskForkRequest,
@@ -15,8 +27,25 @@ type ForkResponseConsumer = (
 type ForkIntent = Pick<RuntimeTaskForkRequest, 'target' | 'title' | 'modelSelection'>
 interface ForkAttempt extends ForkIntent {
   operationId: string
+  replayUnsupported?: true
 }
 type ForkAcknowledgement = ForkAttempt & ({ childId: string } | { abandoned: true })
+interface ForkAckTicket {
+  recordKey: string
+  routeDeviceId: string
+  runtimeInstanceId?: string | null
+  source: Pick<RuntimeTaskForkRequest['source'], 'deviceId' | 'taskId' | 'threadId'>
+  lastTurnId: string
+  acknowledgement: ForkAcknowledgement
+}
+interface ForkRouting {
+  aliases: readonly string[]
+  runtimeInstanceId?: string | null
+}
+interface ForkAckRoute {
+  deviceId: string
+  runtimeInstanceId: string | null
+}
 interface ForkState {
   pending: ForkAttempt | null
   acknowledgements: ForkAcknowledgement[]
@@ -27,7 +56,15 @@ interface StoredForkState {
 }
 
 const REPAIR_TOKEN_PREFIX = 'local-pending-repair:'
-const acknowledging = new Set<string>()
+const acknowledging = new Map<string, Promise<void>>()
+
+function validAcknowledgement(entry: unknown): entry is ForkAcknowledgement {
+  return (
+    validAttempt(entry) &&
+    (('childId' in entry && typeof entry.childId === 'string') ||
+      ('abandoned' in entry && entry.abandoned === true))
+  )
+}
 
 export function isLocalPendingForkRepairToken(token: string): boolean {
   return token.startsWith(REPAIR_TOKEN_PREFIX)
@@ -49,12 +86,11 @@ async function digest(value: string): Promise<string> {
 
 function pendingForkStorageKey(
   ownershipKey: string,
-  request: RuntimeTaskForkRequest,
-  sourceId: string
+  deviceId: string,
+  sourceId: string,
+  turnId: string | undefined
 ) {
-  return digest(
-    JSON.stringify([ownershipKey, request.source.deviceId, sourceId, request.lastTurnId])
-  )
+  return digest(JSON.stringify([ownershipKey, deviceId, sourceId, turnId]))
 }
 
 function forkStorageKey(key: string): string {
@@ -76,7 +112,7 @@ function newAttempt(request: RuntimeTaskForkRequest): ForkAttempt {
 
 function validAttempt(value: unknown): value is ForkAttempt {
   if (!isRecord(value)) return false
-  const { operationId, target, title, modelSelection } = value
+  const { operationId, target, title, modelSelection, replayUnsupported } = value
   return (
     typeof operationId === 'string' &&
     /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(operationId) &&
@@ -84,6 +120,7 @@ function validAttempt(value: unknown): value is ForkAttempt {
     typeof target.deviceId === 'string' &&
     typeof target.workspacePath === 'string' &&
     (title === undefined || typeof title === 'string') &&
+    (replayUnsupported === undefined || replayUnsupported === true) &&
     (modelSelection == null ||
       (isRecord(modelSelection) &&
         typeof modelSelection.modelName === 'string' &&
@@ -104,12 +141,7 @@ function parseForkState(stored: StoredForkState | null): ForkState | null {
       isRecord(state) &&
       (state.pending === null || validAttempt(state.pending)) &&
       Array.isArray(state.acknowledgements) &&
-      state.acknowledgements.every(
-        entry =>
-          validAttempt(entry) &&
-          (('childId' in entry && typeof entry.childId === 'string') ||
-            ('abandoned' in entry && entry.abandoned === true))
-      )
+      state.acknowledgements.every(validAcknowledgement)
     ) {
       return { pending: state.pending, acknowledgements: state.acknowledgements }
     }
@@ -172,19 +204,20 @@ function applyAttempt(
 
 function retryAcknowledgement(
   key: string,
-  storageKey: string,
   request: RuntimeTaskForkRequest,
   acknowledgement: ForkAcknowledgement,
-  send: ForkRequest
-): void {
-  if (acknowledging.has(acknowledgement.operationId)) return
-  acknowledging.add(acknowledgement.operationId)
+  send: ForkRequest,
+  ticket?: { owner: string; key: string }
+): Promise<void> {
+  const current = acknowledging.get(acknowledgement.operationId)
+  if (current) return current
+  const storageKey = forkStorageKey(key)
   // Ack-only requests avoid model materialization and never create a child.
   const operation = applyAttempt(request, acknowledgement)
   const source = { ...operation.source }
   delete source.runtimeHandle
   const threadId = runtimeThreadId(operation.source)
-  void send({
+  const pending = send({
     ...operation,
     source: { ...source, ...(threadId ? { threadId } : {}) },
     forkRecoveryToken: undefined,
@@ -205,38 +238,259 @@ function retryAcknowledgement(
         if (acknowledgements.length !== state.acknowledgements.length)
           await writeForkState(key, storageKey, stored, { ...state, acknowledgements })
       })
+      if (ticket) await removeForkAckTicket(ticket.owner, ticket.key)
     })
     .catch(error => console.warn('[Wework] Could not acknowledge accepted fork receipt', error))
     .finally(() => acknowledging.delete(acknowledgement.operationId))
+  acknowledging.set(acknowledgement.operationId, pending)
+  return pending
 }
 
-async function completeForkAttempt(
+function parseAckTicket(raw: string | null): ForkAckTicket | null {
+  if (!raw) return null
+  const value: unknown = JSON.parse(raw)
+  if (
+    !isRecord(value) ||
+    !isRecord(value.source) ||
+    typeof value.source.deviceId !== 'string' ||
+    typeof value.source.taskId !== 'string' ||
+    (value.source.threadId !== undefined && typeof value.source.threadId !== 'string') ||
+    typeof value.recordKey !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(value.recordKey) ||
+    typeof value.routeDeviceId !== 'string' ||
+    typeof value.lastTurnId !== 'string' ||
+    (value.runtimeInstanceId != null && typeof value.runtimeInstanceId !== 'string') ||
+    !validAcknowledgement(value.acknowledgement)
+  )
+    return null
+  return {
+    recordKey: value.recordKey,
+    routeDeviceId: value.routeDeviceId,
+    runtimeInstanceId: value.runtimeInstanceId,
+    source: {
+      deviceId: value.source.deviceId,
+      taskId: value.source.taskId,
+      threadId: value.source.threadId,
+    },
+    lastTurnId: value.lastTurnId,
+    acknowledgement: value.acknowledgement,
+  }
+}
+
+async function saveAckTicket(
+  ownershipKey: string,
+  recordKey: string,
+  operation: RuntimeTaskForkRequest,
+  acknowledgement: ForkAcknowledgement,
+  routing: ForkRouting
+) {
+  const owner = await digest(ownershipKey)
+  const key = await digest(acknowledgement.operationId)
+  const { deviceId, taskId } = operation.source
+  const ticket: ForkAckTicket = {
+    recordKey,
+    routeDeviceId: routing.aliases[0] ?? deviceId,
+    runtimeInstanceId: routing.runtimeInstanceId,
+    source: { deviceId, taskId, threadId: runtimeThreadId(operation.source) ?? undefined },
+    lastTurnId: operation.lastTurnId!,
+    acknowledgement,
+  }
+  await writeForkAckTicket(owner, key, JSON.stringify(ticket))
+  return { owner, key }
+}
+
+async function retrySavedForkAcknowledgement(
+  owner: string,
+  key: string,
+  routes: ReadonlyMap<string, ForkAckRoute>,
+  resolveTransport: ResolveForkTransport,
+  isActive: () => boolean
+) {
+  const ticket = parseAckTicket(await readForkAckTicket(owner, key))
+  if (!ticket || !isActive()) return
+  const { recordKey, routeDeviceId, runtimeInstanceId, source, lastTurnId, acknowledgement } =
+    ticket
+  if ((await digest(acknowledgement.operationId)) !== key) return
+  const route = routes.get(routeDeviceId)
+  if (!route || (runtimeInstanceId && route.runtimeInstanceId !== runtimeInstanceId)) return
+
+  const storageKey = forkStorageKey(recordKey)
+  const ready = await navigator.locks.request(`${storageKey}.record`, async () => {
+    const stored = await readForkState(recordKey, storageKey)
+    const state = parseForkState(stored)
+    if (!state || state.pending?.operationId === acknowledgement.operationId) return false
+    if (state.acknowledgements.some(entry => entry.operationId === acknowledgement.operationId)) {
+      // Reconfirm durable retirement if the prior renderer stopped during the write.
+      await writeForkState(recordKey, storageKey, stored, state)
+    }
+    return true
+  })
+  if (!ready || !isActive()) return
+  const transport = await resolveTransport(route.deviceId)
+  if (!transport?.supportsTurnReceipts || !isActive()) return
+  const inFlight = acknowledging.get(acknowledgement.operationId)
+  if (inFlight) {
+    await inFlight
+    if (!isActive() || !(await readForkAckTicket(owner, key))) return
+  }
+  if (!isActive()) return
+  await retryAcknowledgement(
+    recordKey,
+    { source, target: acknowledgement.target, lastTurnId },
+    acknowledgement,
+    transport.replayRuntimeTaskFork ?? transport.forkRuntimeTask,
+    { owner, key }
+  )
+}
+
+function onlineForkAckRoutes(devices: DeviceInfo[]): ReadonlyMap<string, ForkAckRoute> {
+  const routes = new Map<string, ForkAckRoute>()
+  const index = getWorkbenchDeviceAliasIndex(devices)
+  for (const [alias, position] of index) {
+    if (position == null) continue
+    const device = devices[position]!
+    if (!isWorkbenchDeviceOnline(device) || index.get(device.device_id) !== position) continue
+    routes.set(alias, {
+      deviceId: device.device_id,
+      runtimeInstanceId: device.runtime_instance_id ?? null,
+    })
+  }
+  return routes
+}
+
+function sameForkAckRoutes(
+  previous: ReadonlyMap<string, ForkAckRoute>,
+  next: ReadonlyMap<string, ForkAckRoute>
+) {
+  if (previous === next) return true
+  if (previous.size !== next.size) return false
+  for (const [alias, route] of next) {
+    const old = previous.get(alias)
+    if (old?.deviceId !== route.deviceId || old.runtimeInstanceId !== route.runtimeInstanceId)
+      return false
+  }
+  return true
+}
+
+/** Drain only this owner's saved acknowledgements, one at a time off the startup path. */
+export function createForkAcknowledgementDrain(ownershipKey: string) {
+  let observation:
+    | {
+        devices: DeviceInfo[]
+        routes: ReadonlyMap<string, ForkAckRoute>
+        runtime: ForkTransportResolver
+        cloud: boolean
+      }
+    | undefined
+  let running = false
+  let requested = false
+  let generation = 0
+
+  async function drain() {
+    if (running) return
+    running = true
+    try {
+      while (requested && observation) {
+        requested = false
+        const { routes, runtime } = observation
+        const resolve = runtime.resolveRuntimeTaskForkTransport?.bind(runtime)
+        if (!resolve || !routes.size) continue
+        const transports = new Map<string, ReturnType<ResolveForkTransport>>()
+        const resolveTransport: ResolveForkTransport = deviceId => {
+          let transport = transports.get(deviceId)
+          if (!transport) {
+            transport = resolve(deviceId)
+            transports.set(deviceId, transport)
+          }
+          return transport
+        }
+        const expected = generation
+        const active = () => observation !== undefined && expected === generation
+        const owner = await digest(ownershipKey)
+        await navigator.locks.request(`wework.runtime-fork.acknowledgements.${owner}`, async () => {
+          if (!active()) return
+          for await (const key of listForkAckTickets(owner)) {
+            if (!active()) break
+            try {
+              await retrySavedForkAcknowledgement(owner, key, routes, resolveTransport, active)
+            } catch (error) {
+              console.warn('[Wework] Could not retry a saved fork acknowledgement', error)
+            }
+          }
+        })
+      }
+    } catch (error) {
+      console.warn('[Wework] Could not read saved fork acknowledgements', error)
+    } finally {
+      running = false
+      if (requested && observation) void drain()
+    }
+  }
+  return {
+    observe(devices: DeviceInfo[], runtime: ForkTransportResolver, cloud: boolean) {
+      const previous = observation
+      if (previous?.devices === devices && previous.runtime === runtime && previous.cloud === cloud)
+        return
+      const routes = previous?.devices === devices ? previous.routes : onlineForkAckRoutes(devices)
+      observation = { devices, routes, runtime, cloud }
+      const woke =
+        !previous ||
+        previous.runtime !== runtime ||
+        (!previous.cloud && cloud) ||
+        !sameForkAckRoutes(previous.routes, routes)
+      if (!woke) return
+      generation += 1
+      if (!routes.size || !navigator.locks || !globalThis.crypto?.subtle) return
+      requested = true
+      void drain()
+    },
+    suspend() {
+      generation += 1
+      observation = undefined
+      requested = false
+    },
+  }
+}
+
+async function updatePendingFork(
   key: string,
   storageKey: string,
   attempt: ForkAttempt,
-  acknowledgement: ForkAcknowledgement | null
+  update: (state: ForkState) => ForkState
 ): Promise<void> {
   await navigator.locks.request(`${storageKey}.record`, async () => {
     const stored = await readForkState(key, storageKey)
     const state = parseForkState(stored)
     if (state?.pending?.operationId !== attempt.operationId)
       throw new Error('The pending fork record has changed')
-    await writeForkState(key, storageKey, stored, {
-      pending: null,
-      acknowledgements: acknowledgement
-        ? [...state.acknowledgements, acknowledgement]
-        : state.acknowledgements,
-    })
+    await writeForkState(key, storageKey, stored, update(state))
   })
 }
 
+function completeForkAttempt(
+  key: string,
+  storageKey: string,
+  attempt: ForkAttempt,
+  acknowledgement: ForkAcknowledgement | null
+): Promise<void> {
+  return updatePendingFork(key, storageKey, attempt, state => ({
+    pending: null,
+    acknowledgements: acknowledgement
+      ? [...state.acknowledgements, acknowledgement]
+      : state.acknowledgements,
+  }))
+}
+
 async function runPendingFork(
+  ownershipKey: string,
   key: string,
   request: RuntimeTaskForkRequest,
   transport: RuntimeTaskForkTransport,
-  consume: ForkResponseConsumer
+  consume: ForkResponseConsumer,
+  routing: ForkRouting
 ): Promise<RuntimeTaskForkOutcome> {
   const { forkRuntimeTask: send, replayRuntimeTaskFork: replay } = transport
+  const acknowledge = replay ?? send
   const storageKey = forkStorageKey(key)
   const prepared = await navigator.locks.request(`${storageKey}.record`, async () => {
     const stored = await readForkState(key, storageKey)
@@ -271,6 +525,7 @@ async function runPendingFork(
     if (request.forkOperationId && request.forkOperationId !== state.pending?.operationId)
       throw new Error('This fork recovery is no longer pending')
 
+    if (state.pending?.replayUnsupported) throw new RuntimeTaskForkReplayUnsupportedError()
     const attempt = state.pending ?? newAttempt(request)
     // Reconfirm durability before dispatch even for an existing pending record.
     await writeForkState(key, storageKey, stored, { ...state, pending: attempt }, preserveDamaged)
@@ -283,7 +538,7 @@ async function runPendingFork(
   })
   if (!prepared) return
   const { attempt, operation, oldAck } = prepared
-  if (oldAck) retryAcknowledgement(key, storageKey, request, oldAck, send)
+  if (oldAck) void retryAcknowledgement(key, request, oldAck, acknowledge)
   const releaseUndispatched = async () => {
     try {
       await completeForkAttempt(key, storageKey, attempt, null)
@@ -299,6 +554,13 @@ async function runPendingFork(
     // preparation can also fail when replaying a possibly committed fork.
     if (prepared.newAttempt && error instanceof RuntimeTaskForkPreparationError) {
       await releaseUndispatched()
+    }
+    if (!prepared.newAttempt && error instanceof RuntimeTaskForkReplayUnsupportedError) {
+      // Upgrading a receiptless executor cannot establish what happened to this fork.
+      await updatePendingFork(key, storageKey, attempt, state => ({
+        ...state,
+        pending: { ...attempt, replayUnsupported: true },
+      }))
     }
     throw error
   }
@@ -322,8 +584,14 @@ async function runPendingFork(
       ? ({ ...attempt, abandoned: true } as const)
       : { ...attempt, childId: response.target.threadId ?? response.target.taskId }
   try {
+    // A restart can discover this ticket even if it happens just after the
+    // pending operation is retired. The drain checks retirement before sending.
+    const ticket = acknowledgement
+      ? await saveAckTicket(ownershipKey, key, operation, acknowledgement, routing)
+      : undefined
     await completeForkAttempt(key, storageKey, attempt, acknowledgement)
-    if (acknowledgement) retryAcknowledgement(key, storageKey, request, acknowledgement, send)
+    if (acknowledgement)
+      void retryAcknowledgement(key, request, acknowledgement, acknowledge, ticket)
   } catch (error) {
     // Retain the pending ID if local persistence failed to transition it.
     if (abandoned) throw error
@@ -348,42 +616,80 @@ export async function runRuntimeTaskFork(
   ownershipKey: string,
   request: RuntimeTaskForkRequest,
   transport: RuntimeTaskForkTransport,
-  consume: ForkResponseConsumer
+  consume: ForkResponseConsumer,
+  routing?: ForkRouting
 ): Promise<RuntimeTaskForkOutcome> {
   const { forkRuntimeTask: send, supportsTurnReceipts } = transport
-  if (!supportsTurnReceipts || !supportsForkReceipt(request)) {
+  const aliases = routing?.aliases.length ? routing.aliases : [request.source.deviceId]
+  const route = { aliases, runtimeInstanceId: routing?.runtimeInstanceId }
+  const canonical = aliases[0]!
+  const sameDevice =
+    request.source.deviceId === request.target.deviceId || aliases.includes(request.target.deviceId)
+  const freshRequest = sameDevice
+    ? {
+        ...request,
+        source: { ...request.source, deviceId: canonical },
+        target: { ...request.target, deviceId: canonical },
+      }
+    : request
+  const runUnkeyed = async () => {
+    if (request.forkOperationId || request.forkRecoveryToken)
+      throw new Error('This fork recovery is unavailable')
     await consume(request, await send(request))
-    return
   }
+  if (!supportsForkReceipt(freshRequest)) return runUnkeyed()
+
   const taskId = request.source.taskId
-  const threadId = runtimeThreadId(request.source)
-  const taskKey = await pendingForkStorageKey(ownershipKey, request, taskId)
-  const nativeKey =
-    threadId && threadId !== taskId
-      ? await pendingForkStorageKey(ownershipKey, request, threadId)
-      : taskKey
+  const threadId = runtimeThreadId(request.source) ?? taskId
+  const sourceIds = taskId === threadId ? [taskId] : [taskId, threadId]
+  const keys = await Promise.all(
+    aliases.flatMap(deviceId =>
+      sourceIds.map(async sourceId => ({
+        deviceId,
+        sourceId,
+        key: await pendingForkStorageKey(ownershipKey, deviceId, sourceId, request.lastTurnId),
+      }))
+    )
+  )
+  const taskKey = keys[0]!.key
+  const preferredKey = keys[sourceIds.length - 1]!.key
 
   return withForkLock(taskKey, async () => {
-    if (nativeKey === taskKey) return runPendingFork(taskKey, request, transport, consume)
-    return withForkLock(nativeKey, async () => {
-      const taskStorageKey = forkStorageKey(taskKey)
-      const taskRecord = await readForkState(taskKey, taskStorageKey)
-      if (taskRecord) {
-        // A record made before the native ID arrived must continue sending
-        // the task-only address. The executor binds the UUID to that intent.
-        const source = { ...request.source }
-        delete source.threadId
-        delete source.runtimeHandle
-        const taskRequest = { ...request, source }
-        const taskState = parseForkState(taskRecord)
-        if (!taskState || taskState.pending)
-          return runPendingFork(taskKey, taskRequest, transport, consume)
-        const oldAck = taskState.acknowledgements.find(
-          entry => !acknowledging.has(entry.operationId)
-        )
-        if (oldAck) retryAcknowledgement(taskKey, taskStorageKey, taskRequest, oldAck, send)
+    const resume = async () => {
+      for (const { deviceId, sourceId, key } of keys) {
+        if (key === preferredKey && aliases.length === 1 && supportsTurnReceipts) continue
+        const storageKey = forkStorageKey(key)
+        const record = await readForkState(key, storageKey)
+        if (!record) continue
+        // The UUID fingerprints the originally submitted source and device.
+        const source = { ...request.source, deviceId }
+        if (sourceId !== threadId) {
+          delete source.threadId
+          delete source.runtimeHandle
+        }
+        const savedRequest = { ...request, source, target: { ...request.target, deviceId } }
+        const state = parseForkState(record)
+        if (!state || state.pending) {
+          if (!supportsTurnReceipts) throw new RuntimeTaskForkReplayUnsupportedError()
+          const recover = () =>
+            runPendingFork(ownershipKey, key, savedRequest, transport, consume, route)
+          return key === taskKey || key === preferredKey ? recover() : withForkLock(key, recover)
+        }
+        if (supportsTurnReceipts) {
+          const oldAck = state.acknowledgements.find(entry => !acknowledging.has(entry.operationId))
+          if (oldAck)
+            void retryAcknowledgement(
+              key,
+              savedRequest,
+              oldAck,
+              transport.replayRuntimeTaskFork ?? send
+            )
+        }
       }
-      return runPendingFork(nativeKey, request, transport, consume)
-    })
+      if (supportsTurnReceipts)
+        return runPendingFork(ownershipKey, preferredKey, freshRequest, transport, consume, route)
+      return runUnkeyed()
+    }
+    return taskKey === preferredKey ? resume() : withForkLock(preferredKey, resume)
   })
 }

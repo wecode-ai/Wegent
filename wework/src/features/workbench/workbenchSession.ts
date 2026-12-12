@@ -1,6 +1,7 @@
 import { retainAppshotReceiver } from '@/features/appshots/appshotReceiver'
 import type { Attachment } from '@/types/api'
 import { createWorkbenchOwnerObservations } from './workbenchOwnerObservations'
+import { createForkAcknowledgementDrain } from './runtimeTaskForkOperation'
 import { createWorkbenchRouteNavigation } from './workbenchRouteNavigation'
 import { createHarnessAppLaunchActor } from '@/features/harness-apps/harnessAppLaunchActor'
 import {
@@ -158,6 +159,7 @@ export function createWorkbenchSession(
   const coreDshModels = createCoreDshModelPublisher()
   const workbenchTelemetry = createWorkbenchTelemetry(state)
   const ownerObservations = createWorkbenchOwnerObservations(state, tabId)
+  const forkAcknowledgements = createForkAcknowledgementDrain(ownershipKey)
   const projects = createWorkbenchSessionProjects(owner)
   function schedule() {
     if (scheduled) return
@@ -176,6 +178,7 @@ export function createWorkbenchSession(
     if (!running) return
     running = false
     ownerObservations.suspend()
+    forkAcknowledgements.suspend()
     workbenchTelemetry.deactivate()
     coreDshModels.suspend()
     state.dispose()
@@ -255,6 +258,13 @@ export function createWorkbenchSession(
     }
     harnessLauncher.observe(input.harnessAppLaunch)
     const active = canNavigate()
+    if (observers && active)
+      forkAcknowledgements.observe(
+        state.getSnapshot().state.devices,
+        input.executorClient.runtime,
+        input.cloudConnected
+      )
+    else forkAcknowledgements.suspend()
     const desiredApps = active && input.composerAppsSourceActive ? input.marketplaceCacheKey : ''
     if (desiredApps !== appsKey) {
       unbindApps?.()

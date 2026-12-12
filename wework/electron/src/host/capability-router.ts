@@ -164,6 +164,7 @@ export const HOST_CAPABILITIES = [
   'rendererStorage.readRetirements',
   'rendererStorage.acknowledgeRetirement',
   'rendererStorage.readPendingForkOperation',
+  'rendererStorage.listForkAcknowledgements',
   'rendererStorage.writePendingForkOperation',
   'rendererStorage.initialize',
   'rendererStorage.update',

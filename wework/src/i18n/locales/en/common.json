@@ -5,6 +5,7 @@
     "permission": "This action requires additional access. Switch to an account with access or contact your administrator.",
     "device": "The execution device disconnected. Check that it is online and running Wework, then try again.",
     "device_missing": "Wework could not find the execution device. Check that it is online or select another device.",
+    "fork_replay_unsupported": "The fork may already exist. Check the destination task list. This device cannot recover the earlier attempt.",
     "update": "This version cannot communicate with the execution device. Update Wework on both devices and try again.",
     "timeout": "The response timed out. Check whether the action completed before trying again.",
     "model": "The selected model is unavailable. Choose an available model and try again.",

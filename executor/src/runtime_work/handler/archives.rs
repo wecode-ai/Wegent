@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::tasks::ArchivedForkCleanupState;
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,7 +49,7 @@ impl ArchivedDeleteRetry {
 }
 
 type DeferredArchiveDeletion = (RuntimeTaskLink, usize, ArchivedDeleteRetry, u64);
-const ARCHIVED_LOCAL_CLEANUP_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const ARCHIVED_LOCAL_CLEANUP_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 const ARCHIVED_LOCAL_CLEANUP_RECHECK_BATCH: usize = 8;
 pub(super) const ARCHIVED_FORK_CLEANUP_CONFLICT: &str = "archived_fork_cleanup_conflict";
 
@@ -819,21 +820,33 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn delete_archived_link(&self, mut link: RuntimeTaskLink) -> Value {
         let gate = self.task_send_gate(&link.local_task_id);
         let guard = gate.lock().await;
-        if let Some(current) = self.local_task_link(&link.local_task_id) {
-            if current.thread_id != link.thread_id
-                || current.status != link.status
-                || (link.snapshot_revision.is_some()
-                    && current.snapshot_revision != link.snapshot_revision)
-            {
-                return task_action_failure(
-                    &link,
-                    "The local task changed before deletion".to_owned(),
-                );
+        let link = if Self::archived_fork_backlink(&link).is_some() {
+            // A keyed fork already owns a durable backlink. Reuse it so a
+            // stale request cannot recreate a fork another writer removed.
+            match self.store.current_archived_fork_cleanup_target(&link, true) {
+                Ok(Some(current)) => current,
+                Ok(None) => {
+                    return task_action_failure(&link, "The archived fork was removed".to_owned())
+                }
+                Err(error) => return task_action_failure(&link, error.to_string()),
             }
-            super::collection::preserve_archived_worktree_metadata(&mut link, current);
-        }
-        self.store.upsert_task(link.clone());
-        let link = self.local_task_link(&link.local_task_id).unwrap_or(link);
+        } else {
+            if let Some(current) = self.local_task_link(&link.local_task_id) {
+                if current.thread_id != link.thread_id
+                    || current.status != link.status
+                    || (link.snapshot_revision.is_some()
+                        && current.snapshot_revision != link.snapshot_revision)
+                {
+                    return task_action_failure(
+                        &link,
+                        "The local task changed before deletion".to_owned(),
+                    );
+                }
+                super::collection::preserve_archived_worktree_metadata(&mut link, current);
+            }
+            self.store.upsert_task(link.clone());
+            self.local_task_link(&link.local_task_id).unwrap_or(link)
+        };
         let origin = &link.runtime_handle["origin"];
         if origin["type"] == "stand_in_identity" {
             if let Some(user) = origin["userId"].as_i64() {
@@ -855,6 +868,15 @@ impl RuntimeWorkRpcHandler {
         }
         if let Err(error) = self.mark_archived_link_deleted(&link) {
             return task_action_failure(&link, error.to_string());
+        }
+        if let Err(error) = self.record_archived_fork_deletion(&link).await {
+            if let Err(error) = self.store.unmark_deleted_archived_link(&link) {
+                log_executor_event(
+                    "runtime archived conversation deletion rollback failed",
+                    &[("error", error.to_string())],
+                );
+            }
+            return task_action_failure(&link, error.message);
         }
         drop(guard);
         let background = match self.archived_delete_tx.send(link.clone()) {
@@ -912,23 +934,28 @@ impl RuntimeWorkRpcHandler {
             }
         }
         handle.spawn(async move {
-            // Finished receipts can outlive the deletion marker. Discover
-            // them off the request path, then revalidate each exact backlink.
-            let mut unmarked_pending = !unmarked.is_empty();
+            // Finished receipts can outlive the deletion marker or task row.
+            // Discover the journal once off the request path.
+            let mut unmarked_pending = true;
             let candidates = handler.find_unmarked_archived_forks(unmarked);
             tokio::pin!(candidates);
             // A parent thread can be queued before the fork that references it.
             // Defer only that conflict until incoming cleanup work has drained,
             // then retry the parent so a bulk delete can finish.
             let mut deferred = VecDeque::new();
-            let mut local_rechecks = VecDeque::new();
+            let mut local_rechecks = BTreeMap::new();
+            let mut local_recheck_sequence = 0;
             let mut local_recheck_batch = 0;
             let mut progress_epoch = 0_u64;
             for link in interrupted {
                 let outcome = handler
                     .resume_interrupted_archived_cleanup(&link, true, true, true)
                     .await;
-                deferred.extend(archive_delete_retry(link, 0, progress_epoch, outcome));
+                if let Some(work) = archive_delete_retry(link, 0, progress_epoch, outcome) {
+                    queue_archive_delete_retry(
+                        work, &mut deferred, &mut local_rechecks, &mut local_recheck_sequence,
+                    );
+                }
             }
             loop {
                 // A due batch cannot starve fresh deletions. If none is ready,
@@ -942,21 +969,25 @@ impl RuntimeWorkRpcHandler {
                 let next = if let Some(link) = fresh {
                     Some((link, 0, ArchivedDeleteRetry::ForkReference, progress_epoch))
                 } else {
-                    let recheck_at = local_rechecks.front().map(|(deadline, _)| *deadline);
+                    let recheck_at = local_rechecks.first_key_value().map(|((deadline, _), _)| *deadline);
                     tokio::select! {
                         biased;
+                        (links, journal) = &mut candidates, if unmarked_pending => {
+                            unmarked_pending = false;
+                            tokio::spawn(handler.clone().retire_orphaned_archived_fork_deletions(journal));
+                            for link in links {
+                                queue_archive_delete_retry(
+                                    (link, 0, ArchivedDeleteRetry::StartupReceipt { allow_native_cleanup: false }, progress_epoch),
+                                    &mut deferred, &mut local_rechecks, &mut local_recheck_sequence,
+                                );
+                            }
+                            continue;
+                        },
                         _ = async {
                             tokio::time::sleep_until(recheck_at.expect("queued local recheck")).await;
                         }, if recheck_at.is_some() => {
                             local_recheck_batch += 1;
-                            local_rechecks.pop_front().map(|(_, work)| work)
-                        },
-                        links = &mut candidates, if unmarked_pending => {
-                            unmarked_pending = false;
-                            deferred.extend(links.into_iter().map(|link| {
-                                (link, 0, ArchivedDeleteRetry::StartupReceipt { allow_native_cleanup: false }, progress_epoch)
-                            }));
-                            continue;
+                            local_rechecks.pop_first().map(|(_, work)| work)
                         },
                         message = rx.recv() => match message {
                             Some(link) => {
@@ -1000,16 +1031,9 @@ impl RuntimeWorkRpcHandler {
                     .next_attempt(attempt, outcome)
                     .and_then(|attempt| archive_delete_retry(link, attempt, progress_epoch, outcome))
                 {
-                    if work.1 > ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT
-                        && !matches!(work.2, ArchivedDeleteRetry::ForkReference)
-                    {
-                        // Deadlines are assigned with the same delay on this worker,
-                        // so enqueue order is also deadline order.
-                        let deadline = tokio::time::Instant::now() + ARCHIVED_LOCAL_CLEANUP_RECHECK_INTERVAL;
-                        local_rechecks.push_back((deadline, work));
-                    } else {
-                        deferred.push_back(work);
-                    }
+                    queue_archive_delete_retry(
+                        work, &mut deferred, &mut local_rechecks, &mut local_recheck_sequence,
+                    );
                 }
                 sleep(ARCHIVED_BACKGROUND_DELETE_INTERVAL).await;
             }
@@ -1035,11 +1059,19 @@ impl RuntimeWorkRpcHandler {
     async fn find_unmarked_archived_forks(
         &self,
         candidates: Vec<RuntimeTaskLink>,
-    ) -> Vec<RuntimeTaskLink> {
+    ) -> (Vec<RuntimeTaskLink>, Option<HashSet<uuid::Uuid>>) {
         let candidates = Arc::new(candidates);
         let pending = Arc::clone(&candidates);
         let store = self.store.clone();
         match tokio::task::spawn_blocking(move || {
+            let journal = Self::archived_fork_deletion_inventory(&store)
+                .map_err(|error| {
+                    log_executor_event(
+                        "runtime archived fork deletion inventory failed",
+                        &[("error", error.to_string())],
+                    );
+                })
+                .ok();
             let inventory = Self::archived_fork_receipt_inventory(&store, pending.len())
                 .unwrap_or_else(|error| {
                     log_executor_event(
@@ -1048,15 +1080,23 @@ impl RuntimeWorkRpcHandler {
                     );
                     None
                 });
-            pending
+            let links = pending
                 .iter()
-                .filter(|link| match &inventory {
-                    Some(operations) => Self::archived_fork_backlink(link)
-                        .is_some_and(|(operation, _)| operations.contains(&operation)),
-                    None => Self::may_have_archived_fork_cleanup(&store, link),
+                .filter(|link| {
+                    let Some((operation, _)) = Self::archived_fork_backlink(link) else {
+                        return false;
+                    };
+                    journal.as_ref().map_or_else(
+                        || Self::may_have_archived_fork_deletion(&store, operation),
+                        |journal| journal.contains(&operation),
+                    ) || inventory.as_ref().map_or_else(
+                        || Self::may_have_archived_fork_receipt(&store, operation),
+                        |operations| operations.contains(&operation),
+                    )
                 })
                 .cloned()
-                .collect()
+                .collect();
+            (links, journal)
         })
         .await
         {
@@ -1067,7 +1107,7 @@ impl RuntimeWorkRpcHandler {
                     &[("error", error.to_string())],
                 );
                 // Recheck individually on the worker if the blocking job was interrupted.
-                Arc::unwrap_or_clone(candidates)
+                (Arc::unwrap_or_clone(candidates), None)
             }
         }
     }
@@ -1079,13 +1119,21 @@ impl RuntimeWorkRpcHandler {
         allow_fork_reference_retry: bool,
         report_failure: bool,
     ) -> ArchivedDeleteOutcome {
-        match self.archived_fork_cleanup_recorded(link).await {
-            Ok(true) => self.finalize_archived_cleanup(link, report_failure).await,
-            Ok(false) if allow_native_cleanup && self.archived_link_is_deleted(link) => {
-                self.delete_archived_link_native(link.clone(), allow_fork_reference_retry)
+        match self.archived_fork_cleanup_state(link).await {
+            Ok(ArchivedForkCleanupState::Finished) => {
+                self.finalize_archived_cleanup(link, report_failure).await
+            }
+            Ok(ArchivedForkCleanupState::Pending) => {
+                self.delete_archived_link_native(link.clone(), allow_fork_reference_retry, true)
                     .await
             }
-            Ok(false) => ArchivedDeleteOutcome::NotPending,
+            Ok(ArchivedForkCleanupState::Unrecorded)
+                if allow_native_cleanup && self.archived_link_is_deleted(link) =>
+            {
+                self.delete_archived_link_native(link.clone(), allow_fork_reference_retry, false)
+                    .await
+            }
+            Ok(ArchivedForkCleanupState::Unrecorded) => ArchivedDeleteOutcome::NotPending,
             Err(error) if error.code == ARCHIVED_FORK_CLEANUP_CONFLICT => {
                 self.report_archived_cleanup(link, vec![error.message]);
                 ArchivedDeleteOutcome::Failed
@@ -1112,7 +1160,7 @@ impl RuntimeWorkRpcHandler {
                 .resume_interrupted_archived_cleanup(&link, true, allow_fork_reference_retry, true)
                 .await;
         }
-        self.delete_archived_link_native(link, allow_fork_reference_retry)
+        self.delete_archived_link_native(link, allow_fork_reference_retry, false)
             .await
     }
 
@@ -1120,10 +1168,14 @@ impl RuntimeWorkRpcHandler {
         &self,
         link: RuntimeTaskLink,
         allow_fork_reference_retry: bool,
+        has_intent: bool,
     ) -> ArchivedDeleteOutcome {
         let is_fork = Self::archived_fork_backlink(&link).is_some();
         let current = if is_fork {
-            match self.store.current_archived_fork_cleanup_target(&link) {
+            match self
+                .store
+                .current_archived_fork_cleanup_target(&link, has_intent)
+            {
                 Ok(current) => current,
                 Err(error) => {
                     self.report_archived_cleanup(&link, vec![error.to_string()]);
@@ -1353,6 +1405,11 @@ impl RuntimeWorkRpcHandler {
         if errors.is_empty() {
             return self.finalize_archived_cleanup(&link, true).await;
         }
+        if let Err(error) = self.retire_archived_fork_deletion(&link).await {
+            errors.push(error.message);
+            self.report_archived_cleanup(&link, errors);
+            return ArchivedDeleteOutcome::Failed;
+        }
         if let Err(error) = self.store.unmark_deleted_archived_link(&link) {
             log_executor_event(
                 "runtime archived conversation deletion rollback failed",
@@ -1371,7 +1428,7 @@ impl RuntimeWorkRpcHandler {
         link: &RuntimeTaskLink,
         report_failure: bool,
     ) -> ArchivedDeleteOutcome {
-        match self.finish_archived_fork_deletion(link).await {
+        match self.finish_archived_deletion(link).await {
             Ok(()) => {
                 self.report_archived_cleanup(link, Vec::new());
                 ArchivedDeleteOutcome::Completed
@@ -1622,6 +1679,25 @@ fn archive_delete_retry(
         _ => return None,
     };
     Some((link, attempt.saturating_add(1), retry, epoch))
+}
+
+fn queue_archive_delete_retry(
+    work: DeferredArchiveDeletion,
+    native: &mut VecDeque<DeferredArchiveDeletion>,
+    local: &mut BTreeMap<(tokio::time::Instant, u64), DeferredArchiveDeletion>,
+    sequence: &mut u64,
+) {
+    if matches!(work.2, ArchivedDeleteRetry::ForkReference) {
+        native.push_back(work);
+        return;
+    }
+    let delay = if work.1 > ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT {
+        ARCHIVED_LOCAL_CLEANUP_RECHECK_INTERVAL
+    } else {
+        ARCHIVED_BACKGROUND_FORK_RETRY_DELAY
+    };
+    local.insert((tokio::time::Instant::now() + delay, *sequence), work);
+    *sequence = sequence.wrapping_add(1);
 }
 
 fn cleanup_join_error_response(link: &RuntimeTaskLink, error: tokio::task::JoinError) -> Value {
