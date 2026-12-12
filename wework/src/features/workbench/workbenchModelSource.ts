@@ -1,3 +1,4 @@
+import { antigravityCatalogModels } from './antigravityCatalogModels'
 import type { ModelApi } from '@/api/models'
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { isSupportedModelFamily, normalizeModelOptions } from '@/lib/model-ui'
@@ -291,7 +292,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       })
       if (revision !== loadRevision || !listeners.size) return
       const models = response.data.filter(isSupportedModelFamily)
-      patch({ availableModels: models })
+      patch({ availableModels: [...models, ...antigravityCatalogModels(models)] })
     } catch (error) {
       if (revision === loadRevision && listeners.size)
         patch({ error: error instanceof Error ? error : new Error('Failed to load models') })

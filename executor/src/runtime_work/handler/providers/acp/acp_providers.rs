@@ -136,6 +136,11 @@ impl AcpProvider {
             "available": discovery.error.is_none(), "error": discovery.error,
             "capabilities": discovery.capabilities,
         });
+        if self.id == ANTIGRAVITY_ID {
+            descriptor["managed_model_available"] = json!(
+                super::providers::antigravity::catalog::is_installed(&self.executable)
+            );
+        }
         if include_config {
             descriptor["executable"] = json!(self.executable);
             descriptor["args"] = json!(self.args);
@@ -181,7 +186,13 @@ impl RuntimeWorkRpcHandler {
                 .ok_or_else(|| {
                     AppIpcError::new("bad_request", "An ACP provider instance is required")
                 })?;
-            let revision = self.configured_provider_revision(&id)?;
+            let managed = id == ANTIGRAVITY_ID
+                && super::providers::antigravity::catalog::managed_model_name(payload).is_some();
+            let revision = if managed {
+                super::providers::antigravity::catalog::MANAGED_REVISION.to_owned()
+            } else {
+                self.configured_provider_revision(&id)?
+            };
             Ok(Some((id, revision)))
         } else {
             Ok(None)
@@ -307,6 +318,13 @@ impl RuntimeWorkRpcHandler {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn managed_antigravity_provider(&self) -> Result<AcpProvider, AppIpcError> {
+        match self.resolve_acp_provider(ANTIGRAVITY_ID) {
+            Err(error) if error.code == "provider_unavailable" => Ok(AcpProvider::antigravity()),
+            result => result,
+        }
     }
 
     pub(super) fn configured_provider_revision(&self, id: &str) -> Result<String, AppIpcError> {

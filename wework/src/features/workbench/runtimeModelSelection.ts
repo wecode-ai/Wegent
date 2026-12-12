@@ -11,7 +11,8 @@ import { isModelPickerDefault } from '@/lib/model-ui'
 import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 
 export function supportsLocalTextGeneration(model: UnifiedModel): boolean {
-  if (model.isActive === false || model.compatibilityDisabled) return false
+  if (model.isActive === false || model.compatibilityDisabled || model.runtime?.family === 'acp')
+    return false
   return (
     isCloudModelType(model.type) ||
     model.config?.weworkModelKind === 'model-interface' ||
@@ -25,6 +26,7 @@ export interface ConversationToolInstance {
   label: string
   runtime: 'codex' | 'claude_code' | 'acp'
   available?: boolean
+  managed_model_available?: boolean
 }
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
@@ -81,9 +83,14 @@ export function conversationExecutionTools(
     const instance = conversationExecutionTool(model)
     if (!instance) continue
     let tool = tools.get(instance.id)
+    if (!tool && model.config?.weworkAntigravityModel) continue
     if (!tool) {
       tool = { ...instance, models: [], preferredModel: null }
       tools.set(instance.id, tool)
+    }
+    if (model.config?.weworkAntigravityModel) {
+      if (!tool.managed_model_available) continue
+      tool.available = true
     }
     tool.models.push(model)
     if (

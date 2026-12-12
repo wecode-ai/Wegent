@@ -130,7 +130,14 @@ pub(super) fn restore_stand_in_gateway_credential(
     else {
         return;
     };
-    if selection["modelName"] != config["model_id"] {
+    let antigravity = options["providerInstanceId"] == "antigravity"
+        && config["upstream_api_format"] == "openai-chat-completions";
+    let name = if antigravity {
+        &options["weworkAntigravityModel"]
+    } else {
+        &selection["modelName"]
+    };
+    if *name != config["model_id"] {
         return;
     }
     let claude = is_claude_cloud_request(request);
@@ -141,6 +148,9 @@ pub(super) fn restore_stand_in_gateway_credential(
     }
     let mut headers =
         cloud_gateway_headers(model_type, namespace, resource_owner.to_string(), claude);
+    if antigravity {
+        headers["X-Wegent-Upstream-Header-wecode-executor"] = json!("antigravity");
+    }
     if let Some(interface) = config["wework_model_interface"].as_str() {
         headers["X-Wegent-Model-Interface"] = json!(interface);
     }
@@ -507,6 +517,8 @@ fn cloud_model_gateway_config(
 ) -> Result<Value, AppIpcError> {
     let preferred = if matches!(executor, "claude" | "claudecode" | "claude_code") {
         "anthropic-messages"
+    } else if executor == "antigravity" {
+        "openai-chat-completions"
     } else {
         "openai-responses"
     };
@@ -567,15 +579,14 @@ fn materialize_cloud_payload(
         let identity = &payload["runnerRouting"]["model"];
         let reference = &identity["cloud_model"];
         let model = authorized_cloud_model(reference, models)?;
-        let claude = identity["runtime"] == "claude_code";
-        let mut config = cloud_model_gateway_config(
-            reference,
-            model,
-            backend_url,
-            token,
-            if claude { "claude" } else { "codex" },
-        )?;
-        if !claude {
+        let executor = match identity["runtime"].as_str() {
+            Some("claude_code") => "claude",
+            Some("acp") => "antigravity",
+            _ => "codex",
+        };
+        let mut config =
+            cloud_model_gateway_config(reference, model, backend_url, token, executor)?;
+        if executor == "codex" {
             config.as_object_mut().expect("config is an object").extend(
                 json!({
                     "codex_catalog_model_id":cloud_catalog_model_id(model),

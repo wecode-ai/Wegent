@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 mod auth;
+pub(in crate::runtime_work::handler) mod catalog;
 
 use std::path::PathBuf;
 

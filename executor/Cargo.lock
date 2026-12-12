@@ -3495,8 +3495,6 @@ dependencies = [
  "futures-util",
  "getrandom 0.3.4",
  "httpdate",
- "hyper",
- "hyper-util",
  "image",
  "jsonschema",
  "memchr",

@@ -919,10 +919,10 @@ impl RuntimeWorkRpcHandler {
                     },
                 )
             })?;
-        let loopback = executor_loopback_base_url().ok_or_else(|| {
+        let loopback = local_model_proxy::shared_model_proxy_url().map_err(|_| {
             AppIpcError::new(
                 "runtime_unavailable",
-                "Executor HTTP server is not available",
+                "The local model proxy is not available",
             )
         })?;
         let token = local_model_proxy::register_harness(&scope, upstream);

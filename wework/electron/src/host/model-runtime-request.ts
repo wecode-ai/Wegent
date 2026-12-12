@@ -83,7 +83,24 @@ export class ModelRuntimeRequest {
       return Promise.all(value.map(item => this.materialize(item, models, protocol, local, trace)))
     const record = value as Record<string, unknown>
     if (record.wework_model_kind === 'model-interface') {
-      const config = await this.resolveModel(record, models, protocol, local, trace)
+      const requestedProtocol =
+        protocol === 'openai-chat-completions' ||
+        record.wework_model_interface === 'openai-chat-completions'
+          ? 'openai-chat-completions'
+          : protocol
+      // The local Executor already owns the runtime-specific registration. Resolve
+      // credentials here only when this reference is sent to a different device.
+      if (local && key === 'model_config' && requestedProtocol === 'openai-chat-completions') {
+        return {
+          wework_model_kind: record.wework_model_kind,
+          wework_local_model_id: record.wework_local_model_id,
+          model_provider: record.model_provider,
+          wework_model_interface: requestedProtocol,
+          reasoning: record.reasoning,
+          service_tier: record.service_tier,
+        }
+      }
+      const config = await this.resolveModel(record, models, requestedProtocol, local, trace)
       return key === 'upstream' ? modelHarnessUpstream(config) : config
     }
     const nextProtocol = modelProtocol(record, protocol)
@@ -119,11 +136,19 @@ export class ModelRuntimeRequest {
     )
       throw new Error('The selected native model is unavailable; select it again')
     const alternate = resolveModelInterface(resolved.primary, protocol, resolved.connections)
+    if (
+      protocol === 'openai-chat-completions' &&
+      !alternate &&
+      (resolved.primary.model.api_format ?? resolved.primary.provider.api_format) !== protocol
+    ) {
+      throw new Error('The selected Antigravity model has no Chat Completions interface')
+    }
     const config = modelInterfaceRunnerConfig(
       resolved.primary,
       resolved.vision,
       alternate ?? undefined
     )
+    if (protocol === 'openai-chat-completions') config.wework_model_interface = protocol
     for (const option of ['reasoning', 'service_tier'])
       if (reference[option] != null) config[option] = reference[option]
     if (local) {

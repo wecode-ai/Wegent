@@ -48,24 +48,63 @@ pub(crate) async fn handle_token_route(
     handle_for_token(token, headers, body).await
 }
 
+#[cfg(test)]
 pub(super) async fn handle_harness_messages(
     Path(token): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, HttpError> {
-    let upstream = {
-        let mut registry = registry()
-            .lock()
-            .expect("local model proxy registry should not be poisoned");
-        prune_registry(&mut registry);
-        let registered = registry.routes.get_mut(&token).ok_or_else(|| HttpError {
+    let upstream = registered_harness_upstream(&token)?;
+    forward_harness_messages(&upstream, headers, body).await
+}
+
+pub(super) fn registered_harness_upstream(
+    token: &str,
+) -> Result<LocalModelProxyUpstream, HttpError> {
+    let mut registry = registry()
+        .lock()
+        .expect("local model proxy registry should not be poisoned");
+    prune_registry(&mut registry);
+    let registered = registry
+        .routes
+        .get_mut(token)
+        .filter(|entry| entry.harness)
+        .ok_or_else(|| HttpError {
             status: StatusCode::NOT_FOUND,
             detail: "unknown or expired harness model route".to_owned(),
         })?;
-        registered.last_used = Instant::now();
-        registered.upstream.clone()
-    };
-    forward_harness_messages(&upstream, headers, body).await
+    registered.last_used = Instant::now();
+    Ok(registered.upstream.clone())
+}
+
+pub(super) async fn forward_harness_chat(
+    client: &reqwest::Client,
+    upstream: &LocalModelProxyUpstream,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, HttpError> {
+    let model = upstream.model_id.as_deref().ok_or_else(|| HttpError {
+        status: StatusCode::BAD_GATEWAY,
+        detail: "The saved model has no upstream model ID".into(),
+    })?;
+    let body = rewrite_request_model(&body, model)?;
+    let response = send_upstream_request_with_rate_limit_retry(
+        client,
+        upstream,
+        None,
+        &upstream.resolved_request_url(),
+        &body,
+        &headers,
+        None,
+    )
+    .await?;
+    let mut result = Response::builder().status(response.status());
+    if let Some(content_type) = response.headers().get(header::CONTENT_TYPE) {
+        result = result.header(header::CONTENT_TYPE, content_type);
+    }
+    Ok(result
+        .body(Body::from_stream(response.bytes_stream()))
+        .expect("valid upstream response"))
 }
 
 pub(super) async fn forward_harness_messages(
@@ -283,7 +322,11 @@ pub(super) fn token_route_token(token: String, body: &[u8]) -> Result<String, Ht
         .lock()
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
-    if registry.routes.contains_key(&token) {
+    if registry
+        .routes
+        .get(&token)
+        .is_some_and(|entry| !entry.harness)
+    {
         return Ok(token);
     }
     let identity = request_thread_identity(body).ok_or_else(|| HttpError {
@@ -317,10 +360,14 @@ pub(super) fn authorize_request(token: &str, body: &[u8]) -> Result<AuthorizedRe
         .lock()
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
-    let route = registry.routes.get_mut(token).ok_or_else(|| HttpError {
-        status: StatusCode::NOT_FOUND,
-        detail: "unknown or expired local model proxy token".to_owned(),
-    })?;
+    let route = registry
+        .routes
+        .get_mut(token)
+        .filter(|entry| !entry.harness)
+        .ok_or_else(|| HttpError {
+            status: StatusCode::NOT_FOUND,
+            detail: "unknown or expired local model proxy token".to_owned(),
+        })?;
     if route.active_references == 0 && route.gateway_credentials.is_some() {
         return Err(HttpError {
             status: StatusCode::NOT_FOUND,

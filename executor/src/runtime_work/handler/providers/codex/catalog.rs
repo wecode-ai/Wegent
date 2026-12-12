@@ -94,6 +94,7 @@ impl RuntimeWorkRpcHandler {
             .expect("local runner models lock")
             .models
             .iter()
+            .filter(|model| model["runtime"] == "codex")
             .map(|model| {
                 let mut public = json!({"runtime":model["runtime"],"provider":model["provider"],
                 "model_id":model["model_id"],"local_model_id":model["local_model_id"],

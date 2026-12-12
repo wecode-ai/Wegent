@@ -46,6 +46,7 @@ export interface DesktopRuntimeOptions {
   logDirectory: string
   hostPipe: HostPipeServer
   modelConfiguration?: ModelConfigurationStore
+  prepareLocalModelProxy?: () => Promise<(url: string) => Promise<string | null>>
   readWorkbenchMode?: () => Promise<WorkbenchMode>
   confirmPluginInstall?: (request: CoreDshPluginInstallRequest) => Promise<boolean>
   createWorkbenchHostPipe?: (tabId: string) => {
@@ -254,13 +255,42 @@ export class DesktopRuntime {
         const runtime = snapshot.error
           ? null
           : await store.runtime(undefined, { includeUnavailableOwners: true })
-        const models = runtime
-          ? modelInterfaceRunnerModels(runtime.models, runtime.connections)
+        if (!current()) return
+        const codex = runtime ? modelInterfaceRunnerModels(runtime.models, runtime.connections) : []
+        const antigravity = runtime
+          ? modelInterfaceRunnerModels(runtime.models, runtime.connections, 'acp')
           : []
+        const models = [...codex, ...(await this.applyLocalModelProxy(antigravity))]
         if (current()) await executor.request('runtime.runner.local_models.replace', { models })
       })
     this.localModelSync = sync
     await sync
+  }
+
+  private async applyLocalModelProxy(models: ReturnType<typeof modelInterfaceRunnerModels>) {
+    if (!models.length || !this.options.prepareLocalModelProxy) return models
+    try {
+      const resolve = await this.options.prepareLocalModelProxy()
+      const decisions = new Map<string, Promise<string | null>>()
+      const results = await Promise.allSettled(
+        models.map(async model => {
+          const url = String(model.modelConfig.responses_url)
+          let decision = decisions.get(url)
+          if (!decision) {
+            decision = resolve(url)
+            decisions.set(url, decision)
+          }
+          const proxyUrl = await decision
+          return proxyUrl
+            ? { ...model, modelConfig: { ...model.modelConfig, proxy: { url: proxyUrl } } }
+            : model
+        })
+      )
+      return results.flatMap(result => (result.status === 'fulfilled' ? [result.value] : []))
+    } catch {
+      // A proxy settings error must leave the rest of the device model catalog usable.
+      return []
+    }
   }
 
   openWorkbenchRuntime(launch: WorkbenchRuntimeLaunch): Promise<WorkbenchRuntimeSnapshot> {

@@ -102,7 +102,7 @@ pub(super) fn configure_request_provider(
             vision_sidecar_with_session_headers(&request.model_config, &request.task_id)?,
             official_websocket,
             gateway_credentials,
-        );
+        )?;
     } else {
         launch.model_provider = Some(codex_model_catalog::PROVIDER_ID.to_owned());
         let headers = if is_builtin_codex_provider(&provider) {
@@ -171,8 +171,8 @@ fn log_route(request: &ExecutionRequest, route: &str, provider: &str) -> Result<
 mod tests {
     use super::*;
 
-    #[test]
-    fn official_chatgpt_uses_the_compatibility_proxy_with_native_auth() {
+    #[tokio::test]
+    async fn official_chatgpt_uses_the_compatibility_proxy_with_native_auth() {
         let _lock = crate::test_env::lock();
         let home = tempfile::tempdir().unwrap();
         let _restore = EnvRestore::capture(WEGENT_CODEX_HOME_ENV);
@@ -215,7 +215,8 @@ experimental_bearer_token="must-not-select"
             None,
             false,
             None,
-        );
+        )
+        .unwrap();
         assert!(launch.local_proxy_registration.is_some());
         assert!(!launch
             .config_overrides
