@@ -15,7 +15,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Load, Query, Session
 from sqlalchemy.sql import Select
-from sqlalchemy.sql.selectable import Subquery
 
 from app.models.cloud_project import CloudProject
 from app.models.delivery import project_parent_relationships
@@ -91,29 +90,12 @@ def workspace_project_ids(workspace_id: int) -> Select:
     return select(CloudProject.id).where(CloudProject.workspace_id == workspace_id)
 
 
-def _membership_priorities(memberships: Select, *, project: bool = False) -> Subquery:
-    grants = memberships.subquery()
-    grant_id = (
-        cast(grants.c.resource_id, String(64)) if project else grants.c.resource_id
-    )
-    return (
-        select(
-            grant_id.label("resource_id"),
-            func.min(case(ROLE_HIERARCHY, value=grants.c.role)).label("priority"),
-        )
-        .group_by(grants.c.resource_id)
-        .subquery()
-    )
-
-
 def project_access_query(
     db: Session, user_id: int, project_id: int | str | None = None
 ) -> Query:
     """Creators and public visitors are never implicit administrators."""
     direct_query = user_memberships(user_id, ResourceType.CLOUD_PROJECT.value)
-    public_query = select(
-        cast(ResourceMember.resource_id, String(64)).label("resource_id")
-    ).where(
+    public_query = select(ResourceMember.resource_id).where(
         ResourceMember.resource_type == ResourceType.CLOUD_PROJECT.value,
         ResourceMember.entity_type == AUTHENTICATED_ENTITY_TYPE,
         ResourceMember.entity_id == AUTHENTICATED_ENTITY_ID,
@@ -128,10 +110,16 @@ def project_access_query(
         direct_query = direct_query.where(target)
         public_query = public_query.where(target)
 
-    direct = _membership_priorities(direct_query, project=True)
+    # Both grant queries fix resource_type, entity_type and entity_id. The
+    # uniq_resource_members_entity key leaves at most one row per resource_id.
+    direct = direct_query.subquery()
+    direct_priority = case(ROLE_HIERARCHY, value=direct.c.role)
     members = user_memberships(user_id, ResourceType.WORKSPACE.value).subquery()
     member_priority = case(ROLE_HIERARCHY, value=members.c.role)
-    public = public_query.distinct().subquery()
+    public = public_query.subquery()
+    # Join on indexed numeric keys, but never grant direct or public access to
+    # a noncanonical string ID that merely casts to the same number.
+    canonical = cast(parents.c.project_id, String(64)) == CloudProject.id
     maintainer = ROLE_HIERARCHY[BaseRole.Maintainer.value]
     is_admin = or_(Kind.user_id == user_id, member_priority == maintainer)
     inherits = CloudProject.membership_mode == "inherit"
@@ -144,7 +132,7 @@ def project_access_query(
     priority = case(
         (is_admin, maintainer),
         else_=func.coalesce(
-            direct.c.priority,
+            direct_priority,
             case((inherits, member_priority)),
             case(
                 (
@@ -166,8 +154,12 @@ def project_access_query(
         .join(parents, parents.c.project_id == cast(CloudProject.id, Integer))
         .join(Kind, Kind.id == parents.c.workspace_id)
         .outerjoin(members, members.c.resource_id == Kind.id)
-        .outerjoin(direct, direct.c.resource_id == CloudProject.id)
-        .outerjoin(public, public.c.resource_id == CloudProject.id)
+        .outerjoin(
+            direct, and_(direct.c.resource_id == parents.c.project_id, canonical)
+        )
+        .outerjoin(
+            public, and_(public.c.resource_id == parents.c.project_id, canonical)
+        )
         .filter(
             CloudProject.status == "active",
             Kind.kind == "CollaborationWorkspace",

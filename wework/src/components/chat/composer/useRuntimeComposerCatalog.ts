@@ -72,8 +72,28 @@ export function useRuntimeComposerCatalog(
       translate,
       createComposerPluginAssetReader(async (reference, mimeType) => {
         if (!readChunk) throw new Error('Workspace file reader is unavailable')
-        const bytes = await readWorkspaceFileBytes(reference, readChunk)
-        return new Blob([bytes], { type: mimeType })
+        try {
+          const bytes = await readWorkspaceFileBytes(reference, readChunk)
+          return new Blob([bytes], { type: mimeType })
+        } catch (error) {
+          if (import.meta.env.VITE_WEWORK_E2E === 'true') {
+            // Native errors may contain user paths. Record only the operation and OS code.
+            const message = error instanceof Error ? error.message : ''
+            const operation = message.match(
+              /^(Invalid workspace path|Failed to resolve workspace file|Failed to read file metadata|Failed to open file|Failed to read file|File path is outside workspace|Executor returned an invalid workspace image chunk)/
+            )?.[1]
+            console.warn(
+              '[Wework] Composer plugin image read failed',
+              JSON.stringify({
+                operation: operation ?? 'other',
+                osCode: message.match(/os error (\d+)/)?.[1],
+                pathLength: reference.workspace_path.length + reference.path.length + 1,
+                mimeType,
+              })
+            )
+          }
+          throw error
+        }
       }, deviceId)
     )
     return {
