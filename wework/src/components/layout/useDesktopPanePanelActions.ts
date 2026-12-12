@@ -499,10 +499,11 @@ export function useDesktopPanePanelActions({
         return next
       })
     }
-    const currentTabs = rightPanelTabs.includes(tab) ? rightPanelTabs : [...rightPanelTabs, tab]
-    const nextTabs = currentTabs.filter(openTab => openTab !== tab)
-    setRightPanelTabs(nextTabs)
-    if (nextTabs.length === 0) {
+    const closingIndex = effectiveRightPanelTabs.indexOf(tab)
+    const nextTab =
+      effectiveRightPanelTabs[closingIndex + 1] ?? effectiveRightPanelTabs[closingIndex - 1]
+    setRightPanelTabs(rightPanelTabs.filter(openTab => openTab !== tab))
+    if (!nextTab) {
       setRightPanelExpanded(false)
       setRightPanelOpen(false)
       setRightPanelView('launcher')
@@ -512,9 +513,7 @@ export function useDesktopPanePanelActions({
       restoreEnvironmentInfoAfterSubagentsRef.current = false
       setEnvironmentInfoOpen(true)
     }
-    if (rightPanelView === tab) {
-      setRightPanelView(nextTabs[nextTabs.length - 1])
-    }
+    if (rightPanelView === tab) setRightPanelView(nextTab)
   }
   const selectBrowserView = useCallback(() => {
     openBrowserTab()

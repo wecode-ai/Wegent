@@ -243,6 +243,32 @@ describe('application menu model', () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
+  test.each(['darwin', 'win32'] as const)(
+    'routes the %s close shortcut to the foreground even on a fixed tab',
+    async platform => {
+      const { menu, built, dispatch } = createMenu(platform)
+      const item = built().getMenuItemById('file.closeTab')!
+      expect(item.visible).toBe(false)
+      expect(item.accelerator).toBe('CommandOrControl+W')
+      item.click(
+        item,
+        undefined,
+        platform === 'darwin' ? { metaKey: true } : { triggeredByAccelerator: true, ctrlKey: true }
+      )
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith('close-current', expect.anything())
+      menu.setCapabilities({ canCloseTab: true })
+      await menu.activateForTesting('file.closeTab', 'main')
+      expect(dispatch).toHaveBeenLastCalledWith('close-tab', expect.anything())
+    }
+  )
+
+  test('keeps the Linux Ctrl-W shortcut scoped to the workspace tab', () => {
+    const { built, dispatch } = createMenu('linux')
+    const controlW = built().getMenuItemById('file.closeTab')!
+    controlW.click(controlW, undefined, { triggeredByAccelerator: true, ctrlKey: true })
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith('close-tab', expect.anything())
+  })
+
   test('localizes the menu without changing item ids', () => {
     const { menu, built } = createMenu()
     const englishIds = built().items.map(item => item.id)
