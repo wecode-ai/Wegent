@@ -2933,11 +2933,21 @@ async fn assert_listed_and_persisted_interaction(
         task["interactionStatus"], expected,
         "task list must reflect all pending questions"
     );
-    let persisted: Value =
-        serde_json::from_slice(&fs::read(executor_home.join("runtime-work/index.json")).unwrap())
-            .unwrap();
+    let database = Connection::open_with_flags(
+        executor_home.join("data/tasks.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let metadata: Vec<u8> = database
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let persisted: Value = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(
-        persisted["tasks"][task_id]["interaction_status"], expected,
+        persisted["interaction_status"], expected,
         "the persisted task must agree with the broadcast state"
     );
 }
