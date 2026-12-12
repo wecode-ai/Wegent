@@ -21,7 +21,7 @@ pub(crate) struct ParkedContexts {
 }
 
 impl ParkedContexts {
-    pub(crate) fn reserve(handles: Vec<String>) -> Option<Self> {
+    pub(crate) fn reserve(handles: &[String]) -> Option<Self> {
         if handles.is_empty() {
             return None;
         }
@@ -29,7 +29,7 @@ impl ParkedContexts {
         Self::new(registry, handles)
     }
 
-    fn new(registry: std::sync::Arc<StdMutex<Registry>>, handles: Vec<String>) -> Option<Self> {
+    fn new(registry: std::sync::Arc<StdMutex<Registry>>, handles: &[String]) -> Option<Self> {
         let mut contexts = registry.lock().ok()?;
         let authorities = handles
             .iter()
@@ -199,7 +199,7 @@ mod tests {
             )
         };
         let handle = register(now);
-        let parked = ParkedContexts::new(registry.clone(), vec![handle.clone()]).unwrap();
+        let parked = ParkedContexts::new(registry.clone(), std::slice::from_ref(&handle)).unwrap();
         let later = now + CONTEXT_HANDLE_TTL;
         registry.lock().unwrap().expire(later);
         assert!(registry.lock().unwrap().entries.is_empty());

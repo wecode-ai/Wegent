@@ -27,8 +27,8 @@ pub(crate) struct DesktopTools {
 }
 
 impl DesktopTools {
-    pub(crate) fn park_contexts(self) -> Option<mcp_http::ParkedContexts> {
-        mcp_http::ParkedContexts::reserve(self.handles)
+    pub(crate) fn reserve_contexts(&self) -> Option<mcp_http::ParkedContexts> {
+        mcp_http::ParkedContexts::reserve(&self.handles)
     }
 
     pub(crate) fn approves(&self, call: &Value) -> bool {

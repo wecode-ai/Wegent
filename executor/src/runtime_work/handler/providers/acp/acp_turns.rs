@@ -407,6 +407,12 @@ impl RuntimeWorkRpcHandler {
         if !self.is_current_local_task_execution(id, execution_id) {
             return cancelled();
         }
+        let can_park = !scoped_capabilities && !session.can_resume();
+        let contexts = if can_park {
+            tools.reserve_contexts()
+        } else {
+            None
+        };
         if let Some(broker) = protected_broker {
             let discovery = tokio::select! {
                 biased;
@@ -625,8 +631,8 @@ impl RuntimeWorkRpcHandler {
                 });
             });
         }
-        if !scoped_capabilities && result.is_ok() && !session.can_resume() {
-            lease.park_if(id, (session, tools.park_contexts()), || {
+        if can_park && result.is_ok() {
+            lease.park_if(id, (session, contexts), || {
                 self.store
                     .read_loaded_task(id, |task| {
                         task.status != "archived" && acp_stage(task, &request).is_ok()
