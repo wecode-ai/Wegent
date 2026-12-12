@@ -379,6 +379,7 @@ test('StandInReviewAdoption clears applied confirmation when adopted duties are 
     baseline: 'Original duties',
     candidate: 'Improved duties',
     receiptKey,
+    requestLeave: (leave: () => void) => leave(),
     linked: false,
     save,
   }
@@ -392,6 +393,9 @@ test('StandInReviewAdoption clears applied confirmation when adopted duties are 
   rerender(<StandInReviewAdoption {...props} version={2} current="Improved duties" />)
   expect(screen.getByRole('status')).toHaveTextContent('已应用')
 
+  fireEvent.click(screen.getByTestId('stand-in-review-undo'))
+  await waitFor(() => expect(localStorage.getItem(receiptKey)).toBeNull())
+  expect(save).toHaveBeenLastCalledWith('Improved duties', 'Original duties', 2)
   rerender(<StandInReviewAdoption {...props} version={3} current="Original duties" />)
   expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
   expect(screen.getByTestId('stand-in-review-confirm')).toBeVisible()
@@ -806,6 +810,7 @@ test.each(['insufficient', 'busy', 'already_evaluated'] as const)(
         currentPrompt="Review releases"
         version={0}
         onReviewHistory={onReviewHistory}
+        onUndo={() => {}}
         onApply={async () => 1}
         onOpenConversation={() => {}}
         requestLeave={leave => leave()}

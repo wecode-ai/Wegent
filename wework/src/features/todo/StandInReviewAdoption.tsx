@@ -7,6 +7,39 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { StandInSettingsError } from './StandInSettingsLayout'
 
+export function StandInReviewUndo({
+  current,
+  previous,
+  testId,
+  disabled,
+  onConfirm,
+}: {
+  current: string
+  previous: string
+  testId: string
+  disabled: boolean
+  onConfirm(): void
+}) {
+  const { t } = useTranslation('common', { keyPrefix: 'standIn.workspace' })
+  return (
+    <>
+      <p className="text-xs text-text-secondary">{t('ghost_restore_to')}</p>
+      <StandInPromptDiff before={current} after={previous} testId={testId + '-diff'} />
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="min-h-11 md:min-h-8"
+        data-testid={testId}
+        disabled={disabled}
+        onClick={onConfirm}
+      >
+        {t('ghost_undo')}
+      </Button>
+    </>
+  )
+}
+
 export function StandInReviewAdoption({
   name,
   baseline,
@@ -15,6 +48,7 @@ export function StandInReviewAdoption({
   receiptKey,
   version,
   linked,
+  requestLeave,
   save,
 }: {
   name: string
@@ -24,7 +58,8 @@ export function StandInReviewAdoption({
   receiptKey: string
   version: number
   linked: boolean
-  save(previous: string, next: string): Promise<number>
+  requestLeave(action: () => void): void
+  save(previous: string, next: string, expectedVersion?: number): Promise<number>
 }) {
   const { t } = useTranslation('common', { keyPrefix: 'standIn.workspace.learning_report' })
   const [expanded, setExpanded] = useState(true)
@@ -55,17 +90,27 @@ export function StandInReviewAdoption({
       setExpanded(true)
     }
   }
-  const confirmedApplied = matchesConfirmed || awaitingReload
+  const hasReceipt =
+    current !== undefined &&
+    current !== baseline &&
+    localStorage.getItem(receiptKey) === String(version)
   const applied =
-    confirmedApplied ||
-    (current !== undefined &&
-      current !== baseline &&
-      (current === candidate || localStorage.getItem(receiptKey) === String(version)))
+    matchesConfirmed ||
+    awaitingReload ||
+    hasReceipt ||
+    (current !== undefined && current !== baseline && current === candidate)
   const stale = current !== undefined && current !== baseline && !applied
-  const apply = async () => {
+  const saveReview = async (restoreFrom?: string) => {
     setSaving(true)
     setError(null)
     try {
+      if (restoreFrom !== undefined) {
+        await save(restoreFrom, baseline, version)
+        localStorage.removeItem(receiptKey)
+        setConfirmed(null)
+        setExpanded(true)
+        return
+      }
       const savedVersion = await save(baseline, next)
       setConfirmed({
         version: savedVersion,
@@ -92,6 +137,16 @@ export function StandInReviewAdoption({
       <p className="text-sm text-text-secondary">
         {t(applied ? 'applied_to' : stale ? 'stale' : 'apply_scope', { name })}
       </p>
+      <StandInSettingsError error={error} />
+      {hasReceipt && !linked && (
+        <StandInReviewUndo
+          current={current}
+          previous={baseline}
+          testId="stand-in-review-undo"
+          disabled={saving}
+          onConfirm={() => requestLeave(() => void saveReview(current))}
+        />
+      )}
       {!applied &&
         !stale &&
         (expanded ? (
@@ -123,13 +178,12 @@ export function StandInReviewAdoption({
               <p className="text-sm text-text-secondary">{t('edited_scores')}</p>
             )}
             {linked && <p className="text-sm text-text-secondary">{t('copy_team_notice')}</p>}
-            <StandInSettingsError error={error} />
             <div className="flex flex-wrap gap-2">
               <Button
                 size="sm"
                 disabled={saving || current === undefined || next === baseline}
                 data-testid="stand-in-review-confirm"
-                onClick={() => void apply()}
+                onClick={() => void saveReview()}
               >
                 {t(saving ? 'applying' : next.trim() ? 'confirm_apply' : 'confirm_clear')}
               </Button>
