@@ -265,7 +265,12 @@ export async function readRuntimeInteractions(
               detail: approval.detail || i18n.t('chat:request_user_input.approval_no_detail'),
             })
           : question || payload.message || payload.reason || task.task.title,
-        createdAt: new Date(message.createdAt ?? task.task.createdAt ?? 0).getTime() || 0,
+        // The assistant message may be rebuilt from compact history. The question block
+        // carries its own event time, with legacy message/turn times normalized upstream.
+        createdAt:
+          Number.isFinite(block.createdAt) && block.createdAt > 0
+            ? block.createdAt
+            : new Date(message.createdAt ?? task.task.createdAt ?? 0).getTime() || 0,
         answered,
         running,
         project,

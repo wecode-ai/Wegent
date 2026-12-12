@@ -12,6 +12,12 @@ import { resolveLocalCodexProxyUrl } from './systemProxy'
 import { createModelLoadingTrace, traceModelLoading } from '@/lib/model-loading-diagnostics'
 import { gateRuntimeResponse } from '@/e2e/runtime-transport-gates'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
+import {
+  getBundledPluginManifestGeneration,
+  recordBundledPluginManifestUpdate,
+  resetBundledPluginManifestGenerationForTests,
+} from './bundledPluginManifestGeneration'
+export { getBundledPluginManifestGeneration }
 import { flushDesktopLocalStoragePersistence } from './localStoragePersistence'
 import {
   hasNativeModelReference,
@@ -117,7 +123,7 @@ export interface BundledPluginUpdateState {
   error?: string
 }
 const bundledPluginUpdates = new Map<string, BundledPluginUpdateState>()
-const bundledPluginUpdateTasks = new Map<string, Promise<void>>()
+const bundledPluginUpdateTasks = new Map<string, Promise<ReadonlySet<string>>>()
 const pausedBundledPluginUpdates = new Set<string>()
 const bundledPluginUpdateListeners = new Set<() => void>()
 const bundledPluginInitialRetryMs = 2_000
@@ -175,8 +181,8 @@ export function resumeBundledPluginUpdates(name: string): void {
 async function synchronizeBundledPlugin(
   name: string,
   marketplace: BundledPluginMarketplace
-): Promise<void> {
-  if (pausedBundledPluginUpdates.has(name)) return
+): Promise<ReadonlySet<string>> {
+  if (pausedBundledPluginUpdates.has(name)) return new Set<string>()
   const pending = bundledPluginUpdateTasks.get(name)
   if (pending) return pending
   const epoch = bundledPluginUpdateEpoch
@@ -186,10 +192,16 @@ async function synchronizeBundledPlugin(
     { pluginName: name, marketplacePath: bundledMarketplaceManifestPath(marketplace.path) }
   )
     .then(result => {
-      if (epoch !== bundledPluginUpdateEpoch || pausedBundledPluginUpdates.has(name)) return
+      const updated = new Set<string>()
+      if (epoch !== bundledPluginUpdateEpoch || pausedBundledPluginUpdates.has(name)) return updated
       setBundledPluginUpdateState(name, { status: result.status })
       if (result.status === 'deferred') scheduleDeferredBundledPlugins()
-      if (result.updated) window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+      if (result.updated) {
+        updated.add(name)
+        recordBundledPluginManifestUpdate(name)
+        window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+      }
+      return updated
     })
     .catch((error: unknown) => {
       if (epoch === bundledPluginUpdateEpoch && !pausedBundledPluginUpdates.has(name)) {
@@ -205,7 +217,7 @@ async function synchronizeBundledPlugin(
   return task
 }
 
-function finishBundledPluginUpdates(names: string[], task: Promise<void>): void {
+function finishBundledPluginUpdates(names: string[], task: Promise<ReadonlySet<string>>): void {
   for (const name of names) {
     if (bundledPluginUpdateTasks.get(name) === task) bundledPluginUpdateTasks.delete(name)
   }
@@ -226,11 +238,11 @@ interface BundledPluginBatchResult extends BundledPluginUpdateState {
 async function synchronizeBundledPluginBatch(
   requestedNames: string[],
   marketplace: BundledPluginMarketplace
-): Promise<void> {
-  const names = requestedNames.filter(
+): Promise<ReadonlySet<string>> {
+  const names = [...new Set(requestedNames)].filter(
     name => !pausedBundledPluginUpdates.has(name) && !bundledPluginUpdateTasks.has(name)
   )
-  if (names.length === 0) return
+  if (names.length === 0) return new Set<string>()
   if (names.length === 1) return synchronizeBundledPlugin(names[0], marketplace)
   const epoch = bundledPluginUpdateEpoch
   const canPublish = (name: string) =>
@@ -245,7 +257,7 @@ async function synchronizeBundledPluginBatch(
     })
     .then(results => {
       const byName = new Map(results.map(result => [result.name, result]))
-      let updated = false
+      const updated = new Set<string>()
       for (const name of names) {
         if (!canPublish(name)) continue
         const result = byName.get(name)
@@ -255,10 +267,14 @@ async function synchronizeBundledPluginBatch(
             ? { status: result.status, ...(result.error && { error: result.error }) }
             : { status: 'failed', error: 'Executor did not return a bundled plugin update result' }
         )
-        updated ||= result?.updated === true
+        if (result?.updated === true) {
+          updated.add(name)
+          recordBundledPluginManifestUpdate(name)
+        }
       }
       scheduleDeferredBundledPlugins()
-      if (updated) window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+      if (updated.size) window.dispatchEvent(new Event(BUNDLED_PLUGIN_UPDATED_EVENT))
+      return updated
     })
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error)
@@ -494,7 +510,7 @@ async function registerBundledPluginMarketplace(
   return reconciliation
 }
 
-export async function ensureBundledPluginInstalled(pluginName: string): Promise<void> {
+export async function ensureBundledPluginInstalled(pluginName: string): Promise<boolean> {
   const normalizedPluginName = pluginName.trim()
   if (!normalizedPluginName) throw new Error('Bundled plugin name is required')
   await ensureLocalExecutorStarted()
@@ -511,8 +527,11 @@ export async function ensureBundledPluginInstalled(pluginName: string): Promise<
     )
   }
   const current = bundledPluginUpdates.get(normalizedPluginName)?.status
+  let updated = false
   if (current !== 'ready') {
-    await synchronizeBundledPlugin(normalizedPluginName, marketplace)
+    updated = (await synchronizeBundledPlugin(normalizedPluginName, marketplace)).has(
+      normalizedPluginName
+    )
   }
   if (pausedBundledPluginUpdates.has(normalizedPluginName)) {
     throw new DshExecutorTransportError(
@@ -533,6 +552,7 @@ export async function ensureBundledPluginInstalled(pluginName: string): Promise<
       'Bundled plugin update is waiting for active work to finish'
     )
   }
+  return updated
 }
 
 export function getInitializedBundledPluginMarketplace(): BundledPluginMarketplace | null {
@@ -748,6 +768,7 @@ export function resetLocalExecutorStateForTests(): void {
   backendConnectionWrite = Promise.resolve()
   localExecutorIdentityEpoch += 1
   bundledPluginUpdateEpoch += 1
+  resetBundledPluginManifestGenerationForTests()
   bundledPluginRetryMs = bundledPluginInitialRetryMs
   if (bundledPluginRetryTimer) clearTimeout(bundledPluginRetryTimer)
   bundledPluginRetryTimer = null

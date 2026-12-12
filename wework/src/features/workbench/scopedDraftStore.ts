@@ -78,7 +78,7 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     else persistedDrafts.delete(scope)
   }
   const publish = (scope: string) => listenersByScope.get(scope)?.forEach(listener => listener())
-  const recordDraft = (scope: string, value: string, replace: boolean) => {
+  const recordDraft = (scope: string, value: string, replace: boolean, deferPersist = false) => {
     const previous = read(scope)
     if (value === previous.value && !replace) return false
     const alreadyScheduled = (persistedDrafts.get(scope) ?? '') === value
@@ -88,11 +88,11 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
       replacement: previous.replacement + Number(replace),
     })
     setPersistedDraft(scope, value)
-    if (!alreadyScheduled) schedulePersist(value === '')
+    if (!deferPersist && !alreadyScheduled) schedulePersist(value === '')
     return true
   }
-  const update = (scope: string, value: string, replace: boolean) => {
-    const changed = recordDraft(scope, value, replace)
+  const update = (scope: string, value: string, replace: boolean, deferPersist = false) => {
+    const changed = recordDraft(scope, value, replace, deferPersist)
     if (changed) publish(scope)
     return changed
   }
@@ -102,8 +102,9 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
       update(scope, value, false)
     },
     replace(scope: string, value: string) {
-      update(scope, value, true)
+      const changed = recordDraft(scope, value, true, true)
       schedulePersist(true)
+      if (changed) publish(scope)
     },
     persistDraft(scope: string, value: string) {
       // The composer already renders the local edit. Record it for authoritative clears
@@ -116,17 +117,13 @@ export function createScopedDraftStore(options: ScopedDraftStoreOptions = {}) {
     restore(values: Record<string, string>) {
       const incoming = new Map(Object.entries(values))
       const scopes = new Set([...drafts.keys(), ...incoming.keys(), ...listenersByScope.keys()])
-      // Make the entire handoff visible before notifying any composer.
-      for (const scope of scopes) recordDraft(scope, incoming.get(scope) ?? '', true)
+      // Make the entire handoff visible and flush once before notifying any composer.
+      for (const scope of scopes) recordDraft(scope, incoming.get(scope) ?? '', true, true)
       persistNow()
       for (const scope of scopes) publish(scope)
     },
     exportInputs() {
-      return Object.fromEntries(
-        Array.from(drafts, ([scope, draft]) => [scope, draft.value] as const).filter(
-          ([, value]) => value !== ''
-        )
-      )
+      return Object.fromEntries(persistedDrafts)
     },
     subscribe(scope: string, listener: Listener) {
       const listeners = listenersByScope.get(scope) ?? new Set<Listener>()

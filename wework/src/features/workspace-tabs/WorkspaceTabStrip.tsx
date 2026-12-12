@@ -1,3 +1,4 @@
+import { useStartupWorkspaceTabMenu } from '@/components/layout/startupLauncherViewRecovery'
 import { useIssueAssignmentCount } from '@/features/todo/useIssueAssignmentCount'
 import { harnessAppsApi, type HarnessAppInstallation } from '@/api/local/harnessApps'
 import {
@@ -317,7 +318,11 @@ export function WorkspaceTabStrip({
     moveTab,
   } = useWorkspaceTabs()
   const [focusedTabId, setFocusedTabId] = useState<string | null>(null)
-  const [addMenuOpen, setAddMenuOpen] = useState(false)
+  const {
+    open: addMenuOpen,
+    changeOpen: setAddMenuOpen,
+    bind: bindTabMenuRecovery,
+  } = useStartupWorkspaceTabMenu()
   const [contextMenu, setContextMenu] = useState<TabContextMenuState | null>(null)
   const [draggedTabId, setDraggedTabId] = useState<string | null>(null)
   const [cloudConnectionOpen, setCloudConnectionOpen] = useState(false)
@@ -542,6 +547,7 @@ export function WorkspaceTabStrip({
   return (
     <>
       <div
+        ref={bindTabMenuRecovery}
         data-testid="workspace-tab-strip-container"
         className={cn('flex h-full min-w-0 flex-1 items-center px-2', className)}
       >

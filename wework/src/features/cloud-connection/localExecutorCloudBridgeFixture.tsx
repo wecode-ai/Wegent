@@ -7,6 +7,7 @@ export function connectedCloudBridge(
   return (
     <LocalExecutorCloudBridge
       preferencesLoaded
+      status="connected"
       apiBaseUrl="https://backend.example.com/api"
       backendUrl="https://backend.example.com"
       socketBaseUrl="wss://socket.example.com"

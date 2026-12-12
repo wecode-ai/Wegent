@@ -11,6 +11,7 @@ import {
   type LocalExecutorCloudConnection,
 } from './localExecutorCloudConnection'
 import { isCloudConnectionUiAvailable } from './cloudConnectionAvailability'
+import type { CloudConnectionStatus } from './cloudConnectionStorage'
 import { nextConnectorSyncRevision } from './connectorSyncRevision'
 import {
   refreshLocalExecutorCloudConnectionStatus,
@@ -29,7 +30,22 @@ function runtimeAuthRefreshDelayMs(expiresInSeconds: number) {
   return Math.max(1_000, (expiresInSeconds - leadSeconds) * 1_000)
 }
 
-export type LocalExecutorCloudInput = LocalExecutorCloudConnection & { preferencesLoaded: boolean }
+export type LocalExecutorCloudInput = LocalExecutorCloudConnection & {
+  preferencesLoaded: boolean
+  status: CloudConnectionStatus
+}
+
+function cloudProfileReady(input: LocalExecutorCloudInput): boolean {
+  // A pending or unreadable profile is not an explicit disconnect. Do not
+  // mutate the native connection or connector state until its owner is known.
+  return (
+    input.preferencesLoaded &&
+    input.status !== 'restoring' &&
+    input.status !== 'connecting' &&
+    !(input.status === 'error' && !input.apiBaseUrl)
+  )
+}
+
 function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () => void) {
   const {
     apiBaseUrl,
@@ -38,9 +54,8 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     isConnected,
     token,
     user,
-    preferencesLoaded,
   } = input
-  if (!preferencesLoaded) {
+  if (!cloudProfileReady(input)) {
     setLocalExecutorCloudConnectionStatus({ apiBaseUrl: apiBaseUrl || '', connected: false })
     return
   }
@@ -256,7 +271,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
 }
 function startConnectors(input: LocalExecutorCloudInput) {
   const { apiBaseUrl, isConnected, token } = input
-  if (!isCloudConnectionUiAvailable()) return
+  if (!isCloudConnectionUiAvailable() || !cloudProfileReady(input)) return
 
   const authToken = isConnected ? token : null
   const connected = Boolean(apiBaseUrl && authToken)
@@ -369,9 +384,14 @@ export function createLocalExecutorCloudService() {
         next.isConnected,
         next.token,
         next.user?.id,
-        next.preferencesLoaded,
+        cloudProfileReady(next),
       ])
-      const nextConnectorKey = JSON.stringify([next.apiBaseUrl, next.isConnected, next.token])
+      const nextConnectorKey = JSON.stringify([
+        next.apiBaseUrl,
+        next.isConnected,
+        next.token,
+        cloudProfileReady(next),
+      ])
       if (connectionKey !== nextConnectionKey) {
         connectionHandle?.stop()
         connectionKey = nextConnectionKey

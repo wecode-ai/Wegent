@@ -54,6 +54,8 @@ export function createWeworkProcessExplorerService(
     metrics: metrics.metrics,
     windows: metrics.windows,
     systemTable: createSystemProcessTable(),
+    // Windows systeminformation cold-starts PowerShell + CIM on first read.
+    systemTableTimeoutMs: process.platform === 'win32' ? 20_000 : 10_000,
     hostProcesses: async () => {
       const runtime = await options.runtime()
       const descriptors: HostProcessDescriptor[] = []

@@ -98,6 +98,35 @@ describe('managed executor runtime', () => {
     expect(environment.CLAUDE_CONFIG_DIR).toBe('/native/claude')
   })
 
+  test('enables MallocSpaceEfficient by default on macOS without overriding explicit settings', () => {
+    const darwinDefault = prepareManagedExecutorEnvironment(
+      {
+        dataDirectory: '/unused-electron-data',
+        environment: { VITE_WEWORK_E2E: 'true' },
+      },
+      'darwin'
+    )
+    expect(darwinDefault.MallocSpaceEfficient).toBe('1')
+
+    const darwinExplicitZero = prepareManagedExecutorEnvironment(
+      {
+        dataDirectory: '/unused-electron-data',
+        environment: { VITE_WEWORK_E2E: 'true', MallocSpaceEfficient: '0' },
+      },
+      'darwin'
+    )
+    expect(darwinExplicitZero.MallocSpaceEfficient).toBe('0')
+
+    const linuxDefault = prepareManagedExecutorEnvironment(
+      {
+        dataDirectory: '/unused-electron-data',
+        environment: { VITE_WEWORK_E2E: 'true' },
+      },
+      'linux'
+    )
+    expect(linuxDefault.MallocSpaceEfficient).toBeUndefined()
+  })
+
   test('preserves the executor log path contract for supervisor-owned logs', () => {
     expect(
       managedExecutorLogPath({

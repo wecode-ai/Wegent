@@ -366,12 +366,15 @@ class DistributedLock:
         try:
             yield acquired
         finally:
+            outer_cancel_exc: asyncio.CancelledError | None = None
             if watchdog is not None:
                 watchdog.cancel()
                 try:
-                    await watchdog
-                except asyncio.CancelledError:
-                    pass
+                    # Convert watchdog cancellation into a result, preserving
+                    # cancellation of the outer task even if both occur together.
+                    await asyncio.gather(watchdog, return_exceptions=True)
+                except asyncio.CancelledError as exc:
+                    outer_cancel_exc = exc
             if acquired:
                 try:
                     await lock.release()
@@ -381,6 +384,8 @@ class DistributedLock:
                     logger.warning(
                         "Could not release async lock %s: %s", lock_name, error
                     )
+            if outer_cancel_exc is not None:
+                raise outer_cancel_exc
 
 
 # Singleton instance

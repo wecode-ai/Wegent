@@ -63,6 +63,7 @@ import {
   ExpiredPluginSettingsRequest,
 } from '@/features/plugins/pluginSettingsRequest'
 import { remotePluginInstallation } from './codexPluginInstallation'
+import { getBundledPluginManifestGeneration } from '@/desktop/bundledPluginManifestGeneration'
 import {
   ensureBundledPluginMarketplaceRegistered,
   ensureBundledPluginInstalled,
@@ -488,6 +489,7 @@ type InstalledReadSnapshot = Pick<
 >
 let cachedState: CachedPluginsState | null = null
 let cachedStateGeneration = 0
+let cachedStateBundledManifestGeneration = 0
 let settingsScopeEpoch = 0
 let cachedCatalogGeneration = 0
 let nextReadStateGeneration = 1
@@ -544,6 +546,7 @@ function invalidateReadState(deviceId: string | null = null): void {
   lastVerifiedInstalledScope = undefined
   cachedState = null
   cachedStateGeneration = nextReadStateGeneration++
+  cachedStateBundledManifestGeneration = 0
   cachedCatalogGeneration = cachedStateGeneration
   cachedStateAt = 0
   cachedStateParamsKey = ''
@@ -906,6 +909,7 @@ function resetInMemoryReadStateForDevice(deviceId: string): void {
   activeReadStateCloudScope = cloudScope
   cachedState = null
   cachedStateGeneration = nextReadStateGeneration++
+  cachedStateBundledManifestGeneration = 0
   cachedCatalogGeneration = cachedStateGeneration
   cachedStateAt = 0
   cachedStateParamsKey = ''
@@ -929,19 +933,22 @@ function hydrateReadStateCacheFromSession(deviceId: string): void {
   cachedState = entry.state
   cachedStateAt = entry.cachedAt
   cachedStateParamsKey = entry.paramsKey
+  cachedStateBundledManifestGeneration = 0
   cachedStateGeneration = Math.max(cachedStateGeneration, 1)
 }
 
 function rememberReadStateSnapshot(
   paramsKey: string,
   state: LocalCodexPluginsState,
-  generation: number
+  generation: number,
+  bundledManifestGeneration = 0
 ): void {
   const deviceId = getKnownLocalExecutorDeviceId()?.trim() ?? ''
   if (!readStateMatchesDevice(state, deviceId)) return
   if (generation < cachedCatalogGeneration) return
   cachedState = state
   cachedStateGeneration = Math.max(cachedStateGeneration, generation)
+  cachedStateBundledManifestGeneration = bundledManifestGeneration
   cachedCatalogGeneration = generation
   cachedStateAt = Date.now()
   cachedStateParamsKey = paramsKey
@@ -972,7 +979,8 @@ function withInstalledReadSnapshot(
 
 function rememberInstalledReadSnapshot(
   installed: Omit<InstalledReadSnapshot, 'installedReadGeneration'>,
-  generation: number
+  generation: number,
+  bundledManifestGeneration = 0
 ): void {
   if (
     !installed.deviceId ||
@@ -989,6 +997,7 @@ function rememberInstalledReadSnapshot(
     installedReadGeneration: generation,
   })
   cachedStateGeneration = generation
+  cachedStateBundledManifestGeneration = bundledManifestGeneration
   cachedStateAt = Date.now()
 }
 
@@ -1188,14 +1197,19 @@ async function freshVerifiedReadState(): Promise<CachedPluginsState | null> {
     : null
 }
 
-function requestPluginInstalled(scope: AccountInstalledCatalogScope, reuseRecent = false) {
+function requestPluginInstalled(
+  scope: AccountInstalledCatalogScope,
+  reuseRecent = false,
+  bundledManifestGeneration = getBundledPluginManifestGeneration()
+) {
   return installedCatalog.read(
     scope,
     () =>
       codexAppServerRequest<{
         marketplaces: CodexPluginMarketplaceEntry[]
       }>('plugin/installed', { cwds: null, installSuggestionPluginNames: null }),
-    reuseRecent ? READ_STATE_FRESH_TTL_MS : 0
+    reuseRecent ? READ_STATE_FRESH_TTL_MS : 0,
+    `plugin/installed:${bundledManifestGeneration}`
   )
 }
 
@@ -2576,6 +2590,43 @@ async function readState(
   }
 }
 
+const MAX_SAME_SCOPE_READ_STATE_RETRIES = 3
+
+async function readStateAcrossSameScopeInvalidations(
+  params: Parameters<typeof readState>[0]
+): Promise<LocalCodexPluginsState> {
+  if (!isDesktopRuntime()) return emptyState
+  const accountEpoch = getPluginMarketplaceAccountEpoch()
+  const cloudScope = readStoredPluginCloudScope()
+  const scope = await captureInstalledReadScope(cloudScope)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await readState(params)
+    } catch (error) {
+      if (
+        !(error instanceof ExpiredPluginInventoryRequest) ||
+        attempt >= MAX_SAME_SCOPE_READ_STATE_RETRIES
+      ) {
+        throw error
+      }
+      const current = await ensureLocalExecutorStarted()
+      const knownDeviceId = getKnownLocalExecutorDeviceId()?.trim()
+      const currentDeviceId = current.deviceId?.trim() || knownDeviceId || ''
+      if (
+        accountEpoch !== getPluginMarketplaceAccountEpoch() ||
+        cloudScope !== readStoredPluginCloudScope() ||
+        current.runtimeInstanceId !== scope.runtimeInstanceId ||
+        currentDeviceId !== scope.deviceId ||
+        (Boolean(knownDeviceId) && knownDeviceId !== scope.deviceId)
+      ) {
+        throw error
+      }
+      const auth = await readInstalledAuthStatus(scope)
+      if (auth.sha256 !== scope.account) throw error
+    }
+  }
+}
+
 async function loadReadStateSnapshot(
   params: {
     marketplaceId?: string
@@ -2608,12 +2659,18 @@ async function loadReadStateSnapshot(
     // A later disk scan must inherit this read's Codex outcome even while plugin/list waits.
     rememberInstalledReadSnapshot(
       { ...installedRead, installedPartial: installedRead.partial },
-      generation
+      generation,
+      installedRead.bundledManifestGeneration
     )
   } catch (error) {
     if (error instanceof ExpiredPluginInventoryRequest) throw error
     installedError = error
   }
+  let snapshotBundledManifestGeneration = installedRead
+    ? installedRead.bundledManifestGeneration
+    : previous
+      ? cachedStateBundledManifestGeneration
+      : 0
   let partial = !installedRead || installedRead.partial === true
   let catalogFailed = false
   let availableMarketplaces: CodexPluginMarketplaceEntry[]
@@ -2741,6 +2798,9 @@ async function loadReadStateSnapshot(
     const hasNewerInstalledRead = (cachedState.installedReadGeneration ?? 0) > generation
     const installedPartial =
       cachedState.installedPartial || (!hasNewerInstalledRead && state.installedPartial)
+    if (hasNewerInstalledRead) {
+      snapshotBundledManifestGeneration = cachedStateBundledManifestGeneration
+    }
     state = withInstalledReadSnapshot(state, {
       ...cachedState,
       installedPartial,
@@ -2749,7 +2809,7 @@ async function loadReadStateSnapshot(
   }
   if (generation >= cachedCatalogGeneration) {
     // Always cache the unfiltered catalog so search queries can reuse it.
-    rememberReadStateSnapshot(paramsKey, state, generation)
+    rememberReadStateSnapshot(paramsKey, state, generation, snapshotBundledManifestGeneration)
     rememberSelectedMarketplaceId(selectedId)
   }
   if (generation < cachedCatalogGeneration) return state
@@ -2996,9 +3056,11 @@ async function loadInstalledPluginsOnly(
   partial?: boolean
   installedSources: CachedPluginsState['installedSources']
   sourceReads: LocalPluginInventoryRead['sourceReads']
+  bundledManifestGeneration: number
 }> {
   const scope = capturedScope ?? (await captureInstalledReadScope())
   assertInstalledReadCurrent(scope)
+  const readBundledManifestGeneration = getBundledPluginManifestGeneration()
   const deviceId = scope.deviceId
   const ownsPersonal = isElectronRuntime()
   const registration = ensureBundledPluginMarketplaceRegistered()
@@ -3009,6 +3071,7 @@ async function loadInstalledPluginsOnly(
             scope,
             Boolean(options.requireComplete),
             Boolean(options.skipCloudLinks),
+            readBundledManifestGeneration,
           ]),
           () => readDiskInstalledInventory(deviceId, options),
           0
@@ -3016,7 +3079,11 @@ async function loadInstalledPluginsOnly(
       : Promise.resolve(null)
   const [installedResult, diskResult] = await Promise.allSettled([
     registration.then(async () => {
-      const response = await requestPluginInstalled(scope, options.reuseRecent)
+      const response = await requestPluginInstalled(
+        scope,
+        options.reuseRecent,
+        readBundledManifestGeneration
+      )
       if (!Array.isArray(response?.marketplaces)) throw new Error('Invalid installed plugins')
       return preferWeworkPersonalInstalled(mergeInstalledPluginSummaries(response.marketplaces, []))
     }),
@@ -3077,11 +3144,17 @@ async function loadInstalledPluginsOnly(
     codexAndPersonalInstallations(installedSources),
     installedSources.store
   )
+  const fellBackToPreviousSources =
+    installedResult.status !== 'fulfilled' || (ownsPersonal && personalRead?.status !== 'fulfilled')
+  const effectiveBundledManifestGeneration = fellBackToPreviousSources
+    ? Math.min(readBundledManifestGeneration, previous ? cachedStateBundledManifestGeneration : 0)
+    : readBundledManifestGeneration
   return {
     cloudScope: scope.cloudScope,
     installedPlugins,
     deviceId,
     installedSources,
+    bundledManifestGeneration: effectiveBundledManifestGeneration,
     sourceReads: {
       codex: { status: installedResult.status, items: codex },
       ...(personalRead ? { personal: { ...personalRead, items: personal ?? [] } } : {}),
@@ -3678,7 +3751,11 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       )
       const installedPlugins = loaded.installedPlugins
       // Keep membership in memory only; the durable cache owns catalog data.
-      rememberInstalledReadSnapshot({ ...loaded, installedPartial: loaded.partial }, generation)
+      rememberInstalledReadSnapshot(
+        { ...loaded, installedPartial: loaded.partial },
+        generation,
+        loaded.bundledManifestGeneration
+      )
       return {
         items: installedPlugins,
         deviceId: loaded.deviceId,
@@ -3739,13 +3816,20 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       const peeked =
         peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true }) ||
         peekLocalCodexPluginsReadState()
-      let installed =
-        (cachedState ? findInstalled(cachedState.installedPlugins) : null) ||
-        (peeked ? findInstalled(peeked.installedPlugins) : null) ||
-        null
+      let installed: InstalledPlugin | null = null
+      let installedManifestGeneration = 0
+      if (cachedState) {
+        installed = findInstalled(cachedState.installedPlugins) ?? null
+        installedManifestGeneration = cachedStateBundledManifestGeneration
+      }
+      if (!installed && peeked) {
+        installed = findInstalled(peeked.installedPlugins) ?? null
+        installedManifestGeneration = 0
+      }
       if (!installed) {
         const loaded = await loadInstalledPluginsOnly()
         installed = findInstalled(loaded.installedPlugins) ?? null
+        installedManifestGeneration = loaded.bundledManifestGeneration
       }
       if (!installed) throw new Error('Codex plugin is not installed')
       if (installedPluginMarketplaceId(installed) === WEWORK_PERSONAL_MARKETPLACE_ID) {
@@ -3753,10 +3837,13 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
           getInitializedBundledPluginMarketplace() ?? (await initializeBundledPluginMarketplace())
         const name = installed.spec.source.pluginKey
         if (marketplace.defaultPluginNames?.includes(name)) {
-          await ensureBundledPluginInstalled(name)
-          clearLocalCodexPluginsReadStateCache()
-          installed = findInstalled((await loadInstalledPluginsOnly()).installedPlugins) ?? null
-          if (!installed) throw new Error('Updated bundled plugin was not returned by app-server')
+          const updated = await ensureBundledPluginInstalled(name)
+          const currentPluginGeneration = getBundledPluginManifestGeneration?.(name) ?? 0
+          if (updated !== false || currentPluginGeneration > installedManifestGeneration) {
+            clearLocalCodexPluginsReadStateCache()
+            installed = findInstalled((await loadInstalledPluginsOnly()).installedPlugins) ?? null
+            if (!installed) throw new Error('Updated bundled plugin was not returned by app-server')
+          }
         }
       }
       return readDetailForInstalledPlugin(installed)
@@ -3828,7 +3915,10 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       })
       rememberSelectedMarketplaceId(response.marketplaceName)
       clearLocalCodexPluginsReadStateCache()
-      return readState({ marketplaceId: response.marketplaceName, refresh: true })
+      return readStateAcrossSameScopeInvalidations({
+        marketplaceId: response.marketplaceName,
+        refresh: true,
+      })
     },
     async installPersonalPluginSource(item, isCurrent, onLocalCommit) {
       const source = await resolvePersonalPluginSource(item, isCurrent)

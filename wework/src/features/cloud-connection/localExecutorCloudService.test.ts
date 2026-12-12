@@ -45,6 +45,7 @@ const CONNECTED_INPUT = {
   backendUrl: 'http://127.0.0.1:8000',
   socketBaseUrl: 'http://127.0.0.1:8000',
   isConnected: true,
+  status: 'connected' as const,
   token: 'cloud-token',
   user: { id: 1, user_name: 'tester' },
   preferencesLoaded: true,
@@ -66,6 +67,63 @@ describe('localExecutorCloudService restart recovery', () => {
   afterEach(() => {
     vi.useRealTimers()
   })
+
+  test.each(['connected', 'disconnected'] as const)(
+    'keeps the native profile while desktop restoration is pending, then applies %s',
+    async outcome => {
+      const service = createLocalExecutorCloudService()
+      const pending = {
+        status: 'restoring' as const,
+        isConnected: false,
+        token: null,
+        user: null,
+        preferencesLoaded: true,
+      }
+      try {
+        service.observe({ ...pending, preferencesLoaded: false })
+        service.observe(pending)
+        service.observe({ ...pending, apiBaseUrl: CONNECTED_INPUT.apiBaseUrl })
+        service.observe({ ...pending, status: 'error' })
+        service.observe({ ...pending, status: 'connecting' })
+        window.dispatchEvent(new Event('wegent:connector-authorization-changed'))
+        await vi.advanceTimersByTimeAsync(0)
+
+        expect(mocks.applyLocalExecutorCloudConnection).not.toHaveBeenCalled()
+        expect(mocks.synchronizeConnectorApps).not.toHaveBeenCalled()
+        expect(mocks.requestLocalExecutor).not.toHaveBeenCalled()
+        expect(mocks.setLocalExecutorCloudConnectionStatus).toHaveBeenLastCalledWith({
+          apiBaseUrl: '',
+          connected: false,
+        })
+
+        if (outcome === 'connected') {
+          service.observe(CONNECTED_INPUT)
+          await vi.waitFor(() => expect(mocks.synchronizeConnectorApps).toHaveBeenCalledTimes(1))
+          expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(1)
+          expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledWith(
+            expect.objectContaining({ isConnected: true, token: CONNECTED_INPUT.token }),
+            expect.anything()
+          )
+          expect(mocks.requestLocalExecutor).not.toHaveBeenCalled()
+        } else {
+          mocks.applyLocalExecutorCloudConnection.mockResolvedValueOnce({ connected: false })
+          service.observe({ ...pending, status: 'disconnected' })
+          await vi.waitFor(() => expect(mocks.requestLocalExecutor).toHaveBeenCalledTimes(1))
+          expect(mocks.requestLocalExecutor).toHaveBeenCalledWith(
+            'runtime.connectors.clear',
+            expect.anything()
+          )
+          expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(1)
+          expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledWith(
+            expect.objectContaining({ isConnected: false, token: null }),
+            expect.anything()
+          )
+        }
+      } finally {
+        service.dispose()
+      }
+    }
+  )
 
   test('reapplies backend auth before reconfiguring Codex runtime when a restarted executor loses configuration', async () => {
     const order: string[] = []

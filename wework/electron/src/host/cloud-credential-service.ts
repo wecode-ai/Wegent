@@ -75,6 +75,7 @@ export class CloudCredentialError extends Error {
 export class CloudCredentialService {
   private operation = Promise.resolve()
   private candidate: CloudAuthorizationCandidate | null = null
+  private committedAuthorizationId: string | null = null
   private activeRevision = 0
 
   constructor(
@@ -181,11 +182,13 @@ export class CloudCredentialService {
             // Issuing the atomic rename is the commit point. A later prepare
             // belongs to the next transaction and cannot revoke this owner.
             this.candidate = null
+            this.committedAuthorizationId = candidate.id
             this.activeRevision += 1
           }
         )
       } else {
         this.candidate = null
+        this.committedAuthorizationId = candidate.id
         this.activeRevision += 1
         await this.removeCredential()
       }
@@ -277,10 +280,36 @@ export class CloudCredentialService {
     })
   }
 
-  clear(): Promise<void> {
+  clearCommittedAuthorization(
+    authorizationId: string,
+    beforeRemove?: () => Promise<void>
+  ): Promise<boolean> {
+    const scopedAuthorizationId = authorizationId.trim()
+    if (!scopedAuthorizationId) {
+      return Promise.resolve(false)
+    }
+    // Scoped rollback clears only the credential committed by this exact
+    // authorization, leaving any newer polling candidate intact.
+    return this.serial(async () => {
+      if (this.committedAuthorizationId !== scopedAuthorizationId) {
+        return false
+      }
+      this.activeRevision += 1
+      await beforeRemove?.()
+      await this.removeCredential()
+      this.committedAuthorizationId = null
+      return true
+    })
+  }
+
+  clear(beforeRemove?: () => Promise<void>): Promise<void> {
+    // Invalidate the current candidate immediately; a new authorization may
+    // be prepared while portable account invalidation is still pending.
     this.candidate = null
+    this.committedAuthorizationId = null
     this.activeRevision += 1
     return this.serial(async () => {
+      await beforeRemove?.()
       await this.removeCredential()
     })
   }

@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Writable } from 'node:stream'
 import test from 'node:test'
 import vm from 'node:vm'
-import { injectDevelopmentReload, weworkAssetCacheControl, weworkIndexInjection } from './index.js'
+import {
+  injectDevelopmentReload,
+  matchesIfNoneMatch,
+  serveWeworkApp,
+  weworkAssetCacheControl,
+  weworkIndexInjection,
+} from './index.js'
 
 test('injects reload polling only into the original development application', () => {
   const html = '<html><head></head><body></body></html>'
@@ -69,8 +76,110 @@ test('disables application asset caching while development hot reload is active'
   )
 })
 
-test('does not reuse stable plugin entry points across packaged builds', () => {
-  assert.equal(weworkAssetCacheControl('plugins/wework-ui-core-apps.js', {}), 'no-store')
+test('revalidates stable plugin entry points via ETag across reloads and packaged builds', async () => {
+  assert.equal(weworkAssetCacheControl('plugins/wework-ui-core-apps.js', {}), 'no-cache')
+  assert.equal(
+    weworkAssetCacheControl('plugins/wework-ui-core-apps.js', { WEWORK_APP_HOT_RELOAD: '1' }),
+    'no-store'
+  )
+  assert.equal(matchesIfNoneMatch('W/"abc"', 'W/"abc"'), true)
+  assert.equal(matchesIfNoneMatch('"other", "abc"', 'W/"abc"'), true)
+  assert.equal(matchesIfNoneMatch('*', 'W/"abc"'), true)
+  assert.equal(matchesIfNoneMatch('W/"def"', 'W/"abc"'), false)
+  assert.equal(matchesIfNoneMatch(undefined, 'W/"abc"'), false)
+
+  const directory = await mkdtemp(join(tmpdir(), 'wework-app-plugin-etag-'))
+  try {
+    await writeFile(join(directory, 'index.html'), '<html></html>')
+    await mkdir(join(directory, 'plugins'), { recursive: true })
+    const pluginPath = join(directory, 'plugins/wework-ui-core-apps.js')
+    await writeFile(pluginPath, 'export default "build-1"\n')
+
+    const first = await requestAsset(
+      '/wework/app/plugins/wework-ui-core-apps.js?wework-build=sha1',
+      {},
+      { webRoot: directory, environment: {} }
+    )
+    assert.equal(first.status, 200)
+    assert.equal(first.headers['cache-control'], 'no-cache')
+    assert.match(first.headers.etag, /^W\/"[0-9a-f]{32}"$/)
+    assert.equal(first.body, 'export default "build-1"\n')
+
+    const revalidated = await requestAsset(
+      '/wework/app/plugins/wework-ui-core-apps.js?wework-build=sha1',
+      { 'if-none-match': first.headers.etag },
+      { webRoot: directory, environment: {} }
+    )
+    assert.equal(revalidated.status, 304)
+    assert.equal(revalidated.headers['cache-control'], 'no-cache')
+    assert.equal(revalidated.headers.etag, first.headers.etag)
+    assert.equal(revalidated.body, '')
+
+    await writeFile(pluginPath, 'export default "build-2-updated"\n')
+    const upgraded = await requestAsset(
+      '/wework/app/plugins/wework-ui-core-apps.js?wework-build=sha1',
+      { 'if-none-match': first.headers.etag },
+      { webRoot: directory, environment: {} }
+    )
+    assert.equal(upgraded.status, 200)
+    assert.notEqual(upgraded.headers.etag, first.headers.etag)
+    assert.equal(upgraded.body, 'export default "build-2-updated"\n')
+
+    const hotReload = await requestAsset(
+      '/wework/app/plugins/wework-ui-core-apps.js',
+      { 'if-none-match': upgraded.headers.etag },
+      { webRoot: directory, environment: { WEWORK_APP_HOT_RELOAD: '1' } }
+    )
+    assert.equal(hotReload.status, 200)
+    assert.equal(hotReload.headers['cache-control'], 'no-store')
+    assert.equal(hotReload.headers.etag, undefined)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('cold stable asset loads and concurrent misses read and hash the file only once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-app-etag-dedupe-'))
+  try {
+    const assetPath = join(directory, 'stable.js')
+    await writeFile(assetPath, 'export const version = 1;\n')
+    let readCalls = 0
+    let releaseRead
+    const readStarted = new Promise(resolve => {
+      releaseRead = resolve
+    })
+    let finishRead
+    const gate = new Promise(resolve => {
+      finishRead = resolve
+    })
+    const readAssetFile = async path => {
+      readCalls += 1
+      releaseRead()
+      await gate
+      return readFile(path)
+    }
+    const firstPromise = requestAsset(
+      '/wework/app/stable.js',
+      {},
+      { webRoot: directory, environment: {}, readAssetFile }
+    )
+    await readStarted
+    const secondPromise = requestAsset(
+      '/wework/app/stable.js',
+      {},
+      { webRoot: directory, environment: {}, readAssetFile }
+    )
+    finishRead()
+    const [first, second] = await Promise.all([firstPromise, secondPromise])
+    assert.equal(readCalls, 1)
+    assert.equal(first.status, 200)
+    assert.equal(second.status, 200)
+    assert.equal(first.body, 'export const version = 1;\n')
+    assert.equal(second.body, 'export const version = 1;\n')
+    assert.equal(first.headers.etag, second.headers.etag)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test('reads the current application assets and build id for every page injection', async () => {
@@ -121,4 +230,33 @@ function runDevelopmentReloadScript({ buildId, fetch, intervals, window }) {
     },
     window,
   })
+}
+
+async function requestAsset(url, headers, options, method = 'GET') {
+  let status = null
+  let responseHeaders = {}
+  const chunks = []
+  const response = new Writable({
+    write(chunk, _encoding, callback) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      callback()
+    },
+  })
+  response.writeHead = (code, headerMap = {}) => {
+    status = code
+    responseHeaders = Object.fromEntries(
+      Object.entries(headerMap).map(([key, value]) => [key.toLowerCase(), value])
+    )
+  }
+  const finished = new Promise((resolveFinish, rejectFinish) => {
+    response.once('finish', resolveFinish)
+    response.once('error', rejectFinish)
+  })
+  await serveWeworkApp({ method, url, headers }, response, options)
+  await finished
+  return {
+    status,
+    headers: responseHeaders,
+    body: Buffer.concat(chunks).toString('utf8'),
+  }
 }

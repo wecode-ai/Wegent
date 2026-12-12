@@ -58,6 +58,7 @@ export function DesktopSettingsMenu({
   const { t } = useTranslation('common')
   const shouldShowLogout = showLogout ?? !isLocalFirstAppRuntime()
   const cloudConnection = useOptionalCloudConnection()
+  const disconnectFailed = cloudConnection.status === 'disconnect_failed'
   const { enabled: codexSubscriptionEnabled } = useLocalCodexSubscriptionEnabled()
   const [isCodexUsageExpanded, setIsCodexUsageExpanded] = useState(false)
   const [isWegentUsageExpanded, setIsWegentUsageExpanded] = useState(false)
@@ -185,9 +186,23 @@ export function DesktopSettingsMenu({
         <>
           <SettingsMenuItem
             testId="login-menu-button"
-            icon={<LogIn className="h-4 w-4 shrink-0 text-text-secondary" />}
-            label={t('workbench.account_cloud_login', '登录 Wegent')}
-            description={t('workbench.account_cloud_login_description', '连接云端模型、设备和同步')}
+            icon={
+              disconnectFailed ? (
+                <LogOut className="h-4 w-4 shrink-0 text-text-secondary" />
+              ) : (
+                <LogIn className="h-4 w-4 shrink-0 text-text-secondary" />
+              )
+            }
+            label={t(
+              disconnectFailed
+                ? 'workbench.cloud_connection_disconnect_retry'
+                : 'workbench.account_cloud_login'
+            )}
+            description={t(
+              disconnectFailed
+                ? 'workbench.cloud_connection_disconnect_failed_desc'
+                : 'workbench.account_cloud_login_description'
+            )}
             onClick={onLogin}
           />
           <div className="mx-2 my-1 border-t border-border/70" />

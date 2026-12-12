@@ -89,6 +89,7 @@ export function StandInOverviewPage({
   onStarterRequestChange,
   onOpenDashboard,
   initialWorkView = 'work',
+  onCreateModeChange,
   settingsRequestKey,
   onSettingsRequestOpened,
   active = true,
@@ -119,6 +120,7 @@ export function StandInOverviewPage({
   onStarterRequestChange?(request?: StandInStarterRequest): void
   onOpenDashboard?(): void
   initialWorkView?: 'work' | 'scheduled' | 'create'
+  onCreateModeChange?(creating: boolean): void
   settingsRequestKey?: string
   onSettingsRequestOpened?(key: string): void
   active?: boolean
@@ -210,6 +212,32 @@ export function StandInOverviewPage({
       }
     | undefined
   >(() => (initialWorkView === 'create' ? { mode: 'create' } : undefined))
+  const setChooserMode = useCallback(
+    (
+      next:
+        | {
+            mode: 'create' | 'templates' | 'collapsed'
+            trigger?: HTMLElement
+            previousMode?: 'templates' | 'collapsed'
+          }
+        | undefined
+    ) => {
+      setChooser(next)
+      onCreateModeChange?.(next?.mode === 'create')
+    },
+    [onCreateModeChange]
+  )
+  const openCreateChooser = useCallback(
+    (trigger?: HTMLElement) => {
+      setChooser(current => ({
+        mode: 'create',
+        trigger,
+        previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
+      }))
+      onCreateModeChange?.(true)
+    },
+    [onCreateModeChange]
+  )
   const [createViaChat, setCreateViaChat] = useState(false)
   const clearStarter = () => {
     onStarterRequestChange?.()
@@ -240,7 +268,7 @@ export function StandInOverviewPage({
   const teamLead = team?.leadId === '@primary' ? undefined : team?.leadId
   const openTeam = (team: StandInTeam) => {
     clearStarter()
-    setChooser(undefined)
+    setChooserMode(undefined)
     setCreateViaChat(false)
     setSelectedShare(null)
     setSelectedTeam({ owner: teamOwner, id: team.id })
@@ -300,11 +328,7 @@ export function StandInOverviewPage({
         setSelectedTeam(null)
         setSelectedShare(null)
       },
-      openCreateChooser: () =>
-        setChooser(current => ({
-          mode: 'create',
-          previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
-        })),
+      openCreateChooser: () => openCreateChooser(),
     }),
     [
       api,
@@ -328,6 +352,7 @@ export function StandInOverviewPage({
       reload,
       inbox.refresh,
       rememberProfileTrigger,
+      openCreateChooser,
     ]
   )
   const subscribe = useCallback(
@@ -532,7 +557,7 @@ export function StandInOverviewPage({
   const chooseRole = (id?: string, executionDevice?: string) =>
     leavePanel(() => {
       clearStarter()
-      setChooser(undefined)
+      setChooserMode(undefined)
       setCreateViaChat(false)
       setSelectedTeam(null)
       setSelectedShare(null)
@@ -554,7 +579,7 @@ export function StandInOverviewPage({
     })
   const closeChooser = () => {
     const mode = chooser?.mode === 'create' ? chooser.previousMode : 'collapsed'
-    setChooser(mode ? { mode } : undefined)
+    setChooserMode(mode ? { mode } : undefined)
     const trigger =
       chooser?.trigger ??
       overviewRef.current?.querySelector<HTMLElement>('[data-testid="stand-in-chat-templates"]')
@@ -562,7 +587,7 @@ export function StandInOverviewPage({
   }
   const selectTemplate = (prompt: string) => {
     const create = chooser?.mode === 'create'
-    setChooser({ mode: 'collapsed' })
+    setChooserMode({ mode: 'collapsed' })
     if (create) {
       setCreateViaChat(true)
       if (primaryDeviceId && (primaryDeviceId !== deviceId || linkedRole) && onSelectLocation) {
@@ -911,7 +936,7 @@ export function StandInOverviewPage({
   })
   const openChatFromProfile = (create = false) =>
     leavePanel(() => {
-      setChooser({ mode: 'collapsed' })
+      setChooserMode({ mode: 'collapsed' })
       if (create) {
         setSelectedTeam(null)
         setSelectedShare(null)
@@ -955,11 +980,7 @@ export function StandInOverviewPage({
             onCreate={trigger =>
               leavePanel(() => {
                 setCalendarRequest(0)
-                setChooser(current => ({
-                  mode: 'create',
-                  trigger,
-                  previousMode: current?.mode === 'create' ? current.previousMode : current?.mode,
-                }))
+                openCreateChooser(trigger)
               })
             }
           />
@@ -975,7 +996,7 @@ export function StandInOverviewPage({
               onOpenTeam={openTeam}
               onOpenShare={entry => {
                 clearStarter()
-                setChooser(undefined)
+                setChooserMode(undefined)
                 setCreateViaChat(false)
                 setSelectedTeam(null)
                 setSelectedShare({ owner: teamOwner, entry })
@@ -1149,7 +1170,7 @@ export function StandInOverviewPage({
                 showTemplates={chooser ? chooser.mode !== 'collapsed' : undefined}
                 onSubmitWhileTemplatesOpen={() => {
                   const create = chooser?.mode === 'create'
-                  setChooser({ mode: 'collapsed' })
+                  setChooserMode({ mode: 'collapsed' })
                   if (create) {
                     setCreateViaChat(true)
                     if (
@@ -1168,7 +1189,7 @@ export function StandInOverviewPage({
                 onOpenTemplates={
                   !team && !shared
                     ? (trigger, expanded) =>
-                        expanded ? closeChooser() : setChooser({ mode: 'templates', trigger })
+                        expanded ? closeChooser() : setChooserMode({ mode: 'templates', trigger })
                     : undefined
                 }
                 draftRequest={draftRequest}
@@ -1308,7 +1329,7 @@ export function StandInOverviewPage({
             retrying={processing.refreshing}
             onReview={() => {
               setReview(null)
-              setChooser({ mode: 'collapsed' })
+              setChooserMode({ mode: 'collapsed' })
               overview.draftExample(
                 t(
                   roleId && roleId !== '@primary'
@@ -1561,7 +1582,7 @@ export function StandInOverviewPage({
                     onCancel={() => setProfile(null)}
                     onScopeSaved={() => reload()}
                     onSaved={value => {
-                      if (profile === 'create') setChooser(undefined)
+                      if (profile === 'create') setChooserMode(undefined)
                       if (value.executionDeviceId && value.executionDeviceId !== deviceId) {
                         if (onSelectLocation) onSelectLocation(value.executionDeviceId, value.id)
                         else state.setDeviceId(value.executionDeviceId)

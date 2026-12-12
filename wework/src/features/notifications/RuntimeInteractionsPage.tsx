@@ -13,7 +13,16 @@ import {
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ArrowLeft, ArrowUpRight, RefreshCw, X } from 'lucide-react'
-import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  memo,
+  useCallback,
+  useContext,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
@@ -28,6 +37,7 @@ import {
 } from './runtimeInteractions'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
+import { NotificationCenterViewContext } from './notificationCenterViewContext'
 import { weworkIssueScheme, weworkTaskScheme } from './scheme'
 import { openWeworkScheme } from './schemeEvents'
 import {
@@ -156,13 +166,17 @@ export function RuntimeInteractionsPage({
   const detailFocus = useRef<HTMLElement>(null)
   const [contextRowId, setContextRowId] = useState<string | null>(null)
   const [defaultRowId, setDefaultRowId] = useState<string | null>(null)
-  const [page] = useState(() => createRuntimeInteractionsPageState(selectedId, twoPanes))
+  const viewStore = useContext(NotificationCenterViewContext)
+  const [page] = useState(() =>
+    createRuntimeInteractionsPageState(selectedId, twoPanes, viewStore?.getInteractionHistory())
+  )
   const view = page.observe({
     owner,
     active,
     selectedId,
     twoPanes,
     interactions,
+    observeHistory: viewStore?.observeInteractionHistory,
   })
   const {
     history,

@@ -283,4 +283,87 @@ describe('native cloud authorization transaction', () => {
     await clear
     await expectCleared()
   })
+
+  test('queues credential removal before later authorization while portable account invalidation is pending', async () => {
+    const { service, stage, stored } = await fixture()
+    const before = await stored()
+    const entered = deferred()
+    const release = deferred()
+    const clear = service.clear(async () => {
+      entered.resolve()
+      await release.promise
+    })
+    let laterAuthorization: Promise<string> | undefined
+    try {
+      await entered.promise
+      expect(await stored()).toBe(before)
+      laterAuthorization = stage(backend, 'later-refresh')
+      release.resolve()
+      await clear
+      await service.commitAuthorization(await laterAuthorization, 8)
+      expect(JSON.parse(await stored())).toMatchObject({
+        ownerUserId: 8,
+        refreshToken: 'later-refresh',
+      })
+    } finally {
+      release.resolve()
+      await Promise.allSettled([clear, laterAuthorization])
+    }
+  })
+
+  test('scoped clear rolls back only its committed authorization and preserves a newer polling candidate', async () => {
+    const { service, stage, stored, request, expectCleared } = await fixture()
+    const firstAuthId = await stage(backend, 'first-refresh')
+    await service.commitAuthorization(firstAuthId, 8)
+    expect(JSON.parse(await stored())).toMatchObject({
+      ownerUserId: 8,
+      refreshToken: 'first-refresh',
+    })
+
+    // Start a second login that is still polling when the first login rolls back.
+    const secondPrepared = await service.prepareAuthorization(backend)
+    const invalidatePortable = vi.fn(async () => {})
+    await expect(service.clearCommittedAuthorization('   ', invalidatePortable)).resolves.toBe(
+      false
+    )
+    await expect(
+      service.clearCommittedAuthorization('unrelated-auth', invalidatePortable)
+    ).resolves.toBe(false)
+    expect(invalidatePortable).not.toHaveBeenCalled()
+    expect(JSON.parse(await stored())).toMatchObject({
+      ownerUserId: 8,
+      refreshToken: 'first-refresh',
+    })
+
+    await expect(
+      service.clearCommittedAuthorization(firstAuthId, invalidatePortable)
+    ).resolves.toBe(true)
+    expect(invalidatePortable).toHaveBeenCalledOnce()
+    await expectCleared()
+
+    // The second polling login must still be able to claim and commit cleanly.
+    request.mockResolvedValueOnce(
+      json({ status: 'success', access_token: 'second-access', refresh_token: 'second-refresh' })
+    )
+    await service.claimAuthorization({
+      authorizationId: secondPrepared.authorizationId,
+      sessionId: 'session-2',
+      pollToken: 'poll-2',
+    })
+    await service.commitAuthorization(secondPrepared.authorizationId, 9)
+    expect(JSON.parse(await stored())).toMatchObject({
+      ownerUserId: 9,
+      refreshToken: 'second-refresh',
+    })
+
+    // A late scoped clear for the superseded authorization must not wipe the newer committed owner.
+    await expect(
+      service.clearCommittedAuthorization(firstAuthId, invalidatePortable)
+    ).resolves.toBe(false)
+    expect(invalidatePortable).toHaveBeenCalledOnce()
+    expect(JSON.parse(await stored())).toMatchObject({
+      ownerUserId: 9,
+      refreshToken: 'second-refresh',
+    })
+  })
 })

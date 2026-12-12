@@ -80,6 +80,7 @@ export interface DesktopPaneWorkspaceInput
   setEnvironmentInfoOpen(open: boolean): void
   onEnvironmentOverlayDismiss(): void
   onWorkspaceStateChange(paneKey: string, state: WorkbenchPaneWorkspaceState): void
+  rememberStartupLauncherView?(snapshot: DesktopPaneWorkspaceSnapshot): void
   onPaneResourceRetained(paneKey: string, owner: string, retained: boolean): void
 }
 interface PaneAccountOwner {
@@ -588,7 +589,22 @@ export function createDesktopPaneWorkspaceSession(
           else state.retire()
           version += 1
           const unsubscribe = state.subscribe(listener)
-          if (!stopState) stopState = state.subscribe(schedule)
+          if (!stopState) {
+            let previousLauncher = state.getSnapshot()
+            stopState = state.subscribe(() => {
+              const snapshot = state.getSnapshot()
+              if (
+                input?.rememberStartupLauncherView &&
+                (snapshot.rightPanelOpen !== previousLauncher.rightPanelOpen ||
+                  snapshot.rightPanelExpanded !== previousLauncher.rightPanelExpanded ||
+                  snapshot.rightPanelView !== previousLauncher.rightPanelView)
+              ) {
+                input.rememberStartupLauncherView(snapshot)
+              }
+              previousLauncher = snapshot
+              schedule()
+            })
+          }
           if (!stopLaunch) stopLaunch = subscribeWorkbenchWorkspaceLaunch(schedule)
           state.replaceSnapshot(projectedSnapshot)
           reconcile()

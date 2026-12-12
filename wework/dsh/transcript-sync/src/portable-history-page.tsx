@@ -1,5 +1,5 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import { useTranslation } from 'react-i18next'
+import { useTranslation } from '@/hooks/useTranslation'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { Button } from '@/components/ui/button'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'

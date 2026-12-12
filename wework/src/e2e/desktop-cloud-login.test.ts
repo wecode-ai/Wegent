@@ -1,7 +1,10 @@
 // @vitest-environment node
 import { afterEach, expect, test, vi } from 'vitest'
 import { join } from 'node:path'
-import { signInDesktopCloud } from '../../e2e/desktop/modules/desktop-cloud-login.mjs'
+import {
+  authorizeDesktopCloud,
+  signInDesktopCloud,
+} from '../../e2e/desktop/modules/desktop-cloud-login.mjs'
 import { commandOutputAsync, redisCliBinary } from '../../e2e/desktop/modules/shared.mjs'
 import { pluginApi } from '../../e2e/desktop/modules/plugin-regression-fixture.mjs'
 
@@ -106,3 +109,37 @@ test.each([0, 1])(
     ).toHaveLength(connected)
   }
 )
+
+test('authorizes an existing connection dialog without clearing a pending disconnect', async () => {
+  vi.clearAllMocks()
+  const id = '12345678-1234-1234-1234-123456789abc'
+  vi.mocked(commandOutputAsync)
+    .mockResolvedValueOnce('old-session\n')
+    .mockResolvedValueOnce(`old-session\nwework_auth_session:${id}\n`)
+  vi.mocked(pluginApi).mockResolvedValueOnce({ status: 'approved' })
+  const command = vi.fn<(action: string, selector?: string) => Promise<undefined>>(
+    async () => undefined
+  )
+  const cloud = {
+    backendUrl: 'http://127.0.0.1:8000',
+    authToken: 'fixture-token',
+    redisPort: 6379,
+    waitForAuthorizationPolling: vi.fn(async () => undefined),
+  }
+  await expect(authorizeDesktopCloud({ command }, cloud)).resolves.toBe(id)
+  expect(cloud.waitForAuthorizationPolling).toHaveBeenCalledWith(id)
+  expect(pluginApi).toHaveBeenCalledTimes(1)
+  expect(pluginApi).toHaveBeenCalledWith(
+    { backendUrl: cloud.backendUrl, authToken: cloud.authToken },
+    `/auth/wework/sessions/${id}/approve`,
+    'POST',
+    { signal: expect.any(AbortSignal) }
+  )
+  expect(command.mock.calls.map(([action, selector]) => [action, selector])).toEqual([
+    ['clickWhenEnabled', '[data-testid="settings-cloud-connect-button"]'],
+    ['waitFor', '[data-testid="cloud-backend-url-input"]'],
+    ['fill', '[data-testid="cloud-backend-url-input"]'],
+    ['clickWhenEnabled', '[data-testid="cloud-authorization-submit-button"]'],
+    ['focusMainWindow', 'body'],
+  ])
+})

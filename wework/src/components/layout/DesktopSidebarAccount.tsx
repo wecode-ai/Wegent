@@ -144,8 +144,12 @@ export function DesktopSidebarAccount({
   const portalTheme = useCollaborationPortalTheme()
   const cloudContext = useContext(CloudConnectionContext)
   const cloud = useOptionalCloudConnection()
+  const disconnecting = cloud.status === 'disconnecting'
+  const disconnectFailed = cloud.status === 'disconnect_failed'
   const appUpdate = useOptionalAppUpdate()
   const usesCloudAccount =
+    disconnecting ||
+    disconnectFailed ||
     (isCloudConnectionUiAvailable() && Boolean(getRuntimeConfig().wegentBackendUrl)) ||
     Boolean(cloudContext?.isConnected && cloudContext.backendUrl)
   const requiresCloudLogin = usesCloudAccount && !cloud.isConnected
@@ -153,7 +157,13 @@ export function DesktopSidebarAccount({
   const account = requiresCloudLogin
     ? {
         label: t('workbench.account_cloud_title', 'Wegent 账户'),
-        detail: t('workbench.account_not_logged_in', '未登录'),
+        detail: t(
+          disconnecting
+            ? 'workbench.cloud_connection_disconnecting'
+            : disconnectFailed
+              ? 'workbench.cloud_connection_disconnect_failed'
+              : 'workbench.account_not_logged_in'
+        ),
       }
     : getSidebarAccountSummary(
         usesCloudAccount ? cloud.user : user,
@@ -197,7 +207,11 @@ export function DesktopSidebarAccount({
                           hasAvailableAppUpdate ? 'pr-[72px]' : 'pr-10'
                         )
                   )}
-                  title={t('workbench.account_and_settings', '账户与设置')}
+                  title={
+                    disconnectFailed
+                      ? t('workbench.cloud_connection_disconnect_failed_desc')
+                      : t('workbench.account_and_settings', '账户与设置')
+                  }
                   aria-label={t('workbench.account_and_settings', '账户与设置')}
                   aria-expanded={menuOpen}
                 />
@@ -263,17 +277,18 @@ export function DesktopSidebarAccount({
                   onOpenSettings({ settingsPage: 'about' })
                 }}
                 onLogin={
-                  requiresCloudLogin
+                  requiresCloudLogin && !disconnecting
                     ? () => {
                         setMenuOpen(false)
-                        setCloudDialogOpen(true)
+                        if (disconnectFailed) void cloud.disconnect()
+                        else setCloudDialogOpen(true)
                       }
                     : undefined
                 }
                 onLogout={() => {
                   setMenuOpen(false)
                   if (usesCloudAccount) {
-                    cloud.disconnect()
+                    void cloud.disconnect()
                     return
                   }
                   onLogout()

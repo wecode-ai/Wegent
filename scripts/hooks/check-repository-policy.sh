@@ -64,10 +64,14 @@ fi
 
 cd "$POLICY_ROOT"
 
-git ls-files -- '.live-architecture' ':(glob)**/.live-architecture/**' \
+git ls-files -- \
+    '.live-architecture' ':(glob)**/.live-architecture/**' \
+    'docs/superpowers' ':(glob)docs/superpowers/**' \
+    'docs/en/architecture' ':(glob)docs/en/architecture/**' \
+    'docs/zh/architecture' ':(glob)docs/zh/architecture/**' \
     > "$TMP_DIR/tracked-local-architecture.txt"
 if [ -s "$TMP_DIR/tracked-local-architecture.txt" ]; then
-    echo "Local architecture records must not be tracked: .live-architecture/" >&2
+    echo "Local architecture records must not be tracked: .live-architecture/, docs/superpowers/, docs/{en,zh}/architecture/" >&2
     exit 1
 fi
 

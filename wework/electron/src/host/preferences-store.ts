@@ -1,5 +1,6 @@
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { LocalJsonFieldCache } from '../runtime/local-json-field-cache.js'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from '../runtime/local-json.js'
 
 export class PreferencesStore {
@@ -9,8 +10,13 @@ export class PreferencesStore {
   private readonly writes = new Set<Promise<unknown>>()
   private closing?: Promise<void>
   private diagnosticsConsent = new AbortController()
+  private readonly cloudProfile: LocalJsonFieldCache<Record<string, unknown>, unknown>
 
-  constructor(private readonly dataDirectory: string) {}
+  constructor(private readonly dataDirectory: string) {
+    this.cloudProfile = new LocalJsonFieldCache(this.path(), isJsonObject, preferences =>
+      structuredClone(preferences?.cloudConnection ?? null)
+    )
+  }
 
   close(): Promise<void> {
     if (this.closing) return this.closing
@@ -36,6 +42,13 @@ export class PreferencesStore {
     return this.serial(async () => {
       const preferences = await this.readFile()
       return { preferences, readable: this.readFailure === null }
+    })
+  }
+
+  readCloudProfile(): Promise<{ profile: unknown; readable: boolean }> {
+    return this.serial(async () => {
+      const profile = await this.readPreference(() => this.cloudProfile.readValue(), null)
+      return { profile: structuredClone(profile), readable: this.readFailure === null }
     })
   }
 
@@ -78,13 +91,10 @@ export class PreferencesStore {
       } else if (Object.hasOwn(current, 'telemetryConsentRevision')) {
         preferences.telemetryConsentRevision = revision
       }
-      const path = this.path()
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 })
-      const temporary = `${path}.${process.pid}.tmp`
-      await writeFile(temporary, `${JSON.stringify(preferences, null, 2)}\n`, {
-        mode: 0o600,
-      })
-      await rename(temporary, path)
+      await this.cloudProfile.writeDocument(
+        preferences,
+        `${JSON.stringify(preferences, null, 2)}\n`
+      )
       if (
         !this.closed &&
         consent === this.diagnosticsConsent &&
@@ -113,24 +123,37 @@ export class PreferencesStore {
 
   clear(): Promise<void> {
     this.diagnosticsConsent.abort()
-    return this.trackWrite(() => rm(this.path(), { force: true }))
+    return this.trackWrite(async () => {
+      await rm(this.path(), { force: true })
+      this.cloudProfile.invalidate()
+    })
   }
 
   private path(): string {
     return join(this.dataDirectory, 'app-preferences.json')
   }
 
-  private async readFile(): Promise<Record<string, unknown>> {
+  private readFile(): Promise<Record<string, unknown>> {
+    return this.readPreference(
+      async () => (await readLocalJson(this.path(), isJsonObject)) ?? {},
+      {}
+    )
+  }
+
+  private async readPreference<Result>(
+    read: () => Promise<Result>,
+    fallback: Result
+  ): Promise<Result> {
     this.failure = null
     try {
-      return (await readLocalJson(this.path(), isJsonObject)) ?? {}
+      return await read()
     } catch (error) {
       if (!(error instanceof LocalJsonReadError)) throw error
       this.failure = error
       console.warn('[Preferences] Settings are temporarily read-only', {
         code: error.code,
       })
-      return {}
+      return fallback
     }
   }
 

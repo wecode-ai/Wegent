@@ -131,7 +131,22 @@ export function executorRequestPriority(
       ? 'background'
       : 'foreground'
   }
+  // The workbench needs its first cached inventory before it can paint the
+  // sidebar. Passive refreshes and interaction inventories still share the
+  // background lanes.
+  if (isCachedRuntimeInventoryRequest(method, params)) {
+    return 'foreground'
+  }
   return BACKGROUND_EXECUTOR_METHODS.has(method) ? 'background' : 'foreground'
+}
+
+export function isCachedRuntimeInventoryRequest(
+  method: string,
+  params: Record<string, unknown>
+): boolean {
+  return (
+    method === 'runtime.tasks.list' && params.preferCached === true && params.pendingOnly !== true
+  )
 }
 
 const BACKGROUND_DEVICE_COMMANDS = new Set([

@@ -1,12 +1,24 @@
+import {
+  commitLocalStorageValue,
+  readCommittedLocalStorageValue,
+} from '@/desktop/localStoragePersistence'
 import type { User } from '@/types/api'
+import { isElectronRuntime } from '@/lib/runtime-environment'
+import {
+  CLOUD_CONNECTION_INVALIDATED_AT_KEY,
+  isCloudConnectionInvalidated,
+} from '../../../electron/src/host/cloud-connection-profile'
 
 const CLOUD_CONNECTION_STORAGE_KEY = 'wework.cloudConnection'
 const DEFAULT_SOCKET_PATH = '/socket.io'
+let desktopCloudConnectionConfirmed = false
 
 export type CloudConnectionStatus =
   | 'disconnected'
   | 'restoring'
   | 'connecting'
+  | 'disconnecting'
+  | 'disconnect_failed'
   | 'connected'
   | 'expired'
   | 'error'
@@ -139,6 +151,9 @@ export function getJwtExpiry(token: string): number | null {
 }
 
 export function readStoredCloudConnection(): StoredCloudConnection | null {
+  // The renderer snapshot is a cache; no desktop consumer may use it before
+  // the host preferences and invalidation marker have been verified.
+  if (isElectronRuntime() && !desktopCloudConnectionConfirmed) return null
   try {
     const value = localStorage.getItem(CLOUD_CONNECTION_STORAGE_KEY)
     if (!value) return null
@@ -191,8 +206,120 @@ export function normalizeStoredCloudConnection(value: unknown): StoredCloudConne
 
 export function saveStoredCloudConnection(connection: StoredCloudConnection): void {
   localStorage.setItem(CLOUD_CONNECTION_STORAGE_KEY, JSON.stringify(connection))
+  desktopCloudConnectionConfirmed = true
+}
+
+export function suspendStoredDesktopCloudConnection(): void {
+  desktopCloudConnectionConfirmed = false
 }
 
 export function clearStoredCloudConnection(): void {
-  localStorage.removeItem(CLOUD_CONNECTION_STORAGE_KEY)
+  suspendStoredDesktopCloudConnection()
+  try {
+    localStorage.removeItem(CLOUD_CONNECTION_STORAGE_KEY)
+  } catch (error) {
+    if (!isElectronRuntime()) throw error
+    console.warn('[CloudConnection] Failed to clear cached desktop connection', error)
+  }
+}
+
+function readBrowserInvalidatedAtMs(): number {
+  try {
+    const raw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+    const parsed = raw ? Number(raw) : Number.NaN
+    return Number.isFinite(parsed) ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+function computeCloudConnectionInvalidatedAt(
+  referenceConnectedAt?: string | null,
+  invalidatedAtFloor = 0
+): number {
+  const existingMs = readBrowserInvalidatedAtMs()
+  const referenceMs = referenceConnectedAt ? Date.parse(referenceConnectedAt) : Number.NaN
+  return Math.max(
+    existingMs,
+    invalidatedAtFloor,
+    Date.now(),
+    Number.isFinite(referenceMs) ? referenceMs : 0
+  )
+}
+
+export function nextCloudConnectionTimestamp(invalidatedAt = 0): string {
+  const existingInvalidatedAt = Math.max(readBrowserInvalidatedAtMs(), invalidatedAt)
+  return new Date(Math.max(Date.now(), existingInvalidatedAt + 1)).toISOString()
+}
+
+export function markCloudConnectionPreferenceInvalidated(
+  referenceConnectedAt?: string | null
+): number {
+  const invalidatedAt = computeCloudConnectionInvalidatedAt(referenceConnectedAt)
+  try {
+    localStorage.setItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(invalidatedAt))
+  } catch {
+    // Ignore browser storage quota/availability failures; caller still attempts desktop clear.
+  }
+  return invalidatedAt
+}
+
+export function persistCloudConnectionPreferenceInvalidated(
+  referenceConnectedAt?: string | null,
+  getInvalidatedAtFloor: () => number = () => 0
+): { invalidatedAt: number; persisted: Promise<boolean> } {
+  const invalidatedAt = computeCloudConnectionInvalidatedAt(
+    referenceConnectedAt,
+    getInvalidatedAtFloor()
+  )
+  const persisted = commitLocalStorageValue(
+    CLOUD_CONNECTION_INVALIDATED_AT_KEY,
+    String(invalidatedAt)
+  ).then(
+    () => true,
+    error => {
+      // Keep the in-memory marker at least as recent as any later invalidation
+      // that has started while this request was pending. Browser persistence
+      // may also enqueue this fallback behind that newer durable write.
+      try {
+        const fallbackAt = Math.max(
+          invalidatedAt,
+          getInvalidatedAtFloor(),
+          readBrowserInvalidatedAtMs()
+        )
+        localStorage.setItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY, String(fallbackAt))
+      } catch {
+        // Ignore browser storage quota/availability failures.
+      }
+      console.warn(
+        '[CloudConnection] Failed to persist cloud preference invalidation marker',
+        error
+      )
+      return false
+    }
+  )
+  return { invalidatedAt, persisted }
+}
+
+export function clearCloudConnectionPreferenceInvalidated(): void {
+  try {
+    localStorage.removeItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+  } catch {
+    // Ignore browser storage availability failures.
+  }
+}
+
+export function readCommittedCloudConnectionPreferenceInvalidated(): Promise<string | null> {
+  return readCommittedLocalStorageValue(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+}
+
+export function isCloudConnectionPreferenceInvalidated(
+  stored: Pick<StoredCloudConnection, 'connectedAt'>,
+  committedRaw?: string | null
+): boolean {
+  const browserRaw = localStorage.getItem(CLOUD_CONNECTION_INVALIDATED_AT_KEY)
+  return (
+    isCloudConnectionInvalidated(stored.connectedAt, browserRaw) ||
+    isCloudConnectionInvalidated(stored.connectedAt, committedRaw ?? null)
+  )
 }

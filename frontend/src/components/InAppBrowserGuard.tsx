@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { useTranslation } from 'react-i18next'
+import { useTranslation } from '@/hooks/useTranslation'
 import { detectInAppBrowser, getOpenInBrowserInstruction } from '@/utils/browserDetection'
 import { Globe, ExternalLink, ChevronRight } from 'lucide-react'
 

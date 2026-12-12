@@ -17,9 +17,9 @@ use futures_util::future::BoxFuture;
 use serde_json::Map;
 use serde_json::{json, Value};
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncWrite, AsyncWriteExt},
     process::{ChildStdin, Command},
-    sync::{broadcast, mpsc, oneshot, Mutex},
+    sync::{broadcast, mpsc, oneshot, Mutex, OwnedMutexGuard},
     time::{timeout, timeout_at, Instant},
 };
 
@@ -166,9 +166,7 @@ mod plugin_skills;
 mod process_exit;
 mod startup;
 mod state_registry;
-#[cfg(test)]
-use state_registry::SharedCodexState;
-use state_registry::{CodexAppServerStates, SharedState};
+use state_registry::{CodexAppServerStates, SharedCodexState, SharedState};
 #[path = "codex/turn_recovery.rs"]
 mod turn_recovery;
 use child::CodexAppServerChild;
@@ -798,6 +796,41 @@ impl CodexAppServerClient {
         }
     }
 
+    async fn send_request_and_wait_inner(
+        method: &str,
+        params: Value,
+        request_id: u64,
+        handle: CodexAppServerHandle,
+        response_rx: oneshot::Receiver<Result<Value, String>>,
+        admission: Option<&CodexScopedInputAdmission>,
+        deadline: Instant,
+    ) -> Result<Value, String> {
+        let shutdown_requested = handle.notifications.shutdown_flag();
+        let mut pending_guard = PendingCodexRequest::new(request_id, handle.clone());
+        let disarm_on_dispatch = !auth_mode::request_is_read_only(method);
+        let message = json!({
+            "method": method,
+            "id": request_id,
+            "params": params,
+        });
+        handle
+            .write_admitted_message_with_guard(
+                message,
+                admission,
+                disarm_on_dispatch.then_some(&mut pending_guard),
+                deadline,
+            )
+            .await?;
+
+        response_rx.await.map_err(|_| {
+            if shutdown_requested.load(Ordering::Acquire) {
+                CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+            } else {
+                "codex app-server response channel closed".to_owned()
+            }
+        })?
+    }
+
     async fn send_request_and_wait(
         method: &str,
         params: Value,
@@ -808,29 +841,21 @@ impl CodexAppServerClient {
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
-        let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
-            request_id,
-            handle: handle.clone(),
-        });
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_admitted_message(message, admission).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
-
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
-        })
+        let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+        with_rpc_timeout_or_shutdown(
+            method,
+            timeout_seconds,
+            &shutdown_requested,
+            Self::send_request_and_wait_inner(
+                method,
+                params,
+                request_id,
+                handle,
+                response_rx,
+                admission,
+                deadline,
+            ),
+        )
         .await
     }
 
@@ -947,10 +972,15 @@ impl CodexAppServerClient {
             "id": request_id,
             "params": params,
         });
-        if let Err(error) = handle.write_message(message).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
+        let mut pending_guard = PendingCodexRequest::new(request_id, handle.clone());
+        handle
+            .write_admitted_message_with_guard(
+                message,
+                None,
+                Some(&mut pending_guard),
+                Instant::now() + Duration::from_secs(codex_rpc_timeout_seconds()),
+            )
+            .await?;
         Ok(response_rx)
     }
 
@@ -1153,6 +1183,41 @@ impl CodexAppServerClient {
         ),
         String,
     > {
+        let (request_id, handle, rx, _read_guard) = self
+            .prepare_request_with_process_and_guard(start_if_missing, launch_config, method, params)
+            .await?;
+        Ok((request_id, handle, rx))
+    }
+
+    async fn prepare_request_with_process_and_guard(
+        &self,
+        start_if_missing: bool,
+        launch_config: Option<&CodexLaunchConfig>,
+        method: &str,
+        params: &Value,
+    ) -> Result<
+        (
+            u64,
+            CodexAppServerHandle,
+            oneshot::Receiver<Result<Value, String>>,
+            thread_resume::CodexConfigMutationGuard,
+        ),
+        String,
+    > {
+        let config_guard = self
+            .acquire_config_mutation_guard_for_request(method, params)
+            .await;
+        // Write guards must remain attached to PendingCodexResponse until the
+        // child replies or exits so a cancelled/timed-out config mutation does
+        // not race with subsequent readers. Read guards stay caller-scoped so
+        // cancelling a slow read (e.g. remote plugin/list) immediately unblocks
+        // subsequent configuration writes.
+        let (pending_config_guard, caller_read_guard) = match config_guard {
+            guard @ thread_resume::CodexConfigMutationGuard::Write(_) => {
+                (guard, thread_resume::CodexConfigMutationGuard::None)
+            }
+            guard => (thread_resume::CodexConfigMutationGuard::None, guard),
+        };
         ensure_codex_mcp_endpoints().await?;
         let mut state = self
             .state_for_auth_mode(launch_config.and_then(|config| config.auth_mode))
@@ -1185,9 +1250,13 @@ impl CodexAppServerClient {
                 state.ensure_process_start_allowed()?;
                 let mut process_launch_config = launch_config.cloned().unwrap_or_default();
                 process_launch_config.env = process_environment.clone();
-                let (process, next_id) =
-                    start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
-                        .await?;
+                let (process, next_id) = start_persistent_codex_app_server(
+                    &self.binary,
+                    &self.state,
+                    &state,
+                    &process_launch_config,
+                )
+                .await?;
                 state.thread_context_configurations.clear();
                 state.process = Some(process);
                 state.process_environment = process_environment;
@@ -1216,9 +1285,10 @@ impl CodexAppServerClient {
                     .lock()
                     .expect("Codex native activity registry should not be poisoned")
                     .request_context(request_id, method, params),
+                _config_guard: pending_config_guard,
             },
         );
-        Ok((request_id, handle, rx))
+        Ok((request_id, handle, rx, caller_read_guard))
     }
 
     pub async fn fork_thread_at(
@@ -1694,8 +1764,13 @@ impl CodexAppServerClient {
                 ..CodexLaunchConfig::default()
             };
             let initialize_started_at = Instant::now();
-            let (process, next_id) =
-                start_persistent_codex_app_server(&self.binary, &state, &launch_config).await?;
+            let (process, next_id) = start_persistent_codex_app_server(
+                &self.binary,
+                &self.state,
+                &state,
+                &launch_config,
+            )
+            .await?;
             initialize_elapsed = Some(initialize_started_at.elapsed());
             state.thread_context_configurations.clear();
             state.process = Some(process);
@@ -1739,9 +1814,13 @@ impl CodexAppServerClient {
         if state.process.is_none() {
             let mut process_launch_config = launch_config.clone();
             process_launch_config.env = process_environment.clone();
-            let (process, next_id) =
-                start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
-                    .await?;
+            let (process, next_id) = start_persistent_codex_app_server(
+                &self.binary,
+                &self.state,
+                &state,
+                &process_launch_config,
+            )
+            .await?;
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -1876,6 +1955,9 @@ struct CodexAppServerSharedState {
     idle_thread_generations: HashMap<String, u64>,
     next_thread_generation: u64,
     thread_lifecycle_gates: HashMap<String, Weak<Mutex<()>>>,
+    // Serialize Codex app-server RPCs that rewrite config.toml on disk against
+    // concurrent RPCs (such as thread/start) that parse config.toml from disk.
+    config_mutation_gate: Arc<tokio::sync::RwLock<()>>,
     runtime_proxy_env: BTreeMap<String, String>,
     process_environment: BTreeMap<String, String>,
 }
@@ -1909,24 +1991,28 @@ async fn stop_codex_app_server_process(
         );
     };
     checkpoint("started");
-    let effective_pending_error = pending_error.or_else(|| {
-        state
-            .executor_shutdown_requested
-            .load(Ordering::Acquire)
-            .then_some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)
-    });
-    if let Some(error) = effective_pending_error {
-        fail_all_pending(&process.pending, error.to_owned()).await;
-    }
+    let effective_pending_error = pending_error
+        .or_else(|| {
+            state
+                .executor_shutdown_requested
+                .load(Ordering::Acquire)
+                .then_some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)
+        })
+        .unwrap_or("codex app-server stopped");
+    process.notifications.closed.store(true, Ordering::Release);
     process.reader_task.abort();
     let _ = (&mut process.reader_task).await;
     checkpoint("reader_stopped");
-    notify_shared_process_closed(&process.notifications, "codex app-server stopped").await;
-    checkpoint("exit_notified");
     let terminated = terminate_codex_app_server_child(&mut process.child).await;
     if terminated {
         checkpoint("child_terminated");
     }
+    // The pending config write guards must not unblock new requests until the
+    // old child has been terminated. Do this before notifying subscribers,
+    // which can apply backpressure.
+    fail_all_pending(&process.pending, effective_pending_error.to_owned()).await;
+    notify_shared_process_closed(&process.notifications, "codex app-server stopped").await;
+    checkpoint("exit_notified");
     state.thread_activity_changed.notify_waiters();
     terminated
 }
@@ -1952,6 +2038,7 @@ impl Default for CodexAppServerSharedState {
             idle_thread_generations: HashMap::new(),
             next_thread_generation: 1,
             thread_lifecycle_gates: HashMap::new(),
+            config_mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
             runtime_proxy_env: BTreeMap::new(),
             process_environment: BTreeMap::new(),
         }
@@ -1962,6 +2049,7 @@ struct PendingCodexResponse {
     method: String,
     sender: oneshot::Sender<Result<Value, String>>,
     native_request: Option<CodexNativeRequest>,
+    _config_guard: thread_resume::CodexConfigMutationGuard,
 }
 
 struct PendingServerInteraction {
@@ -1974,6 +2062,7 @@ type RuntimeNotificationSubscribers = Arc<StdMutex<Vec<mpsc::Sender<CodexNotific
 #[derive(Clone)]
 struct CodexNotificationHub {
     process_generation: u64,
+    process_owner: Weak<SharedCodexState>,
     all: broadcast::Sender<CodexNotification>,
     runtime: RuntimeNotificationSubscribers,
     threads: Arc<StdMutex<HashMap<String, broadcast::Sender<CodexNotification>>>>,
@@ -2006,6 +2095,7 @@ impl CodexNotificationHub {
         Self {
             all,
             process_generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            process_owner: Weak::new(),
             runtime,
             threads: Arc::new(StdMutex::new(HashMap::new())),
             native_activity: Arc::new(StdMutex::new(CodexNativeActivity::default())),
@@ -2192,12 +2282,31 @@ impl Drop for CodexAppServerProcess {
 struct PendingCodexRequest {
     request_id: u64,
     handle: CodexAppServerHandle,
+    armed: bool,
+}
+
+impl PendingCodexRequest {
+    fn new(request_id: u64, handle: CodexAppServerHandle) -> Self {
+        Self {
+            request_id,
+            handle,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for PendingCodexRequest {
     fn drop(&mut self) {
-        // A cancelled read or configuration reload has no receiver. Its pending entry
-        // would indefinitely defer recovery of the invalidated process.
+        if !self.armed {
+            return;
+        }
+        // A cancelled read, configuration reload, or pre-dispatch write has no
+        // in-flight child request; leaving its pending entry would leak guards
+        // and indefinitely defer recovery of the invalidated process.
         if let Ok(mut pending) = self.handle.pending.try_lock() {
             if pending.remove(&self.request_id).is_some() {
                 self.handle
@@ -2220,27 +2329,92 @@ struct CodexAppServerHandle {
     notifications: CodexNotificationHub,
 }
 
+struct CodexFrameWrite<'a, W: AsyncWrite + Unpin + Send + 'static> {
+    transport: &'a CodexAppServerHandle,
+    writer: Option<OwnedMutexGuard<W>>,
+    remaining: &'a [u8],
+    length: usize,
+    pending_guard: Option<&'a mut PendingCodexRequest>,
+    deadline: Instant,
+    claimed_interaction: bool,
+    failed: bool,
+    completed: bool,
+}
+
+impl<W: AsyncWrite + Unpin + Send + 'static> CodexFrameWrite<'_, W> {
+    fn retain_dispatched_request(&mut self) {
+        if self.remaining.len() < self.length {
+            if let Some(guard) = self.pending_guard.take() {
+                guard.disarm();
+            }
+        }
+    }
+}
+
+impl<W: AsyncWrite + Unpin + Send + 'static> Drop for CodexFrameWrite<'_, W> {
+    fn drop(&mut self) {
+        self.retain_dispatched_request();
+        if self.completed {
+            return;
+        }
+        if self.failed
+            || (!self.remaining.is_empty() && self.remaining.len() < self.length)
+            || (self.remaining.len() == self.length && self.claimed_interaction)
+        {
+            // A partial frame, an I/O failure, or an already claimed server
+            // interaction without a reply cannot safely reuse the stream.
+            self.transport.recover_interrupted_write();
+        } else if self.remaining.is_empty() {
+            // Windows ChildStdin accepts the final bytes into a blocking I/O
+            // worker before flush completes. Cancelling that flush must not
+            // discard a complete frame or stop an unrelated running turn.
+            // Keep the same writer until its remaining I/O has settled.
+            let mut writer = self.writer.take().expect("frame owns the writer");
+            let transport = self.transport.clone();
+            let deadline = self.deadline;
+            tokio::spawn(async move {
+                if !matches!(timeout_at(deadline, writer.flush()).await, Ok(Ok(()))) {
+                    transport.recover_interrupted_write();
+                }
+            });
+        }
+    }
+}
+
 impl CodexAppServerHandle {
     async fn write_message(&self, message: Value) -> Result<(), String> {
-        self.write_admitted_message(message, None).await
+        self.write_admitted_message_with_guard(
+            message,
+            None,
+            None,
+            Instant::now() + Duration::from_secs(codex_rpc_timeout_seconds()),
+        )
+        .await
     }
 
-    async fn write_admitted_message(
+    async fn write_admitted_message_with_guard(
         &self,
         message: Value,
         admission: Option<&CodexScopedInputAdmission>,
+        pre_dispatch_guard: Option<&mut PendingCodexRequest>,
+        deadline: Instant,
     ) -> Result<(), String> {
         let line = Self::encode_message(message)?;
         let Some(admission) = admission else {
-            return self.write_line(&mut *self.stdin.lock().await, &line).await;
+            let writer = self.stdin.clone().lock_owned().await;
+            return self
+                .write_line(writer, &line, pre_dispatch_guard, deadline, false)
+                .await;
         };
         for _ in 0..SCOPED_ADMISSION_ATTEMPTS {
             admission.prepare().await?;
-            let mut writer = self.stdin.lock().await;
+            let writer = self.stdin.clone().lock_owned().await;
             // This is the dispatch admission point. A changed index or busy
             // lifecycle gate must be resolved without holding the native writer.
             if (admission.try_admit)()? {
-                return self.write_line(&mut writer, &line).await;
+                return self
+                    .write_line(writer, &line, pre_dispatch_guard, deadline, false)
+                    .await;
             }
         }
         Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned())
@@ -2265,13 +2439,81 @@ impl CodexAppServerHandle {
         }
     }
 
-    async fn write_line(&self, stdin: &mut ChildStdin, line: &[u8]) -> Result<(), String> {
-        stdin.write_all(line).await.map_err(|error| {
-            self.transport_error(format!("failed to write codex JSON-RPC message: {error}"))
-        })?;
-        stdin.flush().await.map_err(|error| {
-            self.transport_error(format!("failed to flush codex JSON-RPC message: {error}"))
-        })
+    fn recover_interrupted_write(&self) {
+        self.notifications.closed.store(true, Ordering::Release);
+        let Some(owner) = self.notifications.process_owner.upgrade() else {
+            return;
+        };
+        let generation = self.notifications.process_generation;
+        tokio::spawn(async move {
+            let mut state = owner.lock().await;
+            // A concurrent restart may have already replaced this process.
+            if state
+                .process
+                .as_ref()
+                .is_some_and(|process| process.notifications.process_generation == generation)
+            {
+                stop_codex_app_server_process(
+                    &mut state,
+                    Some("codex app-server stopped after an interrupted JSON-RPC write"),
+                )
+                .await;
+            }
+        });
+    }
+
+    async fn write_line<W: AsyncWrite + Unpin + Send + 'static>(
+        &self,
+        writer: OwnedMutexGuard<W>,
+        line: &[u8],
+        pre_dispatch_guard: Option<&mut PendingCodexRequest>,
+        deadline: Instant,
+        claimed_interaction: bool,
+    ) -> Result<(), String> {
+        if self.notifications.is_closed() {
+            return Err(self.transport_error("codex app-server transport is closed".to_owned()));
+        }
+        let mut frame = CodexFrameWrite {
+            transport: self,
+            writer: Some(writer),
+            remaining: line,
+            length: line.len(),
+            pending_guard: pre_dispatch_guard,
+            deadline,
+            claimed_interaction,
+            failed: false,
+            completed: false,
+        };
+        // write_all_buf advances its external cursor, even if the future is
+        // cancelled. The frame guard can distinguish no dispatch, a partial
+        // frame, and a complete frame awaiting flush.
+        if let Err(error) = frame
+            .writer
+            .as_mut()
+            .expect("frame owns the writer")
+            .write_all_buf(&mut frame.remaining)
+            .await
+        {
+            frame.failed = true;
+            return Err(
+                self.transport_error(format!("failed to write codex JSON-RPC message: {error}"))
+            );
+        }
+        frame.retain_dispatched_request();
+        if let Err(error) = frame
+            .writer
+            .as_mut()
+            .expect("frame owns the writer")
+            .flush()
+            .await
+        {
+            frame.failed = true;
+            return Err(
+                self.transport_error(format!("failed to flush codex JSON-RPC message: {error}"))
+            );
+        }
+        frame.completed = true;
+        Ok(())
     }
 
     async fn remove_pending(&self, request_id: u64) {
@@ -2376,18 +2618,26 @@ impl CodexAppServerHandle {
         request_id: &Value,
         result: impl FnOnce() -> Value,
     ) -> Result<bool, String> {
-        let mut stdin = self.stdin.lock().await;
+        let stdin = self.stdin.clone().lock_owned().await;
         if !self.take_server_interaction(request_id) {
             return Ok(false);
         }
         let line = Self::encode_message(json!({"id": request_id, "result": result()}))?;
-        self.write_line(&mut stdin, &line).await?;
+        self.write_line(
+            stdin,
+            &line,
+            None,
+            Instant::now() + Duration::from_secs(codex_rpc_timeout_seconds()),
+            true,
+        )
+        .await?;
         Ok(true)
     }
 }
 
 async fn start_persistent_codex_app_server(
     binary: &str,
+    owner: &SharedState,
     state: &CodexAppServerSharedState,
     request_launch_config: &CodexLaunchConfig,
 ) -> Result<(CodexAppServerProcess, u64), String> {
@@ -2493,11 +2743,12 @@ async fn start_persistent_codex_app_server(
                 );
             }
             let pending = Arc::new(Mutex::new(HashMap::new()));
-            let notifications = CodexNotificationHub::for_runtime(
+            let mut notifications = CodexNotificationHub::for_runtime(
                 runtime_notifications,
                 thread_activity_changed,
                 executor_shutdown_requested,
             );
+            notifications.process_owner = Arc::downgrade(owner);
             let stdin = Arc::new(Mutex::new(stdin));
             let reader_task = tokio::spawn(read_persistent_codex_app_server_stdout(
                 stdout,
@@ -3562,6 +3813,7 @@ fn private_codex_turn_client(
             pending_process_exits: Arc::clone(&state.pending_process_exits),
             private_states: Arc::clone(&state.private_states),
             thread_activity_changed: Arc::clone(&state.thread_activity_changed),
+            config_mutation_gate: Arc::clone(&state.config_mutation_gate),
             runtime_proxy_env: runtime_proxy_env(&request.model_config),
             ..Default::default()
         }),

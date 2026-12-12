@@ -329,7 +329,6 @@ alembic upgrade head
 
 ## 相关文档
 
-- [任务分享功能](../../../TASK_SHARING_FEATURE.md) - 包含附件复制逻辑
 - [安装指南](../../getting-started/installation.md) - 存储后端配置
 - [AGENTS.md](../../../../AGENTS.md) - 项目架构概述
 

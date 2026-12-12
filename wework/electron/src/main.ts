@@ -2476,12 +2476,13 @@ function installIpc(): void {
         if (typeof ownerUserId !== 'number') throw new Error('Cloud credential owner is invalid')
         return {
           ok: true,
-          value: await changePortableCredentials(() =>
-            requiredCloudCredentials().commitAuthorization(
+          value: await changePortableCredentials(async invalidate => {
+            await invalidate()
+            return requiredCloudCredentials().commitAuthorization(
               requiredText(authorizationId, 'authorizationId'),
               ownerUserId
             )
-          ),
+          }),
         }
       } catch (error) {
         return cloudCredentialFailure(error)
@@ -2534,8 +2535,20 @@ function installIpc(): void {
       }
     }
   )
-  ipcMain.handle('cloud-credentials:clear', async () => {
-    const clear = changePortableCredentials(() => requiredCloudCredentials().clear())
+  ipcMain.handle('cloud-credentials:clear', async (_event, authorizationId?: unknown) => {
+    if (authorizationId !== undefined) {
+      const scopedAuthorizationId =
+        typeof authorizationId === 'string' ? authorizationId.trim() : ''
+      if (!scopedAuthorizationId) return
+      const cleared = await changePortableCredentials(invalidate =>
+        requiredCloudCredentials().clearCommittedAuthorization(scopedAuthorizationId, invalidate)
+      )
+      if (cleared) await pluginNativeAuthorization.clear()
+      return
+    }
+    const clear = changePortableCredentials(invalidate =>
+      requiredCloudCredentials().clear(invalidate)
+    )
     await Promise.all([clear, pluginNativeAuthorization.clear()])
   })
   ipcMain.handle('runtime:get-state', () => ({
@@ -2759,6 +2772,7 @@ async function configureDesktopRuntime(): Promise<void> {
       ...currentElectronLaunch(),
       environment,
       userDataDirectory: app.getPath('userData'),
+      controlRegistryDirectory: desktopControlRegistryDirectory(),
       confirmInstall: request =>
         confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
       onStateChanged: state => {
@@ -2813,12 +2827,12 @@ async function configureDesktopRuntime(): Promise<void> {
     Boolean(realModelProfile)
   )
   cloudModelRuntime = new CloudModelRuntime(
-    () => readCloudConnection(rendererStorage!),
+    () => readCloudConnection(preferences!, rendererStorage!),
     async (apiBaseUrl, expectedUserId) =>
       (await requiredCloudCredentials().refreshAccessToken(apiBaseUrl, expectedUserId)).accessToken
   )
   const weworkSync = createWeworkSyncAccountAccess(
-    () => readCloudConnection(rendererStorage!),
+    () => readCloudConnection(preferences!, rendererStorage!),
     (apiBaseUrl, owner) => requiredCloudCredentials().verifyCredentialOwner(apiBaseUrl, owner),
     async (apiBaseUrl, owner) => {
       const credential = await requiredCloudCredentials().refreshAccessToken(apiBaseUrl, owner)
@@ -3218,7 +3232,7 @@ async function configureDesktopRuntime(): Promise<void> {
                 )
                 return credential.accessToken
               },
-              () => readCloudConnection(rendererStorage!)
+              () => readCloudConnection(preferences!, rendererStorage!)
             )
             return mcpAppRuntime.request(payload)
           },
@@ -3342,7 +3356,7 @@ async function configureDesktopRuntime(): Promise<void> {
             pendingTrayState = state
             trayManager?.setState(state)
             syncDockBadge(app.dock, state.unreadCount, developmentDockIdentity?.badge)
-            void trayNativeStatus?.refresh()
+            trayNativeStatus?.requestRefresh()
           },
           traySnapshot: () => {
             const snapshot = trayManager?.snapshot()
@@ -4130,8 +4144,8 @@ async function pythonRuntimeDownloads() {
   }
   return fetchPythonRuntimeDownloads({
     connection: () => {
-      if (!rendererStorage) throw new PythonRuntimeLoginRequiredError()
-      return readCloudConnection(rendererStorage)
+      if (!rendererStorage || !preferences) throw new PythonRuntimeLoginRequiredError()
+      return readCloudConnection(preferences, rendererStorage)
     },
     accessToken: async (api, connection) => {
       if (
@@ -4214,11 +4228,12 @@ async function invalidatePortableAccount() {
   await desktopRuntime?.invalidatePortableAccount()
 }
 
-async function changePortableCredentials<T>(change: () => Promise<T>): Promise<T> {
+async function changePortableCredentials<T>(
+  change: (invalidate: () => Promise<void>) => Promise<T>
+): Promise<T> {
   portableCredentialWrites++
   try {
-    await invalidatePortableAccount()
-    return await change()
+    return await change(invalidatePortableAccount)
   } finally {
     portableCredentialWrites--
   }

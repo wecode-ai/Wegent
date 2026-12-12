@@ -1,6 +1,8 @@
 import { useTelemetryEnabled } from '@/telemetry/client'
 import { useSessionTelemetryConsent } from '@/telemetry/sessionConsent'
 import { NotificationTaskSourceProvider } from '@/features/notifications/NotificationTaskSource'
+import { NotificationCenterViewProvider } from '@/features/notifications/NotificationCenterViewProvider'
+import { StartupLauncherViewProvider } from '@/components/layout/StartupLauncherViewProvider'
 import { RuntimeInteractionsProvider } from '@/features/notifications/RuntimeInteractionsProvider'
 import { RuntimeInteractionNotice } from '@/features/notifications/RuntimeInteractionNotice'
 import { BrowserAgentApprovalNotice } from '@/features/notifications/BrowserAgentApprovalNotice'
@@ -61,7 +63,16 @@ export function AppShell() {
   return (
     <>
       {user && <RunnerSelectionHost key={key} />}
-      <AppShellContent />
+      <NotificationCenterViewProvider localUserId={user?.id ?? null}>
+        <StartupLauncherViewProvider
+          localUserId={user?.id ?? null}
+          ownershipKey={key}
+          restoring={Boolean(connection.desktopRestorePending || connection.status === 'restoring')}
+          connected={connection.isConnected}
+        >
+          <AppShellContent />
+        </StartupLauncherViewProvider>
+      </NotificationCenterViewProvider>
     </>
   )
 }
@@ -100,6 +111,7 @@ function AppShellContent() {
             backendUrl: cloudConnection.backendUrl,
             socketBaseUrl: cloudConnection.socketBaseUrl,
             isConnected: cloudConnection.isConnected,
+            status: cloudConnection.status,
             token: cloudConnection.token,
             user: cloudConnection.user,
             preferencesLoaded: appPreferences?.loaded ?? false,
@@ -112,6 +124,7 @@ function AppShellContent() {
       cloudConnection.backendUrl,
       cloudConnection.socketBaseUrl,
       cloudConnection.isConnected,
+      cloudConnection.status,
       cloudConnection.token,
       cloudConnection.user,
       appPreferences?.loaded,

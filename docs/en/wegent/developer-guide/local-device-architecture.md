@@ -64,7 +64,7 @@ Local Electron packages reuse the release package's brand metadata and update so
 
 The packaged Wework Electron app defaults to local-first mode. This mode does not start the frontend Node dev server and does not start an extra local HTTP Backend service. The React UI runs inside the Electron renderer, while the Electron main process provides the app's internal command layer.
 
-Core DSH serves bundled UI plugin entries at stable paths. The renderer includes its build's source SHA in the entry URL to bypass cached entries from older builds on the same origin. Entry responses use `no-store`, while content-hashed assets remain cacheable. This keeps the workbench and plugin on the same build of the React context module.
+Core DSH serves bundled UI plugin entries at stable paths. The renderer includes its build's source SHA in the entry URL to bypass cached entries from older builds on the same origin. Entry responses use `no-cache` with content-based `ETag` revalidation (returning `304` when unchanged, or `no-store` during development hot reload), while content-hashed assets remain cacheable. This keeps the workbench and plugin on the same build of the React context module without re-reading and re-compressing large plugin entries on every reload.
 
 Local-first mode has three local runtime roles: the Electron main process, the executor sidecar, and core DSH:
 
@@ -380,11 +380,9 @@ run from `~/.claude/skills/<extension>` for the user running the executor. The
 script path must remain inside the selected extension directory, and other
 scope values are rejected.
 
-The migration coverage matrix is tracked in
-`executor/docs/LOCAL_DEVICE_PYTHON_MIGRATION_TESTS.md`. When adding a local
-device event, add coverage to
-`executor/tests/local_backend_device_migration_contract.rs` first, then update
-that migration matrix.
+When adding a local device event, add coverage to
+`executor/tests/local_backend_device_migration_contract.rs` (and the relevant
+`executor/tests/local_*_contract.rs` contract suites) and verify it passes.
 
 ### Message Format
 

@@ -43,4 +43,22 @@ export default defineConfig([
       globals: globals.browser,
     },
   },
+  {
+    files: ['src/**/*.{ts,tsx}', 'dsh/**/*.{ts,tsx}'],
+    ignores: ['src/i18n/**', 'src/hooks/useTranslation.ts', '**/*.test.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'react-i18next',
+              message:
+                'Import translations from @/hooks/useTranslation; only i18n infrastructure imports react-i18next directly.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 ])

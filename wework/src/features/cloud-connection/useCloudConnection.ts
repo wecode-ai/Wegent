@@ -35,7 +35,7 @@ export function useOptionalCloudConnection(): CloudConnectionContextValue {
         throw new Error('Cloud connection provider is unavailable')
       },
       refreshUser: async () => fallbackUser,
-      disconnect: () => undefined,
+      disconnect: async () => false,
     }
   }, [apiBaseUrl, context, fallbackToken, socketBaseUrl, socketPath])
 }

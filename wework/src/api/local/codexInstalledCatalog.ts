@@ -26,7 +26,12 @@ export function createVersionedInstalledCatalog<T>(revision: () => string) {
     cache.invalidate()
   }
 
-  const read = (scope: InstalledCatalogScope, load: () => Promise<T>, maxAgeMs = 0): Promise<T> => {
+  const read = (
+    scope: InstalledCatalogScope,
+    load: () => Promise<T>,
+    maxAgeMs = 0,
+    cacheKey = 'plugin/installed'
+  ): Promise<T> => {
     if (scope.revision !== revision()) return Promise.reject(new ExpiredPluginInventoryRequest())
     const key = JSON.stringify([
       scope.deviceId,
@@ -44,7 +49,7 @@ export function createVersionedInstalledCatalog<T>(revision: () => string) {
         throw new ExpiredPluginInventoryRequest()
     }
     return cache.get(
-      'plugin/installed',
+      cacheKey,
       async () => {
         assertCurrent()
         const result = await load()

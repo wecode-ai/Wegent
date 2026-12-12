@@ -21,7 +21,7 @@ test('keeps Issue clients mounted while requests use the refreshed account token
         throw new Error('Unexpected authorization')
       },
       refreshUser: async () => null,
-      disconnect: () => undefined,
+      disconnect: async () => true,
     }
     const { result, rerender } = renderHook(useCloudIssueApis, { initialProps: connection })
     const clients = result.current

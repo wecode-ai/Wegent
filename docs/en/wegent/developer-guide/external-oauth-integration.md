@@ -296,5 +296,3 @@ Do not use HTTP Basic and a request-body secret in the same request.
 - Do not log access tokens, refresh tokens, authorization codes, or client secrets.
 - Store refresh tokens securely and rotate them serially and atomically.
 - Stop refresh loops on `invalid_grant` and require the user to authorize again.
-
-See [External OAuth identity token architecture](../../architecture/external-oauth-provider.md) for internal implementation and security invariants.

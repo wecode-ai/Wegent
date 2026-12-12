@@ -12,6 +12,11 @@ import ConnectionsDeviceSettingsPage from './ConnectionsDeviceSettingsPage'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { CloudWorkStatus } from '@/types/workbench'
+import {
+  CloudConnectionContext,
+  DISCONNECTED_STATE,
+  type CloudConnectionContextValue,
+} from '@/features/cloud-connection/CloudConnectionContext'
 
 const getAllDevices = vi.hoisted(() => vi.fn())
 const sidebarMock = vi.hoisted(() => ({ renderReal: false }))
@@ -346,6 +351,37 @@ describe('CloudWorkPage', () => {
     } finally {
       state.devices = initialDevices
     }
+  })
+
+  test('keeps disconnect progress and retry visible in connection settings', async () => {
+    const disconnect = vi.fn().mockResolvedValue(false)
+    const tree = (status: CloudConnectionContextValue['status']) => (
+      <CloudConnectionContext.Provider
+        value={{
+          ...DISCONNECTED_STATE,
+          status,
+          isConnected: false,
+          serviceKey: status,
+          disconnect,
+          connectWithAuthorization: vi.fn(),
+          refreshUser: vi.fn(),
+        }}
+      >
+        <ConnectionsDeviceSettingsPage />
+      </CloudConnectionContext.Provider>
+    )
+    const view = render(tree('disconnecting'))
+    expect(screen.getByTestId('settings-cloud-disconnect-button')).toBeDisabled()
+    expect(screen.queryByTestId('settings-cloud-connect-button')).not.toBeInTheDocument()
+
+    view.rerender(tree('disconnect_failed'))
+    expect(screen.getByRole('alert')).toBeVisible()
+    await userEvent.click(screen.getByTestId('settings-cloud-disconnect-button'))
+    expect(disconnect).toHaveBeenCalledOnce()
+
+    view.rerender(tree('disconnected'))
+    expect(screen.queryByTestId('settings-cloud-disconnect-button')).not.toBeInTheDocument()
+    expect(screen.getByTestId('settings-cloud-connect-button')).toBeEnabled()
   })
 
   test('keeps local guidance separate from cloud device management', () => {

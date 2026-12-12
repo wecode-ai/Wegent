@@ -44,6 +44,38 @@ export default defineConfig([
     },
   },
   {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: [
+      'src/i18n/**',
+      'src/hooks/useTranslation.ts',
+      'src/components/I18nProvider.tsx',
+      'src/__tests__/**',
+      '**/*.test.{ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'react-i18next',
+              message:
+                'Import translations from @/hooks/useTranslation; only i18n infrastructure imports react-i18next directly.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "MemberExpression[object.name='selectedTaskDetail'][property.name='subtasks']",
+          message:
+            'Use messages from useUnifiedMessages / TaskStateMachine; selectedTaskDetail.subtasks is stale backend cache.',
+        },
+      ],
+    },
+  },
+  {
     files: ['e2e/**/*.ts', 'e2e/**/*.tsx'],
     rules: {
       'react-hooks/rules-of-hooks': 'off',

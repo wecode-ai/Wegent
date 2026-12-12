@@ -66,7 +66,11 @@ export function CloudConnectionDialog({
   if (!open) return null
 
   const isConnected = cloud.isConnected
-  const canDisconnect = cloud.status === 'error' || cloud.status === 'expired'
+  const disconnecting = cloud.status === 'disconnecting'
+  const disconnectFailed = cloud.status === 'disconnect_failed'
+  const canDisconnect =
+    disconnecting || disconnectFailed || cloud.status === 'error' || cloud.status === 'expired'
+  const busy = submitting || disconnecting
   const host = displayHost(cloud.backendUrl)
   const cloudError =
     cloud.error === 'Cloud login has expired'
@@ -91,6 +95,11 @@ export function CloudConnectionDialog({
     } finally {
       setSubmitting(false)
     }
+  }
+
+  async function handleDisconnect() {
+    setError(null)
+    if (await cloud.disconnect()) onClose()
   }
 
   return createPortal(
@@ -195,10 +204,7 @@ export function CloudConnectionDialog({
                   size="sm"
                   type="button"
                   data-testid="cloud-disconnect-button"
-                  onClick={() => {
-                    cloud.disconnect()
-                    onClose()
-                  }}
+                  onClick={handleDisconnect}
                   className="inline-flex h-10 max-md:min-h-11 items-center gap-2 rounded-md border border-border bg-background px-3 text-sm font-medium text-text-primary hover:bg-muted"
                 >
                   <LogOut className="h-4 w-4" />
@@ -243,7 +249,7 @@ export function CloudConnectionDialog({
                 onChange={event => setBackendUrl(event.target.value)}
                 placeholder="http://localhost:8000"
                 className="mt-2 h-11 w-full focus:border-text-secondary"
-                disabled={submitting}
+                disabled={busy}
               />
               <p className="mt-1.5 text-xs text-text-secondary">
                 {t(
@@ -275,7 +281,7 @@ export function CloudConnectionDialog({
                     onChange={event => setSocketBaseUrl(event.target.value)}
                     placeholder="wss://wss-wegent.example.com"
                     className="mt-2 h-11 w-full focus:border-text-secondary"
-                    disabled={submitting}
+                    disabled={busy}
                   />
                   <p className="mt-1.5 text-xs text-text-secondary">
                     {t(
@@ -294,6 +300,13 @@ export function CloudConnectionDialog({
               </div>
             )}
 
+            {disconnecting && (
+              <div role="status" className="flex items-center gap-2 text-sm text-text-secondary">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {t('workbench.cloud_connection_disconnecting')}
+              </div>
+            )}
+
             {(error || cloudError) && (
               <div
                 data-testid="cloud-connection-error"
@@ -305,27 +318,37 @@ export function CloudConnectionDialog({
                   aria-hidden="true"
                 />
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium">{t('workbench.cloud_connection_login_failed')}</p>
-                  <p className="mt-1 text-text-secondary">
+                  <p className="font-medium">
                     {t(
-                      !error && cloud.status === 'expired'
-                        ? 'workbench.cloud_connection_relogin_required'
-                        : 'workbench.cloud_connection_recovery'
+                      disconnectFailed
+                        ? 'workbench.cloud_connection_disconnect_failed'
+                        : 'workbench.cloud_connection_login_failed'
                     )}
                   </p>
-                  <CollapsibleRoot data-testid="cloud-connection-error-details" className="mt-1">
-                    <CollapsibleTrigger
-                      data-testid="cloud-connection-error-details-toggle"
-                      className="inline-flex min-h-11 cursor-pointer items-center text-text-primary md:min-h-7"
-                    >
-                      {t('workbench.cloud_connection_error_details')}
-                    </CollapsibleTrigger>
-                    <CollapsiblePanel>
-                      <p className="break-words text-xs text-text-secondary">
-                        {error || cloudError}
-                      </p>
-                    </CollapsiblePanel>
-                  </CollapsibleRoot>
+                  <p className="mt-1 text-text-secondary">
+                    {t(
+                      disconnectFailed
+                        ? 'workbench.cloud_connection_disconnect_failed_desc'
+                        : !error && cloud.status === 'expired'
+                          ? 'workbench.cloud_connection_relogin_required'
+                          : 'workbench.cloud_connection_recovery'
+                    )}
+                  </p>
+                  {!disconnectFailed && (
+                    <CollapsibleRoot data-testid="cloud-connection-error-details" className="mt-1">
+                      <CollapsibleTrigger
+                        data-testid="cloud-connection-error-details-toggle"
+                        className="inline-flex min-h-11 cursor-pointer items-center text-text-primary md:min-h-7"
+                      >
+                        {t('workbench.cloud_connection_error_details')}
+                      </CollapsibleTrigger>
+                      <CollapsiblePanel>
+                        <p className="break-words text-xs text-text-secondary">
+                          {error || cloudError}
+                        </p>
+                      </CollapsiblePanel>
+                    </CollapsibleRoot>
+                  )}
                 </div>
               </div>
             )}
@@ -337,15 +360,16 @@ export function CloudConnectionDialog({
                   size="sm"
                   type="button"
                   data-testid="cloud-disconnect-button"
-                  disabled={submitting}
-                  onClick={() => {
-                    cloud.disconnect()
-                    onClose()
-                  }}
+                  disabled={busy}
+                  onClick={handleDisconnect}
                   className="inline-flex h-10 max-md:min-h-11 items-center gap-2 rounded-md border border-border bg-background px-3 text-sm font-medium text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <LogOut className="h-4 w-4" />
-                  {t('workbench.cloud_connection_disconnect', '断开连接')}
+                  {t(
+                    disconnectFailed
+                      ? 'workbench.cloud_connection_disconnect_retry'
+                      : 'workbench.cloud_connection_disconnect'
+                  )}
                 </ControlButton>
               )}
               <div className={canDisconnect ? 'flex-1' : 'w-full'}>
@@ -354,7 +378,7 @@ export function CloudConnectionDialog({
                   size="sm"
                   type="submit"
                   data-testid="cloud-authorization-submit-button"
-                  disabled={submitting}
+                  disabled={busy}
                   className="inline-flex h-10 max-md:min-h-11 w-full items-center justify-center gap-2 rounded-md bg-text-primary px-4 text-sm font-medium text-background hover:bg-text-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {submitting ? (

@@ -61,7 +61,7 @@ declare global {
         apiBaseUrl: string,
         expectedUserId: number
       ): Promise<CloudCredentialResult<RefreshedAccessToken>>
-      clear(): Promise<void>
+      clear(authorizationId?: string): Promise<void>
     }
   }
 }
@@ -116,8 +116,8 @@ export async function discardDesktopCloudAuthorization(authorizationId: string):
   unwrap(await bridge().discardAuthorization(authorizationId))
 }
 
-export async function clearDesktopCloudCredentials(): Promise<void> {
-  await bridge().clear()
+export async function clearDesktopCloudCredentials(authorizationId?: string): Promise<void> {
+  await (authorizationId !== undefined ? bridge().clear(authorizationId) : bridge().clear())
 }
 
 function unwrap<Value>(result: CloudCredentialResult<Value>): Value {

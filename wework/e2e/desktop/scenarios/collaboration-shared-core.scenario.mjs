@@ -10,7 +10,7 @@ import {
 import { verifyCommentAssignmentTargets } from '../modules/comment-assignment-targets.mjs'
 import { verifyIssueDescriptionMultiLinkEditing } from '../modules/issue-description-links.mjs'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   handlePersonalHomeModel,
@@ -534,10 +534,31 @@ async function verifyTaskTabRetention(control, resultDir) {
   const composer = `${FIXED_TASK_TAB_CONTENT} ${ACTIVE_COMPOSER_SELECTOR}`
   const board = '[data-testid="workspace-tab-select-fixed-board"]'
   const draft = 'Keep this unsent draft when switching tabs'
-  const taskListReads = async () =>
-    (await readFile(join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log'), 'utf8'))
-      .split('\n')
-      .filter(line => line.includes('"stage":"local-work-snapshot-received"')).length
+  const logPath = join(resultDir, 'electron-user-data', 'logs', 'runtime-launch.log')
+  const logCounts = new Map()
+  const taskListReads = async () => {
+    // RuntimeDiagnosticsLog retains three rotated files. Follow the file identity
+    // across renames and keep observed counts if an old file is evicted.
+    for (const suffix of ['', '.1', '.2', '.3']) {
+      const file = await open(`${logPath}${suffix}`, 'r').catch(error => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      if (!file) continue
+      try {
+        const { dev, ino, birthtimeNs, size } = await file.stat({ bigint: true })
+        const key = `${dev}:${ino}:${birthtimeNs}`
+        if (logCounts.get(key)?.size === size) continue
+        const count = (await file.readFile('utf8'))
+          .split('\n')
+          .filter(line => line.includes('"stage":"local-work-snapshot-received"')).length
+        logCounts.set(key, { size, count })
+      } finally {
+        await file.close()
+      }
+    }
+    return Array.from(logCounts.values()).reduce((sum, entry) => sum + entry.count, 0)
+  }
   await control.command('waitFor', composer, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
   await control.command('fill', composer, { value: draft })
   try {

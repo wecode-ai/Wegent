@@ -1,5 +1,5 @@
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { useTranslation } from 'react-i18next'
+import { useTranslation } from '@/hooks/useTranslation'
 
 interface HeaderProps {
   onMenuClick?: () => void

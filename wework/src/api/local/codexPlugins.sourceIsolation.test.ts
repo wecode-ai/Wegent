@@ -1183,17 +1183,19 @@ describe('local plugin source isolation', () => {
           localStorage.removeItem(key)
           sessionStorage.setItem(key, JSON.stringify(durable))
         } else localStorage.setItem(key, JSON.stringify(durable))
-      } else {
-        saveStoredCloudConnection(
-          cloudSession(
-            change === 'account' ? 2 : 1,
-            change === 'backend' ? 'https://another.example' : undefined
-          )
-        )
       }
+      const currentConnection = cloudSession(
+        change === 'account' ? 2 : 1,
+        change === 'backend' ? 'https://another.example' : undefined
+      )
+      saveStoredCloudConnection(currentConnection)
       vi.resetModules()
+      const coldStorage = await import('@/features/cloud-connection/cloudConnectionStorage')
       const cold = await import('./codexPlugins')
       try {
+        // A fresh renderer must wait for the host to confirm the cloud profile.
+        expect(coldStorage.readStoredCloudConnection()).toBeNull()
+        coldStorage.saveStoredCloudConnection(currentConnection)
         expect(cold.peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })).toBeNull()
         const fresh = await cold
           .createLocalCodexPluginApi()
@@ -1214,6 +1216,7 @@ describe('local plugin source isolation', () => {
         ).toBe(true)
       } finally {
         cold.clearLocalCodexPluginsReadStateCache()
+        coldStorage.clearStoredCloudConnection()
         clearStoredCloudConnection()
       }
     }
@@ -1886,4 +1889,70 @@ describe('local plugin source isolation', () => {
       }
     }
   )
+
+  test('retries post-upsert marketplace read after a same-scope cache invalidation', async () => {
+    const api = createLocalCodexPluginApi()
+    const original = mocks.request.getMockImplementation()!
+    let invalidatedOnce = false
+    mocks.request.mockImplementation(async (method, params) => {
+      if (method === 'codex.app_server_request' && params?.method === 'marketplace/add') {
+        return {
+          marketplaceName: 'added-marketplace',
+          installedRoot: '/tmp/added-marketplace',
+        }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/installed') {
+        if (!invalidatedOnce) {
+          invalidatedOnce = true
+          clearLocalCodexPluginsReadStateCache()
+        }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/list') {
+        const base = (await original(method, params)) as { marketplaces: unknown[] }
+        return {
+          ...base,
+          marketplaces: [
+            ...base.marketplaces,
+            {
+              name: 'added-marketplace',
+              path: '/tmp/added-marketplace',
+              plugins: [],
+            },
+          ],
+        }
+      }
+      return original(method, params)
+    })
+
+    const state = await api.upsertMarketplace({ path: '/tmp/added-marketplace' })
+    expect(invalidatedOnce).toBe(true)
+    expect(state.selectedMarketplaceId).toBe('added-marketplace')
+    expect(state.marketplaces.map(marketplace => marketplace.id)).toContain('added-marketplace')
+  })
+
+  test('rejects post-upsert marketplace read when the device scope changes mid-read', async () => {
+    const api = createLocalCodexPluginApi()
+    const original = mocks.request.getMockImplementation()!
+    let switchedDevice = false
+    mocks.request.mockImplementation(async (method, params) => {
+      if (method === 'codex.app_server_request' && params?.method === 'marketplace/add') {
+        return {
+          marketplaceName: 'added-marketplace',
+          installedRoot: '/tmp/added-marketplace',
+        }
+      }
+      if (method === 'codex.app_server_request' && params?.method === 'plugin/installed') {
+        if (!switchedDevice) {
+          switchedDevice = true
+          mocks.deviceId = 'device-b'
+          clearLocalCodexPluginsReadStateCache()
+        }
+      }
+      return original(method, params)
+    })
+
+    await expect(api.upsertMarketplace({ path: '/tmp/added-marketplace' })).rejects.toBeInstanceOf(
+      ExpiredPluginInventoryRequest
+    )
+  })
 })

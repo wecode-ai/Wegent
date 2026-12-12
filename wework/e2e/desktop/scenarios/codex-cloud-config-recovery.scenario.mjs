@@ -250,8 +250,9 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       })
       assert.equal(sent.accepted, true, JSON.stringify(sent))
       const continued = await completed(oldTask, `${PREFIX}_FOLLOWUP`)
+      const backgroundPluginCatalogMethods = ['plugin/installed', 'plugin/list', 'plugin/read']
       await assertDegraded(resumeFault, {
-        methods: ['thread/resume', 'plugin/installed'],
+        methods: ['thread/resume', ...backgroundPluginCatalogMethods],
         taskId: oldTask,
         threadId: oldThread,
       })
@@ -339,14 +340,18 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       // Exercise the primary config/read and thread/start recovery entry points.
       const configFault = await startFault()
       assert.ok((await native('config/read', { includeLayers: true, cwd: null })).config)
-      await assertDegraded(configFault, { methods: ['config/read', 'plugin/installed'] })
+      await assertDegraded(configFault, {
+        methods: ['config/read', ...backgroundPluginCatalogMethods],
+      })
       assert.ok((await rpc('runtime.codex.models.list', { includeHidden: true })).data.length > 0)
       await restoreOfficial('OFFICIAL_BEFORE_START')
       const startFaultState = await startFault()
       model.plan(`${PREFIX}_NEW_RECOVERED`)
       const newTask = await create('NEW_RECOVERED')
       await completed(newTask, `${PREFIX}_NEW_RECOVERED`)
-      await assertDegraded(startFaultState, { methods: ['thread/start', 'plugin/installed'] })
+      await assertDegraded(startFaultState, {
+        methods: ['thread/start', ...backgroundPluginCatalogMethods],
+      })
 
       // A startup failure can make native Codex use defaults before the first task RPC.
       await restoreOfficial('OFFICIAL_BEFORE_BOOTSTRAP')
@@ -354,7 +359,9 @@ export function createDesktopScenario({ resultDir, workspacePath }) {
       model.plan(`${PREFIX}_BOOTSTRAP_RECOVERED`)
       const bootstrapTask = await create('BOOTSTRAP_RECOVERED')
       await completed(bootstrapTask, `${PREFIX}_BOOTSTRAP_RECOVERED`)
-      await assertDegraded(bootstrapFault, { methods: ['thread/start', 'plugin/installed'] })
+      await assertDegraded(bootstrapFault, {
+        methods: ['thread/start', ...backgroundPluginCatalogMethods],
+      })
 
       await restoreOfficial('OFFICIAL_BEFORE_GOAL')
       const goalMarker = `${PREFIX}_GOAL`

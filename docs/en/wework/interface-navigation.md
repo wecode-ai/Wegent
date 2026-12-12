@@ -231,7 +231,7 @@ Open **bottom-left account menu → Settings**, then select the group and page b
 | Group → page                    | What to find / visibility                                                                                    | Internal route                          |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------------------------------- |
 | Personal → General              | Language, feature mode, experimental features, startup, task execution, diagnostic detail sharing, storage cleanup                      | `/settings`                             |
-| Personal → Cloud connection     | Wegent sign-in, connections, devices and [Personal default environment](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
+| Personal → Cloud connection     | Wegent sign-in, connections, devices, retry after a failed disconnect, and [Personal default environment](./devices.md#collaboration-device-defaults) | `/settings/connections`                 |
 | Personal → Appearance           | Theme and background                                                                                         | `/settings/appearance`                  |
 | Personal → Context              | Personality and task context preferences                                                                     | `/settings/personal/context`            |
 | Personal → Models               | Codex subscription → Manage account → Sign in. For custom models and Catalog, see [Model settings](./user-guide/model-settings.md)                  | `/settings/personal/models`             |

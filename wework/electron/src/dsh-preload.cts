@@ -56,7 +56,10 @@ contextBridge.exposeInMainWorld('weworkElectronCloudCredentials', {
     ipcRenderer.invoke('cloud-credentials:discard-authorization', authorizationId),
   refreshAccessToken: (apiBaseUrl: string, expectedUserId: number) =>
     ipcRenderer.invoke('cloud-credentials:refresh-access-token', apiBaseUrl, expectedUserId),
-  clear: () => ipcRenderer.invoke('cloud-credentials:clear'),
+  clear: (authorizationId?: string) =>
+    authorizationId !== undefined
+      ? ipcRenderer.invoke('cloud-credentials:clear', authorizationId)
+      : ipcRenderer.invoke('cloud-credentials:clear'),
 })
 
 contextBridge.exposeInMainWorld('weworkElectronPortableHistory', {

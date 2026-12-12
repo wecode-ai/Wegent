@@ -188,6 +188,60 @@ describe('DSH executor transport', () => {
     ])
   })
 
+  test('loads the initial sidebar inventory while background requests hold both lanes', async () => {
+    let release!: () => void
+    const hold = new Promise<void>(resolve => (release = resolve))
+    const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      const request = JSON.parse(init?.body as string)
+      if (['runtime.codex.models.list', 'runtime.runner.catalog'].includes(request.method)) {
+        await hold
+      }
+      return Response.json({ ok: true, result: true })
+    })
+    vi.stubGlobal('fetch', fetch)
+
+    const pending = [
+      requestDshExecutor('runtime.codex.models.list'),
+      requestDshExecutor('runtime.runner.catalog'),
+    ]
+    try {
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
+      const refresh = requestDshExecutor('runtime.tasks.list')
+      const interactions = requestDshExecutor('runtime.tasks.list', {
+        preferCached: true,
+        pendingOnly: true,
+      })
+      const initialInventory = requestDshExecutor('runtime.tasks.list', { preferCached: true })
+      pending.push(refresh, interactions, initialInventory)
+
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(3))
+      expect(fetch.mock.calls[2]?.[1]?.priority).toBe('high')
+      const bootstrap = JSON.parse(fetch.mock.calls[2]?.[1]?.body as string)
+      expect(bootstrap.method).toBe('runtime.tasks.list')
+      expect(bootstrap.params).toEqual({ preferCached: true })
+      await expect(initialInventory).resolves.toBe(true)
+      const interactiveList = requestDshExecutor(
+        'runtime.tasks.list',
+        {},
+        { priority: 'foreground' }
+      )
+      pending.push(interactiveList)
+      await expect(interactiveList).resolves.toBe(true)
+      expect(fetch.mock.calls[3]?.[1]?.priority).toBe('auto')
+    } finally {
+      release()
+      await Promise.allSettled(pending)
+    }
+    expect(fetch.mock.calls.map(([, init]) => init?.priority)).toEqual([
+      'low',
+      'low',
+      'high',
+      'auto',
+      'low',
+      'low',
+    ])
+  })
+
   test('preserves structured executor errors', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     vi.stubGlobal(

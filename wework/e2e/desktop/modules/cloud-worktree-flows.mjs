@@ -5,6 +5,8 @@ import {
   verifyQueueStaysBlockedAtCapacity,
 } from './runtime-queue-controls.mjs'
 import { assertProjectRunningStatus } from './workspace-flows.mjs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
 import { verifyWorkspaceFileDrag } from './path-attachment-flows.mjs'
@@ -416,19 +418,36 @@ async function verifyCapability(context) {
 }
 
 async function createStartingRef(workspacePath) {
-  const originalBranch = commandOutput('git', ['branch', '--show-current'], {
-    cwd: workspacePath,
-  })
   const branch = `e2e-worktree-ref-${process.pid}`
-  await runChecked('git', ['checkout', '-b', branch], { cwd: workspacePath })
-  await writeFile(join(workspacePath, 'worktree-ref-marker.txt'), `selected ref ${branch}\n`)
-  await runChecked('git', ['add', 'worktree-ref-marker.txt'], { cwd: workspacePath })
-  await runChecked('git', ['commit', '-m', 'test: add worktree starting ref marker'], {
-    cwd: workspacePath,
-  })
-  const commit = commandOutput('git', ['rev-parse', 'HEAD'], { cwd: workspacePath })
-  await runChecked('git', ['checkout', originalBranch], { cwd: workspacePath })
-  return { branch, commit }
+  const parentCommit = commandOutput('git', ['rev-parse', 'HEAD'], { cwd: workspacePath })
+  const tempDir = await mkdtemp(join(tmpdir(), 'wework-starting-ref-'))
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: join(tempDir, 'index') }
+    const blob = commandOutput('git', ['hash-object', '-w', '--stdin'], {
+      cwd: workspacePath,
+      input: `selected ref ${branch}\n`,
+    })
+    // Build the commit on a temporary index so workspacePath HEAD never switches
+    // away from the original branch while Wework polls Git environment metadata.
+    await runChecked('git', ['read-tree', parentCommit], { cwd: workspacePath, env })
+    await runChecked(
+      'git',
+      ['update-index', '--add', '--cacheinfo', `100644,${blob},worktree-ref-marker.txt`],
+      { cwd: workspacePath, env }
+    )
+    const tree = commandOutput('git', ['write-tree'], { cwd: workspacePath, env })
+    const commit = commandOutput(
+      'git',
+      ['commit-tree', tree, '-p', parentCommit, '-m', 'test: add worktree starting ref marker'],
+      { cwd: workspacePath }
+    )
+    await runChecked('git', ['update-ref', `refs/heads/${branch}`, commit], {
+      cwd: workspacePath,
+    })
+    return { branch, commit }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true })
+  }
 }
 
 async function verifyCreate(context) {

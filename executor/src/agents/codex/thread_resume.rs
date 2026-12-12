@@ -3,7 +3,75 @@
 
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CodexConfigAccess {
+    Read,
+    Write,
+    None,
+}
+
+#[allow(dead_code)]
+pub(super) enum CodexConfigMutationGuard {
+    Read(tokio::sync::OwnedRwLockReadGuard<()>),
+    Write(tokio::sync::OwnedRwLockWriteGuard<()>),
+    None,
+}
+
+fn codex_config_access_for_request(method: &str, params: &Value) -> CodexConfigAccess {
+    match method {
+        // Reload-only batch writes (`edits: []`) read user config without mutating disk.
+        "config/batchWrite"
+            if params
+                .get("edits")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty) =>
+        {
+            CodexConfigAccess::Read
+        }
+        "config/value/write"
+        | "config/batchWrite"
+        | "skills/config/write"
+        | "marketplace/add"
+        | "marketplace/remove"
+        | "marketplace/upgrade"
+        | "plugin/install"
+        | "plugin/uninstall" => CodexConfigAccess::Write,
+        "thread/start" | "thread/resume" | "thread/fork" | "config/read" | "model/list"
+        | "plugin/list" | "plugin/installed" | "plugin/read" | "skills/list" | "app/list" => {
+            CodexConfigAccess::Read
+        }
+        _ => CodexConfigAccess::None,
+    }
+}
+
 impl CodexAppServerClient {
+    #[cfg(test)]
+    pub(super) async fn acquire_config_mutation_guard(
+        &self,
+        method: &str,
+    ) -> CodexConfigMutationGuard {
+        self.acquire_config_mutation_guard_for_request(method, &Value::Null)
+            .await
+    }
+
+    pub(super) async fn acquire_config_mutation_guard_for_request(
+        &self,
+        method: &str,
+        params: &Value,
+    ) -> CodexConfigMutationGuard {
+        match codex_config_access_for_request(method, params) {
+            CodexConfigAccess::None => CodexConfigMutationGuard::None,
+            CodexConfigAccess::Read => {
+                let gate = Arc::clone(&self.state.lock().await.config_mutation_gate);
+                CodexConfigMutationGuard::Read(gate.read_owned().await)
+            }
+            CodexConfigAccess::Write => {
+                let gate = Arc::clone(&self.state.lock().await.config_mutation_gate);
+                CodexConfigMutationGuard::Write(gate.write_owned().await)
+            }
+        }
+    }
+
     // Nested transcript reads must not inline the complete admission state machine.
     pub(super) fn request_with_thread_admission<'a>(
         &'a self,
@@ -15,23 +83,37 @@ impl CodexAppServerClient {
         Box::pin(async move {
             let timeout_seconds = codex_rpc_timeout_seconds();
             let shutdown_requested = self.state.shutdown_flag();
+            let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
             with_thread_resume_barrier(
                 method,
                 &params,
                 timeout_seconds,
                 &shutdown_requested,
                 || async {
-                    let (request_id, handle, response_rx) = self
-                        .prepare_request_with_process(true, launch_config, method, &params)
-                        .await?;
-                    Self::send_request_and_wait(
+                    with_rpc_timeout_or_shutdown(
                         method,
-                        params.clone(),
                         timeout_seconds,
-                        request_id,
-                        handle,
-                        response_rx,
-                        admission,
+                        &shutdown_requested,
+                        async {
+                            let (request_id, handle, response_rx, _config_read_guard) = self
+                                .prepare_request_with_process_and_guard(
+                                    true,
+                                    launch_config,
+                                    method,
+                                    &params,
+                                )
+                                .await?;
+                            Self::send_request_and_wait_inner(
+                                method,
+                                params.clone(),
+                                request_id,
+                                handle,
+                                response_rx,
+                                admission,
+                                deadline,
+                            )
+                            .await
+                        },
                     )
                     .await
                 },
@@ -217,5 +299,134 @@ mod tests {
             assert_eq!(result, Err(error.to_owned()));
             assert_eq!(attempts.load(Ordering::SeqCst), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn config_mutation_gate_serializes_config_writes_against_thread_start_reads() {
+        let client = CodexAppServerClient::new("config-gate-test-binary");
+        let write_guard = client
+            .acquire_config_mutation_guard("marketplace/add")
+            .await;
+
+        let read_client = client.clone();
+        let read_task = tokio::spawn(async move {
+            let _read_guard = read_client
+                .acquire_config_mutation_guard("thread/start")
+                .await;
+        });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !read_task.is_finished(),
+            "thread/start must wait while marketplace/add is rewriting config.toml"
+        );
+
+        drop(write_guard);
+        tokio::time::timeout(Duration::from_secs(1), read_task)
+            .await
+            .expect("thread/start should proceed after config write finishes")
+            .expect("read task should not panic");
+
+        // Concurrent config readers (such as parallel thread/start and model/list) must not block each other.
+        let read_one = client.acquire_config_mutation_guard("thread/start").await;
+        let read_two = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.acquire_config_mutation_guard("model/list"),
+        )
+        .await
+        .expect("concurrent config readers must not block each other");
+        drop(read_two);
+        drop(read_one);
+    }
+
+    #[tokio::test]
+    async fn pending_config_write_keeps_guard_until_response_or_exit_and_wait_counts_toward_timeout(
+    ) {
+        let client = CodexAppServerClient::new("config-gate-pending-test-binary");
+        let mut child = super::super::tests::spawn_nonreading_idle_app_server_child();
+        let stdin = child.stdin.take().expect("child stdin");
+        let pending = Arc::new(Mutex::new(HashMap::new()));
+        let notifications = CodexNotificationHub::new();
+        client.state.lock().await.process = Some(CodexAppServerProcess {
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            pending: Arc::clone(&pending),
+            notifications,
+            reader_task: tokio::spawn(async {}),
+        });
+
+        // Dispatch a config/batchWrite with real edits, then drop/cancel the caller
+        // before any child response arrives: PendingCodexResponse must keep the write lock.
+        let write_params = json!({"edits": [{"keyPath": "a", "value": "b"}]});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &write_params)
+            .await
+            .expect("config/batchWrite should register pending response");
+        drop(response_rx);
+
+        // A concurrent thread/start must block behind the still-pending write and
+        // count the lock wait toward its RPC timeout.
+        let shutdown = AtomicBool::new(false);
+        let timed_out = with_rpc_timeout_or_shutdown("thread/start", 1, &shutdown, async {
+            let _ = client
+                .prepare_request_with_process(false, None, "thread/start", &json!({}))
+                .await?;
+            Ok::<Value, String>(Value::Null)
+        })
+        .await
+        .expect_err("thread/start should time out while config write is still pending");
+        assert!(timed_out.contains("timed out after 1s"), "{timed_out}");
+
+        // Once the child responds (removing the pending entry) or exits (fail_all_pending),
+        // the write guard releases and thread/start can proceed immediately.
+        assert!(handle.pending.lock().await.contains_key(&request_id));
+        fail_all_pending(&pending, "child exited".to_owned()).await;
+
+        let (read_id, read_handle, _read_rx) = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.prepare_request_with_process(false, None, "thread/start", &json!({})),
+        )
+        .await
+        .expect("thread/start should acquire read guard after child exit")
+        .expect("thread/start should register");
+        read_handle.remove_pending(read_id).await;
+
+        // Cancelling a config write BEFORE it writes to stdin (e.g. while blocked on
+        // the stdin lock) must clean up its pending entry and release the write lock
+        // instead of deadlocking subsequent requests.
+        let stdin_lock = read_handle.stdin.lock().await;
+        let (pre_id, pre_handle, pre_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &write_params)
+            .await
+            .expect("second config/batchWrite should register pending response");
+        let cancelled = tokio::time::timeout(
+            Duration::from_millis(25),
+            CodexAppServerClient::send_request_and_wait_inner(
+                "config/batchWrite",
+                write_params.clone(),
+                pre_id,
+                pre_handle.clone(),
+                pre_rx,
+                None,
+                Instant::now() + Duration::from_millis(25),
+            ),
+        )
+        .await;
+        assert!(
+            cancelled.is_err(),
+            "write blocked on stdin lock should time out before dispatch"
+        );
+        drop(stdin_lock);
+
+        // The pre-dispatch drop guard must have removed the pending entry and released the write lock.
+        let (next_id, next_handle, _next_rx) = tokio::time::timeout(
+            Duration::from_secs(1),
+            client.prepare_request_with_process(false, None, "thread/start", &json!({})),
+        )
+        .await
+        .expect("thread/start should not deadlock after pre-dispatch config write cancellation")
+        .expect("thread/start should register");
+        assert!(!pending.lock().await.contains_key(&pre_id));
+        next_handle.remove_pending(next_id).await;
     }
 }

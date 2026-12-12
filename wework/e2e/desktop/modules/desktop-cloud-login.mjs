@@ -24,14 +24,13 @@ export async function disconnectDesktopCloud(control) {
   })
 }
 
-/** Drive production native authorization and renderer persistence against the real Backend. */
-export async function signInDesktopCloud(
+/** Authorize the current settings connection through its real native and Backend flow. */
+export async function authorizeDesktopCloud(
   control,
   cloud,
-  { backendUrl = cloud.backendUrl, token = cloud.authToken, user, timeoutMs = 10_000 } = {}
+  { backendUrl = cloud.backendUrl, token = cloud.authToken, timeoutMs = 10_000 } = {}
 ) {
   const account = { backendUrl: cloud.backendUrl, authToken: token }
-  user ??= await pluginApi(account, '/users/me')
   const sessionKeys = async () =>
     (
       await commandOutputAsync(redisCliBinary(), [
@@ -45,7 +44,6 @@ export async function signInDesktopCloud(
     )
       .split(/\r?\n/)
       .filter(Boolean)
-  await disconnectDesktopCloud(control)
   const before = new Set(await sessionKeys())
   await control.command('clickWhenEnabled', testId('settings-cloud-connect-button'))
   await control.command('waitFor', testId('cloud-backend-url-input'))
@@ -65,8 +63,20 @@ export async function signInDesktopCloud(
     signal: AbortSignal.timeout(timeoutMs),
   })
   assert.equal(approved.status, 'approved')
-  // Return from the system browser before asserting the desktop's visible connection state.
+  // Return from the system browser before asserting the desktop's outcome.
   await control.command('focusMainWindow', 'body')
+  return sessionId
+}
+
+/** Drive production native authorization and renderer persistence against the real Backend. */
+export async function signInDesktopCloud(
+  control,
+  cloud,
+  { backendUrl = cloud.backendUrl, token = cloud.authToken, user, timeoutMs = 10_000 } = {}
+) {
+  user ??= await pluginApi({ backendUrl: cloud.backendUrl, authToken: token }, '/users/me')
+  await disconnectDesktopCloud(control)
+  await authorizeDesktopCloud(control, cloud, { backendUrl, token, timeoutMs })
   await control.command('waitFor', testId('cloud-connection-status-card'), {
     text: user.user_name,
     visible: true,

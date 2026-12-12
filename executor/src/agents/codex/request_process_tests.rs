@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use std::{
+    io,
+    os::unix::fs::PermissionsExt,
+    pin::Pin,
+    task::{Context, Poll},
+};
 
 struct Fixture {
     client: CodexAppServerClient,
@@ -291,6 +296,250 @@ done
             _environment: environment,
         }
     }
+}
+
+// Windows ChildStdin acknowledges bytes before its blocking worker returns
+// from the pipe write. Model that exact cancellation boundary deterministically.
+struct GatedFrameWriter {
+    block_before_write: bool,
+    entered: Option<oneshot::Sender<()>>,
+    release: oneshot::Receiver<()>,
+    bytes: Vec<u8>,
+}
+
+impl AsyncWrite for GatedFrameWriter {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.block_before_write {
+            if let Some(entered) = self.entered.take() {
+                let _ = entered.send(());
+            }
+            return Poll::Pending;
+        }
+        self.bytes.extend_from_slice(bytes);
+        Poll::Ready(Ok(bytes.len()))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(entered) = self.entered.take() {
+            let _ = entered.send(());
+        }
+        Pin::new(&mut self.release).poll(cx).map(|result| {
+            result.map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "flush gate closed"))
+        })
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(cx)
+    }
+}
+
+#[tokio::test]
+async fn cancelling_before_dispatch_or_during_complete_frame_flush_preserves_transport() {
+    let fixture = Fixture::new();
+    let client = &fixture.client;
+    client.ensure_started().await.unwrap();
+    let original_pid = pid(client).await;
+    let old = client.existing_process().await.unwrap();
+    for block_before_write in [true, false] {
+        let method = if block_before_write {
+            "config/batchWrite"
+        } else {
+            "thread/read"
+        };
+        let params = json!({});
+        let (request_id, handle, _response) = client
+            .prepare_request_with_process(false, None, method, &params)
+            .await
+            .unwrap();
+        let line = CodexAppServerHandle::encode_message(
+            json!({"method":method,"id":request_id,"params":params}),
+        )
+        .unwrap();
+        let (entered, entered_rx) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        let writer = Arc::new(Mutex::new(GatedFrameWriter {
+            block_before_write,
+            entered: Some(entered),
+            release: release_rx,
+            bytes: Vec::new(),
+        }));
+        let mut write = Box::pin(async {
+            let mut pending = PendingCodexRequest::new(request_id, handle.clone());
+            handle
+                .write_line(
+                    writer.clone().lock_owned().await,
+                    &line,
+                    block_before_write.then_some(&mut pending),
+                    Instant::now() + Duration::from_secs(5),
+                    false,
+                )
+                .await
+        });
+        timeout(Duration::from_secs(5), async {
+            tokio::select! {
+                result = entered_rx => result.unwrap(),
+                result = &mut write => panic!("write did not reach the cancellation boundary: {result:?}"),
+            }
+        }).await.unwrap();
+        drop(write);
+        assert!(!old.notifications.is_closed());
+        assert!(!old.pending.lock().await.contains_key(&request_id));
+        if !block_before_write {
+            // A later writer cannot overtake the accepted but unflushed frame.
+            assert!(writer.try_lock().is_err());
+        }
+        let _ = release.send(());
+        let written = timeout(Duration::from_secs(5), writer.lock())
+            .await
+            .unwrap();
+        if block_before_write {
+            assert!(written.bytes.is_empty());
+        } else {
+            assert_eq!(written.bytes, line);
+        }
+        drop(written);
+        let response = timeout(
+            Duration::from_secs(5),
+            client.request("config/read", json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(response["pid"], original_pid);
+    }
+    client.restart().await;
+}
+
+#[tokio::test]
+async fn cancelled_complete_frame_flush_recovers_at_the_original_deadline() {
+    let fixture = Fixture::new();
+    let client = &fixture.client;
+    client.ensure_started().await.unwrap();
+    let original_pid = pid(client).await;
+    let (request_id, old, _response) = client
+        .prepare_request_with_process(false, None, "config/batchWrite", &json!({}))
+        .await
+        .unwrap();
+    let mut exit = old.notifications.subscribe_all();
+    let (entered, entered_rx) = oneshot::channel();
+    let (_release, release_rx) = oneshot::channel();
+    let writer = Arc::new(Mutex::new(GatedFrameWriter {
+        block_before_write: false,
+        entered: Some(entered),
+        release: release_rx,
+        bytes: Vec::new(),
+    }));
+    let mut write = Box::pin(async {
+        let mut pending = PendingCodexRequest::new(request_id, old.clone());
+        old.write_line(
+            writer.clone().lock_owned().await,
+            b"{}\n",
+            Some(&mut pending),
+            Instant::now(),
+            false,
+        )
+        .await
+    });
+    timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            result = entered_rx => result.unwrap(),
+            result = &mut write => panic!("write did not reach the flush boundary: {result:?}"),
+        }
+    })
+    .await
+    .unwrap();
+    drop(write);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if exit.recv().await.unwrap()["method"] == "codex/app-server/exited" {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let response = timeout(
+        Duration::from_secs(5),
+        client.request("config/read", json!({})),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_ne!(response["pid"], original_pid);
+    assert!(old.pending.lock().await.is_empty());
+    client.restart().await;
+}
+
+#[tokio::test]
+async fn cancelling_partial_config_frame_restarts_transport_and_unlocks_config_reads() {
+    let fixture = Fixture::with_script(
+        r#"#!/bin/sh
+dir=$(dirname "$0")
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialized"'*)
+      if [ ! -e "$dir/first-process" ]; then
+        touch "$dir/first-process"
+        dd bs=1 count=64 of=/dev/null 2>/dev/null
+        printf '%s\n' '{"method":"test/frame-prefix-read"}'
+        IFS= read -r release < "$dir/hold"
+      fi
+      continue ;;
+  esac
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -n "$id" ] || continue
+  printf '{"id":%s,"result":{"pid":%s}}\n' "$id" "$$"
+done
+"#,
+    );
+    assert!(std::process::Command::new("mkfifo")
+        .arg(fixture._directory.path().join("hold"))
+        .status()
+        .unwrap()
+        .success());
+    let client = &fixture.client;
+    client.ensure_started().await.unwrap();
+    let old_pid = pid(client).await;
+    let old = client.existing_process().await.unwrap();
+    let mut notifications = old.notifications.subscribe_all();
+    let mut write = Box::pin(client.request(
+        "config/batchWrite",
+        json!({"edits":[{"keyPath":"test", "value":"x".repeat(2 * 1024 * 1024)}]}),
+    ));
+    let prefix = timeout(Duration::from_secs(5), async {
+        tokio::select! {
+            notification = notifications.recv() => Ok(notification.unwrap()),
+            result = &mut write => Err(result),
+        }
+    })
+    .await;
+    let blocked_on_write = old.stdin.try_lock().is_err();
+    // The child acknowledged receiving bytes, then stopped reading. Dropping the
+    // caller here is the same cancellation boundary as an RPC deadline.
+    drop(write);
+
+    let read = timeout(
+        Duration::from_secs(5),
+        client.request("config/read", json!({})),
+    )
+    .await;
+    let pending_cleared = old.pending.lock().await.is_empty();
+    client.restart().await;
+
+    assert_eq!(prefix.unwrap().unwrap()["method"], "test/frame-prefix-read");
+    assert!(blocked_on_write, "the frame was not completely sent");
+    let result = read
+        .expect("config read must acquire its gate after the interrupted process is stopped")
+        .unwrap();
+    assert_ne!(result["pid"], old_pid);
+    assert!(
+        pending_cleared,
+        "interrupted process retained pending requests"
+    );
 }
 
 #[tokio::test]

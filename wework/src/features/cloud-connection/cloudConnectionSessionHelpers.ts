@@ -6,7 +6,6 @@ import {
   refreshDesktopCloudAccessToken,
 } from '@/desktop/cloudCredentials'
 import { raceWithTimeout } from '@/lib/promise-timeout'
-import { updateAppPreferences } from '@/desktop/appPreferences'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import type { User } from '@/types/api'
 import { DISCONNECTED_STATE, type CloudAuthorizationHandle } from './CloudConnectionContext'
@@ -14,12 +13,14 @@ import { rawErrorMessage } from './cloudConnectionRequests'
 import {
   clearStoredCloudConnection,
   getJwtExpiry,
+  nextCloudConnectionTimestamp,
   normalizeCloudBackendUrl,
   readStoredCloudConnection,
   saveStoredCloudConnection,
   type CloudCredentialMode,
   type CloudConnectionRuntimeConfig,
   type CloudConnectionSnapshot,
+  type StoredCloudConnection,
 } from './cloudConnectionStorage'
 
 export const DEFAULT_AUTH_POLL_INTERVAL_MS = 2000
@@ -218,7 +219,8 @@ export function connectionSnapshot(
   token: string,
   user: User,
   credentialMode: CloudCredentialMode,
-  socketBaseUrlOverride?: string
+  socketBaseUrlOverride?: string,
+  invalidatedAt = 0
 ): CloudConnectionSnapshot {
   return {
     ...config,
@@ -229,12 +231,14 @@ export function connectionSnapshot(
     token,
     tokenExpiresAt: getJwtExpiry(token),
     user,
-    connectedAt: new Date().toISOString(),
+    connectedAt: nextCloudConnectionTimestamp(invalidatedAt),
     error: null,
   }
 }
 
-export function persistSnapshot(snapshot: CloudConnectionSnapshot): void {
+export function buildStoredCloudConnection(
+  snapshot: CloudConnectionSnapshot
+): StoredCloudConnection | null {
   if (
     snapshot.status !== 'connected' ||
     !snapshot.backendUrl ||
@@ -245,10 +249,10 @@ export function persistSnapshot(snapshot: CloudConnectionSnapshot): void {
     !snapshot.user ||
     !snapshot.connectedAt
   ) {
-    return
+    return null
   }
 
-  const stored = {
+  return {
     backendUrl: snapshot.backendUrl,
     apiBaseUrl: snapshot.apiBaseUrl,
     socketBaseUrl: snapshot.socketBaseUrl,
@@ -262,10 +266,6 @@ export function persistSnapshot(snapshot: CloudConnectionSnapshot): void {
     user: snapshot.user,
     connectedAt: snapshot.connectedAt,
   }
-  saveStoredCloudConnection(stored)
-  void updateAppPreferences({ cloudConnection: stored }).catch(error => {
-    console.error('[CloudConnection] Failed to persist desktop cloud connection', error)
-  })
 }
 
 export function getCloudErrorMessage(error: unknown, t: TFunction): string {
