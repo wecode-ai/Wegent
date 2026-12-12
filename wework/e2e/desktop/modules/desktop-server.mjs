@@ -12,7 +12,6 @@ import { nativeMatrixCatalogModel } from './model-native-catalog.mjs'
 import { wireDeclarations } from './model-wire-contract.mjs'
 import {
   handleDirectMatrixAudit,
-  matrixSkillNames,
   recordMatrixFailure,
   writeMatrixReport,
 } from './model-matrix-audit.mjs'
@@ -23,6 +22,7 @@ import {
   captureMatrixRequest,
   countModelRequest,
   handleProgressiveMatrixTurn,
+  matrixSkillNames,
   matrixHiCompletion,
   matrixDeferredCompletion,
   matrixDeferredPrompt,

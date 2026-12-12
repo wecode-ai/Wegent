@@ -197,6 +197,13 @@ export function createCatalogContextVerification({
       )
       await control.command('navigate', 'body', { value: '/' })
       await createSingleRootLocalProject(control, workspacePath, 'catalog-context-500k')
+      // Opening the picker makes selectE2EModel explicitly select even the current default model.
+      await control.command('clickWhenEnabled', '[data-testid="model-selector-button"]', {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+      await control.command('waitFor', '[data-testid="model-selector-menu"]', {
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
       await selectE2EModel(control, modelId, modelLabel, '', 'openai')
       await verifyCatalogReasoning(control)
       active = true
