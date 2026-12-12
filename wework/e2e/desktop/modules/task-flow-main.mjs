@@ -1495,7 +1495,7 @@ async function main() {
                 : desktopScenario?.prepareRemoteEnvironment
             ),
           ])
-          )[0]
+        )[0]
       : await desktopAppPromise
     desktopScenario?.setCloudEnvironment?.(
       cloudEnvironment,
@@ -5418,7 +5418,7 @@ async function verifyPermissionModeCheckpoint(control, workspacePath, runtime) {
     async taskId => {
       assert.equal((await runtime.readTask(taskId))?.taskId, taskId)
     },
-    { localDesktop: true }
+    { localDesktop: !CLOUD_ONLY }
   )
 }
 

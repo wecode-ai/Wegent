@@ -6399,7 +6399,8 @@ fn configure_global_mcps(
     request: &ExecutionRequest,
     thread_config: &mut Map<String, Value>,
 ) -> Result<bool, String> {
-    let (mut servers, registry_unavailable) = global_mcp_templates(request)?;
+    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
+    let (mut servers, registry_unavailable) = global_mcp_templates(request, &requested);
     let configured_count = servers.len();
     runtime_capabilities::configure_codex_mcp_servers(&mut servers, request, thread_config)?;
     Ok(registry_unavailable || configured_count != servers.len())
@@ -6407,7 +6408,8 @@ fn configure_global_mcps(
 
 pub(super) fn global_mcp_templates(
     request: &ExecutionRequest,
-) -> Result<(BTreeMap<String, Value>, bool), String> {
+    requested: &BTreeMap<String, Value>,
+) -> (BTreeMap<String, Value>, bool) {
     let records = runtime_capabilities::load_global_mcp_records();
     let registry_unavailable = records.is_err();
     let mcps = records.unwrap_or_else(|_| {
@@ -6418,7 +6420,6 @@ pub(super) fn global_mcp_templates(
         );
         BTreeMap::new()
     });
-    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
     let servers = mcps
         .into_iter()
         // Requested definitions replace matching globals even when unavailable.
@@ -6430,7 +6431,7 @@ pub(super) fn global_mcp_templates(
                 .map(|server| (name, Value::Object(server.clone())))
         })
         .collect::<BTreeMap<_, _>>();
-    Ok((servers, registry_unavailable))
+    (servers, registry_unavailable)
 }
 
 fn cdp_browser_mcp_config_overrides(

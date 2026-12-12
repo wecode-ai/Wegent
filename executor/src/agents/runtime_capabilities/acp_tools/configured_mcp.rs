@@ -169,11 +169,7 @@ fn bind_transport(launch: &mut Launch, name: String, mut raw: Value) -> Result<(
         if !matches!(url.scheme(), "http" | "https") {
             return Err(format!("Invalid ACP MCP URL for {name}"));
         }
-        let headers = string_map(
-            raw.get("headers")
-                .filter(|value| !value.is_null())
-                .or_else(|| raw.get("http_headers")),
-        )?;
+        let headers = string_map(raw.get("http_headers").or_else(|| raw.get("headers")))?;
         launch.add_http_mcp_server(name, url.into(), headers);
     }
     Ok(())

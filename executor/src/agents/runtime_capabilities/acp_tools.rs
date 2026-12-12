@@ -44,7 +44,7 @@ impl DesktopTools {
         }
     }
 
-    fn bind_globals(
+    fn bind_configured(
         &mut self,
         request: &ExecutionRequest,
         launch: &mut Launch,
@@ -54,7 +54,9 @@ impl DesktopTools {
         {
             return Ok(());
         }
-        let (mut servers, _) = codex::global_mcp_templates(request)?;
+        let requested = super::collect_request_mcp_servers(request)?;
+        let (mut servers, _) = codex::global_mcp_templates(request, &requested);
+        servers.extend(requested);
         servers.retain(|name, server| {
             server["enabled"] != false
                 && !super::codex_mcp::is_managed_server(name)
@@ -123,7 +125,7 @@ pub(crate) async fn bind(
         }
     }
     bind_interactive_tools(request, launch);
-    tools.bind_globals(request, launch)?;
+    tools.bind_configured(request, launch)?;
     Ok(tools)
 }
 

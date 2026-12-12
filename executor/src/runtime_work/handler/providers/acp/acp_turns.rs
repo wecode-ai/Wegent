@@ -370,13 +370,14 @@ impl RuntimeWorkRpcHandler {
         } else {
             Default::default()
         };
-        let scoped_capabilities = scoped_capabilities || personal_full_access;
         trace_stage("open_session");
         let initialize = async {
             let cached = protected_broker.is_none().then(|| lease.take(id)).flatten();
-            let mut session = match cached
-                .filter(|session| !scoped_capabilities && Some(session.session_id()) == session_id)
-            {
+            let mut session = match cached.filter(|session| {
+                !scoped_capabilities
+                    && Some(session.session_id()) == session_id
+                    && session.can_reuse_for(&launch)
+            }) {
                 Some(session) => session,
                 None => AcpSession::launch(&launch, session_id).await?,
             };
