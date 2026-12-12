@@ -156,10 +156,10 @@ struct RuntimeWorkIndex {
     version: u64,
     tasks: IndexedTasks,
     #[serde(skip)]
-    staged_fork_task: Option<String>,
+    staged_task: Option<String>,
     #[cfg(test)]
     #[serde(skip)]
-    staged_fork_waiter: Option<std::sync::mpsc::Sender<()>>,
+    staged_task_waiter: Option<std::sync::mpsc::Sender<()>>,
     #[serde(skip)]
     segment_retention: SegmentRetentionIndex,
     #[serde(skip)]
@@ -1644,9 +1644,9 @@ impl RuntimeWorkStore {
             .index
             .lock()
             .map_err(|_| "Runtime task index lock is unavailable".to_owned())?;
-        // A staged fork can be about to add a workspace reference. Defer
+        // A staged task can be about to add a workspace reference. Defer
         // destructive reclamation until the committed reference index is current.
-        if index.staged_fork_task.is_some() {
+        if index.staged_task.is_some() {
             return Ok(None);
         }
         let mut database = self
@@ -3568,7 +3568,7 @@ impl RuntimeWorkStore {
         drop(write_guard);
     }
 
-    // The durable fork writer stages precisely one task without publishing it.
+    // The durable writer stages precisely one task without publishing it.
     // Mutations of that task must follow the staged write, but other tasks may
     // keep changing and subsequently persist the latest index.
     fn lock_task_mutation(
@@ -3578,11 +3578,11 @@ impl RuntimeWorkStore {
     ) -> Option<(MutexGuard<'_, RuntimeWorkIndex>, Option<MutexGuard<'_, ()>>)> {
         self.refresh_index_from_disk_if_changed();
         let index = self.index.lock().ok()?;
-        let staged = index.staged_fork_task.as_deref() == Some(task_id);
+        let staged = index.staged_task.as_deref() == Some(task_id);
         if staged || (serialize_creation && !index.tasks.contains_key(task_id)) {
             #[cfg(test)]
             if staged {
-                if let Some(waiter) = &index.staged_fork_waiter {
+                if let Some(waiter) = &index.staged_task_waiter {
                     let _ = waiter.send(());
                 }
             }
@@ -4340,6 +4340,7 @@ use role_children::{DeletedRoleAttempt, RoleChildKey};
 mod telemetry;
 
 mod persistence;
+pub(in crate::runtime_work) use persistence::index_commit_is_uncertain;
 pub(crate) use persistence::{atomic_write_file, atomic_write_fork_receipt, sync_parent_directory};
 
 mod archive_references;

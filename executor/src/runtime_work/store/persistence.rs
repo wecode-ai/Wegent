@@ -30,7 +30,7 @@ pub(super) fn uncertain_index_commit(error: io::Error) -> io::Error {
     io::Error::new(error.kind(), IndexCommitUncertain(error))
 }
 
-pub(super) fn index_commit_is_uncertain(error: &io::Error) -> bool {
+pub(in crate::runtime_work) fn index_commit_is_uncertain(error: &io::Error) -> bool {
     error
         .get_ref()
         .is_some_and(|source| source.is::<IndexCommitUncertain>())

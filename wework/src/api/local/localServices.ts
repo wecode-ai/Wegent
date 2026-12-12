@@ -63,6 +63,7 @@ import { createExecutorClientFromApis } from '@/api/executorAccess'
 import { listLocalInstalledPluginsFromDisk } from '@/api/local/codexPlugins'
 import { getAppPreferences } from '@/desktop/appPreferences'
 import {
+  RuntimeTaskForkDispatchUnsupportedError,
   RuntimeTaskForkPreparationError,
   RuntimeTaskForkReplayUnsupportedError,
   type RuntimeWorkListRequestOptions,
@@ -3202,15 +3203,33 @@ export function createRuntimeWorkApiFromIpc(
       return requestWithLocalDevice('runtime.tasks.queue.reorder', data)
     },
     async resolveRuntimeTaskForkTransport() {
+      const keyedMethod = 'runtime.tasks.fork_at_turn_keyed'
+      const replayMethod = 'runtime.tasks.replay_fork_at_turn'
+      const forkRuntimeTaskWithReceipt = async (data: RuntimeTaskForkRequest) => {
+        try {
+          return await this.forkRuntimeTask(data, keyedMethod)
+        } catch (error) {
+          if (
+            error instanceof RuntimeTaskForkPreparationError ||
+            !isUnsupportedForkMethod(error, keyedMethod)
+          )
+            throw error
+          throw new RuntimeTaskForkDispatchUnsupportedError()
+        }
+      }
       return {
         forkRuntimeTask: this.forkRuntimeTask,
-        replayRuntimeTaskFork: async (data: RuntimeTaskForkRequest) => {
+        forkRuntimeTaskWithReceipt,
+        replayRuntimeTaskFork: async (
+          data: RuntimeTaskForkRequest,
+          allowDispatchWithoutReceipt = false
+        ) => {
           let undispatched: RuntimeTaskForkResponse | undefined
           try {
-            const response: RuntimeTaskForkResponse = await requestWithLocalDevice(
-              'runtime.tasks.replay_fork_at_turn',
-              { ...data, taskId: data.source.taskId }
-            )
+            const response: RuntimeTaskForkResponse = await requestWithLocalDevice(replayMethod, {
+              ...data,
+              taskId: data.source.taskId,
+            })
             if (
               response.accepted ||
               data.forkReceiptAckChildId ||
@@ -3222,22 +3241,16 @@ export function createRuntimeWorkApiFromIpc(
             ) {
               return response
             }
-            if (response.code === 'fork_receipt_missing') undispatched = response
-          } catch (error) {
-            // An older executor may have created the child without recording
-            // the operation ID. Retain the saved attempt without dispatching.
-            if (
-              !(error instanceof Error) ||
-              !/^(?:(?:unsupported_method|runtime_rpc_failed): )?Unsupported runtime RPC method: runtime\.tasks\.replay_fork_at_turn$/.test(
-                error.message.trim()
-              )
-            ) {
-              throw error
+            if (response.code === 'fork_receipt_missing') {
+              if (!allowDispatchWithoutReceipt) throw new RuntimeTaskForkReplayUnsupportedError()
+              undispatched = response
             }
+          } catch (error) {
+            if (!isUnsupportedForkMethod(error, replayMethod)) throw error
             throw new RuntimeTaskForkReplayUnsupportedError()
           }
           try {
-            return await this.forkRuntimeTask(data)
+            return await forkRuntimeTaskWithReceipt(data)
           } catch (error) {
             // The exact absent receipt and local preparation failure together
             // prove this saved intent has no native outcome to recover.
@@ -3250,14 +3263,20 @@ export function createRuntimeWorkApiFromIpc(
         supportsTurnReceipts: true,
       }
     },
-    async forkRuntimeTask(data: RuntimeTaskForkRequest): Promise<RuntimeTaskForkResponse> {
-      if (!data.lastTurnId) return requestWithLocalDevice('runtime.tasks.import_fork', data)
+    async forkRuntimeTask(
+      data: RuntimeTaskForkRequest,
+      method:
+        | 'runtime.tasks.fork_at_turn'
+        | 'runtime.tasks.fork_at_turn_keyed' = 'runtime.tasks.fork_at_turn'
+    ): Promise<RuntimeTaskForkResponse> {
+      if (!data.lastTurnId && method === 'runtime.tasks.fork_at_turn')
+        return requestWithLocalDevice('runtime.tasks.import_fork', data)
       if (
         data.forkReceiptAckChildId ||
         data.forkReceiptAckAbandoned ||
         !usesCodexHistory(data.source)
       ) {
-        return requestWithLocalDevice('runtime.tasks.fork_at_turn', {
+        return requestWithLocalDevice(method, {
           ...data,
           taskId: data.source.taskId,
         })
@@ -3286,13 +3305,31 @@ export function createRuntimeWorkApiFromIpc(
           throw error
         }
       }
-      return requestWithLocalDevice('runtime.tasks.fork_at_turn', {
+      return requestWithLocalDevice(method, {
         ...data,
         taskId: data.source.taskId,
         ...(modelConfig ? { modelConfig } : {}),
       })
     },
   }
+}
+
+function isUnsupportedForkMethod(error: unknown, method: string): boolean {
+  if (!(error instanceof Error)) return false
+  if ('retryable' in error && error.retryable === true) return false
+  if (
+    'code' in error &&
+    error.code &&
+    !['unsupported_method', 'runtime_rpc_failed'].includes(String(error.code))
+  )
+    return false
+  const message = `Unsupported runtime RPC method: ${method}`
+  const reported = error.message.trim()
+  return (
+    reported === message ||
+    reported === `unsupported_method: ${message}` ||
+    reported === `runtime_rpc_failed: ${message}`
+  )
 }
 
 function debugLocalRuntimeCreatePayload(

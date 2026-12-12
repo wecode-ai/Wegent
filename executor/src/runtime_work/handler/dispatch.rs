@@ -381,6 +381,15 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.fork_at_turn" => {
                 boxed_rpc(move || async move { self.fork_task_at_turn(payload, false).await })
             }
+            "runtime.tasks.fork_at_turn_keyed" => boxed_rpc(move || async move {
+                if payload.get("forkOperationId").is_none() {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Fork requires an operation ID",
+                    ));
+                }
+                self.fork_task_at_turn(payload, false).await
+            }),
             "runtime.tasks.replay_fork_at_turn" => {
                 boxed_rpc(move || async move { self.fork_task_at_turn(payload, true).await })
             }

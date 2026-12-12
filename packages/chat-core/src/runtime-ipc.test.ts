@@ -257,6 +257,9 @@ describe("createCloudRuntimeIpcClient", () => {
     await expect(
       client.request(method, params, "cloud-device"),
     ).resolves.toEqual(receipt);
+    await expect(
+      client.request("runtime.tasks.fork_at_turn_keyed", params, "cloud-device"),
+    ).resolves.toEqual(receipt);
     for (const requestedId of [
       forkOperationId.toUpperCase(),
       forkOperationId.replaceAll("-", ""),

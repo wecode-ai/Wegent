@@ -67,7 +67,7 @@ import { archiveRuntimeTaskAddresses, findFailedRuntimeTaskArchive } from './run
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { projectRuntimePaneTranscript } from './runtimeTaskLifecycle/projection'
-import { runRuntimeTaskFork } from './runtimeTaskForkOperation'
+import { isLocalPendingForkCloseToken, runRuntimeTaskFork } from './runtimeTaskForkOperation'
 import { runtimeThreadId } from './useWorkbenchRuntimeMessaging'
 
 interface UseWorkbenchRuntimeTasksOptions {
@@ -523,7 +523,9 @@ export function useWorkbenchRuntimeTasks({
         ...requestOptions,
       }
       const runtime = executorClient.runtime
-      const transport = await runtime.resolveRuntimeTaskForkTransport?.(target.deviceId)
+      const transport = isLocalPendingForkCloseToken(options.forkRecoveryToken)
+        ? undefined
+        : await runtime.resolveRuntimeTaskForkTransport?.(target.deviceId)
       const deviceAliases = options.lastTurnId ? getWorkbenchDeviceAliasIndex(state.devices) : null
       const sourceDevice = deviceAliases?.get(source.deviceId)
       const forkDevice =

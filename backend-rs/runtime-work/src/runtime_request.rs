@@ -647,7 +647,9 @@ fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
                 "runtime.tasks.rollback" | "runtime.tasks.compact" => {
                     Some(json!({ "taskReceipt": result }))
                 }
-                "runtime.tasks.fork_at_turn" | "runtime.tasks.replay_fork_at_turn"
+                "runtime.tasks.fork_at_turn"
+                | "runtime.tasks.fork_at_turn_keyed"
+                | "runtime.tasks.replay_fork_at_turn"
                     if matches!(
                         code.as_str(),
                         "fork_receipt_missing"
@@ -1296,13 +1298,18 @@ mod tests {
 
         receipt["code"] = json!("fork_recovery_required");
         receipt["forkRecoveryToken"] = json!("confirmation-token");
-        assert_eq!(
-            runtime_rpc_failure(&receipt, "runtime.tasks.fork_at_turn").details,
-            Some(json!({ "taskReceipt": receipt }))
-        );
+        for method in [
+            "runtime.tasks.fork_at_turn",
+            "runtime.tasks.fork_at_turn_keyed",
+        ] {
+            assert_eq!(
+                runtime_rpc_failure(&receipt, method).details,
+                Some(json!({ "taskReceipt": receipt }))
+            );
+        }
         receipt["forkOperationId"] = Value::Null;
         assert!(
-            runtime_rpc_failure(&receipt, "runtime.tasks.fork_at_turn")
+            runtime_rpc_failure(&receipt, "runtime.tasks.fork_at_turn_keyed")
                 .details
                 .is_none()
         );

@@ -433,9 +433,28 @@ impl RuntimeWorkRpcHandler {
                 {
                     return Ok(result);
                 }
-                let (source, source_thread_id) = handler
-                    .active_fork_source(&payload, requested_thread_id, true)
-                    .await?;
+                let source = handler.task_link_from_payload(&payload, false).await?;
+                let linked_thread_id = runtime_session_id_from_link(&source);
+                if let Err(error) = require_fork_source_thread(
+                    requested_thread_id.as_deref(),
+                    linked_thread_id.as_deref(),
+                ) {
+                    if state.is_none()
+                        && fork_recovery_token(&payload)?.is_none()
+                        && payload["forkRecoveryAbandon"] != true
+                    {
+                        return Ok(fork_operation_failure(
+                            &source,
+                            &receipt,
+                            "fork_not_dispatched",
+                            &error.message,
+                        ));
+                    }
+                    return Err(error);
+                }
+                require_codex_task_action(&source, "Forking at a previous turn")?;
+                let source_thread_id =
+                    require_fork_source_session(requested_thread_id.or(linked_thread_id))?;
                 handler
                     .execute_fork_operation(
                         (source, source_thread_id),
@@ -524,9 +543,8 @@ impl RuntimeWorkRpcHandler {
                 linked_thread_id.as_deref(),
             )?;
         }
-        let source_thread_id = requested_thread_id
-            .or(linked_thread_id)
-            .ok_or_else(|| AppIpcError::new("bad_request", "source task session is not ready"))?;
+        let source_thread_id =
+            require_fork_source_session(requested_thread_id.or(linked_thread_id))?;
         Ok((source, source_thread_id))
     }
 
@@ -577,12 +595,18 @@ impl RuntimeWorkRpcHandler {
         if requested_thread_id.is_none() && saved_parent.is_some() {
             self.require_device_task_address(source_id, saved_parent)?;
         }
-        // Terminal replay only needs the source address for the response.
-        // An archived, removed or rekeyed source cannot require native discovery.
+        // Terminal replay only needs the original source address for the response.
+        // A rebound source may now refer to a different native conversation.
+        let expected_parent = requested_thread_id.or(saved_parent);
         let addressed_source = self
             .store
             .get_task_summary(source_id)
-            .or_else(|| self.local_task_by_thread_id(source_id));
+            .or_else(|| self.local_task_by_thread_id(source_id))
+            .filter(|source| {
+                expected_parent.is_none_or(|parent| {
+                    runtime_session_id_from_link(source).as_deref() == Some(parent)
+                })
+            });
         if matches!(state, Some(ForkReceiptState::Child { .. }))
             && addressed_source
                 .as_ref()
@@ -604,7 +628,7 @@ impl RuntimeWorkRpcHandler {
             });
         require_codex_task_action(&source, "Forking at a previous turn")?;
         require_fork_source_thread(
-            requested_thread_id.or(saved_parent),
+            expected_parent,
             runtime_session_id_from_link(&source).as_deref(),
         )?;
         match state {
@@ -2084,8 +2108,14 @@ impl RuntimeWorkRpcHandler {
                 self.retain_runtime_model_config(&local_task_id, &request.model_config);
                 self.project_runtime_link_status(&link);
             } else {
+                let link = self.store.try_admit_task(link).map_err(|error| {
+                    AppIpcError::new(
+                        "runtime_task_save_failed",
+                        format!("Could not save runtime task: {error}"),
+                    )
+                })?;
                 self.retain_runtime_model_config(&local_task_id, &request.model_config);
-                self.upsert_local_task(link);
+                self.project_runtime_link_status(&link);
             }
         }
         self.schedule_worktree_prune();
@@ -5446,6 +5476,10 @@ fn require_fork_source_thread(
         ));
     }
     Ok(())
+}
+
+fn require_fork_source_session(thread_id: Option<String>) -> Result<String, AppIpcError> {
+    thread_id.ok_or_else(|| AppIpcError::new("bad_request", "source task session is not ready"))
 }
 
 fn fork_recovery_response(

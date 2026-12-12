@@ -1,7 +1,10 @@
 import { useCallback, useState, useSyncExternalStore } from 'react'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { TransientNotice } from '@/components/common/TransientNotice'
-import { isLocalPendingForkRepairToken } from '@/features/workbench/runtimeTaskForkOperation'
+import {
+  isLocalPendingForkCloseToken,
+  isLocalPendingForkRepairToken,
+} from '@/features/workbench/runtimeTaskForkOperation'
 import { useRuntimeTaskForkRecoveryStore } from '@/features/workbench/runtimeTaskForkRecoveryStore'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { RuntimeTaskForkRecoveryError } from '@/features/workbench/useWorkbenchRuntimeTasks'
@@ -72,7 +75,13 @@ export function useRuntimeTaskTurnFork({
               : 'workbench.task_fork_recovery_description'
           )}
           {abandon && (
-            <span className="mt-2 block">{t('workbench.task_fork_recovery_unavailable')}</span>
+            <span className="mt-2 block">
+              {t(
+                isLocalPendingForkCloseToken(recovery.request.forkRecoveryToken)
+                  ? 'workbench.task_fork_recovery_legacy'
+                  : 'workbench.task_fork_recovery_unavailable'
+              )}
+            </span>
           )}
         </>
       }

@@ -12,12 +12,12 @@ impl std::fmt::Display for ForkIdentityConflict {
 impl std::error::Error for ForkIdentityConflict {}
 
 // The writer lock outlives this reservation, including write errors and unwinds.
-struct StagedForkTask<'a>(&'a RuntimeWorkStore);
+struct StagedTaskWrite<'a>(&'a RuntimeWorkStore);
 
-impl Drop for StagedForkTask<'_> {
+impl Drop for StagedTaskWrite<'_> {
     fn drop(&mut self) {
         if let Ok(mut index) = self.0.index.lock() {
-            index.staged_fork_task = None;
+            index.staged_task = None;
         }
         if let Ok(mut file) = self.0.index_file.lock() {
             file.staged_signature = None;
@@ -27,6 +27,11 @@ impl Drop for StagedForkTask<'_> {
             }
         }
     }
+}
+
+enum LegacyTaskWrite {
+    Fork,
+    Admission,
 }
 
 fn same_fork(current: &RuntimeTaskLink, link: &RuntimeTaskLink) -> bool {
@@ -479,11 +484,11 @@ impl RuntimeWorkStore {
             .then(|| serialize_index_with_task_overlay(&mut index, None, Some(&id)))
             .transpose()?;
         let revision = index.tasks.revision();
-        index.staged_fork_task = Some(id.clone());
+        index.staged_task = Some(id.clone());
         drop(index);
-        let _staged = StagedForkTask(self);
+        let _staged = StagedTaskWrite(self);
         if let Some(payload) = &payload {
-            self.write_staged_fork_payload(payload, sync_parent)?;
+            self.write_staged_task_payload(payload, sync_parent)?;
             let staged_signature = self
                 .index_file
                 .lock()
@@ -600,7 +605,7 @@ impl RuntimeWorkStore {
     ) -> io::Result<RuntimeTaskLink> {
         if self.sqlite.is_none() {
             return self.try_insert_legacy_fork_task(link, |payload| {
-                self.write_staged_fork_payload(payload, persistence::sync_parent_directory)
+                self.write_staged_task_payload(payload, persistence::sync_parent_directory)
             });
         }
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
@@ -629,32 +634,75 @@ impl RuntimeWorkStore {
         Ok(link)
     }
 
+    /// Persist the task row before accepting or scheduling a new turn.
+    pub(in crate::runtime_work) fn try_admit_task(
+        &self,
+        link: RuntimeTaskLink,
+    ) -> io::Result<RuntimeTaskLink> {
+        if self.sqlite.is_some() {
+            return self.try_upsert_task(link);
+        }
+        self.try_write_legacy_task(link, LegacyTaskWrite::Admission, |payload| {
+            self.write_staged_task_payload(payload, persistence::sync_parent_directory)
+        })
+    }
+
     fn try_insert_legacy_fork_task(
         &self,
+        link: RuntimeTaskLink,
+        write: impl FnOnce(&[u8]) -> io::Result<()>,
+    ) -> io::Result<RuntimeTaskLink> {
+        self.try_write_legacy_task(link, LegacyTaskWrite::Fork, write)
+    }
+
+    fn try_write_legacy_task(
+        &self,
         mut link: RuntimeTaskLink,
+        mode: LegacyTaskWrite,
         write: impl FnOnce(&[u8]) -> io::Result<()>,
     ) -> io::Result<RuntimeTaskLink> {
         let poisoned = || io::Error::other("Runtime index lock is poisoned");
         let write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
         let file_guard = self.lock_legacy_index_file()?;
         self.refresh_index_with_write_lock(true);
-        let (payload, new_task, staged_task_revision) = {
+        let (payload, insert, staged_task_revision) = {
             let mut index = self.index.lock().map_err(|_| poisoned())?;
             if self.persistence_unavailable {
                 return Err(io::Error::other("Runtime work persistence is unavailable"));
             }
-            let new_task = resolve_fork_task(&index, &mut link)?;
+            let insert = match mode {
+                LegacyTaskWrite::Fork => resolve_fork_task(&index, &mut link)?,
+                LegacyTaskWrite::Admission => true,
+            };
             index.advance_task_revision(&mut link);
-            // Only the fork row is staged. Other records use cached encoding
-            // and readers keep seeing the committed row and its derived indexes.
-            let payload = serialize_index_with_staged_task(&mut index, Some(&link))?;
-            index.staged_fork_task = Some(link.local_task_id.clone());
-            (payload, new_task, index.tasks.revision())
+            // Preview removal of the matching role tombstone on admission.
+            // The live index keeps it until the staged task is published.
+            let role_tombstone = (matches!(mode, LegacyTaskWrite::Admission)
+                && link.status != "archived"
+                && index.matches_deleted_role_attempt(&link))
+            .then(|| index.deleted_role_attempts.remove(&link.local_task_id))
+            .flatten();
+            // Other rows use cached encoding. Readers retain the committed
+            // row and derived indexes while the staged write syncs.
+            let payload = serialize_index_with_staged_task(&mut index, Some(&link));
+            if let Some(role_tombstone) = role_tombstone {
+                index
+                    .deleted_role_attempts
+                    .insert(link.local_task_id.clone(), role_tombstone);
+            }
+            let payload = payload?;
+            index.staged_task = Some(link.local_task_id.clone());
+            (payload, insert, index.tasks.revision())
         };
-        let staged = StagedForkTask(self);
+        let staged = StagedTaskWrite(self);
         let uncertain = match write(&payload) {
             Ok(()) => None,
-            Err(error) if persistence::index_commit_is_uncertain(&error) => Some(error),
+            Err(error)
+                if matches!(mode, LegacyTaskWrite::Fork)
+                    && persistence::index_commit_is_uncertain(&error) =>
+            {
+                Some(error)
+            }
             Err(error) => return Err(error),
         };
         let file = self
@@ -687,7 +735,7 @@ impl RuntimeWorkStore {
             .lock()
             .map_err(|_| persistence::uncertain_index_commit(poisoned()))?;
         let matches_snapshot = index.tasks.revision() == staged_task_revision;
-        if new_task {
+        if insert {
             index.insert_task(link.clone());
         } else {
             index.replace_task(link.clone());
@@ -725,14 +773,14 @@ impl RuntimeWorkStore {
         if let Some(error) = uncertain {
             return Err(error);
         }
-        if new_task {
+        if insert {
             self.enqueue_stand_in(super::super::stand_in_telemetry::snapshot(&link));
             self.flush_stand_in();
         }
         Ok(link)
     }
 
-    fn write_staged_fork_payload(
+    fn write_staged_task_payload(
         &self,
         payload: &[u8],
         sync_parent: impl FnOnce(&Path) -> io::Result<()>,
@@ -965,7 +1013,7 @@ mod tests {
             ))
             .unwrap();
         let (waiting, observed) = std::sync::mpsc::channel();
-        store.index.lock().unwrap().staged_fork_waiter = Some(waiting);
+        store.index.lock().unwrap().staged_task_waiter = Some(waiting);
 
         std::thread::scope(|scope| {
             store
@@ -1040,7 +1088,7 @@ mod tests {
         std::thread::scope(|scope| {
             store
                 .try_insert_legacy_fork_task(fork.clone(), |payload| {
-                    store.write_staged_fork_payload(payload, |parent| {
+                    store.write_staged_task_payload(payload, |parent| {
                         // The real rename has happened, but the directory
                         // sync and in-memory publication have not.
                         assert_eq!(fs::read(&path).unwrap(), payload);
@@ -1108,7 +1156,7 @@ mod tests {
         std::thread::scope(|scope| {
             store
                 .try_insert_legacy_fork_task(fork.clone(), |payload| {
-                    store.write_staged_fork_payload(payload, |parent| {
+                    store.write_staged_task_payload(payload, |parent| {
                         // Probe the actual sibling lock via a separate file
                         // handle while the first fork has been renamed.
                         let lock_path = persistence::index_writer_path(&path).unwrap();
@@ -1124,6 +1172,12 @@ mod tests {
                         );
                         scope.spawn(move || {
                             started.send(()).unwrap();
+                            peer.try_admit_task(RuntimeTaskLink::new_pending(
+                                "ordinary".into(),
+                                "/workspace".into(),
+                                "Ordinary task".into(),
+                            ))
+                            .unwrap();
                             peer.try_insert_fork_task(peer_fork).unwrap();
                         });
                         observed.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1137,6 +1191,10 @@ mod tests {
         assert_eq!(reopened.get_task("fork").unwrap().parent, fork.parent);
         assert_eq!(reopened.get_task("peer-fork").unwrap().parent, fork.parent);
         assert!(reopened.get_task("source").is_some());
+        assert_eq!(
+            reopened.get_task("ordinary").unwrap().title,
+            "Ordinary task"
+        );
     }
 
     #[test]
@@ -1185,7 +1243,7 @@ mod tests {
                     visible
                         .recv_timeout(std::time::Duration::from_secs(5))
                         .unwrap();
-                    store.write_staged_fork_payload(payload, |_| {
+                    store.write_staged_task_payload(payload, |_| {
                         Err(io::Error::other("Unconfirmed parent directory sync"))
                     })
                 })
@@ -1215,7 +1273,7 @@ mod tests {
         let store = RuntimeWorkStore::new(path.clone());
         let failure = store
             .try_insert_legacy_fork_task(fork_link(), |payload| {
-                store.write_staged_fork_payload(payload, |_| {
+                store.write_staged_task_payload(payload, |_| {
                     Err(io::Error::other("Unconfirmed parent directory sync"))
                 })
             })

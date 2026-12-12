@@ -897,6 +897,7 @@
     "task_fork_repair_description": "The local fork recovery record is damaged. Retrying will preserve the damaged record. Cancel and check the conversation list and Settings → Archived → Archived tasks. If you cannot confirm in the original Codex instance that no new task was created, leave this prompt cancelled.",
     "task_fork_recovery_confirm": "No task was created. Retry",
     "task_fork_recovery_unavailable": "The original reply is unavailable for forking.",
+    "task_fork_recovery_legacy": "This attempt cannot be recovered automatically. Closing it will allow a separate new fork.",
     "task_fork_recovery_abandon": "No task was created. Close attempt",
     "task_fork_recovery_closed": "Fork attempt closed",
     "task_fork_setup_failed": "The task was copied, but setup could not finish. Reopen the copied task to continue.",

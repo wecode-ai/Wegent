@@ -360,6 +360,7 @@ export function createWorkbenchSession(
       if (!observers)
         queueMicrotask(() => {
           if (observerVersion !== version || observers) return
+          forkAcknowledgements.suspend()
           routeNavigation.stop()
           diagnostics.suspend()
           notifications.release()

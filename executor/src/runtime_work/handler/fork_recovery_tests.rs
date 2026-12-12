@@ -111,3 +111,78 @@ async fn fork_acknowledgement_retries_failed_retirement() {
     assert!(!receipt.path.exists());
     receipt.acknowledge(store, "child").await.unwrap();
 }
+
+#[test]
+fn visible_finished_journal_requires_a_directory_sync_before_finalization() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("entry.json");
+    let mut deletion = ArchivedForkDeletion::from_link(
+        &RuntimeTaskLink {
+            local_task_id: "child".into(),
+            parent: Some(json!({"threadId": "parent"})),
+            ..Default::default()
+        },
+        "child",
+    );
+    deletion.finished = true;
+    write_archived_fork_deletion(&path, &deletion).unwrap();
+    let contents = fs::read(&path).unwrap();
+    let error = write_archived_fork_deletion_with(&path, &deletion, |observed| {
+        assert_eq!(observed, path);
+        Err(storage_error("sync journal", "unavailable"))
+    })
+    .unwrap_err();
+    assert_eq!(error.code, ARCHIVED_FORK_DELETION_UNCERTAIN);
+    assert!(error.message.contains("sync journal"));
+    assert_eq!(fs::read(&path).unwrap(), contents);
+    write_archived_fork_deletion(&path, &deletion).unwrap();
+}
+
+#[test]
+fn cancelled_archive_journal_survives_a_tombstone_writer_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let index = root.path().join("index.json");
+    let store = RuntimeWorkStore::new(index.clone());
+    let operation = uuid::Uuid::new_v4();
+    let link = store
+        .try_insert_fork_task(RuntimeTaskLink {
+            local_task_id: "child".into(),
+            thread_id: Some("child".into()),
+            runtime: "codex".into(),
+            status: "archived".into(),
+            parent: Some(json!({
+                "forkOperationId": operation,
+                "threadId": "parent",
+                "lastTurnId": "turn",
+            })),
+            ..Default::default()
+        })
+        .unwrap();
+    store.mark_deleted_archived_link(&link).unwrap();
+    let identity = ArchivedForkDeletion::from_link(&link, "child");
+    let journal = archived_fork_deletion_path(&store, operation);
+    record_pending_archived_fork_deletion(&store, operation, identity).unwrap();
+
+    let lock = index.with_file_name("index.json.writer.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    assert!(rollback_archived_fork_deletion(&store, operation, &link, "child").is_err());
+    assert!(store.is_deleted_archived_task_id("child"));
+    let reopened = RuntimeWorkStore::new(index);
+    let saved = read_matching_archived_fork_deletion(
+        &journal,
+        &ArchivedForkDeletion::from_link(&link, "child"),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(saved.cancelled);
+    assert!(!saved.finished);
+    fs::remove_dir(&lock).unwrap();
+    rollback_archived_fork_deletion(&reopened, operation, &link, "child").unwrap();
+    assert!(!journal.exists());
+    assert!(!reopened.is_deleted_archived_task_id("child"));
+    assert!(reopened
+        .current_archived_fork_cleanup_target(&link, true)
+        .unwrap()
+        .is_some());
+}

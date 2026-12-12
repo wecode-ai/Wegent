@@ -378,6 +378,7 @@ function readRejectedTaskReceipt(
   const { code, message, details } = ack.error;
   const turnFork =
     method === "runtime.tasks.fork_at_turn" ||
+    method === "runtime.tasks.fork_at_turn_keyed" ||
     method === "runtime.tasks.replay_fork_at_turn";
   const receipt =
     method === "runtime.tasks.guidance" && code === "no_active_turn"

@@ -107,6 +107,14 @@ export class RuntimeTaskForkReplayUnsupportedError extends Error {
   }
 }
 
+/** The executor definitively rejected the receipt-required dispatch method. */
+export class RuntimeTaskForkDispatchUnsupportedError extends Error {
+  constructor() {
+    super('The executor does not support receipt-required fork dispatch')
+    this.name = 'RuntimeTaskForkDispatchUnsupportedError'
+  }
+}
+
 export interface RuntimeWorkListRequestOptions extends Pick<HttpRequestOptions, 'signal'> {
   preferCached?: boolean
   /** Read unresolved interactions across project/sidebar visibility filters. */

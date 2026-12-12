@@ -61,8 +61,10 @@ import { emptyPluginComponents } from '@/features/plugins/slimPluginComponents'
 import {
   WorkspaceTabActivityContext,
   WorkspaceTabsContext,
+  WorkspaceTabsSessionContext,
   type WorkspaceTabsContextValue,
 } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
 import i18n from '@/i18n'
 import {
   qualifyLocalRuntimeSource,
@@ -147,6 +149,7 @@ import { createRuntimeUserMessage } from './runtimeUserMessage'
 import { useWorkbench } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
+import { workbenchOwnershipKey } from './workbenchOwnership'
 import { findRuntimeTask, readLastProjectId, writeLastProjectId } from './workbenchRuntimeHelpers'
 
 const localExecutorMocks = vi.hoisted(() => ({
@@ -491,7 +494,11 @@ function createLocalImageAttachment(overrides: Partial<Attachment> = {}): Attach
 function keyedForkTransport(
   forkRuntimeTask: RuntimeTaskForkTransport['forkRuntimeTask']
 ): RuntimeTaskForkTransport {
-  return { forkRuntimeTask, supportsTurnReceipts: true }
+  return {
+    forkRuntimeTask,
+    forkRuntimeTaskWithReceipt: forkRuntimeTask,
+    supportsTurnReceipts: true,
+  }
 }
 
 function createRuntimeWorkApiMock(overrides: Record<string, unknown> = {}) {
@@ -4121,7 +4128,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         }
       }
       if (
-        method === 'runtime.tasks.fork_at_turn' &&
+        method === 'runtime.tasks.fork_at_turn_keyed' &&
         !operation.forkReceiptAckChildId &&
         loseReply
       ) {
@@ -4144,7 +4151,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const nativeForks = () =>
       requestExecutor.mock.calls.filter(
         ([method, operation]) =>
-          method === 'runtime.tasks.fork_at_turn' && !operation.forkReceiptAckChildId
+          method === 'runtime.tasks.fork_at_turn_keyed' && !operation.forkReceiptAckChildId
       )
     await expect(
       runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
@@ -4233,7 +4240,7 @@ describe('WorkbenchProvider runtime tasks', () => {
         }
       }
       if (
-        method === 'runtime.tasks.fork_at_turn' &&
+        method === 'runtime.tasks.fork_at_turn_keyed' &&
         !operation.forkReceiptAckChildId &&
         loseRequest
       ) {
@@ -4257,7 +4264,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     })
     const forkCalls = () =>
       requestExecutor.mock.calls.filter(([method]) =>
-        ['runtime.tasks.fork_at_turn', 'runtime.tasks.replay_fork_at_turn'].includes(method)
+        ['runtime.tasks.fork_at_turn_keyed', 'runtime.tasks.replay_fork_at_turn'].includes(method)
       )
 
     await expect(
@@ -4279,7 +4286,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     await runRuntimeTaskFork('fork-missing-receipt', changed, transport, consume)
     const [method, replacement] = forkCalls()[2]!
-    expect(method).toBe('runtime.tasks.fork_at_turn')
+    expect(method).toBe('runtime.tasks.fork_at_turn_keyed')
     expect(replacement.modelSelection).toEqual(changed.modelSelection)
     expect(replacement.forkOperationId).not.toEqual(original.forkOperationId)
     await waitFor(() =>
@@ -4329,7 +4336,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const original = send.mock.calls[0]![0]
     expect(send).toHaveBeenCalledTimes(1)
     expect(replay).toHaveBeenCalledTimes(2)
-    expect(replay).toHaveBeenNthCalledWith(1, original)
+    expect(replay).toHaveBeenNthCalledWith(1, original, false)
     expect(replay.mock.calls[1]![0]).toMatchObject({ ...original, forkReceiptAckChildId: 'child' })
     await waitFor(() =>
       expect(
@@ -4404,7 +4411,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       await runRuntimeTaskFork('fork-alias-race', canonical, transport, consume, routing)
       expect(send).toHaveBeenCalledOnce()
       const submitted = send.mock.calls[0]![0]
-      expect(replay).toHaveBeenNthCalledWith(1, submitted)
+      expect(replay).toHaveBeenNthCalledWith(1, submitted, false)
       expect(replay.mock.calls[1]![0]).toMatchObject({
         ...submitted,
         forkReceiptAckChildId: 'child',
@@ -4418,48 +4425,203 @@ describe('WorkbenchProvider runtime tasks', () => {
     }
   })
 
-  test('keeps an ambiguous fork pending after an executor without replay support upgrades', async () => {
+  test('closes an ambiguous fork without redispatch after an older executor upgrades before its first replay', async () => {
     vi.stubGlobal('crypto', webcrypto)
+    const runtimeWork = createRuntimeWork()
+    runtimeWork.projects[0]!.deviceWorkspaces[0]!.tasks[0]!.runtime = 'codex'
+    const keyed = 'runtime.tasks.fork_at_turn_keyed'
+    const legacy = 'runtime.tasks.fork_at_turn'
+    const replay = 'runtime.tasks.replay_fork_at_turn'
+    let upgraded = false
+    const requestExecutor = vi.fn().mockImplementation(async (method, operation) => {
+      if (!upgraded && method === keyed) throw new Error(`Unsupported runtime RPC method: ${keyed}`)
+      if (!upgraded && method === legacy) throw new Error('Lost reply')
+      if (upgraded && method === replay && !operation.forkReceiptAckChildId)
+        return {
+          accepted: false,
+          code: 'fork_receipt_missing',
+          forkOperationId: operation.forkOperationId,
+        }
+      if (upgraded && (method === keyed || method === replay))
+        return {
+          accepted: true,
+          source: operation.source,
+          target: { ...operation.target, taskId: 'runtime-fork' },
+          runtime: 'codex',
+          forkOperationId: operation.forkOperationId,
+        }
+      throw new Error(`Unexpected request to ${method}`)
+    })
+    const api = createRuntimeWorkApiFromIpc(requestExecutor, async () => 'device-1', {
+      transportLabel: 'Cloud',
+      user: { id: 1, user_name: 'alice', email: 'alice@example.test' },
+    })
+    let offline = false
+    const resolveRuntimeTaskForkTransport = vi.fn(async () => {
+      if (offline) throw new Error('Executor is offline')
+      return api.resolveRuntimeTaskForkTransport()
+    })
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi.fn().mockResolvedValue(runtimeWork),
+      resolveRuntimeTaskForkTransport,
+    })
+    const onForkSettled = vi.fn()
+    renderWorkbench(
+      <RuntimeTaskForkProbe onForkSettled={onForkSettled} turnFork />,
+      createWorkbenchServices({ runtimeWorkApi })
+    )
+
+    await userEvent.click(await screen.findByTestId('open-fork-source'))
+    const action = screen.getByTestId('fork-current-runtime-task-action')
+    await userEvent.click(action)
+    await waitFor(() => expect(onForkSettled).toHaveBeenCalledWith(false))
+    expect(requestExecutor.mock.calls.map(([method]) => method)).toEqual([keyed, legacy])
+    const original = requestExecutor.mock.calls[1]![1]
+    expect(original.forkOperationId).toEqual(expect.any(String))
+
+    // The transport now returns a valid missing receipt before it ever saw a replay.
+    upgraded = true
+    await userEvent.click(action)
+    const dialog = await screen.findByTestId('fork-recovery-dialog')
+    expect(dialog).toHaveTextContent(i18n.t('workbench.task_fork_recovery_legacy'))
+    expect(dialog).toHaveTextContent(i18n.t('workbench.task_fork_recovery_description'))
+    expect(requestExecutor.mock.calls.map(([method]) => method)).toEqual([keyed, legacy, replay])
+    expect(requestExecutor.mock.calls[2]![1]).toEqual(
+      expect.objectContaining({
+        forkOperationId: original.forkOperationId,
+        source: original.source,
+        target: original.target,
+        lastTurnId: original.lastTurnId,
+        modelSelection: original.modelSelection,
+      })
+    )
+    expect(requestExecutor.mock.calls[2]![1]).not.toHaveProperty('modelConfig')
+    await userEvent.click(screen.getByTestId('fork-recovery-cancel'))
+    expect(screen.queryByTestId('fork-recovery-dialog')).not.toBeInTheDocument()
+    expect(requestExecutor).toHaveBeenCalledTimes(3)
+
+    await userEvent.click(action)
+    await screen.findByTestId('fork-recovery-dialog')
+    expect(requestExecutor).toHaveBeenCalledTimes(3)
+    offline = true
+    await userEvent.click(screen.getByTestId('fork-recovery-confirm'))
+    expect(await screen.findByTestId('transient-notice')).toHaveTextContent(
+      i18n.t('workbench.task_fork_recovery_closed')
+    )
+    expect(resolveRuntimeTaskForkTransport).toHaveBeenCalledTimes(3)
+    expect(requestExecutor).toHaveBeenCalledTimes(3)
+    expect(screen.queryByTestId('fork-recovery-dialog')).not.toBeInTheDocument()
+    expect(
+      Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+    ).toHaveLength(0)
+
+    offline = false
+    await userEvent.click(action)
+    await waitFor(() => expect(requestExecutor).toHaveBeenCalledTimes(5))
+    expect(requestExecutor.mock.calls[3]![0]).toBe(keyed)
+    expect(requestExecutor.mock.calls[3]![1].forkOperationId).not.toBe(original.forkOperationId)
+    expect(requestExecutor.mock.calls[4]).toEqual([
+      replay,
+      expect.objectContaining({
+        forkOperationId: requestExecutor.mock.calls[3]![1].forkOperationId,
+        forkReceiptAckChildId: 'runtime-fork',
+      }),
+      'device-1',
+    ])
+  })
+
+  test('suspends saved fork acknowledgements when the last observer leaves a held tab', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const user = { id: 1, user_name: 'alice', email: 'a@b.c' }
+    const options = {
+      pathname: '/',
+      search: '',
+      storageScope: 'fork-ack-held-tab',
+      labels: { task: 'Task', board: 'Board', agent: 'Agent', auxiliary: '', auxiliaryRoutes: {} },
+    }
+    const tabs = createWorkspaceTabsSession(options)
+    const releaseTabs = tabs.observe(options).subscribe(() => {})
+    const tabId = tabs.getSessionSnapshot().state.activeTabId
+    const tickets = new Map<string, string>()
+    const drained = deferred<void>()
+    const storage = [
+      vi
+        .spyOn(forkAckStorage, 'writeForkAckTicket')
+        .mockImplementation(async (_owner, key, raw) => {
+          tickets.set(key, raw)
+          return true
+        }),
+      vi.spyOn(forkAckStorage, 'readForkAckTicket').mockImplementation(async (_owner, key) => {
+        return tickets.get(key) ?? null
+      }),
+      vi.spyOn(forkAckStorage, 'removeForkAckTicket').mockImplementation(async (_owner, key) => {
+        tickets.delete(key)
+      }),
+      vi.spyOn(forkAckStorage, 'listForkAckTickets').mockImplementation(async function* () {
+        yield* tickets.keys()
+        drained.resolve()
+      }),
+    ]
     const request: RuntimeTaskForkRequest = {
-      source: { deviceId: 'device-1', taskId: 'source' },
+      source: { deviceId: 'device-1', taskId: 'source', threadId: 'native-source' },
       target: { deviceId: 'device-1', workspacePath: '/workspace/project-alpha' },
       lastTurnId: 'completed-turn',
     }
-    let upgraded = false
-    const requestExecutor = vi.fn().mockImplementation(async (method, operation) => {
-      if (method === 'runtime.tasks.replay_fork_at_turn') {
-        if (upgraded)
-          return {
-            accepted: false,
-            code: 'fork_receipt_missing',
-            forkOperationId: operation.forkOperationId,
-          }
-        throw new Error('Unsupported runtime RPC method: runtime.tasks.replay_fork_at_turn')
-      }
-      throw new Error('Lost reply')
+    const result = (operation: RuntimeTaskForkRequest, accepted: boolean) => ({
+      accepted,
+      source: operation.source,
+      target: { ...operation.target, taskId: 'child' },
+      runtime: 'codex' as const,
+      forkOperationId: operation.forkOperationId,
     })
-    const api = createRuntimeWorkApiFromIpc(requestExecutor, async () => 'device-1')
-    const transport = await api.resolveRuntimeTaskForkTransport()
-    const consume = vi.fn(async () => {})
-
-    await expect(runRuntimeTaskFork('fork-legacy', request, transport, consume)).rejects.toThrow(
-      'Lost reply'
-    )
-    await expect(
-      runRuntimeTaskFork('fork-legacy', request, transport, consume)
-    ).rejects.toMatchObject({ code: 'fork_replay_unsupported' })
-    upgraded = true
-    const updatedApi = createRuntimeWorkApiFromIpc(requestExecutor, async () => 'device-1')
-    const updatedTransport = await updatedApi.resolveRuntimeTaskForkTransport()
-    await expect(
-      runRuntimeTaskFork('fork-legacy', request, updatedTransport, consume)
-    ).rejects.toMatchObject({ code: 'fork_replay_unsupported' })
-    expect(requestExecutor.mock.calls.map(([method]) => method)).toEqual([
-      'runtime.tasks.fork_at_turn',
-      'runtime.tasks.replay_fork_at_turn',
-    ])
-    expect(requestExecutor.mock.calls[1]![1]).toEqual(requestExecutor.mock.calls[0]![1])
-    expect(consume).not.toHaveBeenCalled()
+    const send = vi.fn(async (operation: RuntimeTaskForkRequest) => result(operation, true))
+    const transport = keyedForkTransport(send)
+    const resolving = deferred<void>()
+    const resolveTransport = deferred<RuntimeTaskForkTransport>()
+    const services = createWorkbenchServices({
+      runtimeWorkApi: createRuntimeWorkApiMock({
+        resolveRuntimeTaskForkTransport: vi.fn(() => {
+          resolving.resolve()
+          return resolveTransport.promise
+        }),
+      }),
+    })
+    let view: ReturnType<typeof render> | undefined
+    try {
+      await runRuntimeTaskFork(
+        workbenchOwnershipKey(DISCONNECTED_STATE, user),
+        request,
+        keyedForkTransport(async operation => result(operation, !operation.forkReceiptAckChildId)),
+        async () => {}
+      )
+      expect(tickets.size).toBe(1)
+      view = render(
+        <WorkspaceTabsSessionContext.Provider value={tabs}>
+          <WorkbenchProvider services={services} user={user} workspaceTabId={tabId}>
+            <BootstrapProbe />
+          </WorkbenchProvider>
+        </WorkspaceTabsSessionContext.Provider>
+      )
+      await act(async () => {
+        await resolving.promise
+      })
+      view.unmount()
+      await act(async () => {
+        resolveTransport.resolve(transport)
+        await drained.promise
+      })
+      expect(tabs.getSessionSnapshot()).toMatchObject({
+        active: true,
+        state: { activeTabId: tabId },
+      })
+      expect(send).not.toHaveBeenCalled()
+      expect(tickets.size).toBe(1)
+    } finally {
+      view?.unmount()
+      resolveTransport.resolve(transport)
+      releaseTabs()
+      storage.forEach(mock => mock.mockRestore())
+    }
   })
 
   test('drains saved acknowledgements when discovery proves their routes', async () => {
@@ -4639,6 +4801,103 @@ describe('WorkbenchProvider runtime tasks', () => {
       await waitFor(() => expect(tickets.size).toBe(0))
     } finally {
       warn.mockRestore()
+      storage.forEach(spy => spy.mockRestore())
+    }
+  })
+
+  test('retires an observed fork when the standalone acknowledgement write rejects', async () => {
+    vi.stubGlobal('crypto', webcrypto)
+    const owner = 'fork-ack-write-failure'
+    const tickets = new Map<string, string>()
+    const failedAck = deferred<void>()
+    const storage = [
+      vi
+        .spyOn(forkAckStorage, 'writeForkAckTicket')
+        .mockResolvedValue(false)
+        .mockImplementationOnce(async (_owner, key, raw) => {
+          // The storage can report failure after the replacement becomes visible.
+          tickets.set(key, raw)
+          throw new Error('Ticket durability is uncertain')
+        }),
+      vi.spyOn(forkAckStorage, 'readForkAckTicket').mockImplementation(async (_owner, key) => {
+        return tickets.get(key) ?? null
+      }),
+      vi.spyOn(forkAckStorage, 'listForkAckTickets').mockImplementation(async function* () {
+        yield* tickets.keys()
+      }),
+      vi.spyOn(forkAckStorage, 'removeForkAckTicket').mockImplementation(async (_owner, key) => {
+        tickets.delete(key)
+      }),
+      vi.spyOn(console, 'warn').mockImplementation(message => {
+        if (message === '[Wework] Could not acknowledge accepted fork receipt') failedAck.resolve()
+      }),
+    ]
+    const device = {
+      id: 1,
+      device_id: 'device-1',
+      name: 'Executor',
+      status: 'online',
+    } as DeviceInfo
+    const request: RuntimeTaskForkRequest = {
+      source: { deviceId: device.device_id, taskId: 'source', threadId: 'native-source' },
+      target: { deviceId: device.device_id, workspacePath: '/workspace/project-alpha' },
+      lastTurnId: 'completed-turn',
+    }
+    const accepted = async (operation: RuntimeTaskForkRequest) => ({
+      accepted: true,
+      source: operation.source,
+      target: { ...operation.target, taskId: `child-${operation.forkOperationId}` },
+      runtime: 'codex' as const,
+      forkOperationId: operation.forkOperationId,
+    })
+    const pendingRecords = () =>
+      Object.keys(localStorage).filter(key => key.startsWith('wework.runtime-fork.pending.'))
+    let recordAtAck: string | null | undefined
+    const send = vi.fn(accepted)
+    const replay = vi.fn(accepted).mockImplementationOnce(async () => {
+      recordAtAck = localStorage.getItem(pendingRecords()[0]!)
+      throw new Error('ACK response was lost')
+    })
+    const transport = {
+      forkRuntimeTask: send,
+      replayRuntimeTaskFork: replay,
+      supportsTurnReceipts: true,
+    }
+    const consume = vi.fn(async () => {})
+    const drain = createForkAcknowledgementDrain(owner)
+
+    try {
+      await runRuntimeTaskFork(owner, request, transport, consume)
+      const originalId = send.mock.calls[0]![0].forkOperationId
+      const childId = `child-${originalId}`
+      expect(consume).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ forkOperationId: originalId }),
+        expect.objectContaining({ target: expect.objectContaining({ taskId: childId }) })
+      )
+      expect(JSON.parse(recordAtAck!)).toMatchObject({
+        pending: null,
+        acknowledgements: [{ operationId: originalId, childId }],
+      })
+      await failedAck.promise
+      drain.observe([device], { resolveRuntimeTaskForkTransport: async () => transport }, true)
+      await waitFor(() => expect(tickets.size).toBe(0))
+      expect(pendingRecords()).toEqual([])
+      expect(replay.mock.calls.map(([operation]) => operation)).toEqual(
+        Array(2).fill(
+          expect.objectContaining({ forkOperationId: originalId, forkReceiptAckChildId: childId })
+        )
+      )
+
+      await runRuntimeTaskFork(owner, request, transport, consume)
+      const nextId = send.mock.calls[1]![0].forkOperationId
+      expect(nextId).not.toBe(originalId)
+      expect(consume).toHaveBeenLastCalledWith(
+        expect.objectContaining({ forkOperationId: nextId }),
+        expect.objectContaining({ target: expect.objectContaining({ taskId: `child-${nextId}` }) })
+      )
+      await waitFor(() => expect(pendingRecords()).toEqual([]))
+    } finally {
+      drain.suspend()
       storage.forEach(spy => spy.mockRestore())
     }
   })

@@ -592,40 +592,67 @@ async fn app_runtime_persists_local_task_thread_mapping() {
 #[tokio::test]
 async fn app_runtime_create_standalone_chat_generates_default_workspace() {
     let _lock = env_lock().await;
-    let home = temp_path("wegent-app-runtime-chat-home", "dir");
-    let _home = EnvGuard::set("HOME", &home.display().to_string());
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        &temp_path("wegent-app-runtime-chat-store-home", "dir")
-            .display()
-            .to_string(),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-chat-codex-home");
-    let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-chat-log", "jsonl"));
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let executor_home = root.path().join("executor");
+    let codex_home = root.path().join("codex");
+    let _home = EnvGuard::set("HOME", home.to_str().unwrap());
+    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
+    let _codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
+    let _direct_codex_home = EnvGuard::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    let _codex_sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", codex_home.to_str().unwrap());
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "2");
+    let log_path = root.path().join("codex.jsonl");
+    let fake_codex = root.path().join("fake-codex");
+    fs::rename(write_fake_codex(&log_path), &fake_codex).unwrap();
+    fs::write(&log_path, "").unwrap();
+    let index_path = executor_home.join("runtime-work/index.json");
+    let writer_lock = index_path.with_file_name("index.json.writer.lock");
+    fs::create_dir_all(&writer_lock).unwrap();
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
-    let created = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.tasks.create",
-            "payload": {
-                "taskId": "standalone-chat-1",
-                "title": "Standalone chat",
-                "executionRequest": {
-                    "task_id": 1904,
-                    "subtask_id": 1905,
-                    "prompt": "ordinary device task",
-                    "bot": [{"shell_type": "Codex"}],
-                    "model_config": {
-                        "model": "openai",
-                        "model_id": "gpt-5",
-                        "api_format": "responses",
-                        "protocol": "openai-responses"
-                    },
-                    "project_id": 0,
-                    "standalone_chat_workspace": true
-                }
+    let create = json!({
+        "method": "runtime.tasks.create",
+        "payload": {
+            "taskId": "standalone-chat-1",
+            "title": "Standalone chat",
+            "executionRequest": {
+                "task_id": 1904,
+                "subtask_id": 1905,
+                "prompt": "ordinary device task",
+                "bot": [{"shell_type": "Codex"}],
+                "model_config": {
+                    "model": "openai",
+                    "model_id": "gpt-5",
+                    "api_format": "responses",
+                    "protocol": "openai-responses"
+                },
+                "project_id": 0,
+                "standalone_chat_workspace": true
             }
+        }
+    });
+    let rejected = handler
+        .handle_runtime_rpc(create.clone())
+        .await
+        .expect_err("admission cannot succeed without acquiring the legacy index writer");
+    assert_eq!(rejected.code, "runtime_task_save_failed");
+    let unsaved = handler
+        .handle_runtime_rpc(json!({
+            "method": "runtime.tasks.get",
+            "payload": {"taskId": "standalone-chat-1"}
         }))
+        .await
+        .unwrap();
+    assert_eq!(unsaved["code"], "task_not_found");
+    assert!(!read_json_lines(&log_path)
+        .iter()
+        .any(|call| matches!(call["method"].as_str(), Some("thread/start" | "turn/start"))));
+    assert!(!index_path.exists());
+
+    fs::remove_dir(&writer_lock).unwrap();
+    let created = handler
+        .handle_runtime_rpc(create)
         .await
         .expect("standalone chat create should be accepted");
 
@@ -634,6 +661,11 @@ async fn app_runtime_create_standalone_chat_generates_default_workspace() {
     let workspace_path = created["workspacePath"].as_str().unwrap();
     assert!(workspace_path.contains("/Documents/Codex/"));
     assert!(workspace_path.ends_with("/standalone-chat-1"));
+    let index: Value = serde_json::from_slice(&fs::read(index_path).unwrap()).unwrap();
+    assert_eq!(
+        index["tasks"]["standalone-chat-1"]["workspace_path"],
+        workspace_path
+    );
 }
 
 #[tokio::test]
@@ -1609,6 +1641,9 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     let expected_archived_thread =
         PathBuf::from(format!("{}.expected-archived-thread", log_path.display()));
     let delete_writer_fault = PathBuf::from(format!("{}.delete-writer-fault", log_path.display()));
+    let delete_journal_fault =
+        PathBuf::from(format!("{}.delete-journal-fault", log_path.display()));
+    let delete_disconnect = PathBuf::from(format!("{}.delete-disconnect", log_path.display()));
     fs::write(&expected_archived_thread, b"thread-2").unwrap();
     let script = fs::read_to_string(&binary).unwrap();
     let action_guard = r#"      expected=$(cat "$LOG_PATH.expected-archived-thread")
@@ -1624,7 +1659,19 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
         continue
       fi
 "#;
-    let delete_guard = r#"      if [ -f "$LOG_PATH.delete-blocked" ]; then
+    let delete_guard = r#"      if [ -f "$LOG_PATH.delete-disconnect" ]; then
+        rm "$LOG_PATH.delete-disconnect"
+        touch "$LOG_PATH.delete-absent"
+        exit 0
+      fi
+      if [ -f "$LOG_PATH.delete-blocked" ]; then
+        if [ -f "$LOG_PATH.delete-journal-fault" ]; then
+          journal=$(cat "$LOG_PATH.delete-journal-fault")
+          if ! rm "$LOG_PATH.delete-journal-fault" "$journal" || ! mkdir "$journal"; then
+            printf '%s\n' '{"id":'"$request_id"',"error":{"message":"could not inject journal fault"}}'
+            continue
+          fi
+        fi
         printf '%s\n' '{"id":'"$request_id"',"error":{"message":"no rollout found for thread id thread-2"}}'
         continue
       fi
@@ -1641,6 +1688,11 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
           printf '%s\n' '{"id":'"$request_id"',"error":{"message":"could not inject writer fault"}}'
           continue
         fi
+      fi
+      if [ -f "$LOG_PATH.delete-absent" ]; then
+        rm "$LOG_PATH.delete-absent"
+        printf '%s\n' '{"id":'"$request_id"',"error":{"message":"thread not found: '"$expected"'"}}'
+        continue
       fi
 "#;
     let action_reply = r#"      printf '%s\n' '{"id":'"$request_id"',"result":{"thread":{"id":"'"$expected"'"}}}'
@@ -1793,9 +1845,37 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
         assert_eq!(read_json_lines(&log_path), native_calls);
     }
 
+    index["tasks"]["rekeyed-source"]["status"] = json!("active");
+    index["tasks"]["rekeyed-source"]["thread_id"] = json!("rebound-thread");
+    fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
+    for stored in [&committed_receipt, &child_receipt] {
+        fs::write(&receipt, stored).unwrap();
+        let replay = handler
+            .handle_runtime_rpc(receipt_replay.clone())
+            .await
+            .unwrap();
+        assert_eq!(replay["accepted"], true, "{replay:?}");
+        assert_eq!(replay["target"]["taskId"], "rekeyed-child");
+        assert_eq!(replay["target"]["threadId"], "thread-1");
+        assert_eq!(replay["forkOperationId"], operation_id);
+    }
+    // The same old address is stale for an operation that never reached the
+    // executor. It must finish without starting a fork from the rebound thread.
+    let undispatched_id = "550e8400-e29b-41d4-a716-446655440003";
+    let mut stale_replay = receipt_replay.clone();
+    stale_replay["payload"]["forkOperationId"] = json!(undispatched_id);
+    let undispatched = handler.handle_runtime_rpc(stale_replay).await.unwrap();
+    assert_eq!(undispatched["accepted"], false);
+    assert_eq!(undispatched["code"], "fork_not_dispatched");
+    assert_eq!(undispatched["forkOperationId"], undispatched_id);
+    assert!(!index_path
+        .with_file_name(format!("fork-pending-{undispatched_id}.json"))
+        .exists());
+    assert_eq!(read_json_lines(&log_path), native_calls);
+    index["tasks"]["rekeyed-source"]["thread_id"] = json!("source-thread");
+
     // The native child exists but its link did not persist. Its saved native
     // turn must still recover the child after the submitted alias is removed.
-    index["tasks"]["rekeyed-source"]["status"] = json!("active");
     let mut missing_link = index.clone();
     missing_link["tasks"]
         .as_object_mut()
@@ -1834,10 +1914,30 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     fs::write(&receipt, committed_receipt).unwrap();
     assert_eq!(fork_count(), 1);
     let native_calls = read_json_lines(&log_path);
+    let mut invalid_keyed = request.clone();
+    invalid_keyed["method"] = json!("runtime.tasks.fork_at_turn_keyed");
+    invalid_keyed["payload"]
+        .as_object_mut()
+        .unwrap()
+        .remove("forkOperationId");
+    for invalid_id in [None, Some("invalid-operation")] {
+        if let Some(invalid_id) = invalid_id {
+            invalid_keyed["payload"]["forkOperationId"] = json!(invalid_id);
+        }
+        let error = handler
+            .handle_runtime_rpc(invalid_keyed.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "bad_request");
+    }
+    assert_eq!(read_json_lines(&log_path), native_calls);
+
     let mut stale_source = request.clone();
     stale_source["payload"]["forkOperationId"] = json!("550e8400-e29b-41d4-a716-446655440002");
     stale_source["payload"]["source"]["runtimeHandle"]["threadId"] = json!("stale-thread");
-    assert!(handler.handle_runtime_rpc(stale_source).await.is_err());
+    let stale = handler.handle_runtime_rpc(stale_source).await.unwrap();
+    assert_eq!(stale["accepted"], false);
+    assert_eq!(stale["code"], "fork_not_dispatched");
     assert_eq!(fork_count(), 1);
     let mut different_intent = request.clone();
     different_intent["payload"]["title"] = json!("Another fork");
@@ -1878,8 +1978,11 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     assert_eq!(missing_turn["forkOperationId"], next_id);
     assert_eq!(read_json_lines(&log_path), native_calls);
     next["payload"]["lastTurnId"] = json!(native_turn_id);
-    let result = handler.handle_runtime_rpc(next.clone()).await.unwrap();
+    let mut keyed = next.clone();
+    keyed["method"] = json!("runtime.tasks.fork_at_turn_keyed");
+    let result = handler.handle_runtime_rpc(keyed).await.unwrap();
     assert_eq!(result["accepted"], true);
+    assert_eq!(result["forkOperationId"], next_id);
     assert_eq!(result["target"]["taskId"], "thread-2");
     assert_eq!(fork_count(), 2);
     let next_receipt = index_path.with_file_name(format!("fork-pending-{next_id}.json"));
@@ -1989,6 +2092,12 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
             && call["params"]["name"] == "Named fork"
     }));
     fs::write(&delete_blocked, b"").unwrap();
+    let journal_lock = index_path.with_file_name("index.json.fork-deletions.writer.lock");
+    fs::write(
+        &delete_journal_fault,
+        journal_lock.as_os_str().as_encoded_bytes(),
+    )
+    .unwrap();
     for method in [
         "runtime.tasks.archive",
         "runtime.archived_conversations.unarchive",
@@ -2008,7 +2117,39 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
         .as_str()
         .is_some_and(|error| error.contains("original Codex Home")));
+    assert!(event["payload"]["data"]["archiveCleanup"]["errors"][1]
+        .as_str()
+        .is_some_and(|error| error.contains("lock archived fork deletion journal")));
+    fs::remove_dir(&journal_lock).unwrap();
+    wait_for_cleanup(&mut event_rx, "thread-2", true).await;
+    let archived = handler
+        .handle_runtime_rpc(json!({"method": "runtime.archived_conversations.list", "payload": {}}))
+        .await
+        .unwrap();
+    assert!(archived["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["taskId"] == "thread-2"));
     assert_eq!(fs::read(&next_receipt).unwrap(), next_receipt_bytes);
+    {
+        let _invalid_home = EnvGuard::set("WEGENT_WORKBENCH_HOME", "invalid-relative-home");
+        let rejected = handler
+            .handle_runtime_rpc(json!({
+                "method": "runtime.archived_conversations.delete",
+                "payload": {"taskId": "thread-2", "workspacePath": workspace},
+            }))
+            .await
+            .unwrap();
+        assert_eq!(rejected["accepted"], false, "{rejected:?}");
+        assert_eq!(rejected["error"], "Named Agent Home identity is incomplete");
+        let index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+        assert!(index["deleted_archived_task_ids"].get("thread-2").is_none());
+        assert!(!index_path
+            .with_file_name("index.json.fork-deletions")
+            .join(format!("{next_id}.json"))
+            .exists());
+    }
     fs::remove_file(&delete_blocked).unwrap();
 
     // A successful native cleanup followed by an unreadable receipt must
@@ -2091,79 +2232,103 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     assert!(index["tasks"].get("thread-2").is_none());
     drop(handler);
 
-    // Restart from the interrupted durable state after the ordinary deletion
-    // marker has expired. Report an unreadable receipt before retrying it.
+    // Exercise startup and explicit re-marking in separate fresh runtimes.
+    // In both cases the worker must inspect the unreadable receipt before it
+    // gets repaired, even after the ordinary deletion marker has expired.
     let mut expired = interrupted;
     expired["deleted_archived_task_ids"]["thread-2"] = json!(1);
-    fs::write(&index_path, serde_json::to_vec(&expired).unwrap()).unwrap();
-    fs::rename(&next_receipt, &retained_receipt).unwrap();
-    fs::create_dir(&next_receipt).unwrap();
-    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
-    let handler = RuntimeWorkRpcHandler::with_event_sender(
-        "device-1",
-        restart_binary.display().to_string(),
-        event_tx,
-    );
-    let event = wait_for_cleanup(&mut event_rx, "thread-2", false).await;
-    assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
-        .as_str()
-        .is_some_and(|error| error.contains("read fork receipt")));
-    assert_eq!(delete_count(), 2);
-    fs::remove_dir(&next_receipt).unwrap();
-    fs::rename(&retained_receipt, &next_receipt).unwrap();
-    wait_for_cleanup(&mut event_rx, "thread-2", true).await;
-    assert_eq!(
-        delete_count(),
-        2,
-        "an expired marker cannot authorize native cleanup"
-    );
-    let index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
-    assert!(index["tasks"].get("thread-2").is_none());
-    assert_eq!(fs::read(&next_receipt).unwrap(), cleaned_bytes);
-
-    // An expired archived row can also be selected for deletion before startup
-    // recovery sees it. Re-marking it must neither bypass an unreadable receipt
-    // nor repeat native cleanup once the existing receipt is readable.
-    fs::write(&index_path, serde_json::to_vec(&expired).unwrap()).unwrap();
-    fs::rename(&next_receipt, &retained_receipt).unwrap();
-    fs::create_dir(&next_receipt).unwrap();
-    let result = handler
-        .handle_runtime_rpc(json!({
-            "method": "runtime.archived_conversations.delete",
-            "payload": {"taskId": "thread-2", "workspacePath": workspace},
-        }))
-        .await
-        .unwrap();
-    assert_eq!(result["accepted"], true, "{result:?}");
-    let event = wait_for_cleanup(&mut event_rx, "thread-2", false).await;
-    assert!(event["payload"]["data"]["archiveCleanup"]["errors"][0]
-        .as_str()
-        .is_some_and(|error| error.contains("read fork receipt")));
-    assert_eq!(
-        delete_count(),
-        2,
-        "an unreadable receipt blocks native cleanup"
-    );
-    let archived = handler
-        .handle_runtime_rpc(json!({"method": "runtime.archived_conversations.list", "payload": {}}))
-        .await
-        .unwrap();
-    assert!(!archived["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item["taskId"] == "thread-2"));
-    fs::remove_dir(&next_receipt).unwrap();
-    fs::rename(&retained_receipt, &next_receipt).unwrap();
-    wait_for_cleanup(&mut event_rx, "thread-2", true).await;
-    assert_eq!(
-        delete_count(),
-        2,
-        "a completed receipt prevents repeat native cleanup"
-    );
-    let index: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
-    assert!(index["tasks"].get("thread-2").is_none());
-    assert_eq!(fs::read(&next_receipt).unwrap(), cleaned_bytes);
+    let recover = |remark| {
+        let binary = restart_binary.clone();
+        let workspace = workspace.clone();
+        let index_path = index_path.clone();
+        let next_receipt = next_receipt.clone();
+        let retained_receipt = retained_receipt.clone();
+        let log_path = log_path.clone();
+        let expired = expired.clone();
+        let cleaned_bytes = cleaned_bytes.clone();
+        tokio::task::spawn_blocking(move || {
+            fs::write(&index_path, serde_json::to_vec(&expired).unwrap()).unwrap();
+            fs::rename(&next_receipt, &retained_receipt).unwrap();
+            fs::create_dir(&next_receipt).unwrap();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
+                    let handler = RuntimeWorkRpcHandler::with_event_sender(
+                        "device-1",
+                        binary.display().to_string(),
+                        event_tx,
+                    );
+                    let event = wait_for_cleanup(&mut event_rx, "thread-2", false).await;
+                    assert!(
+                        event["payload"]["data"]["archiveCleanup"]["errors"][0]
+                            .as_str()
+                            .is_some_and(|error| error.contains("read fork receipt")),
+                        "{event:?}"
+                    );
+                    let delete_count = || {
+                        read_json_lines(&log_path)
+                            .iter()
+                            .filter(|call| call["method"] == "thread/delete")
+                            .count()
+                    };
+                    assert_eq!(delete_count(), 2);
+                    if remark {
+                        let result = handler
+                            .handle_runtime_rpc(json!({
+                                "method": "runtime.archived_conversations.delete",
+                                "payload": {"taskId": "thread-2", "workspacePath": workspace},
+                            }))
+                            .await
+                            .unwrap();
+                        assert_eq!(result["accepted"], true, "{result:?}");
+                        let archived = handler
+                            .handle_runtime_rpc(json!({
+                                "method": "runtime.archived_conversations.list", "payload": {},
+                            }))
+                            .await
+                            .unwrap();
+                        assert!(!archived["items"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|item| item["taskId"] == "thread-2"));
+                    } else {
+                        let writer = index_path.with_file_name("index.json.writer.lock");
+                        fs::remove_file(&writer).unwrap();
+                        fs::create_dir(&writer).unwrap();
+                    }
+                    fs::remove_dir(&next_receipt).unwrap();
+                    fs::rename(&retained_receipt, &next_receipt).unwrap();
+                    if !remark {
+                        let event = wait_for_cleanup(&mut event_rx, "thread-2", false).await;
+                        assert!(
+                            event["payload"]["data"]["archiveCleanup"]["errors"][0]
+                                .as_str()
+                                .is_some_and(|error| error.contains("index writer lock")),
+                            "{event:?}"
+                        );
+                        fs::remove_dir(index_path.with_file_name("index.json.writer.lock"))
+                            .unwrap();
+                    }
+                    wait_for_cleanup(&mut event_rx, "thread-2", true).await;
+                    assert_eq!(
+                        delete_count(),
+                        2,
+                        "recovery must not replay completed native cleanup"
+                    );
+                    let index: Value =
+                        serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
+                    assert!(index["tasks"].get("thread-2").is_none());
+                    assert_eq!(fs::read(&next_receipt).unwrap(), cleaned_bytes);
+                });
+        })
+    };
+    recover(false).await.unwrap();
+    recover(true).await.unwrap();
+    let handler = RuntimeWorkRpcHandler::new("device-1", restart_binary.display().to_string());
     for _ in 0..2 {
         let deleted = handler.handle_runtime_rpc(next.clone()).await.unwrap();
         assert_eq!(deleted["accepted"], false);
@@ -2239,6 +2404,40 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     fs::write(&index_path, serde_json::to_vec(&interrupted).unwrap()).unwrap();
     fs::remove_dir(&receipt).unwrap();
 
+    let cleanup_path = index_path
+        .with_file_name("index.json.fork-deletions")
+        .join(format!("{operation_id}.json"));
+    {
+        let _invalid_home = EnvGuard::set("WEGENT_WORKBENCH_HOME", "invalid-relative-home");
+        let blocked_binary = restart_binary.clone();
+        tokio::task::spawn_blocking(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let (event_tx, mut event_rx) = tokio::sync::broadcast::channel(64);
+                    let _handler = RuntimeWorkRpcHandler::with_event_sender(
+                        "device-1",
+                        blocked_binary.display().to_string(),
+                        event_tx,
+                    );
+                    let error = wait_for_cleanup(&mut event_rx, first_child_id, false).await;
+                    assert_eq!(
+                        error["payload"]["data"]["archiveCleanup"]["errors"][0],
+                        "Named Agent Home identity is incomplete"
+                    );
+                });
+        })
+        .await
+        .unwrap();
+        let pending: Value = serde_json::from_slice(&fs::read(&cleanup_path).unwrap()).unwrap();
+        assert_eq!(pending["finished"], false);
+        assert_eq!(pending["cancelled"], false);
+        assert_eq!(delete_count(), 2, "invalid Home must not dispatch");
+    }
+    fs::write(&delete_disconnect, b"").unwrap();
+    let resumed_cleanup_path = cleanup_path.clone();
     let resumed_binary = restart_binary.clone();
     tokio::task::spawn_blocking(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -2251,6 +2450,17 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
                     "device-1",
                     resumed_binary.display().to_string(),
                     event_tx,
+                );
+                let unknown = wait_for_cleanup(&mut event_rx, first_child_id, false).await;
+                assert!(
+                    unknown["payload"]["data"]["archiveCleanup"]["errors"][0]
+                        .as_str()
+                        .is_some_and(|error| error.contains("app-server")),
+                    "{unknown:?}"
+                );
+                assert!(
+                    resumed_cleanup_path.is_file(),
+                    "disconnect must retain the intent"
                 );
                 let event = wait_for_cleanup(&mut event_rx, first_child_id, false).await;
                 assert!(
@@ -2265,16 +2475,13 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     .unwrap();
     assert_eq!(
         delete_count(),
-        3,
-        "a durable deletion intent survives an expired tombstone"
+        4,
+        "a durable deletion intent survives tombstone expiry and a disconnected result"
     );
     assert!(
         !receipt.exists(),
         "archive cleanup must not recreate the fork receipt"
     );
-    let cleanup_path = index_path
-        .with_file_name("index.json.fork-deletions")
-        .join(format!("{operation_id}.json"));
     let cleanup: Value = serde_json::from_slice(&fs::read(&cleanup_path).unwrap()).unwrap();
     assert_eq!(cleanup["thread_id"], "thread-1");
     assert_eq!(cleanup["finished"], true);
@@ -2296,7 +2503,7 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
     assert!(index["tasks"].get(first_child_id).is_none());
     assert_eq!(
         delete_count(),
-        3,
+        4,
         "startup must not delete the native child again"
     );
     assert!(

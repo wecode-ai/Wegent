@@ -208,7 +208,11 @@ export interface ExecutorRuntimeClient {
 /** A fork sender bound to the route that will also handle replay and acknowledgement. */
 export interface RuntimeTaskForkTransport {
   forkRuntimeTask: ExecutorRuntimeClient['forkRuntimeTask']
-  replayRuntimeTaskFork?: ExecutorRuntimeClient['forkRuntimeTask']
+  forkRuntimeTaskWithReceipt?: ExecutorRuntimeClient['forkRuntimeTask']
+  replayRuntimeTaskFork?: (
+    data: RuntimeTaskForkRequest,
+    allowDispatchWithoutReceipt?: boolean
+  ) => Promise<RuntimeTaskForkResponse>
   supportsTurnReceipts: boolean
 }
 
