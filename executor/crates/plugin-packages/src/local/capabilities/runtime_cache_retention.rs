@@ -10,7 +10,6 @@ struct Duplicate<'a> {
     path: &'a Path,
     peer: PathBuf,
     key: &'a str,
-    modified: std::time::SystemTime,
 }
 
 impl GlobalCapabilityStore {
@@ -90,7 +89,7 @@ impl GlobalCapabilityStore {
 
     fn compact_archives(&self, paths: &[PathBuf]) -> Result<(), CapabilitySyncError> {
         let snapshot = self.manifest.load_snapshot()?;
-        let mut peers = BTreeMap::new();
+
         let mut duplicates = Vec::new();
         for path in paths {
             let Some(key) =
@@ -109,22 +108,8 @@ impl GlobalCapabilityStore {
             if !path.is_dir() || !peer.is_dir() {
                 continue;
             }
-            let modified = path.metadata()?.modified()?;
-            let original = archive_fingerprint(path)?;
-            if peer != content_path(path, archived_version(path).unwrap(), &original.0)? {
-                continue;
-            }
-            if !peers.contains_key(&peer) {
-                peers.insert(peer.clone(), archive_fingerprint(&peer)?);
-            }
-            if peers[&peer] == original {
-                duplicates.push(Duplicate {
-                    path,
-                    peer,
-                    key,
-                    modified,
-                });
-            }
+
+            duplicates.push(Duplicate { path, peer, key });
         }
         if !duplicates.is_empty() {
             self.retire_duplicates(&snapshot, duplicates)?;
@@ -144,37 +129,106 @@ impl GlobalCapabilityStore {
         snapshot: &Value,
         duplicates: Vec<Duplicate<'_>>,
     ) -> Result<(), CapabilitySyncError> {
-        // Hash before taking the publication lock and release it before recursive deletion.
         let root = self.codex_plugins_dir.join(RETAINED_CACHE);
         self.ensure_runtime_path(&root, false)?;
-        let trash = tempfile::tempdir_in(root)?;
-        let activation = crate::services::capability_activation::maintenance_guard();
-        let publication = self.lock_shared_manifest()?;
+        let mut staged = Vec::new();
+        {
+            let _activation = crate::services::capability_activation::maintenance_guard();
+            let _publication = self.lock_shared_manifest()?;
+            if self.manifest.load()? != *snapshot {
+                return Ok(());
+            }
+            for duplicate in duplicates {
+                self.ensure_runtime_path(duplicate.path, false)?;
+                if self.busy(duplicate.key)? {
+                    continue;
+                }
+                staged.push(Staged::move_into(&root, duplicate)?);
+            }
+        }
+
+        // Both trees are writable. Verify the actual staged bytes and permissions
+        // outside the publication lock, even if the directory timestamp is unchanged.
+        let mut verified = Vec::new();
+        let mut peers = BTreeMap::new();
+        for item in staged {
+            let peer = &item.original.peer;
+            self.ensure_runtime_path(peer, false)?;
+            if !peers.contains_key(peer) {
+                peers.insert(peer.clone(), archive_fingerprint(peer)?);
+            }
+            let fingerprint = archive_fingerprint(&item.path())?;
+            let path = item.original.path;
+            if fingerprint == peers[peer]
+                && *peer == content_path(path, archived_version(path).unwrap(), &fingerprint.0)?
+            {
+                verified.push(item);
+            }
+        }
+        if verified.is_empty() {
+            return Ok(());
+        }
+        let _activation = crate::services::capability_activation::maintenance_guard();
+        let _publication = self.lock_shared_manifest()?;
         let mut current = self.manifest.load()?;
         if &current != snapshot {
             return Ok(());
         }
         let owners = ensure_object_field(&mut current, "plugin_runtime_owners");
-        for (index, duplicate) in duplicates.into_iter().enumerate() {
-            let Duplicate {
-                path,
-                peer,
-                key,
-                modified,
-            } = duplicate;
-            self.ensure_runtime_path(path, false)?;
-            self.ensure_runtime_path(&peer, false)?;
-            if self.busy(key)? || !peer.is_dir() || path.metadata()?.modified()? != modified {
-                continue;
+        for item in &verified {
+            let original = &item.original;
+            self.ensure_runtime_path(&original.peer, false)?;
+            if self.busy(original.key)? || !original.peer.is_dir() || original.path.try_exists()? {
+                return Ok(());
             }
-            fs::rename(path, trash.path().join(index.to_string()))?;
-            owners.remove(path.to_str().unwrap());
+            owners.remove(original.path.to_str().unwrap());
         }
         self.manifest.save(current)?;
-        drop(publication);
-        drop(activation);
-        trash.close()?;
+        for item in &mut verified {
+            item.committed = true;
+        }
         Ok(())
+    }
+}
+
+struct Staged<'a> {
+    original: Duplicate<'a>,
+    directory: PathBuf,
+    committed: bool,
+}
+
+impl<'a> Staged<'a> {
+    fn move_into(root: &Path, original: Duplicate<'a>) -> io::Result<Self> {
+        let directory = tempfile::tempdir_in(root)?;
+        fs::rename(original.path, directory.path().join("archive"))?;
+        Ok(Self {
+            original,
+            directory: directory.keep(),
+            committed: false,
+        })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.directory.join("archive")
+    }
+}
+
+impl Drop for Staged<'_> {
+    fn drop(&mut self) {
+        let result = if self.committed {
+            fs::remove_dir_all(&self.directory)
+        } else if self.original.path.try_exists().unwrap_or(true) {
+            Err(io::Error::other(format!(
+                "Archive destination occupied, preserved at {:?}",
+                self.directory
+            )))
+        } else {
+            fs::rename(self.path(), self.original.path)
+                .and_then(|_| fs::remove_dir(&self.directory))
+        };
+        if let Err(error) = result {
+            report(error);
+        }
     }
 }
 
@@ -215,7 +269,7 @@ mod tests {
         store
             .compact_archives(std::slice::from_ref(&duplicate))
             .unwrap();
-        assert!(duplicate.exists());
+        assert_eq!(fs::read(duplicate.join("data")).unwrap(), b"modified");
         fs::write(duplicate.join("data"), "original").unwrap();
         manifest["plugin_retained_sources"][key] = json!({"runtime":{"codex_link":duplicate}});
         store.manifest.save(manifest.clone()).unwrap();

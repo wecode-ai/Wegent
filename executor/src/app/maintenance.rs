@@ -69,20 +69,38 @@ async fn clean_builds() -> io::Result<()> {
             continue;
         }
         tokio::task::spawn_blocking(move || {
-            if !path.ancestors().take(3).all(real_dir)
-                || path.join(".git").try_exists().unwrap_or(true)
-                || path.join("Cargo.toml").try_exists().unwrap_or(true)
-            {
-                return;
-            }
-            visit(&path, |target, name| {
-                if name == "target" || name.ends_with("-target") {
-                    clean_cargo_cache(target, SystemTime::now() - 14 * DAY)?;
+            if path.ancestors().take(3).all(real_dir) {
+                if let Err(error) = clean_build_scratch(&path, SystemTime::now() - 14 * DAY) {
+                    report(error);
                 }
-                Ok(())
-            });
+            }
         })
         .await?;
+    }
+    Ok(())
+}
+
+// Only accept a single explicitly tagged Cargo cache alongside build logs.
+// Unknown siblings (including nested repositories and source trees) disqualify it.
+fn clean_build_scratch(path: &Path, cutoff: SystemTime) -> io::Result<()> {
+    let mut cache = None;
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return Ok(());
+        };
+        if kind.is_file() && name.ends_with(".log") {
+            continue;
+        }
+        if cache.is_some() || !kind.is_dir() || !(name == "target" || name.ends_with("-target")) {
+            return Ok(());
+        }
+        cache = Some(entry.path());
+    }
+    if let Some(target) = cache {
+        clean_cargo_cache(&target, cutoff)?;
     }
     Ok(())
 }
@@ -251,7 +269,12 @@ mod tests {
         clean_cargo_cache(&target, cutoff).unwrap();
         assert!(target.exists());
         drop(lock);
-        clean_cargo_cache(&target, cutoff).unwrap();
+        let source = root.path().join("crate");
+        fs::create_dir(&source).unwrap();
+        clean_build_scratch(root.path(), cutoff).unwrap();
+        assert!(target.exists());
+        fs::remove_dir(source).unwrap();
+        clean_build_scratch(root.path(), cutoff).unwrap();
         assert!(!target.exists());
     }
 
