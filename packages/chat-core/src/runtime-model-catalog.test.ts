@@ -39,15 +39,39 @@ describe('codexRuntimeModels', () => {
     expect(desktopModel.config?.ui).toMatchObject(source.config.ui)
   })
 
-  test('uses the current ChatGPT production slider preset', () => {
+  test('exposes fixed Astra reasoning efforts that Wework can send', () => {
+    const model = officialModel('gpt-6.3-astra')
+    model.supportedReasoningEfforts = [
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+      'ultra',
+      'persistent',
+    ]
+    const [runtimeModel] = codexRuntimeModels([model], null, true)
+
+    expect(runtimeModel.config?.ui).toMatchObject({
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+    })
+  })
+
+  test.each([
+    ['gpt-6.1-sol', 'gpt-6-astra'],
+    ['gpt-6.2-sol', 'gpt-6.2-astra'],
+    ['gpt-6.2-sol', 'gpt-6.3-astra'],
+  ])('recommends the available %s and %s', (sol, astra) => {
     const models = codexRuntimeModels(
       [
         officialModel('gpt-6-luna'),
-        officialModel('gpt-6.1-sol', {
+        officialModel(sol, {
           isDefault: true,
           defaultReasoningEffort: 'medium',
         }),
-        officialModel('gpt-6-astra'),
+        officialModel(astra),
+        ...(astra !== 'gpt-6-astra' ? [officialModel('gpt-6-astra')] : []),
+        ...(astra === 'gpt-6.3-astra' ? [officialModel('gpt-6.2-astra')] : []),
       ],
       null,
       true
@@ -65,11 +89,11 @@ describe('codexRuntimeModels', () => {
             description: '推荐模型集',
             models: [
               { model: 'gpt-6-luna', reasoning_effort: 'high' },
-              { model: 'gpt-6.1-sol', reasoning_effort: 'low' },
-              { model: 'gpt-6.1-sol', reasoning_effort: 'medium' },
-              { model: 'gpt-6-astra', reasoning_effort: 'low' },
-              { model: 'gpt-6-astra', reasoning_effort: 'medium' },
-              { model: 'gpt-6-astra', reasoning_effort: 'xhigh' },
+              { model: sol, reasoning_effort: 'low' },
+              { model: sol, reasoning_effort: 'medium' },
+              { model: astra, reasoning_effort: 'low' },
+              { model: astra, reasoning_effort: 'medium' },
+              { model: astra, reasoning_effort: 'xhigh' },
             ],
           },
         ],
