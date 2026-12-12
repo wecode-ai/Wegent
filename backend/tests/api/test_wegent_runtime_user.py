@@ -10,7 +10,9 @@ from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
+from sqlalchemy.orm import Session
 
+from app.models.task import TaskResource
 from app.models.user import User
 from app.services.auth import create_task_token
 
@@ -76,6 +78,40 @@ def test_get_wegent_runtime_user_rejects_missing_token(
     response = test_client.get("/api/users/me/wegent-runtime")
 
     assert response.status_code == 401
+
+
+def test_wegent_runtime_user_rejects_legacy_project_group_task_token(
+    test_client: TestClient, test_db: Session, test_user: User
+) -> None:
+    task = TaskResource(
+        user_id=test_user.id,
+        kind="Task",
+        name="legacy-project-group-task",
+        json={
+            "metadata": {
+                "labels": {
+                    "source": "project_automation",
+                    "dispatchRole": "executor",
+                }
+            }
+        },
+    )
+    test_db.add(task)
+    test_db.commit()
+    token = create_task_token(
+        task_id=task.id,
+        subtask_id=2,
+        user_id=test_user.id,
+        user_name=test_user.user_name,
+    )
+
+    response = test_client.get(
+        "/api/users/me/wegent-runtime",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 401
+    assert "user" not in response.json()
 
 
 def _decrypt_embedded_iv_payload(encrypted: str) -> str:

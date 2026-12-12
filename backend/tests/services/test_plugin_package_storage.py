@@ -5,6 +5,7 @@
 import pytest
 from urllib3.exceptions import HTTPError
 
+from app.core.config import settings
 from app.services.plugin_package_storage import (
     PluginPackageStorage,
     PluginPackageStorageError,
@@ -27,6 +28,9 @@ def test_put_wraps_object_storage_connection_errors(monkeypatch) -> None:
 
 
 def test_open_download_streams_and_closes_object_response(monkeypatch) -> None:
+    bucket_name = "plugin-download-test"
+    monkeypatch.setattr(settings, "PLUGIN_STORAGE_BUCKET", bucket_name)
+
     class ObjectResponse:
         def __init__(self) -> None:
             self.chunks = [b"smart-", b"app", b""]
@@ -46,7 +50,7 @@ def test_open_download_streams_and_closes_object_response(monkeypatch) -> None:
 
     class StorageClient:
         def get_object(self, bucket: str, object_key: str):
-            assert bucket == "plugins"
+            assert bucket == bucket_name
             assert object_key == "smart-apps/releases/1/app.zip"
             return response
 
