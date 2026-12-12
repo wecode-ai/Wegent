@@ -1,30 +1,16 @@
 import type { ProcessingBlock, WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { getGeneratedImages } from '@wegent/chat-core/generated-images'
 import {
-  isAnsweredRequestUserInputBlock,
   isAsyncRequestUserInputPayload,
   isDeliveredRequestUserInputReply,
-  isRequestUserInputBlock,
-  type RequestUserInputBlock,
 } from '@wegent/chat-core/runtime-user-input'
 import {
   getAssistantContentPresentation,
   getAssistantRenderProjection,
+  isAnsweredQuestion,
   isCancelledAssistantMessage,
 } from './assistantMessagePresentation'
 import { isHostActivityMessage } from './standInActivity'
-
-function isAnsweredQuestion(block: ProcessingBlock): block is RequestUserInputBlock {
-  if (!isRequestUserInputBlock(block) || !isAnsweredRequestUserInputBlock(block)) return false
-  const payload = block.renderPayload
-  const kind = payload.interactionKind ?? payload.interaction_kind
-  return (
-    block.status !== 'error' &&
-    (!kind || kind === 'question') &&
-    payload.interactionStatus !== 'cancelled' &&
-    payload.interactionStatus !== 'expired'
-  )
-}
 
 /** Hide redundant question summaries only after a later assistant reply is visible. */
 export function hideAnsweredQuestionSummaries(messages: WorkbenchMessage[]): WorkbenchMessage[] {
