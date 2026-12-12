@@ -19,6 +19,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import (
+    CloseError,
     ConnectError,
     HTTPStatusError,
     ReadTimeout,
@@ -267,6 +268,8 @@ class TestMCPClientToolNamePrefix:
         "uncertain",
         [
             None,
+            CloseError("private transport data"),
+            ConnectionAbortedError("private transport data"),
             ReadTimeout("private request data"),
             RemoteProtocolError("private server response"),
             McpError(ErrorData(code=CONNECTION_CLOSED, message="private session")),

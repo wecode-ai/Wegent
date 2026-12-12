@@ -29,6 +29,7 @@ from http import HTTPStatus
 from typing import Any, Optional
 
 from httpx import (
+    CloseError,
     ConnectError,
     ConnectTimeout,
     HTTPStatusError,
@@ -78,6 +79,8 @@ _CONNECTION_ERRORS = (
 _UNKNOWN_TRANSPORT_RESULTS = (
     asyncio.CancelledError,
     BrokenPipeError,
+    CloseError,
+    ConnectionAbortedError,
     ConnectionResetError,
     ReadError,
     ReadTimeout,
