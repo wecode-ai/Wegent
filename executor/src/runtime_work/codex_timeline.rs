@@ -108,14 +108,19 @@ pub(crate) async fn load_timeline_page(
             })
             .await?
         } else {
-            client
-                .request(
+            let request = || {
+                client.request(
                     "thread/timeline/list",
                     json!({
                         "threadId": thread_id, "cursor": next_cursor, "limit": 100,
                     }),
                 )
-                .await?
+            };
+            if next_cursor.is_none() && entry_offset == 0 {
+                super::codex_transcript_page::request_codex_history_page(request).await?
+            } else {
+                request().await?
+            }
         };
         let provider_cursor = next_cursor.clone();
         let (mut page, read_bytes, has_remainder, consumed, retained) =

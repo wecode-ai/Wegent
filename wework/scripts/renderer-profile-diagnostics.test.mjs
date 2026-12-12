@@ -24,6 +24,7 @@ test('retains bounded native GC reasons and heap sizes without exporting private
     pid: 10,
     cat: 'v8',
     name: 'MajorGC',
+    ts: 12,
     args: {
       data: {
         reason: 'memory reducer',
@@ -53,6 +54,8 @@ test('retains bounded native GC reasons and heap sizes without exporting private
     maximumHeapAfterBytes: 60,
   })
   expect(JSON.stringify(result)).not.toMatch(/private-canary|authorization|args/)
+  const idle = { traceEvents: [{ ...event, ts: 1, dur: 5 }, ...trace.traceEvents] }
+  expect(summarizeRendererGcMetadata(idle, [10], { start: 10, end: 20 })).toEqual(result)
 })
 
 test('bounds existing concurrent marker calls and isolates a diagnostic marker failure', async () => {
