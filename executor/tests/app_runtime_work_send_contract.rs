@@ -2719,6 +2719,7 @@ async fn ordinary_answer_keeps_another_pending_manual_mcp_form() {
 
 async fn assert_concurrent_user_input_status(action: &str, ordinary_first: bool) {
     let _lock = env_lock().await;
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "3");
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
     let _codex_home = EnvGuard::set("CODEX_HOME", root.path().join("codex").to_str().unwrap());
@@ -2933,11 +2934,21 @@ async fn assert_listed_and_persisted_interaction(
         task["interactionStatus"], expected,
         "task list must reflect all pending questions"
     );
-    let persisted: Value =
-        serde_json::from_slice(&fs::read(executor_home.join("runtime-work/index.json")).unwrap())
-            .unwrap();
+    let database = Connection::open_with_flags(
+        executor_home.join("data/tasks.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let metadata: Vec<u8> = database
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let persisted: Value = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(
-        persisted["tasks"][task_id]["interaction_status"], expected,
+        persisted["interaction_status"], expected,
         "the persisted task must agree with the broadcast state"
     );
 }
