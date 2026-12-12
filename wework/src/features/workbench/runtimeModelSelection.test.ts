@@ -85,6 +85,27 @@ describe('runtimeModelSelection', () => {
     expect(requiresNewConversationForModelSwitch(null, model)).toBe(false)
   })
 
+  test('keeps a saved Antigravity session on its Gateway profile', () => {
+    const native: UnifiedModel = {
+      name: 'antigravity-native',
+      type: 'runtime',
+      config: { providerInstanceId: 'antigravity' },
+    }
+    const managed: UnifiedModel = {
+      ...native,
+      name: 'antigravity-saved',
+      config: { ...native.config, weworkAntigravityModel: 'saved' },
+    }
+    const selection: ModelSelectionConfig = {
+      modelName: managed.name,
+      modelType: managed.type,
+      options: { providerInstanceId: 'antigravity', weworkAntigravityModel: 'saved' },
+    }
+    expect(requiresNewConversationForModelSwitch(native, managed)).toBe(true)
+    expect(requiresNewConversationForModelSwitch(null, native, selection)).toBe(true)
+    expect(requiresNewConversationForModelSwitch(null, managed, selection)).toBe(false)
+  })
+
   test('requires a new conversation only for a known different native harness', () => {
     const codex: UnifiedModel = {
       name: 'native-codex',

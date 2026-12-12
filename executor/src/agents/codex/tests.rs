@@ -1688,7 +1688,8 @@ async fn interaction_answer_router_rejects_waiters_after_channel_closes() {
 fn persistent_app_server_uses_codex_deferred_mcp_tools() {
     let request_config = CodexLaunchConfig::default();
 
-    let config = persistent_codex_app_server_launch_config(&request_config, TEST_CODEX_ROUTER_URL);
+    let config =
+        persistent_codex_app_server_launch_config(&request_config, Some(TEST_CODEX_ROUTER_URL));
 
     assert!(!config
         .config_overrides
@@ -3132,8 +3133,10 @@ fn persistent_codex_app_server_launch_config_keeps_only_process_settings() {
         ..CodexLaunchConfig::default()
     };
 
-    let launch_config =
-        persistent_codex_app_server_launch_config(&request_launch_config, TEST_CODEX_ROUTER_URL);
+    let launch_config = persistent_codex_app_server_launch_config(
+        &request_launch_config,
+        Some(TEST_CODEX_ROUTER_URL),
+    );
 
     assert!(launch_config
         .config_overrides
@@ -3183,7 +3186,7 @@ fn persistent_process_does_not_inherit_request_model_overrides() {
     assert_eq!(
         persistent_codex_app_server_launch_config(
             &CodexLaunchConfig::default(),
-            TEST_CODEX_ROUTER_URL
+            Some(TEST_CODEX_ROUTER_URL)
         )
         .config_overrides,
         persistent_codex_app_server_launch_config(
@@ -3191,7 +3194,7 @@ fn persistent_process_does_not_inherit_request_model_overrides() {
                 config_overrides: vec!["model=gpt-custom".to_owned()],
                 ..CodexLaunchConfig::default()
             },
-            TEST_CODEX_ROUTER_URL
+            Some(TEST_CODEX_ROUTER_URL)
         )
         .config_overrides
     );

@@ -8,6 +8,7 @@
 
 mod contracts;
 pub mod emitter;
+pub mod harness_model_route;
 pub mod ipc;
 pub use contracts::{
     AgentEngine, ClaudeJournalInput, ClaudeJournalObservation, EventSink, ExecutionOutcome,

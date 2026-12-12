@@ -64,7 +64,6 @@ pub(super) fn registered_harness_upstream(
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
-    prune_registry(&mut registry);
     let registered = registry
         .routes
         .get_mut(token)
@@ -322,17 +321,21 @@ pub(super) fn token_route_token(token: String, body: &[u8]) -> Result<String, Ht
         .lock()
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
-    if registry
-        .routes
-        .get(&token)
-        .is_some_and(|entry| !entry.harness)
-    {
-        return Ok(token);
-    }
-    let identity = request_thread_identity(body).ok_or_else(|| HttpError {
+    let unknown_token = || HttpError {
         status: StatusCode::NOT_FOUND,
         detail: "unknown or expired local model proxy token".to_owned(),
-    })?;
+    };
+    if wegent_execution_contracts::harness_model_route::is_turn_token(&token) {
+        return Err(unknown_token());
+    }
+    if let Some(entry) = registry.routes.get(&token) {
+        return if entry.harness {
+            Err(unknown_token())
+        } else {
+            Ok(token)
+        };
+    }
+    let identity = request_thread_identity(body).ok_or_else(unknown_token)?;
     let recovered = bound_thread_token_in_registry(&registry, &identity)?;
     log_executor_event(
         "local model proxy stale token recovered",

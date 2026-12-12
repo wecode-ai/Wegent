@@ -13,9 +13,9 @@ export function antigravityCatalogModels(models: UnifiedModel[]): UnifiedModel[]
     const cloud = model.type === 'public' || model.type === 'user' || model.type === 'group'
     if (!local && !cloud) return []
     const primary = local ? model.config?.upstreamApiFormat : getCloudModelUpstreamApiFormat(model)
-    const alternates = model.config?.interfaceProtocols
-    if (primary !== protocol && !(Array.isArray(alternates) && alternates.includes(protocol)))
-      return []
+    const interfaces = model.config?.interfaceProtocols
+    const matches = Array.isArray(interfaces) && interfaces.includes(protocol)
+    if (!(local && Array.isArray(interfaces) ? matches : primary === protocol || matches)) return []
     const id = JSON.stringify([model.type, model.namespace, model.resourceUserId, model.name])
     return [
       {

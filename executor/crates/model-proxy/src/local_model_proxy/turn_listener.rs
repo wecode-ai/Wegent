@@ -9,18 +9,26 @@ use axum::{
     routing::get,
     Router,
 };
+use hyper::server::conn::http1;
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use tokio::{
     net::TcpListener,
     sync::{watch, Semaphore},
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 use uuid::Uuid;
+use wegent_execution_contracts::harness_model_route;
 
 use super::{
     handlers::{forward_harness_chat, forward_harness_messages, registered_harness_upstream},
     *,
 };
 
+const MAX_HTTP_CONNECTIONS: usize = 64;
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TURN_REQUESTS: usize = 8;
 const BODY_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -39,14 +47,40 @@ pub fn shared_model_proxy_url() -> io::Result<String> {
     let address = listener.local_addr()?;
     let listener = TcpListener::from_std(listener)?;
     let url = format!("http://{address}");
-    let task = runtime.spawn(async move {
-        if axum::serve(listener, model_proxy_router()).await.is_err() {
-            log_executor_event("model proxy listener stopped", &[]);
-        }
-    });
+    let task = runtime.spawn(run(listener, model_proxy_router()));
     log_executor_event("model proxy listening", &[("address", address.to_string())]);
     *active = Some((url.clone(), task));
     Ok(url)
+}
+
+async fn run(listener: TcpListener, router: Router) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            incoming = listener.accept(), if connections.len() < MAX_HTTP_CONNECTIONS => {
+                let stream = match incoming {
+                    Ok((stream, _)) => stream,
+                    Err(error) => {
+                        // Keep the port and active streams through transient accept failures.
+                        log_executor_event("model proxy accept failed", &[("error", error.to_string())]);
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                };
+                let service = TowerToHyperService::new(router.clone());
+                connections.spawn(async move {
+                    let _ = http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(HEADER_TIMEOUT)
+                        .serve_connection(TokioIo::new(stream), service)
+                        .with_upgrades()
+                        .await;
+                });
+            }
+        }
+    }
 }
 
 pub fn model_proxy_router() -> Router {
@@ -128,7 +162,11 @@ impl HarnessTurnRoute {
         } else {
             None
         };
-        let token = format!("task-{}", Uuid::new_v4().simple());
+        let token = format!(
+            "{}{}",
+            harness_model_route::TURN_TOKEN_PREFIX,
+            Uuid::new_v4().simple()
+        );
         let (close, closed) = watch::channel(());
         turns().lock().expect("model turn registry lock").insert(
             token.clone(),
@@ -141,7 +179,7 @@ impl HarnessTurnRoute {
             },
         );
         Ok(Self {
-            base_url: format!("{origin}/v1/harness-router/{token}"),
+            base_url: format!("{origin}{}{token}", harness_model_route::BASE_PATH),
             token,
             _close: close,
         })
@@ -248,11 +286,13 @@ mod tests {
 
     use super::*;
 
-    static LISTENER_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
-    async fn shared_listener_routes_three_protocols_to_their_registered_models() {
-        let _guard = LISTENER_TEST.lock().await;
+    async fn shared_listener_preserves_protocol_and_turn_boundaries() {
+        verify_concurrent_protocols().await;
+        verify_request_timeout_and_stream_cancellation().await;
+    }
+
+    async fn verify_concurrent_protocols() {
         let fixture = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let upstream_origin = format!("http://{}", fixture.local_addr().unwrap());
         let service = Router::new().route(
@@ -342,9 +382,7 @@ mod tests {
         fixture_task.abort();
     }
 
-    #[tokio::test]
-    async fn shared_listener_routes_only_its_capability_and_cancels_open_streams() {
-        let _guard = LISTENER_TEST.lock().await;
+    async fn verify_request_timeout_and_stream_cancellation() {
         let fixture = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let upstream_url = format!("http://{}/v1/messages", fixture.local_addr().unwrap());
         let count = Arc::new(AtomicUsize::new(0));
@@ -450,15 +488,15 @@ mod tests {
             )
             .await
             .unwrap();
-        let mut rejected = [0; 256];
-        let read = timeout(
+        let mut rejected = [0; 12];
+        timeout(
             BODY_TIMEOUT + Duration::from_secs(3),
-            slow_body.read(&mut rejected),
+            slow_body.read_exact(&mut rejected),
         )
         .await
         .expect("the partial request body must be timed out")
         .unwrap();
-        assert!(rejected[..read].starts_with(b"HTTP/1.1 408"));
+        assert_eq!(&rejected, b"HTTP/1.1 408");
         assert_eq!(count.load(Ordering::SeqCst), 0);
 
         let mut response = client.post(&endpoint).json(&payload).send().await.unwrap();

@@ -19,9 +19,15 @@ pub(in crate::runtime_work::handler) fn is_installed(executable: &str) -> bool {
     if path.components().count() > 1 {
         return path.is_file();
     }
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|directory| directory.join(path).is_file())
-    })
+    let environment = ["PATH", "PATHEXT"]
+        .into_iter()
+        .filter_map(|name| {
+            std::env::var(name)
+                .ok()
+                .map(|value| (name.to_owned(), value))
+        })
+        .collect();
+    crate::local::git_commands::resolve_cli_executable(executable, &environment).is_some()
 }
 
 pub(in crate::runtime_work::handler) fn managed_model_name(payload: &Value) -> Option<&str> {

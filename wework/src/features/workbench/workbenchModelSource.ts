@@ -180,13 +180,22 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       api.getModel
     ) {
       try {
-        model = await api.getModel(config.modelName, config.modelType, 'wework', 'llm')
+        const managedModel = config.options?.weworkAntigravityModel
+        model = await api.getModel(
+          managedModel || config.modelName,
+          config.modelType,
+          'wework',
+          'llm'
+        )
+        if (managedModel && model) model = antigravityCatalogModels([model])[0] ?? null
         if (stale()) return false
         verified = true
         if (
           !model ||
           model.type !== config.modelType ||
-          !matchesConfiguredCloudIdentity(model, config)
+          !(managedModel
+            ? matchesConfiguredSelection(model, config)
+            : matchesConfiguredCloudIdentity(model, config))
         )
           model = null
       } catch (error) {

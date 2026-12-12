@@ -1,4 +1,3 @@
-import { MODEL_API_FORMATS } from '../../../electron/src/host/model-configuration-contract'
 import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import {
@@ -84,7 +83,7 @@ export function resolveProviderModel(
     baseUrl: provider.base_url,
     apiFormat,
     requestPath,
-    interfaceProtocols: MODEL_API_FORMATS.filter(protocol => model.interfaces?.[protocol]),
+    interfaceProtocols: entry.interfaceProtocols,
     apiKeyConfigured: provider.api_key_configured ?? Boolean(provider.api_key),
     toolProfile,
     codexToolCompatibility:

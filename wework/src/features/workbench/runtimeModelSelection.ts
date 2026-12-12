@@ -167,7 +167,14 @@ export function requiresNewConversationForModelSwitch(
     targetModel &&
     (activeHarness || (targetHarness && (activeModel || activeSelection || activeProviderId)))
   ) {
-    return activeHarness !== targetHarness
+    if (activeHarness !== targetHarness) return true
+    if (activeHarness === 'antigravity') {
+      const activeManaged =
+        activeModel?.config?.weworkAntigravityModel ??
+        activeSelection?.options?.weworkAntigravityModel
+      return Boolean(activeManaged) !== Boolean(targetModel.config?.weworkAntigravityModel)
+    }
+    return false
   }
   // The task runtime is authoritative even when the saved model is absent from the catalog.
   const currentFamily = nativeHarnessFamily(activeRuntime)

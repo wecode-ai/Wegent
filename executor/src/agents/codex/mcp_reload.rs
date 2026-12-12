@@ -534,7 +534,7 @@ mod tests {
     fn native_unload_has_no_second_idle_cache_after_the_host_releases_a_thread() {
         let launch = persistent_codex_app_server_launch_config(
             &CodexLaunchConfig::default(),
-            TEST_CODEX_ROUTER_URL,
+            Some(TEST_CODEX_ROUTER_URL),
         );
         assert!(launch
             .config_overrides
