@@ -5568,11 +5568,19 @@ async fn runtime_tasks_rollback_does_not_send_after_a_failed_revert() {
 }
 
 fn write_fake_codex(log_path: &Path) -> PathBuf {
+    // Share one executable across the suite while keeping per-case process identities and logs.
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    let path = log_path.with_extension("sh");
+    assert_eq!(log_path.extension().unwrap(), "jsonl");
+    fs::hard_link(BINARY.get_or_init(create_fake_codex), &path).unwrap();
+    path
+}
+
+fn create_fake_codex() -> PathBuf {
     let path = temp_path("fake-codex-send", "sh");
-    let _ = fs::remove_file(log_path);
     let content = format!(
         r#"#!/bin/sh
-LOG_PATH='{}'
+LOG_PATH="${{0%.sh}}.{}"
 turn_count=0
 active_thread_id=thread-1
 reverted=0
@@ -5726,7 +5734,7 @@ while IFS= read -r line; do
   esac
 done
 "#,
-        log_path.display()
+        "jsonl"
     );
     write_executable(
         &path,
