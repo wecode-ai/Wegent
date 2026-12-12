@@ -1074,14 +1074,8 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
-        if !store
-            .owns_stand_in_role_branch(user, &self.device_id, conversation, root, id)
-            .map_err(super::stand_in::settings_error)?
-        {
-            return Err(denied());
-        }
         let row = store
-            .stand_in_role_request(id, user)
+            .owned_stand_in_role_branch(user, &self.device_id, conversation, root, id)
             .map_err(super::stand_in::settings_error)?
             .ok_or_else(denied)?;
         if let Some(actor) = self

@@ -27,9 +27,9 @@ export async function bundledRuntimeCacheKey(resourcesRoot) {
   return createHash('sha256').update(JSON.stringify(runtimes)).digest('hex')
 }
 
-export function prepareSharedHarnessRuntime(appBinary, parentDirectory) {
+export async function prepareSharedHarnessRuntime(appBinary, parentDirectory) {
   const resources = resolve(
-    dirname(appBinary),
+    dirname(await realpath(appBinary)),
     ...(process.platform === 'darwin' ? ['..', 'Resources'] : ['resources'])
   )
   return prepareBundledRuntimeCache(resources, join(parentDirectory, 'harness-runtime'))

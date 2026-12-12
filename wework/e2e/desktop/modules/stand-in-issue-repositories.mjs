@@ -287,6 +287,11 @@ export function createIssueRepositoryStory(site) {
         assert.equal(linked.length, 1)
         assert.equal(await realpath(linked[0].sourcePath), source)
         const path = await realpath(linked[0].path)
+        assert.equal(
+          await realpath(task.workspacePath),
+          path,
+          `Task ${row.taskId} must execute in its linked worktree`
+        )
         assert.notEqual(path, source)
         const git = async (cwd, ...args) =>
           (await run('git', ['-C', cwd, ...args], { windowsHide: true })).stdout.trim()

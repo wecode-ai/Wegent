@@ -471,13 +471,13 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
             settings: { ...settings, roles: updateRoles(settings.roles) },
           })
         }
-        const saveRoute = async route => {
-          const { version } = await rpc('runtime.stand_in.personal.get', { userId })
-          await rpc('runtime.stand_in.personal.save', {
+        const readSettings = () => rpc('runtime.stand_in.personal.get', { userId })
+        const saveRoute = ({ version }, value) =>
+          rpc('runtime.stand_in.personal.save', {
             userId,
-            delegationRoute: { roleId: role.id, version, route },
+            delegationRoute: { roleId: role.id, version, route: value },
           })
-        }
+        const storedRoute = settings => settings.delegationRoutes?.find(row => row.id === role.id)
         const cleanups = []
         const errors = []
         try {
@@ -485,8 +485,20 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
           cleanups.push(() => updateIssueAssistantDefinitions(request, [], [role.id]))
           await updateRemote(roles => [...roles, role])
           cleanups.push(() => updateRemote(roles => roles.filter(row => row.id !== role.id)))
-          await saveRoute(route)
-          cleanups.push(() => saveRoute(null))
+          const before = await readSettings()
+          // The executor may commit the route before the RPC times out.
+          cleanups.push(async () => {
+            const current = await readSettings()
+            const saved = storedRoute(current)
+            if (
+              saved?.executionDeviceId === route.executionDeviceId &&
+              saved.name === route.name &&
+              saved.prompt === route.prompt &&
+              saved.enabled === route.enabled
+            )
+              await saveRoute(current, storedRoute(before) ?? null)
+          })
+          await saveRoute(before, route)
           cleanups.push(() => this.cleanup())
           await this.verify({ ...context, remoteRpc, remoteDevice: identity.backendDeviceId })
         } catch (error) {

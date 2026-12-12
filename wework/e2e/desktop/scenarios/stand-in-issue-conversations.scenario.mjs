@@ -46,6 +46,7 @@ const ORDINARY_RESULT = '普通 Issue 评论已接收。'
 const INDEPENDENT_COMMENT = `${MARKER} 独立事项普通反馈。`
 const INDEPENDENT_RESULT = '已收到独立事项普通反馈。'
 const RAW_CHILD = 'ISSUE_ROOM_PRIVATE_CHILD_TRACE'
+const ASSIGNMENT_RESULT = '已完成本次指派。'
 const ROLE = 'issue-room-reviewer'
 const ROLE_NAME = '项目检查助理'
 const DEV_ROLE = 'issue-room-dev'
@@ -71,6 +72,7 @@ export function createDesktopScenario({
   let ordinaryReceived = 0
   let ordinaryInput = ''
   let independentReceived = 0
+  const readReports = new Map()
   let waitCount = 0
   let waitCallId
   let childName
@@ -177,6 +179,10 @@ export function createDesktopScenario({
         return true
       const genericResultEvents = delegatedTaskResultEvents(body, {
         matchCompletedTurn: Boolean(taskId && latestUserText.includes(`taskId=${taskId},`)),
+        onReadResult({ taskId, status, answer }) {
+          if (status === 'done' && (answer === ORDINARY_RESULT || answer === ASSIGNMENT_RESULT))
+            readReports.set(taskId, answer)
+        },
       })
       if (genericResultEvents) {
         reply(response, genericResultEvents)
@@ -197,7 +203,7 @@ export function createDesktopScenario({
       } else if (input.includes('删除会话后请继续处理')) {
         reply(response, [assistantMessage(REOPENED)])
       } else if (input.includes('automatic role flags')) {
-        reply(response, [assistantMessage('已完成本次指派。')])
+        reply(response, [assistantMessage(ASSIGNMENT_RESULT)])
       } else if (!spawned) {
         spawned = true
         const acknowledgment = assistantMessage(ACK)
@@ -703,24 +709,31 @@ export function createDesktopScenario({
         [independentComment.id]
       )
       // Settle this turn’s completion report before changing its role or deleting the Issue history.
-      await until(
-        async () => {
-          const { task } = await rpc('runtime.tasks.get', {
-            taskId: `stand-in-chat-${user.id}-role-${ROLE}`,
-            resolveIdentityConversation: true,
-          })
-          if (task?.status !== 'done' || task.running) return false
-          const { messages } = await rpc('runtime.tasks.transcript', {
-            taskId: task.taskId,
-            limit: 30,
-          })
-          return messages?.some(
-            message =>
-              message.role === 'assistant' &&
-              message.content === `任务 ${taskId}（done）：${ORDINARY_RESULT}`
-          )
-        },
-        Boolean,
+      const waitForIssueReport = (childId, answer, description) =>
+        until(
+          async () => {
+            if (readReports.get(childId) !== answer) return false
+            const { task } = await rpc('runtime.tasks.get', {
+              taskId: `stand-in-chat-${user.id}-role-${ROLE}`,
+              resolveIdentityConversation: true,
+            })
+            if (task?.status !== 'done' || task.running) return false
+            const { messages } = await rpc('runtime.tasks.transcript', {
+              taskId: task.taskId,
+              limit: 30,
+            })
+            return messages?.some(
+              message =>
+                message.role === 'assistant' &&
+                message.content === `任务 ${childId}（done）：${answer}`
+            )
+          },
+          Boolean,
+          description
+        )
+      await waitForIssueReport(
+        taskId,
+        ORDINARY_RESULT,
         'The assistant must finish publishing the ordinary Issue result before archive and deletion'
       )
       const currentComments = await rpc('runtime.stand_in.personal.get', { userId: user.id })
@@ -792,6 +805,12 @@ export function createDesktopScenario({
         'Saved manual flags must not mint manual authority'
       )
       assert.equal(transcript.origin.triggerCommentId, null)
+
+      await waitForIssueReport(
+        assignmentTask,
+        ASSIGNMENT_RESULT,
+        'The parent must finish reporting the automatic assignment before cross-batch delegation'
+      )
 
       await delegation.verifyOnDevice({
         environment,

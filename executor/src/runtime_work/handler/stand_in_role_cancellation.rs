@@ -27,27 +27,62 @@ impl RuntimeWorkRpcHandler {
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
         let _guard = gate.lock().await;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let authorized = if let Some(branch) = branch {
-            store
-                .owns_stand_in_role_branch(user, &self.device_id, conversation, root, branch)
+        let completed_local_attempt = if let Some(branch) = branch {
+            let row = store
+                .owned_stand_in_role_branch(user, &self.device_id, conversation, root, branch)
                 .map_err(settings_error)?
+                .ok_or_else(denied)?;
+            self.completed_local_role_attempt(branch, user, &row)
         } else {
-            self.local_task_link(conversation).is_some_and(|link| {
+            if !self.local_task_link(conversation).is_some_and(|link| {
                 let origin = &link.runtime_handle["origin"];
                 owned_role_task(&link, user, &self.device_id)
                     && (crate::task_runtime::personal_stand_in::supports_role_delegation(origin)
                         || crate::task_runtime::personal_stand_in::supports_issue_role_delegation(
                             origin,
                         ))
-            })
+            }) {
+                return Err(denied());
+            }
+            None
         };
-        if !authorized {
-            return Err(denied());
-        }
         let requested = store
-            .request_stand_in_role_cancellation(user, &self.device_id, conversation, root, branch)
+            .request_stand_in_role_cancellation_with_completion(
+                user,
+                &self.device_id,
+                conversation,
+                root,
+                branch,
+                completed_local_attempt,
+            )
             .map_err(settings_error)?;
         Ok(json!({"accepted":true,"taskIds":requested}))
+    }
+
+    // Local results can be complete in the native task before a receipt exists.
+    // Read the exact branch under the processing gate, never a status from RPC.
+    fn completed_local_role_attempt(&self, id: &str, user: i64, row: &Value) -> Option<u64> {
+        let intent = &row["intent"];
+        if !intent["sourceRoute"].is_null() || intent["targetDevice"] != self.device_id {
+            return None;
+        }
+        let attempt = row["attempt"].as_u64().unwrap_or(0);
+        let busy = self.is_busy_local_task(id);
+        if busy {
+            return None;
+        }
+        // The idle check refreshed this task in native_task_holds_capacity.
+        // Reuse that index without another SQLite generation read.
+        self.store
+            .read_loaded_task(id, |link| {
+                (role_attempt(link) == attempt
+                    && self
+                        .validate_local_role_attempt_binding(link, intent, user)
+                        .is_ok()
+                    && self.role_execution_status_with_busy(link, true, || busy) == "done")
+                    .then_some(attempt)
+            })
+            .flatten()
     }
 
     pub(super) async fn flush_local_role_cancellations(&self) -> Result<(), AppIpcError> {
@@ -222,5 +257,88 @@ impl RuntimeWorkRpcHandler {
             Value::Null
         };
         Ok(json!({"taskId":id,"stopped":stopped,"completed":completed,"attempt":attempt}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelling_a_completed_local_trigger_stops_only_its_current_attempt() {
+        let root = tempfile::tempdir().unwrap();
+        let mut handler = {
+            let _guard = crate::test_env::lock();
+            let _home = super::super::tests::ScalarEnv::set(
+                "WEGENT_EXECUTOR_HOME",
+                root.path().to_str().unwrap(),
+            );
+            RuntimeWorkRpcHandler::new("mac", "unused")
+        };
+        handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        let request = |id: &str| {
+            json!({
+                "requestId":id,"roleId":id,"sourceDevice":"mac","targetDevice":"mac",
+                "sourceTaskId":"lead","message":"initial",
+                "roleDelegation":{"ancestors":["lead"],"root":id},
+                "issueDelegationGrant":{"userId":7,"rootTaskId":"lead","root":id}
+            })
+        };
+        for id in ["build", "test"] {
+            let intent = request(id);
+            store
+                .reserve_stand_in_role_request(id, 7, id, &intent, 16)
+                .unwrap();
+            store
+                .record_stand_in_role_task_address(id, 7, 0, "mac")
+                .unwrap();
+            handler.upsert_local_task(RuntimeTaskLink {
+                local_task_id: id.into(),
+                status: "done".into(),
+                completed_at: Some(123),
+                runtime_handle: json!({
+                    "origin":{"type":"stand_in_task","userId":7,"deviceId":"mac","standInId":id,
+                        "sourceTaskId":"lead","roleDelegation":intent["roleDelegation"]},
+                    "executionRequest":{"user_id":7,"standInDelegation":{"attempt":0}}
+                }),
+                ..Default::default()
+            });
+        }
+        let mut target = request("test");
+        target["followupRequestId"] = json!("review");
+        target["preparedCoordination"] = json!({"scope":{"userId":7,"deviceId":"mac","runtimeTaskId":"lead","humanAssignmentId":"assignment"},
+            "triggerTaskId":"build","triggerRoot":"build","triggerAttempt":0});
+        store
+            .continue_stand_in_role_request("test", 7, "owner", &target, Some(0))
+            .unwrap();
+        let cancel = || {
+            handler.request_role_cancellation(
+                json!({"userId":7,"taskId":"lead","root":"build","branchTaskId":"build"}),
+            )
+        };
+        for _ in 0..2 {
+            let result = cancel().await.unwrap();
+            assert!(store.stand_in_role_request("test", 7).unwrap().unwrap()
+                ["pendingPreparedCoordination"]
+                .is_null());
+            assert_eq!(result["taskIds"], json!([]));
+            let saved = store.stand_in_role_request("build", 7).unwrap().unwrap();
+            assert!(saved["cancelRequested"].is_null());
+            assert!(saved["resultReceipt"].is_null());
+            assert!(saved["resultStatus"].is_null());
+            assert!(store.issue_role_attempt_stopped(7, "build", 0).unwrap());
+        }
+        let mut next = request("build");
+        next["followupRequestId"] = json!("owner-rework");
+        let (row, replayed) = store
+            .continue_stand_in_role_request("build", 7, "owner", &next, Some(0))
+            .unwrap();
+        assert!(!replayed);
+        assert_eq!(row["attempt"], 1);
+        // The native link is still on attempt zero. It must not protect the new turn.
+        assert!(!store.issue_role_attempt_stopped(7, "build", 1).unwrap());
+        assert_eq!(cancel().await.unwrap()["taskIds"], json!(["build"]));
     }
 }

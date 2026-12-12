@@ -100,37 +100,30 @@ impl LocalTaskStore {
         root: &str,
         branch: Option<&str>,
     ) -> Result<Vec<String>, TaskRuntimeError> {
+        self.request_stand_in_role_cancellation_with_completion(
+            user,
+            device,
+            conversation,
+            root,
+            branch,
+            None,
+        )
+    }
+
+    /// Recheck the native completion against the stored attempt under the write
+    /// lock. A newer turn must still be cancelled if the branch has advanced.
+    pub fn request_stand_in_role_cancellation_with_completion(
+        &self,
+        user: i64,
+        device: &str,
+        conversation: &str,
+        root: &str,
+        branch: Option<&str>,
+        completed_local_attempt: Option<u64>,
+    ) -> Result<Vec<String>, TaskRuntimeError> {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         discard_prepared_actions(&tx, user, device, conversation, root, branch)?;
-        let mut statement = tx.prepare(
-            "UPDATE loop_items INDEXED BY ix_stand_in_role_request_root SET metadata=json_remove(CASE WHEN ?5 IS NULL
-                    THEN json_set(metadata,'$.cancelRequested',json('true'),'$.cancelGroup',json('true'))
-                    ELSE json_set(metadata,'$.cancelRequested',json('true')) END,'$.retryAt'),
-                                     updated_at=?6
-             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
-               AND json_extract(metadata,'$.userId')=?1
-               AND json_extract(metadata,'$.intent.sourceDevice')=?2
-               AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
-               AND json_extract(metadata,'$.root')=?4
-               AND json_extract(metadata,'$.terminalError') IS NULL
-               AND json_extract(metadata,'$.resultReceipt') IS NULL
-               AND (json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
-                    OR json_extract(metadata,'$.resultStatus') IS NOT 'done')
-               AND (coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
-                    OR (?5 IS NULL AND coalesce(json_extract(metadata,'$.cancelGroup'),0)=0))
-               AND (?5 IS NULL OR id=?5 OR EXISTS (
-                   SELECT 1 FROM json_each(metadata,'$.intent.roleDelegation.ancestors')
-                    WHERE value=?5 AND type='text'))
-             RETURNING id",
-        )?;
-        let cancelled = statement
-            .query_map(
-                params![user, device, conversation, root, branch, now()],
-                |row| row.get(0),
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(statement);
         if let Some(task) = branch {
             // A completed attempt has no running worker to stop. Do not let its
             // outstanding result authorize another automatic cross-batch action.
@@ -143,11 +136,48 @@ impl LocalTaskStore {
                    AND json_extract(metadata,'$.intent.sourceDevice')=?2
                    AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
                    AND json_extract(metadata,'$.root')=?4
-                   AND (json_extract(metadata,'$.resultReceipt') IS NOT NULL OR json_extract(metadata,'$.resultStatus')='done')
+                   AND (json_extract(metadata,'$.resultReceipt') IS NOT NULL OR json_extract(metadata,'$.resultStatus')='done'
+                        OR (coalesce(json_extract(metadata,'$.attempt'),0)=?7
+                            AND json_extract(metadata,'$.intent.sourceRoute') IS NULL
+                            AND json_extract(metadata,'$.intent.targetDevice')=?2
+                            AND json_extract(metadata,'$.terminalError') IS NULL
+                            AND coalesce(json_extract(metadata,'$.cancelRequested'),0)=0))
                  ON CONFLICT(id) DO NOTHING"),
-                params![user,device,conversation,root,task,now()],
+                params![user,device,conversation,root,task,now(),completed_local_attempt],
             )?;
-        } else {
+        }
+        let mut statement = tx.prepare(&format!(
+            "UPDATE loop_items INDEXED BY ix_stand_in_role_request_root SET metadata=json_remove(CASE WHEN ?5 IS NULL
+                    THEN json_set(metadata,'$.cancelRequested',json('true'),'$.cancelGroup',json('true'))
+                    ELSE json_set(metadata,'$.cancelRequested',json('true')) END,'$.retryAt'),
+                                     updated_at=?6
+             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
+               AND json_extract(metadata,'$.userId')=?1
+               AND json_extract(metadata,'$.intent.sourceDevice')=?2
+               AND json_extract(metadata,'$.intent.roleDelegation.ancestors[0]')=?3
+               AND json_extract(metadata,'$.root')=?4
+               AND json_extract(metadata,'$.terminalError') IS NULL
+               AND json_extract(metadata,'$.resultReceipt') IS NULL
+               AND (json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
+                    OR (json_extract(metadata,'$.resultStatus') IS NOT 'done'
+                        AND (id IS NOT ?5 OR NOT EXISTS (
+                            SELECT 1 FROM loop_items AS stop
+                             WHERE stop.id={CANCELLATION_KEY} AND stop.resource_type='stand_in_role_turn'))))
+               AND (coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
+                    OR (?5 IS NULL AND coalesce(json_extract(metadata,'$.cancelGroup'),0)=0))
+               AND (?5 IS NULL OR id=?5 OR EXISTS (
+                   SELECT 1 FROM json_each(metadata,'$.intent.roleDelegation.ancestors')
+                    WHERE value=?5 AND type='text'))
+             RETURNING id"
+        ))?;
+        let cancelled = statement
+            .query_map(
+                params![user, device, conversation, root, branch, now()],
+                |row| row.get(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(statement);
+        if branch.is_none() {
             tx.execute(
                 "UPDATE loop_items INDEXED BY ix_stand_in_role_request_root SET metadata=json_set(metadata,'$.cancelGroup',json('true')), updated_at=?5
                   WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
