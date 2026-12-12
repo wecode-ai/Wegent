@@ -19,8 +19,12 @@ export type { ConversationExecutionTool, ConversationToolInstance }
 
 export function supportsLocalTextGeneration(model: UnifiedModel): boolean {
   if (model.isActive === false || model.compatibilityDisabled) return false
+  const provider = getRuntimeProviderForModel(model)
+  if (provider?.capabilities.isInstanceBound) {
+    return provider.modelPolicy.supportsLocalTextGeneration(model)
+  }
   if (isCloudModelType(model.type)) return true
-  return Boolean(getRuntimeProviderForModel(model)?.modelPolicy.supportsLocalTextGeneration(model))
+  return Boolean(provider?.modelPolicy.supportsLocalTextGeneration(model))
 }
 
 export function conversationExecutionToolLabel(
@@ -54,10 +58,18 @@ export function conversationExecutionTools(
   for (const model of models) {
     const instance = conversationExecutionTool(model)
     if (!instance) continue
+    const isManagedToolModel = Boolean(
+      getRuntimeProviderForModel(model)?.modelPolicy.isManagedToolModel?.(model)
+    )
     let tool = tools.get(instance.id)
+    if (!tool && isManagedToolModel) continue
     if (!tool) {
       tool = { ...instance, models: [], preferredModel: null }
       tools.set(instance.id, tool)
+    }
+    if (isManagedToolModel) {
+      if (!tool.managed_model_available) continue
+      tool.available = true
     }
     tool.models.push(model)
     if (

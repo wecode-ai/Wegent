@@ -83,6 +83,7 @@ export function resolveProviderModel(
     baseUrl: provider.base_url,
     apiFormat,
     requestPath,
+    interfaceProtocols: entry.interfaceProtocols,
     apiKeyConfigured: provider.api_key_configured ?? Boolean(provider.api_key),
     toolProfile,
     codexToolCompatibility:

@@ -36,7 +36,7 @@ use crate::{
     protocol::{ExecutionRequest, CODEX_FILES_MENTIONED_HEADER, CODEX_REQUEST_MARKER},
     runner::ExecutionOutcome,
     server::{
-        codex_model_catalog, executor_loopback_base_url,
+        codex_model_catalog,
         local_model_proxy::{self, LocalModelProxyUpstream, VisionSidecarUpstream},
     },
 };
@@ -82,7 +82,6 @@ const CODEX_DISABLE_MULTI_AGENT_OVERRIDE: &str = "features.multi_agent=false";
 const CODEX_DISABLE_MULTI_AGENT_V2_OVERRIDE: &str = "features.multi_agent_v2=false";
 const CODEX_ENABLE_MULTI_AGENT_V2_OVERRIDE: &str = "features.multi_agent_v2=true";
 const CODEX_DISABLE_AGENTS_OVERRIDE: &str = "agents.enabled=false";
-const DEFAULT_EXECUTOR_SERVER_PORT: u16 = 10001;
 const DEFAULT_VISION_SIDECAR_TIMEOUT_MS: u64 = 45_000;
 const DEFAULT_VISION_SIDECAR_MAX_DESCRIPTIONS: usize = 8;
 const CODEX_GLOBAL_NOTIFICATION_CAPACITY: usize = 2048;
@@ -2407,7 +2406,17 @@ async fn start_persistent_codex_app_server(
     let mut launch_config = if private_turn.is_some() {
         request_launch_config.clone()
     } else {
-        persistent_codex_app_server_launch_config(request_launch_config)
+        let model_router = match codex_router_base_url() {
+            Ok(url) => Some(url),
+            Err(error) => {
+                log_executor_event(
+                    "Codex process model catalog unavailable",
+                    &[("error", error)],
+                );
+                None
+            }
+        };
+        persistent_codex_app_server_launch_config(request_launch_config, model_router.as_deref())
     };
     let requested_auth = if private_turn.is_some() {
         request_launch_config.auth_mode
@@ -2535,6 +2544,7 @@ async fn start_persistent_codex_app_server(
 
 fn persistent_codex_app_server_launch_config(
     request_launch_config: &CodexLaunchConfig,
+    model_router: Option<&str>,
 ) -> CodexLaunchConfig {
     let mut launch_config = CodexLaunchConfig {
         auth_mode: request_launch_config.auth_mode,
@@ -2543,9 +2553,15 @@ fn persistent_codex_app_server_launch_config(
     };
     // Account RPCs retain native auth while model discovery uses the local
     // merged catalog. Threads replace this whole table with their own profile.
-    launch_config
-        .config_overrides
-        .extend(native_provider::process_overrides());
+    if let Some(model_router) = model_router {
+        launch_config
+            .config_overrides
+            .extend(native_provider::process_overrides(model_router));
+    } else {
+        launch_config
+            .config_overrides
+            .push("features.api_key_model_discovery=false".to_owned());
+    }
     launch_config
         .config_overrides
         .push("features.goals=true".to_owned());
@@ -2564,17 +2580,6 @@ fn codex_tool_orchestration_overrides() -> Vec<String> {
         "features.code_mode_only=true".to_owned(),
         "features.code_mode_only_strict_3p_tools=true".to_owned(),
     ]
-}
-
-fn codex_router_provider_overrides() -> Vec<String> {
-    let (auth_command, auth_args) = codex_router_auth_command();
-    native_provider::api_overrides(codex_router_base_url(), auth_command, auth_args)
-}
-
-fn codex_router_base_url() -> String {
-    let local_base_url = executor_loopback_base_url()
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", executor_server_port()));
-    format!("{local_base_url}/v1/codex-router")
 }
 
 #[cfg(unix)]
@@ -5341,6 +5346,19 @@ fn cleanup_generated_files_on_error<T>(
     result
 }
 
+#[cfg(test)]
+const TEST_CODEX_ROUTER_URL: &str = "http://127.0.0.1:1/v1/codex-router";
+
+fn codex_router_base_url() -> Result<String, String> {
+    #[cfg(test)]
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Ok(TEST_CODEX_ROUTER_URL.to_owned());
+    }
+    local_model_proxy::shared_model_proxy_url()
+        .map(|origin| format!("{origin}/v1/codex-router"))
+        .map_err(|error| format!("Could not open the local model proxy: {error}"))
+}
+
 fn configure_codex_router(
     launch_config: &mut CodexLaunchConfig,
     task_id: &str,
@@ -5349,7 +5367,8 @@ fn configure_codex_router(
     vision_sidecar: Option<VisionSidecarUpstream>,
     official_websocket: bool,
     gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
-) {
+) -> Result<(), String> {
+    let router_url = codex_router_base_url()?;
     let official_chatgpt = upstream.is_official_chatgpt_codex();
     log_executor_event(
         "codex local model router configuring",
@@ -5381,7 +5400,9 @@ fn configure_codex_router(
         local_token,
         official_chatgpt,
         official_websocket,
+        router_url,
     );
+    Ok(())
 }
 
 fn configure_codex_router_registration(
@@ -5389,6 +5410,7 @@ fn configure_codex_router_registration(
     local_token: String,
     official_chatgpt: bool,
     official_websocket: bool,
+    router_url: String,
 ) {
     let provider = codex_model_catalog::PROVIDER_ID;
     launch_config.local_proxy_registration = Some(Arc::new(LocalProxyRegistration(local_token)));
@@ -5403,16 +5425,21 @@ fn configure_codex_router_registration(
         launch_config
             .config_overrides
             .extend(native_provider::official_proxy_overrides(
-                format!("{}/{token}", codex_router_base_url()),
+                format!("{router_url}/{token}"),
                 official_websocket,
             ));
     } else {
         launch_config
             .config_overrides
             .push("forced_login_method=api".to_owned());
+        let (auth_command, auth_args) = codex_router_auth_command();
         launch_config
             .config_overrides
-            .extend(codex_router_provider_overrides());
+            .extend(native_provider::api_overrides(
+                router_url,
+                auth_command,
+                auth_args,
+            ));
     }
 }
 
@@ -5869,13 +5896,6 @@ fn configured_codex_provider(
         max_output_tokens: None,
         model_context_window: None,
     })
-}
-
-fn executor_server_port() -> u16 {
-    env::var("PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(DEFAULT_EXECUTOR_SERVER_PORT)
 }
 
 fn thread_config(

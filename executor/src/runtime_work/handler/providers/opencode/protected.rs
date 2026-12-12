@@ -22,7 +22,7 @@ pub(super) struct BoundLaunch {
     pub(super) launch: Launch,
     pub(super) native_session: Option<String>,
     pub(super) broker: HostedCommandExecution,
-    pub(super) _model_proxy: local_model_proxy::HarnessTurnListener,
+    pub(super) _model_proxy: local_model_proxy::HarnessTurnRoute,
 }
 
 impl RuntimeWorkRpcHandler {
@@ -101,7 +101,7 @@ impl RuntimeWorkRpcHandler {
         let executable = crate::local::harnesses::resolve_installed_harness("opencode")
             .and_then(|path| path.canonicalize().ok())
             .ok_or("The installed OpenCode executable is unavailable")?;
-        let model_proxy = local_model_proxy::HarnessTurnListener::bind(upstream)
+        let model_proxy = local_model_proxy::HarnessTurnRoute::messages(upstream)
             .map_err(|_| "Could not open the protected OpenCode model proxy")?;
         write_model_config(&private_root, model_proxy.base_url())?;
 

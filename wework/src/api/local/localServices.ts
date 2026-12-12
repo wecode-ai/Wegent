@@ -229,6 +229,7 @@ import {
 import {
   localModelConfigRequestUrl,
   findLocalModelConfigByModelName,
+  localModelIdFromModelName,
   listLocalModelConfigs,
   LOCAL_MODEL_NAME_PREFIX,
   localModelName,
@@ -302,6 +303,7 @@ function localModelConfigToUnifiedModel(config: LocalModelConfig): UnifiedModel 
       protocol: OPENAI_RESPONSES_PROTOCOL,
       apiFormat: config.apiFormat,
       upstreamApiFormat: config.apiFormat,
+      interfaceProtocols: config.interfaceProtocols,
       codex_catalog_model_id: config.codexCatalogModelId || DEFAULT_CODEX_CATALOG_MODEL_ID,
       ...(contextWindow ? { model_context_window: contextWindow } : {}),
       ...(config.maxOutputTokens ? { max_output_tokens: config.maxOutputTokens } : {}),
@@ -1099,10 +1101,20 @@ function localRuntimeModelConfig(
   cloudModelGateway?: CloudModelGateway
 ): Record<string, unknown> {
   const provider = findRuntimeProvider(runtime)
-  const modelConfigInput = { modelName, modelType, modelOptions }
+  const modelConfigInput = {
+    modelName,
+    modelType,
+    modelOptions,
+    resolveLocalModelId: localModelIdFromModelName,
+  }
   if (provider?.capabilities.isInstanceBound) {
     const boundConfig = provider.modelPolicy.resolveModelConfig(modelConfigInput)
     if (boundConfig) return boundConfig
+    const delegatedModelName = provider.modelPolicy.resolveDelegatedModelName?.(modelConfigInput)
+    if (delegatedModelName) {
+      modelName = delegatedModelName
+      modelConfigInput.modelName = delegatedModelName
+    }
   }
   if (!modelName) {
     const emptyConfig = provider?.modelPolicy.resolveModelConfig(modelConfigInput)

@@ -80,7 +80,9 @@ class Executor:
             self.buffer.extend(chunk)
 
     def proxy_url(self) -> str:
-        match = re.search(r"listening on (127\.0\.0\.1:\d+)", self.log.read_text())
+        match = re.search(
+            r"model proxy listening address=(127\.0\.0\.1:\d+)", self.log.read_text()
+        )
         if not match:
             raise AssertionError("Missing Executor model proxy address")
         return f"http://{match[1]}/v1/codex-router/responses"

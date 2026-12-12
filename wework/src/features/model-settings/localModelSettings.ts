@@ -42,6 +42,7 @@ export interface LocalModelConfig {
   modelId: string
   baseUrl: string
   apiFormat: LocalModelApiFormat
+  interfaceProtocols?: LocalModelApiFormat[]
   codexToolCompatibility?: LocalModelCodexToolCompatibility
   toolProfile: LocalModelToolProfile
   requestPath?: string

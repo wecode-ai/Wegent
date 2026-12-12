@@ -1,7 +1,9 @@
+import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import {
   hasProviderKeyPrefix,
   providerExecutionToolId,
 } from '@wegent/chat-core/runtime-model-selection'
+import { modelInterfaceProviderId } from '../../../electron/src/host/model-interface-runtime'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, UnifiedModel } from '@/types/api'
 import type {
   ConversationToolInstance,
@@ -19,12 +21,21 @@ function harnessInstanceId(model: UnifiedModel | null | undefined): string | nul
   return typeof provider === 'string' && provider ? provider : null
 }
 
+function delegatedAntigravityModelName(input: RuntimeModelConfigInput): string | undefined {
+  if (input.modelOptions?.providerInstanceId !== 'antigravity') return undefined
+  return input.modelOptions.weworkAntigravityModel || undefined
+}
+
 export const acpModelPolicy: RuntimeProviderModelPolicy = {
   waitsForCloudCatalogDefault: false,
   usesLegacyActiveProviderLookup: false,
 
   matchesModel(model: UnifiedModel): boolean {
     return model.runtime?.family === 'acp'
+  },
+
+  isManagedToolModel(model: UnifiedModel): boolean {
+    return Boolean(model.config?.weworkAntigravityModel)
   },
 
   resolveFallbackSelectedModel(): null {
@@ -77,7 +88,16 @@ export const acpModelPolicy: RuntimeProviderModelPolicy = {
         (targetHarness &&
           (context.activeModel || context.activeSelection || context.activeProviderId)))
     ) {
-      return activeHarness !== targetHarness
+      if (activeHarness !== targetHarness) return true
+      if (activeHarness === 'antigravity') {
+        const activeManaged =
+          context.activeModel?.config?.weworkAntigravityModel ??
+          context.activeSelection?.options?.weworkAntigravityModel
+        return (
+          Boolean(activeManaged) !== Boolean(context.targetModel.config?.weworkAntigravityModel)
+        )
+      }
+      return false
     }
     return null
   },
@@ -90,9 +110,27 @@ export const acpModelPolicy: RuntimeProviderModelPolicy = {
     )
   },
 
-  resolveModelConfig(input: RuntimeModelConfigInput): Record<string, unknown> {
+  resolveDelegatedModelName(input: RuntimeModelConfigInput): string | undefined {
+    return delegatedAntigravityModelName(input)
+  },
+
+  resolveModelConfig(input: RuntimeModelConfigInput): Record<string, unknown> | null {
     const nativeModelId = input.modelOptions?.nativeModelId ?? input.modelName
-    return nativeModelId ? { model_id: nativeModelId } : {}
+    const delegatedModel = delegatedAntigravityModelName(input)
+    if (!delegatedModel) {
+      return nativeModelId ? { model_id: nativeModelId } : {}
+    }
+    if (isCloudModelType(input.modelType)) {
+      return null
+    }
+    const id = input.resolveLocalModelId?.(delegatedModel)
+    if (!id) throw new Error('The selected Antigravity model is unavailable')
+    return {
+      wework_model_kind: 'model-interface',
+      wework_local_model_id: delegatedModel,
+      model_provider: modelInterfaceProviderId(id),
+      wework_model_interface: 'openai-chat-completions',
+    }
   },
 
   resolveAssignmentModelBinding(nativeModel) {

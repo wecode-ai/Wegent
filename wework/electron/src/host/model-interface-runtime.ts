@@ -209,8 +209,10 @@ export function modelInterfaceRunnerConfig(
 /** Keep secrets in the native runtime projection, never in public runner identities. */
 export function modelInterfaceRunnerModels(
   entries: ResolvedProviderModel[],
-  connections: ReadonlyMap<string, ResolvedProviderModel['provider']> = new Map()
+  connections: ReadonlyMap<string, ResolvedProviderModel['provider']> = new Map(),
+  runtime: 'codex' | 'acp' = 'codex'
 ) {
+  const protocol = runtime === 'acp' ? 'openai-chat-completions' : 'openai-responses'
   const enabled = entries.filter(
     ({ model, provider }) => model.enabled !== false && provider.enabled !== false
   )
@@ -220,33 +222,42 @@ export function modelInterfaceRunnerModels(
   }
   return enabled.flatMap(entry => {
     const { model, provider } = entry
-    const vision = model.vision_model_config_id
-      ? enabledById.get(model.vision_model_config_id)
-      : undefined
+    const vision =
+      runtime === 'codex' && model.vision_model_config_id
+        ? enabledById.get(model.vision_model_config_id)
+        : undefined
     if (
+      runtime === 'codex' &&
       model.vision_model_config_id &&
       (!vision || (vision.provider.api_key_ref && !vision.provider.api_key))
     )
       return []
     let config: ResolvedModelInterfaceInput | null
     try {
-      config = resolveModelInterface(entry, 'openai-responses', connections)
+      config = resolveModelInterface(entry, protocol, connections)
     } catch {
       // An unavailable alternate must not prevent other local models from loading.
       return []
     }
-    if (!config && provider.api_key_ref && !provider.api_key) return []
+    if (
+      !config &&
+      ((provider.api_key_ref && !provider.api_key) ||
+        (runtime === 'acp' && (model.api_format ?? provider.api_format) !== protocol))
+    )
+      return []
     const id = 'local-model:' + model.id
+    const modelConfig = modelInterfaceRunnerConfig(entry, vision, config ?? undefined)
+    if (runtime === 'acp') modelConfig.wework_model_interface = protocol
     return [
       {
-        runtime: 'codex',
+        runtime,
         provider: modelInterfaceProviderId(model.id),
         model_id: id,
         local_model_id: id,
         label: model.display_name || model.model_id,
         account_label: provider.name,
         is_default: false,
-        modelConfig: modelInterfaceRunnerConfig(entry, vision, config ?? undefined),
+        modelConfig,
       },
     ]
   })

@@ -781,6 +781,7 @@ export interface StandInExecutorApi {
       label: string
       runtime: RunnerModel['runtime']
       available: boolean
+      managed_model_available?: boolean
     }[]
     runtimes?: RunnerModel['runtime'][]
     errors?: string[]

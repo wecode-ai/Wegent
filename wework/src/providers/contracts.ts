@@ -64,6 +64,7 @@ export interface ConversationToolInstance {
   label: string
   runtime: RuntimeProviderId
   available?: boolean
+  managed_model_available?: boolean
 }
 
 export interface ConversationExecutionTool extends ConversationToolInstance {
@@ -111,6 +112,7 @@ export interface RuntimeModelConfigInput {
   modelName?: string
   modelType?: string | null
   modelOptions?: Record<string, string>
+  resolveLocalModelId?: (modelName?: string | null) => string | null
 }
 
 export interface RuntimeAssignmentModelBinding {
@@ -130,6 +132,7 @@ export interface RuntimeProviderModelPolicy {
   readonly usesLegacyActiveProviderLookup: boolean
   matchesModel(model: UnifiedModel): boolean
   isManagedRuntimeModel?(model: UnifiedModel): boolean
+  isManagedToolModel?(model: UnifiedModel): boolean
   resolveFallbackSelectedModel(activeModel: UnifiedModel | null | undefined): UnifiedModel | null
   resolveExecutionTool(model: UnifiedModel): ConversationToolInstance | null
   resolveToolIdForInstance(instance: ConversationToolInstance): string
@@ -147,6 +150,7 @@ export interface RuntimeProviderModelPolicy {
   requiresNewConversationForModelSwitch(context: RuntimeModelSwitchContext): boolean | null
   requiresConversationReplacement(context: RuntimeConversationReplacementContext): boolean
   validateModelSelection?(input: RuntimeModelConfigInput): void
+  resolveDelegatedModelName?(input: RuntimeModelConfigInput): string | undefined
   resolveModelConfig(input: RuntimeModelConfigInput): Record<string, unknown> | null
   resolveAssignmentModelBinding(nativeModel: RunnerModel): RuntimeAssignmentModelBinding
   supportsLocalTextGeneration(model: UnifiedModel): boolean
