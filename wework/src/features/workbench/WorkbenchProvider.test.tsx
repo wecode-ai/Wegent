@@ -4931,7 +4931,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       error: 'Different operation',
       forkOperationId: crypto.randomUUID(),
     })
-    const transport = { forkRuntimeTask: send, supportsTurnReceipts: true }
+    const transport = keyedForkTransport(send)
     const consume = vi.fn(async (_operation, result) => {
       throw new Error(result.error)
     })
