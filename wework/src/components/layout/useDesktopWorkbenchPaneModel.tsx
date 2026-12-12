@@ -214,6 +214,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneAccountConnection = useOptionalCloudConnection()
   const ownershipKey = resolveWorkbenchOwnership(paneAccountConnection, paneContext.state.user).key
   const panelObservation = panelSession.observe({
+    get isRightPanelTabAvailable() {
+      return paneLayout.isRightPanelTabAvailable
+    },
     get sidebar() {
       return {
         active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
@@ -881,8 +884,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     smartAppDevelopmentPreviewRequestsRef:
       panelSession.resources.smartAppDevelopmentPreviewRequestsRef,
     temporaryChatInitialInputsRef: panelSession.resources.temporaryChatInitialInputsRef,
-    rightPanelView: panelSnapshot.rightPanelView,
-    browserStates: panelSnapshot.browserStates,
+    removeRightPanelTab: panelSession.removeRightPanelTab,
     setRightPanelOpen: panelState.setRightPanelOpen,
     setRightPanelExpanded: panelState.setRightPanelExpanded,
     setRightPanelView: panelState.setRightPanelView,
@@ -901,7 +903,6 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     environmentInfoOpen: paneLayout.environmentInfoOpen,
     setEnvironmentInfoOpen: paneLayout.setEnvironmentInfoOpen,
     effectiveRightPanelTabs: paneLayout.effectiveRightPanelTabs,
-    adjacentRightPanelTab: paneLayout.adjacentRightPanelTab,
     workspacePanelTarget: workspaceTargets.workspacePanelTarget,
     workspacePanelPrefersLocalTerminal:
       workspaceTargets.activeBottomPanelContext.preferLocalTerminal ?? false,

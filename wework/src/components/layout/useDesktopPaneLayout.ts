@@ -3,7 +3,10 @@ import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { WorkspaceFileOpenRequest } from '@/types/workspace-files'
-import type { RightWorkspacePanelHandle } from './workspace-panels/RightWorkspacePanel'
+import type {
+  RightWorkspacePanelHandle,
+  RightWorkspacePanelTab,
+} from './workspace-panels/RightWorkspacePanel'
 import { isRightWorkspaceExtensionTab } from './workspace-panels/rightWorkspaceDshSidebar'
 import {
   RIGHT_SPLIT_MAIN_MIN_WIDTH,
@@ -176,37 +179,26 @@ export function useDesktopPaneLayout({
     openFileRequest?.attachment ||
     Object.keys(fileTabs).length
   )
-  const { effectiveRightPanelTabs, adjacentRightPanelTab } = useMemo(() => {
-    const availableContextTabs = workItemContextAvailable
-      ? rightPanelTabs
-      : rightPanelTabs.filter(tab => tab !== 'work-item')
-    const workspaceTabs = canBrowseFiles
-      ? availableContextTabs
-      : availableContextTabs.filter(tab => tab !== 'files')
-    const permittedTabs = temporaryChatAvailable
-      ? workspaceTabs
-      : workspaceTabs.filter(tab => !tab.startsWith('chat:'))
-    if (
-      rightPanelView === 'launcher' ||
-      (!canBrowseFiles && rightPanelView === 'files') ||
-      (!temporaryChatAvailable && rightPanelView.startsWith('chat:'))
-    ) {
-      return { effectiveRightPanelTabs: permittedTabs, adjacentRightPanelTab: permittedTabs[0] }
-    }
-    // Reuse the membership check to cache the active tab's neighbor for both close paths.
-    const index = permittedTabs.indexOf(rightPanelView)
-    if (index === -1) {
-      return {
-        effectiveRightPanelTabs: [...permittedTabs, rightPanelView],
-        adjacentRightPanelTab: permittedTabs.at(-1),
-      }
-    }
-    return {
-      effectiveRightPanelTabs: permittedTabs,
-      adjacentRightPanelTab: permittedTabs[index + 1] ?? permittedTabs[index - 1],
-    }
+  const isRightPanelTabAvailable = useCallback(
+    (tab: RightWorkspacePanelTab) =>
+      (workItemContextAvailable || tab !== 'work-item') &&
+      (canBrowseFiles || tab !== 'files') &&
+      (temporaryChatAvailable || !tab.startsWith('chat:')),
+    [canBrowseFiles, temporaryChatAvailable, workItemContextAvailable]
+  )
+  const effectiveRightPanelTabs = useMemo(() => {
+    const permittedTabs =
+      workItemContextAvailable && canBrowseFiles && temporaryChatAvailable
+        ? rightPanelTabs
+        : rightPanelTabs.filter(isRightPanelTabAvailable)
+    return rightPanelView !== 'launcher' &&
+      isRightPanelTabAvailable(rightPanelView) &&
+      !permittedTabs.includes(rightPanelView)
+      ? [...permittedTabs, rightPanelView]
+      : permittedTabs
   }, [
     canBrowseFiles,
+    isRightPanelTabAvailable,
     rightPanelTabs,
     rightPanelView,
     temporaryChatAvailable,
@@ -434,7 +426,7 @@ export function useDesktopPaneLayout({
     temporaryChatAvailable,
     canBrowseFiles,
     effectiveRightPanelTabs,
-    adjacentRightPanelTab,
+    isRightPanelTabAvailable,
     effectiveRightPanelView,
     temporaryChatExpanded,
     shouldRenderRightPanel,
