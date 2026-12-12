@@ -52,6 +52,7 @@ fn control_context_idle_ttl() -> Duration {
 }
 
 mod contexts;
+pub(crate) use contexts::ParkedContexts;
 mod execution_stdio;
 mod hosted_commands;
 mod issue_execution;

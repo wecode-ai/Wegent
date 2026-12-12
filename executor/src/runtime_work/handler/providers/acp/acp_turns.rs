@@ -27,6 +27,11 @@ use wegent_acp_harness::{
     AcpSession, Control, Event, Launch, McpServer, PermissionOption, PromptStage, StdioMcpServer,
 };
 
+pub(super) type ParkedSession = (
+    AcpSession,
+    Option<crate::task_runtime::mcp_http::ParkedContexts>,
+);
+
 pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
     task.runtime == "acp"
         && task.runtime_handle["providerInstanceId"] == protected::OPENCODE
@@ -282,7 +287,7 @@ impl RuntimeWorkRpcHandler {
         mut cancel: oneshot::Receiver<()>,
         builder: &ResponsesEventBuilder,
         sink: &ShellRuntimeEventSink,
-        lease: &AcpSessionLease<AcpSession>,
+        lease: &AcpSessionLease<ParkedSession>,
         portable_provider: &(String, String),
         restored_bot_grants: bool,
         protected_broker: Option<&crate::task_runtime::mcp_http::HostedCommandExecution>,
@@ -373,12 +378,12 @@ impl RuntimeWorkRpcHandler {
         trace_stage("open_session");
         let initialize = async {
             let cached = protected_broker.is_none().then(|| lease.take(id)).flatten();
-            let mut session = match cached.filter(|session| {
+            let mut session = match cached.filter(|(session, _)| {
                 !scoped_capabilities
                     && Some(session.session_id()) == session_id
                     && session.can_reuse_for(&launch)
             }) {
-                Some(session) => session,
+                Some((session, _)) => session,
                 None => AcpSession::launch(&launch, session_id).await?,
             };
             trace_stage("session_ready");
@@ -621,7 +626,7 @@ impl RuntimeWorkRpcHandler {
             });
         }
         if !scoped_capabilities && result.is_ok() && !session.can_resume() {
-            lease.park_if(id, session, || {
+            lease.park_if(id, (session, tools.park_contexts()), || {
                 self.store
                     .read_loaded_task(id, |task| {
                         task.status != "archived" && acp_stage(task, &request).is_ok()
@@ -692,7 +697,7 @@ fn provider_revoked() -> ExecutionOutcome {
 }
 
 async fn with_current_acp_binding(
-    lease: &AcpSessionLease<AcpSession>,
+    lease: &AcpSessionLease<ParkedSession>,
     turn: impl std::future::Future<Output = ExecutionOutcome>,
 ) -> ExecutionOutcome {
     tokio::select! {

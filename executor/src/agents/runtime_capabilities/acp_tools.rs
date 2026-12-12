@@ -22,10 +22,15 @@ use crate::{
 pub(crate) struct DesktopTools {
     automatic_commands: bool,
     automatic: BTreeSet<String>,
+    handles: Vec<String>,
     _control: Option<mcp_http::ControlMcpExecution>,
 }
 
 impl DesktopTools {
+    pub(crate) fn park_contexts(self) -> Option<mcp_http::ParkedContexts> {
+        mcp_http::ParkedContexts::reserve(self.handles)
+    }
+
     pub(crate) fn approves(&self, call: &Value) -> bool {
         if call["kind"] != "execute" {
             return false;
@@ -57,18 +62,16 @@ impl DesktopTools {
         let requested = super::collect_request_mcp_servers(request)?;
         let (mut servers, _) = codex::global_mcp_templates(request, &requested);
         servers.extend(requested);
-        servers.retain(|name, server| {
-            server["enabled"] != false
-                && !super::codex_mcp::is_managed_server(name)
-                && !matches!(
-                    name.as_str(),
-                    WEWORK_BROWSER_MCP_SERVER_NAME
-                        | codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME
-                        | "wework_diagnostics"
-                )
-        });
-        let mut env = BTreeMap::new();
-        super::mcp_environment::bind_available_context(&mut servers, request, &mut env);
+        let env =
+            super::codex_mcp::bind_transport_context(&mut servers, request, |name, server| {
+                server["enabled"] != false
+                    && !matches!(
+                        name,
+                        WEWORK_BROWSER_MCP_SERVER_NAME
+                            | codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME
+                            | "wework_diagnostics"
+                    )
+            });
         for (name, mut server) in servers {
             if super::mcp_environment::resolve_context(&mut server, &env)
                 .and_then(|()| configured_mcp::bind_global(launch, name.clone(), server))
@@ -106,8 +109,9 @@ pub(crate) async fn bind(
     }
     if mcp_http::space_mcp_http_endpoint().is_some() {
         for (name, config) in super::managed_mcp_configs_for_shell(request, true)? {
+            let context = config.headers.get("X-Wework-Mcp-Context");
             if name == workbench_control::SERVER_NAME {
-                let Some(handle) = config.headers.get("X-Wework-Mcp-Context") else {
+                let Some(handle) = context else {
                     continue;
                 };
                 match mcp_http::retain_control_mcp_context(handle) {
@@ -117,6 +121,9 @@ pub(crate) async fn bind(
                         continue;
                     }
                 }
+            }
+            if let Some(handle) = context {
+                tools.handles.push(handle.clone());
             }
             if config.auto_approve {
                 tools.automatic.insert(name.into());

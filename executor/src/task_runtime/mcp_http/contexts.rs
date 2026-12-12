@@ -5,8 +5,68 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 pub(super) struct Registry {
     pub(super) entries: HashMap<String, RegisteredContext>,
-    handles: HashMap<ContextAuthority, String>,
+    handles: HashMap<ContextAuthority, ReusableHandle>,
     deadlines: BTreeSet<(Instant, String)>,
+}
+
+struct ReusableHandle {
+    id: String,
+    parked: usize,
+}
+
+/// Reserve only the transport identity. The request still expires normally.
+pub(crate) struct ParkedContexts {
+    registry: std::sync::Arc<StdMutex<Registry>>,
+    authorities: Vec<ContextAuthority>,
+}
+
+impl ParkedContexts {
+    pub(crate) fn reserve(handles: Vec<String>) -> Option<Self> {
+        if handles.is_empty() {
+            return None;
+        }
+        let registry = running_endpoint().lock().ok()?.as_ref()?.contexts.clone();
+        Self::new(registry, handles)
+    }
+
+    fn new(registry: std::sync::Arc<StdMutex<Registry>>, handles: Vec<String>) -> Option<Self> {
+        let mut contexts = registry.lock().ok()?;
+        let authorities = handles
+            .iter()
+            .filter_map(|handle| {
+                let entry = contexts.entries.get(handle)?;
+                let key = entry
+                    .context
+                    .reuse_authority(entry.lifetime == ContextLifetime::Conversation)?;
+                contexts.handles.get_mut(&key)?.parked += 1;
+                Some(key)
+            })
+            .collect();
+        drop(contexts);
+        Some(Self {
+            registry,
+            authorities,
+        })
+    }
+}
+
+impl Drop for ParkedContexts {
+    fn drop(&mut self) {
+        let Ok(mut registry) = self.registry.lock() else {
+            return;
+        };
+        let Registry {
+            entries, handles, ..
+        } = &mut *registry;
+        for key in &self.authorities {
+            if let Some(handle) = handles.get_mut(key) {
+                handle.parked -= 1;
+                if handle.parked == 0 && !entries.contains_key(&handle.id) {
+                    handles.remove(key);
+                }
+            }
+        }
+    }
 }
 
 impl Registry {
@@ -31,14 +91,20 @@ impl Registry {
             let (_, handle) = self.deadlines.pop_first().unwrap();
             let entry = &self.entries[&handle];
             if entry.active_executions != 0 {
-                // The last execution reinstates the idle deadline on release.
+                // The last execution reinstates the deadline on release.
                 continue;
             }
             if let Some(key) = entry
                 .context
                 .reuse_authority(entry.lifetime == ContextLifetime::Conversation)
             {
-                self.handles.remove(&key);
+                if self
+                    .handles
+                    .get(&key)
+                    .is_some_and(|handle| handle.parked == 0)
+                {
+                    self.handles.remove(&key);
+                }
             }
             self.entries.remove(&handle);
         }
@@ -71,7 +137,11 @@ pub(super) fn register_context_with_lifetime(
         Some(key) => contexts
             .handles
             .entry(key)
-            .or_insert_with(|| Uuid::new_v4().to_string())
+            .or_insert_with(|| ReusableHandle {
+                id: Uuid::new_v4().to_string(),
+                parked: 0,
+            })
+            .id
             .clone(),
         None => Uuid::new_v4().to_string(),
     };
@@ -114,6 +184,30 @@ mod tests {
             ]),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn parked_identity_survives_cleanup_without_extending_access() {
+        let registry = std::sync::Arc::new(StdMutex::new(Registry::default()));
+        let now = Instant::now();
+        let register = |now| {
+            register_context_with_lifetime(
+                &mut registry.lock().unwrap(),
+                SpaceMcpRequestContext::control(ControlContext::from_request(&request()).unwrap()),
+                now,
+                ContextLifetime::Conversation,
+            )
+        };
+        let handle = register(now);
+        let parked = ParkedContexts::new(registry.clone(), vec![handle.clone()]).unwrap();
+        let later = now + CONTEXT_HANDLE_TTL;
+        registry.lock().unwrap().expire(later);
+        assert!(registry.lock().unwrap().entries.is_empty());
+        assert_eq!(register(later), handle);
+        registry.lock().unwrap().expire(later + CONTEXT_HANDLE_TTL);
+        drop(parked);
+        assert!(registry.lock().unwrap().handles.is_empty());
+        assert!(registry.lock().unwrap().entries.is_empty());
     }
 
     #[test]
