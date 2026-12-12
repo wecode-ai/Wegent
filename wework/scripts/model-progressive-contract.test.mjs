@@ -15,6 +15,7 @@ import {
   countModelRequest,
   MATRIX_MCP_DESCRIPTION,
   MATRIX_SKILL_CANARY,
+  matrixSkillNames,
 } from '../e2e/desktop/modules/model-progressive-contract.mjs'
 import {
   assertCodeModeOutput,
@@ -375,10 +376,9 @@ test('protocol switching preserves enabled plugins, MCP and unrelated settings',
   }
 })
 
-test('reads enabled skill catalog names across protocol wrappers', async () => {
-  const { matrixSkillNames } = await import('../e2e/desktop/modules/model-matrix-audit.mjs')
+test('reads enabled skill catalog names with and without descriptions', () => {
   const catalog =
-    '- model-matrix: Fixture. (file: r0/SKILL.md)\n- plugin:skill: Other fixture. (file: r1/SKILL.md)'
+    '- model-matrix: (file: r0/model-matrix/SKILL.md)\n- plugin:skill: Other fixture. (file: r1/SKILL.md)\n- missing-path: Description only.'
   for (const body of [{ system: catalog }, { input: [{ content: [{ text: catalog }] }] }])
     expect(matrixSkillNames(body)).toEqual(['model-matrix', 'plugin:skill'])
 })

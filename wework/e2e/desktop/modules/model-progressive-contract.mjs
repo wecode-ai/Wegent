@@ -28,6 +28,7 @@ export const MATRIX_GOAL_READER = 'goals__get_goal'
 const MATRIX_IMMEDIATE_TOOLS = ['exec_command', 'apply_patch']
 export const MATRIX_REQUIRED_TOOLS = [MATRIX_GOAL_READER, ...MATRIX_IMMEDIATE_TOOLS]
 const MATRIX_DISCOVERY_SCRIPT = `text(ALL_TOOLS.filter(tool => tool.name.endsWith("get_issue_details") || ${JSON.stringify(MATRIX_REQUIRED_TOOLS)}.includes(tool.name)))`
+export const MATRIX_SKILL_NAME = 'model-matrix'
 export const MATRIX_SKILL_DESCRIPTION = 'Model protocol matrix verification skill.'
 export const MATRIX_SKILL_CANARY = 'MATRIX_SKILL_BODY_MUST_ONLY_APPEAR_AFTER_READ_7C46'
 export const MATRIX_MCP_DESCRIPTION = 'Get deterministic issue details for the Wework desktop E2E.'
@@ -36,7 +37,7 @@ export const matrixHiCompletion = model =>
 export const matrixDeferredPrompt = model => `${matrixHiCompletion(model)}_DEFER`
 export const matrixDeferredCompletion = model => `${matrixDeferredPrompt(model)}_COMPLETE`
 export const matrixSkillPath = workspace =>
-  join(workspace, '.agents', 'skills', 'model-matrix', 'SKILL.md')
+  join(workspace, '.agents', 'skills', MATRIX_SKILL_NAME, 'SKILL.md')
 
 let requestEncoding
 const require = createRequire(import.meta.url)
@@ -59,6 +60,16 @@ function strings(value) {
   if (Array.isArray(value)) return value.flatMap(strings)
   if (value && typeof value === 'object') return Object.values(value).flatMap(strings)
   return []
+}
+
+export function matrixSkillNames(body) {
+  return [
+    ...strings(body)
+      .join('\n')
+      .matchAll(/^- (\S+): (?:[^\r\n]+ )?\(file: [^\r\n]+\)\r?$/gm),
+  ]
+    .map(match => match[1])
+    .sort()
 }
 
 export function assertProgressiveHi(body, model, budget = countModelRequest(body)) {
@@ -298,7 +309,7 @@ export function handleProgressiveMatrixTurn(control, response, model, body) {
       'Skill content appeared before its file was read'
     )
     assert.ok(
-      strings(body).join('\n').includes(MATRIX_SKILL_DESCRIPTION),
+      matrixSkillNames(body).includes(MATRIX_SKILL_NAME),
       'The relevant skill metadata was lost before its body could be loaded'
     )
     state.deferAudit.mcpCall = 'passed'
