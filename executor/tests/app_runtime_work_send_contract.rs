@@ -2719,6 +2719,7 @@ async fn ordinary_answer_keeps_another_pending_manual_mcp_form() {
 
 async fn assert_concurrent_user_input_status(action: &str, ordinary_first: bool) {
     let _lock = env_lock().await;
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "3");
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
     let _codex_home = EnvGuard::set("CODEX_HOME", root.path().join("codex").to_str().unwrap());
