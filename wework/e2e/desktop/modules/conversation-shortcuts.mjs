@@ -93,12 +93,17 @@ async function verifyBrowserPanelToggle(control, composerSelector, resultDir) {
     })
     let tabId
     let sample
+    let settledOpenWidth
     try {
       await control.command('nativePress', composerSelector, { key })
       await waitForPanel(true)
       await control.command('waitFor', address, { timeoutMs, visible: true })
       await control.command('waitFor', `${shell}[data-panel-settled="true"]`, { timeoutMs })
-      assert.notEqual(await shellWidth(), '0px', 'The opened panel must have non-zero width')
+      // The inner track excludes the shell border. Measure the settled shell
+      // directly, using the same geometry as the motion samples.
+      const [openPanel] = JSON.parse(await control.command('getElementMetrics', shell))
+      settledOpenWidth = openPanel?.width
+      assert.ok(settledOpenWidth > 0, 'The opened panel must have non-zero width')
       tabId = await selectedTabId()
       await control.command('nativePress', address, { key })
       await waitForPanel(false)
@@ -167,7 +172,7 @@ async function verifyBrowserPanelToggle(control, composerSelector, resultDir) {
       const slideAnimations = host?.animations.length ? host.animations : panel.animations
       if (
         panel.width > 1 &&
-        panel.width < track.width - 1 &&
+        panel.width < settledOpenWidth - 1 &&
         slideAnimations.some(animation => animation.state === 'running')
       ) {
         if (panel.ariaHidden === 'true') closing = true

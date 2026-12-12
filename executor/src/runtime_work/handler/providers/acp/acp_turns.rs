@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::providers::antigravity::catalog as antigravity_catalog;
 use super::*;
 use super::{
     acp_sessions::AcpSessionLease,
@@ -156,10 +157,16 @@ impl RuntimeWorkRpcHandler {
                     // the instance can then invalidate the lease while this turn runs.
                     let lease = handler.live_acp_sessions.acquire(&instance_id, &revision);
                     let portable_provider = (instance_id.clone(), revision.clone());
+                    let managed = instance_id == super::acp_providers::ANTIGRAVITY_ID
+                        && revision == antigravity_catalog::MANAGED_REVISION;
                     let resolve_launch = tokio::task::spawn_blocking({
                         let handler = handler.clone();
                         move || {
-                            let provider = handler.resolve_acp_provider(&instance_id);
+                            let provider = if managed {
+                                handler.managed_antigravity_provider()
+                            } else {
+                                handler.resolve_acp_provider(&instance_id)
+                            };
                             if provider
                                 .as_ref()
                                 .is_err_and(|error| error.code == "provider_unavailable")
@@ -169,7 +176,7 @@ impl RuntimeWorkRpcHandler {
                                     .invalidate(&instance_id, &revision);
                             }
                             let provider = provider?;
-                            if revision != provider.revision() {
+                            if !managed && revision != provider.revision() {
                                 handler
                                     .live_acp_sessions
                                     .invalidate(&instance_id, &revision);
@@ -283,9 +290,37 @@ impl RuntimeWorkRpcHandler {
     ) -> ExecutionOutcome {
         let trace_stage = super::providers::antigravity::turn_observer(id, launch.is_antigravity());
         trace_stage("prepare");
+        let managed =
+            launch.is_antigravity() && portable_provider.1 == antigravity_catalog::MANAGED_REVISION;
+        let catalog_model = launch.is_antigravity()
+            && matches!(
+                request.model_config["wework_model_kind"].as_str(),
+                Some("model-interface" | "cloud")
+            );
+        if managed != catalog_model {
+            return ExecutionOutcome::Failed {
+                message: "Start a new conversation to switch between Antigravity and Wework model profiles".into(),
+            };
+        }
         if let Err(message) = self.validate_project_coordinator_request(request).await {
             return ExecutionOutcome::Failed { message };
         }
+        let _managed_proxy = if managed {
+            match antigravity_catalog::bind(&mut launch, id, &request.model_config).await {
+                Ok(proxy) => {
+                    trace_stage("model_proxy_ready");
+                    Some(proxy)
+                }
+                Err(message) => return ExecutionOutcome::Failed { message },
+            }
+        } else {
+            None
+        };
+        let model = if managed {
+            antigravity_catalog::GATEWAY_MODEL_ID
+        } else {
+            model
+        };
         let issue_mcp = match tokio::select! {
             biased;
             _ = &mut cancel => return cancelled(),

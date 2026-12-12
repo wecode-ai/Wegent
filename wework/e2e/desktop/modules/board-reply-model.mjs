@@ -448,10 +448,29 @@ export function createBoardReplyModelRegression({
           `[data-testid="cloud-task-activity-copy-markdown-${initialRun.messageId}"]`
         )
         await control.command('scrollIntoView', initialMessage)
-        await control.command('waitFor', initialMessage, {
-          text: `${INITIAL}_DONE`,
-          timeoutMs: uiTimeoutMs,
-        })
+        try {
+          await control.command('waitFor', initialMessage, {
+            text: `${INITIAL}_DONE`,
+            timeoutMs: uiTimeoutMs,
+          })
+        } catch (error) {
+          const [persisted] = await readProjectChatMessages(
+            cloud,
+            issue.id,
+            uiTimeoutMs,
+            initialRun.messageId
+          ).catch(() => [])
+          console.error('[board-reply-model] Discussion reply diagnostics', {
+            messageId: initialRun.messageId,
+            persistedStatus: persisted?.status,
+            traceState: persisted?.traceState,
+            hasTraceRef: Boolean(persisted?.traceRef),
+            hasExpectedPublicReply:
+              typeof persisted?.metadata?.public_execution_reply === 'string' &&
+              persisted.metadata.public_execution_reply.includes(`${INITIAL}_DONE`),
+          })
+          throw error
+        }
         await control.command('waitFor', copyMarkdown, { visible: true, timeoutMs: uiTimeoutMs })
         const [persistedReply] = await readProjectChatMessages(
           cloud,

@@ -14,6 +14,11 @@ impl RuntimeWorkRpcHandler {
         use crate::runtime_work::handler::creation::creation_error;
         if runtime == "acp" {
             let options = &selection["options"];
+            if options["providerInstanceId"] == super::acp_providers::ANTIGRAVITY_ID
+                && options["weworkAntigravityModel"].is_string()
+            {
+                return Ok(None);
+            }
             if model_type != "runtime" {
                 return Err(creation_error("Choose a model from the ACP execution tool"));
             }

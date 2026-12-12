@@ -21,6 +21,7 @@ fn unavailable_local_runner_model() -> AppIpcError {
 pub(super) struct LocalRunnerModels {
     models: Vec<Value>,
     by_id: BTreeMap<(String, String), (usize, uuid::Uuid)>,
+    acp_by_id: BTreeMap<String, usize>,
 }
 
 impl LocalRunnerModels {
@@ -42,21 +43,28 @@ impl RuntimeWorkRpcHandler {
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
         let mut by_id = BTreeMap::new();
+        let mut acp_by_id = BTreeMap::new();
         for (position, model) in models.iter().enumerate() {
             let id = model["model_id"].as_str().unwrap_or_default();
             let provider = model["provider"].as_str().unwrap_or_default();
-            if model["runtime"] != "codex"
-                || !id.starts_with("local-model:")
+            if !id.starts_with("local-model:")
                 || !provider.starts_with("local-")
                 || model["local_model_id"] != id
                 || !model["modelConfig"].is_object()
                 || model["modelConfig"]["model_provider"] != provider
-                || by_id
-                    .insert(
-                        (id.to_owned(), provider.to_owned()),
-                        (position, uuid::Uuid::nil()),
-                    )
-                    .is_some()
+                || match model["runtime"].as_str() {
+                    Some("codex") => by_id
+                        .insert(
+                            (id.to_owned(), provider.to_owned()),
+                            (position, uuid::Uuid::nil()),
+                        )
+                        .is_some(),
+                    Some("acp") => {
+                        model["modelConfig"]["upstream_api_format"] != "openai-chat-completions"
+                            || acp_by_id.insert(id.to_owned(), position).is_some()
+                    }
+                    _ => true,
+                }
             {
                 return Err(AppIpcError::new(
                     "bad_request",
@@ -91,7 +99,11 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map_or_else(uuid::Uuid::new_v4, |(_, generation)| *generation);
         }
-        *registry = LocalRunnerModels { models, by_id };
+        *registry = LocalRunnerModels {
+            models,
+            by_id,
+            acp_by_id,
+        };
         Ok(json!({"updated":true}))
     }
 
@@ -283,6 +295,18 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(in crate::runtime_work::handler) fn antigravity_local_model(
+        &self,
+        id: &str,
+    ) -> Option<Value> {
+        let registry = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let position = *registry.acp_by_id.get(id)?;
+        Some(registry.models[position]["modelConfig"].clone())
+    }
+
     pub(super) fn resolve_local_model_reference(
         &self,
         request: &mut ExecutionRequest,
@@ -324,17 +348,23 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(());
         }
-        let resolved = self
-            .local_runner_models
-            .lock()
-            .expect("local runner models lock")
-            .config(identity, &config["model_provider"])
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "RUNNER_MODEL_UNAVAILABLE",
-                    "The selected local model is unavailable on this device",
-                )
-            })?;
+        let resolved = if config["wework_model_interface"] == "openai-chat-completions" {
+            identity
+                .as_str()
+                .and_then(|id| self.antigravity_local_model(id))
+                .filter(|resolved| resolved["model_provider"] == config["model_provider"])
+        } else {
+            self.local_runner_models
+                .lock()
+                .expect("local runner models lock")
+                .config(identity, &config["model_provider"])
+        }
+        .ok_or_else(|| {
+            AppIpcError::new(
+                "RUNNER_MODEL_UNAVAILABLE",
+                "The selected local model is unavailable on this device",
+            )
+        })?;
         request.model_config = with_request_model_options(&resolved, &request.model_config);
         Ok(())
     }

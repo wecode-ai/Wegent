@@ -561,7 +561,11 @@ async fn restores_foreign_history_boundary_after_route_restart() {
         .await
         .expect("switch response body");
     // Executor restart drops this route together with all in-memory history state.
-    unregister_harness(&switched_token);
+    {
+        let mut registry = registry().lock().expect("registry lock");
+        registry.routes.remove(&switched_token);
+        registry.tokens_by_scope.remove("official-route-restart");
+    }
 
     let restarted_token = register("official-route-restart", upstream);
     assert_ne!(restarted_token, switched_token);

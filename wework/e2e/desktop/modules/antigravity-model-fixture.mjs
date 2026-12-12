@@ -4,6 +4,12 @@ import { readRequestBody } from './response-protocol.mjs'
 export const ANTIGRAVITY_MODEL = 'wework-antigravity'
 export const ANTIGRAVITY_SECOND_MODEL = 'wework-antigravity-secondary'
 export const ANTIGRAVITY_MODELS = [ANTIGRAVITY_MODEL, ANTIGRAVITY_SECOND_MODEL]
+export const CATALOG_MODELS = {
+  local: { name: 'agy-local-e2e', label: 'Antigravity local catalog E2E', alias: 'agy-local-chat' },
+  cloud: { name: 'agy-cloud-e2e', label: 'Antigravity cloud catalog E2E', alias: 'agy-cloud-chat' },
+}
+export const catalogModelPath = source => '/antigravity-model/catalog-' + source
+export const catalogModelKey = source => 'antigravity-fixture-' + source
 export const ANTIGRAVITY_UPSTREAM_PATH = '/antigravity-model/v1/chat/completions'
 
 function promptText(message) {
@@ -69,15 +75,31 @@ export function createAntigravityModelFixture() {
     receivedModel: (marker, model) => models.has(`${marker}:${model}`),
     receivedShellResult: marker => toolResults.has(marker),
     async handleHttp(request, response, url) {
-      if (request.method !== 'POST' || url.pathname !== ANTIGRAVITY_UPSTREAM_PATH) return false
+      if (request.method !== 'POST') return false
+      const source = Object.keys(CATALOG_MODELS).find(source => {
+        const suffix = source === 'cloud' ? '/chat/completions' : ''
+        return url.pathname === catalogModelPath(source) + suffix
+      })
+      if (!source && url.pathname !== ANTIGRAVITY_UPSTREAM_PATH) return false
       const body = await readRequestBody(request)
-      assert.ok(ANTIGRAVITY_MODELS.includes(body.model), 'Unexpected Antigravity upstream model ID')
+      if (source) {
+        assert.equal(body.model, CATALOG_MODELS[source].alias)
+        assert.ok(
+          request.headers.authorization === 'Bearer ' + catalogModelKey(source),
+          'Expected the configured Chat Completions credential'
+        )
+      } else {
+        assert.ok(
+          ANTIGRAVITY_MODELS.includes(body.model),
+          'Unexpected Antigravity upstream model ID'
+        )
+      }
       const messages = body.messages ?? []
       // Antigravity appends its own user-role instructions after a resumed prompt.
       const commandPattern =
         /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic)-[a-f0-9]+\.txt'/
       const markerPattern =
-        /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE)_[a-f0-9]+/
+        /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE|CATALOG)_[a-f0-9]+/
       const userIndex = messages.findLastIndex(message => {
         if (message.role !== 'user') return false
         const text = promptText(message)

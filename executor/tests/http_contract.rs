@@ -218,7 +218,7 @@ async fn cancel_endpoint_waits_for_runtime_cancellation_ack() {
 
 #[tokio::test]
 async fn codex_router_accepts_request_bodies_larger_than_axum_default() {
-    let app = create_router(AppState::new(RecordingRunner::default()));
+    let app = local_model_proxy::model_proxy_router();
     let payload = vec![b'x'; 3 * 1024 * 1024];
 
     let response = app
@@ -316,7 +316,7 @@ async fn official_codex_proxies_http_paths_to_the_registered_upstream() {
         },
         None,
     );
-    let app = create_router(AppState::new(RecordingRunner::default()));
+    let app = local_model_proxy::model_proxy_router();
     for (method, path, content_type, status) in [
         (
             Method::POST,

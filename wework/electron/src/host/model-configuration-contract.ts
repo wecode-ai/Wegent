@@ -67,4 +67,5 @@ export interface ResolvedProviderModel {
     credential_revision?: string
   }
   model: ProviderModel
+  interfaceProtocols?: ModelApiFormat[]
 }
