@@ -18,6 +18,12 @@ fn fixture(root: &tempfile::TempDir, mode: &str) -> PathBuf {
     let mut permissions = fs::metadata(&path).unwrap().permissions();
     permissions.set_mode(0o700);
     fs::set_permissions(&path, permissions).unwrap();
+    // Keep first-launch executable checks outside the RPC deadlines.
+    let catalog = std::process::Command::new(&path)
+        .arg("debug")
+        .output()
+        .unwrap();
+    assert!(catalog.status.success());
     path
 }
 
@@ -95,6 +101,12 @@ fn quota_goal_read_obeys_the_isolated_rpc_timeout() {
             .unwrap_err();
         assert!(error.contains("thread/goal/get"), "{error}");
         assert!(error.contains("timed out"), "{error}");
+        assert_eq!(
+            fs::read_to_string(binary.with_extension("events"))
+                .unwrap()
+                .trim(),
+            "goal-read"
+        );
     });
 }
 
