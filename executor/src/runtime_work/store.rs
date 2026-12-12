@@ -135,6 +135,7 @@ pub(crate) struct RuntimeWorkStore {
     index: Arc<Mutex<RuntimeWorkIndex>>,
     index_file: Arc<Mutex<IndexFileState>>,
     write_lock: Arc<Mutex<()>>,
+    deferred_worktree_cleanup: Arc<tokio::sync::Notify>,
     last_written_payload: Arc<Mutex<Option<Vec<u8>>>>,
     sqlite: Option<Arc<Mutex<MigratedDatabase>>>,
     runtime_event_ownership: Option<Arc<sqlite::RuntimeEventOwnershipReader>>,
@@ -157,6 +158,8 @@ struct RuntimeWorkIndex {
     tasks: IndexedTasks,
     #[serde(skip)]
     staged_task: Option<String>,
+    #[serde(skip)]
+    worktree_cleanup_deferred: bool,
     #[cfg(test)]
     #[serde(skip)]
     staged_task_waiter: Option<std::sync::mpsc::Sender<()>>,
@@ -1417,6 +1420,7 @@ impl RuntimeWorkStore {
                 persisted_task_revision,
             })),
             write_lock: Arc::new(Mutex::new(())),
+            deferred_worktree_cleanup: Arc::default(),
             last_written_payload: Arc::new(Mutex::new(last_written_payload)),
             sqlite: None,
             runtime_event_ownership: None,
@@ -1647,6 +1651,7 @@ impl RuntimeWorkStore {
         // A staged task can be about to add a workspace reference. Defer
         // destructive reclamation until the committed reference index is current.
         if index.staged_task.is_some() {
+            index.worktree_cleanup_deferred = true;
             return Ok(None);
         }
         let mut database = self
@@ -1689,6 +1694,10 @@ impl RuntimeWorkStore {
         drop(database);
         let legacy_unlink = last_worktree_unlink(&index.workspace_last_unlinked, task_id, path);
         run(persisted_unlink.max(legacy_unlink)).map(Some)
+    }
+
+    pub(super) async fn deferred_worktree_cleanup_ready(&self) {
+        self.deferred_worktree_cleanup.notified().await;
     }
 
     pub(super) fn workspace_task_summaries(

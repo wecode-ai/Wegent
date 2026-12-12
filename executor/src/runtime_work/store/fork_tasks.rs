@@ -16,15 +16,19 @@ struct StagedTaskWrite<'a>(&'a RuntimeWorkStore);
 
 impl Drop for StagedTaskWrite<'_> {
     fn drop(&mut self) {
-        if let Ok(mut index) = self.0.index.lock() {
+        let cleanup_deferred = self.0.index.lock().is_ok_and(|mut index| {
             index.staged_task = None;
-        }
+            std::mem::take(&mut index.worktree_cleanup_deferred)
+        });
         if let Ok(mut file) = self.0.index_file.lock() {
             file.staged_signature = None;
             #[cfg(windows)]
             {
                 file.staged_file_id = None;
             }
+        }
+        if cleanup_deferred {
+            self.0.deferred_worktree_cleanup.notify_one();
         }
     }
 }
@@ -820,6 +824,7 @@ fn legacy_proof_has_file_identity(_: &IndexFileState, _: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::FutureExt;
 
     #[test]
     fn legacy_archive_finishes_only_after_the_index_writer_recovers() {
@@ -1026,6 +1031,10 @@ mod tests {
                             .unwrap(),
                         None
                     );
+                    assert!(store
+                        .deferred_worktree_cleanup_ready()
+                        .now_or_never()
+                        .is_none());
                     let writer = store.clone();
                     let parent = fork.parent.clone();
                     scope.spawn(move || {
@@ -1061,6 +1070,27 @@ mod tests {
                 })
                 .unwrap();
         });
+
+        assert!(store
+            .deferred_worktree_cleanup_ready()
+            .now_or_never()
+            .is_some());
+        assert_eq!(
+            store
+                .with_reclaimable_worktree("unlinked", "/unlinked", false, |_| Ok(()))
+                .unwrap(),
+            Some(())
+        );
+        assert_eq!(
+            store
+                .with_reclaimable_worktree("source", "/workspace", false, |_| Ok(()))
+                .unwrap(),
+            None
+        );
+        assert!(store
+            .deferred_worktree_cleanup_ready()
+            .now_or_never()
+            .is_none());
 
         let reopened = RuntimeWorkStore::new(path);
         let linked = reopened.get_task("fork").unwrap();

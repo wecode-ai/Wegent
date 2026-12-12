@@ -540,24 +540,26 @@ impl RuntimeWorkRpcHandler {
     ) {
         let mut next_due = None;
         loop {
-            let Some(due) = next_due else {
-                if wake.changed().await.is_err() {
-                    return;
-                }
-                next_due = Some(tokio::time::Instant::now() + WORKTREE_AUTO_CLEANUP_IDLE_DELAY);
-                continue;
-            };
-            tokio::select! {
+            let reschedule_after = tokio::select! {
                 biased;
-                _ = tokio::time::sleep_until(due) => {}
+                _ = async {
+                    match next_due {
+                        Some(due) => tokio::time::sleep_until(due).await,
+                        None => std::future::pending().await,
+                    }
+                } => None,
                 result = wake.changed() => {
                     if result.is_err() {
                         return;
                     }
-                    let requested = tokio::time::Instant::now() + WORKTREE_AUTO_CLEANUP_IDLE_DELAY;
-                    next_due = Some(due.min(requested));
-                    continue;
+                    Some(WORKTREE_AUTO_CLEANUP_IDLE_DELAY)
                 }
+                _ = store.deferred_worktree_cleanup_ready() => Some(WORKTREE_AUTO_CLEANUP_BATCH_DELAY),
+            };
+            if let Some(delay) = reschedule_after {
+                let requested = tokio::time::Instant::now() + delay;
+                next_due = Some(next_due.map_or(requested, |due| due.min(requested)));
+                continue;
             }
 
             let worktrees = worktrees.clone();

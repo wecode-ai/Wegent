@@ -1509,11 +1509,12 @@ impl RuntimeWorkRpcHandler {
         let initial_sequence = self.prepare_initial_message_sequence(&mut payload)?;
         if let Some(receipt) = self.existing_payload_command(&payload, false).await? {
             if let Some(batch) = initial_sequence {
-                self.persist_initial_message_sequence(
-                    &runtime_task_id(&payload).expect("message sequence requires a task ID"),
-                    batch,
-                )
-                .await?;
+                let _ = self
+                    .persist_initial_message_sequence(
+                        &runtime_task_id(&payload).expect("message sequence requires a task ID"),
+                        batch,
+                    )
+                    .await?;
             }
             return Ok(receipt);
         }
@@ -2045,12 +2046,14 @@ impl RuntimeWorkRpcHandler {
             link.supervisor = Some(configured);
         }
         let initial_sequence_attempt = initial_sequence.as_ref().map(|batch| batch.id.clone());
-        if let Some(batch) = initial_sequence {
+        let initial_sequence_revision = if let Some(batch) = initial_sequence {
             self.persist_initial_message_sequence(&local_task_id, batch)
-                .await?;
-        }
+                .await?
+        } else {
+            None
+        };
         let mut runtime_handle = runtime_handle_json(&link);
-        {
+        let ordinary_admission = {
             // Owner admissions publish under the queue lock and cancellation
             // uses the lifecycle lock, including the preparation fast path.
             let _queue = if owner_request.is_some() {
@@ -2077,6 +2080,7 @@ impl RuntimeWorkRpcHandler {
                     })?;
                 self.retain_runtime_model_config(&local_task_id, &request.model_config);
                 self.project_runtime_link_status(&link);
+                Ok(())
             } else if link.runtime_handle["origin"]["type"] == "stand_in_task"
                 && link.runtime_handle["origin"]["roleDelegation"].is_object()
             {
@@ -2107,16 +2111,34 @@ impl RuntimeWorkRpcHandler {
                 })?.ok_or_else(super::stand_in_role_dependencies::role_settings_changed)?;
                 self.retain_runtime_model_config(&local_task_id, &request.model_config);
                 self.project_runtime_link_status(&link);
+                Ok(())
             } else {
-                let link = self.store.try_admit_task(link).map_err(|error| {
-                    AppIpcError::new(
-                        "runtime_task_save_failed",
-                        format!("Could not save runtime task: {error}"),
-                    )
-                })?;
-                self.retain_runtime_model_config(&local_task_id, &request.model_config);
-                self.project_runtime_link_status(&link);
+                self.store.try_admit_task(link).map(|link| {
+                    self.retain_runtime_model_config(&local_task_id, &request.model_config);
+                    self.project_runtime_link_status(&link);
+                })
             }
+        };
+        if let Err(error) = ordinary_admission {
+            if let Some((attempt, revision)) = initial_sequence_attempt
+                .as_deref()
+                .zip(initial_sequence_revision)
+                .filter(|_| !crate::runtime_work::store::index_commit_is_uncertain(&error))
+            {
+                if let Err(rollback) = self
+                    .rollback_initial_message_sequence(&local_task_id, attempt, revision)
+                    .await
+                {
+                    log_executor_event(
+                        "initial message sequence rollback failed",
+                        &[("task_id", local_task_id.clone()), ("code", rollback.code)],
+                    );
+                }
+            }
+            return Err(AppIpcError::new(
+                "runtime_task_save_failed",
+                format!("Could not save runtime task: {error}"),
+            ));
         }
         self.schedule_worktree_prune();
         let claude = is_claude_runtime(&runtime);

@@ -1146,6 +1146,7 @@ async function verifyLostForkAcknowledgement({
   control,
   nativeFork,
   retryId,
+  retryRequestId,
   sourceTaskRowTestId,
   transportGates,
 }) {
@@ -1184,17 +1185,14 @@ async function verifyLostForkAcknowledgement({
   await ensureTaskRowVisible(control, sourceTaskRowTestId)
   await control.command('clickWhenEnabled', `[data-testid="${sourceTaskRowTestId}"]`)
   await waitForActiveTask(ack.params.source.taskId, 'The original fork source did not reopen')
-  assert.equal(
-    await transportGates.read(retryId),
-    null,
-    'The old acknowledgement retried before the next explicit fork'
-  )
-  await clickFork()
-  const [retried, next, retired] = await Promise.all(
-    [retryId, nextForkId, retiredTicketId].map(id =>
+  // Check the request gate in the renderer immediately before dispatching the click.
+  await clickFork({ requireUncapturedTransportGate: retryRequestId })
+  const [retryRequest, retried, next, retired] = await Promise.all(
+    [retryRequestId, retryId, nextForkId, retiredTicketId].map(id =>
       transportGates.wait(id).then(gate => gate.value)
     )
   )
+  assert.deepEqual(retried.params, retryRequest.params)
   assert.equal(retried.result.accepted, true, JSON.stringify(retried.result))
   assert.deepEqual(retried.params.target, ack.params.target)
   assert.equal(retried.params.forkRecoveryToken, undefined)
@@ -1203,9 +1201,17 @@ async function verifyLostForkAcknowledgement({
   assert.equal(next.result.forkOperationId, next.params.forkOperationId)
   assert.notEqual(next.result.forkOperationId, originalOperationId)
   assert.notEqual(next.result.target?.threadId, nativeFork.target.threadId)
-  // The successful host response confirms removal of the exact saved revision.
   assert.match(retired.params.acknowledgementOwner, /^[a-f0-9]{64}$/)
   assert.match(retired.params.expected, /^[a-f0-9]{64}$/)
+  const ticketRemains = JSON.parse(
+    await control.command('hasForkAcknowledgement', 'body', {
+      value: JSON.stringify({
+        key: retired.params.key,
+        acknowledgementOwner: retired.params.acknowledgementOwner,
+      }),
+    })
+  )
+  assert.equal(ticketRemains, false, 'The old Electron acknowledgement ticket was not removed')
   await waitForActiveTask(next.result.target.taskId, 'The next explicit fork did not open')
   const originalForkRow = `runtime-local-task-row-${nativeFork.target.taskId}`
   await ensureTaskRowVisible(control, originalForkRow)
@@ -1240,7 +1246,8 @@ async function verifyCompletedTurnFork({
   const replayGateId = 'completed-turn-fork-response-replay'
   const ackGateId = 'completed-turn-fork-receipt-ack'
   const ackRetryId = 'completed-turn-fork-ack-retry'
-  const clickFork = () =>
+  const ackRetryRequestId = 'completed-turn-fork-ack-retry-request'
+  const clickFork = (options = {}) =>
     control.command(
       'clickDescendantInElementWithText',
       `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
@@ -1248,6 +1255,7 @@ async function verifyCompletedTurnFork({
         target: '[data-testid="fork-message-button"]',
         text: completionText,
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+        ...options,
       }
     )
   let confirmation
@@ -1315,7 +1323,15 @@ async function verifyCompletedTurnFork({
     }
     // Only Local Core drops delivery; Cloud still observes the first successful ACK.
     await transportGates.arm({ ...ackRule, id: ackGateId, drop: Boolean(forkRecoveryGate) })
-    if (forkRecoveryGate) await transportGates.arm({ ...ackRule, id: ackRetryId })
+    if (forkRecoveryGate) {
+      await transportGates.arm({ ...ackRule, id: ackRetryId })
+      await transportGates.arm({
+        ...ackRule,
+        kind: 'request',
+        id: 'completed-turn-fork-first-ack-request',
+      })
+      await transportGates.arm({ ...ackRule, kind: 'request', id: ackRetryRequestId })
+    }
     // The action waits until the first click settles and becomes enabled again.
     await clickFork()
     const replayed = (await transportGates.wait(replayGateId)).value.result
@@ -1341,6 +1357,7 @@ async function verifyCompletedTurnFork({
         control,
         nativeFork,
         retryId: ackRetryId,
+        retryRequestId: ackRetryRequestId,
         sourceTaskRowTestId,
         transportGates,
       })

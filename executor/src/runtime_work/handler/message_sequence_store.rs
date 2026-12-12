@@ -153,16 +153,40 @@ pub(in crate::runtime_work::handler) fn delete_sequence(
     path: &Path,
     task: &str,
 ) -> StoreResult<()> {
+    delete_matching_sequence(path, task, None)?;
+    Ok(())
+}
+
+pub(in crate::runtime_work::handler) fn rollback_initial_sequence(
+    path: &Path,
+    task: &str,
+    attempt: &str,
+    revision: i64,
+) -> StoreResult<bool> {
+    delete_matching_sequence(path, task, Some((attempt, revision)))
+}
+
+fn delete_matching_sequence(
+    path: &Path,
+    task: &str,
+    initial: Option<(&str, i64)>,
+) -> StoreResult<bool> {
     if !path.try_exists()? {
-        return Ok(());
+        return Ok(false);
     }
     let mut db = open_write_queue(path)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !has_sequences(&tx)? {
-        return Ok(());
+        return Ok(false);
     }
     let codec = prepare_write_queue(&tx, path)?;
     let owner = codec.id(SEQUENCE_ID, task);
+    if let Some((attempt, revision)) = initial {
+        let header = read_header(&tx, &owner)?;
+        if header.revision != revision || header.attempt.as_deref() != Some(attempt) {
+            return Ok(false);
+        }
+    }
     for table in [
         "message_sequence_items",
         "message_sequence_batches",
@@ -174,7 +198,7 @@ pub(in crate::runtime_work::handler) fn delete_sequence(
         )?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 
 fn item_id(codec: &Codec, task: &str, step: &str) -> [u8; 32] {

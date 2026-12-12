@@ -188,7 +188,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         batch: storage::Batch,
-    ) -> Result<(), AppIpcError> {
+    ) -> Result<Option<i64>, AppIpcError> {
         let path = self.turn_queue_path.clone();
         let new_task = task.to_owned();
         let existing_task = self.store.read_task(task, |_| ()).is_some();
@@ -208,15 +208,43 @@ impl RuntimeWorkRpcHandler {
         .map_err(queue_error)?
         .map_err(queue_error)?;
         match result {
-            storage::AppendResult::Stored { .. } | storage::AppendResult::Duplicate { .. } => {
+            storage::AppendResult::Stored { revision } => {
                 self.register_message_sequence(task, true, false);
-                Ok(())
+                Ok(Some(revision))
+            }
+            storage::AppendResult::Duplicate { .. } => {
+                self.register_message_sequence(task, true, false);
+                Ok(None)
             }
             _ => Err(AppIpcError::new(
                 "message_sequence_conflict",
                 "A message or batch ID is already in use",
             )),
         }
+    }
+
+    pub(super) async fn rollback_initial_message_sequence(
+        &self,
+        task: &str,
+        attempt: &str,
+        revision: i64,
+    ) -> Result<(), AppIpcError> {
+        let path = self.turn_queue_path.clone();
+        let id = task.to_owned();
+        let attempt = attempt.to_owned();
+        let removed = tokio::task::spawn_blocking(move || {
+            storage::rollback_initial_sequence(&path, &id, &attempt, revision)
+        })
+        .await
+        .map_err(queue_error)?
+        .map_err(queue_error)?;
+        if removed {
+            self.message_sequence_tasks
+                .lock()
+                .expect("message sequence index poisoned")
+                .remove(task);
+        }
+        Ok(())
     }
 
     pub(super) async fn control_message_sequence(

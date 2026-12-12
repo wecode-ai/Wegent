@@ -50,7 +50,7 @@ fn archived_fork_journal_retires_after_restart_only_when_the_row_is_absent() {
     write_archived_fork_deletion(&path, &finished).unwrap();
     let reopened = RuntimeWorkStore::new(index.clone());
     let pending = || ArchivedForkDeletion::from_link(&archived, "child");
-    record_pending_archived_fork_deletion(&reopened, operation, pending()).unwrap();
+    record_pending_archived_fork_deletion(&reopened, operation, &archived, pending()).unwrap();
     assert!(
         read_matching_archived_fork_deletion(&path, &finished)
             .unwrap()
@@ -70,7 +70,8 @@ fn archived_fork_journal_retires_after_restart_only_when_the_row_is_absent() {
     );
     retire_orphaned_archived_fork_record(&reopened, operation).unwrap();
     assert!(!path.exists());
-    let error = record_pending_archived_fork_deletion(&store, operation, pending()).unwrap_err();
+    let error =
+        record_pending_archived_fork_deletion(&store, operation, &archived, pending()).unwrap_err();
     assert_eq!(error.code, ARCHIVED_FORK_CLEANUP_CONFLICT);
     assert!(!path.exists());
 }
@@ -158,15 +159,19 @@ fn cancelled_archive_journal_survives_a_tombstone_writer_failure() {
             ..Default::default()
         })
         .unwrap();
-    store.mark_deleted_archived_link(&link).unwrap();
-    let identity = ArchivedForkDeletion::from_link(&link, "child");
+    let rollback = ArchivedDeleteRollback {
+        generation: Some(uuid::Uuid::new_v4()),
+        errors: vec!["Codex refused to delete the thread".into()],
+    };
+    let mut identity = ArchivedForkDeletion::from_link(&link, "child");
+    identity.generation = rollback.generation;
     let journal = archived_fork_deletion_path(&store, operation);
-    record_pending_archived_fork_deletion(&store, operation, identity).unwrap();
+    record_pending_archived_fork_deletion(&store, operation, &link, identity).unwrap();
 
     let lock = index.with_file_name("index.json.writer.lock");
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
-    assert!(rollback_archived_fork_deletion(&store, operation, &link, "child").is_err());
+    assert!(rollback_archived_fork_deletion(&store, operation, &link, "child", &rollback).is_err());
     assert!(store.is_deleted_archived_task_id("child"));
     let reopened = RuntimeWorkStore::new(index);
     let saved = read_matching_archived_fork_deletion(
@@ -177,12 +182,26 @@ fn cancelled_archive_journal_survives_a_tombstone_writer_failure() {
     .unwrap();
     assert!(saved.cancelled);
     assert!(!saved.finished);
+    assert_eq!(saved.generation, rollback.generation);
+    assert_eq!(saved.rollback_errors, rollback.errors);
     fs::remove_dir(&lock).unwrap();
-    rollback_archived_fork_deletion(&reopened, operation, &link, "child").unwrap();
+    rollback_archived_fork_deletion(&reopened, operation, &link, "child", &rollback).unwrap();
     assert!(!journal.exists());
     assert!(!reopened.is_deleted_archived_task_id("child"));
     assert!(reopened
         .current_archived_fork_cleanup_target(&link, true)
         .unwrap()
         .is_some());
+
+    // A retry whose unlink was visible but not synced may still be queued
+    // while a later request publishes an intent for the same task revision.
+    let mut replacement = ArchivedForkDeletion::from_link(&link, "child");
+    replacement.generation = Some(uuid::Uuid::new_v4());
+    record_pending_archived_fork_deletion(&reopened, operation, &link, replacement).unwrap();
+    let pending = fs::read(&journal).unwrap();
+    let stale =
+        rollback_archived_fork_deletion(&store, operation, &link, "child", &rollback).unwrap_err();
+    assert_eq!(stale.code, ARCHIVED_FORK_CLEANUP_CONFLICT);
+    assert_eq!(fs::read(&journal).unwrap(), pending);
+    assert!(store.is_deleted_archived_task_id("child"));
 }

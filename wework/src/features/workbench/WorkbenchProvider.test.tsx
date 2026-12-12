@@ -501,6 +501,8 @@ function keyedForkTransport(
   }
 }
 
+const turnForkDispatchMethods = ['runtime.tasks.fork_at_turn', 'runtime.tasks.fork_at_turn_keyed']
+
 function createRuntimeWorkApiMock(overrides: Record<string, unknown> = {}) {
   const api = {
     prepareRuntimeModel: vi.fn().mockResolvedValue(true),
@@ -4151,7 +4153,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     const nativeForks = () =>
       requestExecutor.mock.calls.filter(
         ([method, operation]) =>
-          method === 'runtime.tasks.fork_at_turn_keyed' && !operation.forkReceiptAckChildId
+          turnForkDispatchMethods.includes(method) && !operation.forkReceiptAckChildId
       )
     await expect(
       runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
@@ -4161,7 +4163,8 @@ describe('WorkbenchProvider runtime tasks', () => {
       runRuntimeTaskFork('fork-preparation-test', changedModel, transport, consume)
     ).rejects.toThrow('Fork response was lost')
     expect(nativeForks()).toHaveLength(1)
-    const original = nativeForks()[0]![1]
+    const [originalMethod, original] = nativeForks()[0]!
+    expect(originalMethod).toBe('runtime.tasks.fork_at_turn_keyed')
     expect(original.modelSelection).toEqual(changedModel.modelSelection)
     await expect(
       runRuntimeTaskFork('fork-preparation-test', request, transport, consume)
@@ -4263,8 +4266,9 @@ describe('WorkbenchProvider runtime tasks', () => {
       if (!result.accepted) throw new Error(result.error)
     })
     const forkCalls = () =>
-      requestExecutor.mock.calls.filter(([method]) =>
-        ['runtime.tasks.fork_at_turn_keyed', 'runtime.tasks.replay_fork_at_turn'].includes(method)
+      requestExecutor.mock.calls.filter(
+        ([method]) =>
+          turnForkDispatchMethods.includes(method) || method === 'runtime.tasks.replay_fork_at_turn'
       )
 
     await expect(
@@ -4434,7 +4438,11 @@ describe('WorkbenchProvider runtime tasks', () => {
     const replay = 'runtime.tasks.replay_fork_at_turn'
     let upgraded = false
     const requestExecutor = vi.fn().mockImplementation(async (method, operation) => {
-      if (!upgraded && method === keyed) throw new Error(`Unsupported runtime RPC method: ${keyed}`)
+      if (!upgraded && method === keyed)
+        throw new desktopHost.DesktopHostError(
+          'unsupported_method',
+          `Unsupported runtime RPC method: ${keyed}`
+        )
       if (!upgraded && method === legacy) throw new Error('Lost reply')
       if (upgraded && method === replay && !operation.forkReceiptAckChildId)
         return {

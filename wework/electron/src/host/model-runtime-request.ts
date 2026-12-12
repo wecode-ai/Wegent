@@ -8,6 +8,7 @@ import {
 } from './model-interface-runtime.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
 import type { ModelApiFormat } from './model-configuration-contract.js'
+import { HostCapabilityError } from './capability-router.js'
 import {
   ModelRuntimeTrace,
   type RecordModelRuntimeDiagnostic,
@@ -65,7 +66,18 @@ export class ModelRuntimeRequest {
         )
         return await trace.run('response', () => publicRuntimeResponse(response))
       } catch (error) {
-        throw privateRuntimeError(error, secrets)
+        const safeError = privateRuntimeError(error, secrets)
+        // The renderer uses an exact unsupported-method rejection to prove
+        // that an older executor did not dispatch the keyed fork.
+        if (
+          method === 'runtime.tasks.fork_at_turn_keyed' &&
+          'code' in safeError &&
+          (safeError.code === 'unsupported_method' || safeError.code === 'runtime_rpc_failed') &&
+          !('retryable' in safeError && safeError.retryable === true)
+        ) {
+          throw new HostCapabilityError(safeError.code, safeError.message)
+        }
+        throw safeError
       }
     })
   }

@@ -611,14 +611,25 @@ async fn app_runtime_create_standalone_chat_generates_default_workspace() {
     fs::create_dir_all(&writer_lock).unwrap();
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
-    let create = json!({
+    let mut create = json!({
         "method": "runtime.tasks.create",
         "payload": {
             "taskId": "standalone-chat-1",
             "title": "Standalone chat",
+            "message": "ordinary device task",
+            "clientUserMessageId": "first-message",
+            "initialMessageSequence": {
+                "id": "first-batch",
+                "steps": [{
+                    "id": "first-message",
+                    "mode": "normal",
+                    "content": "ordinary device task"
+                }]
+            },
             "executionRequest": {
                 "task_id": 1904,
                 "subtask_id": 1905,
+                "user_id": 1,
                 "prompt": "ordinary device task",
                 "bot": [{"shell_type": "Codex"}],
                 "model_config": {
@@ -636,7 +647,11 @@ async fn app_runtime_create_standalone_chat_generates_default_workspace() {
         .handle_runtime_rpc(create.clone())
         .await
         .expect_err("admission cannot succeed without acquiring the legacy index writer");
-    assert_eq!(rejected.code, "runtime_task_save_failed");
+    assert_eq!(
+        rejected.code, "runtime_task_save_failed",
+        "{}",
+        rejected.message
+    );
     let unsaved = handler
         .handle_runtime_rpc(json!({
             "method": "runtime.tasks.get",
@@ -651,10 +666,11 @@ async fn app_runtime_create_standalone_chat_generates_default_workspace() {
     assert!(!index_path.exists());
 
     fs::remove_dir(&writer_lock).unwrap();
+    create["payload"]["initialMessageSequence"]["id"] = json!("replacement-batch");
     let created = handler
         .handle_runtime_rpc(create)
         .await
-        .expect("standalone chat create should be accepted");
+        .expect("a different batch can create the same task after definite save failure");
 
     assert_eq!(created["accepted"], true);
     assert_eq!(created["taskId"], "standalone-chat-1");
@@ -1860,19 +1876,24 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
         assert_eq!(replay["forkOperationId"], operation_id);
     }
     // The same old address is stale for an operation that never reached the
-    // executor. It must finish without starting a fork from the rebound thread.
+    // executor. Keep the alias resolvable so a missing turn cannot reject it.
+    index["tasks"]["rekeyed-source"]["runtime_handle"]["turnIdsBySubtask"] =
+        json!({(turn_alias): native_turn_id});
+    fs::write(&index_path, serde_json::to_vec(&index).unwrap()).unwrap();
     let undispatched_id = "550e8400-e29b-41d4-a716-446655440003";
     let mut stale_replay = receipt_replay.clone();
     stale_replay["payload"]["forkOperationId"] = json!(undispatched_id);
     let undispatched = handler.handle_runtime_rpc(stale_replay).await.unwrap();
     assert_eq!(undispatched["accepted"], false);
     assert_eq!(undispatched["code"], "fork_not_dispatched");
+    assert_eq!(undispatched["error"], "Fork source thread has changed");
     assert_eq!(undispatched["forkOperationId"], undispatched_id);
     assert!(!index_path
         .with_file_name(format!("fork-pending-{undispatched_id}.json"))
         .exists());
     assert_eq!(read_json_lines(&log_path), native_calls);
     index["tasks"]["rekeyed-source"]["thread_id"] = json!("source-thread");
+    index["tasks"]["rekeyed-source"]["runtime_handle"]["turnIdsBySubtask"] = json!({});
 
     // The native child exists but its link did not persist. Its saved native
     // turn must still recover the child after the submitted alias is removed.
@@ -2121,7 +2142,11 @@ async fn app_runtime_fork_recovers_committed_result_until_client_acknowledges() 
         .as_str()
         .is_some_and(|error| error.contains("lock archived fork deletion journal")));
     fs::remove_dir(&journal_lock).unwrap();
-    wait_for_cleanup(&mut event_rx, "thread-2", true).await;
+    let restored = wait_for_cleanup(&mut event_rx, "thread-2", false).await;
+    assert_eq!(
+        restored["payload"]["data"]["archiveCleanup"]["errors"],
+        json!([event["payload"]["data"]["archiveCleanup"]["errors"][0]])
+    );
     let archived = handler
         .handle_runtime_rpc(json!({"method": "runtime.archived_conversations.list", "payload": {}}))
         .await
