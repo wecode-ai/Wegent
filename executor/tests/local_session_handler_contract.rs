@@ -1489,7 +1489,7 @@ fn start_session_allows_saved_codex_project_roots() {
     )
     .unwrap();
     let _codex_home = EnvGuard::set("CODEX_HOME", codex_home.to_str().unwrap());
-    // Publish the empty store only after its one-time Codex import source is ready.
+    // Publish the fresh executor home only after concurrent readers can import the fixture.
     let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", executor_home.to_str().unwrap());
     let pty_manager = Arc::new(RecordingPtyManager::new(Arc::new(Mutex::new(
         RecordingTerminal::default(),

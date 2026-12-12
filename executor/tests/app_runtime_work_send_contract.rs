@@ -2934,12 +2934,12 @@ async fn assert_listed_and_persisted_interaction(
         task["interactionStatus"], expected,
         "task list must reflect all pending questions"
     );
-    let database = Connection::open_with_flags(
+    let db = Connection::open_with_flags(
         executor_home.join("data/tasks.sqlite"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let metadata: Vec<u8> = database
+    let metadata: Vec<u8> = db
         .query_row(
             "SELECT metadata FROM runtime_work_tasks WHERE task_id = ?1",
             [task_id],
@@ -5579,11 +5579,19 @@ async fn runtime_tasks_rollback_does_not_send_after_a_failed_revert() {
 }
 
 fn write_fake_codex(log_path: &Path) -> PathBuf {
+    // Share one executable across the suite while keeping per-case process identities and logs.
+    static BINARY: OnceLock<PathBuf> = OnceLock::new();
+    let path = log_path.with_extension("sh");
+    assert_eq!(log_path.extension().unwrap(), "jsonl");
+    fs::hard_link(BINARY.get_or_init(create_fake_codex), &path).unwrap();
+    path
+}
+
+fn create_fake_codex() -> PathBuf {
     let path = temp_path("fake-codex-send", "sh");
-    let _ = fs::remove_file(log_path);
     let content = format!(
         r#"#!/bin/sh
-LOG_PATH='{}'
+LOG_PATH="${{0%.sh}}.{}"
 turn_count=0
 active_thread_id=thread-1
 reverted=0
@@ -5737,7 +5745,7 @@ while IFS= read -r line; do
   esac
 done
 "#,
-        log_path.display()
+        "jsonl"
     );
     write_executable(
         &path,
@@ -6857,8 +6865,22 @@ fn call_index(calls: &[Value], method: &str) -> usize {
         .unwrap_or_else(|| panic!("expected {method} call in {calls:?}"))
 }
 
+// The first launch exports the bundled model catalog before starting the RPC server.
+// Start the per-call budget only once the fake server has recorded activity.
+async fn codex_call_deadline(log: &Path) -> tokio::time::Instant {
+    let startup = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fs::metadata(log).is_ok_and(|file| file.len() > 0) {
+        assert!(
+            tokio::time::Instant::now() < startup,
+            "fake Codex did not start logging to {log:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
 async fn wait_for_codex_call(path: &Path, method: &str) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(path).await;
     loop {
         if read_json_lines(path)
             .iter()
@@ -6916,7 +6938,7 @@ async fn wait_for_method_count(log_path: &Path, method: &str, expected: usize) {
 }
 
 async fn wait_for_logged_pid(log_path: &Path, prefix: &str) -> u32 {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let content = fs::read_to_string(log_path).unwrap_or_default();
         if let Some(pid) = content.lines().find_map(|line| {
@@ -7045,7 +7067,7 @@ async fn wait_for_text_occurrence_count(log_path: &Path, pattern: &str, expected
 }
 
 async fn wait_for_turn_count(log_path: &Path, expected_turns: usize) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let count = read_json_lines(log_path)
             .iter()
