@@ -5,13 +5,15 @@
 import json as json_lib
 import logging
 import uuid
+from collections import defaultdict
 from datetime import datetime
 from time import perf_counter
-from typing import Any, Callable, Literal, Optional, Sequence
+from typing import Any, Callable, Generator, Iterator, Literal, Optional, Sequence
 
-from sqlalchemy import and_, exists, func, or_, text, tuple_
+from sqlalchemy import and_, exists, func, or_, select, text, tuple_, union_all
 from sqlalchemy.orm import Query, Session
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.sql.selectable import Subquery
 
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
@@ -34,6 +36,8 @@ from app.stores.tasks.title_search import (
 )
 
 logger = logging.getLogger(__name__)
+
+TASK_ARCHIVE_BATCH_SIZE = 100
 
 _ACCESSIBLE_COUNT_SQL = text(
     """
@@ -405,11 +409,16 @@ class SqlAlchemyTaskStore:
         return query.first()
 
     def get_by_id_for_update(
-        self, db: Session, *, task_id: int, owner_user_id: Optional[int] = None
+        self,
+        db: Session,
+        *,
+        task_id: int,
+        owner_user_id: Optional[int] = None,
+        nowait: bool = False,
     ) -> Optional[TaskResource]:
         query = db.query(TaskResource).filter(TaskResource.id == task_id)
         query = self._filter_owner_user_id(query, owner_user_id=owner_user_id)
-        return query.populate_existing().with_for_update().one_or_none()
+        return query.populate_existing().with_for_update(nowait=nowait).one_or_none()
 
     def get_active_task(
         self,
@@ -1279,6 +1288,116 @@ class SqlAlchemyTaskStore:
                 counts[project_id] = counts.get(project_id, 0) + count
         return counts
 
+    def iter_project_task_ids_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
+    ) -> Generator[int, None, None]:
+        """Read only IDs, using the same disjoint sources as project task listing."""
+        bounded = self._bounded_project_task_deletion_ids(
+            db,
+            project_id=project_id,
+            user_id=user_id,
+            client_origin=client_origin,
+            limit=limit,
+        )
+        statement = select(bounded.c.id).prefix_with(
+            "/*+ MAX_EXECUTION_TIME(10000) */", dialect="mysql"
+        )
+        result = db.execute(statement.execution_options(yield_per=100))
+        try:
+            yield from result.scalars()
+        finally:
+            result.close()
+
+    def project_has_tasks_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        pending_only: bool = False,
+    ) -> bool:
+        return any(
+            (
+                query.filter(model.is_active == TaskResource.STATE_PROJECT_DELETING)
+                if pending_only
+                else query
+            )
+            .with_entities(model.id)
+            .first()
+            is not None
+            for model, query in self._project_task_deletion_queries(
+                db, project_id=project_id, user_id=user_id, client_origin=client_origin
+            )
+        )
+
+    def count_project_tasks_for_deletion(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
+    ) -> int:
+        bounded = self._bounded_project_task_deletion_ids(
+            db,
+            project_id=project_id,
+            user_id=user_id,
+            client_origin=client_origin,
+            limit=limit,
+        )
+        statement = (
+            select(func.count())
+            .select_from(bounded)
+            .prefix_with("/*+ MAX_EXECUTION_TIME(10000) */", dialect="mysql")
+        )
+        return db.execute(statement).scalar_one()
+
+    def _bounded_project_task_deletion_ids(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        user_id: int,
+        client_origin: str | None,
+        limit: int,
+    ) -> Subquery:
+        queries = [
+            query.with_entities(model.id).statement
+            for model, query in self._project_task_deletion_queries(
+                db, project_id=project_id, user_id=user_id, client_origin=client_origin
+            )
+        ]
+        # Both task sources are read at the same point under READ COMMITTED.
+        return union_all(*queries).limit(limit).subquery()
+
+    def _project_task_deletion_queries(
+        self, db: Session, *, project_id: int, user_id: int, client_origin: str | None
+    ) -> Iterator[tuple[type, Query]]:
+        for model, query in self._task_query_sources(db, owner_user_ids=[user_id]):
+            query = query.filter(
+                model.project_id == project_id,
+                model.user_id == user_id,
+                model.kind == "Task",
+                model.is_active.in_(
+                    (
+                        TaskResource.STATE_ACTIVE,
+                        TaskResource.STATE_ARCHIVED,
+                        TaskResource.STATE_PROJECT_DELETING,
+                    )
+                ),
+            )
+            if client_origin:
+                query = query.filter(model.client_origin == client_origin)
+            yield model, query
+
     def _task_query_sources(
         self, db: Session, *, owner_user_ids: Sequence[int] | None = None
     ) -> list[tuple[type, Query]]:
@@ -1445,6 +1564,7 @@ class SqlAlchemyTaskStore:
         query = db.query(TaskResource).filter(
             TaskResource.project_id == project_id,
             TaskResource.user_id == user_id,
+            TaskResource.is_active != TaskResource.STATE_PROJECT_DELETING,
         )
         if client_origin:
             query = query.filter(TaskResource.client_origin == client_origin)
@@ -1492,17 +1612,52 @@ class SqlAlchemyTaskStore:
 
     def set_archive_state(
         self, db: Session, *, task: TaskResource, state: int, commit: bool = True
-    ) -> None:
-        original_updated_at = task.updated_at
-        db.query(TaskResource).filter(TaskResource.id == task.id).update(
-            {
-                TaskResource.is_active: state,
-                TaskResource.updated_at: original_updated_at,
-            },
-            synchronize_session="fetch",
+    ) -> bool:
+        model = type(task)
+        changed = (
+            db.query(model)
+            .filter(model.id == task.id, model.is_active == task.is_active)
+            .update(
+                {model.is_active: state, model.updated_at: model.updated_at},
+                synchronize_session="fetch",
+            )
         )
         if commit:
             db.commit()
+        return bool(changed)
+
+    def archive_active_tasks(
+        self, db: Session, *, tasks: Sequence[TaskResource]
+    ) -> int:
+        """Archive only rows still active, using the mapped table of each task."""
+        ids_by_model: dict[type[TaskResource], list[int]] = defaultdict(list)
+        for task in tasks:
+            ids_by_model[type(task)].append(task.id)
+
+        updated = 0
+        for model, ids in ids_by_model.items():
+            for start in range(0, len(ids), TASK_ARCHIVE_BATCH_SIZE):
+                batch = ids[start : start + TASK_ARCHIVE_BATCH_SIZE]
+                updated += (
+                    db.query(model)
+                    .filter(
+                        model.id.in_(batch),
+                        model.is_active == TaskResource.STATE_ACTIVE,
+                    )
+                    .update(
+                        {
+                            model.is_active: TaskResource.STATE_ARCHIVED,
+                            model.updated_at: model.updated_at,
+                        },
+                        synchronize_session=False,
+                    )
+                )
+        if ids_by_model:
+            db.commit()
+            # The application session normally keeps loaded values after commit.
+            for task in tasks:
+                db.expire(task, ["is_active"])
+        return updated
 
     def soft_delete_task(
         self, db: Session, *, task: TaskResource, payload: dict[str, Any]

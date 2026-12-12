@@ -221,6 +221,15 @@ pub trait TaskStore:
         self.get_active_task_owned(task_id, owner_user_id).await
     }
 
+    /// Route a transactional lock to the same physical task as a write.
+    async fn task_write_route_on(
+        &self,
+        _sql: &mut dyn crate::request_sql::RequestSql,
+        task_id: i64,
+    ) -> MysqlResult<crate::request_sql::RouteKey> {
+        Ok(crate::request_sql::RouteKey::Task(task_id as u64))
+    }
+
     /// Read an owned regular or subscription task on the request transaction.
     async fn get_active_states_task_owned_on(
         &self,

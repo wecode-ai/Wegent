@@ -21,6 +21,18 @@ from app.core import socketio as socketio_core
 from app.core.socketio_redis import ObservedRedisManager
 
 
+@pytest.mark.asyncio
+async def test_task_close_timeout_drops_only_its_callback(monkeypatch):
+    manager = ObservedRedisManager("redis://127.0.0.1:6379", redis_options={})
+    monkeypatch.setattr(manager, "_publish", AsyncMock(return_value=1))
+    other_callback = manager._generate_ack_id("target", Mock())
+
+    with pytest.raises(TimeoutError):
+        await manager.call_task_close("target", {"task_id": "7"}, 0.01)
+
+    assert set(manager.callbacks["target"]) == {0, other_callback}
+
+
 class RedisSubscriptionServer:
     """Model a Redis connection that stops in the middle of a Pub/Sub response."""
 

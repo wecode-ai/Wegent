@@ -6,12 +6,16 @@
 
 import asyncio
 import threading
-import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.services.execution.device_socketio import publish_device_execution
+from app.services.execution.device_socketio import (
+    ProjectDeviceClose,
+    ProjectDeviceRoutes,
+    close_project_task_devices,
+    publish_device_execution,
+)
 from app.services.execution.dispatcher import ExecutionDispatcher
 from app.services.execution.router import (
     CommunicationMode,
@@ -23,6 +27,223 @@ from shared.models.execution import (
     GIT_AUTH_TRANSPORT_DEVICE_LOCAL,
     GIT_AUTH_TRANSPORT_ENCRYPTED_REQUEST_TOKEN,
 )
+
+
+@pytest.mark.parametrize(
+    ("features", "task_finished", "reply", "expected"),
+    [
+        (None, False, None, ProjectDeviceClose.CLOSED),
+        ({}, True, None, ProjectDeviceClose.CLOSED),
+        ({}, False, None, ProjectDeviceClose.QUEUED),
+        (
+            {"projectTaskClose": True},
+            False,
+            {"success": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        ({"projectTaskClose": True}, False, TimeoutError(), ProjectDeviceClose.FAILED),
+        (
+            {"projectTaskClose": True},
+            False,
+            {"success": False, "closed": False},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            False,
+            {"success": True, "closed": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            False,
+            {"success": True, "closed": True, "queued": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            False,
+            {"success": True, "closed": False, "queued": True},
+            ProjectDeviceClose.FAILED,
+        ),
+        (
+            {"projectTaskClose": True},
+            False,
+            {"success": True, "closed": True, "queued": False},
+            ProjectDeviceClose.CLOSED,
+        ),
+        (
+            {"projectTaskClose": True},
+            False,
+            {"success": False, "closed": False, "queued": True},
+            ProjectDeviceClose.QUEUED,
+        ),
+    ],
+)
+async def test_project_device_close_uses_confirmation_only_for_capable_online_devices(
+    features, task_finished, reply, expected
+):
+    with (
+        patch(
+            "app.services.device_service.device_service.get_device_online_info",
+            new_callable=AsyncMock,
+            return_value=(
+                {"socket_id": "target", "runtime_features": features}
+                if features is not None
+                else None
+            ),
+        ) as online,
+        patch(
+            "app.core.cache.cache_manager.set_or_raise", new_callable=AsyncMock
+        ) as fence,
+        patch(
+            "app.core.cache.cache_manager.delete_unless_json_field_changed",
+            new_callable=AsyncMock,
+        ) as release_fence,
+        patch("app.core.socketio.get_sio") as get_sio,
+    ):
+        call = get_sio.return_value.call = (
+            AsyncMock(side_effect=reply)
+            if isinstance(reply, Exception)
+            else AsyncMock(return_value=reply)
+        )
+        assert (
+            await close_project_task_devices(
+                9,
+                {"device"},
+                123,
+                "token",
+                5.0,
+                ProjectDeviceRoutes(aliases={}),
+                task_finished=task_finished,
+            )
+            is expected
+        )
+    online.assert_awaited_once_with(9, "device")
+    fence.assert_awaited_once_with(
+        "task:delete-fence:123", {"claim": "token"}, expire=900
+    )
+    if not features:
+        call.assert_not_awaited()
+        if expected is ProjectDeviceClose.QUEUED:
+            release_fence.assert_awaited_once_with(
+                "task:delete-fence:123", "claim", "token"
+            )
+        else:
+            release_fence.assert_not_awaited()
+        return
+    call.assert_awaited_once_with(
+        "task:close-session",
+        {
+            "task_id": "123",
+            "require_close_confirmation": True,
+            "project_task_close": True,
+        },
+        to="target",
+        namespace="/local-executor",
+        timeout=5.0,
+    )
+    if expected is ProjectDeviceClose.QUEUED:
+        release_fence.assert_awaited_once_with(
+            "task:delete-fence:123", "claim", "token"
+        )
+    else:
+        release_fence.assert_not_awaited()
+
+
+@pytest.mark.parametrize("current_device_id", ["a-capable", "z-legacy"])
+async def test_project_device_close_uses_current_device_for_legacy_guard(
+    current_device_id,
+):
+    routes = ProjectDeviceRoutes()
+    devices = {
+        "a-capable": {
+            "socket_id": "capable",
+            "runtime_features": {"projectTaskClose": True},
+        },
+        "z-legacy": {"socket_id": "legacy"},
+    }
+    with (
+        patch.object(
+            routes, "online", AsyncMock(side_effect=lambda _, device: devices[device])
+        ),
+        patch(
+            "app.core.cache.cache_manager.set_or_raise", AsyncMock(return_value=True)
+        ),
+        patch(
+            "app.core.cache.cache_manager.delete_unless_json_field_changed",
+            AsyncMock(return_value=True),
+        ),
+        patch(
+            "app.services.execution.device_socketio._request_project_task_close",
+            AsyncMock(return_value=ProjectDeviceClose.CLOSED),
+        ) as close,
+    ):
+        result = await close_project_task_devices(
+            9,
+            set(devices),
+            123,
+            "token",
+            5.0,
+            routes,
+            task_finished=False,
+            current_device_id=current_device_id,
+        )
+    if current_device_id == "z-legacy":
+        assert result is ProjectDeviceClose.QUEUED
+        close.assert_not_awaited()
+    else:
+        assert result is ProjectDeviceClose.CLOSED
+        close.assert_awaited_once_with("capable", 123, 5.0)
+
+
+@pytest.mark.parametrize("capable_candidate", [False, True])
+async def test_ambiguous_device_alias_only_blocks_when_a_capable_device_is_online(
+    capable_candidate,
+):
+    candidates = (
+        {
+            "first": {
+                "socket_id": "online",
+                "runtime_features": {"projectTaskClose": True},
+            }
+        }
+        if capable_candidate
+        else {}
+    )
+    with (
+        patch(
+            "app.services.device_service.device_service.get_device_online_info",
+            AsyncMock(return_value=None),
+        ),
+        patch(
+            "app.core.cache.cache_manager.set_or_raise", AsyncMock(return_value=True)
+        ),
+        patch(
+            "app.core.cache.cache_manager.mget_or_raise",
+            AsyncMock(return_value=candidates),
+        ) as lookup,
+        patch(
+            "app.services.execution.device_socketio._request_project_task_close",
+            AsyncMock(),
+        ) as close,
+    ):
+        result = await close_project_task_devices(
+            9,
+            {"old-alias"},
+            123,
+            "claim",
+            5.0,
+            ProjectDeviceRoutes(
+                aliases={"old-alias": ("app-record-1", "app-record-2")}
+            ),
+            task_finished=False,
+        )
+    assert result is (
+        ProjectDeviceClose.FAILED if capable_candidate else ProjectDeviceClose.CLOSED
+    )
+    lookup.assert_awaited_once()
+    close.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -123,8 +344,11 @@ async def test_worker_device_dispatch_uses_cross_process_message(
     published = []
 
     class FakeRedis:
-        def publish(self, channel, message):
-            published.append((channel, message))
+        def eval(self, _script, keys, fence, message):
+            assert keys == 1
+            assert fence == "task:delete-fence:1"
+            published.append(("socketio", message))
+            return 1
 
         def close(self):
             return None
@@ -166,14 +390,12 @@ async def test_device_publish_keeps_main_loop_responsive(
     release = threading.Event()
 
     class BlockingRedis:
-        def publish(self, _channel, _message):
+        def eval(self, _script, _keys, _fence, _message):
             started.set()
+            release.wait(2)
             if failure == "error":
                 raise RuntimeError("Redis unavailable")
-            if failure == "slow":
-                time.sleep(0.15)
-                return
-            release.wait(2)
+            return 1
 
         def close(self):
             return None
@@ -191,18 +413,18 @@ async def test_device_publish_keeps_main_loop_responsive(
             payload={},
         )
     )
-    await asyncio.to_thread(started.wait, 1)
-    heartbeat_started = time.monotonic()
-    await asyncio.sleep(0.01)
-    heartbeat_delay = time.monotonic() - heartbeat_started
-
-    assert heartbeat_delay < 0.1
-    if failure == "slow":
-        await publishing
-    else:
-        with pytest.raises((RuntimeError, TimeoutError)):
+    try:
+        assert await asyncio.to_thread(started.wait, 1)
+        assert not publishing.done()
+        if failure != "timeout":
+            release.set()
+        if failure == "slow":
             await publishing
-    release.set()
+        else:
+            with pytest.raises((RuntimeError, TimeoutError)):
+                await publishing
+    finally:
+        release.set()
 
 
 async def test_app_device_routes_to_record_scoped_socket_room(

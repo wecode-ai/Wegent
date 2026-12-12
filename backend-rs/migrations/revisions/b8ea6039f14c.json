@@ -1,0 +1,10 @@
+{
+  "revision": "b8ea6039f14c",
+  "parents": [
+    "6a21c9de5e74",
+    "a7c90d4e13bf"
+  ],
+  "source": "20261211_b8ea6039f14c_merge_folder_and_oauth_revisions.py",
+  "upgrade": [],
+  "downgrade": []
+}

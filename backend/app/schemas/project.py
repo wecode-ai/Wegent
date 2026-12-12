@@ -66,6 +66,19 @@ class ProjectTaskListResponse(BaseModel):
     next_cursor: Optional[str] = Field(None, description="Cursor for the next page")
 
 
+class ProjectTaskDeletionScope(BaseModel):
+    """The owning user's bounded list of task IDs for one deletion round."""
+
+    task_ids: list[str]
+    count: int
+    has_more_tasks: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class ProjectTaskDeletionCount(BaseModel):
+    count: int
+    has_pending_cleanup: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class ProjectExecutionConfig(BaseModel):
     """Execution target for a workspace project."""
 

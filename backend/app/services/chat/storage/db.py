@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Dict, Generator, Optional, TypeVar
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, Optional, TypeVar
 
 from sqlalchemy.orm import Session
 
@@ -32,7 +32,9 @@ from app.models.kind import Kind
 from app.models.subtask import Subtask, SubtaskRole
 from app.models.task import TaskResource
 from app.schemas.kind import TaskStatus
-from app.services.adapters.collaboration_strategy import CollaborationStrategy
+
+if TYPE_CHECKING:
+    from app.services.adapters.collaboration_strategy import CollaborationStrategy
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +235,16 @@ class DatabaseHandler:
                         db, task_id=task_id
                     )
                     if (
+                        task is not None
+                        and status in {"COMPLETED", "FAILED"}
+                        and task.is_active == TaskResource.STATE_PROJECT_DELETING
+                        and (task.json or {}).get("_project_deletion_claim")
+                        and (subtask.executor_name or "").startswith("device-")
+                    ):
+                        raise TerminalPersistenceError(
+                            "Device task deletion is pending"
+                        )
+                    if (
                         task is None
                         or task.kind != "Task"
                         or task.is_active not in TaskResource.is_active_query()
@@ -380,6 +392,8 @@ class DatabaseHandler:
                         )
                     return update
             return self._update_task_status_sync(task_id, changed_subtask_id=subtask_id)
+        except TerminalPersistenceError:
+            raise
         except Exception as exc:
             logger.exception("Error updating subtask %s status", subtask_id)
             if status in _TERMINAL_STATUSES:
@@ -458,9 +472,7 @@ class DatabaseHandler:
 
         if task_crd.status:
             # Use collaboration strategy to determine task status
-            strategy: CollaborationStrategy = (
-                CollaborationStrategyFactory.get_strategy_for_task(db, task_id)
-            )
+            strategy = CollaborationStrategyFactory.get_strategy_for_task(db, task_id)
             self._apply_status_update(
                 db, task_id, task_crd.status, last_subtask, strategy
             )
@@ -501,7 +513,7 @@ class DatabaseHandler:
         task_id: int,
         status_obj: TaskStatus,
         last_subtask: Subtask,
-        strategy: CollaborationStrategy,
+        strategy: "CollaborationStrategy",
     ) -> None:
         """Apply status update based on last subtask using collaboration strategy.
 

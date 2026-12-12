@@ -93,6 +93,30 @@ export const projectApis = {
     return apiClient.get(`/projects/${projectId}/tasks?${query}`)
   },
 
+  getTaskDeletionCount: async (
+    projectId: number,
+    signal: AbortSignal
+  ): Promise<{ count: number; has_pending_cleanup?: boolean }> => {
+    return apiClient.get(`/projects/${projectId}/tasks?deletion_scope=count`, {
+      signal,
+      cache: 'no-store',
+    })
+  },
+
+  getTaskDeletionScope: async (projectId: number) => {
+    const scope = await apiClient.get<{
+      task_ids: string[]
+      count: number
+      has_more_tasks?: boolean
+    }>(`/projects/${projectId}/tasks?deletion_scope=ids`, {
+      cache: 'no-store',
+    })
+    if (scope.task_ids.length !== scope.count) {
+      throw new Error('Incomplete project task deletion scope')
+    }
+    return scope
+  },
+
   /**
    * Create a new project
    * @param data - Project creation data
@@ -114,8 +138,8 @@ export const projectApis = {
    * Delete a project (soft delete)
    * @param projectId - Project ID
    */
-  deleteProject: async (projectId: number): Promise<SuccessMessage> => {
-    return apiClient.delete(`/projects/${projectId}`)
+  deleteProject: async (projectId: number, requireEmpty = false): Promise<SuccessMessage> => {
+    return apiClient.delete(`/projects/${projectId}${requireEmpty ? '?require_empty=true' : ''}`)
   },
 
   /**

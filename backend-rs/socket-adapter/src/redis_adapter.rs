@@ -31,6 +31,7 @@ pub enum RuntimeCallEvent {
     SyncCapabilities,
     /// `device:execute_command`: the remote device command round trip.
     ExecuteCommand,
+    CloseTaskSession,
     StartTerminalSession,
     StartCodeServerSession,
     Terminal(TerminalRelay),
@@ -50,7 +51,7 @@ impl RuntimeRpcCall {
     pub fn requires_ordered_callback(&self) -> bool {
         // Capability sync calls prepare independent packages on the same device.
         match self.event {
-            RuntimeCallEvent::SyncCapabilities => false,
+            RuntimeCallEvent::SyncCapabilities | RuntimeCallEvent::CloseTaskSession => false,
             RuntimeCallEvent::RuntimeRpc => !callback_sequencer::is_role_verification_method(
                 self.arg["method"].as_str().unwrap_or_default(),
             ),
@@ -61,6 +62,9 @@ impl RuntimeRpcCall {
     pub fn ack_timeout(&self, limits: DeviceCommandAckLimits) -> std::time::Duration {
         if self.event == RuntimeCallEvent::SyncCapabilities {
             return socketio_emit::CAPABILITY_SYNC_ACK_TIMEOUT;
+        }
+        if self.event == RuntimeCallEvent::CloseTaskSession {
+            return std::time::Duration::from_secs(5);
         }
         if matches!(self.event, RuntimeCallEvent::Terminal(_)) {
             return wegent_terminal::TERMINAL_ATTACH_TIMEOUT;
@@ -98,6 +102,7 @@ pub fn inbound_rpc_job(message: Value) -> Option<RuntimeRpcCall> {
         "runtime:rpc" => RuntimeCallEvent::RuntimeRpc,
         "device:sync_capabilities" => RuntimeCallEvent::SyncCapabilities,
         "device:execute_command" => RuntimeCallEvent::ExecuteCommand,
+        "task:close-session" => RuntimeCallEvent::CloseTaskSession,
         "device:start_terminal_session" => RuntimeCallEvent::StartTerminalSession,
         "device:start_code_server_session" => RuntimeCallEvent::StartCodeServerSession,
         "terminal:attach" => RuntimeCallEvent::Terminal(TerminalRelay::Attach),
@@ -167,6 +172,9 @@ async fn forward_runtime_rpc(
         }
         RuntimeCallEvent::ExecuteCommand => {
             emitters.call_execute_command(&room, &arg, timeout).await
+        }
+        RuntimeCallEvent::CloseTaskSession => {
+            emitters.call_close_task_session(&room, &arg, timeout).await
         }
         RuntimeCallEvent::StartTerminalSession | RuntimeCallEvent::StartCodeServerSession => {
             emitters
@@ -363,6 +371,18 @@ mod runtime_rpc_tests {
             "callback": [callback_sid, "/local-executor", 1],
             "host_id": "fefecc7979634ba187ec89eaaabf1233",
         })
+    }
+
+    #[test]
+    fn confirmed_task_close_is_routed_only_to_its_callback_socket() {
+        let mut message = frame("target", "target");
+        message["event"] = json!("task:close-session");
+        let call = inbound_rpc_job(message.clone()).unwrap();
+        assert_eq!(call.event, RuntimeCallEvent::CloseTaskSession);
+        assert_eq!(call.ack_timeout(ACK_LIMITS), Duration::from_secs(5));
+        assert!(!call.requires_ordered_callback());
+        message["callback"][0] = json!("other");
+        assert!(inbound_rpc_job(message).is_none());
     }
 
     #[test]

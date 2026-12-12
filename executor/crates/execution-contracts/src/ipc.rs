@@ -13,6 +13,12 @@ pub type TurnObserver = std::sync::Arc<dyn Fn(&crate::emitter::EventEnvelope) + 
 pub type CancelSuspendedTurn =
     Box<dyn FnOnce() -> Option<(String, BoxFuture<'static, bool>)> + Send>;
 
+pub enum PlatformStopResult {
+    Closed,
+    Queued,
+    Failed,
+}
+
 pub trait ShellTurn: Send + Sync {
     fn start(&self) -> BoxFuture<'_, crate::ExecutionOutcome>;
     fn interrupt(&self);
@@ -196,9 +202,10 @@ pub trait RuntimeWorkHandler: Send + Sync {
         _session: String,
         _subtask: Option<String>,
         _remember: bool,
+        _reject_queued: bool,
         _suspended: CancelSuspendedTurn,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(async { false })
+    ) -> BoxFuture<'a, PlatformStopResult> {
+        Box::pin(async { PlatformStopResult::Failed })
     }
 
     /// Resolve the authenticated service owner without exposing account credentials to plugins.

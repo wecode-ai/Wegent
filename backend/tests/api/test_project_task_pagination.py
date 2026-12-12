@@ -65,6 +65,58 @@ def _task(db: Session, project: Project, **overrides: object) -> TaskResource:
     return task
 
 
+def test_deletion_scope_returns_a_bounded_list_for_each_confirmation(
+    client: TestClient,
+    test_db: Session,
+    project: Project,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(project_service, "MAX_TASKS_PER_PROJECT_DELETION", 8)
+    existing = {_task(test_db, project).id for _ in range(7)}
+    unassigned = _task(test_db, project, project_id=None)
+    test_db.commit()
+    url = f"/api/projects/{project.id}/tasks"
+
+    with _selects(test_db) as statements:
+        first = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert first == {
+        "count": len(existing),
+        "task_ids": [str(task_id) for task_id in sorted(existing)],
+    }
+    assert sum("FROM tasks" in sql for sql in statements) == 1
+    assert not test_db.in_transaction()
+
+    unassigned.project_id = project.id
+    test_db.commit()
+
+    replacement = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert replacement["count"] == 8
+    assert "has_more_tasks" not in replacement
+    assert str(unassigned.id) in replacement["task_ids"]
+    gone = client.get(url, params={"deletion_scope": "ids", "cursor": f"{'a' * 32}:50"})
+    assert gone.status_code == 410
+
+    for _ in range(2):
+        _task(test_db, project)
+    test_db.commit()
+    assert client.get(url, params={"deletion_scope": "count"}).json() == {"count": 9}
+    oversized = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert oversized["count"] == 8
+    assert oversized["has_more_tasks"] is True
+    seen = oversized["task_ids"]
+    assert len(seen) == 8
+    assert len(set(seen)) == 8
+    test_db.query(TaskResource).filter(
+        TaskResource.id.in_([int(task_id) for task_id in seen])
+    ).update({TaskResource.is_active: TaskResource.STATE_DELETED})
+    test_db.commit()
+
+    next_scope = client.get(url, params={"deletion_scope": "ids"}).json()
+    assert next_scope["count"] == 2
+    assert "has_more_tasks" not in next_scope
+    assert set(next_scope["task_ids"]).isdisjoint(seen)
+
+
 @contextmanager
 def _selects(
     db: Session, *, mysql_statements: list[str] | None = None

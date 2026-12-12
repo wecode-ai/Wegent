@@ -233,6 +233,70 @@ test.describe('Agent conversation regression', () => {
     expect(extractText(secondRequest.body)).toContain(firstPrompt)
   })
 
+  test('inherits an active folder and clears the binding when the source folder is inactive', async ({
+    request,
+  }) => {
+    const title = `${TEST_PREFIX}-fork-folder`
+    const project = await seedMentionProject(request, title)
+    const sourceId = await seedMentionTask(request, {
+      title,
+      prompt: 'Start the source conversation',
+      projectId: project.id,
+    })
+    await waitForBackendTerminal(request, sourceId)
+
+    const fork = async (): Promise<number> => {
+      const response = await request.post(`${API_BASE_URL}/api/tasks/${sourceId}/fork`, {
+        headers: authHeaders(),
+        data: { target: { type: 'managed' } },
+      })
+      expect(response.ok(), await response.text()).toBe(true)
+      const { task_id: taskId } = (await response.json()) as { task_id: number }
+      createdTaskIds.add(taskId)
+      return taskId
+    }
+    const activeFork = await fork()
+    // Keep the source link to exercise an existing task whose folder became unavailable.
+    await runIsolatedDatabasePython(
+      '-c',
+      { project_id: project.id },
+      30_000,
+      `import json, os
+from app.db.session import SessionLocal
+from app.models.project import Project
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    project = db.get(Project, payload["project_id"])
+    assert project is not None and project.is_active
+    project.is_active = False
+    db.commit()`
+    )
+    createdProjectIds.delete(project.id)
+    const inactiveFork = await fork()
+
+    const bindings = await runIsolatedDatabasePython(
+      '-c',
+      { task_ids: [sourceId, activeFork, inactiveFork] },
+      30_000,
+      `import json, os
+from app.db.session import SessionLocal
+from app.models.task import TaskResource
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    tasks = [db.get(TaskResource, task_id) for task_id in payload["task_ids"]]
+    assert all(task is not None for task in tasks)
+    print(json.dumps([
+        {"project_id": task.project_id, "label": (task.json.get("metadata", {}).get("labels") or {}).get("projectId")}
+        for task in tasks
+    ]))`
+    )
+    expect(JSON.parse(bindings)).toEqual([
+      { project_id: project.id, label: String(project.id) },
+      { project_id: project.id, label: String(project.id) },
+      { project_id: 0, label: null },
+    ])
+  })
+
   test('preserves fork history and its scroll anchor across pagination and reconnect', async ({
     page,
     request,
@@ -1871,6 +1935,77 @@ test.describe('Agent conversation regression', () => {
       body: await page.screenshot(),
       contentType: 'image/png',
     })
+  })
+
+  test('folder cleanup handles a confirmed online session and an offline device together', async ({
+    page,
+    request,
+  }) => {
+    await waitForWeworkDeviceOnline(request)
+    const prompt = makeContextToken('folder_cleanup_device')
+    const project = await seedMentionProject(request, prompt)
+    await configureTaskPagePreferences(page, deviceTeam.id, 'task')
+    await page.goto('/devices', { waitUntil: 'domcontentloaded' })
+    await page.getByTestId(`start-device-chat-${DEVICE_ID}`).click()
+    await dismissOnboardingTour(page)
+    await ensureMessageInputReady(page)
+    await selectModel(page, DEVICE_CLAUDE_MODEL_NAME)
+    await sendMessage(page, prompt)
+    const taskId = await waitForTaskId(page)
+    createdTaskIds.add(taskId)
+    await waitForBackendTerminal(request, taskId)
+
+    const linked = await request.post(`${API_BASE_URL}/api/projects/${project.id}/tasks`, {
+      headers: authHeaders(),
+      data: { task_id: taskId },
+    })
+    expect(linked.status(), await linked.text()).toBe(201)
+    const offlineTaskId = await seedMentionTask(request, {
+      title: `${prompt}-offline`,
+      prompt: 'Create a history entry for the offline device',
+      projectId: project.id,
+    })
+    await waitForBackendTerminal(request, offlineTaskId)
+    await runIsolatedDatabasePython(
+      '-c',
+      { task_id: offlineTaskId, online_task_id: taskId },
+      30_000,
+      `import asyncio, json, os, uuid
+from app.db.session import SessionLocal
+from app.services.execution.device_socketio import ProjectDeviceRoutes
+from app.stores.tasks import subtask_store, task_store
+payload = json.loads(os.environ["WEGENT_ISOLATED_DATABASE_REQUEST"])
+with SessionLocal() as db:
+    online_task = task_store.get_by_id(db, task_id=payload["online_task_id"])
+    online_refs = subtask_store.list_pending_executor_refs_for_task(
+        db, task_id=online_task.id, owner_user_id=online_task.user_id
+    )
+    (route,) = {name.removeprefix("device-") for _, name in online_refs if name.startswith("device-")}
+    owner = online_task.user_id
+    task = task_store.get_by_id(db, task_id=payload["task_id"])
+    messages = subtask_store.list_by_task_unfiltered(db, task_id=task.id, owner_user_id=task.user_id)
+    assert messages
+    offline_device = "device-e2e-offline-" + uuid.uuid4().hex
+    for message in messages:
+        message.executor_name = offline_device
+        message.executor_deleted_at = False
+    db.commit()
+info = asyncio.run(ProjectDeviceRoutes().online(owner, route))
+assert info and info["runtime_features"]["projectTaskClose"] is True`
+    )
+    const deleted = await request.delete(`${API_BASE_URL}/api/tasks/bulk`, {
+      headers: authHeaders(),
+      data: { project_id: project.id, task_ids: [String(taskId), String(offlineTaskId)] },
+    })
+    expect(deleted.status(), await deleted.text()).toBe(200)
+    expect(await deleted.json()).toMatchObject({
+      deleted_task_ids: [String(taskId), String(offlineTaskId)],
+      failed_task_ids: [],
+      busy_task_ids: [],
+      queued_task_ids: [],
+    })
+    createdTaskIds.delete(taskId)
+    createdTaskIds.delete(offlineTaskId)
   })
 
   test('Wework app device supports ClaudeCode dialogue and follow-up', async ({
