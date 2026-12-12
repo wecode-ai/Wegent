@@ -6,6 +6,7 @@ import { availableParallelism, freemem, loadavg } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { cpuLoadRatioBetween, cpuTimeSample } from '../electron/src/host/system-cpu.ts'
 import {
   handleModelMaintenanceRequest,
   readRawRequestBody,
@@ -1854,6 +1855,7 @@ export function createDesktopScenario({
         let idleStartMetrics
         let idleEnd
         let idleEndMetrics
+        let hostCpuAfterIdle
         try {
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
@@ -1866,6 +1868,7 @@ export function createDesktopScenario({
           idleCpuWindow = { start: idleStart, end: idleEnd }
           await mark('idle-end')
           idleEndMetrics = await readRendererMetrics?.()
+          if (enforceBudgets) hostCpuAfterIdle = cpuTimeSample()
           if ((capture && threadTiming) || enforceBudgets) {
             idleAnimations ??= { before: null, after: null }
             idleAnimations.after = await readAnimations()
@@ -1986,6 +1989,25 @@ export function createDesktopScenario({
           )
           if (!(await rendererNativeSample.ready))
             console.warn('[renderer-profile] Renderer native sample was not ready')
+        }
+        // Trace export and other host work can saturate the runner. Check actual
+        // CPU availability before sending, never discard or repeat a measured turn.
+        if (hostCpuAfterIdle) {
+          const pressure = await waitForValue(
+            () => {
+              const now = cpuTimeSample()
+              const busy =
+                now.total > hostCpuAfterIdle.total
+                  ? cpuLoadRatioBetween(hostCpuAfterIdle, now)
+                  : null
+              hostCpuAfterIdle = now
+              return { busy }
+            },
+            ({ busy }) => busy !== null && busy <= 0.75,
+            'Renderer turn requires available host CPU after the idle trace',
+            uiTimeoutMs
+          )
+          console.log('[renderer-profile] Host CPU before turn', pressure)
         }
         assert.ok(
           await evaluate("PerformanceObserver.supportedEntryTypes.includes('longtask')"),

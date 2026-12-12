@@ -14,6 +14,7 @@ import {
 } from '@/features/workbench/runtimeConversationCache'
 
 import type { PaneCommandContext } from './workbenchPaneCommandContext'
+import { emptyTranscriptPage, type TranscriptPageState } from './workbenchPaneSessionState'
 import {
   runtimeTranscriptHasMoreBefore,
   isPendingGoalVisibleForRuntimeTarget,
@@ -79,7 +80,11 @@ export function hydrateRuntimePaneGoal(context: PaneCommandContext, signal: Abor
       }
     })
 }
-export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal: AbortSignal) {
+export function hydrateRuntimePaneTranscript(
+  context: PaneCommandContext,
+  signal: AbortSignal,
+  publishPage: (page: TranscriptPageState) => void
+) {
   const {
     runtimeTranscriptPageSize,
     lifecycleStore,
@@ -87,24 +92,8 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
     loadRuntimeTranscriptForPane,
     isTranscriptScopeCurrent,
   } = context.frame
-  const {
-    setTranscriptLoadingKey,
-    setTranscriptError,
-    setTranscriptHasMoreBefore,
-    setTranscriptBeforeCursor,
-    setTranscriptLoadingMoreBeforeKey,
-    setTranscriptFullContent,
-    setLoadedTranscriptRanges,
-    setTurnNavigation,
-  } = context.actions
-
-  if (!runtimeTaskLoadTarget) {
-    context.live.loadedRuntimeTranscriptKey = null
-    setTranscriptLoadingKey(null)
-    setTranscriptError(null)
-    setTranscriptLoadingMoreBeforeKey(null)
-    return
-  }
+  if (!runtimeTaskLoadTarget) return
+  const { setTranscriptLoadingKey } = context.actions
 
   const { key: loadKey, address } = runtimeTaskLoadTarget
   if (
@@ -131,14 +120,7 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
     seededCount: seededMessages.length,
     seededMessages: summarizeWorkbenchMessages(seededMessages),
   })
-  setTranscriptLoadingKey(loadKey)
-  setTranscriptError(null)
-  setTranscriptHasMoreBefore(false)
-  setTranscriptBeforeCursor(null)
-  setTranscriptLoadingMoreBeforeKey(null)
-  setTranscriptFullContent(false)
-  setLoadedTranscriptRanges([])
-  setTurnNavigation([])
+  publishPage(emptyTranscriptPage(loadKey))
   const turnsAtLoadStart = getRuntimeConversationTurns(address)
   void Promise.resolve()
     .then(() =>
@@ -160,13 +142,20 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
           (lifecycleStore.getTask(address)?.derived.isRunning ?? false) &&
           !runtimeConversationSnapshotSettlesLatestTurn(address, transcript.turns)
         lifecycleStore.syncTranscript(address, transcript, { preserveActiveTurn })
+        if (signal.aborted || !isTranscriptScopeCurrent()) return
         const nextMessages = getRuntimeConversationMessages(address)
         context.live.loadedRuntimeTranscriptKey = loadKey
-        setTranscriptFullContent(transcript.fullContent === true)
-        setTranscriptHasMoreBefore(runtimeTranscriptHasMoreBefore(transcript))
-        setTranscriptBeforeCursor(transcript.beforeCursor ?? null)
-        setLoadedTranscriptRanges(transcriptRangeFromPage(transcript))
-        setTurnNavigation(transcript.turnNavigation ?? [])
+        const hasMoreBefore = runtimeTranscriptHasMoreBefore(transcript)
+        publishPage({
+          transcriptLoadingKey: null,
+          transcriptError: null,
+          transcriptLoadingMoreBeforeKey: null,
+          transcriptFullContent: transcript.fullContent === true,
+          transcriptHasMoreBefore: hasMoreBefore,
+          transcriptBeforeCursor: transcript.beforeCursor ?? null,
+          loadedTranscriptRanges: transcriptRangeFromPage(transcript),
+          turnNavigation: transcript.turnNavigation ?? [],
+        })
         debugRuntimePaneMessageFlow('transcript-load-resolved', {
           address: runtimeAddressDebug(address),
           key: loadKey,
@@ -176,9 +165,10 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
           nextMessages: summarizeWorkbenchMessages(nextMessages),
         })
         if (
+          !signal.aborted &&
           transcript.runtime === 'codex' &&
           transcript.fullContent !== true &&
-          runtimeTranscriptHasMoreBefore(transcript) &&
+          hasMoreBefore &&
           (!transcript.turnNavigation || transcript.turnNavigation.length === 0)
         ) {
           cancelNavigationLoad = scheduleRuntimeTurnNavigationLoad(() => {
@@ -191,12 +181,7 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
       if (error instanceof SupersededConversationRead) return
       if (!signal.aborted && isTranscriptScopeCurrent()) {
         context.live.loadedRuntimeTranscriptKey = null
-        setTranscriptFullContent(false)
-        setTranscriptHasMoreBefore(false)
-        setTranscriptBeforeCursor(null)
-        setLoadedTranscriptRanges([])
-        setTurnNavigation([])
-        setTranscriptError(error)
+        publishPage({ ...emptyTranscriptPage(null), transcriptError: error })
         console.error('[Wework] Runtime pane transcript load failed', {
           key: loadKey,
           address,
