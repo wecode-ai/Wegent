@@ -247,20 +247,20 @@ describe('model controls without a desktop host', () => {
     expect(element('model-option-default').getAttribute('aria-checked')).toBe('false')
   })
 
-  it.each(['zh-CN', 'en'] as const)(
-    'distinguishes model sets from fixed models through selection and reset (%s)',
-    locale => {
+  it.each([
+    ['zh-CN', 'gpt-6.1-sol', 'gpt-6-astra'],
+    ['en', 'gpt-6.1-sol', 'gpt-6-astra'],
+    ['zh-CN', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+  ] as const)(
+    'distinguishes model sets from fixed models through selection and reset (%s, %s, %s)',
+    (locale, solId, astraId) => {
       const t = createCollaborationTranslator(locale)
       const models = codexRuntimeModels(
-        [
-          officialModel('gpt-6-luna'),
-          officialModel('gpt-6.1-sol', true),
-          officialModel('gpt-6-astra'),
-        ],
+        [officialModel('gpt-6-luna'), officialModel(solId, true), officialModel(astraId)],
         null,
         true
       )
-      const initialModel = models.find(model => model.modelId === 'gpt-6.1-sol')!
+      const initialModel = models.find(model => model.modelId === solId)!
       function Harness() {
         const [model, setModel] = useState<UnifiedModel | null>(initialModel)
         const [options, setOptions] = useState<ModelOptions>({
@@ -303,13 +303,13 @@ describe('model controls without a desktop host', () => {
         t('workbench.model_set_slider_hint')
       )
 
-      act(() => element('model-power-setting-gpt-6-astra-low').click())
-      expect(element('model-simple-name').textContent).toContain('astra')
+      const astra = models.find(model => model.modelId === astraId)!
+      act(() => element(`model-power-setting-${astraId.replaceAll('.', '-')}-xhigh`).click())
+      expect(element('model-simple-name').textContent).toBe(astra.displayName)
       expect(element('model-selection-mode').textContent).toBe(t('workbench.model_recommended_set'))
 
       // Explicitly choosing the same model still changes the slider's meaning.
       act(() => element('model-advanced-toggle').click())
-      const astra = models.find(model => model.modelId === 'gpt-6-astra')!
       act(() => element(`model-option-${astra.name}`).click())
       expect(element('model-selection-mode').textContent).toBe(t('workbench.model_fixed'))
       expect(element('model-slider-description').textContent).toBe(
@@ -319,7 +319,9 @@ describe('model controls without a desktop host', () => {
       act(() => element('model-selector-button').click())
       expect(element('model-selection-mode').textContent).toBe(t('workbench.model_fixed'))
       expect(
-        document.querySelector('[data-testid="model-power-setting-gpt-6-1-sol-medium"]')
+        document.querySelector(
+          `[data-testid="model-power-setting-${solId.replaceAll('.', '-')}-medium"]`
+        )
       ).toBeNull()
 
       act(() => element('model-reset-default-button').click())
@@ -328,6 +330,66 @@ describe('model controls without a desktop host', () => {
       act(() => element('remount-model-selector').click())
       act(() => element('model-selector-button').click())
       expect(element('model-selection-mode').textContent).toBe(t('workbench.model_recommended_set'))
+    }
+  )
+
+  it.each([
+    ['gpt-6-astra', 'xhigh', undefined, null],
+    ['gpt-6-astra', 'xhigh', 'runtime:gpt-6.1-sol:recommended', null],
+    ['gpt-6-luna', 'high', 'runtime:gpt-6.1-sol:recommended', '推荐模型集'],
+  ] as const)(
+    'keeps the saved %s %s choice when the recommended set changes (%s)',
+    (modelId, reasoning, modelSelection, expectedLabel) => {
+      const models = codexRuntimeModels(
+        [
+          officialModel('gpt-6-luna'),
+          officialModel('gpt-6.2-sol'),
+          officialModel('gpt-6-astra'),
+          officialModel('gpt-6.3-astra', true),
+        ],
+        null,
+        true
+      )
+      const savedModel = models.find(model => model.modelId === modelId)!
+      const onSelectModelAndOptions = vi.fn()
+      act(() =>
+        root.render(
+          <ModelSelector
+            translate={translate}
+            isMobile={false}
+            models={models}
+            selectedModel={savedModel}
+            selectedModelOptions={{ reasoning, ...(modelSelection && { modelSelection }) }}
+            disabled={false}
+            onSelectModel={vi.fn()}
+            onSelectModelAndOptions={onSelectModelAndOptions}
+            onSelectModelOption={vi.fn()}
+          />
+        )
+      )
+      act(() => element('model-selector-button').click())
+
+      expect(element('model-simple-name').textContent).toBe(savedModel.displayName)
+      expect(
+        document.querySelector('[data-testid="model-selection-mode"]')?.textContent ?? null
+      ).toBe(expectedLabel)
+      expect(onSelectModelAndOptions).not.toHaveBeenCalled()
+
+      if (expectedLabel) {
+        expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe(
+          `${savedModel.displayName} 高`
+        )
+        return
+      }
+      expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('极高')
+      act(() => element('model-reset-default-button').click())
+      expect(onSelectModelAndOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'gpt-6.3-astra' }),
+        expect.objectContaining({
+          reasoning: 'medium',
+          modelSelection: 'runtime:gpt-6.3-astra:recommended',
+        })
+      )
     }
   )
 

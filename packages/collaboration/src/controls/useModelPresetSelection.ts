@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
-import { isSameModelSelection, MODEL_SELECTION_OPTION } from './model-ui'
+import { isCodexOfficialModel, isSameModelSelection, MODEL_SELECTION_OPTION } from './model-ui'
 import { isSelectedPowerSetting, type ModelPowerPreset } from './model-selector-utils'
 
 export function useModelPresetSelection(
@@ -17,7 +17,17 @@ export function useModelPresetSelection(
     presets.find(preset => preset.isDefault) ??
     presets[0]
   const intent = options[MODEL_SELECTION_OPTION]
-  const persistedPreset = presets.find(preset => preset.key === intent)
+  const codexRecommendedPreset =
+    defaultPreset?.name === 'recommended' &&
+    isCodexOfficialModel(defaultPreset.owner) &&
+    isCodexOfficialModel(selectedModel) &&
+    !selectedModel?.compatibilityDisabled
+      ? defaultPreset
+      : undefined
+  // The Codex default model owns the preset key and can change when the catalog updates.
+  const persistedPreset =
+    presets.find(preset => preset.key === intent) ??
+    (intent && /^runtime:[^:]+:recommended$/.test(intent) ? codexRecommendedPreset : undefined)
   const initialPreset =
     persistedPreset ??
     presets.find(preset =>
@@ -47,12 +57,17 @@ export function useModelPresetSelection(
   // A missing persisted preset must not silently turn a fixed selection into a different set.
   const explicitModel = intent ? !persistedPreset : choice.explicitModel
   const mode = selectedInPreset && !explicitModel ? 'default' : 'model'
+  // A saved or unmarked Codex selection can outlive its recommended setting.
+  const showFixedModelLabel =
+    !codexRecommendedPreset ||
+    (intent ? persistedPreset !== codexRecommendedPreset : choice.explicitModel)
 
   return {
     defaultPowerPreset: defaultPreset,
     activePowerPreset: activePreset,
     modelSelectionMode: mode,
     defaultModelSelected: mode === 'default',
+    showFixedModelLabel,
     selectFixedMode: () => setChoice(current => ({ ...current, explicitModel: true })),
     selectPresetMode: (preset: ModelPowerPreset) =>
       setChoice({ presetKey: preset.key, explicitModel: false }),

@@ -31,7 +31,11 @@ import {
   withTimeout,
 } from './shared.mjs'
 
-import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import {
+  captureVerificationScreenshot,
+  reopenRuntimeConversation,
+  waitForWorkbenchDebugState,
+} from './workspace-flows.mjs'
 
 async function verifyReconnectRecovery({ composerSelector, control }) {
   control.setScenario('reconnect')
@@ -201,21 +205,11 @@ async function verifyModelProxyRestartRecovery({
     false,
     'The original executor remained alive after Wework restarted'
   )
-  const taskRowSelector = `[data-testid="runtime-local-task-row-${taskId}"]`
-  await control.command('waitFor', taskRowSelector, {
+  await reopenRuntimeConversation(control, {
+    taskId,
+    row: `[data-testid="runtime-local-task-row-${taskId}"]`,
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
-  await control.command('clickWhenEnabled', taskRowSelector, {
-    timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
-  })
-  await waitForWorkbenchDebugState(
-    control,
-    snapshot =>
-      snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
-      snapshot.pane?.transcript?.loading === false,
-    'The restarted workbench did not restore the model-proxy conversation',
-    WORKBENCH_READY_TIMEOUT_MS
-  )
   await control.command('waitFor', composerSelector, {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })

@@ -190,6 +190,29 @@ describe('PermissionModeSelector', () => {
     expect(onChange).toHaveBeenCalledWith('full-access', 'manual')
   })
 
+  test('uses manual review when a saved AI mode is unavailable', async () => {
+    const user = userEvent.setup()
+    const onCommandApprovalChange = vi.fn()
+    render(
+      <PermissionModeSelector
+        value="full-access"
+        commandApproval="ai"
+        supportedCommandApprovals={['manual', 'automatic']}
+        onChange={vi.fn()}
+        onCommandApprovalChange={onCommandApprovalChange}
+      />
+    )
+
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    expect(screen.getByTestId('command-approval-manual')).toHaveAttribute('aria-current', 'true')
+    expect(screen.queryByTestId('command-approval-ai')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('command-approval-automatic'))
+    expect(screen.getByTestId('command-approval-confirm-option-automatic')).toBeChecked()
+    expect(screen.queryByTestId('command-approval-confirm-option-ai')).not.toBeInTheDocument()
+    await user.click(screen.getByTestId('full-access-confirm-submit'))
+    expect(onCommandApprovalChange).toHaveBeenCalledWith('automatic')
+  })
+
   test('traps keyboard focus and restores it to the permission trigger', async () => {
     const user = userEvent.setup()
     render(<PermissionModeSelector value="workspace-write" onChange={vi.fn()} />)

@@ -7,6 +7,7 @@ import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
   restrictedRuntimePermissionModes,
+  supportedRuntimeCommandApprovals,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
 } from '@/features/workbench/runtimePermissionMode'
@@ -216,7 +217,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
       setTextState({ external: value, hasText: value.trim().length > 0 })
     const hasText = textState.hasText
     const [phraseError, setPhraseError] = useState<string | null>(null)
-    const supportedPermissionModes = restrictedRuntimePermissionModes(selectedModel ?? activeModel)
+    const permissionModel = selectedModel ?? activeModel
+    const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
+    const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
     const selectedPermissionControls: ComposerPermissionControls | null | undefined =
       permissionControls === undefined && onSelectModelOption
         ? {
@@ -714,8 +717,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
                     supportedModes={
                       supportedPermissionModes ?? selectedPermissionControls.supportedModes
                     }
+                    supportedCommandApprovals={commandApprovals}
                     onCommandApprovalChange={
-                      supportedPermissionModes
+                      commandApprovals?.length === 0
                         ? undefined
                         : selectedPermissionControls.onCommandApprovalChange
                     }

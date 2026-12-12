@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
-import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { startModelRequestCapture } from '../modules/model-request-capture.mjs'
@@ -89,6 +89,74 @@ async function verifyNewSkillInOpenConversation(control, codexHome) {
       )
     )
   }
+}
+
+async function verifyProjectAstraFixedModel(control) {
+  const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot'))
+  const projectId = workbench?.currentProject?.id
+  assert.ok(projectId, 'The native Catalog project must be active')
+  const row = `[data-testid="project-row-${projectId}"]`
+  const model = '[data-testid="local-project-model-select"]'
+  const reasoning = '[data-testid="local-project-reasoning-select"]'
+  const astra = 'runtime:gpt-6.3-astra'
+  const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+
+  await control.command('hover', row)
+  await control.command('clickWhenEnabled', `[data-testid="project-menu-${projectId}"]`, {
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', `[data-testid="edit-project-${projectId}"]`, {
+    timeoutMs,
+  })
+  await control.command('clickWhenEnabled', '[data-testid="local-project-settings-ai-tab"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', model, { enabled: true, timeoutMs })
+  await control.command('select', model, { value: astra })
+  await control.command('waitFor', reasoning, { enabled: true, timeoutMs })
+  await control.command('select', reasoning, { value: 'high' })
+  await waitForValue(
+    () => control.command('getValue', reasoning),
+    value => value === 'high',
+    'Project settings did not select Astra High',
+    timeoutMs
+  )
+  await control.command('clickWhenEnabled', '[data-testid="save-local-project-button"]', {
+    timeoutMs,
+  })
+  await control.command('waitFor', '[data-testid="local-project-edit-dialog"]', {
+    visible: false,
+    timeoutMs,
+  })
+  await control.command('hover', row)
+  await control.command(
+    'clickWhenEnabled',
+    `${row} [data-testid="project-new-conversation-button"]`,
+    {
+      timeoutMs,
+    }
+  )
+  const picker = '[data-testid="model-selector-button"]'
+  await control.command('waitFor', picker, { enabled: true, timeoutMs })
+  await waitForValue(
+    () => control.command('getText', picker),
+    label => /gpt[ -]6\.3[ -]astra/i.test(label),
+    'The new conversation did not restore the project Astra model',
+    timeoutMs
+  )
+  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await control.command('waitFor', '[data-testid="model-reset-default-button"]', { timeoutMs })
+  await control.command('waitFor', '[data-testid="model-selection-mode"]', {
+    text: '固定模型',
+    timeoutMs,
+  })
+  assert.equal(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    '高'
+  )
+  await control.command('press', 'body', { key: 'Escape' })
 }
 
 export function createDesktopScenario(options) {
@@ -253,6 +321,7 @@ export function createDesktopScenario(options) {
       await context.verify(control, baseline.display_name)
       await context.verifyActiveRestartProtection(control)
       await verifyNewSkillInOpenConversation(control, options.codexHome)
+      await verifyProjectAstraFixedModel(control)
       const requests = (await readFile(join(captureDirectory, 'model-requests.jsonl'), 'utf8'))
         .trim()
         .split('\n')

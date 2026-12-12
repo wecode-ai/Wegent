@@ -4,7 +4,7 @@ import { waitForSnapshot } from './conversation-layout.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 /** Verify output-budget validation, persistence, editing and clearing through the real host. */
-export async function verifyCustomModelOutputBudget(control) {
+export async function verifyCustomModelOutputBudget(control, restartDesktopApp) {
   const requests = []
   const server = createServer(async (request, response) => {
     response.setHeader('Access-Control-Allow-Origin', '*')
@@ -17,8 +17,12 @@ export async function verifyCustomModelOutputBudget(control) {
     }
     let body = ''
     for await (const chunk of request) body += chunk
-    requests.push({ path: request.url, body: JSON.parse(body) })
-    if (request.headers.authorization !== 'Bearer model-test-key') {
+    const alternate = request.url === '/v1/alternate-responses'
+    const authorized =
+      request.headers.authorization ===
+      (alternate ? 'Bearer alternate-test-key' : 'Bearer model-test-key')
+    requests.push({ path: request.url, model: JSON.parse(body).model, authorized })
+    if (!authorized) {
       assert.equal(requests.length, 1, 'Only the deliberately invalid key may be rejected')
       response.writeHead(401, { 'Content-Type': 'application/json' })
       response.end(JSON.stringify({ error: { message: 'Invalid model test key' } }))
@@ -39,12 +43,22 @@ export async function verifyCustomModelOutputBudget(control) {
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   try {
-    await verifyOutputBudgetAndConnection(control, `http://127.0.0.1:${server.address().port}/v1`)
-    assert.equal(requests.length, 3, 'The failed, corrected and saved editor should test the model')
-    for (const request of requests) {
-      assert.equal(request.path, '/v1/responses')
-      assert.equal(request.body.model, 'budget-model')
-    }
+    await verifyOutputBudgetAndConnection(
+      control,
+      `http://127.0.0.1:${server.address().port}/v1`,
+      restartDesktopApp
+    )
+    assert.deepEqual(requests.slice(0, 2), [
+      { path: '/v1/responses', model: 'budget-model', authorized: false },
+      { path: '/v1/responses', model: 'budget-model', authorized: true },
+    ])
+    assert.deepEqual(
+      requests.slice(2).sort((a, b) => a.path.localeCompare(b.path)),
+      [
+        { path: '/v1/alternate-responses', model: 'alternate-budget-model', authorized: true },
+        { path: '/v1/responses', model: 'budget-model', authorized: true },
+      ]
+    )
   } finally {
     await new Promise((resolve, reject) =>
       server.close(error => (error ? reject(error) : resolve()))
@@ -52,13 +66,28 @@ export async function verifyCustomModelOutputBudget(control) {
   }
 }
 
-async function verifyOutputBudgetAndConnection(control, baseUrl) {
+async function verifyOutputBudgetAndConnection(control, baseUrl, restartDesktopApp) {
   const output = '[data-testid="local-model-max-output-tokens-input"]'
   const context = '[data-testid="local-model-context-window-input"]'
   const save = '[data-testid="provider-editor-save"]'
   await control.command('navigate', 'body', { value: '/settings/personal/models' })
   await control.command('waitFor', '[data-testid="provider-add"]')
   const before = JSON.parse(await control.command('snapshot', 'body')).testIds
+  await control.command('clickWhenEnabled', '[data-testid="provider-add"]')
+  await control.command('select', '[data-testid="provider-preset"]', { value: 'custom' })
+  await control.command('fill', '[data-testid="provider-name"]', { value: 'Alternate budget E2E' })
+  await control.command('fill', '[data-testid="provider-base-url"]', { value: baseUrl })
+  await control.command('fill', '[data-testid="provider-api-key"]', { value: 'alternate-test-key' })
+  await control.command('clickWhenEnabled', save)
+  const alternate = await waitForSnapshot(
+    control,
+    snapshot => !snapshot.testIds.includes('provider-editor')
+  )
+  const alternateRow = alternate.testIds.find(
+    id => id.startsWith('provider-row-') && !before.includes(id)
+  )
+  assert.ok(alternateRow, 'The alternate connection was not saved')
+  const alternateId = alternateRow.slice('provider-row-'.length)
   await control.command('clickWhenEnabled', '[data-testid="provider-add"]')
   await control.command('select', '[data-testid="provider-preset"]', { value: 'custom' })
   await control.command('fill', '[data-testid="provider-name"]', { value: 'Output budget E2E' })
@@ -99,7 +128,9 @@ async function verifyOutputBudgetAndConnection(control, baseUrl) {
     snapshot => !snapshot.testIds.includes('provider-editor'),
     'The corrected output budget was not saved'
   )
-  const row = saved.testIds.find(id => id.startsWith('provider-row-') && !before.includes(id))
+  const row = saved.testIds.find(
+    id => id.startsWith('provider-row-') && !alternate.testIds.includes(id)
+  )
   assert.ok(row, 'The new model provider was not persisted')
   const id = row.slice('provider-row-'.length)
   const edit = `[data-testid="provider-edit-${id}"]`
@@ -116,6 +147,21 @@ async function verifyOutputBudgetAndConnection(control, baseUrl) {
   await reopenModel()
   assert.equal(await control.command('getValue', output), '16000')
   assert.equal(await control.command('getValue', context), '128000')
+  const iface = '[data-testid^="provider-model-interface-"][data-testid$="-openai-responses"]'
+  const ifaceField = suffix =>
+    `[data-testid^="provider-model-interface-"][data-testid$="-openai-responses-${suffix}"]`
+  await control.command('clickWhenEnabled', '[data-testid="provider-model-fields-toggle"]')
+  await control.command('clickWhenEnabled', iface)
+  await control.command('select', ifaceField('connection'), { value: alternateId })
+  await control.command('fill', ifaceField('model-id'), { value: ' alternate-budget-model ' })
+  await control.command('fill', ifaceField('path'), { value: '/alternate-responses' })
+  await control.command('clickWhenEnabled', save)
+  await waitForSnapshot(control, snapshot => !snapshot.testIds.includes('provider-editor'))
+  await restartDesktopApp()
+  await control.command('navigate', 'body', { value: '/settings/personal/models' })
+  await reopenModel()
+  await control.command('clickWhenEnabled', '[data-testid="provider-model-fields-toggle"]')
+  assert.equal(await control.command('getValue', ifaceField('model-id')), 'alternate-budget-model')
   await control.command('clickWhenEnabled', '[data-testid="provider-editor-test"]')
   await control.command('waitFor', '[data-testid="provider-editor-test-result"][role="status"]')
   await control.command('fill', output, { value: '' })
@@ -133,4 +179,7 @@ async function verifyOutputBudgetAndConnection(control, baseUrl) {
   )
   await control.command('clickWhenEnabled', '[data-testid="provider-action-confirm"]')
   await waitForSnapshot(control, snapshot => !snapshot.testIds.includes(row))
+  await control.command('click', `[data-testid="provider-delete-${alternateId}"]`)
+  await control.command('clickWhenEnabled', '[data-testid="provider-action-confirm"]')
+  await waitForSnapshot(control, snapshot => !snapshot.testIds.includes(alternateRow))
 }

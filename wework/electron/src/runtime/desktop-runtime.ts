@@ -251,9 +251,12 @@ export class DesktopRuntime {
         if (!current()) return
         const snapshot = await store.read()
         if (!current()) return
-        const models = snapshot.error
-          ? []
-          : modelInterfaceRunnerModels((await store.runtime()).models)
+        const runtime = snapshot.error
+          ? null
+          : await store.runtime(undefined, { includeUnavailableOwners: true })
+        const models = runtime
+          ? modelInterfaceRunnerModels(runtime.models, runtime.connections)
+          : []
         if (current()) await executor.request('runtime.runner.local_models.replace', { models })
       })
     this.localModelSync = sync

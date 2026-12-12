@@ -1,28 +1,47 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readFile, symlink } from 'node:fs/promises'
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import {
   submitAcpMessageSequence,
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
+import {
+  ANTIGRAVITY_MODEL,
+  ANTIGRAVITY_MODELS,
+  ANTIGRAVITY_SECOND_MODEL,
+  createAntigravityModelFixture,
+} from '../modules/antigravity-model-fixture.mjs'
+import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
 import { verifyAcpCollaboration } from '../modules/local-issue-dispatch.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { waitForSingleProjectByTitle } from '../modules/project-identity-flows.mjs'
-import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
+import {
+  readPersistedRuntimeWorkTask,
+  waitForArchivedRuntimeTasks,
+} from '../modules/runtime-task-evidence.mjs'
+import {
+  selectRiskyCommandApproval,
+  verifyShellCommandResult,
+} from '../modules/risky-command-approval-flow.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, fetchJson } from '../modules/shared.mjs'
 import {
   initializeFixtureAssistant,
   prepareStandInOnboardingFixture,
 } from '../modules/stand-in-onboarding-fixture.mjs'
-import { openStoryPrimary, STORY_CHAT } from '../modules/stand-in-source-story-evidence.mjs'
+import {
+  openStoryPrimary,
+  STORY_CHAT,
+  verifyAssistantDelivery,
+} from '../modules/stand-in-source-story-evidence.mjs'
 import {
   currentRuntimeTaskFromDebugSnapshot,
   reloadMainWindow,
-  waitForWorkbenchDebugState,
+  reopenRuntimeConversation,
+  stopRuntimeResponse,
 } from '../modules/workspace-flows.mjs'
 
 const PROVIDER = 'antigravity'
@@ -37,16 +56,11 @@ const APPROVAL = testId('request-user-input-question-__mcp_approval')
 export function antigravityPrerequisites(env = process.env) {
   assert.equal(env.WEWORK_E2E_WITHOUT_CODEX, '1', 'Antigravity must run in the Codex-free package')
   const executable = env.WEWORK_E2E_ANTIGRAVITY_BINARY
-  const profile = env.WEWORK_E2E_ANTIGRAVITY_PROFILE
   assert.ok(
     executable && isAbsolute(executable),
     'Set WEWORK_E2E_ANTIGRAVITY_BINARY to the installed executable'
   )
-  assert.ok(
-    profile && isAbsolute(profile),
-    'Set WEWORK_E2E_ANTIGRAVITY_PROFILE to the authorized CLI profile'
-  )
-  return { executable, profile }
+  return { executable }
 }
 
 function modelsFrom(catalog) {
@@ -90,15 +104,6 @@ async function selectModel(control, scope, model, capture) {
   )
 }
 
-async function enableWorkspaceTools(control) {
-  await control.command('clickWhenEnabled', testId('permission-mode-menu-button'))
-  const fullAccess = testId('permission-mode-full-access')
-  const selected =
-    (await control.command('getAttribute', fullAccess, { value: 'aria-current' })) === 'true'
-  await control.command('clickWhenEnabled', fullAccess)
-  if (!selected) await control.command('clickWhenEnabled', testId('full-access-confirm-submit'))
-}
-
 async function send(control, editor, button, prompt) {
   await control.command('fill', editor, { value: prompt })
   await control.command('clickWhenEnabled', button)
@@ -116,7 +121,9 @@ export function createDesktopScenario({
   uiTimeoutMs,
   workspacePath,
 }) {
-  const { executable, profile } = antigravityPrerequisites()
+  const { executable } = antigravityPrerequisites()
+  const modelFixture = createAntigravityModelFixture()
+  let modelProxy
   let cloud
   return {
     supportsWithoutCodex: true,
@@ -131,12 +138,42 @@ export function createDesktopScenario({
     setCloudEnvironment(environment) {
       cloud = environment
     },
-    async prepareApp() {
+    handleHttp: modelFixture.handleHttp,
+    diagnostics: () => ({ modelRequests: modelFixture.requests }),
+    async prepareApp({ control }) {
       await access(executable, constants.X_OK)
-      const profiles = join(executorHome, 'runtime-work', 'antigravity-profiles')
-      await mkdir(profiles, { recursive: true })
-      // The verified profile stays in place. The test does not read or copy its files.
-      await symlink(profile, join(profiles, 'default'), 'dir')
+      modelProxy = await new TransportFaultProxy(control.url).start()
+      const directory = join(
+        executorHome,
+        'runtime-work',
+        'antigravity-profiles',
+        'default',
+        'config'
+      )
+      await mkdir(directory, { recursive: true })
+      await writeFile(
+        join(directory, 'config.json'),
+        JSON.stringify({
+          gateway: {
+            enabled: true,
+            url: modelProxy.url + '/antigravity-model',
+            apiKey: 'wework-antigravity-fixture',
+            wireProtocol: 'openai',
+          },
+          models: {
+            defaultModelId: ANTIGRAVITY_MODEL,
+            list: ANTIGRAVITY_MODELS.map(modelId => ({
+              modelId,
+              maxTokens: 262_144,
+              maxOutputTokens: 8192,
+            })),
+          },
+        }),
+        { mode: 0o600 }
+      )
+    },
+    async cleanup() {
+      await modelProxy?.stop()
     },
     async verify(control) {
       const capture = filename => captureScreenshot(control, filename)
@@ -155,13 +192,14 @@ export function createDesktopScenario({
       assert.equal(
         provider.available,
         true,
-        'The authorized profile must open a native ACP session'
+        'The gateway profile must open a native ACP session without Google login'
       )
       const nativeModels = modelsFrom(await rpc('runtime.runner.catalog'))
       const ids = models => [...new Set(models.map(model => model.model_id))].sort()
       const before = ids(nativeModels)
-      assert.ok(before.length > 1, 'Antigravity must advertise its native model choices')
-      const model = nativeModels.find(row => row.is_default) ?? nativeModels[0]
+      assert.deepEqual(before, [...ANTIGRAVITY_MODELS].sort())
+      const model = nativeModels.find(row => row.model_id === ANTIGRAVITY_SECOND_MODEL)
+      assert.ok(model, 'Antigravity must advertise the configured non-default model')
       await restartDesktopApp()
       const restarted = await until(
         () => rpc('runtime.runner.catalog'),
@@ -198,7 +236,7 @@ export function createDesktopScenario({
       await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model, capture)
       await capture('antigravity-01-tool-and-model.png')
-      await enableWorkspaceTools(control)
+      await selectRiskyCommandApproval(control, 'manual')
 
       const nonce = randomBytes(5).toString('hex')
       const leaf = `antigravity-stop-${nonce}.txt`
@@ -229,8 +267,8 @@ export function createDesktopScenario({
       const stopPendingResponse = approvalCard + ' ' + testId('request-user-input-pause-response')
       const cancelApproval = approvalCard + ' ' + testId('request-user-input-ignore-button')
       await control.command('waitFor', cancelApproval + ':enabled', { visible: true })
-      await control.command('clickWhenEnabled', stopPendingResponse, { visible: true })
-      await control.command('waitFor', testId('assistant-stopped-notice'), {
+      await stopRuntimeResponse(control, {
+        button: stopPendingResponse,
         timeoutMs: modelResponseTimeoutMs,
       })
       await control.command('waitFor', APPROVAL, { visible: false })
@@ -238,15 +276,11 @@ export function createDesktopScenario({
 
       const reply = `ANTIGRAVITY_RESUME_${nonce}`
       await restartDesktopApp()
-      await control.command('clickWhenEnabled', testId(`runtime-local-task-open-${taskId}`))
-      await waitForWorkbenchDebugState(
-        control,
-        snapshot =>
-          snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
-          snapshot.pane?.currentRuntimeTask?.taskId === taskId,
-        'The original Antigravity task did not reopen in the active pane',
-        uiTimeoutMs
-      )
+      await reopenRuntimeConversation(control, {
+        taskId,
+        row: testId(`runtime-local-task-open-${taskId}`),
+        timeoutMs: uiTimeoutMs,
+      })
       await sendTask(replyPrompt(reply))
       await control.command('waitFor', ASSISTANT, {
         text: reply,
@@ -260,10 +294,9 @@ export function createDesktopScenario({
       await control.command('hover', row)
       await control.command('clickWhenEnabled', testId('runtime-local-task-archive-' + taskId))
       await control.command('waitFor', row, { visible: false })
-      await until(
+      await waitForArchivedRuntimeTasks(
         () => rpc('runtime.archived_conversations.list'),
-        page => page.items.some(item => item.taskId === taskId),
-        'The original Antigravity task was not durably archived',
+        [taskId],
         uiTimeoutMs
       )
 
@@ -285,7 +318,7 @@ export function createDesktopScenario({
       )
       await control.command('waitFor', tool, { text: 'Antigravity' })
       await selectModel(control, '', model)
-      await enableWorkspaceTools(control)
+      await selectRiskyCommandApproval(control, 'manual')
       await submitAcpMessageSequence(control, first, second)
       await control.command('waitFor', APPROVAL, {
         text: sequenceLeaf,
@@ -309,12 +342,18 @@ export function createDesktopScenario({
       const allow = `${testId('request-user-input-card')}:has(${APPROVAL}) ${allowOption}`
       await control.command('waitFor', allow)
       assert.match(await control.command('getText', allow), /Allow once|仅允许一次/i)
-      await control.command('clickWhenEnabled', allow)
-      await control.command('waitFor', ASSISTANT, {
-        text: secondReply,
+      await verifyShellCommandResult(control, {
+        completionText: secondReply,
+        allow,
+        verifyBeforeApproval: () => assert.rejects(access(sequenceArtifact), { code: 'ENOENT' }),
+        verifyExecuted: async () =>
+          assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply),
         timeoutMs: modelResponseTimeoutMs,
       })
-      assert.equal(await readFile(sequenceArtifact, 'utf8'), firstReply)
+      assert.ok(
+        modelFixture.receivedShellResult(firstReply),
+        'The real shell result must return through the Antigravity gateway'
+      )
       await verifyAcpMessageSequence(
         control,
         executorHome,
@@ -330,6 +369,24 @@ export function createDesktopScenario({
         sequenceHandle.executorSession.sessionId
       )
       await capture('antigravity-03-message-sequence.png')
+
+      await selectRiskyCommandApproval(control, 'automatic')
+      const automaticLeaf = `antigravity-automatic-${nonce}.txt`
+      const automaticReply = `ANTIGRAVITY_AUTOMATIC_${nonce}`
+      await verifyShellCommandResult(control, {
+        completionText: automaticReply,
+        send: () =>
+          sendTask(
+            `Use one terminal command: printf '%s' '${automaticReply}' > '${automaticLeaf}'. After it finishes, reply with this exact token: ${automaticReply}`
+          ),
+        verifyExecuted: async () =>
+          assert.equal(await readFile(join(workspacePath, automaticLeaf), 'utf8'), automaticReply),
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      assert.ok(
+        modelFixture.receivedShellResult(automaticReply),
+        'The automatically approved shell result must return through the Antigravity gateway'
+      )
 
       assert.ok(cloud, 'The Antigravity assistant requires the real Backend fixture')
       const { id: userId } = await fetchJson(cloud.backendUrl + '/api/users/me', {
@@ -349,15 +406,16 @@ export function createDesktopScenario({
         `${STORY_CHAT} ${testId('send-message-button')}`,
         replyPrompt(assistantReply)
       )
-      await control.command('waitFor', `${STORY_CHAT} ${ASSISTANT}`, {
+      const assistantTask = await verifyAssistantDelivery(control, {
         text: assistantReply,
         timeoutMs: modelResponseTimeoutMs,
+        resolveTaskId: async () =>
+          (await rpc('runtime.stand_in.conversation', { userId, resolveOnly: true }))
+            .conversationTaskId,
+        readTask: taskId => rpc('runtime.tasks.get', { taskId }),
+        runtime: 'acp',
       })
-      const address = await rpc('runtime.stand_in.conversation', {
-        userId,
-        resolveOnly: true,
-      })
-      const assistantHandle = readHandle(address.conversationTaskId)
+      const assistantHandle = readHandle(assistantTask.taskId)
       assert.equal(assistantHandle?.providerInstanceId, PROVIDER)
       assert.ok(assistantHandle?.executorSession?.sessionId)
       await capture('antigravity-04-assistant.png')
@@ -373,6 +431,12 @@ export function createDesktopScenario({
         issueDescription: replyPrompt(issueReply),
         capture: filename => capture(filename.replace('acp-conversation', 'antigravity')),
       })
+      for (const marker of [reply, firstReply, secondReply, assistantReply, issueReply]) {
+        assert.ok(
+          modelFixture.receivedModel(marker, model.model_id),
+          'The selected Antigravity model did not reach the upstream for ' + marker
+        )
+      }
     },
   }
 }

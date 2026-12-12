@@ -26,6 +26,7 @@ interface ModelSelectorSimplePanelProps extends Pick<
   reasoningLabel?: string;
   preset?: ModelPowerPreset;
   presetSelected: boolean;
+  showFixedModelLabel: boolean;
   resetAvailable: boolean;
   fastModeState: ReturnType<typeof desktopFastModeState>;
   control?: ModelControlConfig;
@@ -43,6 +44,7 @@ export function ModelSelectorSimplePanel({
   reasoningLabel,
   preset,
   presetSelected,
+  showFixedModelLabel,
   resetAvailable,
   fastModeState,
   control,
@@ -74,7 +76,7 @@ export function ModelSelectorSimplePanel({
     >
       <ModelSelectorSummary
         translate={t}
-        hasSelection={Boolean(selectedModel)}
+        showFixedModelLabel={Boolean(selectedModel) && showFixedModelLabel}
         sourceLabel={sourceLabel}
         modelName={modelName}
         reasoningLabel={reasoningLabel}

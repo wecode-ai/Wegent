@@ -58,9 +58,70 @@ pub fn extract_and_process_model_config(
     user_id: i64,
     user_name: &str,
 ) -> Result<ModelConfig, FastApiError> {
+    extract_effective_model_config(spec, user_id, user_name, None)
+}
+
+pub(super) fn extract_effective_model_config(
+    spec: &Value,
+    user_id: i64,
+    user_name: &str,
+    interface: Option<&str>,
+) -> Result<ModelConfig, FastApiError> {
     let mut config = extract_model_config(spec)?;
+    if let Some(interface) = interface {
+        select_model_interface(spec, &mut config, interface)?;
+    }
     process_placeholders(&mut config, user_id, user_name);
     Ok(config)
+}
+
+/// Resolve an explicitly selected interface on the already-authorized Model.
+fn select_model_interface(
+    spec: &Value,
+    config: &mut ModelConfig,
+    interface: &str,
+) -> Result<(), FastApiError> {
+    let protocol = match interface {
+        "openai-responses" | "openai-chat-completions" | "anthropic-messages" => interface,
+        _ => {
+            return Err(FastApiError::detail(
+                StatusCode::BAD_REQUEST,
+                "Unknown model interface",
+            ));
+        }
+    };
+    let endpoint = spec["modelConfig"]["interfaces"][protocol]
+        .as_object()
+        .ok_or_else(|| {
+            FastApiError::detail(StatusCode::BAD_REQUEST, "Model interface is unavailable")
+        })?;
+    if endpoint
+        .keys()
+        .any(|key| !matches!(key.as_str(), "base_url" | "model_id"))
+    {
+        return Err(FastApiError::detail(
+            StatusCode::BAD_REQUEST,
+            "Invalid model interface fields",
+        ));
+    }
+    for (key, target) in [
+        ("base_url", &mut config.base_url),
+        ("model_id", &mut config.model_id),
+    ] {
+        if let Some(value) = endpoint.get(key) {
+            *target = value
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model interface value")
+                })?
+                .to_owned();
+        }
+    }
+    config.protocol = Some(protocol.to_owned());
+    config.api_format = None;
+    Ok(())
 }
 
 /// `_extract_model_config`.
@@ -652,6 +713,44 @@ mod tests {
             api_format: api_format.map(str::to_string),
             ..ModelConfig::default()
         }
+    }
+
+    #[test]
+    fn selects_an_interface_without_replacing_the_model_credential() {
+        let spec = json!({"modelConfig":{"env":{
+            "base_url":"https://example.com/default","model_id":"primary"
+        },"interfaces":{
+            "anthropic-messages":{"base_url":"https://example.com/anthropic","model_id":"alias"}
+        }},"protocol":"openai-responses"});
+        let mut config = extract_model_config(&spec).unwrap();
+        let api_key = config.api_key.clone();
+        select_model_interface(&spec, &mut config, "anthropic-messages").unwrap();
+        assert_eq!(config.base_url, "https://example.com/anthropic");
+        assert_eq!(config.model_id, "alias");
+        assert_eq!(config.api_key, api_key);
+        assert_eq!(
+            resolve_llm_proxy_protocol("model", &config).unwrap(),
+            Protocol::AnthropicMessages
+        );
+        assert!(select_model_interface(&spec, &mut config, "openai-chat-completions").is_err());
+    }
+
+    #[test]
+    fn validates_passthrough_and_expands_headers_against_the_selected_interface() {
+        let spec = json!({"protocol":"openai-chat-completions","modelConfig":{
+            "env":{"model_id":"primary","DEFAULT_HEADERS":{"x-route-model":"${model_config.model_id}"}},
+            "codex_request_mode":"passthrough",
+            "interfaces":{"openai-responses":{"model_id":"alias"}}
+        }});
+        let preferred =
+            extract_effective_model_config(&spec, 7, "owner", Some("openai-responses")).unwrap();
+        assert!(validate_wework_model_config_options(&spec, "model", &preferred).is_ok());
+        assert_eq!(
+            preferred.default_headers,
+            [("x-route-model".into(), "alias".into())]
+        );
+        let primary = extract_effective_model_config(&spec, 7, "owner", None).unwrap();
+        assert!(validate_wework_model_config_options(&spec, "model", &primary).is_err());
     }
 
     #[test]

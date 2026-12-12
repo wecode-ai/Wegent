@@ -1,3 +1,10 @@
+import { MODEL_API_FORMATS } from './model-configuration-contract.js'
+import {
+  modelInterfaceInput,
+  modelInterfaceRuntimeConfig,
+  resolveModelInterface,
+  type ResolvedModelInterfaceInput,
+} from './model-interface-runtime.js'
 import { app, dialog, shell, type BrowserWindow } from 'electron'
 import { join } from 'node:path'
 import type { HostCapabilityRouter } from './capability-router.js'
@@ -38,7 +45,7 @@ export function registerModelConfigurationCapabilities(
   router.register('modelConfiguration.runtime', async () => {
     const result = await store().runtime()
     return {
-      ...result,
+      revision: result.revision,
       models: result.models.map(({ provider, model }) => {
         const { api_key, ...metadata } = provider
         delete metadata.api_key_ref
@@ -56,49 +63,57 @@ export function registerModelConfigurationCapabilities(
   router.register('modelConfiguration.test', async params => {
     const result = await store().runtime(params.provider)
     return Promise.all(
-      result.models.map(async ({ provider, model }) => {
-        const apiFormat = model.api_format ?? provider.api_format
-        const path =
-          model.request_path ??
-          (model.api_format && model.api_format !== provider.api_format
-            ? undefined
-            : provider.request_path) ??
-          (apiFormat === 'anthropic-messages'
-            ? provider.base_url.endsWith('/v1')
-              ? '/messages'
-              : '/v1/messages'
-            : apiFormat === 'openai-chat-completions'
-              ? '/chat/completions'
-              : '/responses')
-        const profile = findLocalModelProviderProfile(model.provider_profile_id)
-        const probe =
-          profile.connectionTest &&
-          provider.base_url === profile.baseUrl &&
-          apiFormat === profile.apiFormat &&
-          path === profile.requestPath
-            ? profile.connectionTest
-            : undefined
-        try {
-          await testModelConnection(
-            {
-              requestUrl: probe
-                ? `${probe.baseUrl}${probe.requestPath}`
-                : `${provider.base_url}${path}`,
-              apiFormat: probe?.apiFormat ?? apiFormat,
-              modelId: model.model_id,
-              toolProfile: probe ? 'function' : model.tool_profile,
-              apiKey: provider.api_key,
-            },
-            {
-              verifyExactProbePayload: false,
-              fetcher: (input, init) => fetch(input, { ...init, redirect: 'error' }),
-            }
-          )
-          return { model: model.display_name || model.model_id }
-        } catch {
-          // Remote error bodies may echo credentials. Expose only a stable local failure.
-          return { model: model.display_name || model.model_id, error: 'connection_test_failed' }
+      result.models.flatMap(entry => {
+        const primary = modelInterfaceInput(entry)
+        const check = async (
+          config: ResolvedModelInterfaceInput,
+          label: string,
+          usePreset: boolean
+        ) => {
+          const url = String(modelInterfaceRuntimeConfig(config).responses_url)
+          const profile = findLocalModelProviderProfile(entry.model.provider_profile_id)
+          const probe =
+            usePreset &&
+            profile.connectionTest &&
+            config.apiFormat === profile.apiFormat &&
+            url === profile.baseUrl + profile.requestPath
+              ? profile.connectionTest
+              : undefined
+          try {
+            await testModelConnection(
+              {
+                requestUrl: probe ? probe.baseUrl + probe.requestPath : url,
+                apiFormat: probe?.apiFormat ?? config.apiFormat,
+                modelId: config.modelId,
+                toolProfile: probe ? 'function' : config.toolProfile,
+                apiKey: config.apiKey,
+              },
+              {
+                verifyExactProbePayload: false,
+                fetcher: (input, init) => fetch(input, { ...init, redirect: 'error' }),
+              }
+            )
+            return { model: label }
+          } catch {
+            // Remote error bodies may echo credentials.
+            return { model: label, error: 'connection_test_failed' }
+          }
         }
+        const alternates = MODEL_API_FORMATS.filter(protocol => entry.model.interfaces?.[protocol])
+        const label = primary.displayName
+        return [
+          check(primary, alternates.length ? label + ' (' + primary.apiFormat + ')' : label, true),
+          ...alternates.map(async protocol => {
+            const alternateLabel = label + ' (' + protocol + ')'
+            try {
+              const alternate = resolveModelInterface(entry, protocol, result.connections)
+              if (alternate) return await check(alternate, alternateLabel, false)
+            } catch {
+              // Missing or disabled saved connections are scoped to this interface.
+            }
+            return { model: alternateLabel, error: 'connection_test_failed' }
+          }),
+        ]
       })
     )
   })

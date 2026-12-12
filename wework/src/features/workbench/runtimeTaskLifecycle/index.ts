@@ -1,4 +1,5 @@
 export { getRuntimeTaskLifecycleKey } from './RuntimeTaskMachine'
+export { RuntimeTaskKeySet } from './RuntimeTaskKeySet'
 export { summarizeRuntimeTaskExecution } from './projection'
 export {
   consumeRuntimeTaskLifecycleBlock,
@@ -12,6 +13,7 @@ export { createRuntimeTaskLifecycleStream } from './runtimeTaskLifecycleStream'
 export {
   useRuntimeTaskLifecycle,
   useRuntimeTaskLifecycleResolver,
+  useRuntimeTaskLifecycleReadStore,
   useRuntimeTaskLifecycleSelection,
   useRuntimeTaskLifecycleStore,
   useRuntimeTaskLifecycleStoreSnapshot,

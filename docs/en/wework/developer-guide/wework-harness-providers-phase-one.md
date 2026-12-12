@@ -230,17 +230,19 @@ Independent Rust probes covered stage binding and credential removal from the st
 
 ## Real Antigravity checkpoint
 
-Run this checkpoint on a macOS test host that has completed Antigravity sign-in and Google verification. Use the Executor from the same desktop bundle and an authorized, isolated test profile. The assistant and collaboration steps use the existing isolated fixture to start a real Backend, MySQL, and Redis. Supply the built Backend binary and make MySQL and Redis available to the runner. The GitHub-hosted runner lacks an authenticated Antigravity environment, so the regular Core workflow continues to run the OpenCode checkpoint.
+This protocol integration checkpoint runs the real Antigravity CLI, Electron, bundled Executor, Backend, MySQL, and Redis. An isolated Antigravity profile sends gateway requests through a loopback HTTP proxy to the shared desktop runner’s mock model endpoint. GitHub Linux Core runs it in the ACP conversation shard without a Google account. Compatibility with real model providers remains unverified.
 
 ```bash
+WEWORK_PACKAGE_WITHOUT_CODEX=1 pnpm --filter wework build:desktop
 WEWORK_E2E_WITHOUT_CODEX=1 \
+  WEWORK_E2E_APP_BIN=/absolute/path/to/packaged/WeWork \
+  WEWORK_E2E_EXECUTOR_BIN=/absolute/path/to/packaged/wegent-executor \
   WEWORK_E2E_BACKEND_RS_BIN=/absolute/path/to/wegent-backend-rs \
   WEWORK_E2E_ANTIGRAVITY_BINARY=/absolute/path/to/antigravity \
-  WEWORK_E2E_ANTIGRAVITY_PROFILE=/absolute/path/to/authorized/test-profile \
   pnpm --filter wework e2e:desktop --segment antigravity-runtime
 ```
 
-This checkpoint passed on a signed macOS arm64 bundle using its bundled Executor and a real Antigravity account that completed Google verification. It verified catalog and sign-in recovery, stopping during approval, resuming the same native session after restart, archiving, an assistant reply, and manual Issue dispatch. The bundle omitted Codex and used an isolated PATH. Clean-host Codex absence, assistant scheduling, and automatic collaboration assessment still require separate acceptance runs.
+The checkpoint covers the third-party model catalog, explicit selection of a non-default model, manual and automatic command approval, stopping during approval, tool result delivery, message sequences, resuming the same native session after restart, archiving, assistant replies, and manual Issue dispatch.
 
 ## Verify the native Codex catalog in CI
 

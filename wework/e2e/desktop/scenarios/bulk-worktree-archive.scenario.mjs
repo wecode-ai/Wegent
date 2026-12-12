@@ -11,7 +11,10 @@ import {
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
-import { waitForCompletedRuntimeTaskThread } from '../modules/runtime-task-evidence.mjs'
+import {
+  waitForArchivedRuntimeTasks,
+  waitForCompletedRuntimeTaskThread,
+} from '../modules/runtime-task-evidence.mjs'
 import {
   ACTIVE_COMPOSER_SELECTOR,
   CHECKPOINT_TASK_COMPLETION_TEXT,
@@ -140,10 +143,9 @@ export function createDesktopScenario({
         await gates.reset()
       }
 
-      await until(
+      await waitForArchivedRuntimeTasks(
         () => requestExecutor(control, 'runtime.archived_conversations.list', {}, uiTimeoutMs),
-        ({ items }) => tasks.every(task => items.some(item => item.taskId === task.taskId)),
-        'The Executor did not publish all three bulk-archived conversations',
+        tasks.map(task => task.taskId),
         uiTimeoutMs
       )
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })

@@ -81,6 +81,7 @@ import {
   useSetProjectWorktreeBranch,
 } from './useWorkbenchModelCallbacks'
 import { useWorkbenchModels } from './useWorkbenchModels'
+import { fixedProjectModelSelection } from './workbenchModelSelection'
 import {
   useClearRemoteProjectSyncRemoval,
   useEnqueueRemoteProjectStateMutation,
@@ -405,9 +406,10 @@ export function OwnedWorkbenchProvider({
     const runtimeProject = state.runtimeWork.projects.find(
       item => runtimeProjectUiId(item.project) === state.currentProject?.id
     )?.project
-    return isDeviceRuntimeProject(runtimeProject)
+    const selection = isDeviceRuntimeProject(runtimeProject)
       ? (runtimeProject?.aiSettings?.modelSelection ?? null)
       : null
+    return selection ? fixedProjectModelSelection(selection) : null
   }, [state.currentProject, state.currentRuntimeTask, state.runtimeWork])
   const savedTaskModelSelection = resolveRuntimeTaskSummary(
     state.currentRuntimeTask

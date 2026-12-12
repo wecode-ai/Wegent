@@ -1,6 +1,6 @@
 import type { ModelApi } from '@/api/models'
 import { ApiError } from '@/api/http'
-import { modelSelectionKey } from '@/lib/model-ui'
+import { MODEL_SELECTION_OPTION, modelSelectionKey } from '@/lib/model-ui'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   type RuntimeCommandApprovalMode,
@@ -44,6 +44,7 @@ export interface UseWorkbenchModelsOptions {
 }
 
 const equivalentModelIndexes = new WeakMap<UnifiedModel[], Map<string, UnifiedModel>>()
+const fixedProjectSelections = new WeakMap<ModelSelectionConfig, ModelSelectionConfig>()
 
 export function findEquivalentModel(models: UnifiedModel[], selected: UnifiedModel) {
   let index = equivalentModelIndexes.get(models)
@@ -131,6 +132,18 @@ export function toDefaultModelSelectionConfig(options: ModelOptions): ModelSelec
     modelType: null,
     options,
   }
+}
+
+export function fixedProjectModelSelection(selection: ModelSelectionConfig): ModelSelectionConfig {
+  if (selection.options?.[MODEL_SELECTION_OPTION] === 'model') return selection
+  const cached = fixedProjectSelections.get(selection)
+  if (cached) return cached
+  const fixed = {
+    ...selection,
+    options: { ...selection.options, [MODEL_SELECTION_OPTION]: 'model' },
+  }
+  fixedProjectSelections.set(selection, fixed)
+  return fixed
 }
 
 export function getSelectionKey(selectionConfig?: ModelSelectionConfig | null): string {

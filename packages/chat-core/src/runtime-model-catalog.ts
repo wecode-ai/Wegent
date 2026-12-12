@@ -5,6 +5,7 @@ import {
   codexOfficialModelName,
   CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME,
 } from './codex-official-models'
+import { normalizeModelOptionValue } from './local-runtime-model'
 const OPENAI_RESPONSES_PROTOCOL = 'openai-responses'
 const RESPONSES_API_FORMAT = 'responses'
 
@@ -29,11 +30,16 @@ export function localCodexModelSource(model: {
             ? `codex-provider:${encodeURIComponent(model.providerId.toLowerCase())}`
             : 'codex-official',
         ...(model.providerType === 'provider' ? { familyLabel: model.providerName } : {}),
-        ...(model.defaultReasoningEffort
+        ...(model.defaultReasoningEffort && model.defaultReasoningEffort !== 'persistent'
           ? { defaultReasoningEffort: model.defaultReasoningEffort }
           : {}),
+        // Persistent mode needs its own execution and recovery support in Wework.
         ...(model.supportedReasoningEfforts
-          ? { reasoningEfforts: model.supportedReasoningEfforts }
+          ? {
+              reasoningEfforts: model.supportedReasoningEfforts.filter(
+                effort => effort !== 'persistent'
+              ),
+            }
           : {}),
       },
     },
@@ -44,24 +50,31 @@ function codexPickerDisplayName(displayName: string): string {
   return displayName.replace(/(?<=\d)-(?=[A-Za-z])/g, ' ')
 }
 
-const CHATGPT_SLIDER_MODELS_CONFIG = {
-  defaultPreset: 'recommended',
-  presets: [
-    {
-      name: 'recommended',
-      label: '推荐',
-      description: '推荐模型集',
-      models: [
-        { model: 'gpt-6-luna', reasoning_effort: 'high' },
-        { model: 'gpt-6.1-sol', reasoning_effort: 'low' },
-        { model: 'gpt-6.1-sol', reasoning_effort: 'medium' },
-        { model: 'gpt-6-astra', reasoning_effort: 'low' },
-        { model: 'gpt-6-astra', reasoning_effort: 'medium' },
-        { model: 'gpt-6-astra', reasoning_effort: 'xhigh' },
-      ],
-    },
-  ],
-} as const
+const CHATGPT_SLIDER_MODEL_GROUPS = [
+  { models: ['gpt-6-luna'], efforts: ['high'] },
+  { models: ['gpt-6.2-sol', 'gpt-6.1-sol'], efforts: ['low', 'medium'] },
+  {
+    models: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra'],
+    efforts: ['low', 'medium', 'xhigh'],
+  },
+]
+
+function chatgptSliderModelsConfig(officialModels: Map<string, CodexOfficialModel>) {
+  const models = CHATGPT_SLIDER_MODEL_GROUPS.flatMap(({ models, efforts }) => {
+    const modelId = models.find(id => officialModels.has(id))
+    if (!modelId) return []
+    const supportedEfforts = officialModels
+      .get(modelId)
+      ?.supportedReasoningEfforts.map(effort => normalizeModelOptionValue('reasoning', effort))
+    return efforts
+      .filter(effort => supportedEfforts?.includes(effort))
+      .map(effort => ({ model: modelId, reasoning_effort: effort }))
+  })
+  return {
+    defaultPreset: 'recommended',
+    presets: [{ name: 'recommended', label: '推荐', description: '推荐模型集', models }],
+  }
+}
 
 export function localCodexModel(
   model: CodexOfficialModel,
@@ -130,18 +143,16 @@ export function codexRuntimeModels(
   codexOfficialError: string | null = null,
   codexAuthConfigured = false
 ): UnifiedModel[] {
-  const officialCatalogModels = codexOfficialModels.filter(
-    model => model.providerType === 'official'
-  )
-  const providerModels = codexOfficialModels
-    .filter(model => model.providerType === 'provider')
-    .map(model => localCodexModel(model, codexAuthConfigured))
-
-  if (!codexAuthConfigured) {
-    return providerModels
-  }
-  if (!codexOfficialError && officialCatalogModels.length > 0) {
-    const runtimeModels = codexOfficialModels.map(model => localCodexModel(model, true))
+  if (
+    codexAuthConfigured &&
+    !codexOfficialError &&
+    codexOfficialModels.some(model => model.providerType === 'official')
+  ) {
+    const officialCatalogModels = new Map<string, CodexOfficialModel>()
+    const runtimeModels = codexOfficialModels.map(model => {
+      if (model.providerType === 'official') officialCatalogModels.set(model.modelId, model)
+      return localCodexModel(model, true)
+    })
     const defaultModel = runtimeModels.find(model => model.config?.codexIsDefault === true)
     if (defaultModel) {
       const defaultUi =
@@ -155,12 +166,17 @@ export function codexRuntimeModels(
         ui: {
           ...defaultUi,
           defaultModel: true,
-          sliderModelsConfig: CHATGPT_SLIDER_MODELS_CONFIG,
+          sliderModelsConfig: chatgptSliderModelsConfig(officialCatalogModels),
         },
       }
     }
     return runtimeModels
   }
+
+  const providerModels = codexOfficialModels
+    .filter(model => model.providerType === 'provider')
+    .map(model => localCodexModel(model, codexAuthConfigured))
+  if (!codexAuthConfigured) return providerModels
 
   return [
     unavailableCodexModel(codexOfficialError || 'Codex model list returned no available models'),

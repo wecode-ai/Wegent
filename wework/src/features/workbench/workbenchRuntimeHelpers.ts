@@ -1,5 +1,9 @@
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
+import {
+  reuseRuntimeSidebarWorkspaceInventory,
+  reuseRuntimeSidebarWorkInventories,
+} from '@/components/layout/runtimeSidebarWorkspaceInventory'
 import { normalizeProjectPluginNames } from '@wegent/chat-core/composer-plugin-scope'
 import {
   findRuntimeTask,
@@ -221,6 +225,7 @@ export function updateRuntimeWorkTask(
     trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
     return updated
   })
+  reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
   if (trayEntriesUnchanged) reuseTrayTaskIndex(runtimeWork, next)
   return next
 }
@@ -296,15 +301,19 @@ export function updateRuntimeWorkTaskPinned(
       return workspace
     }
 
-    const tasks = workspace.tasks.map(task => {
+    const changedPositions: number[] = []
+    const tasks = workspace.tasks.map((task, index) => {
       if (getRuntimeTaskThreadId(task) !== request.threadId) return task
+      changedPositions.push(index)
       return normalizeRuntimeTaskSummary({
         ...task,
         ...runtimeTaskPinPatch(request.pinned),
       })
     })
-    if (tasks.every((task, index) => task === workspace.tasks[index])) return workspace
-    return { ...workspace, tasks }
+    if (!changedPositions.length) return workspace
+    const next = { ...workspace, tasks }
+    reuseRuntimeSidebarWorkspaceInventory(workspace, next, changedPositions)
+    return next
   }
 
   return {
