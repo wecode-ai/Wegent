@@ -1,4 +1,4 @@
-import type { ProcessingBlock, WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { getGeneratedImages } from '@wegent/chat-core/generated-images'
 import {
   isAsyncRequestUserInputPayload,
