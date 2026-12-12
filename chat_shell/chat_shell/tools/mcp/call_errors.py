@@ -16,19 +16,18 @@ from mcp.types import CallToolResult, TextContent
 logger = logging.getLogger(__name__)
 
 _IMAGE_TOOL = "nanoBanana2-generate"
-_TEMPORARY_CODES = frozenset(
-    {"503", "service_unavailable", "overloaded", "server_busy"}
-)
+_BUSY_CODES = frozenset({"overloaded", "server_busy"})
 _QUOTA_CODES = frozenset(
     {"daily_quota_exceeded", "quota_exceeded", "insufficient_quota"}
 )
 _PARAMETER_CODES = frozenset({"400", "422", "invalid_argument", "invalid_params"})
-_KNOWN_CODES = _TEMPORARY_CODES | _QUOTA_CODES | _PARAMETER_CODES
+_KNOWN_CODES = _BUSY_CODES | _QUOTA_CODES | _PARAMETER_CODES | {"service_unavailable"}
 _MAX_ERROR_LENGTH = 4096
 _BUSY_MESSAGES = frozenset(
     {
         "temporarily overloaded",
         "server busy",
+        "service busy",
         "service temporarily unavailable",
         "服务繁忙",
         "系统繁忙",
@@ -94,18 +93,25 @@ def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
                 f"The provider rejected the '{parameter}' argument.", code
             )
         return ToolFailure("The provider rejected the request arguments.", code)
-    if code in {"408", "504"} or any(
+    if code in {"408", "502", "504"} or any(
         marker in detail for marker in ("timeout", "timed out", "超时")
     ):
         return ToolFailure(
-            "The provider reported a timeout. Check the original request's status "
+            "The provider did not confirm the outcome. Check the original request's status "
             "before submitting a new request.",
             code,
         )
-    if code in _TEMPORARY_CODES or (
-        code in {"429", "unknown"} and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
+    if code in _BUSY_CODES or (
+        code in {"429", "503", "service_unavailable", "unknown"}
+        and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
     ):
         return ToolFailure("The image provider is temporarily busy.", code, True)
+    if code in {"503", "service_unavailable"}:
+        return ToolFailure(
+            "The provider reported service unavailability without confirming the original "
+            "request's outcome. Check its status before submitting a new request.",
+            code,
+        )
     if code == "429":
         return ToolFailure(
             "The provider rejected the request due to rate limiting.", code
