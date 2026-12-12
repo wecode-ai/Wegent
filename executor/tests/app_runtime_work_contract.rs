@@ -783,7 +783,10 @@ async fn app_runtime_background_archive_cleanup_emits_completion_event() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-        let _codex_home = set_temp_codex_home("archive-cleanup-event");
+        let _codex_home = EnvGuard::set(
+            "WEGENT_CODEX_HOME",
+            root.path().join("codex").to_str().unwrap(),
+        );
         let fake_codex = write_fake_codex(&root.path().join("calls.jsonl"));
         if let Some(message) = delete_error {
             set_fake_codex_delete_error(&fake_codex, message);
