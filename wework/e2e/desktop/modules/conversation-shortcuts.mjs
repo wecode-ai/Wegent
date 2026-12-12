@@ -131,6 +131,17 @@ async function verifyBrowserPanelToggle(control, composerSelector, resultDir) {
     const initial = sample.frames[0].elements.find(
       element => element.testId === 'desktop-workbench-scroll-frame'
     )
+    // The inner track excludes the shell border. Compare samples with the same
+    // shell at its settled size, including the border.
+    const settledOpenPanel = sample.frames
+      .flatMap(frame => frame.elements)
+      .find(
+        element =>
+          element.testId === 'right-workspace-panel-shell' &&
+          element.ariaHidden === 'false' &&
+          element.panelSettled === 'true'
+      )
+    assert.ok(settledOpenPanel, 'The sample must include the settled open panel')
     let minOpenChatWidth = Infinity
     let opening = false
     let closing = false
@@ -167,7 +178,7 @@ async function verifyBrowserPanelToggle(control, composerSelector, resultDir) {
       const slideAnimations = host?.animations.length ? host.animations : panel.animations
       if (
         panel.width > 1 &&
-        panel.width < track.width - 1 &&
+        panel.width < settledOpenPanel.width - 1 &&
         slideAnimations.some(animation => animation.state === 'running')
       ) {
         if (panel.ariaHidden === 'true') closing = true
