@@ -93,6 +93,7 @@ export interface KnowledgeBaseDefaultRef {
 
 export interface Bot {
   id: number
+  user_id?: number
   name: string
   namespace?: string // Namespace for group bots (default: 'default')
   shell_name: string // Shell name user selected (e.g., 'ClaudeCode', 'my-custom-shell')

@@ -1212,7 +1212,8 @@
       "model_none": "无",
       "config": "机器人配置",
       "config_placeholder": "请输入 JSON 格式的机器人配置",
-      "config_hint": "配置必须引用公共的 Ghost、Shell 和 Model 资源"
+      "config_hint": "配置必须引用公共的 Ghost、Shell 和 Model 资源",
+      "knowledge_base_hint": "请在所引用的公共 Ghost 中通过 spec.defaultKnowledgeBaseRefs 配置默认知识库。"
     },
     "confirm": {
       "delete_title": "删除机器人",

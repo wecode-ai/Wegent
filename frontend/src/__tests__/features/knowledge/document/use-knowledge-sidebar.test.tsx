@@ -2,10 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor, type RenderHookOptions } from '@testing-library/react'
 
 import { useKnowledgeSidebar } from '@/features/knowledge/document/hooks/useKnowledgeSidebar'
-import { getKnowledgeBase, updateKnowledgeBase } from '@/apis/knowledge'
+import { getKnowledgeBase, getKnowledgeCatalogPage, updateKnowledgeBase } from '@/apis/knowledge'
+import {
+  collectNavigationKnowledge,
+  toKnowledgeBase,
+} from '@/features/knowledge/document/navigation'
 import type {
   AllGroupedKnowledgeResponse,
   KnowledgeBase,
@@ -13,6 +17,28 @@ import type {
 } from '@/types/knowledge'
 
 const mockGetAllGrouped = jest.fn()
+const mockNavigation = jest.fn()
+function defaultNavigation() {
+  const snapshot = dataset()
+  const { knowledge_bases: _, ...organization } = snapshot.organization
+  return {
+    kind: 'navigation',
+    groups: snapshot.groups.map(({ knowledge_bases: _knowledgeBases, ...group }) => group),
+    organization,
+    summary: { ...snapshot.summary, shared_count: 1, has_code_knowledge_bases: false },
+  }
+}
+function renderGroupedSidebar<Props>(
+  hook: (props: Props) => ReturnType<typeof useKnowledgeSidebar>,
+  options?: RenderHookOptions<Props>
+) {
+  const rendered = renderHook(hook, options)
+  act(() => rendered.result.current.selectGroups())
+  return rendered
+}
+function firstFixtureLibrary() {
+  return toKnowledgeBase(collectNavigationKnowledge(dataset())[0])
+}
 let mockUser = { id: 1 }
 let mockScope = 'backend:session-1'
 const mockT = (key: string) => key
@@ -20,18 +46,55 @@ jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }
 jest.mock('@/apis/client', () => ({
   __esModule: true,
   default: { getCacheScope: () => mockScope },
+  ApiError: class ApiError extends Error {
+    status: number
+    constructor(message: string, status = 500) {
+      super(message)
+      this.status = status
+    }
+  },
 }))
 
 jest.mock('@/apis/knowledge-base', () => ({
   knowledgeBaseApi: {
-    getAllGrouped: () => mockGetAllGrouped(),
+    getAllGrouped: (...args: unknown[]) => mockGetAllGrouped(...args),
+    getNavigationSummary: (...args: unknown[]) => mockNavigation(...args),
   },
 }))
 
 jest.mock('@/apis/knowledge', () => ({
   getKnowledgeBase: jest.fn(),
+  getKnowledgeCatalogPage: jest.fn(),
   updateKnowledgeBase: jest.fn(),
 }))
+
+beforeEach(() => {
+  mockGetAllGrouped.mockReset().mockImplementation(async () => dataset())
+  mockNavigation.mockReset().mockImplementation(async () => defaultNavigation())
+  jest
+    .mocked(getKnowledgeBase)
+    .mockReset()
+    .mockImplementation(async id => ({ ...firstFixtureLibrary(), id }))
+  jest.mocked(updateKnowledgeBase).mockReset()
+  jest
+    .mocked(getKnowledgeCatalogPage)
+    .mockReset()
+    .mockImplementation(async (filters, offset) => {
+      const items = collectNavigationKnowledge(dataset())
+        .filter(row => filters.candidate_ids?.includes(row.id))
+        .map(row => ({ ...row, namespace_level: row.namespace_level ?? ('group' as const) }))
+      return {
+        items,
+        total: null,
+        returned_count: items.length,
+        limit: 50,
+        offset,
+        has_more: false,
+        space_counts: {},
+        organization_count: 0,
+      }
+    })
+})
 
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: mockUser }),
@@ -86,7 +149,7 @@ describe('useKnowledgeSidebar', () => {
     }
     mockGetAllGrouped.mockResolvedValue(response)
 
-    const { result } = renderHook(() => useKnowledgeSidebar())
+    const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
 
     await waitFor(() => expect(result.current.isGroupsLoading).toBe(false))
 
@@ -153,10 +216,12 @@ function dataset(): AllGroupedKnowledgeResponse {
 }
 function pending<T>() {
   let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((done, fail) => {
     resolve = done
+    reject = fail
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 describe('relationship navigation and scoped requests', () => {
@@ -168,7 +233,7 @@ describe('relationship navigation and scoped requests', () => {
   })
   it('deduplicates identity, retains every team, classifies across spaces and separates real space', async () => {
     mockGetAllGrouped.mockResolvedValue(dataset())
-    const { result } = renderHook(() => useKnowledgeSidebar())
+    const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
     await waitFor(() => expect(result.current.hasLoaded).toBe(true))
     expect(result.current.allKnowledgeBases.map(kb => kb.id)).toEqual([1, 2, 3, 4])
     expect(result.current.visibleKnowledgeBases.personalCreatedByMe.map(kb => kb.id)).toEqual([
@@ -187,11 +252,133 @@ describe('relationship navigation and scoped requests', () => {
     expect(result.current.filterGroupId).toBeNull()
     expect(result.current.groups.find(group => group.id === 'group-gamma')?.kbCount).toBe(0)
   })
+  it('clears a revoked catalog-only selection when a refresh revalidates it', async () => {
+    const { ApiError } = jest.requireMock('@/apis/client')
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never))
+    expect(result.current.selectedKb?.id).toBe(9)
+
+    // A transient failure keeps the selection; a confirmed denial clears it.
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('offline', 500))
+    await act(async () => result.current.refreshAll())
+    expect(result.current.selectedKb?.id).toBe(9)
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('gone', 404))
+    await act(async () => result.current.refreshAll())
+    expect(result.current.selectedKb).toBeNull()
+    expect(result.current.selectedKbId).toBeNull()
+    // The workspace shows an unavailable state that Retry can redo.
+    expect(result.current.detailRequest).toEqual({ kbId: 9, status: 'error' })
+  })
+
+  it('shows a visited library returned by the catalog independently of navigation', async () => {
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const catalogRow = {
+      ...row(9),
+      namespace_level: 'group' as const,
+      namespace_display_name: 'Other group',
+    }
+    const catalog = jest.mocked(getKnowledgeCatalogPage)
+    catalog.mockResolvedValueOnce({
+      items: [catalogRow],
+      total: null,
+      returned_count: 1,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: {},
+      organization_count: 0,
+    })
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    await act(async () => result.current.addRecentAccess(catalogRow))
+    await waitFor(() => expect(result.current.recentItems.map(kb => kb.id)).toEqual([9]))
+    await act(async () => result.current.refreshAll())
+    await waitFor(() => expect(result.current.recentItems).toEqual([]))
+  })
+  it('finishes grouped loading before a catalog-only revalidation settles', async () => {
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never))
+    const detail = pending<never>()
+    jest.mocked(getKnowledgeBase).mockReturnValueOnce(detail.promise)
+    await act(async () => result.current.refreshAll())
+    expect(result.current.isGroupsLoading).toBe(false)
+    expect(result.current.selectedKb?.id).toBe(9)
+    await act(async () => detail.resolve({ id: 9 } as never))
+    expect(result.current.selectedKb?.id).toBe(9)
+  })
+  it('clears a revoked catalog-only selection while grouped navigation is pending', async () => {
+    const { ApiError } = jest.requireMock('@/apis/client')
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never))
+    const grouped = pending<ReturnType<typeof dataset>>()
+    mockNavigation.mockImplementationOnce(async () => {
+      await grouped.promise
+      return defaultNavigation()
+    })
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('denied', 403))
+
+    await act(async () => {
+      void result.current.refreshAll()
+    })
+
+    expect(result.current.isGroupsLoading).toBe(true)
+    expect(result.current.selectedKb).toBeNull()
+    expect(result.current.detailRequest).toEqual({ kbId: 9, status: 'error' })
+    await act(async () => grouped.reject(new Error('navigation unavailable')))
+    expect(result.current.selectedKbId).toBeNull()
+  })
+  it('ignores a delayed denial from a refresh that predates a newer selection', async () => {
+    const { ApiError } = jest.requireMock('@/apis/client')
+    mockGetAllGrouped.mockResolvedValue(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    jest.mocked(getKnowledgeBase).mockResolvedValue({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never))
+    const stale = pending<never>()
+    jest.mocked(getKnowledgeBase).mockReturnValueOnce(stale.promise)
+    await act(async () => result.current.refreshAll())
+    // Select another library and then the first one again before the old
+    // refresh answers.
+    jest.mocked(getKnowledgeBase).mockResolvedValue({ id: 8 } as never)
+    await act(async () => result.current.selectKb({ id: 8, name: 'Other' } as never))
+    jest.mocked(getKnowledgeBase).mockResolvedValue({ id: 9 } as never)
+    await act(async () => result.current.selectKb({ id: 9, name: 'Catalog only' } as never))
+    await act(async () => stale.reject(Object.assign(new ApiError('gone', 404))))
+    expect(result.current.selectedKb?.id).toBe(9)
+  })
+  it('names the space of a library shared from a group the user has not joined', async () => {
+    const data = dataset()
+    data.personal.shared_with_me.push(
+      row(5, { namespace: 'unjoined', group_id: 'unjoined', group_name: 'Unjoined' })
+    )
+    mockGetAllGrouped.mockResolvedValue(data)
+    const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    const grouped = result.current.allKnowledgeBasesWithGroupInfo.find(kb => kb.id === 5)
+    expect(grouped).toBeDefined()
+    expect(grouped?.namespace_level ?? null).toBeNull()
+    const supplied = {
+      ...grouped!,
+      namespace_level: 'group' as const,
+      namespace_display_name: 'Unjoined Space',
+    }
+    expect(result.current.getKbGroupInfo(supplied).groupName).toBe('Unjoined Space')
+    expect(result.current.getKbGroupInfo(supplied).groupType).toBe('group')
+  })
   it('applies the advanced switch consistently to identity and relationship counts', async () => {
     const data = dataset()
     data.personal.created_by_me[0].kb_type = 'code_wiki'
     mockGetAllGrouped.mockResolvedValue(data)
-    const { result, rerender } = renderHook(
+    const { result, rerender } = renderGroupedSidebar(
       ({ advanced }) => useKnowledgeSidebar({ showAdvancedKnowledge: advanced }),
       { initialProps: { advanced: false } }
     )
@@ -210,15 +397,15 @@ describe('relationship navigation and scoped requests', () => {
       jest.mocked(getKnowledgeBase).mockReturnValueOnce(detail.promise)
       const { result, rerender } = renderHook(() => useKnowledgeSidebar())
       await waitFor(() => expect(result.current.hasLoaded).toBe(true))
-      act(() => result.current.selectKb(result.current.allKnowledgeBases[0]))
-      const old = pending<AllGroupedKnowledgeResponse>()
-      mockGetAllGrouped.mockReturnValueOnce(old.promise)
+      act(() => result.current.selectKb(firstFixtureLibrary()))
+      const old = pending<ReturnType<typeof defaultNavigation>>()
+      mockNavigation.mockReturnValueOnce(old.promise)
       let refresh!: Promise<void>
       act(() => {
         refresh = result.current.refreshAll()
       })
-      const fresh = pending<AllGroupedKnowledgeResponse>()
-      mockGetAllGrouped.mockReturnValueOnce(fresh.promise)
+      const fresh = pending<ReturnType<typeof defaultNavigation>>()
+      mockNavigation.mockReturnValueOnce(fresh.promise)
       if (kind === 'user') mockUser = { id: 9 }
       else mockScope = kind + ':new'
       rerender()
@@ -226,16 +413,14 @@ describe('relationship navigation and scoped requests', () => {
       expect(result.current.selectedKb).toBeNull()
       expect(result.current.recentItems).toEqual([])
       await act(async () => {
-        old.resolve(dataset())
+        old.resolve(defaultNavigation())
         await refresh
         detail.resolve({ id: 1 } as never)
       })
       expect(result.current.allKnowledgeBases).toEqual([])
       expect(result.current.selectedKb).toBeNull()
-      const next = dataset()
-      next.personal = { created_by_me: [], shared_with_me: [] }
-      next.groups = []
-      next.organization.knowledge_bases = []
+      const next = defaultNavigation()
+      next.summary.total_count = 0
       await act(async () => fresh.resolve(next))
       expect(result.current.hasLoaded).toBe(true)
       expect(result.current.summary?.total_count).toBe(0)
@@ -246,29 +431,26 @@ describe('relationship navigation and scoped requests', () => {
     jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 1 } as never)
     const { result } = renderHook(() => useKnowledgeSidebar())
     await waitFor(() => expect(result.current.hasLoaded).toBe(true))
-    await act(async () => result.current.selectKb(result.current.allKnowledgeBases[0]))
-    mockGetAllGrouped.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => result.current.selectKb(firstFixtureLibrary()))
+    mockNavigation.mockRejectedValueOnce(new Error('offline'))
     await act(async () => result.current.refreshAll())
     expect(result.current.loadError).toBe('offline')
-    expect(result.current.allKnowledgeBases).toHaveLength(4)
+    expect(result.current.summary?.total_count).toBe(4)
     expect(result.current.selectedKb?.id).toBe(1)
-    const next = dataset()
-    next.personal.created_by_me = []
-    mockGetAllGrouped.mockResolvedValueOnce(next)
+    const { ApiError } = jest.requireMock('@/apis/client')
+    jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('revoked', 403))
     await act(async () => result.current.refreshAll())
     expect(result.current.loadError).toBeNull()
     expect(result.current.selectedKb).toBeNull()
   })
   it('distinguishes initial failure from a successful empty collection', async () => {
-    mockGetAllGrouped.mockRejectedValueOnce(new Error('offline'))
+    mockNavigation.mockRejectedValueOnce(new Error('offline'))
     const { result } = renderHook(() => useKnowledgeSidebar())
     await waitFor(() => expect(result.current.loadError).toBe('offline'))
     expect(result.current.hasLoaded).toBe(false)
-    const next = dataset()
-    next.personal = { created_by_me: [], shared_with_me: [] }
-    next.groups = []
-    next.organization.knowledge_bases = []
-    mockGetAllGrouped.mockResolvedValueOnce(next)
+    const empty = defaultNavigation()
+    empty.summary.total_count = 0
+    mockNavigation.mockResolvedValueOnce(empty)
     await act(async () => result.current.refreshAll())
     expect(result.current.hasLoaded).toBe(true)
     expect(result.current.loadError).toBeNull()
@@ -290,7 +472,7 @@ it.each([
   jest.mocked(getKnowledgeBase).mockReturnValueOnce(detail.promise)
   const { result } = renderHook(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
-  act(() => result.current.selectKb(result.current.allKnowledgeBases[0]))
+  act(() => result.current.selectKb(firstFixtureLibrary()))
   act(() => {
     if (action === 'selectGroup') result.current.selectGroup('shared')
     else if (action === 'selectSourceView') result.current.selectSourceView('external')
@@ -307,7 +489,7 @@ it('rejects old mutation and refresh callbacks after scope changes, including re
   mockGetAllGrouped.mockResolvedValue(dataset())
   const { result, rerender } = renderHook(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
-  const first = result.current.allKnowledgeBases[0]
+  const first = firstFixtureLibrary()
   const mutation = pending<KnowledgeBase>()
   jest.mocked(updateKnowledgeBase).mockReturnValueOnce(mutation.promise)
   const oldSave = result.current.saveKnowledgeBaseSettings(first.id, { kb_type: 'classic' })
@@ -320,7 +502,8 @@ it('rejects old mutation and refresh callbacks after scope changes, including re
     await oldSave
     await oldRefresh()
   })
-  expect(result.current.allKnowledgeBases[0].kb_type).toBe('notebook')
+  await act(async () => result.current.selectKb(first))
+  expect(result.current.selectedKb).toMatchObject({ id: first.id, kb_type: 'notebook' })
   expect(result.current.isGroupsLoading).toBe(false)
 })
 
@@ -328,7 +511,7 @@ it('updates only the converted library view when another library is selected', a
   mockUser = { id: 1 }
   mockScope = 'backend:session-1'
   mockGetAllGrouped.mockResolvedValueOnce(dataset())
-  const { result } = renderHook(() => useKnowledgeSidebar())
+  const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
   const [first, second] = result.current.allKnowledgeBases
   jest.mocked(getKnowledgeBase).mockResolvedValueOnce(second)
@@ -353,7 +536,7 @@ it('reconciles overlapping saves from the server after the older response arrive
   mockScope = 'backend:session-1'
   mockGetAllGrouped.mockResolvedValueOnce(dataset())
   jest.mocked(getKnowledgeBase).mockClear()
-  const { result } = renderHook(() => useKnowledgeSidebar())
+  const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
   const [first, second] = result.current.allKnowledgeBases
   const older = pending<KnowledgeBase>()
@@ -384,11 +567,11 @@ it('reconciles overlapping saves from the server after the older response arrive
   )
 })
 
-it('keeps the saved view when older detail and grouped reads finish', async () => {
+it('keeps the saved view while ignoring a grouped read superseded by detail navigation', async () => {
   mockUser = { id: 1 }
   mockScope = 'backend:session-1'
   mockGetAllGrouped.mockResolvedValueOnce(dataset())
-  const { result } = renderHook(() => useKnowledgeSidebar())
+  const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
   const [kb] = result.current.allKnowledgeBases
   const detail = pending<KnowledgeBase>()
@@ -418,7 +601,7 @@ it('keeps the saved view when older detail and grouped reads finish', async () =
   })
   expect(result.current.allKnowledgeBases[0]).toMatchObject({
     kb_type: 'classic',
-    name: 'Updated by grouped read',
+    name: kb.name,
   })
   expect(result.current.detailRequest?.status).toBe('ready')
   expect(result.current.isGroupsLoading).toBe(false)
@@ -428,7 +611,7 @@ it('retries a failed view reconciliation without marking navigation as failed', 
   mockUser = { id: 1 }
   mockScope = 'backend:session-1'
   mockGetAllGrouped.mockResolvedValueOnce(dataset())
-  const { result } = renderHook(() => useKnowledgeSidebar())
+  const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
   const [kb] = result.current.allKnowledgeBases
   const first = pending<KnowledgeBase>()
@@ -463,10 +646,9 @@ it('does not resurrect a revoked library from a delayed detail response', async 
   jest.mocked(getKnowledgeBase).mockReturnValueOnce(detail.promise)
   const { result } = renderHook(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
-  act(() => result.current.selectKb(result.current.allKnowledgeBases[0]))
-  const next = dataset()
-  next.personal.created_by_me = []
-  mockGetAllGrouped.mockResolvedValueOnce(next)
+  act(() => result.current.selectKb(firstFixtureLibrary()))
+  const { ApiError } = jest.requireMock('@/apis/client')
+  jest.mocked(getKnowledgeBase).mockRejectedValueOnce(new ApiError('revoked', 403))
   await act(async () => result.current.refreshAll())
   await act(async () => detail.resolve({ id: 1 } as never))
   expect(result.current.selectedKb).toBeNull()
@@ -483,13 +665,15 @@ it('keeps an undisclosed namespace unknown instead of inventing a team directory
     }),
   ]
   mockGetAllGrouped.mockResolvedValue(data)
-  const { result } = renderHook(() => useKnowledgeSidebar())
+  const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
   expect(result.current.groups.find(group => group.id === 'group-former-team')).toBeUndefined()
-  const kb = result.current.visibleKnowledgeBases.personalSharedWithMe[0]
-  expect(kb.namespace).toBe('former-team')
-  expect(kb.namespace_level).toBeNull()
-  expect(kb.namespace_display_name).toBeNull()
+  const kb = result.current.visibleKnowledgeBases.personalSharedWithMe.find(item => item.id === 5)
+  expect(kb).toMatchObject({
+    namespace: 'former-team',
+    namespace_level: null,
+    namespace_display_name: null,
+  })
 })
 
 it('removes a confirmed inaccessible library from selection, rows, counts, and recent entries', async () => {
@@ -497,22 +681,21 @@ it('removes a confirmed inaccessible library from selection, rows, counts, and r
   mockScope = 'backend:session-1'
   mockGetAllGrouped.mockResolvedValue(dataset())
   jest.mocked(getKnowledgeBase).mockResolvedValueOnce({ id: 1 } as never)
-  const { result } = renderHook(() => useKnowledgeSidebar())
+  const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
-  await act(async () => result.current.selectKb(result.current.allKnowledgeBases[0]))
-  expect(result.current.recentItems.map(kb => kb.id)).toContain(1)
+  await act(async () => result.current.selectKb(firstFixtureLibrary()))
+  await waitFor(() => expect(result.current.recentItems.map(kb => kb.id)).toContain(1))
   act(() => result.current.removeInaccessibleKnowledgeBase(1))
   expect(result.current.selectedKb).toBeNull()
   expect(result.current.allKnowledgeBases.map(kb => kb.id)).not.toContain(1)
   expect(result.current.recentItems.map(kb => kb.id)).not.toContain(1)
-  expect(result.current.summary?.total_count).toBe(3)
 })
 
 it('cannot restore revoked rows from a refresh issued before the access check', async () => {
   mockUser = { id: 1 }
   mockScope = 'backend:session-1'
   mockGetAllGrouped.mockResolvedValueOnce(dataset())
-  const { result } = renderHook(() => useKnowledgeSidebar())
+  const { result } = renderGroupedSidebar(() => useKnowledgeSidebar())
   await waitFor(() => expect(result.current.hasLoaded).toBe(true))
   const old = pending<AllGroupedKnowledgeResponse>()
   mockGetAllGrouped.mockReturnValueOnce(old.promise)

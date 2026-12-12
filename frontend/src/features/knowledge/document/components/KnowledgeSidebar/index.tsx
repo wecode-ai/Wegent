@@ -45,6 +45,7 @@ export interface KnowledgeSidebarProps {
   onReorderFavorites: (kbIds: number[]) => Promise<void>
   /** Recent access items */
   recentItems: KnowledgeBase[]
+  recentRequest?: { pending: boolean; failed: boolean; retry: () => void }
   /** Clear recent access */
   onClearRecent: () => void
   /** Knowledge groups */
@@ -72,7 +73,7 @@ export interface KnowledgeSidebarProps {
   /** Registered external source views */
   sourceViews: KnowledgeSourceView[]
   /** All knowledge bases for search */
-  allKnowledgeBases?: KnowledgeBase[]
+  includeCode?: boolean
   /** Callback to collapse the sidebar */
   onCollapse?: () => void
   /** Summary counts from backend */
@@ -91,6 +92,7 @@ export function KnowledgeSidebar({
   onRemoveFavorite: _onRemoveFavorite,
   onReorderFavorites: _onReorderFavorites,
   recentItems,
+  recentRequest,
   onClearRecent,
   groups,
   isGroupsLoading,
@@ -104,7 +106,7 @@ export function KnowledgeSidebar({
   onSelectGroups,
   onSelectSourceView,
   sourceViews,
-  allKnowledgeBases,
+  includeCode,
   onCollapse,
   summary,
 }: KnowledgeSidebarProps) {
@@ -199,6 +201,7 @@ export function KnowledgeSidebar({
         {/* Recent section */}
         <RecentSection
           items={recentItems}
+          request={recentRequest}
           selectedKbId={selectedKbId}
           isExpanded={sectionStates.recent}
           onToggle={() => toggleSection('recent')}
@@ -235,7 +238,7 @@ export function KnowledgeSidebar({
         onOpenChange={setIsSearchOpen}
         onSelectKb={handleSearchSelectKb}
         onSelectGroup={handleSearchSelectGroup}
-        allKnowledgeBases={allKnowledgeBases}
+        includeCode={includeCode}
         allGroups={groups}
       />
     </div>

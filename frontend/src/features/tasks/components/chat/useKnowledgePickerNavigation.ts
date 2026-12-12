@@ -11,7 +11,10 @@ import type { KnowledgeBase } from '@/types/knowledge'
 import type { ExternalKnowledgeSource } from '@/features/knowledge/externalKnowledgeSourceRegistry'
 import type { ExternalKnowledgeBase, ExternalKnowledgeScope } from '@/types/external-knowledge'
 
+import { getKnowledgeLevelSources } from '@/features/knowledge/knowledgeLevelSources'
+
 export type KnowledgeSourceKey =
+  | 'all'
   | 'personal'
   | 'group'
   | 'organization'
@@ -19,6 +22,7 @@ export type KnowledgeSourceKey =
   | 'dingtalk:docs'
   | 'dingtalk:wikispace'
   | `external:${string}`
+  | (string & {})
 
 export interface ActiveInternalKnowledgeBase {
   source: 'internal'
@@ -37,7 +41,7 @@ type ExternalSourceKey = `external:${string}`
 type DingTalkSectionKey = 'dingtalk:docs' | 'dingtalk:wikispace'
 
 type KnowledgeBaseParent =
-  | { source: 'personal' | 'organization' }
+  | { source: 'native'; key: KnowledgeSourceKey }
   | { source: 'group'; group: string }
   | { source: ExternalSourceKey; scope: ExternalKnowledgeScope }
 
@@ -67,7 +71,7 @@ type NavigationAction =
 
 const INITIAL_NAVIGATION_STATE: NavigationState = {
   view: 'source',
-  source: 'personal',
+  source: 'all',
 }
 
 function isExternalKnowledgeBaseParent(
@@ -77,7 +81,8 @@ function isExternalKnowledgeBaseParent(
 }
 
 function getActiveSource(state: NavigationState): KnowledgeSourceKey {
-  return state.view === 'knowledge-base' ? state.parent.source : state.source
+  if (state.view !== 'knowledge-base') return state.source
+  return state.parent.source === 'native' ? state.parent.key : state.parent.source
 }
 
 function getInternalKnowledgeBaseParent(state: NavigationState): KnowledgeBaseParent {
@@ -89,7 +94,11 @@ function getInternalKnowledgeBaseParent(state: NavigationState): KnowledgeBasePa
   }
 
   const source = getActiveSource(state)
-  return source === 'organization' ? { source } : { source: 'personal' }
+  const isNativeSource =
+    source === 'all' ||
+    source === 'organization' ||
+    getKnowledgeLevelSources()?.some(level => `level:${level.key}` === source)
+  return { source: 'native', key: isNativeSource ? source : 'personal' }
 }
 
 function getExternalKnowledgeBaseParent(
@@ -122,7 +131,7 @@ function navigateBack(state: NavigationState): NavigationState {
         scope: state.parent.scope,
       }
     }
-    return { view: 'source', source: state.parent.source }
+    return { view: 'source', source: getActiveSource(state) }
   }
   if (state.view === 'dingtalk-space') {
     return { view: 'dingtalk-section', source: 'dingtalk:wikispace' }

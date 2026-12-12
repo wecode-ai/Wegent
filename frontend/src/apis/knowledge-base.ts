@@ -7,6 +7,7 @@ import type {
   AllGroupedKnowledgeResponse,
   DocumentDetailResponse,
   KnowledgeBaseSummaryResponse,
+  KnowledgeNavigationSummary,
 } from '@/types/knowledge'
 import client from './client'
 
@@ -51,9 +52,21 @@ export const knowledgeBaseApi = {
    * - organization: Organization-level knowledge bases (visible to all)
    * - summary: Counts for each category
    */
-  getAllGrouped: async (): Promise<AllGroupedKnowledgeResponse> => {
-    const response = await client.get<AllGroupedKnowledgeResponse>('/knowledge-bases/all-grouped')
-    return response
+  getAllGrouped: () => client.get<AllGroupedKnowledgeResponse>('/knowledge-bases/all-grouped'),
+
+  getNavigationSummary: ({
+    includeCounts,
+    includeCode,
+  }: {
+    includeCounts: boolean
+    includeCode: boolean
+  }) => {
+    const query = new URLSearchParams({
+      metadata_only: 'true',
+      include_counts: String(includeCounts),
+      include_code: String(includeCode),
+    })
+    return client.get<KnowledgeNavigationSummary>(`/knowledge-bases/all-grouped?${query}`)
   },
 
   /**

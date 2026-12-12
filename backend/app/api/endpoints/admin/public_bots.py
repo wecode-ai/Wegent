@@ -23,6 +23,10 @@ from app.schemas.admin import (
 )
 from app.schemas.kind import Ghost, Model, SkillRefMeta, resolve_model_category
 from app.services.adapters.shell_utils import get_shell_info_by_name
+from app.services.knowledge.public_bindings import (
+    get_public_ghost_knowledge_refs,
+    validate_public_knowledge_bindings,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +76,38 @@ def _get_bot_display_name(bot: Kind) -> Optional[str]:
     return None
 
 
+def _find_public_ghost(
+    db: Session, name: str, namespace: str, *, active_only: bool = False
+) -> Kind | None:
+    query = db.query(Kind).filter_by(
+        user_id=0, kind="Ghost", name=name, namespace=namespace
+    )
+    if active_only:
+        query = query.filter(Kind.is_active.is_(True))
+    return query.first()
+
+
+def _validate_ghost_bindings(db: Session, ghost: Kind | None) -> None:
+    if ghost is not None:
+        validate_public_knowledge_bindings(
+            db, get_public_ghost_knowledge_refs(ghost.json)
+        )
+
+
+def _reject_raw_bot_binding_fields(bot_data: PublicBotCreate | PublicBotUpdate) -> None:
+    if (
+        bot_data.bot_json is not None
+        and bot_data.default_knowledge_base_refs is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "default_knowledge_base_refs is only supported in form mode. "
+                "For raw JSON, edit defaultKnowledgeBaseRefs on the referenced public Ghost."
+            ),
+        )
+
+
 def _validate_bot_resource_references(
     db: Session, bot_json: dict
 ) -> tuple[bool, Optional[str]]:
@@ -91,28 +127,23 @@ def _validate_bot_resource_references(
 
     # Validate ghostRef
     ghost_ref = spec.get("ghostRef", {})
+    effective_refs = None
     if ghost_ref and not isinstance(ghost_ref, dict):
         return (False, "Invalid bot JSON: 'spec.ghostRef' must be an object")
     if isinstance(ghost_ref, dict):
         ghost_name = ghost_ref.get("name")
         ghost_namespace = ghost_ref.get("namespace", "default")
         if ghost_name and isinstance(ghost_name, str):
-            ghost = (
-                db.query(Kind)
-                .filter(
-                    Kind.user_id == 0,
-                    Kind.kind == "Ghost",
-                    Kind.name == ghost_name,
-                    Kind.namespace == ghost_namespace,
-                    Kind.is_active == True,
-                )
-                .first()
+            ghost = _find_public_ghost(
+                db, ghost_name, ghost_namespace, active_only=True
             )
             if not ghost:
                 return (
                     False,
                     f"Ghost '{ghost_namespace}/{ghost_name}' is not a public resource. Please create it as a public ghost first.",
                 )
+            effective_refs = get_public_ghost_knowledge_refs(ghost.json)
+    validate_public_knowledge_bindings(db, effective_refs)
 
     # Validate shellRef
     shell_ref = spec.get("shellRef", {})
@@ -537,10 +568,15 @@ def _build_bot_json_from_form_data(
     model_ref_namespace: str,
     secondary_model_name: Optional[str] = None,
     secondary_model_namespace: str = "default",
+    *,
+    ghost_namespace: str | None = None,
 ) -> dict:
     """Build Bot CRD JSON from form data."""
     bot_spec = {
-        "ghostRef": {"name": ghost_name, "namespace": namespace},
+        "ghostRef": {
+            "name": ghost_name,
+            "namespace": namespace if ghost_namespace is None else ghost_namespace,
+        },
         "shellRef": {"name": shell_name, "namespace": shell_namespace},
     }
 
@@ -599,6 +635,7 @@ async def create_public_bot(
             detail=f"Public bot '{bot_data.name}' already exists in namespace '{bot_data.namespace}'",
         )
 
+    _reject_raw_bot_binding_fields(bot_data)
     # Determine which mode to use
     if bot_data.bot_json:
         # Raw JSON mode - validate resource references
@@ -613,6 +650,9 @@ async def create_public_bot(
         bot_json = bot_data.bot_json
     elif bot_data.shell_name:
         # Form data mode - auto-create Ghost and optionally Model
+        refs = validate_public_knowledge_bindings(
+            db, bot_data.default_knowledge_base_refs
+        )
         logger.info(f"Creating public bot '{bot_data.name}' in form data mode")
 
         # Validate shell exists as public resource
@@ -644,7 +684,7 @@ async def create_public_bot(
             bot_data.skill_refs or {},
             bot_data.preload_skills or [],
             bot_data.preload_skill_refs or {},
-            bot_data.default_knowledge_base_refs or [],
+            refs or [],
         )
         ghost_name = ghost.name
 
@@ -792,6 +832,7 @@ async def update_public_bot(
                 detail=f"Public bot '{bot_data.name}' already exists in namespace '{new_namespace}'",
             )
 
+    _reject_raw_bot_binding_fields(bot_data)
     # Determine which mode to use
     if bot_data.bot_json:
         # Raw JSON mode - validate resource references
@@ -855,6 +896,11 @@ async def update_public_bot(
 
         # Update Ghost if any ghost-related fields are provided
         ghost_name = current_ghost_ref.get("name", f"{new_name}-ghost")
+        ghost_namespace = (
+            current_ghost_ref.get("namespace", "default")
+            if current_ghost_ref.get("name")
+            else new_namespace
+        )
         if (
             bot_data.system_prompt is not None
             or bot_data.mcp_servers is not None
@@ -865,15 +911,18 @@ async def update_public_bot(
             or bot_data.default_knowledge_base_refs is not None
         ):
             # Get existing ghost to preserve unchanged fields
-            existing_ghost = (
-                db.query(Kind)
-                .filter(
-                    Kind.user_id == 0,
-                    Kind.kind == "Ghost",
-                    Kind.name == ghost_name,
-                    Kind.namespace == new_namespace,
-                )
-                .first()
+            existing_ghost = _find_public_ghost(db, ghost_name, ghost_namespace)
+            refs = validate_public_knowledge_bindings(
+                db,
+                (
+                    bot_data.default_knowledge_base_refs
+                    if bot_data.default_knowledge_base_refs is not None
+                    else (
+                        get_public_ghost_knowledge_refs(existing_ghost.json)
+                        if existing_ghost is not None
+                        else None
+                    )
+                ),
             )
 
             if existing_ghost:
@@ -894,11 +943,9 @@ async def update_public_bot(
                     ghost_crd.spec.preload_skill_refs = (
                         _normalize_skill_refs(bot_data.preload_skill_refs) or None
                     )
-                if bot_data.default_knowledge_base_refs is not None:
-                    ghost_crd.spec.defaultKnowledgeBaseRefs = (
-                        bot_data.default_knowledge_base_refs
-                    )
                 existing_ghost.json = ghost_crd.model_dump()
+                if bot_data.default_knowledge_base_refs is not None:
+                    existing_ghost.json["spec"]["defaultKnowledgeBaseRefs"] = refs
                 flag_modified(existing_ghost, "json")
             else:
                 # Create new ghost
@@ -912,9 +959,14 @@ async def update_public_bot(
                     bot_data.skill_refs or {},
                     bot_data.preload_skills or [],
                     bot_data.preload_skill_refs or {},
-                    bot_data.default_knowledge_base_refs or [],
+                    refs or [],
                 )
                 ghost_name = ghost.name
+                ghost_namespace = ghost.namespace
+        elif ghost_name:
+            _validate_ghost_bindings(
+                db, _find_public_ghost(db, ghost_name, ghost_namespace)
+            )
 
         # Determine model reference
         model_ref_name = current_model_ref.get("name") if current_model_ref else None
@@ -1007,8 +1059,20 @@ async def update_public_bot(
             model_ref_namespace,
             secondary_model_name,
             secondary_model_namespace,
+            ghost_namespace=ghost_namespace,
         )
         flag_modified(bot, "json")
+
+    elif bot_data.is_active is True and not bot.is_active:
+        spec = bot.json.get("spec", {}) if isinstance(bot.json, dict) else {}
+        ghost_ref = spec.get("ghostRef") if isinstance(spec, dict) else None
+        if isinstance(ghost_ref, dict) and isinstance(ghost_ref.get("name"), str):
+            _validate_ghost_bindings(
+                db,
+                _find_public_ghost(
+                    db, ghost_ref["name"], ghost_ref.get("namespace", "default")
+                ),
+            )
 
     # Update basic fields
     if bot_data.name is not None:

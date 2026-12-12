@@ -13,12 +13,18 @@ from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
+from app.models.knowledge import KnowledgeDocument
 from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.services.adapters.task_kinds.task_detail_helpers import get_bots_for_subtasks
 from app.services.adapters.team_kinds import team_kinds_service
 from app.services.execution.readiness_context import TeamReadinessContext
 from app.services.execution.team_readiness import validate_team_execution_readiness
+from app.services.knowledge import catalog_providers
+from app.services.knowledge.catalog import (
+    KnowledgeCatalogFilters,
+    get_knowledge_catalog_response,
+)
 from app.services.workspaces.personal_resources import _list_owned_agents
 
 
@@ -51,6 +57,65 @@ def mysql_db(mysql_url: URL) -> Iterator[Session]:
             db.rollback()
     finally:
         engine.dispose()
+
+
+def test_knowledge_catalog_uses_the_same_namespace_match_for_filters_and_labels(
+    mysql_db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    KnowledgeDocument.__table__.create(mysql_db.get_bind(), checkfirst=True)
+    company = Namespace(
+        name="catalog-company",
+        display_name="Company",
+        owner_user_id=1,
+        level="organization",
+    )
+    kb = Kind(
+        user_id=1,
+        kind="KnowledgeBase",
+        name="catalog-kb",
+        namespace="CATALOG-COMPANY",
+        json={"spec": {"name": "Catalog KB"}},
+        is_active=True,
+    )
+    mysql_db.add_all([company, kb])
+    mysql_db.flush()
+    monkeypatch.setattr(
+        catalog_providers,
+        "_access_resolver",
+        lambda db, *_: catalog_providers.CatalogAccess(
+            db.query(Kind).filter(Kind.kind == "KnowledgeBase"),
+            None,
+            frozenset({company.name}),
+        ),
+    )
+
+    page = get_knowledge_catalog_response(
+        mysql_db,
+        1,
+        KnowledgeCatalogFilters(level="organization", space_level="organization"),
+    )
+    assert page.level_counts == {"organization": 1}
+    assert page.organization_count == 1
+    assert page.space_counts == {"catalog-company": 1}
+    scoped = get_knowledge_catalog_response(
+        mysql_db, 1, KnowledgeCatalogFilters(space_namespace="catalog-company")
+    )
+    assert [item.id for item in scoped.items] == [kb.id]
+    assert scoped.space_counts["catalog-company"] == 1
+    assert [
+        (
+            item.id,
+            item.namespace_level,
+            item.knowledge_level,
+            item.namespace_display_name,
+        )
+        for item in page.items
+    ] == [(kb.id, "organization", "organization", "Company")]
+    for filters in (
+        KnowledgeCatalogFilters(level="group"),
+        KnowledgeCatalogFilters(space_level="group"),
+    ):
+        assert get_knowledge_catalog_response(mysql_db, 1, filters).items == []
 
 
 @pytest.mark.parametrize(

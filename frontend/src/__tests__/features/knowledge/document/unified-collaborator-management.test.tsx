@@ -1,14 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { KnowledgeDocumentPageDesktop } from '@/features/knowledge/document/components/KnowledgeDocumentPageDesktop'
 import { KnowledgeDocumentPageMobile } from '@/features/knowledge/document/components/KnowledgeDocumentPageMobile'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
-import { createKnowledgeBase, getKnowledgeBase } from '@/apis/knowledge'
+import { createKnowledgeBase, getKnowledgeBase, getKnowledgeCatalogPage } from '@/apis/knowledge'
 import { knowledgePermissionApi } from '@/apis/knowledge-permission'
 import { codeWikiApi } from '@/apis/code-wiki'
+import { collectNavigationKnowledge } from '@/features/knowledge/document/navigation'
 import type {
   AllGroupedKnowledgeResponse,
   KnowledgeBase,
@@ -37,9 +38,12 @@ jest.mock('@/apis/client', () => ({
   ApiError: class extends Error {},
   default: { getCacheScope: () => mockScope },
 }))
-jest.mock('@/apis/knowledge-base', () => ({ knowledgeBaseApi: { getAllGrouped: jest.fn() } }))
+jest.mock('@/apis/knowledge-base', () => ({
+  knowledgeBaseApi: { getNavigationSummary: jest.fn() },
+}))
 jest.mock('@/apis/knowledge', () => ({
   getKnowledgeBase: jest.fn(),
+  getKnowledgeCatalogPage: jest.fn(),
   getKnowledgeBaseRetrievalProfile: jest.fn(async () => ({ health: { status: 'unconfigured' } })),
   getMultimodalDefaultPrompts: jest.fn(async () => ({ enabled: false })),
   createKnowledgeBase: jest.fn(),
@@ -169,9 +173,35 @@ beforeEach(() => {
     },
     summary: { total_count: 1, personal_count: 1, group_count: 0, organization_count: 0 },
   }
-  jest
-    .mocked(knowledgeBaseApi.getAllGrouped)
-    .mockImplementation(async () => JSON.parse(JSON.stringify(data)))
+  jest.mocked(knowledgeBaseApi.getNavigationSummary).mockImplementation(async () => {
+    const { knowledge_bases: _knowledgeBases, ...organization } = data.organization
+    return {
+      kind: 'navigation',
+      groups: data.groups.map(({ knowledge_bases: _items, ...group }) => group),
+      organization,
+      summary: { ...data.summary, shared_count: 0, has_code_knowledge_bases: false },
+    }
+  })
+  jest.mocked(getKnowledgeCatalogPage).mockImplementation(async () => {
+    const items = collectNavigationKnowledge(data).map(item => ({
+      ...item,
+      namespace_level: item.namespace_level ?? ('group' as const),
+    }))
+    const spaceCounts: Record<string, number> = {}
+    for (const item of items) {
+      spaceCounts[item.namespace] = (spaceCounts[item.namespace] ?? 0) + 1
+    }
+    return {
+      items,
+      total: items.length,
+      returned_count: items.length,
+      limit: 50,
+      offset: 0,
+      has_more: false,
+      space_counts: spaceCounts,
+      organization_count: items.filter(item => item.namespace_level === 'organization').length,
+    }
+  })
   jest.mocked(getKnowledgeBase).mockResolvedValue(baseKb)
   jest.mocked(createKnowledgeBase).mockResolvedValue(baseKb)
   jest.mocked(codeWikiApi.create).mockResolvedValue({ id: 9, name: 'Repository' } as never)
@@ -233,9 +263,11 @@ it.each([KnowledgeDocumentPageDesktop, KnowledgeDocumentPageMobile])(
     await user.click(await screen.findByTestId('knowledge-detail-permissions-tab'))
     await user.click(await screen.findByTestId('permission-add-collaborator'))
     await user.click(screen.getByRole('button', { name: 'Select target' }))
-    const reads = jest.mocked(knowledgeBaseApi.getAllGrouped).mock.calls.length
+    const reads = jest.mocked(knowledgeBaseApi.getNavigationSummary).mock.calls.length
     await user.click(screen.getByTestId('submit-created-permissions'))
-    await waitFor(() => expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(reads + 1))
+    await waitFor(() =>
+      expect(knowledgeBaseApi.getNavigationSummary).toHaveBeenCalledTimes(reads + 1)
+    )
     expect(knowledgePermissionApi.batchAddPermission).toHaveBeenCalledWith(7, {
       members: [expect.objectContaining({ entity_type: 'test-document-target', entity_id: '7' })],
     })
@@ -329,29 +361,56 @@ it.each(['document', 'after-create'])(
       await user.click(document.getElementById('knowledge-summary-enabled')!)
       await user.click(screen.getByTestId('submit-create-kb'))
       await waitFor(() => expect(screen.queryByTestId('create-kb-dialog')).not.toBeInTheDocument())
-      await user.click(screen.getByTestId('more-kb-7'))
+      await user.click(await screen.findByTestId('more-kb-7'))
       await user.click(screen.getByTestId('permission-kb-7'))
     }
     await user.click(await screen.findByTestId('permission-add-collaborator'))
     await user.click(screen.getByRole('button', { name: 'Select test-success' }))
     await user.click(screen.getByRole('button', { name: 'Select test-failure' }))
-    const reads = jest.mocked(knowledgeBaseApi.getAllGrouped).mock.calls.length
+    const reads = jest.mocked(knowledgeBaseApi.getNavigationSummary).mock.calls.length
     await user.click(screen.getByTestId('submit-created-permissions'))
     await screen.findByText(/Retry this target/)
     expect(screen.queryByTestId('remove-auth-test-success-7')).not.toBeInTheDocument()
     expect(screen.getByTestId('remove-auth-test-failure-7')).toBeInTheDocument()
-    await waitFor(() => expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(reads + 1))
+    await waitFor(() =>
+      expect(knowledgeBaseApi.getNavigationSummary).toHaveBeenCalledTimes(reads + 1)
+    )
     await user.click(screen.getByTestId('submit-created-permissions'))
     await screen.findByTestId('knowledge-authorization-complete')
     expect(knowledgePermissionApi.batchAddPermission).toHaveBeenLastCalledWith(7, {
       members: [expect.objectContaining({ entity_type: 'test-failure', entity_id: '7' })],
     })
-    await waitFor(() => expect(knowledgeBaseApi.getAllGrouped).toHaveBeenCalledTimes(reads + 2))
+    await waitFor(() =>
+      expect(knowledgeBaseApi.getNavigationSummary).toHaveBeenCalledTimes(reads + 2)
+    )
     await user.keyboard('{Escape}')
     expect(screen.queryByTestId('close-add-collaborator')).not.toBeInTheDocument()
     expect(screen.getByTestId('permission-add-collaborator')).toHaveFocus()
   }
 )
+
+it('does not open a pending row action over a newly selected library', async () => {
+  data.personal.created_by_me = [row(), row({ ...baseKb, id: 8, name: 'Other' })]
+  let resolveEdit: (kb: KnowledgeBase) => void = () => {}
+  jest.mocked(getKnowledgeBase).mockImplementationOnce(
+    () =>
+      new Promise(resolve => {
+        resolveEdit = resolve
+      })
+  )
+  render(<KnowledgeDocumentPageDesktop />)
+  const user = userEvent.setup()
+  await user.click(await screen.findByTestId('edit-kb-7'))
+  // Selection is bound to the name link inside the row, not to the row itself.
+  await user.click(within(screen.getByTestId('kb-row-8')).getByText('Other'))
+  await waitFor(() => expect(getKnowledgeBase).toHaveBeenCalledWith(8))
+  await act(async () => resolveEdit(baseKb))
+  // The request for library 7 completes only after library 8 is selected.
+  await act(async () => {
+    await Promise.resolve()
+  })
+  expect(screen.queryByTestId('mock-edit-knowledge-base-dialog')).not.toBeInTheDocument()
+})
 
 it('recovers a failed team search and prevents selecting an existing team binding', async () => {
   const { searchGroups } = await import('@/apis/groups')
@@ -407,7 +466,7 @@ it.each([KnowledgeDocumentPageDesktop, KnowledgeDocumentPageMobile])(
     await user.click(document.getElementById('knowledge-summary-enabled')!)
     const created = { ...baseKb, id: 29, name: 'New library' }
     jest.mocked(createKnowledgeBase).mockResolvedValueOnce(created)
-    jest.mocked(knowledgeBaseApi.getAllGrouped).mockRejectedValueOnce(new Error('offline'))
+    jest.mocked(knowledgeBaseApi.getNavigationSummary).mockRejectedValueOnce(new Error('offline'))
     await user.click(screen.getByTestId('submit-create-kb'))
     const retry = await screen.findByTestId('retry-knowledge-navigation')
     expect(screen.queryByTestId('create-kb-dialog')).not.toBeInTheDocument()

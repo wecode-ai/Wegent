@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.orm import Session
 
+from app.api.endpoints.knowledge import list_knowledge_bases
 from app.core.rate_limit import ExternalMcpRateLimitStatus
 from app.mcp_server import server as mcp_server_module
 from app.mcp_server.server import ExternalKnowledgeUser
@@ -22,6 +23,7 @@ from app.models.subtask_context import ContextType, SubtaskContext
 from app.models.user import User
 from app.schemas.knowledge import ResourceScope
 from app.services.knowledge import external_nodes
+from app.services.knowledge.catalog import KnowledgeCatalogPage
 from app.services.knowledge.external_creator import (
     default_external_knowledge_creator_resolver,
     set_external_knowledge_creator_resolver,
@@ -43,6 +45,16 @@ async def _call_tool(name: str, **arguments) -> dict:
 def _set_external_user(user):
     token = mcp_server_module._external_knowledge_request_user.set(user)
     return token
+
+
+def _catalog_page(items, total, *, has_more=False, spaces=None):
+    return KnowledgeCatalogPage(
+        items=items,
+        total=total,
+        space_counts={},
+        has_more=has_more,
+        spaces=spaces or {kb.id: ("personal", None) for kb in items},
+    )
 
 
 def _reset_external_user(token) -> None:
@@ -96,6 +108,7 @@ def _create_kb(
     *,
     namespace: str = "default",
     description: str | None = None,
+    kb_type: str = "notebook",
 ):
     kb = Kind(
         id=kb_id,
@@ -106,6 +119,7 @@ def _create_kb(
         json={
             "spec": {
                 "name": name,
+                "kbType": kb_type,
                 "description": (
                     description if description is not None else f"{name} description"
                 ),
@@ -272,17 +286,14 @@ async def test_list_knowledge_bases_sorts_by_created_at_and_normalizes_group_nam
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([newer, older], 2),
+                return_value=_catalog_page(
+                    [newer, older], 2, spaces={1: ("group", None), 2: ("group", None)}
+                ),
             ) as list_kbs,
             patch.object(
                 knowledge_external,
                 "get_document_counts",
                 return_value={1: 2, 2: 1},
-            ),
-            patch.object(
-                knowledge_external,
-                "load_active_namespace_map",
-                return_value={},
             ),
         ):
             mock_db = MagicMock()
@@ -326,7 +337,7 @@ async def test_list_knowledge_bases_paginates_before_counting_documents(test_use
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([middle], 3),
+                return_value=_catalog_page([middle], 3, has_more=True),
             ),
             patch.object(
                 knowledge_external,
@@ -471,7 +482,7 @@ async def test_list_knowledge_bases_sql_orders_and_pages_after_filtering(
         52,
         test_user.id,
         "Page",
-        now + timedelta(minutes=1),
+        now,
         namespace=namespace.name,
     )
     _create_kb(
@@ -482,7 +493,39 @@ async def test_list_knowledge_bases_sql_orders_and_pages_after_filtering(
         now + timedelta(minutes=2),
         namespace=namespace.name,
     )
+    _create_kb(
+        test_db,
+        54,
+        test_user.id,
+        "Another Library",
+        now,
+        namespace=namespace.name,
+        description="page",
+    )
+    _create_kb(
+        test_db,
+        55,
+        test_user.id,
+        "Page Code",
+        now,
+        namespace=namespace.name,
+        kb_type="code_wiki",
+    )
+    _create_kb(test_db, 56, test_user.id, "Page Personal", now)
     test_db.commit()
+
+    web_page = list_knowledge_bases(
+        scope="all",
+        group_name=None,
+        query="  pAgE  ",
+        catalog=True,
+        include_code=False,
+        space_level="organization",
+        limit=1,
+        offset=1,
+        db=test_db,
+        current_user=test_user,
+    )
 
     token = _set_external_user(test_user)
     try:
@@ -496,8 +539,10 @@ async def test_list_knowledge_bases_sql_orders_and_pages_after_filtering(
         ):
             result = await _call_tool(
                 "wegent_kb_list_knowledge_bases",
-                scope=ResourceScope.ORGANIZATION.value,
-                query="page",
+                space_level="organization",
+                query="  pAgE  ",
+                name_only=True,
+                include_code=False,
                 limit=1,
                 offset=1,
             )
@@ -509,7 +554,27 @@ async def test_list_knowledge_bases_sql_orders_and_pages_after_filtering(
     assert payload["total_returned"] == 1
     assert payload["has_more"] is True
     assert [item["knowledge_base_id"] for item in payload["items"]] == [52]
+    assert web_page.total == payload["total"]
+    assert web_page.has_more == payload["has_more"]
+    assert web_page.space_counts == {"default": 1, namespace.name: 3}
+    assert [(item.id, item.namespace_level) for item in web_page.items] == [
+        (item["knowledge_base_id"], item["namespace_level"])
+        for item in payload["items"]
+    ]
     get_counts.assert_called_once_with(test_db, [52])
+
+    token = _set_external_user(test_user)
+    try:
+        with patch.object(knowledge_external, "SessionLocal", return_value=test_db):
+            legacy = await _call_tool(
+                "wegent_kb_list_knowledge_bases",
+                space_level="organization",
+                query="page",
+                include_code=False,
+            )
+    finally:
+        _reset_external_user(token)
+    assert {item["knowledge_base_id"] for item in legacy["items"]} == {51, 52, 53, 54}
 
 
 @pytest.mark.asyncio
@@ -576,7 +641,7 @@ async def test_list_knowledge_bases_empty_owner_user_ids_is_unfiltered(
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([second, first], 2),
+                return_value=_catalog_page([second, first], 2),
             ),
         ):
             result = await _call_tool(
@@ -619,7 +684,7 @@ async def test_list_knowledge_bases_falls_back_when_creator_resolver_fails(
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([kb], 1),
+                return_value=_catalog_page([kb], 1),
             ),
         ):
             result = await _call_tool(
@@ -684,7 +749,7 @@ async def test_list_knowledge_bases_returns_namespace_fields(test_db, test_user)
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=(
+                return_value=_catalog_page(
                     [
                         personal_kb,
                         shared_kb,
@@ -693,6 +758,13 @@ async def test_list_knowledge_bases_returns_namespace_fields(test_db, test_user)
                         missing_namespace_kb,
                     ],
                     5,
+                    spaces={
+                        1: ("personal", None),
+                        2: ("personal", None),
+                        3: ("group", "Team Alpha"),
+                        4: ("organization", "Acme Corp"),
+                        5: ("group", None),
+                    },
                 ),
             ),
         ):
@@ -757,7 +829,7 @@ async def test_list_knowledge_bases_counts_all_documents(test_db, test_user):
             patch.object(
                 knowledge_external.KnowledgeService,
                 "list_external_knowledge_bases",
-                return_value=([kb], 1),
+                return_value=_catalog_page([kb], 1),
             ),
         ):
             result = await _call_tool(

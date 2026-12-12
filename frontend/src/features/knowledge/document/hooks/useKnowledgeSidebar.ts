@@ -12,14 +12,20 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import client, { ApiError } from '@/apis/client'
 import { useTranslation } from '@/hooks/useTranslation'
-import { collectNavigationKnowledge, type NavigationKnowledgeBase } from '../navigation'
+import {
+  collectNavigationKnowledge,
+  toKnowledgeBase,
+  type KnowledgeBaseSelection,
+  type NavigationKnowledgeBase,
+} from '../navigation'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import { getKnowledgeBase, updateKnowledgeBase } from '@/apis/knowledge'
+import { useKnowledgeCatalog } from '@/features/knowledge/useKnowledgeCatalog'
 import { useUser } from '@/features/common/UserContext'
-import { documentViewOf } from '@/types/knowledge'
 import type {
   KnowledgeBase,
   AllGroupedKnowledgeResponse,
+  KnowledgeNavigationSummary,
   KnowledgeBaseWithGroupInfo,
   KbGroupInfo,
 } from '@/types/knowledge'
@@ -48,9 +54,6 @@ export interface KnowledgeGroup {
 
 export interface RecentAccessItem {
   kbId: number
-  kbName: string
-  kbType: 'notebook' | 'classic'
-  namespace: string
   accessedAt: number
 }
 
@@ -74,7 +77,8 @@ export interface UseKnowledgeSidebarReturn {
 
   // Recent access
   recentItems: KnowledgeBase[]
-  addRecentAccess: (kb: KnowledgeBase) => void
+  recentRequest: { pending: boolean; failed: boolean; retry: () => void }
+  addRecentAccess: (kb: Pick<KnowledgeBase, 'id'>) => void
   clearRecentAccess: () => void
 
   // Groups
@@ -129,6 +133,7 @@ export interface UseKnowledgeSidebarReturn {
   loadError: string | null
   listRevision: number
   hasLoaded: boolean
+  hasCodeKnowledgeBases: boolean
   // Refresh
   refreshAll: () => Promise<void>
 }
@@ -153,27 +158,6 @@ function saveRecentAccess(key: string, items: RecentAccessItem[]) {
     localStorage.setItem(key, JSON.stringify(items))
   } catch {
     // Ignore storage errors
-  }
-}
-
-/**
- * Convert KnowledgeBaseWithGroupInfo to KnowledgeBase
- */
-function toKnowledgeBase(kb: KnowledgeBaseWithGroupInfo): KnowledgeBase {
-  return {
-    id: kb.id,
-    name: kb.name,
-    description: kb.description,
-    user_id: kb.user_id,
-    namespace: kb.namespace,
-    document_count: kb.document_count,
-    is_active: true,
-    summary_enabled: false,
-    kb_type: kb.kb_type || 'notebook',
-    max_calls_per_conversation: 10,
-    exempt_calls_before_check: 5,
-    created_at: kb.created_at,
-    updated_at: kb.updated_at,
   }
 }
 
@@ -256,6 +240,7 @@ export function useKnowledgeSidebar({
 
   // Data state - using the new all-grouped API response
   const [allGroupedData, setAllGroupedData] = useState<AllGroupedKnowledgeResponse | null>(null)
+  const [navigation, setNavigation] = useState<KnowledgeNavigationSummary | null>(null)
 
   // Loading state
   const [isLoading, setIsLoading] = useState(true)
@@ -280,9 +265,11 @@ export function useKnowledgeSidebar({
     status: 'loading' | 'ready' | 'error'
   } | null>(null)
   const detailVersion = useRef(0)
+  const detailTarget = useRef<KnowledgeBaseSelection | null>(null)
 
   // View mode state
   const [viewMode, setViewMode] = useState<ViewMode>('all')
+  const needsGroupedLibraries = viewMode === 'groups'
   const [filterGroupId, setFilterGroupId] = useState<string | null>(null)
 
   if (stateScope !== scope) {
@@ -290,10 +277,12 @@ export function useKnowledgeSidebar({
     savedViews.current = { revision: 0, byId: new Map() }
     setViewRefreshErrors([])
     latestSelectedKbIdRef.current = null
+    detailTarget.current = null
     setDetailRequest(null)
     detailVersion.current++
     setStateScope(scope)
     setAllGroupedData(null)
+    setNavigation(null)
     setSelectedKbId(null)
     setSelectedKb(null)
     setSelectedGroupId(null)
@@ -308,35 +297,62 @@ export function useKnowledgeSidebar({
     setLoadError(null)
   }
 
-  const loadInitialData = useCallback(async () => {
-    if (scopeRef.current !== scope) return
-    const request = ++requestRef.current
-    const readRevision = savedViews.current.revision
-    const current = () => scopeRef.current === scope && requestRef.current === request
-    setIsLoading(true)
-    setLoadError(null)
-    try {
-      const response = await knowledgeBaseApi.getAllGrouped()
-      if (!current()) return
-      setAllGroupedData(
-        mapGroupedLibraries(response, kb => preserveSavedView(kb, savedViews.current, readRevision))
-      )
-      setHasLoaded(true)
-      setListRevision(value => value + 1)
-      const ids = new Set(collectNavigationKnowledge(response).map(kb => kb.id))
-      if (latestSelectedKbIdRef.current !== null && !ids.has(latestSelectedKbIdRef.current))
-        latestSelectedKbIdRef.current = null
-      setSelectedKb(prev => (prev && ids.has(prev.id) ? prev : null))
-      setSelectedKbId(prev => (prev !== null && ids.has(prev) ? prev : null))
-    } catch (error) {
-      if (current()) setLoadError(error instanceof Error ? error.message : String(error))
-    } finally {
-      if (current()) setIsLoading(false)
-    }
-  }, [scope])
+  const loadInitialData = useCallback(
+    async (revalidateSelected = false) => {
+      if (scopeRef.current !== scope) return
+      const request = ++requestRef.current
+      const readRevision = savedViews.current.revision
+      const current = () => scopeRef.current === scope && requestRef.current === request
+      setIsLoading(true)
+      setLoadError(null)
+      const catalogTarget = revalidateSelected ? latestSelectedKbIdRef.current : null
+      const selectionGeneration = detailVersion.current
+      if (catalogTarget !== null) {
+        void getKnowledgeBase(catalogTarget, { cache: 'no-store' }).catch(error => {
+          if (
+            !current() ||
+            latestSelectedKbIdRef.current !== catalogTarget ||
+            detailVersion.current !== selectionGeneration
+          )
+            return
+          if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+            latestSelectedKbIdRef.current = null
+            setDetailRequest({ kbId: catalogTarget, status: 'error' })
+            setSelectedKb(null)
+            setSelectedKbId(null)
+          }
+        })
+      }
+      try {
+        if (needsGroupedLibraries) {
+          const response = await knowledgeBaseApi.getAllGrouped()
+          if (!current()) return
+          setAllGroupedData(
+            mapGroupedLibraries(response, kb =>
+              preserveSavedView(kb, savedViews.current, readRevision)
+            )
+          )
+          setNavigation(null)
+        } else {
+          const response = await knowledgeBaseApi.getNavigationSummary({
+            includeCounts: true,
+            includeCode: showAdvancedKnowledge,
+          })
+          if (!current()) return
+          setNavigation(response)
+        }
+        setHasLoaded(true)
+      } catch (error) {
+        if (current()) setLoadError(error instanceof Error ? error.message : String(error))
+      } finally {
+        if (current()) setIsLoading(false)
+      }
+    },
+    [scope, needsGroupedLibraries, showAdvancedKnowledge]
+  )
 
   useEffect(() => {
-    if (user) void loadInitialData()
+    if (user?.id !== undefined) void loadInitialData()
     else setIsLoading(false)
     return () => {
       requestRef.current++
@@ -393,7 +409,14 @@ export function useKnowledgeSidebar({
 
   const getKbGroupInfo = useCallback(
     (kb: KbDataItem): KbGroupInfo => {
-      const row = allKnowledgeBasesWithGroupInfo.find(item => item.id === kb.id)
+      const grouped = allKnowledgeBasesWithGroupInfo.find(item => item.id === kb.id)
+      const supplied = 'namespace_level' in kb ? (kb as NavigationKnowledgeBase) : undefined
+      // A library shared from a group the user has not joined has no grouped
+      // space fields; the supplied navigation row still names its space.
+      const row =
+        grouped && (grouped.namespace_level || grouped.namespace_display_name)
+          ? grouped
+          : (supplied ?? grouped)
       return {
         groupId: kb.namespace,
         groupName:
@@ -418,25 +441,31 @@ export function useKnowledgeSidebar({
 
   const visibleCounts = useMemo(() => {
     const rows = visibleKnowledgeBases.allWithGroupInfo
+    const groupCounts = new Map<string, number>()
+    let groupCount = 0
+    let organizationCount = 0
+    for (const kb of rows) {
+      if (kb.team_ids?.length) groupCount += 1
+      if (kb.namespace_level === 'organization') organizationCount += 1
+      for (const group of kb.team_ids ?? []) {
+        groupCounts.set(group, (groupCounts.get(group) ?? 0) + 1)
+      }
+    }
     return {
-      groupCounts: new Map(
-        allGroupedData?.groups.map(group => [
-          group.group_name,
-          rows.filter(kb => kb.team_ids?.includes(group.group_name)).length,
-        ]) ?? []
-      ),
+      groupCounts,
       summary: {
         total_count: rows.length,
         personal_count: visibleKnowledgeBases.personalCreatedByMe.length,
-        group_count: rows.filter(kb => kb.team_ids?.length).length,
-        organization_count: rows.filter(kb => kb.namespace_level === 'organization').length,
+        group_count: groupCount,
+        organization_count: organizationCount,
       },
     }
-  }, [allGroupedData, visibleKnowledgeBases])
+  }, [visibleKnowledgeBases])
 
   // Build groups list with KB counts
   const groups = useMemo((): KnowledgeGroup[] => {
-    if (!allGroupedData) return []
+    const spaces = navigation ?? allGroupedData
+    if (!spaces) return []
 
     const result: KnowledgeGroup[] = []
 
@@ -446,7 +475,7 @@ export function useKnowledgeSidebar({
       type: 'personal',
       name: 'personal',
       displayName: t('document.navigation.personalSpace'),
-      kbCount: visibleCounts.summary.personal_count,
+      kbCount: navigation?.summary?.personal_count ?? visibleCounts.summary.personal_count,
     })
 
     result.push({
@@ -454,28 +483,28 @@ export function useKnowledgeSidebar({
       type: 'personal',
       name: 'shared',
       displayName: t('document.navigation.shared'),
-      kbCount: visibleKnowledgeBases.personalSharedWithMe.length,
+      kbCount:
+        navigation?.summary?.shared_count ?? visibleKnowledgeBases.personalSharedWithMe.length,
     })
 
     const companyNamespaces = new Set([
-      allGroupedData.organization.namespace,
+      spaces.organization.namespace,
       ...allKnowledgeBasesWithGroupInfo
         .filter(kb => kb.namespace_level === 'organization')
         .map(kb => kb.namespace),
     ])
     const teamNames = new Map(
-      allGroupedData.groups
+      spaces.groups
         .filter(group => !companyNamespaces.has(group.group_name))
-        .map(group => [group.group_name, group.group_display_name || group.group_name])
+        .map(group => [group.group_name, group])
     )
-    teamNames.forEach((displayName, name) => {
+    teamNames.forEach((group, name) => {
       result.push({
         id: 'group-' + name,
         type: 'group',
         name,
-        displayName,
-        kbCount: visibleKnowledgeBases.allWithGroupInfo.filter(kb => kb.team_ids?.includes(name))
-          .length,
+        displayName: group.group_display_name || name,
+        kbCount: navigation ? (group.kb_count ?? 0) : (visibleCounts.groupCounts.get(name) ?? 0),
       })
     })
 
@@ -483,21 +512,41 @@ export function useKnowledgeSidebar({
     result.push({
       id: 'organization',
       type: 'organization',
-      name: allGroupedData.organization.namespace || 'organization',
-      displayName: allGroupedData.organization.display_name || t('document.navigation.company'),
-      kbCount: visibleCounts.summary.organization_count,
+      name: spaces.organization.namespace || 'organization',
+      displayName: spaces.organization.display_name || t('document.navigation.company'),
+      kbCount: navigation?.organization.kb_count ?? visibleCounts.summary.organization_count,
     })
 
     return result
-  }, [allGroupedData, allKnowledgeBasesWithGroupInfo, visibleCounts, visibleKnowledgeBases, t])
+  }, [
+    navigation,
+    allGroupedData,
+    allKnowledgeBasesWithGroupInfo,
+    visibleCounts,
+    visibleKnowledgeBases,
+    t,
+  ])
 
-  // Convert recent access items to KnowledgeBase objects
+  const recentIds = recentAccessItems.map(item => item.kbId)
+  const recentCatalog = useKnowledgeCatalog(
+    {
+      query: '',
+      category: 'all',
+      include_code: showAdvancedKnowledge,
+      include_counts: false,
+      candidate_ids: recentIds,
+    },
+    recentIds.length ? user?.id : undefined,
+    listRevision,
+    scope
+  )
   const recentItems = useMemo(() => {
+    const rows = new Map(recentCatalog.page?.items.map(row => [row.id, toKnowledgeBase(row)]))
     return recentAccessItems
-      .map(item => visibleKnowledgeBases.all.find(kb => kb.id === item.kbId))
+      .map(item => rows.get(item.kbId))
       .filter((kb): kb is KnowledgeBase => kb !== undefined)
       .slice(0, MAX_RECENT_ITEMS)
-  }, [recentAccessItems, visibleKnowledgeBases])
+  }, [recentAccessItems, recentCatalog.page])
 
   // Favorites management (placeholder - will use API when backend is ready)
   const addFavorite = useCallback(
@@ -544,14 +593,11 @@ export function useKnowledgeSidebar({
 
   // Recent access management
   const addRecentAccess = useCallback(
-    (kb: KnowledgeBase) => {
+    (kb: Pick<KnowledgeBase, 'id'>) => {
       setRecentAccessItems(prev => {
         const filtered = prev.filter(item => item.kbId !== kb.id)
         const newItem: RecentAccessItem = {
           kbId: kb.id,
-          kbName: kb.name,
-          kbType: documentViewOf(kb.kb_type) ?? 'notebook',
-          namespace: kb.namespace,
           accessedAt: Date.now(),
         }
         const updated = [newItem, ...filtered].slice(0, MAX_RECENT_ITEMS)
@@ -569,15 +615,16 @@ export function useKnowledgeSidebar({
 
   // Selection management
   const selectKb = useCallback(
-    (kb: KnowledgeBase) => {
+    (kb: KnowledgeBaseSelection) => {
       // Record the intended selection before starting any async work
       if (
         latestSelectedKbIdRef.current === kb.id &&
         detailRequest?.kbId === kb.id &&
-        detailRequest.status === 'ready'
+        detailRequest.status !== 'error'
       )
         return
       const version = ++detailVersion.current
+      detailTarget.current = kb
       setDetailRequest({ kbId: kb.id, status: 'loading' })
       latestSelectedKbIdRef.current = kb.id
       setSelectedKbId(kb.id)
@@ -603,7 +650,14 @@ export function useKnowledgeSidebar({
           setSelectedKb(prev => {
             if (scopeRef.current !== selectedScope || latestSelectedKbIdRef.current !== kb.id)
               return prev
-            return preserveSavedView(fullKb, savedViews.current, readRevision)
+            const hydrated = preserveSavedView(fullKb, savedViews.current, readRevision)
+            return fullKb.namespace === kb.namespace && kb.namespace_level !== undefined
+              ? {
+                  ...hydrated,
+                  namespace_level: kb.namespace_level,
+                  namespace_display_name: kb.namespace_display_name,
+                }
+              : hydrated
           })
         })
         .catch(error => {
@@ -646,24 +700,9 @@ export function useKnowledgeSidebar({
 
       setFavorites(prev => prev.map(kb => (kb.id === updatedKb.id ? { ...kb, ...updatedKb } : kb)))
 
-      setRecentAccessItems(prev => {
-        const next = prev.map(item =>
-          item.kbId === updatedKb.id
-            ? {
-                ...item,
-                kbName: 'name' in updatedKb ? updatedKb.name : item.kbName,
-                kbType:
-                  documentViewOf(updatedKb.kb_type) ??
-                  ('name' in updatedKb ? 'notebook' : item.kbType),
-                namespace: 'namespace' in updatedKb ? updatedKb.namespace : item.namespace,
-              }
-            : item
-        )
-        saveRecentAccess(recentKey, next)
-        return next
-      })
+      setListRevision(value => value + 1)
     },
-    [recentKey, scope]
+    [scope]
   )
 
   const syncSavedView = useCallback(
@@ -816,6 +855,7 @@ export function useKnowledgeSidebar({
           : prev
       )
       setFavorites(prev => prev.filter(item => item.id !== kbId))
+      setListRevision(value => value + 1)
       setRecentAccessItems(prev => {
         const next = prev.filter(item => item.kbId !== kbId)
         saveRecentAccess(recentKey, next)
@@ -827,7 +867,8 @@ export function useKnowledgeSidebar({
 
   // Refresh all data
   const refreshAll = useCallback(async () => {
-    await loadInitialData()
+    setListRevision(value => value + 1)
+    await loadInitialData(true)
   }, [loadInitialData])
 
   return {
@@ -840,6 +881,7 @@ export function useKnowledgeSidebar({
 
     // Recent access
     recentItems,
+    recentRequest: recentCatalog,
     addRecentAccess,
     clearRecentAccess,
 
@@ -854,8 +896,10 @@ export function useKnowledgeSidebar({
     selectedKb,
     detailRequest,
     retrySelectedKb: () => {
-      const kb = allKnowledgeBases.find(item => item.id === detailRequest?.kbId)
-      if (kb) selectKb(kb)
+      const target = detailTarget.current
+      if (target && target.id === detailRequest?.kbId) {
+        selectKb(selectedKb ?? target)
+      }
     },
     selectKb,
     syncKnowledgeBase,
@@ -886,11 +930,12 @@ export function useKnowledgeSidebar({
     currentUser: user,
 
     // Summary from backend
-    summary: hasLoaded ? visibleCounts.summary : undefined,
+    summary: navigation?.summary ?? (hasLoaded ? visibleCounts.summary : undefined),
 
     scopeKey: scope,
     loadError,
     hasLoaded,
+    hasCodeKnowledgeBases: navigation?.summary?.has_code_knowledge_bases ?? false,
     listRevision,
     // Refresh
     refreshAll,

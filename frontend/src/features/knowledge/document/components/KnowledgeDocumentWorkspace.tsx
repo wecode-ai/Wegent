@@ -12,9 +12,11 @@
 
 'use client'
 
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from 'react'
 import { ArrowLeft, Menu } from 'lucide-react'
 import client from '@/apis/client'
+import { getKnowledgeBase } from '@/apis/knowledge'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { KnowledgeAccessDialog } from './KnowledgeAccessDialog'
 import { usePathname } from 'next/navigation'
@@ -26,6 +28,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { useUser } from '@/features/common/UserContext'
 import { parseKbUrl } from '@/utils/knowledgeUrl'
 import { useKnowledgeSidebar } from '../hooks/useKnowledgeSidebar'
+import { toKnowledgeBase } from '../navigation'
 import {
   hasAdvancedKnowledgeBases,
   useAdvancedKnowledgeMode,
@@ -91,7 +94,8 @@ function KnowledgeDocumentSession({
   }, [])
   const createTrigger = useRef<HTMLElement | null>(null)
   const [navigationOpen, setNavigationOpen] = useState(false)
-  const [accessKbId, setAccessKbId] = useState<number | null>(null)
+  const [accessKb, setAccessKb] = useState<Pick<KnowledgeBase, 'id' | 'namespace'> | null>(null)
+  const rowActionRequest = useRef(0)
   const [permissionRevision, setPermissionRevision] = useState(0)
   const { user } = useUser()
   const pathname = usePathname()
@@ -107,22 +111,16 @@ function KnowledgeDocumentSession({
 
   // Knowledge sidebar hook
   const sidebar = useKnowledgeSidebar({ showAdvancedKnowledge })
+  const catalogRevision = sidebar.listRevision
   const visibleKnowledgeBases = sidebar.visibleKnowledgeBases
-  const accessKb = sidebar.allKnowledgeBasesWithGroupInfo.find(kb => kb.id === accessKbId)
-  useEffect(() => {
-    if (
-      accessKbId !== null &&
-      sidebar.hasLoaded &&
-      !sidebar.isGroupsLoading &&
-      !sidebar.loadError &&
-      !accessKb
-    )
-      setAccessKbId(null)
-  }, [accessKbId, accessKb, sidebar.hasLoaded, sidebar.isGroupsLoading, sidebar.loadError])
+  const usesCatalog =
+    (sidebar.viewMode === 'all' || sidebar.viewMode === 'group') && user?.id !== undefined
   const hasAdvancedKnowledge = useMemo(
     () =>
-      getRuntimeConfigSync().enableCodeWiki || hasAdvancedKnowledgeBases(sidebar.allKnowledgeBases),
-    [sidebar.allKnowledgeBases]
+      getRuntimeConfigSync().enableCodeWiki ||
+      sidebar.hasCodeKnowledgeBases ||
+      hasAdvancedKnowledgeBases(sidebar.allKnowledgeBases),
+    [sidebar.allKnowledgeBases, sidebar.hasCodeKnowledgeBases]
   )
   const { currentView, setCurrentView } = useKnowledgeViewMode(
     sidebar.selectedKb?.kb_type,
@@ -168,6 +166,17 @@ function KnowledgeDocumentSession({
   useEffect(() => {
     setCodeWikiView('wiki')
   }, [selectedKbId])
+
+  useLayoutEffect(() => {
+    rowActionRequest.current += 1
+  }, [
+    selectedKbId,
+    currentView,
+    sidebar.viewMode,
+    sidebar.selectedGroupId,
+    sidebar.selectedSourceViewId,
+    sidebar.filterGroupId,
+  ])
   const sourceViews = useKnowledgeSourceViews()
   const namespaceRoles = useNamespaceRoleState()
   const namespaceRoleMap = namespaceRoles.roleMap
@@ -265,30 +274,20 @@ function KnowledgeDocumentSession({
   const knowledgeDefaultTeamId = knowledgeTeamInfo.id
   const knowledgeBindModel = knowledgeTeamInfo.bindModel
 
-  const organizationKnowledgeBases = useMemo(() => {
-    const namespaces = new Set(
-      sidebar.allKnowledgeBasesWithGroupInfo
-        .filter(kb => kb.namespace_level === 'organization')
-        .map(kb => kb.namespace)
-    )
-    return sidebar.allKnowledgeBases.filter(kb => namespaces.has(kb.namespace))
-  }, [sidebar.allKnowledgeBases, sidebar.allKnowledgeBasesWithGroupInfo])
-
   // URL sync and navigation
   const {
     initialUrlSyncDone,
     kbResolution,
     retainedKbId,
+    retryKbResolution,
     updateUrlParams,
     navigateToKbViaHistory,
   } = useKnowledgeUrlSync({
     initialKbNamespace,
     initialKbName,
     scopeKey: sidebar.scopeKey,
-    organizationKnowledgeBases,
-    hasLoadError: Boolean(sidebar.loadError),
-    allKnowledgeBases: sidebar.allKnowledgeBases,
-    isGroupsLoading: sidebar.isGroupsLoading,
+    catalogAccountId: user?.id,
+    catalogRevision: permissionRevision,
     selectKb: sidebar.selectKb,
     selectGroup: sidebar.selectGroup,
     selectGroups: sidebar.selectGroups,
@@ -348,7 +347,7 @@ function KnowledgeDocumentSession({
 
   const { refreshAll } = sidebar
   // Closing the dialog preserves the owner of writes that are still in flight.
-  const permissionResource = accessKbId ?? sidebar.selectedKbId
+  const permissionResource = accessKb?.id ?? sidebar.selectedKbId
   const permissionOwner = useRef({ kbId: permissionResource, version: 0 })
   if (permissionResource !== null && permissionResource !== permissionOwner.current.kbId) {
     permissionOwner.current = {
@@ -370,7 +369,7 @@ function KnowledgeDocumentSession({
   }, [refreshAll, permissionVersion, permissionCacheScope])
 
   useEffect(() => {
-    if (sidebar.selectedKbId !== null) setAccessKbId(null)
+    if (sidebar.selectedKbId !== null) setAccessKb(null)
   }, [sidebar.selectedKbId])
 
   // Auto-collapse sidebar in Notebook view.
@@ -388,6 +387,7 @@ function KnowledgeDocumentSession({
 
   const canManageKbInList = useCallback(
     (kb: KbDataItem) => {
+      if (kb.can_manage != null) return kb.can_manage
       return canManageKnowledgeBase({
         currentUserId: user?.id,
         knowledgeBase: kb,
@@ -399,8 +399,24 @@ function KnowledgeDocumentSession({
   )
 
   const handleSelectKb = useCallback(
-    (kb: KnowledgeBase | { id: number; name: string; namespace: string }) => {
-      const fullKb = sidebar.allKnowledgeBases.find(k => k.id === kb.id)
+    (kb: KbDataItem | KnowledgeBase | { id: number; name: string; namespace: string }) => {
+      const groupedKb = sidebar.allKnowledgeBases.find(k => k.id === kb.id)
+      const supplied = 'group_type' in kb ? toKnowledgeBase(kb) : 'is_active' in kb ? kb : undefined
+      // A grouped match from a group the user has not joined carries no space
+      // metadata; keep the catalog row's metadata for that case.
+      const space = (item: typeof groupedKb) =>
+        item && 'namespace_level' in item
+          ? (item as { namespace_level?: string | null; namespace_display_name?: string | null })
+          : undefined
+      const groupedSpace = space(groupedKb)
+      const suppliedSpace = space(supplied)
+      const fullKb =
+        groupedKb &&
+        suppliedSpace &&
+        groupedSpace &&
+        !(groupedSpace.namespace_level || groupedSpace.namespace_display_name)
+          ? { ...groupedKb, ...suppliedSpace }
+          : (groupedKb ?? supplied)
       if (fullKb) {
         const isKbSwitch = fullKb.id !== sidebar.selectedKbId
         // Always update state and URL without causing a page remount to avoid UI flickering.
@@ -414,11 +430,24 @@ function KnowledgeDocumentSession({
         // Update sidebar collapse synchronously (not via useEffect) so the
         // sidebar state is correct in the same render cycle as the selectedKb update
         updateSidebarCollapsed(fullKb.kb_type !== 'classic')
-        navigateToKbViaHistory(fullKb, sidebar.allKnowledgeBasesWithGroupInfo)
+        navigateToKbViaHistory(kb, sidebar.allKnowledgeBasesWithGroupInfo)
       }
     },
     [sidebar, setCurrentView, navigateToKbViaHistory, updateSidebarCollapsed]
   )
+
+  const openRowAction = async (id: number, openDialog: (kb: KnowledgeBase) => void) => {
+    const request = ++rowActionRequest.current
+    const scope = client.getCacheScope()
+    const isCurrent = () =>
+      alive.current && request === rowActionRequest.current && scope === client.getCacheScope()
+    try {
+      const kb = await getKnowledgeBase(id, { cache: 'no-store' })
+      if (isCurrent()) openDialog(kb)
+    } catch {
+      if (isCurrent()) toast.error(t('fetch_error'))
+    }
+  }
 
   const handleSelectAll = useCallback(() => {
     setNavigationOpen(false)
@@ -504,7 +533,12 @@ function KnowledgeDocumentSession({
     (kbResolution?.status === 'loading' || kbResolution?.status === 'error')
   const renderMainContent = () => {
     if (kbResolution && kbResolution.status !== 'resolved' && !retainsDetail) {
-      return <KnowledgeUrlStatus status={kbResolution.status} onRetry={sidebar.refreshAll} />
+      return (
+        <KnowledgeUrlStatus
+          status={kbResolution.status}
+          onRetry={retryKbResolution ?? sidebar.refreshAll}
+        />
+      )
     }
     const expectedKbId =
       kbResolution?.status === 'resolved'
@@ -615,12 +649,14 @@ function KnowledgeDocumentSession({
     return (
       <KnowledgeGroupListPage
         mobile={mobile}
-        onViewPermissions={kb => setAccessKbId(kb.id)}
+        onViewPermissions={kb => setAccessKb({ id: kb.id, namespace: kb.namespace })}
         groupId={sidebar.selectedGroupId}
         groupName={t('document.navigation.' + titleKey)}
         knowledgeBases={visibleKnowledgeBases.all}
         knowledgeBasesWithGroupInfo={rows}
         isLoading={sidebar.isGroupsLoading && !sidebar.hasLoaded}
+        catalogAccountId={usesCatalog ? user?.id : undefined}
+        catalogRevision={catalogRevision + permissionRevision}
         onSelectKb={handleSelectKb}
         onCreateKb={type => {
           createTrigger.current = document.activeElement as HTMLElement
@@ -637,14 +673,8 @@ function KnowledgeDocumentSession({
         hasAdvancedKnowledge={hasAdvancedKnowledge}
         showAdvancedKnowledge={showAdvancedKnowledge}
         onShowAdvancedKnowledgeChange={setShowAdvancedKnowledge}
-        onEditKb={kb => {
-          const full = sidebar.allKnowledgeBases.find(k => k.id === kb.id)
-          if (full) dialogs.setEditingKb(full)
-        }}
-        onDeleteKb={kb => {
-          const full = sidebar.allKnowledgeBases.find(k => k.id === kb.id)
-          if (full) dialogs.setDeletingKb(full)
-        }}
+        onEditKb={kb => void openRowAction(kb.id, dialogs.setEditingKb)}
+        onDeleteKb={kb => void openRowAction(kb.id, dialogs.setDeletingKb)}
         canManageKb={canManageKbInList}
         onToggleFavorite={handleToggleFavorite}
         isFavorite={isFavorite}
@@ -654,10 +684,7 @@ function KnowledgeDocumentSession({
         filterGroupId={sidebar.filterGroupId}
         onFilterGroupChange={sidebar.setFilterGroupId}
         availableGroups={availableGroups.filter(g => g.id.startsWith('group-'))}
-        onMigrateKb={kb => {
-          const full = sidebar.allKnowledgeBases.find(k => k.id === kb.id)
-          if (full) dialogs.setMigratingKb(full)
-        }}
+        onMigrateKb={kb => void openRowAction(kb.id, dialogs.setMigratingKb)}
         canMigrate={dialogs.canMigrateKb}
       />
     )
@@ -707,6 +734,7 @@ function KnowledgeDocumentSession({
             onRemoveFavorite={sidebar.removeFavorite}
             onReorderFavorites={sidebar.reorderFavorites}
             recentItems={sidebar.recentItems}
+            recentRequest={sidebar.recentRequest}
             onClearRecent={sidebar.clearRecentAccess}
             groups={sidebar.groups}
             isGroupsLoading={sidebar.isGroupsLoading}
@@ -721,7 +749,7 @@ function KnowledgeDocumentSession({
             onSelectSourceView={handleSelectSourceView}
             sourceViews={sourceViews}
             summary={sidebar.summary}
-            allKnowledgeBases={visibleKnowledgeBases.all}
+            includeCode={showAdvancedKnowledge}
             onCollapse={() => (mobile ? setNavigationOpen(false) : updateSidebarCollapsed(true))}
           />
         </div>
@@ -757,16 +785,22 @@ function KnowledgeDocumentSession({
           </div>
         )}
         {retainsDetail && kbResolution?.status === 'error' && (
-          <KnowledgeUrlStatus status="error" onRetry={sidebar.refreshAll} compact />
+          <KnowledgeUrlStatus
+            status="error"
+            onRetry={retryKbResolution ?? sidebar.refreshAll}
+            compact
+          />
         )}
-        {sidebar.loadError && !sidebar.hasLoaded && !kbResolution ? null : renderMainContent()}
+        {sidebar.loadError && !sidebar.hasLoaded && !kbResolution && !usesCatalog
+          ? null
+          : renderMainContent()}
       </div>
 
       {accessKb && (
         <KnowledgeAccessDialog
           kbId={accessKb.id}
           kbNamespace={accessKb.namespace}
-          onClose={() => setAccessKbId(null)}
+          onClose={() => setAccessKb(null)}
           onChanged={permissionsChanged}
           onAccessLost={() => sidebar.removeInaccessibleKnowledgeBase(accessKb.id)}
         />

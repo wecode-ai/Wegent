@@ -21,10 +21,12 @@ export function KnowledgeBaseCategoryFilter({
   value,
   onValueChange,
   showCode,
+  allLabel,
 }: {
   value: KnowledgeBaseCategory
   onValueChange: (value: KnowledgeBaseCategory) => void
   showCode: boolean
+  allLabel?: string
 }) {
   const { t } = useTranslation('knowledge')
   if (!showCode) return null
@@ -49,7 +51,9 @@ export function KnowledgeBaseCategoryFilter({
             className="h-11 min-w-[44px] px-4 lg:h-9"
             onClick={() => onValueChange(option)}
           >
-            {t(`document.knowledgeBase.categoryFilter.${option}`)}
+            {option === 'all' && allLabel
+              ? allLabel
+              : t(`document.knowledgeBase.categoryFilter.${option}`)}
           </Button>
         )
       })}

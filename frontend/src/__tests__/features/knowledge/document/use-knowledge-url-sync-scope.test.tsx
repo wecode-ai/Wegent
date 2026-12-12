@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { getKnowledgeCatalogPage } from '@/apis/knowledge'
 import { useKnowledgeUrlSync } from '@/features/knowledge/document/hooks/useKnowledgeUrlSync'
 
 let mockParams = new URLSearchParams()
@@ -13,10 +14,9 @@ jest.mock('next/navigation', () => ({
   usePathname: () => mockPathname,
   useRouter: () => ({ replace: mockReplace, push: mockPush }),
 }))
+jest.mock('@/apis/knowledge', () => ({ getKnowledgeCatalogPage: jest.fn() }))
 const actions = () => ({
-  allKnowledgeBases: [],
-  organizationKnowledgeBases: [],
-  isGroupsLoading: false,
+  catalogAccountId: 1,
   selectKb: jest.fn(),
   selectGroup: jest.fn(),
   selectGroups: jest.fn(),
@@ -56,11 +56,21 @@ it('preserves the external source and legacy team overview URLs', () => {
   expect(callbacks.selectGroups).toHaveBeenCalled()
 })
 
-it('clears an unavailable library and preserves task parameters when changing groups', () => {
+it('clears an unavailable library and preserves task parameters when changing groups', async () => {
+  jest.mocked(getKnowledgeCatalogPage).mockResolvedValue({
+    items: [],
+    total: null,
+    returned_count: 0,
+    limit: 50,
+    offset: 0,
+    has_more: false,
+    space_counts: {},
+    organization_count: 0,
+  })
   const callbacks = actions()
   mockParams = new URLSearchParams({ kb: '999', taskId: 'task-1' })
   const { result } = renderHook(() => useKnowledgeUrlSync(callbacks))
-  expect(callbacks.clearSelection).toHaveBeenCalled()
+  await waitFor(() => expect(callbacks.clearSelection).toHaveBeenCalled())
   act(() => result.current.updateUrlParams({ group: 'shared', kb: null }))
   expect(mockReplace).toHaveBeenLastCalledWith('?taskId=task-1&type=document&group=shared', {
     scroll: false,

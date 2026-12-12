@@ -385,54 +385,73 @@ def apply_direct_access_filter(
 ):
     """Apply the direct-access policy as SQL predicates."""
     _validate_context_user(context, user_id)
-    editable_roles = (
-        BaseRole.Owner.value,
-        BaseRole.Maintainer.value,
-        BaseRole.Developer.value,
-    )
-    member_query = _approved_member_query(db)
-    direct_editable = member_query.filter(
-        ResourceMember.entity_type == "user",
-        ResourceMember.entity_id == str(user_id),
-        ResourceMember.role.in_(editable_roles),
-    ).exists()
-
-    edit_conditions = [Kind.user_id == user_id, direct_editable]
-    if context.accessible_namespace_ids:
-        edit_conditions.append(
-            member_query.filter(
-                ResourceMember.entity_type == "namespace",
-                ResourceMember.entity_id.in_(context.accessible_namespace_ids),
-                ResourceMember.role.in_(editable_roles),
-            ).exists()
-        )
-    external_editable_ids = {
-        kb_id
-        for kb_id, roles in context.external_member_role_map.items()
-        if any(has_permission(role, BaseRole.Developer) for role in roles)
-    }
-    if external_editable_ids:
-        edit_conditions.append(Kind.id.in_(external_editable_ids))
-
-    editable_group_names = [
-        group_name
-        for group_name, role in context.group_roles.items()
-        if has_permission(role, BaseRole.Developer)
-    ]
-    if editable_group_names:
-        edit_conditions.append(Kind.namespace.in_(editable_group_names))
-    if context.user.role == "admin" and context.organization_names:
-        edit_conditions.append(Kind.namespace.in_(context.organization_names))
-
     requirement = knowledge_base_json_text(db, "$.spec.directAccessRequirement")
     query = query.filter(
         or_(
             requirement == "",
             requirement == "read",
-            and_(requirement == "edit", or_(*edit_conditions)),
+            and_(
+                requirement == "edit", _role_condition(db, context, BaseRole.Developer)
+            ),
         )
     )
     return apply_acl_deny_filter(db, query, user_id, context)
+
+
+def _role_condition(
+    db: Session, context: DirectAccessPermissionContext, required: BaseRole
+):
+    roles = [role.value for role in BaseRole if has_permission(role, required)]
+    member_query = _approved_member_query(db)
+    direct_grant = member_query.filter(
+        ResourceMember.entity_type == "user",
+        ResourceMember.entity_id == str(context.user.id),
+        ResourceMember.role.in_(roles),
+    ).exists()
+
+    conditions = [Kind.user_id == context.user.id, direct_grant]
+    if context.accessible_namespace_ids:
+        conditions.append(
+            member_query.filter(
+                ResourceMember.entity_type == "namespace",
+                ResourceMember.entity_id.in_(context.accessible_namespace_ids),
+                ResourceMember.role.in_(roles),
+            ).exists()
+        )
+    external_ids = {
+        kb_id
+        for kb_id, roles in context.external_member_role_map.items()
+        if any(has_permission(role, required) for role in roles)
+    }
+    if external_ids:
+        conditions.append(Kind.id.in_(external_ids))
+
+    groups = [
+        group_name
+        for group_name, role in context.group_roles.items()
+        if has_permission(role, required)
+    ]
+    if groups:
+        conditions.append(Kind.namespace.in_(groups))
+    if context.user.role == "admin" and context.organization_names:
+        conditions.append(Kind.namespace.in_(context.organization_names))
+    return or_(*conditions)
+
+
+def get_manageable_knowledge_base_ids(
+    db: Session, user_id: int, candidate_ids: list[int]
+) -> set[int]:
+    if not candidate_ids:
+        return set()
+    context = build_direct_access_query_context(
+        db, user_id, candidate_ids=candidate_ids
+    )
+    query = db.query(Kind.id).filter(
+        Kind.kind == "KnowledgeBase",
+        Kind.id.in_(candidate_ids),
+        _role_condition(db, context, BaseRole.Maintainer),
+    )
+    return {row.id for row in apply_acl_deny_filter(db, query, user_id, context)}
 
 
 def apply_acl_deny_filter(
@@ -580,6 +599,33 @@ def knowledge_base_json_text(db: Session, path: str):
     else:
         value = func.json_extract(Kind.json, path)
     return func.coalesce(value, "")
+
+
+def filter_knowledge_bases_for_agent_group(
+    db: Session,
+    query,
+    context: DirectAccessPermissionContext,
+    group_name: str,
+):
+    """Keep company libraries plus those belonging or shared to the source group."""
+    conditions = [Kind.namespace.in_(context.organization_names)]
+    if group_name in context.accessible_groups:
+        conditions.append(Kind.namespace == group_name)
+        namespace_id = (
+            db.query(Namespace.id)
+            .filter(Namespace.name == group_name, Namespace.is_active.is_(True))
+            .scalar()
+        )
+        if namespace_id is not None:
+            conditions.append(
+                _approved_member_query(db)
+                .filter(
+                    ResourceMember.entity_type == "namespace",
+                    ResourceMember.entity_id == str(namespace_id),
+                )
+                .exists()
+            )
+    return query.filter(or_(*conditions))
 
 
 def _build_personal_query(

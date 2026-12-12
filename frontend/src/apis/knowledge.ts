@@ -49,6 +49,94 @@ export async function listKnowledgeBases(
   return apiClient.get<KnowledgeBaseListResponse>(endpoint)
 }
 
+export type KnowledgeCatalogSpace = 'personal' | 'group' | 'organization'
+
+export interface KnowledgeCatalogRow extends Pick<
+  KnowledgeBase,
+  | 'id'
+  | 'name'
+  | 'description'
+  | 'user_id'
+  | 'namespace'
+  | 'document_count'
+  | 'created_at'
+  | 'updated_at'
+> {
+  kb_type: NonNullable<KnowledgeBase['kb_type']>
+  namespace_level: KnowledgeCatalogSpace
+  namespace_display_name: string | null
+  /**
+   * Deployment-specific presentation level supplied by the catalog provider.
+   * Narrows to the KnowledgeBase level type when a deployment declares one.
+   */
+  knowledge_level?: KnowledgeBase extends { knowledge_level?: infer Level } ? Level : string | null
+  organization_name?: string | null
+  can_manage?: boolean | null
+}
+
+export interface KnowledgeCatalogPage {
+  items: KnowledgeCatalogRow[]
+  total: number | null
+  returned_count: number
+  limit: number
+  offset: number
+  has_more: boolean
+  space_counts: Record<string, number>
+  organization_count: number
+  level_counts?: Record<string, number>
+  has_code_knowledge_bases?: boolean | null
+}
+
+export interface KnowledgeCatalogFilters {
+  query: string
+  exact_name?: string
+  match_description?: boolean
+  limit?: number
+  category: 'all' | 'document' | 'code'
+  include_code: boolean
+  include_code_availability?: boolean
+  include_counts?: boolean
+  ids_only?: boolean
+  include_management?: boolean
+  space_level?: KnowledgeCatalogSpace
+  space_namespace?: string
+  ownership?: 'mine' | 'shared'
+  level?: string
+  binding_group?: string
+  candidate_ids?: number[]
+  sort_by?: 'created' | 'updated' | 'name' | 'group'
+  ascending?: boolean
+}
+
+export function getKnowledgeCatalogPage(
+  filters: KnowledgeCatalogFilters & { ids_only: true },
+  offset: number,
+  signal: AbortSignal
+): Promise<Omit<KnowledgeCatalogPage, 'items'> & { items: Array<{ id: number }> }>
+export function getKnowledgeCatalogPage(
+  filters: KnowledgeCatalogFilters,
+  offset: number,
+  signal: AbortSignal
+): Promise<KnowledgeCatalogPage>
+export function getKnowledgeCatalogPage(
+  filters: KnowledgeCatalogFilters,
+  offset: number,
+  signal: AbortSignal
+) {
+  const search = new URLSearchParams({ catalog: 'true', offset: String(offset) })
+  for (const [key, value] of Object.entries(filters)) {
+    if (Array.isArray(value)) {
+      for (const item of value) search.append(key, String(item))
+    } else if (value !== undefined && value !== '') {
+      search.set(key, String(value))
+    }
+  }
+  return apiClient.get<KnowledgeCatalogPage>(`/knowledge-bases?${search}`, {
+    signal,
+    cache: 'no-store',
+  })
+}
+
 /**
  * Get a knowledge base by ID
  */

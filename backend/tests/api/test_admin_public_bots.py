@@ -2,14 +2,239 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+import pytest
+from fastapi import HTTPException
+from sqlalchemy.orm import Session
+
 from app.api.endpoints.admin.public_bots import (
     _bot_to_response,
     _build_bot_json_from_form_data,
     _get_model_category_type,
     _validate_bot_resource_references,
+    create_public_bot,
+    update_public_bot,
+)
+from app.api.endpoints.admin.public_ghosts import (
+    create_public_ghost,
+    update_public_ghost,
 )
 from app.models.kind import Kind
-from app.schemas.admin import PublicBotCreate, PublicBotUpdate
+from app.models.namespace import Namespace
+from app.models.user import User
+from app.schemas.admin import (
+    PublicBotCreate,
+    PublicBotUpdate,
+    PublicGhostCreate,
+    PublicGhostUpdate,
+)
+
+PublicBindingRefs = tuple[list[dict[str, int | str]], list[dict[str, int | str]]]
+
+
+@pytest.fixture
+def public_binding_refs(test_db: Session, test_user: User) -> PublicBindingRefs:
+    organization = Namespace(
+        name="public-binding-org",
+        owner_user_id=test_user.id,
+        level="organization",
+        is_active=True,
+    )
+    test_db.add(organization)
+    libraries = {}
+    for namespace in (organization.name, "default"):
+        library = Kind(
+            user_id=test_user.id,
+            kind="KnowledgeBase",
+            name="library",
+            namespace=namespace,
+            json={"spec": {"name": namespace}},
+            is_active=True,
+        )
+        test_db.add(library)
+        libraries[namespace] = library
+    test_db.flush()
+    return (
+        [{"id": libraries[organization.name].id, "name": organization.name}],
+        [{"id": libraries["default"].id, "name": "default"}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_public_raw_bot_validates_bindings_without_writing_the_referenced_ghost(
+    test_db: Session, test_user: User, public_binding_refs: PublicBindingRefs
+) -> None:
+    organization, personal = public_binding_refs
+    ghost = Kind(
+        user_id=0,
+        kind="Ghost",
+        name="shared-public",
+        namespace="default",
+        json={"spec": {"defaultKnowledgeBaseRefs": organization}},
+    )
+    test_db.add(ghost)
+    test_db.flush()
+    config = {"spec": {"ghostRef": {"name": ghost.name}}}
+    bot = await create_public_bot(
+        PublicBotCreate(name="public", json=config),
+        test_db,
+        test_user,
+    )
+    assert bot.default_knowledge_base_refs == organization
+    for refs in (organization, []):
+        with pytest.raises(
+            HTTPException, match="only supported in form mode"
+        ) as create:
+            await create_public_bot(
+                PublicBotCreate(
+                    name="declined", json=config, default_knowledge_base_refs=refs
+                ),
+                test_db,
+                test_user,
+            )
+        assert create.value.status_code == 400
+        with pytest.raises(
+            HTTPException, match="only supported in form mode"
+        ) as update:
+            await update_public_bot(
+                PublicBotUpdate(json=config, default_knowledge_base_refs=refs),
+                bot.id,
+                test_db,
+                test_user,
+            )
+        assert update.value.status_code == 400
+    assert ghost.json["spec"]["defaultKnowledgeBaseRefs"] == organization
+    ghost.json = {"spec": {"defaultKnowledgeBaseRefs": personal}}
+    test_db.commit()
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await create_public_bot(
+            PublicBotCreate(name="declined", json=config), test_db, test_user
+        )
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await update_public_bot(
+            PublicBotUpdate(json=config), bot.id, test_db, test_user
+        )
+
+
+@pytest.mark.asyncio
+async def test_public_bot_form_and_reactivation_validate_organization_binding(
+    test_db: Session, test_user: User, public_binding_refs: PublicBindingRefs
+) -> None:
+    organization, personal = public_binding_refs
+    shell = Kind(
+        user_id=0,
+        kind="Shell",
+        name="test-shell",
+        namespace="default",
+        json={"spec": {"shellType": "Chat"}},
+    )
+    test_db.add(shell)
+    test_db.flush()
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await create_public_bot(
+            PublicBotCreate(
+                name="invalid-form",
+                shell_name=shell.name,
+                default_knowledge_base_refs=personal,
+            ),
+            test_db,
+            test_user,
+        )
+    bot = await create_public_bot(
+        PublicBotCreate(
+            name="public-form",
+            shell_name=shell.name,
+            system_prompt="Keep the public prompt",
+            default_knowledge_base_refs=organization,
+        ),
+        test_db,
+        test_user,
+    )
+    assert bot.default_knowledge_base_refs == organization
+    ghost = (
+        test_db.query(Kind)
+        .filter_by(
+            kind="Ghost",
+            user_id=0,
+            name=bot.ghost_name,
+            namespace="default",
+        )
+        .one()
+    )
+    ghost.namespace = ""
+    stored_bot = test_db.query(Kind).filter_by(id=bot.id).one()
+    stored_bot.json = {
+        **stored_bot.json,
+        "spec": {
+            **stored_bot.json["spec"],
+            "ghostRef": {"name": ghost.name, "namespace": ""},
+        },
+    }
+    test_db.commit()
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await update_public_bot(
+            PublicBotUpdate(default_knowledge_base_refs=personal),
+            bot.id,
+            test_db,
+            test_user,
+        )
+    cleared = await update_public_bot(
+        PublicBotUpdate(default_knowledge_base_refs=[], is_active=False),
+        bot.id,
+        test_db,
+        test_user,
+    )
+    assert cleared.ghost_name == bot.ghost_name
+    assert cleared.bot_json["spec"]["ghostRef"]["namespace"] == ""
+    assert cleared.system_prompt == "Keep the public prompt"
+    assert not cleared.default_knowledge_base_refs
+    ghost.json = {"spec": {"defaultKnowledgeBaseRefs": personal}}
+    test_db.commit()
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await update_public_bot(
+            PublicBotUpdate(is_active=True), bot.id, test_db, test_user
+        )
+    assert not test_db.get(Kind, bot.id).is_active
+
+
+@pytest.mark.asyncio
+async def test_public_ghost_validates_bindings_on_create_update_and_reactivation(
+    test_db: Session, test_user: User, public_binding_refs: PublicBindingRefs
+) -> None:
+    organization, personal = public_binding_refs
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await create_public_ghost(
+            PublicGhostCreate(
+                name="invalid-ghost",
+                json={"spec": {"defaultKnowledgeBaseRefs": personal}},
+            ),
+            test_db,
+            test_user,
+        )
+    ghost = await create_public_ghost(
+        PublicGhostCreate(
+            name="public-ghost",
+            json={"spec": {"defaultKnowledgeBaseRefs": organization}},
+        ),
+        test_db,
+        test_user,
+    )
+    assert ghost.ghost_json["spec"]["defaultKnowledgeBaseRefs"] == organization
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await update_public_ghost(
+            PublicGhostUpdate(json={"spec": {"defaultKnowledgeBaseRefs": personal}}),
+            ghost.id,
+            test_db,
+            test_user,
+        )
+    stored = test_db.get(Kind, ghost.id)
+    stored.json = {"spec": {"defaultKnowledgeBaseRefs": personal}}
+    stored.is_active = False
+    test_db.commit()
+    with pytest.raises(HTTPException, match="only bind organization"):
+        await update_public_ghost(
+            PublicGhostUpdate(is_active=True), ghost.id, test_db, test_user
+        )
+    assert not stored.is_active
 
 
 def _preload_skill_refs() -> dict:

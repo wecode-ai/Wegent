@@ -1042,6 +1042,22 @@ export interface AllGroupedKnowledgeResponse {
   summary: AllGroupedSummary
 }
 
+export interface KnowledgeNavigationSummary {
+  kind: 'navigation'
+  groups: (Omit<AllGroupedTeamGroup, 'knowledge_bases' | 'kb_count'> & {
+    kb_count: number | null
+  })[]
+  organization: Omit<AllGroupedOrganization, 'knowledge_bases' | 'kb_count'> & {
+    kb_count: number | null
+  }
+  summary:
+    | (AllGroupedSummary & {
+        shared_count: number
+        has_code_knowledge_bases: boolean
+      })
+    | null
+}
+
 // ============== Knowledge Folder Types ==============
 
 /** Knowledge folder node in the folder tree */

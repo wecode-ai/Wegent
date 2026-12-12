@@ -27,7 +27,6 @@ from app.mcp_server.server import (
     external_knowledge_mcp_server,
 )
 from app.models.knowledge import KnowledgeFolder
-from app.models.namespace import Namespace
 from app.schemas.knowledge import ResourceScope
 from app.schemas.knowledge_external import (
     ExternalDocumentContentResponse,
@@ -37,6 +36,11 @@ from app.schemas.knowledge_external import (
     ExternalKnowledgeSpaceListResponse,
     ExternalSearchContentRecord,
     ExternalSearchContentResponse,
+)
+from app.services.knowledge.catalog import (
+    KnowledgeCatalogFilters,
+    KnowledgeCategory,
+    get_document_counts,
 )
 from app.services.knowledge.document_download_policy import is_original_download_allowed
 from app.services.knowledge.document_text_sources import (
@@ -56,19 +60,13 @@ from app.services.knowledge.external_document_access import (
 from app.services.knowledge.external_nodes import (
     ExternalKnowledgeInputError,
     count_nodes,
-    get_document_counts,
     list_direct_nodes,
     list_recursive_nodes,
 )
 from app.services.knowledge.knowledge_service import (
-    ExternalKnowledgeBaseListFilters,
     KnowledgeService,
 )
-from app.services.knowledge.namespace_utils import (
-    NamespaceLevel,
-    classify_namespace_level,
-    load_active_namespace_map,
-)
+from app.services.knowledge.namespace_utils import NamespaceLevel
 from app.services.knowledge.orchestrator import MAX_DOCUMENT_READ_LIMIT
 from app.services.rag.document_id_utils import extract_document_id
 from app.services.rag.gateway_factory import get_rag_gateway
@@ -111,7 +109,7 @@ class SearchPreparation:
 class KnowledgeBaseListPreparation:
     """Validated and normalized knowledge base list parameters."""
 
-    filters: ExternalKnowledgeBaseListFilters
+    filters: KnowledgeCatalogFilters
 
 
 def _normalize_url_path(path: str) -> str:
@@ -218,6 +216,11 @@ def validate_knowledge_base_list_params(
     owner_user_ids: Optional[list[int]],
     limit: int,
     offset: int,
+    category: KnowledgeCategory = "all",
+    include_code: bool = True,
+    space_level: NamespaceLevel | None = None,
+    space_namespace: str | None = None,
+    name_only: bool = False,
 ) -> tuple[Optional[KnowledgeBaseListPreparation], Optional[str]]:
     """Validate and normalize list-knowledge-bases tool parameters."""
     if not isinstance(scope, str):
@@ -226,6 +229,8 @@ def validate_knowledge_base_list_params(
         return None, "group_name must be a string"
     if query is not None and not isinstance(query, str):
         return None, "query must be a string"
+    if not isinstance(name_only, bool):
+        return None, "name_only must be a boolean"
     owner_user_ids_error = _validate_owner_user_ids(owner_user_ids)
     if owner_user_ids_error:
         return None, owner_user_ids_error
@@ -250,11 +255,16 @@ def validate_knowledge_base_list_params(
 
     return (
         KnowledgeBaseListPreparation(
-            filters=ExternalKnowledgeBaseListFilters(
+            filters=KnowledgeCatalogFilters(
                 scope=scope_enum,
                 group_name=normalized_group_name,
                 keyword=normalized_keyword,
+                match_description=not name_only,
                 owner_user_ids=normalized_owner_user_ids,
+                category=category,
+                include_code=include_code,
+                space_level=space_level,
+                space_namespace=(space_namespace or "").strip() or None,
                 limit=limit,
                 offset=offset,
             ),
@@ -274,53 +284,30 @@ def _search_rate_limit_status(user_id: int) -> ExternalMcpRateLimitStatus:
     )
 
 
-def _resolve_external_namespace_fields(
-    *,
-    kb,
-    namespace_map: dict[str, Namespace],
-) -> tuple[NamespaceLevel, str]:
-    namespace = namespace_map.get(kb.namespace)
-    namespace_level = classify_namespace_level(kb.namespace, namespace)
-
-    if namespace_level == "personal":
-        return namespace_level, "personal"
-
-    display_name = (
-        (namespace.display_name or namespace.name) if namespace else kb.namespace
-    )
-    return namespace_level, display_name
-
-
 def _list_knowledge_bases_sync(
     *,
     user_id: int,
-    filters: ExternalKnowledgeBaseListFilters,
+    filters: KnowledgeCatalogFilters,
 ) -> dict[str, Any]:
     db = SessionLocal()
     try:
-        page_kbs, total = KnowledgeService.list_external_knowledge_bases(
+        page = KnowledgeService.list_external_knowledge_bases(
             db,
             user_id=user_id,
             filters=filters,
         )
+        page_kbs = page.items
         counts = get_document_counts(db, [kb.id for kb in page_kbs])
         creator_map = resolve_external_knowledge_creators(
             db,
             [kb.user_id for kb in page_kbs],
         )
-        namespace_map = load_active_namespace_map(
-            db,
-            [kb.namespace for kb in page_kbs],
-        )
         items = []
         for kb in page_kbs:
             spec = kb.json.get("spec", {}) or {}
-            namespace_level, namespace_display_name = (
-                _resolve_external_namespace_fields(
-                    kb=kb,
-                    namespace_map=namespace_map,
-                )
-            )
+            namespace_level, namespace_display_name = page.spaces[kb.id]
+            if namespace_level == "personal":
+                namespace_display_name = "personal"
             items.append(
                 ExternalKnowledgeSpace(
                     knowledge_base_id=kb.id,
@@ -328,7 +315,7 @@ def _list_knowledge_bases_sync(
                     description=spec.get("description") or None,
                     namespace=kb.namespace,
                     namespace_level=namespace_level,
-                    namespace_display_name=namespace_display_name,
+                    namespace_display_name=namespace_display_name or kb.namespace,
                     owner_user_id=kb.user_id,
                     creator=creator_map.get(kb.user_id),
                     document_count=counts.get(kb.id, 0),
@@ -338,9 +325,9 @@ def _list_knowledge_bases_sync(
             )
 
         return ExternalKnowledgeSpaceListResponse(
-            total=total,
+            total=page.total or 0,
             total_returned=len(items),
-            has_more=filters.offset + len(items) < total,
+            has_more=page.has_more,
             limit=filters.limit,
             offset=filters.offset,
             items=items,
@@ -645,8 +632,13 @@ async def wegent_kb_list_knowledge_bases(
     limit: int = DEFAULT_KNOWLEDGE_BASE_LIST_LIMIT,
     offset: int = 0,
     response_format: Literal["legacy", "structured"] = "legacy",
+    category: KnowledgeCategory = "all",
+    include_code: bool = True,
+    space_level: NamespaceLevel | None = None,
+    space_namespace: str | None = None,
+    name_only: bool = False,
 ) -> ExternalToolResult:
-    """List knowledge bases visible to the authenticated external user."""
+    """List visible knowledge bases by name or description, or by name only."""
     format_response = partial(_format_tool_response, response_format=response_format)
     user = _get_external_user()
     if not user:
@@ -659,6 +651,11 @@ async def wegent_kb_list_knowledge_bases(
         owner_user_ids=owner_user_ids,
         limit=limit,
         offset=offset,
+        category=category,
+        include_code=include_code,
+        space_level=space_level,
+        space_namespace=space_namespace,
+        name_only=name_only,
     )
     if error:
         return format_response(_json_error(error))

@@ -42,6 +42,7 @@ from app.schemas.knowledge_search import KnowledgeSearchRequest
 
 # Import SplitterConfig from rag.py to use unified splitter configuration
 from app.schemas.rag import SplitterConfig
+from app.services.knowledge.namespace_utils import NamespaceLevel
 from app.services.knowledge.retrieval_capabilities import derive_retrieval_capabilities
 from app.services.knowledge.splitter_config import normalize_splitter_config
 from shared.knowledge_cleanup import ContentDeletionOutcome
@@ -1144,6 +1145,43 @@ class KnowledgeBaseListResponse(BaseModel):
     items: list[KnowledgeBaseResponse]
 
 
+class KnowledgeCatalogItem(BaseModel):
+    """Display fields for a catalog row."""
+
+    id: int
+    name: str
+    description: str | None
+    user_id: int
+    namespace: str
+    namespace_level: NamespaceLevel
+    namespace_display_name: str | None
+    # Deployment-specific presentation level, e.g. internal company libraries.
+    knowledge_level: str | None = None
+    organization_name: str | None = None
+    kb_type: KnowledgeBaseType
+    document_count: int
+    can_manage: bool | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeCatalogId(BaseModel):
+    id: int
+
+
+class KnowledgeCatalogResponse(BaseModel):
+    total: int | None
+    returned_count: int
+    limit: int
+    offset: int
+    has_more: bool
+    items: list[KnowledgeCatalogItem | KnowledgeCatalogId]
+    space_counts: dict[str, int]
+    organization_count: int
+    level_counts: dict[str, int] = Field(default_factory=dict)
+    has_code_knowledge_bases: bool | None = None
+
+
 # ============== Knowledge Document Schemas ==============
 # Note: SplitterConfig is imported from app.schemas.rag to use unified splitter configuration
 
@@ -1646,6 +1684,30 @@ class AllGroupedSummary(BaseModel):
     personal_count: int
     group_count: int
     organization_count: int
+
+
+class KnowledgeNavigationGroup(BaseModel):
+    group_name: str
+    group_display_name: str
+    kb_count: int | None
+
+
+class KnowledgeNavigationOrganization(BaseModel):
+    namespace: str | None
+    display_name: str | None
+    kb_count: int | None
+
+
+class KnowledgeNavigationCounts(AllGroupedSummary):
+    shared_count: int
+    has_code_knowledge_bases: bool
+
+
+class KnowledgeNavigationSummaryResponse(BaseModel):
+    kind: Literal["navigation"]
+    groups: list[KnowledgeNavigationGroup]
+    organization: KnowledgeNavigationOrganization
+    summary: KnowledgeNavigationCounts | None
 
 
 class AllGroupedKnowledgeResponse(BaseModel):

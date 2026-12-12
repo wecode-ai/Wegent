@@ -19,8 +19,24 @@ from app.schemas.admin import (
     PublicGhostResponse,
     PublicGhostUpdate,
 )
+from app.services.knowledge.public_bindings import (
+    get_public_ghost_knowledge_refs,
+    validate_public_knowledge_bindings,
+)
 
 router = APIRouter()
+
+
+def _with_validated_bindings(db: Session, ghost_json: dict) -> dict:
+    refs = validate_public_knowledge_bindings(
+        db, get_public_ghost_knowledge_refs(ghost_json)
+    )
+    if refs is None:
+        return ghost_json
+    return {
+        **ghost_json,
+        "spec": {**ghost_json["spec"], "defaultKnowledgeBaseRefs": refs},
+    }
 
 
 def _get_ghost_display_name(ghost: Kind) -> Optional[str]:
@@ -120,7 +136,7 @@ async def create_public_ghost(
         kind="Ghost",
         name=ghost_data.name,
         namespace=ghost_data.namespace,
-        json=ghost_data.ghost_json,
+        json=_with_validated_bindings(db, ghost_data.ghost_json),
         is_active=True,
     )
     db.add(new_ghost)
@@ -170,13 +186,21 @@ async def update_public_ghost(
                 detail=f"Public ghost '{ghost_data.name}' already exists in namespace '{namespace}'",
             )
 
+    ghost_json = ghost_data.ghost_json
+    if ghost_json is not None:
+        ghost_json = _with_validated_bindings(db, ghost_json)
+    elif ghost_data.is_active is True and not ghost.is_active:
+        validate_public_knowledge_bindings(
+            db, get_public_ghost_knowledge_refs(ghost.json)
+        )
+
     # Update fields
     if ghost_data.name is not None:
         ghost.name = ghost_data.name
     if ghost_data.namespace is not None:
         ghost.namespace = ghost_data.namespace
-    if ghost_data.ghost_json is not None:
-        ghost.json = ghost_data.ghost_json
+    if ghost_json is not None:
+        ghost.json = ghost_json
     if ghost_data.is_active is not None:
         ghost.is_active = ghost_data.is_active
 
