@@ -204,6 +204,7 @@ async def test_direct_mcp_failures_continue_the_real_agent_graph(
 async def test_concurrent_image_failures_preserve_successful_mcp_results() -> None:
     attempts: Counter[str] = Counter()
     retries_started = asyncio.Event()
+    release_retries = asyncio.Event()
 
     async def generate(_name, args, **_kwargs):
         image = args["prompt"]
@@ -216,6 +217,7 @@ async def test_concurrent_image_failures_preserve_successful_mcp_results() -> No
                 )
             if attempts["first"] == attempts["second"] == 2:
                 retries_started.set()
+            await release_retries.wait()
             if image == "first":
                 return CallToolResult(
                     content=[
@@ -254,26 +256,35 @@ async def test_concurrent_image_failures_preserve_successful_mcp_results() -> No
     graph = StateGraph(MessagesState).add_node("tools", node)
     graph.add_edge(START, "tools").add_edge("tools", END)
     prompts = ("first", "second", "third", "fourth")
-    result = await asyncio.wait_for(
-        graph.compile().ainvoke(
-            {
-                "messages": [
-                    AIMessage(
-                        content="",
-                        tool_calls=[
-                            {
-                                "name": tool.name,
-                                "args": {"prompt": prompt},
-                                "id": prompt,
-                            }
-                            for prompt in prompts
-                        ],
-                    )
-                ]
-            }
-        ),
-        timeout=3.0,
+    call = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": tool.name, "args": {"prompt": prompt}, "id": prompt}
+            for prompt in prompts
+        ],
     )
+
+    async def stream_result() -> MessagesState:
+        result = None
+        published = set()
+        async for event in graph.compile().astream_events(
+            {"messages": [call]}, version="v2"
+        ):
+            if event["event"] == "on_tool_end" and event["name"] == tool.name:
+                output = event["data"]["output"]
+                assert isinstance(output, ToolMessage)
+                if not release_retries.is_set():
+                    assert output.status == "success"
+                    published.add(output.tool_call_id)
+                    if published == {"third", "fourth"}:
+                        release_retries.set()
+            if event["event"] == "on_chain_end" and not event["parent_ids"]:
+                result = event["data"]["output"]
+        assert published == {"third", "fourth"}
+        assert result is not None
+        return result
+
+    result = await asyncio.wait_for(stream_result(), timeout=3.0)
     messages = result["messages"][1:]
     assert attempts == {"first": 2, "second": 2, "third": 1, "fourth": 1}
     assert [message.status for message in messages] == [
