@@ -1200,6 +1200,8 @@ export function createDesktopScenario({
       assert.ok(await hasRollout(originalRollout))
       // A delayed obsolete snapshot can still carry a higher cloud sequence.
       const beforePrune = await exportRetentionSnapshot(rpc, first.taskId, retentionThread, 2)
+      // The ordinary answer bypasses the renderer, which closes the question after loading history.
+      await control.command('waitFor', editor, { visible: true, timeoutMs: uiTimeoutMs })
       await send(SEGMENT_CONTINUE, SEGMENT_CONTINUED)
       const current = await active()
       assert.equal(current.taskId, first.taskId)
