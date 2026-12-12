@@ -32,6 +32,11 @@ const LOCAL_FIRST_QUESTION = 'Should this device keep the current order policy?'
 const REMOTE_SYSTEM_QUESTION = 'Should the remote background review keep the old policy?'
 const LOCAL_SYSTEM_QUESTION = 'Should this device keep the policy in the background?'
 const REMOTE_ANSWER = 'Keep the current policy for the remote background review.'
+const ASYNC_QUESTION_TOOL = 'request_user_input_async'
+const QUESTION_CATALOG_FIELDS = {
+  experimental_supported_tools: [ASYNC_QUESTION_TOOL],
+  deferred_message_user_tools: false,
+}
 const PENDING_TAB = '[data-testid="workspace-tab-select-pending-interactions"]'
 const PENDING_PAGE = '[data-testid="runtime-interactions-page"]'
 const INTERACTION_NOTICE = '[data-testid="runtime-interaction-notice"]'
@@ -96,35 +101,11 @@ function questionForPrompt(prompt) {
 }
 
 function selectQuestionTool(body, question) {
-  const names = wireDeclarations(body, 'responses')
-    .map(tool => tool.name)
-    .filter(Boolean)
-  const name =
-    names.find(candidate => candidate.endsWith('request_user_input_async')) ??
-    names.find(candidate => candidate.endsWith('request_user_input')) ??
-    'request_user_input_async'
-  const argumentsValue = name.endsWith('_async')
-    ? { questions: [{ title: question }] }
-    : {
-        questions: [
-          {
-            id: 'interaction_reminder_scope',
-            header: 'Policy',
-            question,
-            options: [
-              {
-                label: 'Keep current',
-                description: 'Keep the current policy for this review.',
-              },
-              {
-                label: 'Use legacy',
-                description: 'Use the legacy policy for this review.',
-              },
-            ],
-          },
-        ],
-      }
-  return selectTool(body, name, argumentsValue)
+  const declarations = wireDeclarations(body, 'responses').filter(
+    tool => tool.name === ASYNC_QUESTION_TOOL || tool.name === 'functions__' + ASYNC_QUESTION_TOOL
+  )
+  assert.equal(declarations.length, 1, 'The selected catalog must expose the native async question')
+  return selectTool(body, declarations[0].name, { questions: [{ title: question }] })
 }
 
 function interactionUrlPrefix(address) {
@@ -265,7 +246,7 @@ export function createDesktopScenario({
     localSequence += 1
     const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, uiTimeoutMs)
     const model = catalog.models.find(
-      candidate => candidate.runtime === 'codex' && candidate.is_default
+      candidate => candidate.runtime === 'codex' && candidate.local_model_id === DEFAULT_MODEL_ID
     )
     assert.ok(model, 'The local Codex model fixture is unavailable')
     const taskId = `interaction-reminder-local-${process.pid}-${localSequence}`
@@ -304,14 +285,8 @@ export function createDesktopScenario({
   return {
     requiresCloudEnvironment: true,
     remoteExecutorType: 'app',
-    cloudModelCatalogOverrides: [
-      DEFAULT_MODEL_ID,
-      CLOUD_PUBLIC_MODEL_NAME,
-      'desktop-e2e-public-upstream-model',
-    ].map(slug => ({
-      slug,
-      fields: { experimental_supported_tools: ['request_user_input_async'] },
-    })),
+    // The public model's execution ID and its Codex capability catalog are distinct.
+    cloudModelCatalogOverrides: [{ slug: 'wework-gpt-6.1-sol', fields: QUESTION_CATALOG_FIELDS }],
     setCloudEnvironment(value) {
       cloud = value
     },
@@ -323,7 +298,7 @@ export function createDesktopScenario({
         JSON.stringify([
           {
             slug: DEFAULT_MODEL_ID,
-            fields: { experimental_supported_tools: ['request_user_input_async'] },
+            fields: QUESTION_CATALOG_FIELDS,
           },
         ])
       )
@@ -345,6 +320,11 @@ export function createDesktopScenario({
       const callId = `interaction-reminder-call-${prompt}`
       const output = toolOutputText(body, callId)
       if (output !== null) {
+        assert.deepEqual(
+          JSON.parse(output),
+          { accepted: true },
+          'Codex rejected the async question'
+        )
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
         response.end(
           createSse([
