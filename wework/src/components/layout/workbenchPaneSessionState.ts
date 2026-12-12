@@ -16,20 +16,22 @@ import {
   runtimeTaskLoadAddressKey,
 } from './workbenchPaneSessionHelpers'
 
-export interface PaneSessionState {
-  codeCommentContexts: CodeCommentContext[]
-  browserAnnotationCommand: BrowserAnnotationCommand | null
-  localError: string | null
-  answeredRequestUserInputIds: ReadonlySet<string>
+export interface TranscriptPageState {
   transcriptLoadingKey: string | null
   transcriptError: unknown
-  transcriptReloadVersion: number
   transcriptHasMoreBefore: boolean
   transcriptBeforeCursor: string | null
   transcriptLoadingMoreBeforeKey: string | null
   transcriptFullContent: boolean
   loadedTranscriptRanges: LoadedTranscriptRange[]
   turnNavigation: RuntimeTurnNavigationItem[]
+}
+export interface PaneSessionState extends TranscriptPageState {
+  codeCommentContexts: CodeCommentContext[]
+  browserAnnotationCommand: BrowserAnnotationCommand | null
+  localError: string | null
+  answeredRequestUserInputIds: ReadonlySet<string>
+  transcriptReloadVersion: number
   pendingGoalState: PendingRuntimeGoalState | null
   retainedRuntimeTaskLoadTarget: RuntimeTaskLoadTarget | null
   draftMessages: WorkbenchMessage[]
@@ -39,24 +41,30 @@ export type PaneSessionStateActions = {
     value: SetStateAction<PaneSessionState[Key]>
   ) => void
 }
-export function createPaneSessionState(
-  currentRuntimeTask: RuntimeTaskAddress | null
-): PaneSessionState {
+export function emptyTranscriptPage(loadingKey: string | null): TranscriptPageState {
   return {
-    codeCommentContexts: [],
-    browserAnnotationCommand: null,
-    localError: null,
-    answeredRequestUserInputIds: (() => new Set())(),
-    transcriptLoadingKey: (() =>
-      currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null)(),
+    transcriptLoadingKey: loadingKey,
     transcriptError: null,
-    transcriptReloadVersion: 0,
     transcriptHasMoreBefore: false,
     transcriptBeforeCursor: null,
     transcriptLoadingMoreBeforeKey: null,
     transcriptFullContent: false,
     loadedTranscriptRanges: [],
     turnNavigation: [],
+  }
+}
+export function createPaneSessionState(
+  currentRuntimeTask: RuntimeTaskAddress | null
+): PaneSessionState {
+  return {
+    ...emptyTranscriptPage(
+      currentRuntimeTask ? runtimeTaskLoadAddressKey(currentRuntimeTask) : null
+    ),
+    codeCommentContexts: [],
+    browserAnnotationCommand: null,
+    localError: null,
+    answeredRequestUserInputIds: new Set(),
+    transcriptReloadVersion: 0,
     pendingGoalState: null,
     retainedRuntimeTaskLoadTarget: (() =>
       currentRuntimeTask ? runtimeTaskLoadTargetFromAddress(currentRuntimeTask) : null)(),

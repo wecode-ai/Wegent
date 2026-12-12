@@ -29,7 +29,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 底部面板   | 对话下方，可收起 | 终端等辅助会话                                                          |
 | 设置导航   | 打开设置后的左边 | 按个人、集成、编码、已归档分组选择设置页                                |
 
-左侧栏隐藏时，可用默认快捷键 `Command+B` 恢复；右侧工作区使用 `Option+Command+B`，底部面板使用 `Command+J`。这些是 macOS 默认值；其他系统及修改过的快捷键以 **设置 → 快捷键** 为准。
+在 macOS 上，默认用 `Command+B` 切换左侧栏，`Option+Command+B` 切换右侧工作区，`Command+J` 切换底部面板。其他系统及修改过的切换快捷键以 **设置 → 快捷键** 为准。要[逐层关闭标签或面板](./workbench.md#workspace-top-tabs)，macOS 用 `Command+W`，Windows 用 `Ctrl+W`。
 
 关于「跨设备历史」入口和旧版固定标签，见[使用顶部标签页](./workbench.md#workspace-top-tabs)。
 

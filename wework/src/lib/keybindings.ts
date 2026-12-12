@@ -24,6 +24,7 @@ export const INCREASE_FONT_SIZE_COMMAND = 'increaseFontSize'
 export const DECREASE_FONT_SIZE_COMMAND = 'decreaseFontSize'
 export const RESET_FONT_SIZE_COMMAND = 'resetFontSize'
 export const WEWORK_TOGGLE_WORKSPACE_PANEL_EVENT = 'wework:toggle-workspace-panel'
+export const WEWORK_CLOSE_WORKSPACE_PANEL_EVENT = 'wework:close-workspace-panel'
 export const WEWORK_STEP_FONT_SIZE_EVENT = 'wework:step-font-size'
 export const WEWORK_RESET_FONT_SIZE_EVENT = 'wework:reset-font-size'
 export const KEYBINDINGS_CHANGED_EVENT = 'wework:keybindings-changed'
@@ -232,6 +233,24 @@ export function shouldIgnoreWorkbenchShortcut(event: KeyboardEvent, command?: st
   )
     return false
   return true
+}
+
+/** Give the foreground layer first refusal before closing a top-level workspace tab. */
+export function requestWorkspaceClose(): boolean {
+  const dialog = document.activeElement?.closest(
+    'dialog[open], [role="dialog"], [role="alertdialog"]'
+  )
+  if (dialog) {
+    if (dialog instanceof HTMLDialogElement) dialog.requestClose()
+    else {
+      // Let the dialog's existing dismissal policy handle Escape, including blocked dismissal.
+      dialog.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      )
+    }
+    return true
+  }
+  return !window.dispatchEvent(new Event(WEWORK_CLOSE_WORKSPACE_PANEL_EVENT, { cancelable: true }))
 }
 
 export function dispatchOpenTerminalShortcut() {

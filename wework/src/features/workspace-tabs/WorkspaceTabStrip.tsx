@@ -22,8 +22,9 @@ import {
 } from '@/features/notifications/RuntimeInteractionsContext'
 import { openRuntimeInteractionsTab } from '@/features/notifications/runtimeInteractionsNavigation'
 import { useTranslation } from '@/hooks/useTranslation'
-import { navigationShortcutKey } from '@/lib/keybindings'
+import { navigationShortcutKey, requestWorkspaceClose } from '@/lib/keybindings'
 import { navigateTo } from '@/lib/navigation'
+import { getPlatform } from '@/lib/platform'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { cn } from '@/lib/utils'
 import {
@@ -33,7 +34,7 @@ import {
 } from '@wegent/chat-core/async-resource'
 import { ActionMenu } from '@wegent/collaboration/controls/ActionMenu'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
-import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin, Plus, X } from 'lucide-react'
 import {
@@ -383,19 +384,28 @@ export function WorkspaceTabStrip({
     [revealTabIndex, rovingTabId]
   )
 
-  useDOMEvent<KeyboardEvent>('window', 'keydown', event => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey) return
-    if (event.key.toLowerCase() === 'w' && !event.shiftKey) {
+  const platform = getPlatform()
+  useWindowEvent(
+    'keydown',
+    event => {
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey) return
+      if (navigationShortcutKey(event).toLowerCase() !== 'w') return
       event.preventDefault()
+      // xterm handles Ctrl+W on its textarea and sends a delete-word control code to the shell.
+      if (platform === 'win') event.stopPropagation()
+      if (event.repeat || (platform !== 'linux' && requestWorkspaceClose())) return
       closeTab(visibleActiveTabId)
-      return
-    }
-    if (event.key.toLowerCase() === 't' && event.shiftKey) {
+    },
+    { capture: platform === 'win' }
+  )
+
+  useWindowEvent('keydown', event => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || !event.shiftKey) return
+    if (event.key.toLowerCase() === 't') {
       event.preventDefault()
       restoreClosedTab()
       return
     }
-    if (!event.shiftKey) return
     const key = navigationShortcutKey(event)
     let tab: WorkspaceTab | undefined
     if (key === '[' || key === ']') {

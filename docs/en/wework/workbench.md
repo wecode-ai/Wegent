@@ -37,6 +37,12 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
+Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
+
+With the right workspace hidden and the bottom terminal open, the shortcut ends the active terminal session just like clicking **×** on its tab. Other terminals keep running. Closing the last terminal hides the bottom panel. With both panels hidden, the shortcut closes the current top-level tab if it is unpinned. To close a top-level tab directly, click its **×**.
+
+On Linux, `Ctrl+W` closes the active unpinned top-level tab without first dismissing a dialog or closing a workspace panel.
+
 The Tasks sidebar no longer includes Cross-device history. Updating Wework also removes any pinned Cross-device history tab from the top tab bar.
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
@@ -297,7 +303,7 @@ Codex file citations appear as clickable filenames for presentations, spreadshee
 
 Citation paths preserve literal filenames, including Unicode, spaces, percent signs, and other special characters. Code examples, user messages, and escaped citation syntax remain literal. Follow-up suggestions display their title; their copy action copies the complete prompt for a subsequent message.
 
-Press `Command+J` to open or close the bottom workspace panel. Opening the panel does not create a new terminal automatically. Existing terminals are preserved per task and restored when you return to that task.
+Press `⌘J` on macOS or `Ctrl+J` on Windows to show or hide the bottom panel. Hiding the panel keeps terminal sessions and their commands running. To end a session, click **×** on its terminal tab.
 
 Select **+** in the bottom tab bar to choose **Terminal**, **IDE**, or **Desktop**, depending on the active device's capabilities. Terminal starts in the active project or the task's Git worktree. IDE opens in the system default browser. When available, Desktop opens in Wework's built-in browser.
 

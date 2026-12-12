@@ -215,10 +215,36 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
+    // Start Codex even without seeded models. Startup RPCs can defer the cache
+    // update, so observe the workbench's own synchronization before sending.
+    const deadline = Date.now() + workbenchReadyTimeoutMs
+    const remaining = () => {
+      const timeoutMs = deadline - Date.now()
+      assert.ok(timeoutMs > 0, 'The default runtime plugin exceeded its readiness budget')
+      return timeoutMs
+    }
+    await control.command('ensureLocalModelCatalogReady', 'body', {
+      timeoutMs: remaining(),
+    })
+    await storyUntil(
+      async () =>
+        JSON.parse(
+          await control.command('getBundledPluginUpdates', 'body', { timeoutMs: remaining() })
+        ),
+      ({ marketplace, states }) => {
+        if (!marketplace) return false
+        assert.ok(marketplace.defaultPluginNames?.includes('wework-runtime'))
+        const runtime = states['wework-runtime']
+        assert.notEqual(runtime?.status, 'failed', runtime?.error)
+        return runtime?.status === 'ready'
+      },
+      remaining(),
+      'The default runtime plugin must be ready'
+    )
     const result = JSON.parse(
       await control.command('ensureBundledPluginUpdated', 'body', {
         value: 'wework-runtime',
-        timeoutMs: workbenchReadyTimeoutMs,
+        timeoutMs: remaining(),
       })
     )
     assert.equal(result.state?.status, 'ready', 'The default runtime plugin must be ready')
@@ -1120,7 +1146,8 @@ export function createDesktopScenario({
           async () => {
             const task = await readTask()
             // The task API omits the observations used by the retention scheduler.
-            const persisted = task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
+            const persisted =
+              task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
             const observed = persisted?.runtime_handle?.conversationRolloutObservation
             return { task, observedThreadId: observed?.threadId }
           },

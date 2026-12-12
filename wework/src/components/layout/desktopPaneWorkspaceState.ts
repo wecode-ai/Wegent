@@ -97,6 +97,40 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
       update('rightPanelView', value),
     setRightPanelTabs: (value: SetStateAction<DesktopPaneWorkspaceSnapshot['rightPanelTabs']>) =>
       update('rightPanelTabs', value),
+    removeRightPanelTab(
+      tab: RightWorkspacePanelTab,
+      isAvailable: (tab: RightWorkspacePanelTab) => boolean
+    ) {
+      if (!alive) return
+      const active = snapshot.rightPanelView
+      // A download prompt can outlive the selected tab or either neighbor. Capture
+      // the visible neighbors in the existing removal pass over the live tabs.
+      let removed = false
+      let left: RightWorkspacePanelTab | undefined
+      let next = active !== 'launcher' && active !== tab && isAvailable(active) ? active : undefined
+      const rightPanelTabs = snapshot.rightPanelTabs.filter(candidate => {
+        if (candidate === tab) {
+          removed = true
+          return false
+        }
+        if (!next && isAvailable(candidate)) {
+          if (removed) next = candidate
+          else left = candidate
+        }
+        return true
+      })
+      if (!removed && active !== tab) return
+      const remaining = next ?? left
+      snapshot = {
+        ...snapshot,
+        rightPanelTabs,
+        rightPanelView: remaining ? (active === tab ? remaining : active) : 'launcher',
+        rightPanelOpen: Boolean(remaining) && snapshot.rightPanelOpen,
+        rightPanelExpanded: Boolean(remaining) && snapshot.rightPanelExpanded,
+      }
+      publish()
+      return snapshot
+    },
     setSelectedAssistantPlan: (
       value: SetStateAction<DesktopPaneWorkspaceSnapshot['selectedAssistantPlan']>
     ) => update('selectedAssistantPlan', value),

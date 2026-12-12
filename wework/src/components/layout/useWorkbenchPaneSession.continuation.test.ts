@@ -37,6 +37,7 @@ import {
   pendingRequestUserInputResponses,
 } from './requestUserInputOverlay'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
+import { createWorkbenchPaneSessionSource } from './workbenchPaneSessionSource'
 
 const mocks = vi.hoisted(() => ({
   context: {} as Record<string, unknown>,
@@ -393,6 +394,43 @@ test('retains the pane snapshot for a notification whose visible state is unchan
 
   act(() => notifyRuntimeConversation(runtimeConversationKey(address)))
   expect(result.current).toBe(paused)
+})
+
+test('publishes a loaded transcript with its cursor and range in one snapshot', async () => {
+  const external = {
+    currentRuntimeTask: address,
+    inputScopeKey: scopeKey,
+    lifecycleStore,
+    workbench: mocks.context,
+    draftEditVersions: new Map(),
+    attachmentState: { attachments: [], uploadingFiles: new Map(), errors: new Map() },
+    presentationActive: true,
+    debugSnapshotEnabled: false,
+  } as unknown as Parameters<typeof createWorkbenchPaneSessionSource>[0]
+  mocks.context.loadRuntimeTranscriptForPane = async () => ({
+    messages: [],
+    turns: [],
+    beforeCursor: 'older',
+    rangeStart: 20,
+    rangeEnd: 20,
+  })
+  const source = createWorkbenchPaneSessionSource(external, true)
+  const pages: ReturnType<typeof source.getSnapshot>[] = []
+  const unsubscribe = source.subscribe(external, () => {
+    const page = source.getSnapshot()
+    if (page.transcriptHasMoreBefore) pages.push(page)
+  })
+  try {
+    await waitFor(() => expect(source.getSnapshot().transcriptLoading).toBe(false))
+    expect(pages).toHaveLength(1)
+    expect(pages[0]).toMatchObject({
+      transcriptLoading: false,
+      transcriptBeforeCursor: 'older',
+      loadedTranscriptRanges: [{ start: 20, end: 20 }],
+    })
+  } finally {
+    unsubscribe()
+  }
 })
 
 test('publishes live text to the transcript without replacing the pane snapshot', async () => {
