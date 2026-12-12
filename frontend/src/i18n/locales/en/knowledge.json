@@ -17,7 +17,23 @@
   "documents_count": "{{count}} documents",
   "picker": {
     "selectContent": "Select content",
+    "selectDefaultKnowledgeBases": "Select default knowledge bases",
+    "allLevels": "All levels",
+    "levelLabel": "Level",
+    "defaultKnowledgeBaseCount_one": "{{count}} selected",
+    "defaultKnowledgeBaseCount_other": "{{count}} selected",
+    "searchDocuments": "Search documents in this library",
+    "alreadySelected": "Selected",
+    "invalidBinding": "Unavailable in this scope",
+    "removeBinding": "Remove {{name}}",
+    "resolveBinding": "Remove the unavailable knowledge bases or change the publication scope.",
     "selectedCount": "{{count}} selected",
+    "selectedLibraries_one": "{{count}} whole library",
+    "selectedLibraries_other": "{{count}} whole libraries",
+    "selectedFolders_one": "{{count}} folder",
+    "selectedFolders_other": "{{count}} folders",
+    "selectedDocuments_one": "{{count}} document",
+    "selectedDocuments_other": "{{count}} documents",
     "columns": {
       "sources": "Primary Group",
       "knowledgeBases": "Secondary Group"
@@ -244,6 +260,7 @@
       "categoryFilter": {
         "label": "Knowledge base category",
         "all": "All",
+        "allTypes": "All types",
         "document": "Document",
         "code": "Code",
         "emptyDocument": "No document knowledge bases",
