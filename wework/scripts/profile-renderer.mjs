@@ -1842,6 +1842,12 @@ export function createDesktopScenario({
           await command('Performance.enable', { timeDomain: 'timeTicks' })
           performanceMetricsEnabled = true
         }
+        // Reclaim detached warmup documents and JS heap before measuring idle CPU so V8's
+        // delayed MemoryReducer major GC does not attribute warmup cleanup to idleCpuPercent.
+        await command('HeapProfiler.collectGarbage')
+        await evaluate(
+          'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+        )
         const executorPid = await currentExecutorPid(control)
         assert.ok(executorPid, 'The isolated executor did not report its PID')
         sampleCpu = () => cpuSnapshot(pids, executorPid)
