@@ -2125,10 +2125,10 @@ async fn fork_resolves_the_requested_turn_even_when_the_source_is_running() {
         }
 
         let response = handler
-            .fork_task_at_turn(json!({
-                "taskId": "task-1",
-                "lastTurnId": "missing-turn",
-            }))
+            .fork_task_at_turn(
+                json!({"taskId": "task-1", "lastTurnId": "missing-turn"}),
+                false,
+            )
             .await
             .expect("running task fork should continue to turn resolution");
 
@@ -3943,14 +3943,16 @@ fn transcript_sync_rekeys_the_local_task_when_a_conflicting_turn_forks() {
     });
     handler.upsert_local_task(link);
 
+    let acknowledgement = json!({
+        "taskId": "parent-transcript",
+        "transcriptId": "fork-transcript",
+        "parentTranscriptId": "parent-transcript",
+        "nativeThreadId": "local-thread",
+        "sequence": 1,
+        "rolloutEnd": 240,
+    });
     let result = handler
-        .acknowledge_transcript_turn(json!({
-            "taskId": "parent-transcript",
-            "transcriptId": "fork-transcript",
-            "parentTranscriptId": "parent-transcript",
-            "sequence": 1,
-            "rolloutEnd": 240,
-        }))
+        .acknowledge_transcript_turn(acknowledgement.clone())
         .expect("fork acknowledgement should move the local task");
 
     assert_eq!(result["taskId"], "fork-transcript");
@@ -3972,6 +3974,38 @@ fn transcript_sync_rekeys_the_local_task_when_a_conflicting_turn_forks() {
         branch.runtime_handle["cloudTranscript"]["requiresSnapshot"],
         false
     );
+
+    // The caller can retry after the index was replaced but the reply or
+    // directory-sync confirmation was lost. The source now exists only as
+    // persisted rekey provenance on the destination.
+    handler.store = RuntimeWorkStore::new(index_path.clone());
+    let (event_tx, mut events) = tokio::sync::broadcast::channel(8);
+    handler.event_tx = Some(event_tx);
+    let mut wrong_identity = acknowledgement.clone();
+    wrong_identity["nativeThreadId"] = json!("different-native-thread");
+    assert_eq!(
+        handler.acknowledge_transcript_turn(wrong_identity).unwrap()["reason"],
+        "task_missing"
+    );
+    assert!(events.try_recv().is_err());
+    assert_eq!(
+        handler
+            .acknowledge_transcript_turn(acknowledgement)
+            .unwrap(),
+        result
+    );
+    assert_eq!(
+        events.try_recv().unwrap()["payload"]["taskId"],
+        "parent-transcript"
+    );
+    assert_eq!(
+        events.try_recv().unwrap()["payload"]["taskId"],
+        "fork-transcript"
+    );
+    let _ = fs::remove_file(index_path.with_file_name(format!(
+        "{}.writer.lock",
+        index_path.file_name().unwrap().to_string_lossy()
+    )));
     let _ = fs::remove_file(index_path);
 }
 
@@ -6184,7 +6218,7 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
         .commit_native_restore(task("replacement"), Some(&original))
         .unwrap();
     assert_eq!(restored.thread_id.as_deref(), Some("replacement"));
-    assert!(store.finish_archived_task_deletion(&original).is_none());
+    assert!(store.finish_archived_task_deletion(&original).is_err());
     assert!(store
         .commit_native_restore(task("stale"), Some(&original))
         .is_err());
@@ -6192,7 +6226,7 @@ fn native_restore_commit_checks_revision_scope_and_delete_marker() {
     assert!(store
         .commit_native_restore(task("deleted"), Some(&restored))
         .is_err());
-    assert!(store.finish_archived_task_deletion(&restored).is_some());
+    store.finish_archived_task_deletion(&restored).unwrap();
     assert!(store
         .commit_native_restore(task("recreated"), None)
         .is_err());

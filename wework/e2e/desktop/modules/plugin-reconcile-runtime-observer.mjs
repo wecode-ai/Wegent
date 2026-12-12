@@ -78,6 +78,8 @@ export function observeReconcileRuntime(path) {
   const sequences = new Map()
   const phases = new Map()
   const connections = new Map()
+  let registrationCheckpoint = null
+  let latestRegistration = null
   const reader = incrementalLog(path, line => {
     const marker = 'plugin_reconcile_diagnostic '
     const start = line.indexOf(marker)
@@ -90,7 +92,10 @@ export function observeReconcileRuntime(path) {
       return
     const event = JSON.parse(line.slice(start + marker.length))
     assert.ok(Number.isSafeInteger(event.at_ms) && Number.isSafeInteger(event.elapsed_ms))
-    const connection = connections.get(event.connection_id) ?? { schedules: [] }
+    const connection = connections.get(event.connection_id) ?? {
+      schedules: [],
+      observedAt: connections.size,
+    }
     connections.set(event.connection_id, connection)
     if (event.event === 'schedule') {
       if (schedules.has(event.schedule_id)) return
@@ -130,6 +135,14 @@ export function observeReconcileRuntime(path) {
       if (connection.workerId === event.worker_id) connection.workerId = null
     } else if (event.event === 'sequence_started') {
       const sequence = sequences.get(event.sequence_id) ?? { phases: new Map() }
+      if (
+        !sequence.started &&
+        registrationCheckpoint !== null &&
+        connection.observedAt >= registrationCheckpoint &&
+        event.trigger === 'registration'
+      ) {
+        latestRegistration = sequence
+      }
       sequence.started = event
       sequences.set(event.sequence_id, sequence)
       if (event.elapsed_ms >= (connection.sequenceStartedElapsed ?? -1)) {
@@ -157,6 +170,13 @@ export function observeReconcileRuntime(path) {
     sequences,
     phases,
     connections,
+    markRegistrationCheckpoint() {
+      registrationCheckpoint = connections.size
+      latestRegistration = null
+    },
+    get latestRegistration() {
+      return latestRegistration
+    },
     forRegistration(registration) {
       return [...schedules.values()].find(
         value =>

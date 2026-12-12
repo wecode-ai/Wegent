@@ -247,7 +247,7 @@ async function emitRuntimeRequest<T>(
           return;
         }
         if (ack.ok === false || ack.error) {
-          const receipt = readRejectedTaskReceipt(method, ack);
+          const receipt = readRejectedTaskReceipt(method, params, ack);
           if (receipt) {
             resolve(receipt as T);
             return;
@@ -371,14 +371,21 @@ function resolveRelayTimeoutSeconds(
 
 function readRejectedTaskReceipt(
   method: string,
+  params: Record<string, unknown>,
   ack: RuntimeIpcAck<unknown>,
 ): object | undefined {
   if (ack.ok !== false || !ack.error) return undefined;
   const { code, message, details } = ack.error;
+  const turnFork =
+    method === "runtime.tasks.fork_at_turn" ||
+    method === "runtime.tasks.fork_at_turn_keyed" ||
+    method === "runtime.tasks.replay_fork_at_turn";
   const receipt =
     method === "runtime.tasks.guidance" && code === "no_active_turn"
       ? details?.guidanceReceipt
-      : method === "runtime.tasks.rollback" || method === "runtime.tasks.compact"
+      : method === "runtime.tasks.rollback" ||
+          method === "runtime.tasks.compact" ||
+          turnFork
         ? details?.taskReceipt
         : undefined;
   if (
@@ -398,7 +405,38 @@ function readRejectedTaskReceipt(
   ) {
     return undefined;
   }
-  return receipt;
+  if (!turnFork) return receipt;
+  const requestedId = params.forkOperationId;
+  const receiptId =
+    "forkOperationId" in receipt ? receipt.forkOperationId : undefined;
+  const requestedUuid = normalizedForkUuid(requestedId);
+  if (!requestedUuid || requestedUuid !== normalizedForkUuid(receiptId)) {
+    return undefined;
+  }
+  return receiptId === requestedId
+    ? receipt
+    : { ...receipt, forkOperationId: requestedId };
+}
+
+// Accept the same UUID spellings as the executor, which sends hyphenated lowercase IDs.
+function normalizedForkUuid(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  if (value.length === 32 && /^[0-9a-f]{32}$/i.test(value)) {
+    return value.toLowerCase();
+  }
+  const id =
+    value.length === 38 && value.startsWith("{") && value.endsWith("}")
+      ? value.slice(1, -1)
+      : value.length === 45 && value.startsWith("urn:uuid:")
+        ? value.slice(9)
+        : value;
+  if (
+    id.length === 36 &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)
+  ) {
+    return id.replaceAll("-", "").toLowerCase();
+  }
+  return undefined;
 }
 
 function formatRuntimeIpcError(ack: RuntimeIpcAck<unknown>): string {

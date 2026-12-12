@@ -3,7 +3,7 @@ import type { ScrollableMessageArea } from '@/components/chat/ScrollableMessageA
 import type { TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
-import { formatOperationError } from '@/lib/operation-error'
+import type { RuntimeTaskForkRequest } from '@/types/api'
 import { runtimeTaskForkModelOptions } from './desktopWorkbenchMainHelpers'
 import type { DesktopWorkbenchPaneRenderModel } from './desktopWorkbenchPaneChrome'
 import { runtimeTaskLoadAddressKey } from './workbenchPaneSessionHelpers'
@@ -35,7 +35,8 @@ function bindFileChangesAction<TResult>(
 export function useDesktopConversationMessageActions(
   model: DesktopWorkbenchPaneRenderModel,
   issueShareRef: RefObject<TaskIssueShareHandle | null>,
-  selectionSharingMounted: boolean
+  selectionSharingMounted: boolean,
+  forkTurn: (request: RuntimeTaskForkRequest, replyPreview?: string) => Promise<void>
 ): MessageActions {
   const {
     currentRuntimeTask,
@@ -52,10 +53,8 @@ export function useDesktopConversationMessageActions(
     openReviewFromDiffLoader,
     pendingModelRetryRef,
     setModelSelectorOpenSignal,
-    forkCurrentRuntimeTask,
-    t,
   } = model
-  const { scopeKey, transcript, retryFailedMessage, clearError, setError } = model.paneSession
+  const { scopeKey, transcript, retryFailedMessage, clearError } = model.paneSession
   const { getSelectedModel, getSelectedModelOptions, selectedModel, selectedModelOptions } =
     model.paneModelChat
   const runtimeTaskTitle = model.runtimeTaskSummary?.title
@@ -122,23 +121,21 @@ export function useDesktopConversationMessageActions(
     const workspacePath = currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
     if (!currentRuntimeTask || !message.turnId || !workspacePath) return
     clearError()
-    try {
-      await forkCurrentRuntimeTask(
-        { deviceId: currentRuntimeTask.deviceId, workspacePath },
-        {
-          source: currentRuntimeConversationSource ?? currentRuntimeTask,
-          lastTurnId: message.turnId,
-          ...runtimeTaskForkModelOptions({
-            getSelectedModel,
-            getSelectedModelOptions,
-            selectedModel,
-            selectedModelOptions,
-          }),
-        }
-      )
-    } catch (error) {
-      setError(formatOperationError(error, t('workbench.task_fork_failed')))
-    }
+    const replyPreview = message.content.slice(0, 120).replace(/\s+/g, ' ').trim()
+    await forkTurn(
+      {
+        target: { deviceId: currentRuntimeTask.deviceId, workspacePath },
+        source: currentRuntimeConversationSource ?? currentRuntimeTask,
+        lastTurnId: message.turnId,
+        ...runtimeTaskForkModelOptions({
+          getSelectedModel,
+          getSelectedModelOptions,
+          selectedModel,
+          selectedModelOptions,
+        }),
+      },
+      replyPreview && message.content.length > 120 ? `${replyPreview}…` : replyPreview
+    )
   }, owner)
   const shareSelection = useStableEvent<
     Parameters<NonNullable<MessageActions['onShareSelectionAsIssue']>>,

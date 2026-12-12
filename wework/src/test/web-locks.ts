@@ -9,6 +9,7 @@ export function createTestWebLocks(): LockManager {
     ) {
       const options = typeof optionsOrCallback === 'function' ? {} : optionsOrCallback
       const granted = typeof optionsOrCallback === 'function' ? optionsOrCallback : callback!
+      if (options.ifAvailable && tails.has(name)) return Promise.resolve().then(() => granted(null))
       const previous = tails.get(name) ?? Promise.resolve()
       let release!: () => void
       const held = new Promise<void>(resolve => (release = resolve))

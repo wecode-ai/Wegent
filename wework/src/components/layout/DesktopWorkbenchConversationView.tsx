@@ -45,13 +45,16 @@ import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskI
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
 import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
+import { useRuntimeTaskTurnFork } from './useRuntimeTaskTurnFork'
 import { useDesktopConversationMessageActions } from './useDesktopConversationMessageActions'
+import { formatOperationError } from '@/lib/operation-error'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
 import type { RuntimeTaskAddress } from '@/types/api'
 
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
+import { useRuntimeTaskOwnerKey } from '@/features/workbench/useRuntimeTaskOwnerKey'
 import type { RequestUserInputPayload } from '@wegent/chat-core/runtime'
 
 const PendingInteractionView = memo(function PendingInteractionView({
@@ -258,6 +261,14 @@ function DesktopWorkbenchConversationSurface({
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
+  const forkOwnerKey = useRuntimeTaskOwnerKey(currentRuntimeTask, devices)
+  const { forkTurn, forkRecoveryDialog, forkRecoveryNotice } = useRuntimeTaskTurnFork({
+    scopeKey: forkOwnerKey ?? paneSession.scopeKey,
+    enabled: paneActive && paneVisible && workbenchVisible && !issueExecutionReadOnly,
+    forkCurrentRuntimeTask: model.forkCurrentRuntimeTask,
+    onError: error =>
+      paneSession.setError(formatOperationError(error, t('workbench.task_fork_failed'))),
+  })
   const sequenceTask =
     currentRuntimeTask &&
     !currentRuntimeTask.projectSession &&
@@ -331,7 +342,8 @@ function DesktopWorkbenchConversationSurface({
   const messageActions = useDesktopConversationMessageActions(
     model,
     issueShareRef,
-    selectionSharingMounted
+    selectionSharingMounted,
+    forkTurn
   )
   const parallelComposer = useWorkbenchParallelModels({
     enabled:
@@ -378,6 +390,8 @@ function DesktopWorkbenchConversationSurface({
       frameClassName={cn('relative flex h-full min-w-0 flex-1', 'transition-none')}
     >
       <>
+        {forkRecoveryDialog}
+        {forkRecoveryNotice}
         {pendingRequestUserInput && (
           <PendingInteractionView
             deviceId={currentRuntimeTask?.deviceId}

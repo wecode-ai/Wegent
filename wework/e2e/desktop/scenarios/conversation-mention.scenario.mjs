@@ -28,7 +28,9 @@ const SOURCE_PROMPT = 'WEWORK_CONVERSATION_REFERENCE_SOURCE: remember the launch
 const SOURCE_COMPLETION = 'SOURCE_CONVERSATION_COMPLETE: the launch code is ORBIT-42.'
 const TARGET_COMPLETION = 'REFERENCED_CONVERSATION_CONTEXT_RECEIVED'
 const CLOUD_ISSUE_TITLE = 'Conversation mention Issue fixture'
-const CLOUD_ISSUE_PANEL = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"][aria-hidden="false"] [data-testid="work-item-context-panel"]`
+const CLOUD_BOUND_ISSUE_TITLE = 'Task-bound Issue fixture'
+const RIGHT_PANEL = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="right-workspace-panel-shell"]`
+const CLOUD_ISSUE_PANEL = `${RIGHT_PANEL}[aria-hidden="false"] [data-testid="work-item-context-panel"]`
 
 function cloudIssueHref({ project, issue }) {
   return `cloud://projects/${encodeURIComponent(project.id)}/todos/${encodeURIComponent(issue.id)}`
@@ -55,6 +57,41 @@ async function verifyCloudIssueLinks(control, href, taskTabTestId, timeoutMs) {
     )
     await control.command('waitFor', CLOUD_ISSUE_PANEL, { visible: false, timeoutMs })
   }
+}
+
+async function associateTaskWithIssue(control, { project, boundIssue }, timeoutMs) {
+  const picker = `${ACTIVE_WORKBENCH_SELECTOR} :is([data-testid="work-item-change-board"], [data-testid="project-space-context-pill"][aria-haspopup="dialog"])`
+  const option = `[data-testid="work-item-context-menu"] [data-project-space-key=${JSON.stringify(`backend:${project.id}`)}]`
+  const target = `[data-testid="task-board-association-item-${boundIssue.id}"]`
+  const confirm = '[data-testid="task-board-move-confirm"]'
+  const boundContext = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="project-space-context-pill"][title^=${JSON.stringify(boundIssue.title)}]`
+  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await control.command('clickWhenEnabled', option, { timeoutMs })
+  await control.command('clickWhenEnabled', target, { timeoutMs })
+  await control.command('waitFor', `${confirm}, ${boundContext}`, { visible: true, timeoutMs })
+  if (Number(await control.command('getElementCount', confirm, { visible: true }))) {
+    await control.command('clickWhenEnabled', confirm, { timeoutMs })
+  }
+  await control.command('waitFor', boundContext, { visible: true, timeoutMs })
+  await control.command('waitFor', '[data-testid="task-board-association-dialog"]', {
+    visible: false,
+    timeoutMs,
+  })
+}
+
+async function verifyReferenceToBoundIssueToggle(control, href, boundTitle, timeoutMs) {
+  const details = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="work-item-open-details"]`
+  const link = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="assistant-markdown-link"][href="${href}"]`
+  await control.command('clickWhenEnabled', link, { timeoutMs })
+  await control.command('waitFor', CLOUD_ISSUE_PANEL, { text: CLOUD_ISSUE_TITLE, timeoutMs })
+  await control.command('clickWhenEnabled', `${details}[aria-expanded="false"]`, { timeoutMs })
+  await control.command('waitFor', CLOUD_ISSUE_PANEL, { text: boundTitle, timeoutMs })
+  await control.command('clickWhenEnabled', `${details}[aria-expanded="true"]`, { timeoutMs })
+  await control.command('waitFor', `${RIGHT_PANEL}[data-panel-present="false"]`, { timeoutMs })
+  await control.command('waitFor', `${details}[aria-expanded="false"]`, {
+    visible: true,
+    timeoutMs,
+  })
 }
 
 const LARGE_SOURCE_PROMPT =
@@ -292,7 +329,12 @@ export function createDesktopScenario({
       const issue = await requestCloud(`/api/v1/cloud-projects/${project.id}/loop-items`, 'POST', {
         title: CLOUD_ISSUE_TITLE,
       })
-      issueFixture = { workspace, project, issue }
+      const boundIssue = await requestCloud(
+        `/api/v1/cloud-projects/${project.id}/loop-items`,
+        'POST',
+        { title: CLOUD_BOUND_ISSUE_TITLE }
+      )
+      issueFixture = { workspace, project, issue, boundIssue }
     },
 
     async handleHttp(request, response, url) {
@@ -540,6 +582,22 @@ export function createDesktopScenario({
           cloudIssueHref(issueFixture),
           targetTaskTabTestId,
           Math.min(uiTimeoutMs, 15_000)
+        )
+        await associateTaskWithIssue(control, issueFixture, uiTimeoutMs)
+        const bindings = await requestCloud(
+          `/api/v1/loop-items/${issueFixture.boundIssue.id}/tasks`
+        )
+        const targetTaskId = targetTaskUrl.searchParams.get('taskId')
+        assert.ok(targetTaskId, 'The target conversation must have a Runtime task ID')
+        assert.ok(
+          bindings.some(binding => binding.task_id === targetTaskId),
+          'The target conversation must be bound to the second Issue'
+        )
+        await verifyReferenceToBoundIssueToggle(
+          control,
+          cloudIssueHref(issueFixture),
+          issueFixture.boundIssue.title,
+          uiTimeoutMs
         )
         await verifyComposerIssueReference(control, issueReference, targetTaskRoute, {
           issueFixture,

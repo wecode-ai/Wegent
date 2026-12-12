@@ -12,6 +12,7 @@ const reasonByCode = new Map([
   ['device_disconnected', 'device'],
   ['executor_disconnected', 'device'],
   ['protocol_mismatch', 'update'],
+  ['fork_replay_unsupported', 'fork_replay_unsupported'],
   ['runtime_rpc_timeout', 'timeout'],
   ['RUNNER_MODEL_UNAVAILABLE', 'model'],
   ['missing_request_user_input', 'question_expired'],

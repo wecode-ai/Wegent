@@ -10,6 +10,7 @@ const MODEL_RUNTIME_METHODS = new Set([
   'runtime.tasks.rollback',
   'runtime.tasks.interrupt_and_send',
   'runtime.tasks.fork_at_turn',
+  'runtime.tasks.fork_at_turn_keyed',
   'runtime.tasks.compact',
   'runtime.tasks.supervisor.set',
   'runtime.models.sync_creation_profiles',

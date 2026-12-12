@@ -285,8 +285,10 @@ mod tests {
         assert!(!was_deleted(&reopened, 7, "desktop", "root", "other", 1));
 
         role.status = "active".into();
-        reopened.try_upsert_task(role.clone()).unwrap();
+        reopened.try_admit_task(role.clone()).unwrap();
         assert!(!was_deleted(&reopened, 7, "desktop", "root", "parent", 1));
+        let restored = RuntimeWorkStore::new(path.clone());
+        assert!(!was_deleted(&restored, 7, "desktop", "root", "parent", 1));
         role.status = "archived".into();
         reopened.mark_deleted_archived_link(&role).unwrap();
         reopened.unmark_deleted_archived_link(&role).unwrap();
@@ -336,6 +338,7 @@ mod tests {
         assert_eq!(ids(&reopened, 7, "desktop", "new-root", "moved"), ["child"]);
         reopened
             .rekey_task_when("child", "renamed", |_| true, |_| {})
+            .unwrap()
             .unwrap();
         assert_eq!(ids(&store, 7, "desktop", "new-root", "moved"), ["renamed"]);
         reopened.upsert_task(child("renamed", 9, "desktop", "root", "parent"));

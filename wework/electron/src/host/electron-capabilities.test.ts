@@ -34,10 +34,10 @@ import {
   type ElectronE2EHost,
 } from './electron-capabilities.js'
 import { cpuLoadRatioBetween } from './system-cpu.js'
-import { HOST_CAPABILITIES } from './capability-router.js'
+import { HOST_CAPABILITIES, HostCapabilityRouter as CapabilityRouter } from './capability-router.js'
 import type { AppUpdateService } from './app-update-service.js'
 import type { FeedbackBundleManager } from './feedback-bundle-manager.js'
-import type { RendererStorageStore } from './renderer-storage-store.js'
+import { RendererStorageStore } from './renderer-storage-store.js'
 import { OpenAiCatalogStore } from './openai-catalog-store.js'
 
 const electronMocks = vi.hoisted(() => ({
@@ -1253,6 +1253,59 @@ describe('registerRendererStorageCapabilities', () => {
         { principal: 'test' }
       )
     ).rejects.toThrow('clear is invalid')
+  })
+
+  test('grants the actual core renderer access to pending fork records', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wework-fork-router-'))
+    const rendererStorage = new RendererStorageStore(root)
+    try {
+      const router = new CapabilityRouter()
+      router.grant(WEWORK_APP_PRINCIPAL, coreGrantedCapabilities())
+      registerRendererStorageCapabilities(router, rendererStorage)
+      const key = 'a'.repeat(64)
+      const invoke = router.invoke.bind(router, WEWORK_APP_PRINCIPAL)
+      expect(await invoke('rendererStorage.readPendingForkOperation', { key })).toBeNull()
+      await invoke('rendererStorage.writePendingForkOperation', {
+        key,
+        expected: null,
+        raw: 'pending',
+        preserveDamaged: false,
+      })
+      const record = await invoke('rendererStorage.readPendingForkOperation', { key })
+      expect(record).toMatchObject({ raw: 'pending', revision: expect.any(String) })
+      const owner = 'b'.repeat(64)
+      expect(await invoke('rendererStorage.listForkAcknowledgements', { owner })).toEqual([])
+      await invoke('rendererStorage.writePendingForkOperation', {
+        key,
+        acknowledgementOwner: owner,
+        expected: null,
+        raw: 'ack',
+        preserveDamaged: false,
+      })
+      expect(await invoke('rendererStorage.listForkAcknowledgements', { owner })).toEqual([key])
+      expect(
+        await invoke('rendererStorage.listForkAcknowledgements', { owner: 'c'.repeat(64) })
+      ).toEqual([])
+      expect(
+        await invoke('rendererStorage.readPendingForkOperation', {
+          key,
+          acknowledgementOwner: owner,
+        })
+      ).toMatchObject({ raw: 'ack' })
+      expect(await invoke('rendererStorage.readPendingForkOperation', { key })).toEqual(record)
+      await expect(
+        router.invoke('third-party', 'rendererStorage.readPendingForkOperation', { key })
+      ).rejects.toMatchObject({ code: 'capability_denied' })
+      await expect(
+        router.invoke('third-party', 'rendererStorage.listForkAcknowledgements', { owner })
+      ).rejects.toMatchObject({ code: 'capability_denied' })
+      await expect(
+        invoke('rendererStorage.listForkAcknowledgements', { owner: '../x' })
+      ).rejects.toThrow('Invalid fork acknowledgement owner')
+    } finally {
+      await rendererStorage.close()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 })
 

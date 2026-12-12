@@ -1120,9 +1120,12 @@ export class RuntimeTaskLifecycleStore {
     this.persistDeferredCompletionKeys()
     const persistedAt = measure ? performance.now() : 0
     const migratedListeners = this.reindexTaskListeners()
+    const reindexedAt = measure ? performance.now() : 0
     this.listeners.forEach(listener => listener())
+    const listenersNotifiedAt = measure ? performance.now() : 0
     if (changedKeys.size)
       this.taskChangesListeners.forEach(listener => listener(changedKeys, previousTasks, tasks))
+    const changesNotifiedAt = measure ? performance.now() : 0
     for (const key of changedKeys) {
       this.taskListeners.get(key)?.forEach(entry => entry.notify())
     }
@@ -1131,14 +1134,19 @@ export class RuntimeTaskLifecycleStore {
         entry.notify()
     }
     if (measure) {
-      const durationMs = performance.now() - startedAt
+      const finishedAt = performance.now()
+      const durationMs = finishedAt - startedAt
       if (durationMs >= 16) {
         logRuntimeTaskCreateStage('runtime-slow-lifecycle-publication', {
           startedAt,
           durationMs,
           projectionMs: projectedAt - startedAt,
           persistenceMs: persistedAt - projectedAt,
-          notificationMs: durationMs - (persistedAt - startedAt),
+          notificationMs: finishedAt - persistedAt,
+          reindexListenersMs: reindexedAt - persistedAt,
+          listenersMs: listenersNotifiedAt - reindexedAt,
+          taskChangesListenersMs: changesNotifiedAt - listenersNotifiedAt,
+          scopedTaskListenersMs: finishedAt - changesNotifiedAt,
           taskCount: tasks.size,
           changedTaskCount: changedKeys.size,
         })

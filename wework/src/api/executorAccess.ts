@@ -202,6 +202,18 @@ export interface ExecutorRuntimeClient {
     beforeDispatch?: () => Promise<void>
   ) => Promise<RuntimeTaskCreateResponse>
   forkRuntimeTask: (data: RuntimeTaskForkRequest) => Promise<RuntimeTaskForkResponse>
+  resolveRuntimeTaskForkTransport?: (deviceId: string) => Promise<RuntimeTaskForkTransport>
+}
+
+/** A fork sender bound to the route that will also handle replay and acknowledgement. */
+export interface RuntimeTaskForkTransport {
+  forkRuntimeTask: ExecutorRuntimeClient['forkRuntimeTask']
+  forkRuntimeTaskWithReceipt?: ExecutorRuntimeClient['forkRuntimeTask']
+  replayRuntimeTaskFork?: (
+    data: RuntimeTaskForkRequest,
+    allowDispatchWithoutReceipt?: boolean
+  ) => Promise<RuntimeTaskForkResponse>
+  supportsTurnReceipts: boolean
 }
 
 export interface ExecutorReviewClient {

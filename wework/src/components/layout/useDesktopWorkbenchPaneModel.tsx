@@ -339,7 +339,20 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     scope: string
     issue: CloudIssueAddress
   } | null>(null)
-  const referencedCloudIssue = issueSelection?.scope === issueScope ? issueSelection.issue : null
+  const selectedCloudIssue = issueSelection?.scope === issueScope ? issueSelection.issue : null
+  const { boundCloudProject, boundCloudItem, workItemContextAvailable } = paneContext
+  const referencedCloudIssue =
+    selectedCloudIssue &&
+    !(
+      workItemContextAvailable &&
+      boundCloudProject?.project_store === 'backend' &&
+      boundCloudProject.id === selectedCloudIssue.projectId &&
+      boundCloudItem?.id === selectedCloudIssue.issueId &&
+      boundCloudItem.can_view_detail !== false &&
+      !boundCloudItem.invited_only
+    )
+      ? selectedCloudIssue
+      : null
 
   const paneLayout = useDesktopPaneLayout({
     workbenchVisible: props.workbenchVisible,
@@ -922,10 +935,26 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     },
     [navigateRightWorkspace, openRightPanelTab, setIssueSelection]
   )
+  const toggleBoundIssuePanel = useCallback(() => {
+    const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
+    if (!referencedCloudIssue && rightPanelOpen && rightPanelView === 'work-item') {
+      panelState.setRightPanelExpanded(false)
+      panelState.setRightPanelOpen(false)
+    } else {
+      openBoundIssuePanel('work-item')
+    }
+  }, [panelState, referencedCloudIssue, openBoundIssuePanel])
 
   const workspaceLaunchDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId
   const workspaceLaunchPath = workspaceTargets.composerWorkspaceTarget?.path
-  const projectSpaceContext = useDesktopPaneProjectGuide(paneContext, openBoundIssuePanel)
+  const projectSpaceContext = useDesktopPaneProjectGuide(
+    paneContext,
+    openBoundIssuePanel,
+    toggleBoundIssuePanel,
+    !referencedCloudIssue &&
+      panelSnapshot.rightPanelOpen &&
+      panelSnapshot.rightPanelView === 'work-item'
+  )
   const fileActions = useDesktopPaneFileActions({
     captureScope: panelSession.captureScope,
     loadTurnFileChangesDiff: paneContext.loadTurnFileChangesDiff,

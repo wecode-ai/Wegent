@@ -12,6 +12,7 @@ export interface DesktopControlCommand {
   stableMs?: number
   key?: string
   clickModifier?: 'Meta' | 'Control'
+  requireUncapturedTransportGate?: string
   by?: 'label' | 'value'
   includeOptionsOnError?: boolean
   filename?: string

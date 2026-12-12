@@ -2,7 +2,7 @@
 
 use super::*;
 use regex::bytes::Regex;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, MutexGuard, TryLockError};
 
 // Links can contain a bare UUID, a prefixed runtime task ID, or a rollout path.
 pub(crate) fn exclude_archive_references(candidates: &mut HashMap<String, String>, bytes: &[u8]) {
@@ -33,22 +33,32 @@ fn exclude_index_references(
     Ok(())
 }
 
+fn collection_guard<T>(mutex: &Mutex<T>) -> io::Result<MutexGuard<'_, T>> {
+    mutex.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => {
+            io::Error::new(io::ErrorKind::WouldBlock, "Runtime index is busy")
+        }
+        TryLockError::Poisoned(_) => io::Error::other("Runtime index lock is poisoned"),
+    })
+}
+
 impl RuntimeWorkStore {
     pub(crate) fn with_unreferenced_archive_ids<T>(
         &self,
         mut candidates: HashMap<String, String>,
         collect: impl FnOnce(&HashMap<String, String>) -> io::Result<T>,
     ) -> io::Result<T> {
-        let poisoned = || io::Error::other("Runtime index lock is poisoned");
-        let _write_guard = self.write_lock.lock().map_err(|_| poisoned())?;
-        let index = self.index.lock().map_err(|_| poisoned())?;
+        // Archive collection already holds a SQLite write transaction on the attached
+        // task database. Defer if a task writer holds a store guard and needs that transaction.
+        let _write_guard = collection_guard(&self.write_lock)?;
+        let index = collection_guard(&self.index)?;
         // The usual startup reader tolerates an unreadable file. Collection needs
         // positive evidence from both the on-disk index and unpublished live links.
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));
         }
         if let Some(sqlite) = self.sqlite.as_ref() {
-            let state = sqlite.lock().map_err(|_| poisoned())?;
+            let state = collection_guard(sqlite)?;
             let (_, persisted) = state.database.read_index()?;
             exclude_index_references(&mut candidates, serde_json::to_value(persisted)?)?;
             exclude_index_references(&mut candidates, serde_json::to_value(&*index)?)?;
@@ -71,6 +81,50 @@ impl RuntimeWorkStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn sqlite_archive_collection_defers_to_task_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = dir.path().join("tasks.sqlite");
+        let store = RuntimeWorkStore::open_device(dir.path().join("index.json"), &tasks, true);
+        assert!(store.sqlite.is_some());
+        let parent = uuid::Uuid::new_v4().to_string();
+        let candidates = HashMap::from([(parent.clone(), String::new())]);
+        let mut sweep = rusqlite::Connection::open_in_memory().unwrap();
+        sweep
+            .execute("ATTACH DATABASE ? AS tasks", [tasks.to_str().unwrap()])
+            .unwrap();
+        let transaction = sweep
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let (ready, writer_ready) = mpsc::channel();
+        let (release, writer_release) = mpsc::channel();
+        thread::scope(|scope| {
+            let store = &store;
+            let writer = scope.spawn(move || {
+                let _guard = store.write_lock.lock().unwrap();
+                ready.send(()).unwrap();
+                let _ = writer_release.recv_timeout(Duration::from_secs(5));
+            });
+            writer_ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            let result = store.with_unreferenced_archive_ids(candidates.clone(), |_| Ok(()));
+            drop(transaction);
+            let _ = release.send(());
+            writer.join().unwrap();
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        });
+
+        let mut fork = RuntimeTaskLink::new_pending("fork".into(), "/work".into(), "Fork".into());
+        fork.parent = Some(serde_json::json!({"threadId": parent}));
+        store.try_upsert_task(fork).unwrap();
+        store
+            .with_unreferenced_archive_ids(candidates, |remaining| {
+                assert!(remaining.is_empty());
+                Ok(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn a_deletion_marker_alone_does_not_keep_archive_history() {

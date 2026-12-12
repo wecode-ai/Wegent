@@ -200,7 +200,13 @@ export function IssueActivityThread({
   eventLabel?: string;
   eventTestId?: string;
   repliesTestId?: string;
-  replyDisclosure?: { label: string; reveal?: boolean; revealRevision?: number; onOpen?: () => void };
+  replyDisclosure?: {
+    enabled?: boolean;
+    label: string;
+    reveal?: boolean;
+    revealRevision?: number;
+    onOpen?: () => void;
+  };
   cardAttributes?: HTMLAttributes<HTMLElement> & {
     "data-testid"?: string;
     "data-activity-at"?: string;
@@ -247,7 +253,7 @@ export function IssueActivityThread({
           {renderMessage(thread.root, true)}
           {rootActions}
         </div>
-        {replyDisclosure && replies.length > 0 ? (
+        {replyDisclosure && replyDisclosure.enabled !== false && replies.length > 0 ? (
           <CollapsibleRoot
             open={repliesOpen}
             onOpenChange={(open) => {

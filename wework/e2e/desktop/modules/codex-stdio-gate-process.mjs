@@ -4,12 +4,44 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 // A byte-preserving JSON-lines relay around the real, isolated Codex binary.
-// Hold a selected original frame; no request, response or notification is synthesized.
-const [binary, directory, ...args] = process.argv.slice(2)
+// Hold or interrupt an original transport delivery without synthesizing a reply.
+const [binary, directory, ...command] = process.argv.slice(2)
+const faultFork = command[0] === '--fork-disconnect'
+const args = faultFork ? command.slice(1) : command
 const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'inherit'] })
 const pending = new Map()
 const timers = new Set()
 let input
+let disconnecting = false
+
+function whenReleased(deliver) {
+  const timer = setInterval(() => {
+    if (!existsSync(join(directory, 'released'))) return
+    clearInterval(timer)
+    timers.delete(timer)
+    deliver()
+  }, 10)
+  timers.add(timer)
+}
+
+function disconnectBeforeNativeFork({ id, method, params }) {
+  if (method !== 'thread/fork' || !params?.lastTurnId) return false
+  try {
+    renameSync(join(directory, 'armed'), join(directory, 'claimed'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+  // The Executor has sent the request to this relay, which has not written it
+  // to Codex. Stop the real child so the Executor gets its normal EOF outcome.
+  writeFileSync(
+    join(directory, 'held.tmp'),
+    JSON.stringify({ method, id, threadId: params.threadId, lastTurnId: params.lastTurnId })
+  )
+  renameSync(join(directory, 'held.tmp'), join(directory, 'held.json'))
+  whenReleased(() => child.kill())
+  return true
+}
 
 if (!args.includes('app-server')) {
   process.stdin.pipe(child.stdin)
@@ -17,14 +49,25 @@ if (!args.includes('app-server')) {
 } else {
   input = createInterface({ input: process.stdin })
     .on('line', line => {
-      const request = JSON.parse(line)
-      if (request.id !== undefined && request.method)
-        pending.set(String(request.id), request.method)
+      if (disconnecting) return
+      if (faultFork) {
+        disconnecting =
+          line.includes('"thread/fork"') && disconnectBeforeNativeFork(JSON.parse(line))
+        if (disconnecting) return
+      } else {
+        const request = JSON.parse(line)
+        if (request.id !== undefined && request.method)
+          pending.set(String(request.id), request.method)
+      }
       child.stdin.write(`${line}\n`)
     })
     .on('close', () => child.stdin.end())
 
   createInterface({ input: child.stdout }).on('line', line => {
+    if (faultFork) {
+      process.stdout.write(`${line}\n`)
+      return
+    }
     const response = JSON.parse(line)
     const method = pending.get(String(response.id))
     pending.delete(String(response.id))
@@ -52,13 +95,7 @@ if (!args.includes('app-server')) {
       })
     )
     renameSync(join(directory, 'held.tmp'), join(directory, 'held.json'))
-    const timer = setInterval(() => {
-      if (!existsSync(join(directory, 'released'))) return
-      clearInterval(timer)
-      timers.delete(timer)
-      process.stdout.write(`${line}\n`)
-    }, 10)
-    timers.add(timer)
+    whenReleased(() => process.stdout.write(`${line}\n`))
   })
 }
 

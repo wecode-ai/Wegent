@@ -376,6 +376,8 @@ Expanding a successful connection event provider lookup shows the total number o
 
 A plan generated in Plan mode remains part of the visible response instead of being placed inside the completed **Processed** disclosure. It stays directly visible after restoring a background task or reopening the conversation. Ordinary commands, file operations, and tool calls continue to use the summary and disclosure behavior described above.
 
+<a id="manage-conversations"></a>
+
 ## Manage conversations
 
 Conversations can be continued, renamed, copied to another device, or archived. Project conversations stay under their project; standalone conversations appear in the conversation list.
@@ -393,6 +395,12 @@ Select **Export conversation** at the top of a conversation, or open the convers
 
 After you choose a save location, the export window continues to show packaging and writing progress. It reports completion only after the background export task finishes and the destination file is confirmed. When replacing an existing file, a failed write leaves the original file intact.
 
-To branch from a completed AI response, move the pointer to its message actions and choose **Continue in new task**. The new task keeps the conversation context through that response and uses the same workspace. The source task and later messages remain unchanged. The action is hidden for streaming, cancelled, or unmappable Codex turns.
+In a writable Codex task with a workspace, hover over the message actions under a finished AI reply and choose **Continue in new task**. The new task keeps the conversation context through that response and uses the same workspace. The source task and later messages remain unchanged. The action is hidden for other conversation tools, read-only tasks, and streaming, cancelled, or unmappable Codex turns.
+
+The local executor and cloud executors with fork receipt support can replay saved operations. If the response is lost, choose **Continue in new task** under the same reply. Wework opens the new task if it was already created. If replay cannot establish the outcome, Wework may show a confirmation prompt.
+
+On a remote App device or an older cloud executor without fork receipt support, check whether a task was created. If a confirmation prompt appears, cancel it first. Check the conversation list on the left, or open **Settings → Archived → Archived tasks** to search by title and restore the new task. Wework has no view listing all unassociated sessions from a dedicated Codex instance, so the absence of a new task in these lists does not establish that none was created. Verify the original instance on the device running the source task and retry only after confirming no task was created. If the cloud executor reports that replay is unavailable, Wework keeps the saved attempt without sending another fork.
+
+If you previously saw a confirmation prompt, choose **Continue in new task** on the original message again after verifying the outcome and check the selected reply. Select **No task was created. Retry** to retry. If the reply is unavailable for forking or the prompt says the attempt cannot be recovered automatically, select **No task was created. Close attempt**. Closing ends the unresolved attempt without creating a new task. To start a separate fork later, choose **Continue in new task** again. If the local fork recovery record is damaged, confirming the retry preserves the damaged record. Cancelling leaves the record unchanged.
 
 When you switch away while viewing the bottom of a conversation, Wework preserves its follow-latest state. Returning to a conversation that continued streaming in the background shows its newest content. If you scrolled upward before switching, Wework restores that reading position instead.

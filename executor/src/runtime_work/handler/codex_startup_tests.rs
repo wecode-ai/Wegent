@@ -5,6 +5,70 @@ use super::*;
 use std::os::unix::fs::PermissionsExt;
 
 #[test]
+fn bundled_marketplace_native_write_fences_codex_startup() {
+    let _lock = crate::test_env::lock();
+    let home = tempfile::tempdir().unwrap();
+    let _codex_home = ScalarEnv::set("WEGENT_CODEX_HOME", home.path().to_str().unwrap());
+    let _executor_home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let native = home.path().join("native");
+        let mut handler = RuntimeWorkRpcHandler::new("marketplace-startup", "unused");
+        super::native_history_test_support::install_native_history(
+            &mut handler,
+            &native,
+            vec![],
+            None,
+        );
+        for (method, result) in [
+            ("plugin_list", json!({"marketplaces":[]})),
+            (
+                "marketplace_add",
+                json!({"marketplaceName":"wework-personal"}),
+            ),
+            ("config_batchWrite", json!({})),
+        ] {
+            fs::write(native.join(format!("{method}.json")), result.to_string()).unwrap();
+        }
+        let hold = native.join("marketplace_add.hold");
+        fs::write(&hold, "").unwrap();
+        // A Claude startup can hold this shared lease during reconciliation.
+        let claude_startup = crate::services::capability_activation::begin_claude_execution().await;
+        let reconcile = handler.reconcile_bundled_plugin_marketplace(json!({
+            "marketplaceId":"wework-personal", "source":home.path().join("marketplace"),
+        }));
+        let observe = async {
+            let requests = native.join("requests.jsonl");
+            let seen = tokio::time::timeout(Duration::from_secs(5), async {
+                let mut interval = tokio::time::interval(Duration::from_millis(10));
+                while !fs::read_to_string(&requests)
+                    .is_ok_and(|log| log.contains("\"method\":\"marketplace/add\""))
+                {
+                    interval.tick().await;
+                }
+            })
+            .await;
+            let startup_blocked =
+                crate::services::capability_activation::try_begin_execution().is_none();
+            fs::remove_file(&hold).unwrap();
+            drop(claude_startup);
+            (seen, startup_blocked)
+        };
+        let (result, (seen, startup_blocked)) = tokio::join!(reconcile, observe);
+        handler.codex_app_server.restart().await;
+        seen.expect("Native app-server did not receive marketplace/add");
+        assert!(
+            startup_blocked,
+            "Codex startup entered the native config write window"
+        );
+        assert_eq!(result.unwrap()["action"], "added");
+    });
+}
+
+#[test]
 fn background_account_usage_waits_for_initial_runtime_proxy_configuration() {
     let _lock = crate::test_env::lock();
     let home = tempfile::tempdir().unwrap();

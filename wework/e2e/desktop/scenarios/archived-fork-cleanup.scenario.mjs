@@ -1,5 +1,6 @@
 import { selectExecutionMode } from '../modules/cloud-worktree-flows.mjs'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { seedHistoryRetention } from '../modules/history-retention.mjs'
 import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -136,13 +137,29 @@ export function createDesktopScenario({
 
       for (let index = 1; index < CHAIN_LENGTH; index += 1) {
         const source = chain.at(-1)
-        const fork = await rpc('runtime.tasks.fork_at_turn', {
+        const forkRequest = {
           ...taskAddress(source),
           lastTurnId: forkTurnId,
           title: `Archived fork ${index}`,
-        })
+          ...(index === 1 ? { forkOperationId: randomUUID() } : {}),
+        }
+        const fork = await rpc('runtime.tasks.fork_at_turn', forkRequest)
         assert.equal(fork.accepted, true, JSON.stringify(fork))
         assert.equal(fork.setupError ?? null, null, JSON.stringify(fork))
+        if (index === 1) {
+          // A caller that lost the accepted response must recover the same
+          // native child before acknowledging delivery of that operation.
+          assert.equal(fork.forkOperationId, forkRequest.forkOperationId)
+          const replay = await rpc('runtime.tasks.fork_at_turn', forkRequest)
+          assert.equal(replay.accepted, true, JSON.stringify(replay))
+          assert.equal(replay.target.taskId, fork.target.taskId)
+          assert.equal(replay.target.threadId, fork.target.threadId)
+          const acknowledged = await rpc('runtime.tasks.fork_at_turn', {
+            ...forkRequest,
+            forkReceiptAckChildId: fork.target.threadId,
+          })
+          assert.equal(acknowledged.accepted, true, JSON.stringify(acknowledged))
+        }
         const targetTask = await waitForTask(readTask, fork.target.taskId, uiTimeoutMs)
         assert.equal(
           targetTask.parent?.taskId,

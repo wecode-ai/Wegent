@@ -191,7 +191,11 @@ fn generated_title_does_not_overwrite_a_concurrent_manual_rename_or_publish_an_e
         task.title = "My manual title".into();
     });
     let actual = handler
-        .commit_runtime_task_title(before, "Generated title".into(), Some("Original"))
+        .commit_runtime_task_title(
+            &before.local_task_id,
+            "Generated title".into(),
+            Some("Original"),
+        )
         .unwrap();
     assert_eq!(actual.title, "My manual title");
     assert_eq!(
@@ -218,7 +222,11 @@ fn title_updates_preserve_runtime_changes_since_the_title_request_started() {
         task.runtime_handle["latestAssistantMessage"] = json!("Completed work");
     });
     handler
-        .commit_runtime_task_title(before, "Generated title".into(), Some("Original"))
+        .commit_runtime_task_title(
+            &before.local_task_id,
+            "Generated title".into(),
+            Some("Original"),
+        )
         .unwrap();
     let actual = handler.local_task_link("task-title-race").unwrap();
     assert_eq!(actual.status, "done");
@@ -227,6 +235,29 @@ fn title_updates_preserve_runtime_changes_since_the_title_request_started() {
         actual.runtime_handle["latestAssistantMessage"],
         "Completed work"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn title_update_reports_legacy_writer_lock_failure_without_publishing() {
+    let (mut handler, root) = isolated_runtime_work_handler("title-writer-lock");
+    let (events_tx, mut events) = tokio::sync::broadcast::channel(8);
+    handler.event_tx = Some(events_tx);
+    let before =
+        RuntimeTaskLink::new_pending("task".into(), "/workspace".into(), "Original".into());
+    handler.store.try_upsert_task(before.clone()).unwrap();
+    let lock_path = root.join("runtime-work/index.json.writer.lock");
+    fs::remove_file(&lock_path).unwrap();
+    fs::create_dir(&lock_path).unwrap();
+
+    let error = handler
+        .commit_runtime_task_title(&before.local_task_id, "New title".into(), None)
+        .unwrap_err();
+    assert_eq!(error.code, "task_state_update_failed");
+    assert_eq!(handler.store.get_task("task").unwrap().title, "Original");
+    let reopened = RuntimeWorkStore::new(root.join("runtime-work/index.json"));
+    assert_eq!(reopened.get_task("task").unwrap().title, "Original");
+    assert!(events.try_recv().is_err());
     fs::remove_dir_all(root).unwrap();
 }
 

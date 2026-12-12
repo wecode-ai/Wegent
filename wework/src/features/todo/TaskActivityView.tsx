@@ -796,8 +796,9 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                   rootActions={rootActionsNode}
                   variant={issueTimeline ? 'timeline' : 'card'}
                   replyDisclosure={
-                    separateHistory && visibleReplyCount > 2
+                    separateHistory
                       ? {
+                          enabled: visibleReplyCount > 2,
                           label: activityTranslate('activity.issue_discussion_replies', undefined, {
                             count: visibleReplyCount,
                           }),

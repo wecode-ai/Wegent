@@ -278,16 +278,6 @@ export function DesktopWorkbenchPaneView({
     paneHeaderActions,
   } = model
   const referencedIssue = model.referencedCloudIssue
-  const loadReferencedIssue =
-    referencedIssue &&
-    !(
-      workItemContextAvailable &&
-      boundCloudProject?.project_store === 'backend' &&
-      boundCloudProject.id === referencedIssue.projectId &&
-      boundCloudItem?.id === referencedIssue.issueId &&
-      boundCloudItem.can_view_detail !== false &&
-      !boundCloudItem.invited_only
-    )
 
   const content = (
     <main
@@ -516,7 +506,7 @@ export function DesktopWorkbenchPaneView({
                 extensionTabs={rightPanelExtensionTabs}
                 extensionScope={rightWorkspaceExtensionScope}
                 workItemPanel={
-                  loadReferencedIssue ? (
+                  referencedIssue ? (
                     <ProjectIssueContextPanel
                       projectId={referencedIssue.projectId}
                       issueId={referencedIssue.issueId}

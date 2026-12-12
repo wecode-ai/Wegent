@@ -2,7 +2,7 @@ import { createServer, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
-import { HostCapabilityRouter } from './capability-router.js'
+import { HostCapabilityError, HostCapabilityRouter } from './capability-router.js'
 import { HostPipeServer } from './host-pipe.js'
 import { DesktopHostEventBroker } from './desktop-host-events.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
@@ -65,6 +65,91 @@ beforeEach(async () => {
   runtime = new ModelRuntimeRequest(store, local, remote, proxy)
 })
 afterEach(async () => rm(directory, { recursive: true, force: true }))
+
+const keyedForkMethod = 'runtime.tasks.fork_at_turn_keyed'
+const unsupportedKeyedFork = `Unsupported runtime RPC method: ${keyedForkMethod}`
+
+test.each([
+  {
+    description: 'a local unsupported-method error',
+    failure: new HostCapabilityError('unsupported_method', unsupportedKeyedFork),
+    expectedCode: 'unsupported_method',
+  },
+  {
+    description: 'a cloud runtime failure wrapping an unsupported method',
+    failure: Object.assign(new Error(`runtime_rpc_failed: ${unsupportedKeyedFork}`), {
+      code: 'runtime_rpc_failed',
+      retryable: false,
+    }),
+    expectedCode: 'runtime_rpc_failed',
+  },
+  {
+    description: 'a retryable cloud failure',
+    failure: Object.assign(new Error(unsupportedKeyedFork), {
+      code: 'unsupported_method',
+      retryable: true,
+    }),
+    expectedCode: 'capability_failed',
+  },
+  {
+    description: 'an unrelated error with the same message',
+    failure: new HostCapabilityError('forbidden', unsupportedKeyedFork),
+    expectedCode: 'capability_failed',
+  },
+])(
+  'classifies $description across the native model host pipe',
+  async ({ failure, expectedCode }) => {
+    local.request.mockRejectedValueOnce(failure)
+    const router = new HostCapabilityRouter()
+    registerModelConfigurationCapabilities(
+      router,
+      () => null,
+      new SecureValueStore(directory, createTestSecretProtection()),
+      new DesktopHostEventBroker(),
+      store,
+      undefined,
+      input => runtime.request(input)
+    )
+    const principal = '@wegent/dsh-app-wework'
+    router.grant(principal, ['modelConfiguration.requestRuntime'])
+    const pipe = new HostPipeServer(router)
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const replies = createInterface({ input: output })
+    const send = async (message: Record<string, unknown>) => {
+      const reply = once(replies, 'line')
+      input.write(JSON.stringify(message) + '\n')
+      return JSON.parse((await reply)[0])
+    }
+    pipe.attachStreams(input, output)
+    try {
+      const hello = await send({
+        type: 'hello',
+        protocolVersion: 1,
+        token: pipe.environment().WEWORK_ELECTRON_HOST_TOKEN,
+        principal,
+      })
+      expect(hello.ok).toBe(true)
+      const response = await send({
+        type: 'request',
+        id: 'keyed-fork',
+        capability: 'modelConfiguration.requestRuntime',
+        params: { method: keyedForkMethod, params: { modelConfig: reference } },
+      })
+      expect(response).toMatchObject({
+        type: 'response',
+        id: 'keyed-fork',
+        ok: false,
+        error: { code: expectedCode, message: failure.message },
+      })
+    } finally {
+      pipe.stop()
+      replies.close()
+      input.destroy()
+      output.destroy()
+    }
+  }
+)
 
 test.each(['runtime.text.generate', 'runtime.text.predict_reply', 'runtime.tasks.create'])(
   'resolves saved credentials and endpoint for %s without accepting renderer overrides',

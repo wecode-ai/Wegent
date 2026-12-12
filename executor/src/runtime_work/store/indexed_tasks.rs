@@ -14,6 +14,8 @@ pub(super) struct IndexedTasks {
     encoded: HashMap<String, Vec<u8>>,
     #[serde(skip)]
     native_child_results: BTreeMap<String, BTreeSet<String>>,
+    #[serde(skip)]
+    revision: u64,
 }
 
 impl std::ops::Deref for IndexedTasks {
@@ -25,6 +27,10 @@ impl std::ops::Deref for IndexedTasks {
 }
 
 impl IndexedTasks {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(super) fn insert(&mut self, id: String, task: RuntimeTaskLink) -> Option<RuntimeTaskLink> {
         self.update_native_child_results(&id, native_child_result_keys(&task));
         self.replace_preserving_child_results(id, task)
@@ -35,18 +41,21 @@ impl IndexedTasks {
         id: String,
         mut task: RuntimeTaskLink,
     ) -> Option<RuntimeTaskLink> {
+        self.revision += 1;
         task.task_list_connection_events = Default::default();
         self.encoded.remove(&id);
         self.links.insert(id, task)
     }
 
     pub(super) fn remove(&mut self, id: &str) -> Option<RuntimeTaskLink> {
+        self.revision += 1;
         self.encoded.remove(id);
         self.native_child_results.remove(id);
         self.links.remove(id)
     }
 
     pub(super) fn get_mut(&mut self, id: &str) -> Option<&mut RuntimeTaskLink> {
+        self.revision += 1;
         self.encoded.remove(id);
         let task = self.links.get_mut(id)?;
         task.task_list_connection_events = Default::default();
@@ -66,6 +75,7 @@ impl IndexedTasks {
     }
 
     pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = (&String, &mut RuntimeTaskLink)> {
+        self.revision += 1;
         self.encoded.clear();
         self.links.iter_mut().map(|(id, task)| {
             task.task_list_connection_events = Default::default();
@@ -74,6 +84,7 @@ impl IndexedTasks {
     }
 
     pub(super) fn merge(&mut self, tasks: HashMap<String, PersistedRuntimeTask>) {
+        self.revision += 1;
         self.encoded.clear();
         self.links.retain(|id, _| tasks.contains_key(id));
         for (id, persisted) in tasks {
@@ -141,11 +152,28 @@ impl IndexedTasks {
             .collect()
     }
 
-    pub(super) fn write_encoded(&mut self, output: &mut Vec<u8>) -> serde_json::Result<()> {
+    pub(super) fn write_encoded(
+        &mut self,
+        output: &mut Vec<u8>,
+        mut staged_task: Option<&RuntimeTaskLink>,
+        removed_task_id: Option<&str>,
+    ) -> serde_json::Result<()> {
         output.push(b'{');
-        for (position, (id, task)) in self.links.iter().enumerate() {
-            if position != 0 {
+        let mut has_entry = false;
+        for (id, task) in &self.links {
+            if removed_task_id == Some(id.as_str()) {
+                continue;
+            }
+            if has_entry {
                 output.push(b',');
+            }
+            has_entry = true;
+            if let Some(staged) = staged_task.filter(|staged| staged.local_task_id == *id) {
+                serde_json::to_writer(&mut *output, id)?;
+                output.push(b':');
+                serde_json::to_writer(&mut *output, &PersistedRuntimeTask::from_runtime(staged))?;
+                staged_task = None;
+                continue;
             }
             if let Some(entry) = self.encoded.get(id) {
                 output.extend_from_slice(entry);
@@ -156,6 +184,14 @@ impl IndexedTasks {
             serde_json::to_writer(&mut entry, &PersistedRuntimeTask::from_runtime(task))?;
             output.extend_from_slice(&entry);
             self.encoded.insert(id.clone(), entry);
+        }
+        if let Some(task) = staged_task {
+            if has_entry {
+                output.push(b',');
+            }
+            serde_json::to_writer(&mut *output, &task.local_task_id)?;
+            output.push(b':');
+            serde_json::to_writer(&mut *output, &PersistedRuntimeTask::from_runtime(task))?;
         }
         output.push(b'}');
         Ok(())

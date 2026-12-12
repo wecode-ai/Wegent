@@ -288,6 +288,11 @@ pub trait CodexTurnInterrupter: Send + Sync {
     ) -> BoxFuture<'a, Result<(), String>>;
 }
 
+/// Persist the fork intent at the last boundary before a native request can be sent.
+pub(crate) trait CodexForkDispatch: Send + Sync {
+    fn before_dispatch(&self) -> BoxFuture<'_, Result<(), String>>;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodexCancellationState {
     active_turn: Option<ActiveCodexTurn>,
@@ -1221,29 +1226,81 @@ impl CodexAppServerClient {
         Ok((request_id, handle, rx))
     }
 
-    pub async fn fork_thread_at(
+    pub(crate) async fn fork_thread_at(
         &self,
         thread_id: &str,
         thread_path: Option<&str>,
         last_turn_id: &str,
         request: &ExecutionRequest,
-    ) -> Result<Value, String> {
+        dispatch: &dyn CodexForkDispatch,
+    ) -> Result<CodexForkedThread, String> {
         let request = request.clone();
         let launch_config = prepare_codex_fork_launch_config(&request, thread_id).await?;
         let mut params = thread_fork_params(thread_id, thread_path, &request, &launch_config);
         params["lastTurnId"] = Value::String(last_turn_id.to_owned());
         let response = self
-            .request_for_launch_config("thread/fork", params, &launch_config)
+            .request_for_launch_config_with_observed_recovery(
+                "thread/fork",
+                params,
+                &launch_config,
+                None,
+                None,
+                Some(dispatch),
+            )
             .await?;
         let forked_thread_id = thread_id_from_response(
             "thread/fork",
             &response,
             launch_config.model_provider.as_deref(),
         )?;
-        if let Some(registration) = launch_config.local_proxy_registration.as_deref() {
-            local_model_proxy::bind_fork_thread(&registration.0, &forked_thread_id)?;
+        if forked_thread_id.trim().is_empty() || forked_thread_id == thread_id {
+            return Err("thread/fork did not return a distinct child thread ID".to_owned());
         }
-        Ok(response)
+        Ok(CodexForkedThread {
+            id: forked_thread_id,
+            launch_config,
+        })
+    }
+
+    pub(crate) async fn recover_fork_thread(
+        &self,
+        source_thread_id: &str,
+        child_thread_id: &str,
+        request: &ExecutionRequest,
+        associated: bool,
+    ) -> Result<(), String> {
+        // An adopted child owns its current model route. Only an unassociated
+        // child needs the source fork configuration restored.
+        let launch_config = if associated {
+            None
+        } else {
+            Some(prepare_codex_fork_launch_config(request, source_thread_id).await?)
+        };
+        let params = json!({"threadId": child_thread_id, "includeTurns": false});
+        let response = match launch_config.as_ref() {
+            Some(config) => {
+                self.request_for_launch_config("thread/read", params, config)
+                    .await?
+            }
+            None => self.request("thread/read", params).await?,
+        };
+        let actual_id = thread_id_from_response(
+            "thread/read",
+            &response,
+            launch_config
+                .as_ref()
+                .and_then(|config| config.model_provider.as_deref()),
+        )?;
+        if actual_id != child_thread_id {
+            return Err("thread/read returned a different forked child".to_owned());
+        }
+        if let Some(registration) = launch_config
+            .as_ref()
+            .and_then(|config| config.local_proxy_registration.as_deref())
+        {
+            local_model_proxy::bind_fork_thread(&registration.0, child_thread_id)?;
+        }
+        Ok(())
     }
 
     async fn send_response(&self, request_id: Value, result: Value) -> Result<(), String> {
@@ -5114,6 +5171,36 @@ struct CodexLaunchConfig {
     summary: Option<String>,
     local_proxy_registration: Option<Arc<LocalProxyRegistration>>,
     control_mcp_execution: Option<Arc<crate::task_runtime::mcp_http::ControlMcpExecution>>,
+}
+
+/// Keep the launch configuration until the executor commits the new task link.
+pub(crate) struct CodexForkedThread {
+    id: String,
+    launch_config: CodexLaunchConfig,
+}
+
+impl CodexForkedThread {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub(crate) fn bind_route(&self) -> Result<(), String> {
+        if let Some(registration) = self.launch_config.local_proxy_registration.as_deref() {
+            local_model_proxy::bind_fork_thread(&registration.0, &self.id)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn discard(self, client: &CodexAppServerClient) -> Result<(), String> {
+        client
+            .request_for_launch_config(
+                "thread/delete",
+                json!({"threadId": self.id}),
+                &self.launch_config,
+            )
+            .await
+            .map(|_| ())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

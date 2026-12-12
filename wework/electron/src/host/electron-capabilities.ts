@@ -1856,6 +1856,28 @@ export function registerRendererStorageCapabilities(
       stringParam(params, 'expected')
     )
   )
+  router.register('rendererStorage.readPendingForkOperation', params =>
+    rendererStorage.readPendingForkOperation(
+      rawStringParam(params, 'key'),
+      optionalStringParam(params, 'acknowledgementOwner')
+    )
+  )
+  router.register('rendererStorage.listForkAcknowledgements', params =>
+    rendererStorage.listForkAcknowledgements(rawStringParam(params, 'owner'))
+  )
+  router.register('rendererStorage.writePendingForkOperation', params => {
+    const expected = nullableStringParam(params, 'expected')
+    const raw = nullableStringParam(params, 'raw')
+    if (expected === undefined) invalidParam('expected')
+    if (raw === undefined) invalidParam('raw')
+    return rendererStorage.writePendingForkOperation(
+      rawStringParam(params, 'key'),
+      expected,
+      raw,
+      requiredBooleanParam(params, 'preserveDamaged'),
+      optionalStringParam(params, 'acknowledgementOwner')
+    )
+  })
   router.register('rendererStorage.initialize', params =>
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )

@@ -1621,6 +1621,15 @@ export function createHybridWorkbenchServices(
     forkRuntimeTask(data: RuntimeTaskForkRequest) {
       return runtimeApiForDevice(data.target.deviceId).then(api => api.forkRuntimeTask(data))
     },
+    async resolveRuntimeTaskForkTransport(deviceId) {
+      const api = await runtimeApiForDevice(deviceId)
+      return (
+        api.resolveRuntimeTaskForkTransport?.(deviceId) ?? {
+          forkRuntimeTask: data => api.forkRuntimeTask(data),
+          supportsTurnReceipts: false,
+        }
+      )
+    },
   }
   const rememberAutomationRoutes = (deviceId: string, automations: Automation[]) => {
     automations.forEach(automation => automationDevices.set(automation.id, deviceId))

@@ -647,6 +647,24 @@ fn runtime_rpc_failure(result: &Value, method: &str) -> RuntimeRpcError {
                 "runtime.tasks.rollback" | "runtime.tasks.compact" => {
                     Some(json!({ "taskReceipt": result }))
                 }
+                "runtime.tasks.fork_at_turn"
+                | "runtime.tasks.fork_at_turn_keyed"
+                | "runtime.tasks.replay_fork_at_turn"
+                    if matches!(
+                        code.as_str(),
+                        "fork_receipt_missing"
+                            | "fork_model_required"
+                            | "fork_not_dispatched"
+                            | "fork_child_deleted"
+                            | "fork_recovery_required"
+                            | "fork_recovery_turn_unavailable"
+                            | "fork_recovery_abandoned"
+                    ) && result["forkOperationId"]
+                        .as_str()
+                        .is_some_and(|id| !id.is_empty()) =>
+                {
+                    Some(json!({ "taskReceipt": result }))
+                }
                 _ => None,
             }
         } else {
@@ -1242,6 +1260,59 @@ mod tests {
             receipt["accepted"] = json!(true);
             assert!(runtime_rpc_failure(&receipt, method).details.is_none());
         }
+    }
+
+    #[test]
+    fn turn_fork_failure_ack_keeps_only_keyed_fork_outcomes() {
+        let mut receipt = json!({
+            "success": false,
+            "accepted": false,
+            "code": "fork_receipt_missing",
+            "error": "Fork has not been dispatched",
+            "taskId": "source",
+            "forkOperationId": "550e8400-e29b-41d4-a716-446655440004",
+        });
+        let method = "runtime.tasks.replay_fork_at_turn";
+        let error = runtime_rpc_failure(&receipt, method);
+        assert_eq!(
+            ipc_rpc_error("request-1", &error),
+            json!({
+                "id": "request-1",
+                "ok": false,
+                "error": {
+                    "code": "fork_receipt_missing",
+                    "message": "Fork has not been dispatched",
+                    "retryable": false,
+                    "details": { "taskReceipt": receipt },
+                },
+            })
+        );
+        assert!(
+            runtime_rpc_failure(&receipt, "runtime.tasks.list")
+                .details
+                .is_none()
+        );
+
+        receipt["code"] = json!("bad_request");
+        assert!(runtime_rpc_failure(&receipt, method).details.is_none());
+
+        receipt["code"] = json!("fork_recovery_required");
+        receipt["forkRecoveryToken"] = json!("confirmation-token");
+        for method in [
+            "runtime.tasks.fork_at_turn",
+            "runtime.tasks.fork_at_turn_keyed",
+        ] {
+            assert_eq!(
+                runtime_rpc_failure(&receipt, method).details,
+                Some(json!({ "taskReceipt": receipt }))
+            );
+        }
+        receipt["forkOperationId"] = Value::Null;
+        assert!(
+            runtime_rpc_failure(&receipt, "runtime.tasks.fork_at_turn_keyed")
+                .details
+                .is_none()
+        );
     }
 
     #[test]

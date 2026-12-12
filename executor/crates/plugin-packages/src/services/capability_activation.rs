@@ -13,13 +13,20 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 // Keep one read lease per startup; nested reads can deadlock behind a writer.
 struct ActivationCoordinator {
     lock: RwLock<()>,
+    claude: RwLock<()>,
     revision: AtomicU64,
+}
+
+pub struct ActivationGuard<'a> {
+    _claude: RwLockWriteGuard<'a, ()>,
+    _shared: RwLockWriteGuard<'a, ()>,
 }
 
 impl ActivationCoordinator {
     const fn new() -> Self {
         Self {
             lock: RwLock::const_new(()),
+            claude: RwLock::const_new(()),
             revision: AtomicU64::new(0),
         }
     }
@@ -28,8 +35,14 @@ impl ActivationCoordinator {
         self.lock.read().await
     }
 
-    async fn activate(&self) -> RwLockWriteGuard<'_, ()> {
-        self.lock.write().await
+    async fn activate(&self) -> ActivationGuard<'_> {
+        // A publisher waiting for Codex config must leave Claude startup free.
+        let shared = self.lock.write().await;
+        let claude = self.claude.write().await;
+        ActivationGuard {
+            _claude: claude,
+            _shared: shared,
+        }
     }
 
     fn revision(&self) -> u64 {
@@ -61,8 +74,17 @@ pub fn try_begin_execution() -> Option<RwLockReadGuard<'static, ()>> {
     ACTIVATION.lock.try_read().ok()
 }
 
-pub async fn activate() -> RwLockWriteGuard<'static, ()> {
+pub async fn begin_claude_execution() -> RwLockReadGuard<'static, ()> {
+    ACTIVATION.claude.read().await
+}
+
+pub async fn activate() -> ActivationGuard<'static> {
     ACTIVATION.activate().await
+}
+
+/// Serialize native Codex config writes with readers and capability publishers.
+pub async fn activate_codex_config() -> RwLockWriteGuard<'static, ()> {
+    ACTIVATION.lock.write().await
 }
 
 pub fn revision() -> u64 {
@@ -102,6 +124,7 @@ mod tests {
         drop(second);
         let activation = coordinator.activate().await;
         assert!(coordinator.lock.try_read().is_err());
+        assert!(coordinator.claude.try_read().is_err());
         let previous = coordinator.revision();
         coordinator.mark_changed();
         assert_eq!(coordinator.revision(), previous + 1);

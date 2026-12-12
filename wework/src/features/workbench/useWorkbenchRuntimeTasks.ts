@@ -13,11 +13,13 @@ import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/
 import { runtimeProjectToProject, runtimeProjectUiId } from '@/lib/runtime-project'
 import { getErrorMessage } from '@/lib/error-message'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
+import { getWorkbenchDeviceAliasIndex, getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import type {
   RuntimeTaskSummary,
   ProjectWithTasks,
   RuntimeGoalSetRequest,
   RuntimeTaskAddress,
+  RuntimeTaskForkRequest,
   RuntimeTaskForkTarget,
   RuntimeTranscriptRequest,
   RuntimeTranscriptSearchResponse,
@@ -65,6 +67,8 @@ import { archiveRuntimeTaskAddresses, findFailedRuntimeTaskArchive } from './run
 import { logRuntimeQueueStage } from './runtimeQueueDiagnostics'
 import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { projectRuntimePaneTranscript } from './runtimeTaskLifecycle/projection'
+import { isLocalPendingForkCloseToken, runRuntimeTaskFork } from './runtimeTaskForkOperation'
+import { runtimeThreadId } from './useWorkbenchRuntimeMessaging'
 
 interface UseWorkbenchRuntimeTasksOptions {
   ownershipKey: string
@@ -79,6 +83,16 @@ interface UseWorkbenchRuntimeTasksOptions {
   getCurrentRuntimeTask(): RuntimeTaskAddress | null
   isHeld(): boolean
   canNavigate?: () => boolean
+}
+
+export class RuntimeTaskForkRecoveryError extends Error {
+  readonly request: RuntimeTaskForkRequest & { forkRecoveryToken: string }
+
+  constructor(message: string, request: RuntimeTaskForkRequest & { forkRecoveryToken: string }) {
+    super(message)
+    this.name = 'RuntimeTaskForkRecoveryError'
+    this.request = request
+  }
 }
 
 export function useWorkbenchRuntimeTasks({
@@ -485,6 +499,9 @@ export function useWorkbenchRuntimeTasks({
         lastTurnId?: string
         title?: string
         modelSelection?: ModelSelectionConfig | null
+        forkRecoveryToken?: string
+        forkRecoveryAbandon?: boolean
+        forkOperationId?: string
       } = {}
     ) => {
       const source = options.source ?? state.currentRuntimeTask
@@ -496,90 +513,144 @@ export function useWorkbenchRuntimeTasks({
       const sourceWorkspace = findRuntimeTaskWorkspace(state.runtimeWork, source)
       const requestOptions = { ...options }
       delete requestOptions.source
-      const response = await executorClient.runtime.forkRuntimeTask({
-        source,
+      const threadId = options.lastTurnId
+        ? (runtimeThreadId(source) ??
+          (sourceTask && runtimeThreadId(taskAddressWithMetadata(source, sourceTask))))
+        : null
+      const request: RuntimeTaskForkRequest = {
+        source: threadId ? { ...source, threadId } : source,
         target,
         ...requestOptions,
-      })
-      if (!response.accepted) {
-        throw new Error(response.error || t('workbench.task_fork_failed'))
       }
-
-      if (sourceTask && sourceWorkspace) {
-        const now = new Date().toISOString()
-        const workspacePath =
-          response.target.workspacePath || getRuntimeTaskWorkspacePath(sourceWorkspace, sourceTask)
-        const modelSelection =
-          options.modelSelection ??
-          sourceTask.modelSelection ??
-          modelSelectionFromRuntimeHandle(source.runtimeHandle)
-        dispatch({
-          type: 'runtime_task_optimistic_upserted',
-          project: state.currentProject,
-          workspace: {
-            ...sourceWorkspace,
-            deviceId: response.target.deviceId,
-            workspacePath,
-            tasks: [],
-          },
-          task: {
-            taskId: response.target.taskId,
-            workspacePath,
-            title: options.title ?? sourceTask.title,
-            runtime: response.runtime ?? sourceTask.runtime,
-            status: 'active',
-            running: false,
-            optimistic: true,
-            createdAt: now,
-            updatedAt: now,
-            modelSelection,
-          },
-        })
-      }
-
-      // Creation is committed; subsequent setup errors must not invite another fork.
-      const reportSetupError = (error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error)
-        console.warn('[Wework] Runtime task fork setup failed', {
-          taskId: response.target.taskId,
-          error: message,
-        })
-        setComposerErrorForScope(
-          getRuntimeTaskChatScopeKey(response.target),
-          t('workbench.task_fork_setup_failed')
-        )
-      }
-      if (response.setupError) reportSetupError(response.setupError)
-      try {
-        if (response.transcript) {
-          const forkedTranscript = projectRuntimePaneTranscript(response.transcript)
-          const hydrationToken = beginRuntimeConversationHydration(response.target)
-          completeRuntimeConversationHydration(
-            response.target,
-            hydrationToken,
-            forkedTranscript.turns
+      const runtime = executorClient.runtime
+      const transport = isLocalPendingForkCloseToken(options.forkRecoveryToken)
+        ? undefined
+        : await runtime.resolveRuntimeTaskForkTransport?.(target.deviceId)
+      const deviceAliases = options.lastTurnId ? getWorkbenchDeviceAliasIndex(state.devices) : null
+      const sourceDevice = deviceAliases?.get(source.deviceId)
+      const forkDevice =
+        sourceDevice != null && deviceAliases?.get(target.deviceId) === sourceDevice
+          ? state.devices[sourceDevice]
+          : undefined
+      const provenAliases = forkDevice
+        ? [...new Set(getWorkbenchDeviceIds(forkDevice))].filter(
+            alias => deviceAliases?.get(alias) === sourceDevice
           )
-          lifecycleStore.syncTranscript(response.target, forkedTranscript)
+        : undefined
+      return runRuntimeTaskFork(
+        ownershipKey,
+        request,
+        transport ?? {
+          forkRuntimeTask: operation => runtime.forkRuntimeTask(operation),
+          supportsTurnReceipts: false,
+        },
+        async (request, response) => {
+          if (!response.accepted) {
+            if (
+              request.lastTurnId &&
+              (response.code === 'fork_recovery_required' ||
+                response.code === 'fork_recovery_turn_unavailable') &&
+              typeof response.forkRecoveryToken === 'string' &&
+              response.forkRecoveryToken
+            ) {
+              throw new RuntimeTaskForkRecoveryError(
+                response.error || t('workbench.task_fork_failed'),
+                {
+                  ...request,
+                  forkRecoveryToken: response.forkRecoveryToken,
+                  ...(response.code === 'fork_recovery_turn_unavailable'
+                    ? { forkRecoveryAbandon: true }
+                    : {}),
+                }
+              )
+            }
+            throw new Error(response.error || t('workbench.task_fork_failed'))
+          }
+
+          if (sourceTask && sourceWorkspace) {
+            const now = new Date().toISOString()
+            const workspacePath =
+              response.target.workspacePath ||
+              getRuntimeTaskWorkspacePath(sourceWorkspace, sourceTask)
+            const modelSelection =
+              request.modelSelection ??
+              sourceTask.modelSelection ??
+              modelSelectionFromRuntimeHandle(source.runtimeHandle)
+            dispatch({
+              type: 'runtime_task_optimistic_upserted',
+              project: state.currentProject,
+              workspace: {
+                ...sourceWorkspace,
+                deviceId: response.target.deviceId,
+                workspacePath,
+                tasks: [],
+              },
+              task: {
+                taskId: response.target.taskId,
+                workspacePath,
+                title: request.title ?? sourceTask.title,
+                runtime: response.runtime ?? sourceTask.runtime,
+                status: 'active',
+                running: false,
+                optimistic: true,
+                createdAt: now,
+                updatedAt: now,
+                modelSelection,
+              },
+            })
+          }
+
+          // Creation is committed; subsequent setup errors must not invite another fork.
+          const reportSetupError = (error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error)
+            console.warn('[Wework] Runtime task fork setup failed', {
+              taskId: response.target.taskId,
+              error: message,
+            })
+            setComposerErrorForScope(
+              getRuntimeTaskChatScopeKey(response.target),
+              t('workbench.task_fork_setup_failed')
+            )
+          }
+          if (response.setupError) reportSetupError(response.setupError)
+          try {
+            if (response.transcript) {
+              const forkedTranscript = projectRuntimePaneTranscript(response.transcript)
+              const hydrationToken = beginRuntimeConversationHydration(response.target)
+              completeRuntimeConversationHydration(
+                response.target,
+                hydrationToken,
+                forkedTranscript.turns
+              )
+              lifecycleStore.syncTranscript(response.target, forkedTranscript)
+            }
+          } catch (error) {
+            reportSetupError(error)
+          }
+          try {
+            await openRuntimeTask(response.target, { fallbackProject: state.currentProject })
+            await refreshWorkLists()
+          } catch (error) {
+            reportSetupError(error)
+          }
+        },
+        provenAliases && {
+          aliases: provenAliases,
+          runtimeInstanceId: forkDevice?.runtime_instance_id,
         }
-      } catch (error) {
-        reportSetupError(error)
-      }
-      try {
-        await openRuntimeTask(response.target, { fallbackProject: state.currentProject })
-        await refreshWorkLists()
-      } catch (error) {
-        reportSetupError(error)
-      }
+      )
     },
     [
       dispatch,
       executorClient,
       lifecycleStore,
       openRuntimeTask,
+      ownershipKey,
       refreshWorkLists,
       setComposerErrorForScope,
       state.currentProject,
       state.currentRuntimeTask,
+      state.devices,
       state.runtimeWork,
       t,
     ]

@@ -27,7 +27,18 @@ async fn respond(
         model.release.acquire().await.unwrap().forget();
     }
     let item = if index == 0 {
-        json!({"type":"function_call","id":"fc_event","call_id":"call_event","name":"update_goal","arguments":"{\"status\":\"complete\"}"})
+        json!({
+            "type": "custom_tool_call",
+            "id": "fc_event",
+            "call_id": "call_event",
+            "status": "completed",
+            "name": "exec",
+            "input": concat!(
+                "const matches = ALL_TOOLS.filter(tool => tool.name === 'goals__update_goal');\n",
+                "if (matches.length !== 1) throw new Error('Expected one native Goal update tool');\n",
+                "text(await tools[matches[0].name]({status: 'complete'}));",
+            ),
+        })
     } else {
         json!({"type":"message","id":"msg_event","role":"assistant","content":[{"type":"output_text","text":"Event processed.","annotations":[]}]})
     };
@@ -130,12 +141,21 @@ async fn run_native_event_case(recover_injection: bool) {
             input["role"] == "user" && input["content"].to_string().contains("event-wakeup-source-fact")
         }).expect("the first model request must contain the delivered event");
         assert_eq!(event["id"], item["id"], "injected message IDs must use the Responses message prefix");
+        let tool_shapes = first["tools"].as_array().unwrap().iter().map(|tool| {
+            (&tool["type"], &tool["name"], &tool["namespace"], &tool["defer_loading"])
+        }).collect::<Vec<_>>();
+        assert_eq!(tool_shapes.iter().filter(|(kind, name, _, _)| {
+            **kind == "custom" && **name == "exec"
+        }).count(), 1, "the fixture model must receive one native Code Mode exec tool; declarations: {tool_shapes:?}");
         let active = client.request("thread/goal/get",json!({"threadId":thread})).await.unwrap();
         assert_eq!(active["goal"]["status"],"active","The Goal must be active before the first model response");
         tokio::time::sleep(Duration::from_millis(1100)).await;
         model.release.add_permits(1);
         let second = tokio::time::timeout(Duration::from_secs(15),receive.recv()).await.unwrap().unwrap();
         assert!(second["input"].to_string().contains("event-wakeup-source-fact"));
+        assert!(second["input"].as_array().unwrap().iter().any(|item| {
+            item["type"] == "custom_tool_call_output" && item["call_id"] == "call_event"
+        }), "the next model request must contain native Code Mode output");
         tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 let notification = notifications.recv().await.unwrap();

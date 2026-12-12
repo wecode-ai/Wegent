@@ -259,6 +259,7 @@ export interface WorkbenchServices {
         expectedUserId: number
       ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
+      resolveRuntimeTaskForkTransport?: ExecutorClient['runtime']['resolveRuntimeTaskForkTransport']
     }
   readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */

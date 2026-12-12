@@ -881,7 +881,14 @@ export function requestLocalExecutor<T = unknown>(
         ? readRuntimeTranscript<T>(params, send)
         : send(params)
     const delivery = isLocalExecutorE2EMode()
-      ? request.then(result => gateRuntimeResponse(method, params, result))
+      ? request.then(result =>
+          gateRuntimeResponse(
+            method,
+            params,
+            result,
+            () => new DshExecutorTransportError('request_timeout', `${method} timed out`)
+          )
+        )
       : request
     return delivery.catch((cause: unknown) => {
       const signal = requestOptions?.signal

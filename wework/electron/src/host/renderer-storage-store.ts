@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import {
   isJsonObject,
@@ -31,6 +31,72 @@ export interface RendererStorageCleanup {
 
 export class RendererStorageStore {
   private retirements?: Map<string, Map<string, string>>
+
+  async listForkAcknowledgements(owner: string): Promise<string[]> {
+    if (this.closed) throw new Error('Renderer storage is closed')
+    const entries = await readdir(this.forkAcknowledgementDirectory(owner)).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    })
+    return entries.flatMap(name => {
+      const match = /^([a-f0-9]{64})\.uuid$/.exec(name)
+      return match ? [match[1]!] : []
+    })
+  }
+
+  readPendingForkOperation(
+    key: string,
+    acknowledgementOwner?: string
+  ): Promise<{ raw: string; revision: string } | null> {
+    return this.serial(async () => {
+      const bytes = await readForkOperation(this.forkOperationPath(key, acknowledgementOwner))
+      return bytes && { raw: bytes.toString('utf8'), revision: forkOperationRevision(bytes) }
+    })
+  }
+
+  writePendingForkOperation(
+    key: string,
+    expected: string | null,
+    raw: string | null,
+    preserveDamaged = false,
+    acknowledgementOwner?: string
+  ): Promise<void> {
+    return this.write(async () => {
+      const path = this.forkOperationPath(key, acknowledgementOwner)
+      const previous = await readForkOperation(path)
+      if ((previous && forkOperationRevision(previous)) !== expected)
+        throw new Error('The pending fork record has changed')
+      const directory = dirname(path)
+      await mkdir(directory, { recursive: true, mode: 0o700 })
+      // Make the newly created operation directory reachable before dispatch.
+      await syncForkDirectory(dirname(directory))
+      if (preserveDamaged) {
+        if (!previous || raw === null) throw new Error('Invalid fork record repair')
+        const backup = `${path}.corrupt-${randomUUID()}`
+        await writeFile(backup, previous, { flag: 'wx', flush: true, mode: 0o600 })
+        await syncForkDirectory(directory)
+      }
+      if (raw === null) await rm(path, { force: true })
+      else if (!previous?.equals(Buffer.from(raw))) await atomicReleaseWrite(path, raw)
+      // Also sync unchanged entries: a previous write may have failed here.
+      await syncForkDirectory(directory)
+    })
+  }
+
+  private forkAcknowledgementDirectory(owner: string): string {
+    if (!/^[a-f0-9]{64}$/.test(owner)) throw new Error('Invalid fork acknowledgement owner')
+    return join(this.dataDirectory, `runtime-fork-acks-${owner}`)
+  }
+
+  private forkOperationPath(key: string, acknowledgementOwner?: string): string {
+    if (key.length !== 64 || !/^[a-f0-9]{64}$/.test(key))
+      throw new Error('Invalid pending fork key')
+    const directory =
+      acknowledgementOwner === undefined
+        ? join(this.dataDirectory, 'runtime-fork-operations')
+        : this.forkAcknowledgementDirectory(acknowledgementOwner)
+    return join(directory, `${key}.uuid`)
+  }
 
   private indexRetirement(key: string, value: string | null): void {
     if (!this.retirements || !key.startsWith('wework.assistant-retirement.')) return
@@ -315,6 +381,31 @@ export class RendererStorageStore {
       () => undefined
     )
     return result
+  }
+}
+
+function forkOperationRevision(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+async function readForkOperation(path: string): Promise<Buffer | null> {
+  try {
+    return await readFile(path)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function syncForkDirectory(path: string): Promise<void> {
+  // Node's Windows filesystem API does not expose a directory handle with
+  // backup semantics. File flush + rename still protects process restarts.
+  if (process.platform === 'win32') return
+  const directory = await open(path, 'r')
+  try {
+    await directory.sync()
+  } finally {
+    await directory.close()
   }
 }
 

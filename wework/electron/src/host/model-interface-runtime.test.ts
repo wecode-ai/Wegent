@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest'
 import type { ResolvedProviderModel } from './model-configuration-contract.js'
 import {
+  isNativeModelRuntimeMethod,
   modelInterfaceRunnerModels,
   modelInterfaceRuntimeConfig,
   modelInterfaceToolProfile,
@@ -26,6 +27,11 @@ const entry: ResolvedProviderModel = {
 }
 
 describe('device-owned model interfaces', () => {
+  test('materializes the model for keyed dispatch and leaves receipt-only replay untouched', () => {
+    expect(isNativeModelRuntimeMethod('runtime.tasks.fork_at_turn_keyed')).toBe(true)
+    expect(isNativeModelRuntimeMethod('runtime.tasks.replay_fork_at_turn')).toBe(false)
+  })
+
   test('publishes the selected background interface under the saved model identity', () => {
     const alternate = {
       ...entry.provider,

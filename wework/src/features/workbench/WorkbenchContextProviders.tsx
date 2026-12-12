@@ -21,7 +21,11 @@ import {
 import { WorkbenchContext, WorkbenchPaneContext } from './useWorkbench'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
-import { memo, useDeferredValue, useMemo, type ReactNode } from 'react'
+import {
+  createRuntimeTaskForkRecoveryStore,
+  RuntimeTaskForkRecoveryContext,
+} from './runtimeTaskForkRecoveryStore'
+import { memo, useDeferredValue, useMemo, useState, type ReactNode } from 'react'
 
 interface WorkbenchReminderProps {
   runtimeWork: WorkbenchContextValue['state']['runtimeWork']
@@ -94,6 +98,7 @@ export function WorkbenchContextProviders({
     () => ({ forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError }),
     [forceStartRuntimeTask, reorderQueuedRuntimeTask, setWorkbenchError]
   )
+  const [forkRecoveries] = useState(createRuntimeTaskForkRecoveryStore)
   return (
     <RuntimeTaskLifecycleProvider store={sharedLifecycleStore} writerStore={lifecycleStore}>
       <AttachmentDownloadProvider
@@ -118,7 +123,9 @@ export function WorkbenchContextProviders({
                         publish={publishTaskReminders}
                       >
                         <AttachmentPreviewProvider>
-                          <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                          <RuntimeTaskForkRecoveryContext.Provider value={forkRecoveries}>
+                            <QuestionDiscussionScope>{children}</QuestionDiscussionScope>
+                          </RuntimeTaskForkRecoveryContext.Provider>
                         </AttachmentPreviewProvider>
                       </WorkbenchReminderProvider>
                     </WorkbenchQueueActionsContext.Provider>

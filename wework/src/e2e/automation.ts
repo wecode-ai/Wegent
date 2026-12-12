@@ -2609,6 +2609,17 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return ''
     case 'readRuntimeTransportGate':
       return JSON.stringify(readRuntimeTransportGate(command.value ?? ''))
+    case 'hasForkAcknowledgement': {
+      const { key, acknowledgementOwner } = JSON.parse(command.value ?? '{}') as {
+        key: string
+        acknowledgementOwner: string
+      }
+      const record = await invokeDesktopHost('rendererStorage.readPendingForkOperation', {
+        key,
+        acknowledgementOwner,
+      })
+      return JSON.stringify(record !== null)
+    }
     case 'releaseRuntimeTransportGate':
       releaseRuntimeTransportGate(command.value ?? '')
       await waitForDesktopControlTick()
@@ -3889,6 +3900,10 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
           desktopControlElementEnabled(target)
         ) {
           target.scrollIntoView({ block: 'center', inline: 'nearest' })
+          const gate = command.requireUncapturedTransportGate
+          if (gate && readRuntimeTransportGate(gate)) {
+            throw new Error(`Runtime transport gate "${gate}" was reached before the click`)
+          }
           target.click()
           return target.textContent?.trim() ?? ''
         }
