@@ -1,5 +1,5 @@
 import type { createPluginApi } from '@/api/plugins'
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import type { RuntimeLocalPluginApi as LocalCodexPluginApi } from '@/providers'
 import type { TFunction } from 'i18next'
 import { getErrorMessage } from '@/lib/error-message'
 import { beginOperation } from '@/telemetry/operationBus'

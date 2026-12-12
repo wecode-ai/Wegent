@@ -1,3 +1,4 @@
+import { getDefaultRuntimeProvider } from '@/providers'
 import { normalizeRuntimeWorkspacePath, runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { getDeviceTimezone } from '@/lib/timezone'
 import {
@@ -370,7 +371,8 @@ export function automationDraftFromAutomation(automation: Automation): Automatio
   draft.notificationPolicy = automation.notificationPolicy ?? 'all_runs'
   draft.scheduleType = automation.schedule.type
   // Old automations without an explicit runtime were persisted as Codex tasks.
-  draft.runtime = typeof payload.runtime === 'string' ? payload.runtime : 'codex'
+  draft.runtime =
+    typeof payload.runtime === 'string' ? payload.runtime : getDefaultRuntimeProvider().id
   draft.modelId = String(payload.modelId ?? '')
   draft.modelType = String(payload.modelType ?? '')
   draft.modelOptions = { ...modelOptions }

@@ -18,10 +18,10 @@ import {
   type LocalRuntimeSidebarIdentity,
 } from '@/lib/local-runtime-sidebar-identity'
 import {
-  createLocalProjectDevicePluginApi,
-  createRemoteProjectDevicePluginApi,
+  listRuntimeProviders,
+  resolveRuntimeProviderExtension,
   type ProjectDevicePluginApi,
-} from '@/api/projectDevicePlugins'
+} from '@/providers'
 import {
   createWorkbenchDeviceResolver,
   getWorkbenchDeviceIds,
@@ -155,15 +155,8 @@ function runtimeAddressDebug(address: RuntimeTaskAddress): Record<string, unknow
 }
 
 function isRuntimeCodexModel(model: UnifiedModel): boolean {
-  const config = recordValue(model.config)
-  const ui = recordValue(config.ui)
-  return (
-    model.type === 'runtime' &&
-    (config.weworkModelKind === 'codex-official' ||
-      config.weworkModelKind === 'codex-provider' ||
-      ui.family === 'codex-official' ||
-      ui.family === 'codex-provider' ||
-      (typeof ui.family === 'string' && ui.family.startsWith('codex-provider:')))
+  return listRuntimeProviders().some(provider =>
+    provider.modelPolicy.isManagedRuntimeModel?.(model)
   )
 }
 
@@ -830,9 +823,11 @@ export function createHybridWorkbenchServices(
   const projectDevicePluginApi = (deviceId: string): ProjectDevicePluginApi => {
     const cached = projectDevicePluginApis.get(deviceId)
     if (cached) return cached
-    const local = createLocalProjectDevicePluginApi()
-    const remote = createRemoteProjectDevicePluginApi(deviceId, (method, params) =>
-      cloudRuntimeIpc.request('runtime.codex.app_server.request', { method, params }, deviceId)
+    const pluginService = resolveRuntimeProviderExtension('plugins')
+    const local = pluginService.createLocalProjectDevicePluginApi()
+    const remote = pluginService.createRemoteProjectDevicePluginApi(
+      deviceId,
+      (rpcMethod, rpcParams) => cloudRuntimeIpc.request(rpcMethod, rpcParams, deviceId)
     )
     const resolve = async () =>
       (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi ? local : remote

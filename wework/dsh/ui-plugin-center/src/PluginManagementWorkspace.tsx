@@ -1,6 +1,6 @@
 import { getToken } from '@/api/auth'
 import { createHttpClient } from '@/api/http'
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { createPluginApi } from '@/api/plugins'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { DesktopTopBar } from '@/components/layout/DesktopTopBar'
@@ -93,7 +93,10 @@ function PluginManagementWorkspaceContent({
   const cloudAvailable = Boolean(cloudToken === undefined ? getToken() : cloudToken)
 
   const showCoreDshTab = isElectronRuntime()
-  const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
+  const localPluginApi = useMemo(
+    () => resolveRuntimeProviderExtension('plugins').createLocalPluginApi(),
+    []
+  )
   const cloudPluginApi = useMemo(() => {
     const profile = {
       apiBaseUrl: resolvedCloudApiBaseUrl,

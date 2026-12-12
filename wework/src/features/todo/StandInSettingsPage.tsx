@@ -1,4 +1,4 @@
-import { usesReadOnlyModelBinding } from '../../../dsh/ui-core-settings/src/providers'
+import { usesReadOnlyModelBinding } from '@/providers'
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
 import {

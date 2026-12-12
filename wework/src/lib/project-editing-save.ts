@@ -8,7 +8,7 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 import type { ExecutorRuntimeClient } from '@/api/executorAccess'
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
 import {
   projectEditingCapabilities,
   type ProjectEditingCapabilities,

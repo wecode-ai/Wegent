@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   runnerModelDisplayName,
@@ -21,7 +22,9 @@ const accountSources = (environment: RunnerEnvironment) =>
   [
     ...new Set(
       environment.models
-        .map(model => (model.runtime === 'acp' ? '' : model.account_label))
+        .map(model =>
+          resolveRuntimeProvider(model.runtime).routingPolicy.filterEnvironmentAccountLabel(model)
+        )
         .filter(Boolean)
     ),
   ].join(', ')
@@ -88,7 +91,7 @@ export function AgentEnvironmentFields({
         <p className="text-xs text-text-muted">
           {t(`workbench.runner_owner_${environment.owner_type}`)} ·{' '}
           {t(`workbench.runner_status_${environment.status}`)}
-          {routing.runtime !== 'acp' &&
+          {resolveRuntimeProvider(routing.runtime).capabilities.showsAccountSources &&
             ` · ${accountSources(environment) || t('workbench.runner_account_unknown')}`}
         </p>
       ) : policy?.mode === 'fixed' && policy.environment_id && !routing.environmentLoading ? (
@@ -145,7 +148,9 @@ export function AgentModelFields({
 
   const chooseAtRuntime = !selectionOnly && routing.modelMode === 'user_select'
   const sources =
-    !chooseAtRuntime && routing.model && routing.model.runtime !== 'acp'
+    !chooseAtRuntime &&
+    routing.model &&
+    resolveRuntimeProvider(routing.model.runtime).capabilities.showsAccountSources
       ? routing.candidates.flatMap(environment => {
           const model = environment.models.find(
             candidate => runnerModelKey(candidate) === runnerModelKey(routing.model!)
@@ -209,7 +214,9 @@ export function AgentModelFields({
             )}
             {routing.models.map(model => (
               <SelectItem key={runnerModelKey(model)} value={String(runnerModelKey(model))}>
-                {model.runtime === 'acp' && `${model.account_label || model.provider} · `}
+                {resolveRuntimeProvider(model.runtime).routingPolicy.formatAgentModelOptionPrefix(
+                  model
+                )}
                 {runnerModelDisplayName(model, (key, fallback) =>
                   t(key, { defaultValue: fallback })
                 )}

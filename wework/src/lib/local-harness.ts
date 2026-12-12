@@ -1,3 +1,5 @@
+import { findHarnessLabel, findHarnessLaunchPolicy } from '@/providers/descriptors'
+
 export type LocalHarnessId = 'opencode' | 'claude_code' | 'kimi_code'
 
 export type ClaudeCodePermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypass'
@@ -26,21 +28,17 @@ export const defaultLocalHarnessPreferences: LocalHarnessPreference[] = LOCAL_HA
 )
 
 export function localHarnessLabel(id: LocalHarnessId): string {
-  if (id === 'claude_code') return 'Claude Code'
+  const providerLabel = findHarnessLabel(id)
+  if (providerLabel) return providerLabel
   if (id === 'kimi_code') return 'Kimi Code'
-  return 'OpenCode'
+  return id
 }
 
 export function isMeaningfulLocalHarnessTitle(id: LocalHarnessId, title: string): boolean {
   const normalized = title.trim().replace(/\s+/g, ' ')
   if (!normalized) return false
 
-  const genericTitles =
-    id === 'opencode'
-      ? ['OpenCode', 'OpenCode TUI']
-      : id === 'claude_code'
-        ? ['Claude', 'Claude Code']
-        : ['Kimi', 'Kimi Code']
+  const genericTitles = findHarnessLaunchPolicy(id)?.genericTitles ?? ['Kimi', 'Kimi Code']
   return !genericTitles.some(generic => normalized.toLowerCase() === generic.toLowerCase())
 }
 
@@ -77,14 +75,9 @@ export function normalizeLocalHarnessPreferences(value: unknown): LocalHarnessPr
             )
           )
         : {}
-    const permissionMode: ClaudeCodePermissionMode =
-      defaultPreference.id === 'claude_code' &&
-      (record.permissionMode === 'acceptEdits' ||
-        record.permissionMode === 'plan' ||
-        record.permissionMode === 'auto' ||
-        record.permissionMode === 'bypass')
-        ? record.permissionMode
-        : 'default'
+    const permissionMode = (findHarnessLaunchPolicy(defaultPreference.id)?.normalizePermissionMode(
+      record.permissionMode
+    ) ?? 'default') as ClaudeCodePermissionMode
     const modelKey =
       typeof record.modelKey === 'string' && record.modelKey.trim() ? record.modelKey.trim() : null
 
@@ -107,12 +100,10 @@ export function buildLocalHarnessLaunchArgs(
   const configuredArgs = model?.trim()
     ? removeConfiguredModelArgs(preference.args)
     : [...preference.args]
-  const args =
-    preference.id !== 'claude_code' || preference.permissionMode === 'default'
-      ? configuredArgs
-      : preference.permissionMode === 'bypass'
-        ? ['--dangerously-skip-permissions', ...configuredArgs]
-        : ['--permission-mode', preference.permissionMode, ...configuredArgs]
+  const harnessLaunch = findHarnessLaunchPolicy(preference.id)
+  const args = harnessLaunch
+    ? harnessLaunch.buildLaunchArgs(configuredArgs, preference.permissionMode)
+    : configuredArgs
   return model?.trim() ? [...args, '--model', model.trim()] : args
 }
 

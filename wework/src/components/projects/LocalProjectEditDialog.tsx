@@ -1,5 +1,4 @@
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
-import { ProjectPluginsUnsupportedError } from '@/api/projectDevicePlugins'
+import { ProjectPluginsUnsupportedError, type ProjectDevicePluginApi } from '@/providers'
 import { DialogForm } from '@/components/common/DialogForm'
 import { shouldUseNativeProjectDirectoryPicker } from '@/e2e/automation'
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'

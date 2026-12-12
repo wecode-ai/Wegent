@@ -1,10 +1,7 @@
 import type { TemporaryConnectionApproval } from './temporaryConnectionApproval'
 import { createStandInExecutorApi } from '@/api/standIn'
 import { createIssueHumanRequestsApi } from '@/api/issueHumanRequests'
-import {
-  createRemoteProjectDevicePluginApi,
-  type ProjectDevicePluginApi,
-} from '@/api/projectDevicePlugins'
+import { resolveRuntimeProviderExtension, type ProjectDevicePluginApi } from '@/providers'
 import { requestRunnerSelection, type RunnerSelectionRequest } from '@/lib/runner-selection'
 import { getToken } from '@/api/auth'
 import { createAgentResourceApi } from '@/api/agentResources'
@@ -178,8 +175,9 @@ export function createBackendWorkbenchServices(
   const projectDevicePluginApi = (deviceId: string) => {
     let api = projectDevicePluginApis.get(deviceId)
     if (!api) {
-      api = createRemoteProjectDevicePluginApi(deviceId, (method, params) =>
-        composerRuntimeIpc.request('runtime.codex.app_server.request', { method, params }, deviceId)
+      api = resolveRuntimeProviderExtension('plugins').createRemoteProjectDevicePluginApi(
+        deviceId,
+        (rpcMethod, rpcParams) => composerRuntimeIpc.request(rpcMethod, rpcParams, deviceId)
       )
       projectDevicePluginApis.set(deviceId, api)
       if (knownDevices)

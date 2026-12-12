@@ -1,10 +1,6 @@
 import { hasPendingPluginRecovery, PLUGIN_LOCAL_RECOVERY_REQUESTED } from './pluginLocalSync'
 import { createHttpClient } from '@/api/http'
-import { ExpiredPluginInventoryRequest } from '@/api/local/codexInstalledCatalog'
-import {
-  clearLocalCodexPluginsReadStateCache,
-  createLocalCodexPluginApi,
-} from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension, type RuntimeLocalPluginApi } from '@/providers'
 import { createPluginApi } from '@/api/plugins'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
 import { trackPluginEvent as track } from '@/telemetry/businessEvents'
@@ -49,7 +45,7 @@ export function startPluginAutoUpdatePass({
 }: {
   owner: { apiBaseUrl: string; token: string; socketBaseUrl?: string; socketPath?: string }
   localSyncAvailable: boolean
-  localPluginApi: ReturnType<typeof createLocalCodexPluginApi>
+  localPluginApi: RuntimeLocalPluginApi
   accountSignal: AbortSignal
 }) {
   const token = owner.token
@@ -73,7 +69,7 @@ export function startPluginAutoUpdatePass({
 
   const publishLocalChange = () => {
     if (disposed) return
-    clearLocalCodexPluginsReadStateCache()
+    resolveRuntimeProviderExtension('plugins').clearReadStateCache()
     notifyLocalPluginSkillsChanged()
     window.dispatchEvent(new Event(PLUGIN_AUTO_UPDATE_COMPLETED_EVENT))
   }
@@ -114,7 +110,7 @@ export function startPluginAutoUpdatePass({
     run: runUpdatePass,
     detached: localSyncAvailable,
     onError: error => {
-      if (error instanceof ExpiredPluginInventoryRequest) return
+      if (resolveRuntimeProviderExtension('plugins').isExpiredInventoryRequestError(error)) return
       console.warn('[Plugins] Automatic update check failed', error)
       track('operation_failed', { operation: 'plugin_auto_update' })
     },

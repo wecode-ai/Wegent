@@ -22,6 +22,7 @@ import {
   runtimeProjectToProject,
   runtimeProjectUiId,
 } from '@/lib/runtime-project'
+import { findRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeTaskSummary,
@@ -148,7 +149,7 @@ function runtimeTaskAddressFromWorkspace(
   return {
     deviceId: workspace.deviceId,
     taskId: task.taskId,
-    ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+    ...taskAddressRuntimeField(task.runtime),
     workspacePath: getRuntimeTaskWorkspacePath(workspace, task),
     ...(task.taskId ? { taskId: task.taskId } : {}),
     ...(task.threadId ? { threadId: task.threadId } : {}),
@@ -238,8 +239,7 @@ export function getRuntimeTaskThreadId(task: RuntimeTaskSummary): string | null 
   )
   if (typeof runtimeHandleThreadId === 'string') return runtimeHandleThreadId.trim()
 
-  const taskId = task.taskId.trim()
-  return task.runtime === 'codex' && !task.optimistic && taskId ? taskId : null
+  return findRuntimeProvider(task.runtime)?.conversationPolicy.resolveImplicitThreadId(task) ?? null
 }
 
 function runtimeWorkspaceMatchesTaskPinRequest(

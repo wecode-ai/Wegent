@@ -2,7 +2,7 @@ import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { createSitesPageSource } from './sitesPageSource'
 import { SmartAppsMarketplacePage } from './SmartAppsMarketplacePage'
 import { createHttpClient } from '@/api/http'
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { createPluginApi } from '@/api/plugins'
 import { createSitesApi } from '@/api/sites'
 import { createUnavailableSitesApi } from '@/api/sites'
@@ -60,7 +60,10 @@ export function SitesPage({ onNavigate, search = window.location.search }: Sites
     cloudConnection.token,
     isLocalFirst,
   ])
-  const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
+  const localPluginApi = useMemo(
+    () => resolveRuntimeProviderExtension('plugins').createLocalPluginApi(),
+    []
+  )
   const pluginApi = useMemo(() => {
     if (!isLocalFirst) {
       return createPluginApi(createHttpClient({ baseUrl: apiBaseUrl }), apiBaseUrl)

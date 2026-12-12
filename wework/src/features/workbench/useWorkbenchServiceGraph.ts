@@ -7,7 +7,7 @@ import {
   createExecutorClientForWorkbenchServices,
   type WorkbenchServices,
 } from './workbenchServices'
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { getRuntimeConfig } from '@/config/runtime'
 import {
   createLocalDevicePluginApi,
@@ -59,7 +59,10 @@ export function useWorkbenchServiceGraph(
 export function useWorkbenchPluginApis(
   cloudConnection: ReturnType<typeof useOptionalCloudConnection>
 ) {
-  const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
+  const localPluginApi = useMemo(
+    () => resolveRuntimeProviderExtension('plugins').createLocalPluginApi(),
+    []
+  )
   const cloudPluginApi = useMemo(() => {
     const runtime = getRuntimeConfig()
     const profile = {

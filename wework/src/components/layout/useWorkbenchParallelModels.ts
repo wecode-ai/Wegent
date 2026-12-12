@@ -1,3 +1,4 @@
+import { supportsRuntimeCapability } from '@/providers'
 import { useCallback, useMemo, useState } from 'react'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
@@ -43,7 +44,7 @@ export function useWorkbenchParallelModels({
         ? projectChat.models.filter(
             model =>
               !model.compatibilityDisabled &&
-              inferRuntimeName(model) === 'codex' &&
+              supportsRuntimeCapability(inferRuntimeName(model), 'supportsParallelLaunch') &&
               modelSelectionKey(model) !== primaryKey
           )
         : [],

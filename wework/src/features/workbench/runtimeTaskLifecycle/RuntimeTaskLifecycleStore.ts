@@ -1,3 +1,4 @@
+import { taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -1340,7 +1341,7 @@ function getRuntimeTaskAddress(
   return {
     deviceId: workspace.deviceId,
     taskId: task.taskId,
-    ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+    ...taskAddressRuntimeField(task.runtime),
     threadId: task.threadId,
     workspacePath: task.workspacePath || workspace.workspacePath,
     runtimeHandle: task.runtimeHandle,

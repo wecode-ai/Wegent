@@ -1,15 +1,31 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, test, vi } from 'vitest'
-import type { CodexPersonality } from '@/features/model-settings/localCodexSettings'
+import type { RuntimePersonality as CodexPersonality } from '@/providers'
 import { CodexPersonalitySettings } from './CodexPersonalitySettings'
 
 const mocks = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn() }))
-vi.mock('@/features/model-settings/localCodexSettings', () => ({
-  DEFAULT_CODEX_PERSONALITY: 'pragmatic',
-  getLocalCodexPersonality: mocks.read,
-  saveLocalCodexPersonality: mocks.save,
-}))
+vi.mock('@/providers', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/providers')>()
+  return {
+    ...actual,
+    resolveRuntimeProviderExtension: (extension: string, preferredRuntime?: string | null) => {
+      const resolved = actual.resolveRuntimeProviderExtension(
+        extension as Parameters<typeof actual.resolveRuntimeProviderExtension>[0],
+        preferredRuntime
+      )
+      if (extension === 'settings') {
+        return {
+          ...resolved,
+          defaultPersonality: 'pragmatic' as const,
+          getPersonality: mocks.read,
+          savePersonality: mocks.save,
+        }
+      }
+      return resolved
+    },
+  }
+})
 function held<T>() {
   let resolve!: (value: T) => void
   let reject!: (reason: unknown) => void

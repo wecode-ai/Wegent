@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
@@ -736,7 +737,7 @@ function TodoCard({
   onMoveItem?: (itemId: string, state: TodoViewState) => void
 }) {
   const { t } = useTranslation('common')
-  const labelColor = item.runtime.toLowerCase().includes('codex') ? '#14B8A6' : '#9B6BE8'
+  const labelColor = resolveRuntimeProvider(item.runtime).accentColor
   const initials = item.assigneeType === 'human' ? 'HY' : 'AI'
   const children = item.children ?? []
   const completedChildren = children.filter(child => child.state === 'completed').length

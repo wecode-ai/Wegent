@@ -1,4 +1,4 @@
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import { ChatInput } from '@/components/chat/ChatInput'
 import { ComposerSkillIcon } from '@/components/chat/composer/ComposerSkillIcon'
@@ -55,7 +55,10 @@ export function PluginCreateWorkspace({ topBarLeftActions }: PluginCreateWorkspa
   const [prompt, setPrompt] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
-  const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
+  const localPluginApi = useMemo(
+    () => resolveRuntimeProviderExtension('plugins').createLocalPluginApi(),
+    []
+  )
   const cloud = useOptionalCloudConnection()
   const profile = useMemo(
     () => ({

@@ -1,4 +1,4 @@
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import type { RuntimeLocalPluginApi as LocalCodexPluginApi } from '@/providers'
 import type { SkillRef, UnifiedSkill } from '@/types/api'
 import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
 import { getProjectChatScopeKey } from './workbenchProviderHelpers'

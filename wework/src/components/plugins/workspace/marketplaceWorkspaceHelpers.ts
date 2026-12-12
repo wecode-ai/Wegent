@@ -4,10 +4,10 @@ import { isBundledMarketplacePlugin } from '../pluginSourcePresentation'
 import { createHttpClient } from '@/api/http'
 import { getToken } from '@/api/auth'
 import { requiresInstallConnectorAuth } from '@/features/plugins/connectorAuthPolicy'
-import {
-  peekLocalCodexPluginsReadState,
-  type LocalCodexMarketplace,
-} from '@/api/local/codexPlugins'
+import type {
+  RuntimeLocalMarketplace as LocalCodexMarketplace,
+  RuntimeLocalPluginsState,
+} from '@/providers'
 import { createPluginApi } from '@/api/plugins'
 import { getRuntimeConfig } from '@/config/runtime'
 import { navigateTo } from '@/lib/navigation'
@@ -571,7 +571,7 @@ export function nonCodexCatalogItems(items: PluginMarketplaceItem[]): PluginMark
 
 export function mergeWarmMarketplaceItems(
   cached: PluginMarketplaceCacheSnapshot | null,
-  durablePeek: Awaited<ReturnType<typeof peekLocalCodexPluginsReadState>>
+  durablePeek: RuntimeLocalPluginsState | null
 ): PluginMarketplaceItem[] {
   const cachedItems = cached?.marketplaceItems ?? []
   const cachedLocalItems = cachedItems.filter(isCodexCatalogItem)
@@ -588,7 +588,7 @@ export function mergeWarmMarketplaceItems(
 
 export function mergeWarmMarketplaceOptions(
   cached: PluginMarketplaceCacheSnapshot | null,
-  durablePeek: Awaited<ReturnType<typeof peekLocalCodexPluginsReadState>>,
+  durablePeek: RuntimeLocalPluginsState | null,
   cloudAvailable: boolean,
   cloudMarketplaceName: string
 ): MarketplaceOption[] {

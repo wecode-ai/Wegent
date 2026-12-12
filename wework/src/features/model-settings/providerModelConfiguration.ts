@@ -7,8 +7,8 @@ import {
   removeMigratedLocalModelConfigs,
   type LocalModelConfig,
 } from './localModelSettings'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { providerModelCatalogEntry } from './localModelCatalog'
-import { codexCatalogModelIdForUpstream } from './codexCatalog'
 import { modelInterfaceToolProfile } from '../../../electron/src/host/model-interface-runtime'
 import { getProviderModelConfigs, replaceProviderModelConfigs } from './providerModelState'
 import type {
@@ -99,7 +99,9 @@ export function resolveProviderModel(
       (typeof catalogEntry?.slug === 'string' ? catalogEntry.slug : undefined) ??
       (profileId === 'custom'
         ? undefined
-        : (codexCatalogModelIdForUpstream([model.model_id]) ?? undefined)),
+        : (resolveRuntimeProviderExtension('officialModels').resolveCatalogModelIdForUpstream([
+            model.model_id,
+          ]) ?? undefined)),
     catalogEntry,
     catalogReady:
       !catalogEntry ||

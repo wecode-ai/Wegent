@@ -1,10 +1,22 @@
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { getProviderModelConfigs, markProviderModelCatalogReady } from './providerModelState'
 import {
   createDefaultLocalModelCatalogEntry,
   type LocalModelCatalogEntry,
 } from './localModelCatalog'
-import { builtinCodexCatalogModel, codexCatalogModelIdForUpstream } from './codexCatalog'
 import { modelInterfaceToolProfile } from '../../../electron/src/host/model-interface-runtime'
+
+function builtinCatalogModel(catalogModelId?: string) {
+  return resolveRuntimeProviderExtension('officialModels').resolveBuiltinCatalogModel(
+    catalogModelId
+  )
+}
+
+function catalogModelIdForUpstream(modelIds: Array<string | null | undefined>) {
+  return resolveRuntimeProviderExtension('officialModels').resolveCatalogModelIdForUpstream(
+    modelIds
+  )
+}
 
 export {
   KIMI_CODING_CONTEXT_WINDOW,
@@ -217,7 +229,7 @@ function normalizeStoredLocalModelConfig(config: LocalModelConfig): LocalModelCo
       ? 'minimax-global'
       : legacyConfig.providerProfileId
   const storedApiFormat = normalizeLocalModelApiFormat(legacyConfig.apiFormat)
-  const deepSeekResponsesCatalogModelId = codexCatalogModelIdForUpstream([legacyConfig.modelId])
+  const deepSeekResponsesCatalogModelId = catalogModelIdForUpstream([legacyConfig.modelId])
   const migrateDeepSeekResponses =
     legacyConfig.providerProfileId === 'deepseek' &&
     deepSeekResponsesCatalogModelId !== null &&
@@ -251,9 +263,9 @@ function normalizeStoredLocalModelConfig(config: LocalModelConfig): LocalModelCo
   const isKimiOpenPlatformK3 = providerProfileId === 'kimi' && legacyConfig.modelId === 'kimi-k3'
   const providerCatalogModelId = isCustomProvider
     ? undefined
-    : (codexCatalogModelIdForUpstream([legacyConfig.modelId]) ?? undefined)
+    : (catalogModelIdForUpstream([legacyConfig.modelId]) ?? undefined)
   const providerCatalogContextWindow = providerCatalogModelId
-    ? builtinCodexCatalogModel(providerCatalogModelId)?.context_window
+    ? builtinCatalogModel(providerCatalogModelId)?.context_window
     : undefined
   const providerContextWindow = isKimiOpenPlatformK3
     ? KIMI_K3_CONTEXT_WINDOW
@@ -578,7 +590,7 @@ export function saveLocalModelConfig(input: SaveLocalModelConfigInput): LocalMod
       ? previous?.visionModelConfigId
       : input.visionModelConfigId?.trim() || undefined
   const enabled = input.enabled ?? previous?.enabled ?? true
-  const inferredCatalogModelId = isCustomProvider ? null : codexCatalogModelIdForUpstream([modelId])
+  const inferredCatalogModelId = isCustomProvider ? null : catalogModelIdForUpstream([modelId])
   const codexCatalogModelId =
     input.codexCatalogModelId?.trim() ||
     inferredCatalogModelId ||

@@ -1,3 +1,4 @@
+import { listRuntimeProviders } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import {
   loadRuntimeFileChangesDiff,
@@ -437,18 +438,19 @@ const CLOUD_IDENTITY_OPTION_KEYS = [
 // Match execution precedence in resolveLocalRuntimeModelConfig and
 // localRuntimeModelConfig: runnerModelProvider takes priority over codexProviderId.
 function selectionProviderId(options: ModelOptions | undefined): string | undefined {
-  return (
-    options?.runnerModelProvider?.trim() ||
-    options?.codexProviderId?.trim() ||
-    options?.codex_model_provider?.trim() ||
-    undefined
-  )
+  for (const provider of listRuntimeProviders()) {
+    const resolved = provider.modelPolicy.resolveOptionProviderId?.(options)
+    if (resolved) return resolved
+  }
+  return options?.runnerModelProvider?.trim() || undefined
 }
 
 function modelProviderId(model: UnifiedModel): string | undefined {
-  const configuredProviderId =
-    typeof model.config?.codexProviderId === 'string' ? model.config.codexProviderId.trim() : ''
-  return configuredProviderId || model.runtime?.provider?.trim() || undefined
+  for (const provider of listRuntimeProviders()) {
+    const resolved = provider.modelPolicy.resolveModelProviderId?.(model)
+    if (resolved) return resolved
+  }
+  return model.runtime?.provider?.trim() || undefined
 }
 
 function catalogSelectionKey(
