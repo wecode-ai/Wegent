@@ -249,6 +249,81 @@ describe('local plugin source isolation', () => {
     })
   })
 
+  test.each([
+    {
+      scenario: 'successive endpoint changes after publishing a new release',
+      links: [
+        { ...accountLink(1, 17, 'https://first.example'), cloudReleaseId: 116 },
+        accountLink(1, 17, 'https://old.example'),
+        accountLink(2, 17, 'https://other.example'),
+      ],
+      allowed: true,
+    },
+    {
+      scenario: 'another author',
+      links: [accountLink(2, 17, 'https://old.example')],
+      allowed: false,
+    },
+    {
+      scenario: 'another plugin',
+      links: [accountLink(1, 18, 'https://old.example')],
+      allowed: false,
+    },
+    {
+      scenario: 'conflicting active link',
+      links: [accountLink(1, 17, 'https://old.example'), accountLink(1, 18)],
+      allowed: false,
+    },
+  ])('checks author source identity on reinstall with $scenario', async ({ links, allowed }) => {
+    saveStoredCloudConnection(cloudSession(1))
+    const registry = [...links]
+    const original = mocks.request.getMockImplementation()!
+    mocks.request.mockImplementation(async (method, params) => {
+      if (method === 'executor.plugins.links.list') return registry
+      if (method === 'executor.plugins.links.link') {
+        registry.push(params)
+        return null
+      }
+      if (method === 'runtime.codex.plugin.install_local_first') return { localCommitted: true }
+      if (method === 'codex.app_server_request' && params.method === 'plugin/read')
+        return { plugin: { summary: marketplace.plugins[0] } }
+      if (method === 'executor.plugins.manifest.read') return {}
+      return original(method, params)
+    })
+    try {
+      const [disk] = await listPersonalMarketplacePluginsFromDisk()
+      const install = createLocalCodexPluginApi().installPersonalPluginSource(
+        {
+          ...disk,
+          id: 17,
+          latestReleaseId: 118,
+          ownerUserId: 1,
+          accessRole: 'owner',
+          localPersonalSource: { pluginName: 'personal-tool', marketplacePath: '/personal' },
+        },
+        () => true
+      )
+      if (allowed) {
+        await expect(install).resolves.toMatchObject({
+          spec: { sourcePayload: { cloudPluginId: 17 } },
+        })
+        expect(registry).toEqual([
+          ...links,
+          expect.objectContaining({ ...accountLink(1, 17), accountInstall: 'keepRelease' }),
+        ])
+      } else {
+        await expect(install).rejects.toThrow('author link')
+        expect(registry).toEqual(links)
+        expect(mocks.request).not.toHaveBeenCalledWith(
+          'runtime.codex.plugin.install_local_first',
+          expect.anything()
+        )
+      }
+    } finally {
+      clearStoredCloudConnection()
+    }
+  })
+
   test.each([false, true])(
     'reports an author source commit after its observer leaves only when committed=%s',
     async localCommitted => {

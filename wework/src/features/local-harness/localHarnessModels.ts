@@ -46,7 +46,8 @@ export function listLocalHarnessModelOptions(
 ): LocalHarnessModelOption[] {
   const options: LocalHarnessModelOption[] = []
   for (const model of models) {
-    if (model.isActive === false || model.compatibilityDisabled) continue
+    if (model.isActive === false || model.compatibilityDisabled || model.runtime?.family === 'acp')
+      continue
     if (model.provider === 'local') {
       const modelKind =
         typeof model.config?.weworkModelKind === 'string' ? model.config.weworkModelKind : ''

@@ -1,6 +1,7 @@
 import type { MouseEventHandler, PointerEvent, PointerEventHandler } from 'react'
 
 import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { RuntimeTaskUnreadKeySource } from '@/features/workbench/runtimeTaskReminderSource'
 
 import {
   type StandaloneRemoteDialogIntent,
@@ -54,6 +55,7 @@ export interface DesktopSidebarProps {
   standaloneWorkspacePath?: string | null
   imNotificationSettings?: RuntimeIMNotificationSettingsResponse | null
   unreadRuntimeTaskKeys?: ReadonlySet<string>
+  unreadKeySource?: RuntimeTaskUnreadKeySource
   standInUnreadCount?: number
   preferredDeviceId?: string | null
   activeItem?: 'chat' | 'plugins' | 'sites' | 'cloud-work' | 'automation' | 'stand-in'

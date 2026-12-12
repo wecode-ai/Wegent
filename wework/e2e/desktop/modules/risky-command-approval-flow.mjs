@@ -48,16 +48,50 @@ export async function selectRiskyCommandApproval(control, mode) {
     mode === 'manual'
       ? ['Confirm risky commands manually', '人工确认高危命令']
       : ['Run risky commands automatically', '自动执行高危命令']
+  const labelSelector = labels.map(label => `${trigger}[aria-label$="${label}"]`).join(', ')
+  if (Number(await control.command('getElementCount', labelSelector, { visible: true })) > 0) return
   await control.command('clickWhenEnabled', trigger)
   await control.command('clickWhenEnabled', `[data-testid="command-approval-${mode}"]`)
   if (mode === 'automatic') {
     await control.command('clickWhenEnabled', '[data-testid="full-access-confirm-submit"]')
   }
-  await control.command(
-    'waitFor',
-    labels.map(label => `${trigger}[aria-label$="${label}"]`).join(', '),
-    { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-  )
+  await control.command('waitFor', labelSelector, {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+}
+
+export async function verifyShellCommandResult(
+  control,
+  {
+    completionText,
+    send,
+    allow,
+    verifyBeforeApproval,
+    verifyExecuted,
+    timeoutMs = DEFAULT_STEP_TIMEOUT_MS,
+  }
+) {
+  const cards = '[data-testid="request-user-input-card"]'
+  const initialCards = allow ? 0 : Number(await control.command('getElementCount', cards))
+  await send?.()
+  if (allow) {
+    await control.command('waitFor', allow, { visible: true, timeoutMs })
+    await verifyBeforeApproval()
+    await control.command('clickWhenEnabled', allow)
+  }
+  await control.command('waitFor', '[data-testid="message-assistant"]', {
+    text: completionText,
+    timeoutMs,
+  })
+  await verifyExecuted()
+  if (!allow) {
+    assert.equal(
+      Number(await control.command('getElementCount', cards)),
+      initialCards,
+      'Automatic Shell execution must not add an approval card'
+    )
+  }
 }
 
 export async function verifyRiskyCommandApproval(control, workspacePath, verifyTaskOwner) {
@@ -105,27 +139,22 @@ export async function verifyRiskyCommandApproval(control, workspacePath, verifyT
         await control.command('getAttribute', trigger, { value: 'aria-label' }),
         /manually|人工确认/
       )
-      await control.command('click', trigger)
-      await control.command('click', '[data-testid="command-approval-automatic"]')
-      await control.command('click', confirm)
+      await selectRiskyCommandApproval(control, 'automatic')
     }
     control.setScenario(scenario)
-    await sendPromptUntilScenarioRequest(
-      control,
-      ACTIVE_COMPOSER_SELECTOR,
-      prompt(scenario),
-      scenario
-    )
-    if (scenario === 'risky_command_manual') {
-      await control.command('waitFor', allow, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
-      await access(path)
-      await control.command('click', allow)
-    }
-    await control.command('waitFor', '[data-testid="message-assistant"]', {
-      text: completion(scenario),
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    await verifyShellCommandResult(control, {
+      completionText: completion(scenario),
+      send: () =>
+        sendPromptUntilScenarioRequest(
+          control,
+          ACTIVE_COMPOSER_SELECTOR,
+          prompt(scenario),
+          scenario
+        ),
+      allow: scenario === 'risky_command_manual' ? allow : undefined,
+      verifyBeforeApproval: () => access(path),
+      verifyExecuted: () => assert.rejects(access(path), { code: 'ENOENT' }),
     })
-    await assert.rejects(access(path), { code: 'ENOENT' })
   }
 
   // The choices made in an existing conversation become the default for new ones.

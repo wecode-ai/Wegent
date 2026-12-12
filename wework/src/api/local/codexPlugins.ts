@@ -274,6 +274,10 @@ interface ScopedLocalPluginCloudLinks {
 async function readLocalPluginCloudLinks(
   marketplacePath: string
 ): Promise<ScopedLocalPluginCloudLinks> {
+  return scopePluginCloudLinks(await readPluginLinkRegistry(marketplacePath))
+}
+
+async function readPluginLinkRegistry(marketplacePath: string) {
   const cloudScope = readStoredPluginCloudScope()
   const links = await requestLocalExecutor<LocalPluginCloudLink[]>('executor.plugins.links.list', {
     marketplacePath,
@@ -284,6 +288,10 @@ async function readLocalPluginCloudLinks(
     links.some(link => !link || typeof link.localPluginName !== 'string')
   )
     throw new Error('Invalid local plugin cloud links')
+  return links
+}
+
+function scopePluginCloudLinks(links: LocalPluginCloudLink[]): ScopedLocalPluginCloudLinks {
   const connection = readStoredCloudConnection()
   const matchesAccount = (link: LocalPluginCloudLink) =>
     Boolean(
@@ -1641,6 +1649,55 @@ function requireCurrentPluginSourceScope(isCurrent: () => boolean) {
   if (!isCurrent()) throw new Error('Plugin account changed; retry with the current account')
 }
 
+async function writePluginCloudLink(
+  marketplacePath: string,
+  link: LocalPluginCloudLink,
+  accountInstall?: 'keepRelease' | 'updateRelease'
+) {
+  try {
+    await requestLocalExecutor('executor.plugins.links.link', {
+      ...link,
+      marketplacePath,
+      ...(accountInstall && { accountInstall }),
+    })
+  } catch (error) {
+    throw new Error(getErrorMessage(error, 'Failed to link local plugin release'), { cause: error })
+  }
+  clearLocalCodexPluginsReadStateCache()
+}
+
+async function ensureAuthorLink(
+  marketplacePath: string,
+  item: PluginMarketplaceItem,
+  cloudPluginId: number,
+  isCurrent: () => boolean
+) {
+  const registry = await readPluginLinkRegistry(marketplacePath)
+  requireCurrentPluginSourceScope(isCurrent)
+  const candidates = registry.filter(link => link.localPluginName === item.name)
+  const { links: linked } = scopePluginCloudLinks(candidates)
+  if (linked.length === 1 && linked[0].cloudPluginId === cloudPluginId) return
+
+  // The caller verified ownership with the live marketplace. Keep the previous
+  // endpoint's receipt and let the native lock reject concurrent conflicts.
+  const connection = readStoredCloudConnection()
+  // Native publication appends each updated receipt after removing its old entry.
+  const previous = candidates.findLast(
+    link => link.cloudPluginId === cloudPluginId && link.accountScope?.userId === item.ownerUserId
+  )
+  if (linked.length || !connection || connection.user.id !== item.ownerUserId || !previous) {
+    throw new Error('Published plugin source is linked to another plugin or has no author link')
+  }
+  await writePluginCloudLink(
+    marketplacePath,
+    {
+      ...previous,
+      accountScope: { backendUrl: connection.backendUrl, userId: connection.user.id },
+    },
+    'keepRelease'
+  )
+}
+
 /** Display hints never authorize source installation: verify disk, registry and managed provenance. */
 async function resolvePersonalPluginSource(item: PluginMarketplaceItem, isCurrent: () => boolean) {
   requireCurrentPluginSourceScope(isCurrent)
@@ -1673,20 +1730,13 @@ async function resolvePersonalPluginSource(item: PluginMarketplaceItem, isCurren
   if (candidates?.length !== 1 || !isLocalMarketplacePath(candidates[0].pluginPath)) {
     throw new Error('Published plugin source is unavailable; refresh and retry')
   }
-  const { links } = await readLocalPluginCloudLinks(marketplacePath)
-  requireCurrentPluginSourceScope(isCurrent)
-  const linked = Array.isArray(links)
-    ? links.filter(link => link.localPluginName === source.pluginName)
-    : []
-  if (linked.length !== 1 || linked[0].cloudPluginId !== cloudPluginId) {
-    throw new Error('Published plugin source is linked to another plugin or has no author link')
-  }
   const managed = await listWegentStorePluginsFromDisk(true)
   requireCurrentPluginSourceScope(isCurrent)
   const pluginPath = candidates[0].pluginPath.replace(/[\\/]+$/, '')
   if (managed.some(plugin => catalogRecord(plugin.spec.manifest?.source).path === pluginPath)) {
     throw new Error('Managed plugin packages cannot be installed as an author source')
   }
+  await ensureAuthorLink(marketplacePath, item, cloudPluginId, isCurrent)
   return { marketplacePath, selectedMarketplacePath, pluginName: source.pluginName, cloudPluginId }
 }
 
@@ -3427,24 +3477,18 @@ export function createLocalCodexPluginApi(): LocalCodexPluginApi {
       const ensured = scope
         ? installedPersonalPackageSource(plugin)
         : await this.ensureCreatedPluginInWeworkPersonal(plugin)
-      try {
-        await requestLocalExecutor('executor.plugins.links.link', {
-          marketplacePath: ensured.marketplacePath,
+      await writePluginCloudLink(
+        ensured.marketplacePath,
+        {
           localPluginName: ensured.pluginName,
           cloudPluginId,
           cloudReleaseId,
           ...(connection && {
             accountScope: { backendUrl: connection.backendUrl, userId: connection.user.id },
           }),
-          ...(scope && { accountInstall: scope.accountInstall }),
-        })
-      } catch (error) {
-        throw new Error(getErrorMessage(error, 'Failed to link local plugin release'), {
-          cause: error,
-        })
-      }
-      // Cloud link lives on disk; drop TTL cache so the next readState reloads links.
-      clearLocalCodexPluginsReadStateCache()
+        },
+        scope?.accountInstall
+      )
     },
     async importMarketplaceCopy(descriptor) {
       if (!isElectronRuntime()) {

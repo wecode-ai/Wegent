@@ -33,7 +33,11 @@ Process attribution and collection have the following limits:
 - Executor children are grouped under the executor, without mapping them to individual tasks. Orphaned processes from a previous launch that have left the current process tree are outside the collection scope.
 - The explorer does not start periodic process collection until its window opens, although the application still loads the related modules and initializes the collection service. The open window refreshes every two seconds, including while minimized. Closing it stops periodic refreshes; an outstanding collection may still finish.
 
+<a id="workspace-top-tabs"></a>
+
 ## Use top-level tabs
+
+The Tasks sidebar no longer includes Cross-device history. Updating Wework also removes any pinned Cross-device history tab from the top tab bar.
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
 
@@ -93,7 +97,7 @@ If the conversation goal fails to load, the progress panel shows an error and a 
 
 <!-- ui-source: src/features/todo/WorkItemComposerGuide.tsx -->
 
-The work-item summary above the composer shows the current project or linked Issue. Click its title to open the current work-item details; when no Issue-details action is available, it opens the matching board. The details icon opens Issue details, and the board icon focuses the current work item in its project-space board. Opening the board preserves the original Task tab and reuses an already-open board tab for the same project instead of loading a duplicate. Reference chips in the composer and sent messages open a conversation or Issue according to their type; see [Working with AI](./tasks.md).
+The work-item summary above the composer shows the current project or linked Issue. Click the Issue title or the details icon to open the panel. Click either one again to hide it, then click to reopen it. If the panel shows a different Issue, the first click switches to the Issue linked to the current task. When no Issue is linked, click the project name with a chevron to open the project picker. The board icon focuses the current work item in its project-space board. Opening the board preserves the original Task tab and reuses an already-open board tab for the same project instead of loading a duplicate. Reference chips in the composer and sent messages open a conversation or Issue according to their type; see [Working with AI](./tasks.md).
 
 The work-item summary loads task counts and Issue content independently. If one read fails, loaded content remains available; use **Retry** beside the summary to reload only the failed part.
 
@@ -251,6 +255,8 @@ Click a file in the **Files** sidebar to open it in the current preview. To open
 
 1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
 2. Select a file and right-click its path/path-toolbar region for supported actions.
+
+After an assistant or another app changes a file, click **Refresh preview** in the toolbar above the preview to reread the current file while keeping its source or preview mode.
 
 | Action                         | Result and conditions                                                                                 |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------- |

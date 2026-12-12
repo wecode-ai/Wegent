@@ -10,6 +10,7 @@ import type { ConnectionDependencyPluginApi } from '@/api/standInConnectionDepen
 import { createStandInExecutorApi } from '@/api/standIn'
 import {
   modelInterfaceRuntimeConfig,
+  modelInterfaceProviderId,
   modelHarnessUpstream,
 } from '../../../electron/src/host/model-interface-runtime'
 import type { McpAppRequest } from '@/api/mcpApps'
@@ -222,6 +223,7 @@ import {
 import {
   localModelConfigRequestUrl,
   findLocalModelConfigByModelName,
+  localModelIdFromModelName,
   listLocalModelConfigs,
   LOCAL_MODEL_NAME_PREFIX,
   localModelName,
@@ -298,6 +300,7 @@ function localModelConfigToUnifiedModel(config: LocalModelConfig): UnifiedModel 
       protocol: OPENAI_RESPONSES_PROTOCOL,
       apiFormat: config.apiFormat,
       upstreamApiFormat: config.apiFormat,
+      interfaceProtocols: config.interfaceProtocols,
       codex_catalog_model_id: config.codexCatalogModelId || DEFAULT_CODEX_CATALOG_MODEL_ID,
       ...(contextWindow ? { model_context_window: contextWindow } : {}),
       ...(config.maxOutputTokens ? { max_output_tokens: config.maxOutputTokens } : {}),
@@ -1096,7 +1099,23 @@ function localRuntimeModelConfig(
 ): Record<string, unknown> {
   if (runtime === 'acp') {
     const nativeModelId = modelOptions?.nativeModelId ?? modelName
-    return nativeModelId ? { model_id: nativeModelId } : {}
+    if (
+      modelOptions?.providerInstanceId !== 'antigravity' ||
+      !modelOptions.weworkAntigravityModel
+    ) {
+      return nativeModelId ? { model_id: nativeModelId } : {}
+    }
+    modelName = modelOptions.weworkAntigravityModel
+    if (!isCloudModelType(modelType)) {
+      const id = localModelIdFromModelName(modelName)
+      if (!id) throw new Error('The selected Antigravity model is unavailable')
+      return {
+        wework_model_kind: 'model-interface',
+        wework_local_model_id: modelName,
+        model_provider: modelInterfaceProviderId(id),
+        wework_model_interface: 'openai-chat-completions',
+      }
+    }
   }
   if (modelOptions?.runnerModelProvider)
     return { model_id: modelName, model_provider: modelOptions.runnerModelProvider }

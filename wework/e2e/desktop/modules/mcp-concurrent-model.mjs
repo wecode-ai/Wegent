@@ -27,8 +27,7 @@ export async function respondToConcurrentMcpInput(
   responseId,
   modelRequest
 ) {
-  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
-  const count = control.scenarioRequests.get(CONCURRENT_SCENARIO).length
+  const count = (control.scenarioRequests.get(CONCURRENT_SCENARIO)?.length ?? 0) + 1
   assert.ok(count <= CONCURRENT_CASES.length * 5, 'Unexpected concurrent elicitation model request')
   const action = CONCURRENT_CASES[Math.floor((count - 1) / 5)]
   const stage = (count - 1) % 5
@@ -36,6 +35,25 @@ export async function respondToConcurrentMcpInput(
   const questionId = `ordinary-${scenario}`
   const mcpId = `mcp-${scenario}`
   assert.ok(JSON.stringify(body).includes(concurrentPrompt(action)))
+  const waitCount = control.concurrentOrdinaryWaitCount ?? 0
+  const ordinaryOutputId = waitCount ? `wait-${questionId}-${waitCount}` : questionId
+  const ordinaryAnswer = toolOutputText(body, ordinaryOutputId)
+  const ordinaryCell = ordinaryAnswer?.match(/^Script running with cell ID (\S+)/)?.[1]
+  if (stage === 3 && ordinaryCell) {
+    // Answer persistence can precede cell completion. Follow the latest wait
+    // result without advancing the scenario until the answer is available.
+    await control.concurrentMcpReady
+    const wait = selectTool(body, 'wait', { cell_id: ordinaryCell, yield_time_ms: 1000 })
+    control.concurrentOrdinaryWaitCount = waitCount + 1
+    const waitId = `wait-${questionId}-${control.concurrentOrdinaryWaitCount}`
+    control.writeSse(response, [
+      responseCreated(responseId),
+      ...selectedToolCall(waitId, wait),
+      responseCompleted(responseId),
+    ])
+    return
+  }
+  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
   if (stage === 0) {
     const search = selectToolSearch(body, MCP_ELICITATION_TOOL_NAME)
     control.writeSse(response, [
@@ -69,6 +87,7 @@ export async function respondToConcurrentMcpInput(
     const cell = output?.match(/Script running with cell ID (\S+)/)?.[1]
     assert.ok(cell, `The native MCP cell did not yield: ${output}`)
     control.concurrentMcpCell = cell
+    control.concurrentOrdinaryWaitCount = 0
     if (action === 'ordinary_first') await control.concurrentOrdinaryReady
     const ordinary = selectTool(body, 'request_user_input', {
       questions: [
@@ -91,7 +110,7 @@ export async function respondToConcurrentMcpInput(
     return
   }
   assert.deepEqual(
-    JSON.parse(toolOutputText(body, questionId)),
+    JSON.parse(ordinaryAnswer),
     {
       answers: { [CONCURRENT_QUESTION_ID]: { answers: ['Continue'] } },
     },

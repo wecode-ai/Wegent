@@ -143,7 +143,7 @@ Record the initial Executor turn ID in that transaction. After the first turn co
 
 The current first-turn payload carries the user text, assistant text, and terminal status. Exercise it with the real desktop, provider CLI, Backend, and object storage. Enable synchronization, fetch the segment by conversation and sequence, verify the manifest contains no cleartext title or summary, then decrypt and compare both texts with the desktop. A verified same-account approval preserves eligibility. Local approval or denial still works offline or after switching accounts, and the affected reply stays local. An account change during a read must discard the late response and remove the temporary download.
 
-On a fresh device profile, sign in with the same account and open Tasks → Cross-device history. Check the list preview, question, and reply in the read-only view and observe the model call count and local task count. Then switch to a different account and verify that the previous detail closes and that late responses cannot display the old history. Backend lists conversations through an account-scoped cursor. A new first turn includes a separately encrypted preview. Electron requests the account key once per page, decrypts previews and individual turns locally, and delivers text through dedicated main-window IPC. Older conversations and records whose previews fail validation can still be opened by timestamp.
+On a fresh device profile, sign in with the same account and open the cross-device history route directly through the desktop test runner. Check the list preview, question, and reply in the read-only view and observe the model call count and local task count. Then switch to a different account and verify that the previous detail closes and that late responses cannot display the old history. Backend lists conversations through an account-scoped cursor. A new first turn includes a separately encrypted preview. Electron requests the account key once per page, decrypts previews and individual turns locally, and delivers text through dedicated main-window IPC. Older conversations and records whose previews fail validation can still be opened by timestamp.
 
 Continuation uses the existing task send path. Electron verifies the current account and submits its proof over Owner IPC. Executor applies proofs and account invalidation in frame order on that connection, then checks the account and native session identity again before delivering input to the provider. DSH uploads in source turn order, waits for any missing predecessor, and reuses persisted ciphertext on retry. A queued cancellation before delivery leaves session provenance intact. Once native execution receives a message or approval that lacks same-account verification, later output from that native session stays local. Earlier synced turns remain readable. Verify two same-account turns arrive in order on a second device. Then continue that native conversation under another account, switch back, and confirm neither continuation reaches the original account's cloud history. A fresh session with no inherited context can sync again.
 
@@ -230,17 +230,19 @@ Independent Rust probes covered stage binding and credential removal from the st
 
 ## Real Antigravity checkpoint
 
-Run this checkpoint on a macOS test host that has completed Antigravity sign-in and Google verification. Use the Executor from the same desktop bundle and an authorized, isolated test profile. The assistant and collaboration steps use the existing isolated fixture to start a real Backend, MySQL, and Redis. Supply the built Backend binary and make MySQL and Redis available to the runner. The GitHub-hosted runner lacks an authenticated Antigravity environment, so the regular Core workflow continues to run the OpenCode checkpoint.
+This protocol integration checkpoint runs the real Antigravity CLI, Electron, bundled Executor, Backend, MySQL, and Redis. The checkpoint saves a local model in Wework settings and selects a cloud model from the account catalog. It verifies that Antigravity uses each model’s Chat Completions interface and resumes the original session after restart. Executor binds the native Antigravity gateway to the shared loopback model port, which also handles Responses and Messages. The shared desktop runner supplies the mock upstream. GitHub Linux Core runs it in the ACP conversation shard without a Google account. Compatibility with real model providers remains unverified.
 
 ```bash
+WEWORK_PACKAGE_WITHOUT_CODEX=1 pnpm --filter wework build:desktop
 WEWORK_E2E_WITHOUT_CODEX=1 \
+  WEWORK_E2E_APP_BIN=/absolute/path/to/packaged/WeWork \
+  WEWORK_E2E_EXECUTOR_BIN=/absolute/path/to/packaged/wegent-executor \
   WEWORK_E2E_BACKEND_RS_BIN=/absolute/path/to/wegent-backend-rs \
   WEWORK_E2E_ANTIGRAVITY_BINARY=/absolute/path/to/antigravity \
-  WEWORK_E2E_ANTIGRAVITY_PROFILE=/absolute/path/to/authorized/test-profile \
   pnpm --filter wework e2e:desktop --segment antigravity-runtime
 ```
 
-This checkpoint passed on a signed macOS arm64 bundle using its bundled Executor and a real Antigravity account that completed Google verification. It verified catalog and sign-in recovery, stopping during approval, resuming the same native session after restart, archiving, an assistant reply, and manual Issue dispatch. The bundle omitted Codex and used an isolated PATH. Clean-host Codex absence, assistant scheduling, and automatic collaboration assessment still require separate acceptance runs.
+The checkpoint covers the third-party model catalog, explicit selection of a non-default model, manual and automatic command approval, stopping during approval, tool result delivery, message sequences, resuming the same native session after restart, archiving, assistant replies, and manual Issue dispatch.
 
 ## Verify the native Codex catalog in CI
 

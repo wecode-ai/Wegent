@@ -143,7 +143,7 @@ Executor 在同一个 SQLite 事务提交恢复任务和账号绑定。设备级
 
 当前可上传的首轮载荷是用户文本、助手文本和终态。验收场景使用真实桌面、Provider CLI、Backend 和对象存储。启用同步后按会话 ID 和轮次定点查验对象，检查明文清单的标题和摘要为空，再解密并与桌面首轮原文比对。使用同账号审批时应保留首轮同步资格。换账号或离线时，批准和拒绝仍在本机生效，受影响的回复留在本机。读取时中途切换账号，旧响应和临时下载文件需被清理。
 
-目标设备从「任务 → 跨设备历史」分页查找会话。用同一个账号在独立设备档案打开已同步首轮，核对列表摘要、问题、回复和只读状态，并观察模型调用数与本机任务数。改用另一个账号时，旧详情应立即关闭，旧页面和迟到响应不能出现在新账号下。Backend 按账号和会话创建游标读取列表。新上传首轮的摘要单独加密，同一页只请求一次账号密钥，由 Electron 在本机解密列表摘要和正文，再通过专用 IPC 返回给主窗口。旧记录及摘要校验失败的记录仍可按时间打开。
+桌面回归测试在目标设备直接打开跨设备历史路由，分页查找会话。用同一个账号在独立设备档案打开已同步首轮，核对列表摘要、问题、回复和只读状态，并观察模型调用数与本机任务数。改用另一个账号时，旧详情应立即关闭，旧页面和迟到响应不能出现在新账号下。Backend 按账号和会话创建游标读取列表。新上传首轮的摘要单独加密，同一页只请求一次账号密钥，由 Electron 在本机解密列表摘要和正文，再通过专用 IPC 返回给主窗口。旧记录及摘要校验失败的记录仍可按时间打开。
 
 续聊沿用任务发送入口。Electron 校验当前账号，经 Owner IPC 提交证明。Executor 按同一连接的读帧顺序登记证明和账号失效事件，并在实际发送给 Provider 前复核账号与原生会话身份。DSH 按源轮次号上传，前一轮缺失时等待补齐，重试继续使用已保存的密文。提交前被取消的队列项不改变会话来源。实际发送了未经同账号验证的消息或审批后，该原生会话的后续输出留在本机，之前已同步的轮次仍可读取。验收时先用同账号连续发送两轮并在目标设备检查顺序，再切换账号继续同一个本机会话，确认该次输入及切回后的输出都不会被上传到原账号。开启没有继承上下文的新会话应能再次同步。
 
@@ -230,17 +230,19 @@ Linux Core CI 的既有 OpenCode 检查点从共享构建准备独立安装，�
 
 ## Antigravity 真机检查点
 
-在已经完成 Antigravity 登录和 Google 验证的 macOS 验收主机上，使用同包 Executor 运行以下检查点。给它传入已获授权的隔离测试 profile 目录。助理和协作使用现有隔离夹具启动真实 Backend、MySQL 和 Redis。设置编译好的 Backend 二进制路径，并确保系统能启动 MySQL 和 Redis。现有 GitHub 托管运行器没有这个真实登录环境，常规 Core 流程继续运行 OpenCode 检查点。
+此协议集成检查点使用真实的 Antigravity CLI、Electron、同包 Executor、Backend、MySQL 和 Redis。在 Wework 模型设置中保存本地模型，并从账号目录选用云端模型，检查 Antigravity 实际使用各自的 Chat Completions 接口。会话启动时，Executor 将原生 Antigravity 网关绑定到共享的本地模型代理端口，后者也处理 Responses 和 Messages。检查点验证重启续聊，并将模型请求转发到共享桌面 runner 的模拟上游。GitHub Linux Core 在 ACP 会话分片里运行检查点，无需 Google 账号。真供应商的兼容性仍未验证。
 
 ```bash
+WEWORK_PACKAGE_WITHOUT_CODEX=1 pnpm --filter wework build:desktop
 WEWORK_E2E_WITHOUT_CODEX=1 \
+  WEWORK_E2E_APP_BIN=/absolute/path/to/packaged/WeWork \
+  WEWORK_E2E_EXECUTOR_BIN=/absolute/path/to/packaged/wegent-executor \
   WEWORK_E2E_BACKEND_RS_BIN=/absolute/path/to/wegent-backend-rs \
   WEWORK_E2E_ANTIGRAVITY_BINARY=/absolute/path/to/antigravity \
-  WEWORK_E2E_ANTIGRAVITY_PROFILE=/absolute/path/to/authorized/test-profile \
   pnpm --filter wework e2e:desktop --segment antigravity-runtime
 ```
 
-该检查点已在 macOS arm64 签名包中使用同包 Executor 和通过 Google 验证的真实 Antigravity 账号通过。它验证了原生模型目录和登录恢复、审批期间停止、同一会话重启续聊、归档、助理回复和手动分派 Issue。此轮使用省略 Codex 的签名包与隔离 PATH。整机无 Codex、助理后台调度和协作自动评估仍须分别验收。
+检查点覆盖第三方模型目录、显式选择非默认模型、手动和自动命令审批、审批期间停止、工具结果往返、按顺序发送、同一原生会话重启续聊、归档、助理回复和手动分派 Issue。
 
 ## 在 CI 复验 Codex 原生模型目录
 

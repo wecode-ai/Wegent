@@ -339,7 +339,20 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     scope: string
     issue: CloudIssueAddress
   } | null>(null)
-  const referencedCloudIssue = issueSelection?.scope === issueScope ? issueSelection.issue : null
+  const selectedCloudIssue = issueSelection?.scope === issueScope ? issueSelection.issue : null
+  const { boundCloudProject, boundCloudItem, workItemContextAvailable } = paneContext
+  const referencedCloudIssue =
+    selectedCloudIssue &&
+    !(
+      workItemContextAvailable &&
+      boundCloudProject?.project_store === 'backend' &&
+      boundCloudProject.id === selectedCloudIssue.projectId &&
+      boundCloudItem?.id === selectedCloudIssue.issueId &&
+      boundCloudItem.can_view_detail !== false &&
+      !boundCloudItem.invited_only
+    )
+      ? selectedCloudIssue
+      : null
 
   const paneLayout = useDesktopPaneLayout({
     workbenchVisible: props.workbenchVisible,
@@ -913,19 +926,30 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     },
     [issueScope, navigateRightWorkspace, openRightPanelTab, setIssueSelection]
   )
-  const openBoundIssuePanel: typeof openRightPanelTab = useCallback(
-    tab => {
-      navigateRightWorkspace(() => {
-        setIssueSelection(null)
-        openRightPanelTab(tab)
-      })
-    },
-    [navigateRightWorkspace, openRightPanelTab, setIssueSelection]
-  )
+  const boundIssueOpen =
+    workItemContextAvailable &&
+    !referencedCloudIssue &&
+    panelSnapshot.rightPanelOpen &&
+    panelSnapshot.rightPanelView === 'work-item'
+  const toggleBoundIssuePanel = useCallback(() => {
+    if (boundIssueOpen) {
+      panelState.setRightPanelExpanded(false)
+      panelState.setRightPanelOpen(false)
+      return
+    }
+    navigateRightWorkspace(() => {
+      setIssueSelection(null)
+      openRightPanelTab('work-item')
+    })
+  }, [boundIssueOpen, panelState, navigateRightWorkspace, openRightPanelTab, setIssueSelection])
 
   const workspaceLaunchDeviceId = workspaceTargets.composerWorkspaceTarget?.deviceId
   const workspaceLaunchPath = workspaceTargets.composerWorkspaceTarget?.path
-  const projectSpaceContext = useDesktopPaneProjectGuide(paneContext, openBoundIssuePanel)
+  const projectSpaceContext = useDesktopPaneProjectGuide(
+    paneContext,
+    toggleBoundIssuePanel,
+    boundIssueOpen
+  )
   const fileActions = useDesktopPaneFileActions({
     captureScope: panelSession.captureScope,
     loadTurnFileChangesDiff: paneContext.loadTurnFileChangesDiff,

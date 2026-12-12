@@ -269,7 +269,15 @@ async function verifyConcurrentCases(control, runtime) {
       }
 
       if (ordinaryFirst) await settleMcp(control, action, restoredOption)
-      else await control.command('click', ordinaryOption)
+      else {
+        await control.command('click', ordinaryOption)
+        await waitForEvidence(
+          async () =>
+            (await readMatchingElicitation(control, taskId, ordinary, runtime.transcript))
+              .interactionStatus === 'answered',
+          'The executor did not persist the ordinary answer'
+        )
+      }
       await writeFile(
         join(resultDir, `permission-concurrent-${action}-transcript.json`),
         JSON.stringify(transcript)
