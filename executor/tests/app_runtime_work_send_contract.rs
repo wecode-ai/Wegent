@@ -2719,6 +2719,7 @@ async fn ordinary_answer_keeps_another_pending_manual_mcp_form() {
 
 async fn assert_concurrent_user_input_status(action: &str, ordinary_first: bool) {
     let _lock = env_lock().await;
+    let _schema = EnvGuard::set("WEWORK_DESKTOP_DATA_SCHEMA", "3");
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
     let _codex_home = EnvGuard::set("CODEX_HOME", root.path().join("codex").to_str().unwrap());
@@ -2933,11 +2934,21 @@ async fn assert_listed_and_persisted_interaction(
         task["interactionStatus"], expected,
         "task list must reflect all pending questions"
     );
-    let persisted: Value =
-        serde_json::from_slice(&fs::read(executor_home.join("runtime-work/index.json")).unwrap())
-            .unwrap();
+    let db = Connection::open_with_flags(
+        executor_home.join("data/tasks.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let metadata: Vec<u8> = db
+        .query_row(
+            "SELECT metadata FROM runtime_work_tasks WHERE task_id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let persisted: Value = serde_json::from_slice(&metadata).unwrap();
     assert_eq!(
-        persisted["tasks"][task_id]["interaction_status"], expected,
+        persisted["interaction_status"], expected,
         "the persisted task must agree with the broadcast state"
     );
 }
@@ -6854,8 +6865,22 @@ fn call_index(calls: &[Value], method: &str) -> usize {
         .unwrap_or_else(|| panic!("expected {method} call in {calls:?}"))
 }
 
+// The first launch exports the bundled model catalog before starting the RPC server.
+// Start the per-call budget only once the fake server has recorded activity.
+async fn codex_call_deadline(log: &Path) -> tokio::time::Instant {
+    let startup = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fs::metadata(log).is_ok_and(|file| file.len() > 0) {
+        assert!(
+            tokio::time::Instant::now() < startup,
+            "fake Codex did not start logging to {log:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::Instant::now() + std::time::Duration::from_secs(5)
+}
+
 async fn wait_for_codex_call(path: &Path, method: &str) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(path).await;
     loop {
         if read_json_lines(path)
             .iter()
@@ -6913,7 +6938,7 @@ async fn wait_for_method_count(log_path: &Path, method: &str, expected: usize) {
 }
 
 async fn wait_for_logged_pid(log_path: &Path, prefix: &str) -> u32 {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let content = fs::read_to_string(log_path).unwrap_or_default();
         if let Some(pid) = content.lines().find_map(|line| {
@@ -7042,7 +7067,7 @@ async fn wait_for_text_occurrence_count(log_path: &Path, pattern: &str, expected
 }
 
 async fn wait_for_turn_count(log_path: &Path, expected_turns: usize) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = codex_call_deadline(log_path).await;
     loop {
         let count = read_json_lines(log_path)
             .iter()
