@@ -1,5 +1,7 @@
 import { StandInPromptDiff } from './StandInPromptDiff'
-import { useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { sha256Hex } from '@/api/fileHash'
 import { Textarea } from '@wegent/collaboration/controls/Textarea'
 import { Check } from 'lucide-react'
 import { Button } from '@wegent/collaboration/markdown/Button'
@@ -90,10 +92,20 @@ export function StandInReviewAdoption({
       setExpanded(true)
     }
   }
-  const hasReceipt =
-    current !== undefined &&
-    current !== baseline &&
-    localStorage.getItem(receiptKey) === String(version)
+  // A cloud edit can change the prompt without advancing the device version.
+  const [savedReceipt, setSavedReceipt] = useState(() => localStorage.getItem(receiptKey))
+  const receipt = useMemo(
+    () =>
+      createAsyncResource(receiptKey, async () => {
+        if (current === undefined || current === baseline) return
+        if (!savedReceipt?.startsWith(version + ':')) return
+        if (matchesConfirmed || savedReceipt === version + ':' + (await sha256Hex(current)))
+          return current
+      }),
+    [receiptKey, savedReceipt, version, current, baseline, matchesConfirmed]
+  )
+  const { data: adopted, settled } = useSyncExternalStore(receipt.subscribe, receipt.getSnapshot)
+  const hasReceipt = adopted !== undefined && adopted === current
   const applied =
     matchesConfirmed ||
     awaitingReload ||
@@ -106,18 +118,22 @@ export function StandInReviewAdoption({
     try {
       if (restoreFrom !== undefined) {
         await save(restoreFrom, baseline, version)
+        setSavedReceipt(null)
         localStorage.removeItem(receiptKey)
         setConfirmed(null)
         setExpanded(true)
         return
       }
+      const digest = await sha256Hex(next)
       const savedVersion = await save(baseline, next)
       setConfirmed({
         version: savedVersion,
         prompt: next,
         pendingFromVersion: savedVersion !== version ? version : undefined,
       })
-      localStorage.setItem(receiptKey, String(savedVersion))
+      const receiptValue = savedVersion + ':' + digest
+      setSavedReceipt(receiptValue)
+      localStorage.setItem(receiptKey, receiptValue)
       setExpanded(false)
     } catch (cause) {
       setError(getStandInErrorMessage(cause))
@@ -125,6 +141,7 @@ export function StandInReviewAdoption({
       setSaving(false)
     }
   }
+  if (!settled && stale) return <p role="status">{t('standIn.loading', { keyPrefix: '' })}</p>
   return (
     <section
       className="my-3 space-y-3 rounded-xl border border-border p-4"
@@ -140,11 +157,11 @@ export function StandInReviewAdoption({
       <StandInSettingsError error={error} />
       {hasReceipt && !linked && (
         <StandInReviewUndo
-          current={current}
+          current={adopted}
           previous={baseline}
           testId="stand-in-review-undo"
           disabled={saving}
-          onConfirm={() => requestLeave(() => void saveReview(current))}
+          onConfirm={() => requestLeave(() => void saveReview(adopted))}
         />
       )}
       {!applied &&

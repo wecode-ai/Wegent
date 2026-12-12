@@ -387,15 +387,23 @@ test('StandInReviewAdoption clears applied confirmation when adopted duties are 
     <StandInReviewAdoption {...props} version={1} current="Original duties" />
   )
 
+  fireEvent.click(screen.getByTestId('stand-in-review-toggle-editor'))
+  fireEvent.change(screen.getByTestId('stand-in-review-editor'), {
+    target: { value: 'Edited duties' },
+  })
   fireEvent.click(screen.getByTestId('stand-in-review-confirm'))
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('已应用'))
 
-  rerender(<StandInReviewAdoption {...props} version={2} current="Improved duties" />)
-  expect(screen.getByRole('status')).toHaveTextContent('已应用')
-
-  fireEvent.click(screen.getByTestId('stand-in-review-undo'))
+  rerender(<StandInReviewAdoption {...props} version={2} current="Edited duties" />)
+  expect(await screen.findByTestId('stand-in-review-undo')).toBeVisible()
+  rerender(<StandInReviewAdoption {...props} version={2} current="Cloud edit" />)
+  expect(await screen.findByText('职责已在整理后发生变化。请按当前职责重新整理。')).toBeVisible()
+  expect(screen.queryByTestId('stand-in-review-undo')).toBeNull()
+  expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
+  rerender(<StandInReviewAdoption {...props} version={2} current="Edited duties" />)
+  fireEvent.click(await screen.findByTestId('stand-in-review-undo'))
   await waitFor(() => expect(localStorage.getItem(receiptKey)).toBeNull())
-  expect(save).toHaveBeenLastCalledWith('Improved duties', 'Original duties', 2)
+  expect(save).toHaveBeenLastCalledWith('Edited duties', 'Original duties', 2)
   rerender(<StandInReviewAdoption {...props} version={3} current="Original duties" />)
   expect(screen.getByRole('status')).not.toHaveTextContent('已应用')
   expect(screen.getByTestId('stand-in-review-confirm')).toBeVisible()
