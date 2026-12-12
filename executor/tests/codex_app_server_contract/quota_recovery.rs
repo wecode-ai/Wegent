@@ -18,6 +18,16 @@ fn fixture(root: &tempfile::TempDir, mode: &str) -> PathBuf {
     let mut permissions = fs::metadata(&path).unwrap().permissions();
     permissions.set_mode(0o700);
     fs::set_permissions(&path, permissions).unwrap();
+    // Complete OS first-launch checks before measuring RPC and cancellation deadlines.
+    let catalog = std::process::Command::new(&path)
+        .args(["debug", "models", "--bundled"])
+        .output()
+        .unwrap();
+    assert!(catalog.status.success());
+    assert_eq!(
+        String::from_utf8(catalog.stdout).unwrap().trim(),
+        wegent_executor_test_support::CODEX_BUNDLED_CATALOG
+    );
     path
 }
 
