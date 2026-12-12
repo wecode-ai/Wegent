@@ -96,6 +96,19 @@ export async function startSourceStory(
   return { original, saved }
 }
 
+export async function verifyAssistantDelivery(
+  control,
+  { text, timeoutMs, resolveTaskId, readTask, runtime, chat = STORY_CHAT }
+) {
+  await control.command('waitFor', `${chat} [data-testid="message-assistant"]`, { text, timeoutMs })
+  const taskId = await resolveTaskId()
+  assert.ok(taskId, 'Assistant delivery must be bound to a runtime task')
+  const { task } = await readTask(taskId)
+  assert.equal(task?.taskId, taskId)
+  assert.equal(task.runtime, runtime)
+  return task
+}
+
 export async function assertStoryPrimaryOutcome(control, rpc, fact, timeoutMs) {
   return assertStoryOutcome(control, rpc, fact, timeoutMs)
 }

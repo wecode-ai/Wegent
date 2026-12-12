@@ -35,6 +35,7 @@ const RETRY_PROMPT = '请整理 0.7.0 的发布说明，我要发微博'
 const DISCARDED_DRAFT = '废弃的发布说明草稿，写到这个'
 const RETRY_RESULT = '0.7.0 发布说明，完整版本'
 const MODEL = 'stand-in-interface-upstream'
+export const INTERFACE_KEY = 'stand-in-alternate-model-key'
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
 
 /** Extend the CI-owned model checkpoint using its existing desktop and Backend lifecycle. */
@@ -73,18 +74,30 @@ export function createDesktopScenario(options) {
               name: 'Stand-in model interface',
               base_url: `http://127.0.0.1:${process.env.WEWORK_E2E_MODEL_SERVER_PORT}`,
               api_format: 'openai-responses',
-              request_path: '/v1/story-model/responses',
+              request_path: '/v1/story-primary/responses',
               api_key: MODEL_API_KEY,
               models: [
                 {
                   id: 'stand-in-interface',
-                  model_id: MODEL,
+                  model_id: 'stand-in-primary-model',
                   display_name: 'Stand-in model interface',
+                  interfaces: {
+                    'openai-responses': { provider_id: 'stand-in-alternate', model_id: MODEL },
+                  },
                   tool_profile: 'function',
                   codex_catalog_model_id: 'wework-gpt-6.1-sol',
                   codex_tool_compatibility: 'standard',
                 },
               ],
+            },
+            {
+              id: 'stand-in-alternate',
+              name: 'Stand-in alternate endpoint',
+              base_url: `http://127.0.0.1:${process.env.WEWORK_E2E_MODEL_SERVER_PORT}`,
+              api_format: 'openai-responses',
+              request_path: '/v1/story-model/responses',
+              api_key: INTERFACE_KEY,
+              models: [],
             },
           ],
         }),
@@ -95,7 +108,7 @@ export function createDesktopScenario(options) {
       if (url.pathname !== '/v1/story-model/responses')
         return existing.handleHttp(request, response, url)
       const body = await readRequestBody(request)
-      assert.equal(request.headers.authorization, `Bearer ${MODEL_API_KEY}`)
+      assert.equal(request.headers.authorization, `Bearer ${INTERFACE_KEY}`)
       assert.equal(body.model, MODEL)
       const latestUser = (Array.isArray(body.input) ? body.input : [])
         .filter(item => item.role === 'user')
@@ -256,6 +269,7 @@ export function createDesktopScenario(options) {
         'A native model.yml interface must appear without changing Codex config.toml'
       )
       assert.ok(!JSON.stringify(catalog).includes(MODEL_API_KEY))
+      assert.ok(!JSON.stringify(catalog).includes(INTERFACE_KEY))
       assert.ok(!JSON.stringify(model).includes('modelConfig'))
       try {
         await openStandInSettings(control)
@@ -281,6 +295,7 @@ export function createDesktopScenario(options) {
         const saved = await rpc('runtime.stand_in.personal.get', { userId })
         assert.equal(saved.primary.model.model_id, model.model_id)
         assert.ok(!JSON.stringify(saved).includes(MODEL_API_KEY))
+        assert.ok(!JSON.stringify(saved).includes(INTERFACE_KEY))
         primaryAddressReady = new Promise(resolve => {
           resolvePrimaryAddress = resolve
         })

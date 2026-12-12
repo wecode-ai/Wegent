@@ -154,6 +154,72 @@ fn scheduled_cloud_selection_retains_the_catalog_identity_and_protocol() {
 }
 
 #[test]
+fn claude_cloud_route_replaces_the_compiled_codex_interface() {
+    let credentials = BackendSessionCredentials::try_from(&ConnectionConfig {
+        backend_url: "https://wegent.example".into(),
+        auth_token: "test-token".into(),
+        authenticated_user_id: Some(7),
+        ..Default::default()
+    })
+    .unwrap();
+    for (interfaces, expected_format, expected_interface, path) in [
+        (
+            "openai-responses",
+            "openai-chat-completions",
+            None,
+            "chat/completions",
+        ),
+        (
+            "openai-responses,anthropic-messages",
+            "anthropic-messages",
+            Some("anthropic-messages"),
+            "responses",
+        ),
+    ] {
+        let mut request = ExecutionRequest {
+            model_config: json!({
+                "wework_model_interface":"openai-responses",
+                "default_headers":{"x-wegent-model-interface":"openai-responses"}
+            }),
+            extra: serde_json::Map::from_iter([(
+                "modelSelection".into(),
+                json!({
+                    "modelName":"shared-model", "modelType":"public", "options":{
+                        "weworkCloudModelNamespace":"default", "weworkCloudModelResourceUserId":"0",
+                        "weworkCloudModelUpstreamApiFormat":"openai-chat-completions",
+                        "weworkCloudModelInterfaces":interfaces
+                    }
+                }),
+            )]),
+            ..Default::default()
+        };
+        prepare_claude_cloud_model_route(&mut request, Some(&credentials)).unwrap();
+        let upstream = local_model_proxy::upstream_from_model_config(&request.model_config)
+            .unwrap()
+            .unwrap();
+        assert_eq!(upstream.api_format, expected_format);
+        assert_eq!(
+            request.model_config["wework_model_interface"].as_str(),
+            expected_interface
+        );
+        let route_headers: Vec<_> = upstream
+            .default_headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-wegent-model-interface"))
+            .map(|(_, value)| value.as_str())
+            .collect();
+        assert_eq!(
+            route_headers,
+            expected_interface.into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            upstream.resolved_request_url(),
+            format!("https://wegent.example/api/runtime-work/llm-responses-proxy/{path}")
+        );
+    }
+}
+
+#[test]
 fn cloud_model_selection_fails_closed_without_backend_token() {
     let _lock = crate::test_env::lock();
     let _backend = EnvGuard::set("WEGENT_BACKEND_URL", "https://wegent.example");

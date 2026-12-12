@@ -92,6 +92,75 @@ test.each(['runtime.text.generate', 'runtime.text.predict_reply', 'runtime.tasks
   }
 )
 
+test('routes the same local model through the configured interface for each harness', async () => {
+  await save([
+    {
+      ...provider,
+      models: [
+        {
+          ...provider.models[0],
+          interfaces: {
+            'openai-responses': {
+              provider_id: 'responses',
+              model_id: 'responses-model',
+              request_path: '/responses',
+            },
+          },
+        },
+      ],
+    },
+    {
+      id: 'responses',
+      name: 'Responses API',
+      base_url: 'https://responses.example/v1',
+      api_format: 'openai-responses',
+      api_key: 'native-responses-secret',
+      models: [],
+    },
+  ])
+  for (const [harness, host, model, key] of [
+    [
+      'codex',
+      'https://responses.example/v1/responses',
+      'responses-model',
+      'native-responses-secret',
+    ],
+    ['claude_code', 'https://saved.example/v1/messages', 'saved-model', provider.api_key],
+  ]) {
+    await runtime.request({
+      method: 'runtime.tasks.create',
+      params: { runtime: harness, modelConfig: reference },
+    })
+    expect(local.request).toHaveBeenLastCalledWith(
+      'runtime.tasks.create',
+      {
+        runtime: harness,
+        modelConfig: expect.objectContaining({
+          wework_local_model_id: reference.wework_local_model_id,
+          model_id: model,
+          responses_url: host,
+          api_key: key,
+        }),
+      },
+      undefined
+    )
+    await runtime.request({
+      method: 'runtime.tasks.send',
+      params: {
+        address: { runtime: harness, taskId: 'same-conversation' },
+        modelConfig: reference,
+      },
+    })
+    expect(local.request).toHaveBeenLastCalledWith(
+      'runtime.tasks.send',
+      expect.objectContaining({
+        modelConfig: expect.objectContaining({ model_id: model, responses_url: host }),
+      }),
+      undefined
+    )
+  }
+})
+
 test('uses rotated native credentials for the same public identity and refuses removed models', async () => {
   await runtime.request({ method: 'runtime.text.generate', params: { modelConfig: reference } })
   await save([{ ...provider, api_key: 'rotated-native-secret' }])

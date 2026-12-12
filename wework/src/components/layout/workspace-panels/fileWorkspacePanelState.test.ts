@@ -4,6 +4,22 @@ import { expect, test } from 'vitest'
 import type { WorkspaceFileEntry, WorkspaceTextFileResponse } from '@/types/workspace-files'
 import { createFileWorkspacePanelState } from './fileWorkspacePanelState'
 
+function file(path: string, content = path): WorkspaceTextFileResponse {
+  return {
+    path,
+    name: path.split('/').at(-1)!,
+    content,
+    size: content.length,
+    revision: content,
+    truncated: false,
+    editable: true,
+  }
+}
+
+function entry(path: string): WorkspaceFileEntry {
+  return { path, name: file(path).name, isDirectory: false, size: path.length }
+}
+
 test('opens the latest selection after saving while an earlier read finishes', async () => {
   const first = '/repo/first.txt'
   const earlier = '/repo/earlier.txt'
@@ -13,20 +29,6 @@ test('opens the latest selection after saving while an earlier read finishes', a
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: { en: { common: {} } } })
 
-  function file(path: string, content = path): WorkspaceTextFileResponse {
-    return {
-      path,
-      name: path.split('/').at(-1)!,
-      content,
-      size: content.length,
-      revision: content,
-      truncated: false,
-      editable: true,
-    }
-  }
-  function entry(path: string): WorkspaceFileEntry {
-    return { path, name: file(path).name, isDirectory: false, size: path.length }
-  }
   const source = createFileWorkspacePanelState(
     { deviceId: 'device', path: '/repo', source: 'project' },
     {
@@ -51,6 +53,44 @@ test('opens the latest selection after saving while an earlier read finishes', a
 
     save.resolve(file(first, 'edited'))
     await waitFor(() => expect(source.getSnapshot().preview?.path).toBe(latest))
+  } finally {
+    unsubscribe()
+  }
+})
+
+test('refreshes a clean document after a failed save and reverted edit', async () => {
+  const path = '/repo/preview.html'
+  const save = Promise.withResolvers<WorkspaceTextFileResponse>()
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en: { common: {} } } })
+  let content = 'original'
+  const source = createFileWorkspacePanelState(
+    { deviceId: 'device', path: '/repo', source: 'project' },
+    {
+      listWorkspaceEntries: async (_device, path) => ({ path, entries: [] }),
+      readWorkspaceTextFile: async (_device, path) => file(path, content),
+      writeWorkspaceTextFile: () => save.promise,
+    }
+  )
+  const unsubscribe = source.subscribe(() => {}, { t: i18n.getFixedT('en', 'common') })
+  try {
+    source.selectFile(entry(path))
+    await waitFor(() => expect(source.getSnapshot().preview?.content).toBe('original'))
+    source.setPreviewMode('source')
+    source.edit('unsaved')
+    source.refreshFile()
+    expect(source.getSnapshot().saving).toBe(true)
+    save.reject(new Error('revision conflict'))
+    await waitFor(() => expect(source.getSnapshot().saving).toBe(false))
+    expect(source.getSnapshot().saveError).toBeTruthy()
+    source.edit('original')
+    expect(source.getSnapshot().dirty).toBe(false)
+    content = 'updated externally'
+    source.refreshFile()
+    await waitFor(() => expect(source.getSnapshot().previewLoading).toBe(false))
+    expect(source.getSnapshot().preview?.content).toBe(content)
+    expect(source.getSnapshot().previewMode).toBe('source')
+    expect(source.getSnapshot().saveError).toBeNull()
   } finally {
     unsubscribe()
   }

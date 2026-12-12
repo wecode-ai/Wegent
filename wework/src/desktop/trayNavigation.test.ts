@@ -1,11 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import i18n from '@/i18n'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
-import {
-  installTraySettingsNavigation,
-  syncNotificationUnreadCount,
-  syncTrayMenuState,
-} from './trayNavigation'
 import { EMPTY_TRAY_MENU_TASK_GROUPS } from './trayMenuState'
 import { WEWORK_OPEN_SCHEME_EVENT } from '@/features/notifications/schemeEvents'
 
@@ -32,10 +27,19 @@ vi.mock('@/lib/runtime-environment', () => ({
 }))
 
 describe('trayNavigation', () => {
-  beforeEach(() => {
+  let installTraySettingsNavigation: typeof import('./trayNavigation').installTraySettingsNavigation
+  let syncNotificationUnreadCount: typeof import('./trayNavigation').syncNotificationUnreadCount
+  let syncTrayMenuState: typeof import('./trayNavigation').syncTrayMenuState
+
+  beforeEach(async () => {
+    vi.resetModules()
+    const tray = await import('./trayNavigation')
+    installTraySettingsNavigation = tray.installTraySettingsNavigation
+    syncNotificationUnreadCount = tray.syncNotificationUnreadCount
+    syncTrayMenuState = tray.syncTrayMenuState
     vi.mocked(i18n.on).mockClear()
     vi.mocked(getDesktopWindowLabel).mockReturnValue('main')
-    desktopHostMocks.invoke.mockClear()
+    desktopHostMocks.invoke.mockReset().mockResolvedValue(undefined)
     desktopHostMocks.subscribe.mockClear()
   })
 
@@ -81,7 +85,7 @@ describe('trayNavigation', () => {
     ).not.toThrow()
   })
 
-  test('uses the notification total for the Dock while keeping unread tray tasks separate', () => {
+  test('uses the notification total for the Dock while keeping unread tray tasks separate', async () => {
     syncTrayMenuState({
       ...EMPTY_TRAY_MENU_TASK_GROUPS,
       unreadCount: 1,
@@ -89,12 +93,49 @@ describe('trayNavigation', () => {
     })
     syncNotificationUnreadCount(2)
 
-    expect(desktopHostMocks.invoke).toHaveBeenLastCalledWith('tray.setState', {
-      state: expect.objectContaining({
-        unreadCount: 2,
-        unread: [{ id: 'task:1', title: 'Task', projectName: 'Project' }],
-      }),
-    })
-    syncNotificationUnreadCount(0)
+    await vi.waitFor(() =>
+      expect(desktopHostMocks.invoke).toHaveBeenLastCalledWith('tray.setState', {
+        state: expect.objectContaining({
+          unreadCount: 2,
+          unread: [{ id: 'task:1', title: 'Task', projectName: 'Project' }],
+        }),
+      })
+    )
+  })
+
+  test('serializes tray updates and submits the latest snapshot after a failed request', async () => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    desktopHostMocks.invoke
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+    const unread = [{ id: 'task:1', title: 'Task', projectName: 'Project' }]
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      syncNotificationUnreadCount(1)
+      syncNotificationUnreadCount(2)
+      syncTrayMenuState({ ...EMPTY_TRAY_MENU_TASK_GROUPS, unread })
+      expect(desktopHostMocks.invoke).toHaveBeenCalledTimes(1)
+
+      first.resolve()
+      await vi.waitFor(() =>
+        expect(desktopHostMocks.invoke).toHaveBeenLastCalledWith('tray.setState', {
+          state: expect.objectContaining({ unreadCount: 2, unread }),
+        })
+      )
+      expect(desktopHostMocks.invoke).toHaveBeenCalledTimes(2)
+      syncNotificationUnreadCount(3)
+      second.reject(new Error('host request failed'))
+      await vi.waitFor(() =>
+        expect(desktopHostMocks.invoke).toHaveBeenLastCalledWith('tray.setState', {
+          state: expect.objectContaining({ unreadCount: 3, unread }),
+        })
+      )
+      expect(desktopHostMocks.invoke).toHaveBeenCalledTimes(3)
+    } finally {
+      first.resolve()
+      second.resolve()
+      error.mockRestore()
+    }
   })
 })

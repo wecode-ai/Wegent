@@ -58,10 +58,11 @@ const WorkbenchReminderProjection = memo(function WorkbenchReminderProjection({
     runtimeApi: services.runtimeWorkApi,
     publish,
   })
-  const { unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead } = runtimeTaskReminders
+  const { unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource } =
+    runtimeTaskReminders
   const sidebarReminders = useMemo(
-    () => ({ unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead }),
-    [unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead]
+    () => ({ unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource }),
+    [unreadTaskKeys, unreadMessageCounts, markRuntimeTaskRead, unreadKeySource]
   )
   return (
     <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>

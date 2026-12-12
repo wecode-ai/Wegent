@@ -1180,11 +1180,23 @@ fn prepare_claude_cloud_model_route(
         .ok_or_else(|| {
             "Claude Code cloud model resource user ID must be a non-negative integer".to_owned()
         })?;
-    let upstream_api_format = options
-        .get(CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION)
+    let interface = options
+        .get("weworkCloudModelInterfaces")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .is_some_and(|interfaces| {
+            interfaces
+                .split(',')
+                .any(|protocol| protocol == "anthropic-messages")
+        })
+        .then_some("anthropic-messages");
+    let upstream_api_format = interface
+        .or_else(|| {
+            options
+                .get(CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        })
         .unwrap_or("openai-responses")
         .to_owned();
     let backend_url = backend_credentials
@@ -1206,6 +1218,7 @@ fn prepare_claude_cloud_model_route(
     for (key, value) in [
         ("model", Value::String("openai".to_owned())),
         ("model_id", Value::String(model_name)),
+        ("wework_model_kind", json!("cloud")),
         ("api_format", Value::String("responses".to_owned())),
         ("protocol", Value::String("openai-responses".to_owned())),
         ("upstream_api_format", Value::String(upstream_api_format)),
@@ -1217,6 +1230,11 @@ fn prepare_claude_cloud_model_route(
     ] {
         model_config.insert(key.to_owned(), value);
     }
+    if let Some(interface) = interface {
+        model_config.insert("wework_model_interface".to_owned(), json!(interface));
+    } else {
+        model_config.remove("wework_model_interface");
+    }
     let default_headers = model_config
         .entry("default_headers".to_owned())
         .or_insert_with(|| Value::Object(Default::default()));
@@ -1226,6 +1244,7 @@ fn prepare_claude_cloud_model_route(
     let default_headers = default_headers
         .as_object_mut()
         .expect("Claude model default headers should be an object");
+    default_headers.remove("X-Wegent-Model-Interface");
     for (key, value) in [
         ("X-Wegent-Model-Type", model_type),
         ("X-Wegent-Model-Namespace", namespace),

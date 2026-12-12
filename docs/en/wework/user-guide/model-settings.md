@@ -71,6 +71,14 @@ Canceling does not save changes; discarding unsaved changes requires confirmatio
 
 This configuration UI improvement introduces no legacy migration, automatic regrouping or cleanup. Existing model IDs, conversation references and stored credentials are retained.
 
+## Multiple interfaces for one model
+
+In **Settings → Personal → Models**, edit the local provider and expand the model’s **Protocol and tool settings → Additional interfaces**. Enable a protocol, select a saved connection, and optionally set the upstream model ID and request path. Save the provider. The model appears once in the task picker.
+
+For a cloud model, open **Model settings → Edit model → JSON** in Wegent Web. Add entries under `modelConfig.interfaces`, keyed by `openai-responses`, `openai-chat-completions`, or `anthropic-messages`. Each entry can override `base_url` and `model_id` and uses the credentials from `modelConfig.env`.
+
+Codex prefers a configured Responses interface and Claude Code prefers Messages. Without a matching interface, the model uses its original interface through the existing protocol conversion.
+
 ## Confirming model catalog sync to a cloud device
 
 When selecting a local model that needs to be synced to a cloud device, review the device and model in the confirmation dialog, then sync or cancel. Multiple requests are confirmed individually in arrival order; confirming one does not approve later requests. While syncing, duplicate submission and cancellation are disabled. A failure remains visible so you can retry or cancel. Each subsequent request focuses Cancel; after the final response, focus returns to the original control.

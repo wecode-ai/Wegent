@@ -49,6 +49,50 @@ function reminderItem(key: string): RuntimeTaskReminderItem {
 }
 
 describe('runtime task reminders', () => {
+  test('publishes only keys whose visible unread membership changes', () => {
+    const store = new RuntimeTaskLifecycleStore('reminder-unread-key-changes')
+    const source = createRuntimeTaskReminderSource(store)
+    const changes: string[][] = []
+    const stopChanges = source.subscribeKeyChanges(keys => changes.push([...keys].sort()))
+    const input = {
+      items: [],
+      listedItems: [],
+      preferences: defaultAppPreferences,
+      notificationPreferences: defaultNotificationPreferences,
+    }
+    let stop = () => {}
+    const update = (counts: [string, number][]) => {
+      stop()
+      stop = source.subscribe(() => {}, { ...input, unreadMessageCounts: new Map(counts) })
+    }
+    try {
+      update([
+        ['first', 1],
+        ['second', 1],
+      ])
+      expect(changes).toEqual([['first', 'second']])
+      const unread = source.getSnapshot()
+      update([
+        ['first', 2],
+        ['second', 1],
+      ])
+      expect(source.getSnapshot()).toBe(unread)
+      expect(changes).toHaveLength(1)
+      update([
+        ['second', 1],
+        ['third', 1],
+      ])
+      expect(changes).toEqual([
+        ['first', 'second'],
+        ['first', 'third'],
+      ])
+      expect(source.getSnapshot()).toEqual(new Set(['second', 'third']))
+    } finally {
+      stop()
+      stopChanges()
+    }
+  })
+
   test('keeps the read action stable when another task starts', () => {
     const store = new RuntimeTaskLifecycleStore('reminder-read-action-identity')
     const { result, rerender } = renderHook(

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from './executor-rpc.mjs'
-import { testId, until } from './plugin-regression-fixture.mjs'
+import { testId } from './plugin-regression-fixture.mjs'
+import { waitForSettledRuntimeSequence } from './runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from './shared.mjs'
 
 export function readStoredConversation(executorHome, taskId) {
@@ -58,10 +59,9 @@ export function readAcpMessageQueue(control, taskId, timeoutMs) {
 }
 
 export async function verifyAcpMessageSequence(control, executorHome, taskId, turns, timeoutMs) {
-  await until(
+  await waitForSettledRuntimeSequence(
     () => readAcpMessageQueue(control, taskId, timeoutMs),
-    snapshot => snapshot.steps.length === 0 && snapshot.stopReason === null,
-    'The ACP message sequence did not settle',
+    taskId,
     timeoutMs
   )
   const messages = readStoredConversation(executorHome, taskId)
