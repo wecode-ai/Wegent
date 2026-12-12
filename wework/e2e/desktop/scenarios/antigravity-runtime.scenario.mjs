@@ -657,7 +657,7 @@ export function createDesktopScenario({
           'The automatically approved shell result must return through the Antigravity gateway'
         )
       }
-      await verifyFullAccessTools(control, workspacePath, {
+      await verifyFullAccessTools(control, {
         verifyCommand: mode => (mode === 'manual' ? manualCommand() : automaticCommand()),
         sendEdit: edit => sendTask(edit.prompt),
         sendDesktopTool: check => sendTask(check.prompt),

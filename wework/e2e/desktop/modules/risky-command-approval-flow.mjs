@@ -141,15 +141,24 @@ export async function verifyToolResult(
 
 export async function verifyFullAccessTools(
   control,
-  workspacePath,
   { verifyCommand, sendEdit, sendDesktopTool, beforeAutomatic, timeoutMs = DEFAULT_STEP_TIMEOUT_MS }
 ) {
-  const path = join(workspacePath, reportName)
-  const read = async () => (await readFile(path, 'utf8')).trimEnd()
+  let taskId
   for (const edit of workspaceEdits) {
     if (edit.mode === 'automatic') await beforeAutomatic?.()
     await selectRiskyCommandApproval(control, edit.mode)
     await verifyCommand(edit.mode)
+    // Projectless conversations get their own workspace when the first turn starts.
+    const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+    const task = workbench.currentRuntimeTask
+    assert.ok(
+      task?.taskId && task.workspacePath,
+      'Expected a task with a workspace after the command'
+    )
+    taskId ??= task.taskId
+    assert.equal(task.taskId, taskId, 'Both edits must run in the same conversation')
+    const path = join(task.workspacePath, reportName)
+    const read = async () => (await readFile(path, 'utf8')).trimEnd()
     if (edit.previous) assert.equal(await read(), edit.previous)
     else await assert.rejects(read(), { code: 'ENOENT' })
     await verifyToolResult(control, {
@@ -159,9 +168,6 @@ export async function verifyFullAccessTools(
       timeoutMs,
     })
     if (edit.mode === 'manual' && sendDesktopTool) {
-      const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-      const taskId = workbench.currentRuntimeTask?.taskId
-      assert.ok(taskId)
       for (const check of desktopToolChecks) {
         await verifyToolResult(control, {
           send: () => sendDesktopTool(check),
@@ -205,7 +211,7 @@ export async function verifyRiskyCommandApproval(
     control.setScenario(scenario)
     return sendPromptUntilScenarioRequest(control, ACTIVE_COMPOSER_SELECTOR, prompt, scenario)
   }
-  await verifyFullAccessTools(control, workspacePath, {
+  await verifyFullAccessTools(control, {
     sendDesktopTool: localDesktop ? check => sendCheck(check.id, check.prompt) : undefined,
     beforeAutomatic: async () => {
       await control.command('click', trigger)
