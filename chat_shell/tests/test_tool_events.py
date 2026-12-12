@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from langchain_core.messages import ToolMessage
 
 from chat_shell.tools.deferred_input import DeferredUserInputExit
 from chat_shell.tools.events import (
@@ -148,14 +149,19 @@ def test_streaming_state_aggregates_retrieval_summary_by_provider_pair():
 
 
 @pytest.mark.asyncio
-async def test_mcp_tool_end_error_emits_failed_status():
+@pytest.mark.parametrize("typed", [False, True])
+async def test_mcp_tool_end_error_emits_failed_status(typed: bool):
     emitter = AsyncMock()
     tool = SimpleNamespace(
         name="search_docs",
         _wegent_tool_protocol="mcp",
         _wegent_mcp_server_label="wegent-knowledge",
     )
-    agent_builder = _AgentBuilder(tool)
+    agent_builder = (
+        SimpleNamespace(tool_registry={}, all_tools=[])
+        if typed
+        else _AgentBuilder(tool)
+    )
     state = _State()
 
     handler = create_tool_event_handler(
@@ -163,16 +169,26 @@ async def test_mcp_tool_end_error_emits_failed_status():
         emitter=emitter,
         agent_builder=agent_builder,
     )
-    error_output = "MCP tool 'search_docs' timed out after 180.0s"
+    error_output = (
+        "The provider rejected the request arguments."
+        if typed
+        else "MCP tool 'search_docs' timed out after 180.0s"
+    )
+    tool_output = (
+        ToolMessage(content=error_output, tool_call_id="mcp_123", status="error")
+        if typed
+        else error_output
+    )
     handler(
         "tool_end",
         {
             "run_id": "run_123",
             "tool_use_id": "mcp_123",
             "name": "search_docs",
+            "mcp_server_label": "wegent-knowledge" if typed else None,
             "data": {
                 "input": {"query": "timeout"},
-                "output": error_output,
+                "output": tool_output,
             },
         },
     )

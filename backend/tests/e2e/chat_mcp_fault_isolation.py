@@ -144,7 +144,7 @@ class ChatMcpFaultIsolation(unittest.IsolatedAsyncioTestCase):
         direct = next(tool for tool in tools if tool.name.endswith("_direct"))
         healthy = next(tool for tool in tools if tool.name.endswith("_healthy"))
         self.assertTrue(direct.return_direct)
-        model, graph = self._graph(tools, [direct.name, healthy.name])
+        model, graph = self._graph(tools, [direct.name, healthy.name, direct.name])
         state = await asyncio.wait_for(
             graph.ainvoke(
                 {"messages": [HumanMessage(content="Continue with available MCPs.")]},
@@ -157,10 +157,14 @@ class ChatMcpFaultIsolation(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(results[0].status, "error")
         self.assertEqual(results[1].content[0]["text"], "HEALTHY_MCP_RESULT")
+        self.assertEqual(results[2].status, "error")
+        self.assertNotIn("MCP_ISOLATION_CALL_FAILED", results[2].content)
         self.assertEqual(state["messages"][-1].content, "continued with healthy MCP")
-        self.assertEqual(model.calls, 3)
-        self.assertTrue(direct._wegent_mcp_unavailable.is_set())
-        self.assertEqual((self.path / "failing").read_text().splitlines(), ["called"])
+        self.assertEqual(model.calls, 4)
+        self.assertFalse(direct._wegent_mcp_unavailable.is_set())
+        self.assertEqual(
+            (self.path / "failing").read_text().splitlines(), ["called", "called"]
+        )
         self.assertEqual((self.path / "healthy").read_text().splitlines(), ["called"])
 
     async def test_deferred_direct_mcp_keeps_success_and_failure_routes(self) -> None:
@@ -194,7 +198,7 @@ class ChatMcpFaultIsolation(unittest.IsolatedAsyncioTestCase):
                     15,
                 )
                 if role == "failing":
-                    self.assertTrue(deferred._wegent_mcp_unavailable.is_set())
+                    self.assertFalse(deferred._wegent_mcp_unavailable.is_set())
                     self.assertEqual(model.calls, 3)
                     self.assertEqual(
                         state["messages"][-1].content, "continued with healthy MCP"

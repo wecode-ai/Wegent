@@ -24,15 +24,30 @@ import concurrent.futures
 import inspect
 import logging
 import threading
+from collections.abc import Iterator
+from http import HTTPStatus
 from typing import Any, Optional
 
-from langchain_core.tools.base import BaseTool
+from httpx import (
+    CloseError,
+    ConnectError,
+    ConnectTimeout,
+    HTTPStatusError,
+    ReadError,
+    ReadTimeout,
+    RemoteProtocolError,
+    WriteError,
+    WriteTimeout,
+)
+from langchain_core.tools import BaseTool, ToolException
 from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.sessions import (
     SSEConnection,
     StdioConnection,
     StreamableHttpConnection,
 )
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED, INVALID_PARAMS
 
 from shared.models.execution import ExecutionRequest
 from shared.telemetry.decorators import add_span_event, trace_async
@@ -40,6 +55,13 @@ from shared.utils.mcp_utils import (
     filter_backend_dependent_mcp_servers,
     replace_mcp_server_variables,
 )
+
+from .call_errors import MCPCallError, handle_tool_call
+
+try:
+    from builtins import BaseExceptionGroup
+except ImportError:  # Python 3.10
+    from exceptiongroup import BaseExceptionGroup
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +71,95 @@ Connection = SSEConnection | StdioConnection | StreamableHttpConnection
 # Default timeout for MCP tool execution (180 seconds)
 DEFAULT_TOOL_TIMEOUT = 180.0
 DEFAULT_STARTUP_TIMEOUT = 30.0
+_CONNECTION_ERRORS = (
+    ConnectionError,
+    ConnectError,
+    ConnectTimeout,
+)
+_UNKNOWN_TRANSPORT_RESULTS = (
+    asyncio.CancelledError,
+    BrokenPipeError,
+    CloseError,
+    ConnectionAbortedError,
+    ConnectionResetError,
+    ReadError,
+    ReadTimeout,
+    RemoteProtocolError,
+    WriteError,
+    WriteTimeout,
+)
+_UNKNOWN_HTTP_RESULTS = frozenset(
+    {
+        HTTPStatus.REQUEST_TIMEOUT,
+        HTTPStatus.BAD_GATEWAY,
+        HTTPStatus.SERVICE_UNAVAILABLE,
+        HTTPStatus.GATEWAY_TIMEOUT,
+    }
+)
+_UNKNOWN_MCP_RESULTS = _UNKNOWN_HTTP_RESULTS | {CONNECTION_CLOSED}
+
+
+def _transport_errors(error: BaseException) -> Iterator[BaseException]:
+    if isinstance(error, BaseExceptionGroup):
+        for member in error.exceptions:
+            yield from _transport_errors(member)
+    else:
+        yield error
+
+
+def _tool_invocation_error(
+    tool_name: str, error: BaseException, unavailable: threading.Event
+) -> MCPCallError:
+    if isinstance(error, MCPCallError):
+        return error
+    connection_failed = True
+    invalid_arguments = False
+    for leaf in _transport_errors(error):
+        if isinstance(leaf, _UNKNOWN_TRANSPORT_RESULTS):
+            return _unknown_result(tool_name, type(leaf).__name__)
+        if (
+            isinstance(leaf, HTTPStatusError)
+            and leaf.response.status_code in _UNKNOWN_HTTP_RESULTS
+        ):
+            return _unknown_result(tool_name, type(leaf).__name__)
+        if isinstance(leaf, McpError):
+            code = leaf.error.code
+            if code in _UNKNOWN_MCP_RESULTS:
+                return _unknown_result(tool_name, type(leaf).__name__)
+            invalid_arguments |= code == INVALID_PARAMS
+        if not isinstance(leaf, _CONNECTION_ERRORS):
+            connection_failed = False
+    if connection_failed:
+        unavailable.set()
+        message = f"MCP tool '{tool_name}' is unavailable due to a connection failure."
+    elif invalid_arguments:
+        message = f"The MCP server rejected the arguments for tool '{tool_name}' (code: {INVALID_PARAMS})."
+    else:
+        message = f"MCP tool '{tool_name}' could not complete the call."
+    logger.warning(
+        "[MCP] Tool call failed: tool=%s error_type=%s", tool_name, type(error).__name__
+    )
+    return MCPCallError(message)
+
+
+def _unknown_result(
+    tool_name: str, error_type: str, *, timeout: float | None = None
+) -> MCPCallError:
+    logger.warning(
+        "[MCP] Tool result unknown: tool=%s error_type=%s timeout_s=%s",
+        tool_name,
+        error_type,
+        timeout,
+    )
+    failure = (
+        f"timed out after {timeout}s"
+        if timeout is not None
+        else "stopped before receiving a confirmed result"
+    )
+    return MCPCallError(
+        f"MCP tool '{tool_name}' {failure}. The original request's "
+        "result is unknown. Check its status before submitting a new request."
+    )
 
 
 def wrap_tool_with_protection(
@@ -95,19 +206,10 @@ def wrap_tool_with_protection(
         except (TypeError, ValueError):
             arun_accepts_config = False
 
-    # Check response format to ensure we return the correct type on error
-    response_format = getattr(tool, "response_format", "content")
-
-    def _format_error(msg: str) -> Any:
-        """Format error message based on tool response format."""
-        if response_format == "content_and_artifact":
-            return msg, None
-        return msg
-
     def protected_run(*args, **kwargs):
         """Synchronous tool execution with protection."""
         if unavailable.is_set():
-            return _format_error(
+            raise MCPCallError(
                 f"MCP tool '{tool.name}' is unavailable. Continue with other tools."
             )
         try:
@@ -120,32 +222,23 @@ def wrap_tool_with_protection(
                     future = executor.submit(original_run, *args, **kwargs)
                     try:
                         return future.result(timeout=timeout)
-                    except concurrent.futures.TimeoutError:
-                        unavailable.set()
-                        error_msg = f"MCP tool '{tool.name}' timed out after {timeout}s"
-                        logger.warning("[MCP] %s", error_msg)
-                        return _format_error(error_msg + " Continue with other tools.")
+                    except concurrent.futures.TimeoutError as error:
+                        raise _unknown_result(
+                            tool.name, type(error).__name__, timeout=timeout
+                        ) from None
                 finally:
                     executor.shutdown(wait=False, cancel_futures=True)
 
-            return _format_error(
-                f"Error: Tool {tool.name} has no synchronous implementation"
+            raise MCPCallError(
+                f"MCP tool '{tool.name}' has no synchronous implementation."
             )
         except (Exception, asyncio.CancelledError) as e:
-            unavailable.set()
-            logger.warning(
-                "[MCP] Tool unavailable: tool=%s error_type=%s",
-                tool.name,
-                type(e).__name__,
-            )
-            return _format_error(
-                f"MCP tool '{tool.name}' is unavailable. Continue with other tools."
-            )
+            raise _tool_invocation_error(tool.name, e, unavailable) from None
 
     async def protected_arun(*args, **kwargs):
         """Asynchronous tool execution with timeout and exception protection."""
         if unavailable.is_set():
-            return _format_error(
+            raise MCPCallError(
                 f"MCP tool '{tool.name}' is unavailable. Continue with other tools."
             )
         try:
@@ -156,31 +249,33 @@ def wrap_tool_with_protection(
                 return await asyncio.wait_for(
                     original_arun(*args, **kwargs), timeout=timeout
                 )
-            return _format_error(f"Error: Tool {tool.name} has no async implementation")
-        except asyncio.TimeoutError:
-            unavailable.set()
-            error_msg = f"MCP tool '{tool.name}' timed out after {timeout}s"
-            logger.warning("[MCP] %s", error_msg)
-            return _format_error(error_msg + " Continue with other tools.")
+            raise MCPCallError(f"MCP tool '{tool.name}' has no async implementation.")
+        except asyncio.TimeoutError as error:
+            raise _unknown_result(
+                tool.name, type(error).__name__, timeout=timeout
+            ) from None
         except (Exception, asyncio.CancelledError) as e:
             if isinstance(e, asyncio.CancelledError):
                 task = asyncio.current_task()
                 if task is not None and task.cancelling():
                     raise
-            unavailable.set()
-            logger.warning(
-                "[MCP] Tool unavailable: tool=%s error_type=%s",
-                tool.name,
-                type(e).__name__,
-            )
-            return _format_error(
-                f"MCP tool '{tool.name}' is unavailable. Continue with other tools."
-            )
+            raise _tool_invocation_error(tool.name, e, unavailable) from None
+
+    def handle_tool_error(error: ToolException) -> str:
+        return (
+            str(error)
+            if isinstance(error, MCPCallError)
+            else "MCP tool execution failed."
+        )
 
     if original_run:
         tool._run = protected_run
     if original_arun:
         tool._arun = protected_arun
+    tool.handle_tool_error = handle_tool_error
+    tool.handle_validation_error = (
+        "Invalid MCP tool arguments. Check the tool's input schema."
+    )
     setattr(tool, "_wegent_tool_protocol", "mcp_call")
     setattr(tool, "_wegent_mcp_unavailable", unavailable)
 
@@ -326,6 +421,7 @@ class MCPClient:
                 client = MultiServerMCPClient(
                     connections={server_name: self.connections[server_name]},
                     tool_name_prefix=True,
+                    tool_interceptors=[handle_tool_call],
                 )
                 tools = await asyncio.wait_for(
                     client.get_tools(server_name=server_name),
@@ -338,6 +434,10 @@ class MCPClient:
                 ]
                 for tool in protected_tools:
                     setattr(tool, "_wegent_mcp_server_label", server_name)
+                    tool.metadata = {
+                        **(tool.metadata or {}),
+                        "_wegent_mcp_server_label": server_name,
+                    }
                 self._clients[server_name] = client
                 return (server_name, protected_tools, None)
             except Exception as e:

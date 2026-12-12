@@ -15,17 +15,41 @@ so we use dict-style access (conn["key"]) not attribute access.
 
 import asyncio
 import threading
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from httpx import (
+    CloseError,
+    ConnectError,
+    HTTPStatusError,
+    ReadTimeout,
+    RemoteProtocolError,
+    Request,
+    Response,
+)
 from langchain_core.tools import StructuredTool
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest
+from mcp.shared.exceptions import McpError
+from mcp.types import (
+    CONNECTION_CLOSED,
+    INVALID_PARAMS,
+    CallToolResult,
+    ErrorData,
+    TextContent,
+)
 
+from chat_shell.tools.mcp.call_errors import MCPCallError, handle_tool_call
 from chat_shell.tools.mcp.client import (
     MCPClient,
     build_connections,
     wrap_tool_with_protection,
 )
 from shared.models.execution import ExecutionRequest
+
+try:
+    from builtins import ExceptionGroup
+except ImportError:  # Python 3.10
+    from exceptiongroup import ExceptionGroup
 
 
 class TestBuildConnectionsVariableSubstitution:
@@ -211,6 +235,131 @@ class TestMCPClientToolNamePrefix:
     """Tests that MCPClient uses the adapter's official server-name prefix."""
 
     @pytest.mark.asyncio
+    async def test_protocol_invalid_params_reports_a_safe_specific_reason(self) -> None:
+        async def call() -> str:
+            raise ExceptionGroup(
+                "MCP session error",
+                [
+                    McpError(
+                        ErrorData(
+                            code=INVALID_PARAMS,
+                            message="private user input",
+                        )
+                    )
+                ],
+            )
+
+        tool = wrap_tool_with_protection(
+            StructuredTool.from_function(
+                coroutine=call, name="probe", description="Protocol probe"
+            )
+        )
+        result = await tool.ainvoke(
+            {"name": "probe", "id": "probe-call", "args": {}, "type": "tool_call"}
+        )
+        assert result.status == "error"
+        assert "rejected the arguments" in result.content
+        assert str(INVALID_PARAMS) in result.content
+        assert "private user input" not in result.content
+        assert not tool._wegent_mcp_unavailable.is_set()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "uncertain",
+        [
+            None,
+            CloseError("private transport data"),
+            ConnectionAbortedError("private transport data"),
+            ReadTimeout("private request data"),
+            RemoteProtocolError("private server response"),
+            McpError(ErrorData(code=CONNECTION_CLOSED, message="private session")),
+            McpError(ErrorData(code=408, message="private session")),
+            McpError(ErrorData(code=504, message="private session")),
+            HTTPStatusError(
+                "private gateway response",
+                request=Request("POST", "https://example.test/mcp"),
+                response=Response(503),
+            ),
+        ],
+    )
+    async def test_grouped_transport_error_classifies_connection_and_unknown_result(
+        self, uncertain: Exception | None
+    ) -> None:
+        async def call() -> str:
+            errors: list[Exception] = [ConnectError("private server address")]
+            if uncertain is not None:
+                errors.append(uncertain)
+            raise ExceptionGroup("streamable HTTP transport", errors)
+
+        tool = wrap_tool_with_protection(
+            StructuredTool.from_function(
+                coroutine=call, name="probe", description="Transport probe"
+            )
+        )
+        result = await tool.ainvoke(
+            {"name": "probe", "id": "probe-call", "args": {}, "type": "tool_call"}
+        )
+        assert result.status == "error"
+        assert "private" not in result.content
+        assert ("result is unknown" in result.content) == (uncertain is not None)
+        assert tool._wegent_mcp_unavailable.is_set() == (uncertain is None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("body", "reason", "attempts"),
+        [
+            (
+                '{"code":429,"message":"请求额度已用完，需要明天再试"}',
+                "daily request quota",
+                1,
+            ),
+            (
+                '{"code":400,"param":"size","message":"private-provider-value"}',
+                "'size'",
+                1,
+            ),
+            ('{"code":503,"message":"image request timed out"}', "original request", 1),
+            ('{"code":503,"message":"gateway unavailable"}', "original request", 1),
+            (
+                '{"code":503,"message":"service temporarily unavailable"}',
+                "original request",
+                1,
+            ),
+            (
+                '{"error":{"code":"server_busy"},"message":"image request timed out"}',
+                "original request",
+                1,
+            ),
+            ('{"code":502,"message":"bad gateway"}', "original request", 1),
+            (
+                '{"code":503,"data":{"status":"running","job_id":"job-one"}}',
+                "accepted the job",
+                1,
+            ),
+            ('{"code":403,"message":"Denied prompt: server busy"}', "code: 403", 1),
+            ('{"error":"server busy"}', "already attempted", 2),
+            (' \n{"code":503,"message":"service busy"}', "already attempted", 2),
+            ('{"code":503,"data":{"status":"succeeded"}}', "accepted the job", 1),
+        ],
+    )
+    async def test_image_retry_reports_safe_provider_reason(
+        self, body: str, reason: str, attempts: int, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        invoke = AsyncMock(
+            return_value=CallToolResult(
+                isError=True, content=[TextContent(type="text", text=body)]
+            )
+        )
+        request = MCPToolCallRequest(
+            name="nanoBanana2-generate", args={"size": "1080x1920"}, server_name="image"
+        )
+        with pytest.raises(MCPCallError, match=reason) as error:
+            await handle_tool_call(request, invoke)
+        assert invoke.await_count == attempts
+        assert "private-provider-value" not in str(error.value)
+        assert "private-provider-value" not in caplog.text
+
+    @pytest.mark.asyncio
     async def test_tool_cancellation_isolated_from_user_cancellation(self) -> None:
         started = asyncio.Event()
         stopped = asyncio.Event()
@@ -226,13 +375,14 @@ class TestMCPClientToolNamePrefix:
                 stopped.set()
             return "response"
 
-        unavailable = wrap_tool_with_protection(
+        cancelled = wrap_tool_with_protection(
             StructuredTool.from_function(
                 coroutine=call, name="cancelled", description="Cancelled service"
             )
         )
-        assert "unavailable" in await unavailable.ainvoke({"fail": True})
-        assert unavailable._wegent_mcp_unavailable.is_set()
+        result = await cancelled.ainvoke({"fail": True})
+        assert "result is unknown" in result
+        assert not cancelled._wegent_mcp_unavailable.is_set()
         active = wrap_tool_with_protection(
             StructuredTool.from_function(
                 coroutine=call, name="active", description="Active service"

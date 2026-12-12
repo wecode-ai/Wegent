@@ -53,7 +53,6 @@ from ..models.response_validation import (
 )
 from ..tools.argument_stream import ToolCallStreamTracker
 from ..tools.base import ToolRegistry
-from ..tools.builtin.load_skill import LazySkillProviderTool
 from ..tools.builtin.silent_exit import SilentExitException
 from ..tools.deferred_input import DeferredUserInputExit
 from .turn_context import TurnExecutionContext
@@ -908,6 +907,9 @@ class LangGraphAgentBuilder:
                             {
                                 "name": tool_name,
                                 "run_id": run_id,
+                                "mcp_server_label": event.get("metadata", {}).get(
+                                    "_wegent_mcp_server_label"
+                                ),
                                 "data": event.get("data", {}),
                             },
                         )
@@ -921,6 +923,9 @@ class LangGraphAgentBuilder:
                             {
                                 "name": tool_name,
                                 "run_id": run_id,
+                                "mcp_server_label": event.get("metadata", {}).get(
+                                    "_wegent_mcp_server_label"
+                                ),
                                 "data": event.get("data", {}),
                             },
                         )
@@ -1269,35 +1274,19 @@ class LangGraphAgentBuilder:
         async def awrap_tool_call(tool_request: Any, execute: Callable) -> Any:
             """Resolve a dynamically registered skill tool before execution."""
             finder = getattr(load_skill_tool, "find_registered_tool", None)
-            if tool_request.tool is None and finder:
-                tool_name = tool_request.tool_call["name"]
-                dynamic_tool = finder(tool_name)
-                if dynamic_tool is not None:
-                    logger.info(
-                        "[dynamic_tool_node] Resolved dynamic tool '%s'", tool_name
-                    )
-                    tool_request = ToolCallRequest(
-                        tool_call=tool_request.tool_call,
-                        tool=dynamic_tool,
-                        state=tool_request.state,
-                        runtime=tool_request.runtime,
-                    )
-            result = await execute(tool_request)
             active_tool = tool_request.tool
-            if isinstance(active_tool, LazySkillProviderTool) and finder:
-                active_tool = finder(tool_request.tool_call["name"])
-            unavailable = getattr(active_tool, "_wegent_mcp_unavailable", None)
-            if isinstance(result, ToolMessage) and unavailable is not None:
-                if result.status == "error" or unavailable.is_set():
-                    unavailable.set()
-                    return result.model_copy(
-                        update={
-                            "content": "This connector is temporarily unavailable. Its MCP capabilities have been skipped; continue with available tools and briefly explain affected work to the user.",
-                            "status": "error",
-                            "artifact": None,
-                        }
-                    )
-            return result
+            tool_name = tool_request.tool_call["name"]
+            if active_tool is None and finder:
+                active_tool = finder(tool_name)
+            if active_tool is not None and active_tool is not tool_request.tool:
+                logger.info("[dynamic_tool_node] Resolved dynamic tool '%s'", tool_name)
+                tool_request = ToolCallRequest(
+                    tool_call=tool_request.tool_call,
+                    tool=active_tool,
+                    state=tool_request.state,
+                    runtime=tool_request.runtime,
+                )
+            return await execute(tool_request)
 
         return ToolNode(all_tools, awrap_tool_call=awrap_tool_call)
 
@@ -2033,6 +2022,9 @@ class LangGraphAgentBuilder:
                         payload = {
                             "name": tool_name,
                             "run_id": run_id,
+                            "mcp_server_label": event.get("metadata", {}).get(
+                                "_wegent_mcp_server_label"
+                            ),
                             "data": tool_input_data,
                             "tool_arguments_streamed": tool_arguments_streamed,
                         }
@@ -2056,6 +2048,9 @@ class LangGraphAgentBuilder:
                             {
                                 "name": tool_name,
                                 "run_id": run_id,
+                                "mcp_server_label": event.get("metadata", {}).get(
+                                    "_wegent_mcp_server_label"
+                                ),
                                 "data": tool_data,
                             },
                         )

@@ -1,0 +1,210 @@
+# SPDX-FileCopyrightText: 2026 Weibo, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Classify MCP tool results before adapter conversion drops error metadata."""
+
+import json
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from langchain_core.tools import ToolException
+from langchain_mcp_adapters.interceptors import MCPToolCallRequest, MCPToolCallResult
+from mcp.types import CallToolResult, TextContent
+
+logger = logging.getLogger(__name__)
+
+_IMAGE_TOOL = "nanoBanana2-generate"
+_BUSY_CODES = frozenset({"overloaded", "server_busy"})
+_QUOTA_CODES = frozenset(
+    {"daily_quota_exceeded", "quota_exceeded", "insufficient_quota"}
+)
+_PARAMETER_CODES = frozenset({"400", "422", "invalid_argument", "invalid_params"})
+_KNOWN_CODES = _BUSY_CODES | _QUOTA_CODES | _PARAMETER_CODES | {"service_unavailable"}
+_MAX_ERROR_LENGTH = 4096
+_BUSY_MESSAGES = frozenset(
+    {
+        "temporarily overloaded",
+        "server busy",
+        "service busy",
+        "服务繁忙",
+        "系统繁忙",
+    }
+)
+_ACCEPTED_JOB_STATES = frozenset(
+    {"accepted", "queued", "pending", "running", "processing", "completed", "succeeded"}
+)
+
+
+class MCPCallError(ToolException):
+    """A tool failure with a caller-safe explanation."""
+
+
+@dataclass(frozen=True)
+class ToolFailure:
+    reason: str
+    code: str = "unknown"
+    retryable: bool = False
+
+
+def _error_payload(result: CallToolResult) -> tuple[dict, str]:
+    block = result.content[0] if result.content else None
+    text = (
+        block.text[:_MAX_ERROR_LENGTH].lstrip()
+        if isinstance(block, TextContent)
+        else ""
+    )
+    if result.structuredContent:
+        return result.structuredContent, text
+    if text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except ValueError:
+            pass
+        else:
+            if isinstance(payload, dict):
+                return payload, text
+    return {}, text
+
+
+def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
+    if code == "daily_quota_exceeded" or any(
+        marker in detail
+        for marker in ("请求额度已用完", "每天限制", "daily quota", "daily limit")
+    ):
+        return ToolFailure("The provider's daily request quota is exhausted.", code)
+    if code in _QUOTA_CODES:
+        return ToolFailure("The provider's request quota is exhausted.", code)
+    if code in _PARAMETER_CODES or any(
+        marker in detail
+        for marker in (
+            "invalid parameter",
+            "invalid argument",
+            "invalid params",
+            "参数错误",
+        )
+    ):
+        if isinstance(parameter, str) and re.fullmatch(r"[a-zA-Z_]\w{0,39}", parameter):
+            return ToolFailure(
+                f"The provider rejected the '{parameter}' argument.", code
+            )
+        return ToolFailure("The provider rejected the request arguments.", code)
+    if code in {"408", "502", "504"} or any(
+        marker in detail for marker in ("timeout", "timed out", "超时")
+    ):
+        return ToolFailure(
+            "The provider did not confirm the outcome. Check the original request's status "
+            "before submitting a new request.",
+            code,
+        )
+    if code in _BUSY_CODES or (
+        code in {"429", "503", "service_unavailable", "unknown"}
+        and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
+    ):
+        return ToolFailure("The provider is temporarily busy.", code, True)
+    if code in {"503", "service_unavailable"}:
+        return ToolFailure(
+            "The provider reported service unavailability without confirming the original "
+            "request's outcome. Check its status before submitting a new request.",
+            code,
+        )
+    if code == "429":
+        return ToolFailure(
+            "The provider rejected the request due to rate limiting.", code
+        )
+    return ToolFailure("The MCP server reported a tool execution error.", code)
+
+
+def _has_accepted_job(payload: dict) -> bool:
+    for fields in (payload, payload.get("data"), payload.get("error")):
+        if not isinstance(fields, dict):
+            continue
+        state = fields.get("status")
+        if isinstance(state, str) and len(state) <= 16:
+            if state.strip().lower() in _ACCEPTED_JOB_STATES:
+                return True
+        job_id = fields.get("job_id")
+        if (isinstance(job_id, str) and job_id) or (type(job_id) is int and job_id > 0):
+            return True
+    return False
+
+
+def _tool_failure(
+    request: MCPToolCallRequest, result: MCPToolCallResult
+) -> ToolFailure | None:
+    if not isinstance(result, CallToolResult):
+        return None
+    if not result.isError and request.name != _IMAGE_TOOL:
+        return None
+    payload, text = _error_payload(result)
+    if not result.isError and (
+        payload.get("succ") != 0 or payload.get("type") != "error"
+    ):
+        return None
+    error = payload.get("error")
+    fields = error if isinstance(error, dict) else payload
+    raw_code = fields.get("code") or payload.get("code")
+    if isinstance(raw_code, str) and len(raw_code) <= 32:
+        code = raw_code.lower()
+    elif type(raw_code) is int and 400 <= raw_code <= 599:
+        code = str(raw_code)
+    else:
+        code = "unknown"
+    if code not in _KNOWN_CODES and not re.fullmatch(r"[45][0-9]{2}", code):
+        code = "unknown"
+    if request.name == _IMAGE_TOOL and _has_accepted_job(payload):
+        return ToolFailure(
+            "The provider accepted the job. Check the original request's status "
+            "before submitting a new request.",
+            code,
+        )
+    message = fields.get("message")
+    if not isinstance(message, str):
+        message = payload.get("message")
+    if isinstance(message, str):
+        detail = message
+    elif isinstance(error, str):
+        detail = error
+    else:
+        detail = "" if payload else text
+    parameter = fields.get("param")
+    if not isinstance(parameter, str) or parameter not in request.args:
+        parameter = None
+    return _classify(code, detail[:_MAX_ERROR_LENGTH].lower(), parameter)
+
+
+async def handle_tool_call(
+    request: MCPToolCallRequest,
+    invoke: Callable[[MCPToolCallRequest], Awaitable[MCPToolCallResult]],
+) -> MCPToolCallResult:
+    """Retry an explicit transient image-tool rejection once within the call."""
+    result = await invoke(request)
+    failure = _tool_failure(request, result)
+    if failure is None:
+        return result
+
+    retry = request.name == _IMAGE_TOOL and failure.retryable
+    if retry:
+        logger.info(
+            "[MCP] Retrying transient tool error: tool=%s code=%s",
+            request.name,
+            failure.code,
+        )
+        result = await invoke(request)
+        failure = _tool_failure(request, result)
+        if failure is None:
+            return result
+
+    logger.warning(
+        "[MCP] Tool execution failed: tool=%s code=%s reason=%s",
+        request.name,
+        failure.code,
+        failure.reason,
+    )
+    reason = failure.reason
+    if failure.code != "unknown":
+        reason += f" (code: {failure.code})"
+    if retry:
+        reason += " One automatic retry was already attempted."
+    raise MCPCallError(reason)
