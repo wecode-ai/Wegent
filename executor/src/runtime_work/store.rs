@@ -353,6 +353,16 @@ fn task_workspace(task: &RuntimeTaskLink) -> (Vec<String>, bool) {
 }
 
 impl RuntimeWorkIndex {
+    fn workspace_has_other_worktree_task(&self, path: &str, task_id: &str) -> bool {
+        self.workspace_tasks
+            .get(&workspace_task_key(path))
+            .into_iter()
+            .flatten()
+            .filter(|id| id.as_str() != task_id)
+            .filter_map(|id| self.tasks.get(id))
+            .any(|task| task.references_worktree_path(path))
+    }
+
     fn has_current_tombstone(&self, id: &str, now_ms: i64) -> bool {
         self.deleted_archived_task_ids
             .get(id)
@@ -1722,16 +1732,10 @@ impl RuntimeWorkStore {
 
     pub(super) fn workspace_has_other_worktree_task(&self, path: &str, task_id: &str) -> bool {
         self.refresh_index_from_disk_if_changed();
-        self.index.lock().ok().is_some_and(|index| {
-            index
-                .workspace_tasks
-                .get(&workspace_task_key(path))
-                .into_iter()
-                .flatten()
-                .filter(|id| id.as_str() != task_id)
-                .filter_map(|id| index.tasks.get(id))
-                .any(|task| task.references_worktree_path(path))
-        })
+        self.index
+            .lock()
+            .ok()
+            .is_some_and(|index| index.workspace_has_other_worktree_task(path, task_id))
     }
 
     pub(super) fn history_task_batch(

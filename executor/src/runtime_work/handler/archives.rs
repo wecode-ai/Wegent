@@ -18,8 +18,8 @@ pub(super) enum ArchivedDeleteOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ArchivedDeleteFinalization {
-    LocalCleanup,
-    Index,
+    LocalCleanup(Option<uuid::Uuid>),
+    Index(Option<uuid::Uuid>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1149,11 +1149,15 @@ impl RuntimeWorkRpcHandler {
         report_failure: bool,
     ) -> ArchivedDeleteOutcome {
         match self.archived_fork_cleanup_state(link).await {
-            Ok(ArchivedForkCleanupState::Finished) => {
+            Ok(ArchivedForkCleanupState::Finished(generation)) => {
                 // A repaired receipt can uncover a different failure at the
                 // index writer. Report the first error in this next stage.
-                self.finalize_archived_cleanup(link, ArchivedDeleteFinalization::LocalCleanup, true)
-                    .await
+                self.finalize_archived_cleanup(
+                    link,
+                    ArchivedDeleteFinalization::LocalCleanup(generation),
+                    true,
+                )
+                .await
             }
             Ok(ArchivedForkCleanupState::Cancelled(rollback)) => {
                 self.resume_archived_rollback(link, rollback, report_failure)
@@ -1438,9 +1442,9 @@ impl RuntimeWorkRpcHandler {
         }
         if errors.is_empty() {
             let stage = if is_fork {
-                ArchivedDeleteFinalization::LocalCleanup
+                ArchivedDeleteFinalization::LocalCleanup(generation)
             } else {
-                ArchivedDeleteFinalization::Index
+                ArchivedDeleteFinalization::Index(None)
             };
             return self.finalize_archived_cleanup(&link, stage, true).await;
         }
@@ -1484,22 +1488,17 @@ impl RuntimeWorkRpcHandler {
     async fn finish_archived_local_cleanup(
         &self,
         link: &RuntimeTaskLink,
+        generation: Option<uuid::Uuid>,
     ) -> Result<(), AppIpcError> {
         // Native success must survive any later local failure or restart.
-        if self.record_archived_fork_native_completion(link).await? {
-            let unshared_worktree_paths = link
-                .associated_worktree_paths()
-                .into_iter()
-                .filter(|path| {
-                    !self
-                        .store
-                        .workspace_has_other_worktree_task(path, &link.local_task_id)
-                })
-                .collect();
-            self.clean_archived_task_after_native(link, unshared_worktree_paths)
-                .await?;
-        }
-        Ok(())
+        let Some(unshared_worktree_paths) = self
+            .prepare_archived_fork_local_cleanup(link, generation)
+            .await?
+        else {
+            return Ok(());
+        };
+        self.clean_archived_task_after_native(link, unshared_worktree_paths)
+            .await
     }
 
     async fn resume_archived_rollback(
@@ -1540,11 +1539,15 @@ impl RuntimeWorkRpcHandler {
     ) -> ArchivedDeleteOutcome {
         let mut stage = start_stage;
         let result = async {
-            if stage == ArchivedDeleteFinalization::LocalCleanup {
-                self.finish_archived_local_cleanup(link).await?;
-                stage = ArchivedDeleteFinalization::Index;
-            }
-            self.finish_archived_deletion(link).await
+            let generation = match stage {
+                ArchivedDeleteFinalization::LocalCleanup(generation) => {
+                    self.finish_archived_local_cleanup(link, generation).await?;
+                    stage = ArchivedDeleteFinalization::Index(generation);
+                    generation
+                }
+                ArchivedDeleteFinalization::Index(generation) => generation,
+            };
+            self.finish_archived_deletion(link, generation).await
         }
         .await;
         match result {
@@ -1880,16 +1883,21 @@ mod tests {
                 })
                 .unwrap();
             handler.record_archived_fork_deletion(&link).await.unwrap();
+            let ArchivedForkCleanupState::Pending(generation @ Some(_)) =
+                handler.archived_fork_cleanup_state(&link).await.unwrap()
+            else {
+                panic!("Expected a pending deletion generation");
+            };
             assert_eq!(
                 handler
                     .finalize_archived_cleanup(
                         &link,
-                        ArchivedDeleteFinalization::LocalCleanup,
+                        ArchivedDeleteFinalization::LocalCleanup(generation),
                         true
                     )
                     .await,
                 ArchivedDeleteOutcome::FinalizationPending(
-                    ArchivedDeleteFinalization::LocalCleanup
+                    ArchivedDeleteFinalization::LocalCleanup(generation)
                 )
             );
             assert!(handler.archived_link_is_deleted(&link));
@@ -1900,7 +1908,7 @@ mod tests {
             let reopened = open_handler();
             assert!(matches!(
                 reopened.archived_fork_cleanup_state(&link).await.unwrap(),
-                ArchivedForkCleanupState::Finished
+                ArchivedForkCleanupState::Finished(saved) if saved == generation
             ));
             let writer_lock = index.with_file_name("index.json.writer.lock");
             fs::remove_file(&writer_lock).unwrap();
@@ -1913,7 +1921,7 @@ mod tests {
             else {
                 panic!("Expected a retry after the index write failed");
             };
-            assert_eq!(stage, ArchivedDeleteFinalization::Index);
+            assert_eq!(stage, ArchivedDeleteFinalization::Index(generation));
             assert!(reopened.archived_link_is_deleted(&link));
 
             fs::remove_dir(&writer_lock).unwrap();
@@ -1926,6 +1934,75 @@ mod tests {
                 ArchivedDeleteOutcome::Completed
             );
             assert!(reopened.store.get_task("child").is_none());
+
+            // A transcript ACK can advance the original task's revision while
+            // native deletion is in flight. Keep its native result even if
+            // that revision now prevents local cleanup.
+            let changed = reopened
+                .store
+                .try_insert_fork_task(RuntimeTaskLink {
+                    local_task_id: "changed-child".into(),
+                    thread_id: Some("changed-child".into()),
+                    parent: Some(json!({
+                        "forkOperationId": uuid::Uuid::new_v4(),
+                        "threadId": "parent",
+                        "lastTurnId": "turn",
+                    })),
+                    ..link.clone()
+                })
+                .unwrap();
+            reopened
+                .record_archived_fork_deletion(&changed)
+                .await
+                .unwrap();
+            let ArchivedForkCleanupState::Pending(generation @ Some(_)) = reopened
+                .archived_fork_cleanup_state(&changed)
+                .await
+                .unwrap()
+            else {
+                panic!("Expected a pending deletion generation");
+            };
+            let updated = reopened
+                .store
+                .update_task("changed-child", |current| {
+                    current.runtime_handle["cloudTranscript"] = json!({
+                        "transcriptId": "changed-child",
+                        "importedThrough": 1,
+                        "rolloutBytes": 1024,
+                        "requiresSnapshot": false,
+                    });
+                    current.updated_at += 1;
+                })
+                .unwrap();
+            assert_ne!(changed.snapshot_revision, updated.snapshot_revision);
+            assert_eq!(
+                reopened
+                    .finalize_archived_cleanup(
+                        &changed,
+                        ArchivedDeleteFinalization::LocalCleanup(generation),
+                        true
+                    )
+                    .await,
+                ArchivedDeleteOutcome::Failed
+            );
+            drop(reopened);
+            let restarted = open_handler();
+            assert_eq!(
+                restarted
+                    .store
+                    .get_task("changed-child")
+                    .unwrap()
+                    .snapshot_revision,
+                updated.snapshot_revision
+            );
+            assert!(matches!(
+                restarted.archived_fork_cleanup_state(&changed).await.unwrap(),
+                ArchivedForkCleanupState::Finished(saved) if saved == generation
+            ));
+            assert!(matches!(
+                restarted.archived_fork_cleanup_state(&updated).await,
+                Err(error) if error.code == ARCHIVED_FORK_CLEANUP_CONFLICT
+            ));
         });
     }
 
@@ -1938,7 +2015,7 @@ mod tests {
         );
         assert_eq!(ArchivedDeleteRetry::ForkReference.attempt(limit, 5, 6), 0);
         assert_eq!(
-            ArchivedDeleteRetry::Finalization(ArchivedDeleteFinalization::Index)
+            ArchivedDeleteRetry::Finalization(ArchivedDeleteFinalization::Index(None))
                 .attempt(limit, 5, 6),
             limit
         );
@@ -1965,10 +2042,12 @@ mod tests {
     fn local_finalization_stays_queued_without_extending_native_retries() {
         let limit = ARCHIVED_BACKGROUND_FORK_RETRY_LIMIT;
         assert_eq!(
-            ArchivedDeleteRetry::Finalization(ArchivedDeleteFinalization::LocalCleanup)
+            ArchivedDeleteRetry::Finalization(ArchivedDeleteFinalization::LocalCleanup(None))
                 .next_attempt(
                     limit,
-                    &ArchivedDeleteOutcome::FinalizationPending(ArchivedDeleteFinalization::Index),
+                    &ArchivedDeleteOutcome::FinalizationPending(ArchivedDeleteFinalization::Index(
+                        None
+                    )),
                 ),
             Some(limit)
         );

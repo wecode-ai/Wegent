@@ -414,6 +414,28 @@ impl RuntimeWorkStore {
         Ok(current.cloned())
     }
 
+    pub(in crate::runtime_work) fn unshared_archived_fork_worktree_paths(
+        &self,
+        original: &RuntimeTaskLink,
+    ) -> io::Result<Option<Vec<String>>> {
+        let paths = original.associated_worktree_paths();
+        self.refresh_index_from_disk_if_changed();
+        let index = self
+            .index
+            .lock()
+            .map_err(|_| io::Error::other("Runtime index lock is poisoned"))?;
+        Ok(
+            archived_fork_cleanup_target(&index, original)?.map(|current| {
+                paths
+                    .into_iter()
+                    .filter(|path| {
+                        !index.workspace_has_other_worktree_task(path, &current.local_task_id)
+                    })
+                    .collect()
+            }),
+        )
+    }
+
     pub(in crate::runtime_work) fn finish_archived_task_deletion(
         &self,
         original: &RuntimeTaskLink,
@@ -902,6 +924,7 @@ mod tests {
             let store = open();
             let mut archived = fork_link();
             archived.status = "archived".into();
+            archived.managed_worktree_paths = vec!["/workspace".into(), "/worktree-private".into()];
             let archived = store.try_insert_fork_task(archived).unwrap();
             store.mark_deleted_archived_link(&archived).unwrap();
             let rekeyed = store
@@ -917,6 +940,19 @@ mod tests {
                     .unwrap()
                     .local_task_id,
                 rekeyed.local_task_id
+            );
+            store
+                .try_upsert_task(RuntimeTaskLink::new_pending(
+                    "shared-task".into(),
+                    "/workspace".into(),
+                    "Shared task".into(),
+                ))
+                .unwrap();
+            assert_eq!(
+                store
+                    .unshared_archived_fork_worktree_paths(&archived)
+                    .unwrap(),
+                Some(vec!["/worktree-private".to_owned()]),
             );
             let mut unrelated = archived.clone();
             unrelated.parent = None;
