@@ -333,6 +333,66 @@ describe('model controls without a desktop host', () => {
     }
   )
 
+  it.each([
+    ['gpt-6-astra', 'xhigh', undefined, null],
+    ['gpt-6-astra', 'xhigh', 'runtime:gpt-6.1-sol:recommended', null],
+    ['gpt-6-luna', 'high', 'runtime:gpt-6.1-sol:recommended', '推荐模型集'],
+  ] as const)(
+    'keeps the saved %s %s choice when the recommended set changes (%s)',
+    (modelId, reasoning, modelSelection, expectedLabel) => {
+      const models = codexRuntimeModels(
+        [
+          officialModel('gpt-6-luna'),
+          officialModel('gpt-6.2-sol'),
+          officialModel('gpt-6-astra'),
+          officialModel('gpt-6.3-astra', true),
+        ],
+        null,
+        true
+      )
+      const savedModel = models.find(model => model.modelId === modelId)!
+      const onSelectModelAndOptions = vi.fn()
+      act(() =>
+        root.render(
+          <ModelSelector
+            translate={translate}
+            isMobile={false}
+            models={models}
+            selectedModel={savedModel}
+            selectedModelOptions={{ reasoning, ...(modelSelection && { modelSelection }) }}
+            disabled={false}
+            onSelectModel={vi.fn()}
+            onSelectModelAndOptions={onSelectModelAndOptions}
+            onSelectModelOption={vi.fn()}
+          />
+        )
+      )
+      act(() => element('model-selector-button').click())
+
+      expect(element('model-simple-name').textContent).toBe(savedModel.displayName)
+      expect(
+        document.querySelector('[data-testid="model-selection-mode"]')?.textContent ?? null
+      ).toBe(expectedLabel)
+      expect(onSelectModelAndOptions).not.toHaveBeenCalled()
+
+      if (expectedLabel) {
+        expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe(
+          `${savedModel.displayName} 高`
+        )
+        return
+      }
+      expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('极高')
+      act(() => element('model-reset-default-button').click())
+      expect(onSelectModelAndOptions).toHaveBeenCalledWith(
+        expect.objectContaining({ modelId: 'gpt-6.3-astra' }),
+        expect.objectContaining({
+          reasoning: 'medium',
+          modelSelection: 'runtime:gpt-6.3-astra:recommended',
+        })
+      )
+    }
+  )
+
   it.each([false, true])(
     'separates same-name resource selections from display metadata (mobile=%s)',
     isMobile => {

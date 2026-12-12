@@ -5,6 +5,7 @@ import {
   codexOfficialModelName,
   CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME,
 } from './codex-official-models'
+import { normalizeModelOptionValue } from './local-runtime-model'
 const OPENAI_RESPONSES_PROTOCOL = 'openai-responses'
 const RESPONSES_API_FORMAT = 'responses'
 
@@ -62,9 +63,11 @@ function chatgptSliderModelsConfig(officialModels: Map<string, CodexOfficialMode
   const models = CHATGPT_SLIDER_MODEL_GROUPS.flatMap(({ models, efforts }) => {
     const modelId = models.find(id => officialModels.has(id))
     if (!modelId) return []
-    const supportedEfforts = officialModels.get(modelId)?.supportedReasoningEfforts ?? []
+    const supportedEfforts = officialModels
+      .get(modelId)
+      ?.supportedReasoningEfforts.map(effort => normalizeModelOptionValue('reasoning', effort))
     return efforts
-      .filter(effort => supportedEfforts.includes(effort))
+      .filter(effort => supportedEfforts?.includes(effort))
       .map(effort => ({ model: modelId, reasoning_effort: effort }))
   })
   return {

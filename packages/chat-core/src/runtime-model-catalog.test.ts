@@ -58,10 +58,12 @@ describe('codexRuntimeModels', () => {
   })
 
   test.each([
-    ['gpt-6.1-sol', 'gpt-6-astra'],
-    ['gpt-6.2-sol', 'gpt-6.2-astra'],
-    ['gpt-6.2-sol', 'gpt-6.3-astra'],
-  ])('recommends the available %s and %s', (sol, astra) => {
+    ['gpt-6.1-sol', 'gpt-6-astra', 'xhigh'],
+    ['gpt-6.2-sol', 'gpt-6.2-astra', 'xhigh'],
+    ['gpt-6.2-sol', 'gpt-6.3-astra', 'extra_high'],
+  ])('recommends the available %s and %s with %s', (sol, astra, highestEffort) => {
+    const astraModel = officialModel(astra)
+    astraModel.supportedReasoningEfforts = ['low', 'medium', 'high', highestEffort]
     const models = codexRuntimeModels(
       [
         officialModel('gpt-6-luna'),
@@ -69,7 +71,7 @@ describe('codexRuntimeModels', () => {
           isDefault: true,
           defaultReasoningEffort: 'medium',
         }),
-        officialModel(astra),
+        astraModel,
         ...(astra !== 'gpt-6-astra' ? [officialModel('gpt-6-astra')] : []),
         ...(astra === 'gpt-6.3-astra' ? [officialModel('gpt-6.2-astra')] : []),
       ],
