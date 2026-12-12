@@ -305,9 +305,7 @@ export async function createDesktopScenario({
       await ensureExperimentalFeaturesEnabled(control)
       const inferenceCount = modelCalls.filter(call => call.prompt).length
       const readerRequestStart = apiProxy.requests.length
-      await control.command('clickWhenEnabled', selector('portable-history-navigation'), {
-        timeoutMs: SYNC_DEADLINE_MS,
-      })
+      await control.command('navigate', 'body', { value: '/portable-history' })
       await control.command('clickWhenEnabled', selector(`portable-history-row-${transcriptId}`), {
         timeoutMs: SYNC_DEADLINE_MS,
       })

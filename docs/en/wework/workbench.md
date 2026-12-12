@@ -33,7 +33,11 @@ Process attribution and collection have the following limits:
 - Executor children are grouped under the executor, without mapping them to individual tasks. Orphaned processes from a previous launch that have left the current process tree are outside the collection scope.
 - The explorer does not start periodic process collection until its window opens, although the application still loads the related modules and initializes the collection service. The open window refreshes every two seconds, including while minimized. Closing it stops periodic refreshes; an outstanding collection may still finish.
 
+<a id="workspace-top-tabs"></a>
+
 ## Use top-level tabs
+
+The Tasks sidebar no longer includes Cross-device history. Updating Wework also removes any pinned Cross-device history tab from the top tab bar.
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
 

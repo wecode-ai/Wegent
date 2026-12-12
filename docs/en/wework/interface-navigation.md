@@ -34,6 +34,8 @@ For desktop continuation from a web device task or an Issue activity task card, 
 
 On macOS, the default shortcuts are `Command+B` for the left sidebar, `Option+Command+B` for the right workspace and `Command+J` for the bottom panel. For other systems or customized bindings, check **Settings → Shortcuts**.
 
+For the Cross-device history menu and previously pinned tabs, see [Use top-level tabs](./workbench.md#workspace-top-tabs).
+
 ## Where do I go?
 
 For in-conversation model switching and continuity, see [Model settings](./user-guide/model-settings.md#model-controls).
