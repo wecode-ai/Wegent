@@ -817,21 +817,43 @@ impl CodexAppServerClient {
             "id": request_id,
             "params": params,
         });
+        let writing = (cfg!(windows) && method == "turn/start").then(Instant::now);
         if let Err(error) = handle.write_admitted_message(message, admission).await {
             handle.remove_pending(request_id).await;
             return Err(error);
         }
 
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
-        })
-        .await
+        let waiting = writing.map(|started| (started.elapsed(), Instant::now()));
+        let result =
+            with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
+                response_rx.await.map_err(|_| {
+                    if shutdown_requested.load(Ordering::Acquire) {
+                        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                    } else {
+                        "codex app-server response channel closed".to_owned()
+                    }
+                })?
+            })
+            .await;
+        if let Some((write_elapsed, reply_started)) = waiting {
+            let reply_elapsed = reply_started.elapsed();
+            if write_elapsed + reply_elapsed >= Duration::from_secs(1) {
+                log_executor_event(
+                    "codex slow turn start transport",
+                    &[
+                        ("rpc_request_id", request_id.to_string()),
+                        (
+                            "process_generation",
+                            handle.notifications.process_generation.to_string(),
+                        ),
+                        ("admitted_write_ms", write_elapsed.as_millis().to_string()),
+                        ("reply_wait_ms", reply_elapsed.as_millis().to_string()),
+                        ("succeeded", result.is_ok().to_string()),
+                    ],
+                );
+            }
+        }
+        result
     }
 
     pub async fn ensure_started(&self) -> Result<Option<Duration>, String> {
@@ -2612,6 +2634,7 @@ async fn read_persistent_codex_app_server_stdout(
         notifications,
         ..
     } = &transport;
+    let mut slow_notification_log: Option<(Instant, tokio::task::JoinHandle<()>)> = None;
     loop {
         let mut line = String::new();
         let message = match stdout.read_line(&mut line).await {
@@ -2658,7 +2681,30 @@ async fn read_persistent_codex_app_server_stdout(
 
         let message = external_work::project_review_notification(message);
         transport.track_server_interaction(&message);
+        let routing = cfg!(windows).then(Instant::now);
         notifications.send(message).await;
+        if let Some(started) = routing {
+            let elapsed = started.elapsed();
+            if elapsed >= Duration::from_millis(250)
+                && slow_notification_log.as_ref().is_none_or(|(last, log)| {
+                    log.is_finished() && last.elapsed() >= Duration::from_secs(5)
+                })
+            {
+                let process_generation = notifications.process_generation;
+                let completed_at_ms = current_epoch_millis();
+                let log = tokio::task::spawn_blocking(move || {
+                    log_executor_event(
+                        "codex slow stdout notification routing",
+                        &[
+                            ("process_generation", process_generation.to_string()),
+                            ("completed_at_ms", completed_at_ms.to_string()),
+                            ("elapsed_ms", elapsed.as_millis().to_string()),
+                        ],
+                    );
+                });
+                slow_notification_log = Some((Instant::now(), log));
+            }
+        }
     }
     notifications.thread_activity_changed.notify_waiters();
 }

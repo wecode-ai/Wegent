@@ -71,7 +71,7 @@ impl LocalTaskStore {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
             "SELECT id,metadata FROM loop_items
-             WHERE resource_type='stand_in_role_request'
+             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
                AND json_extract(metadata,'$.userId')=?1
                AND json_extract(metadata,'$.intent.sourceDevice')=?2
                AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
@@ -552,7 +552,7 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_role_request'
+            "SELECT id,metadata FROM loop_items WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.intent.sourceDevice')=?2
              AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
@@ -764,9 +764,27 @@ mod tests {
             .unwrap();
         cancelled.sort();
         assert_eq!(cancelled, ["database", "engineering"]);
+        store
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "DROP INDEX ix_stand_in_role_request_ready;
+                 DROP INDEX ix_stand_in_role_result_due;",
+            )
+            .unwrap();
         drop(store);
 
         let store = LocalTaskStore::open(path).unwrap();
+        assert!(store
+            .connection()
+            .unwrap()
+            .query_row(
+                "SELECT count(*) = 2 FROM sqlite_master WHERE type='index'
+                 AND name IN ('ix_stand_in_role_request_ready', 'ix_stand_in_role_result_due')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap());
         assert!(store
             .request_stand_in_role_cancellation(
                 7,

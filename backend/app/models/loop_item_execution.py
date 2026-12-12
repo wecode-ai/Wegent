@@ -216,6 +216,9 @@ class LoopItemExecution(Base):
         Index("idx_exec_automation_run_id", "automation_run_id"),
         Index("idx_exec_assigner_status", "assigner_user_id", "status"),
         Index("idx_exec_item_status", "loop_item_id", "status"),
+        Index("idx_exec_item_latest", "loop_item_id", "id"),
+        Index("idx_exec_project_status", "cloud_project_id", "status"),
+        Index("idx_exec_status_lease", "status", "lease_expires_at"),
         Index("idx_exec_status_device", "status", "execution_device_id"),
         Index("idx_exec_scope_status", "execution_scope", "status"),
         Index(

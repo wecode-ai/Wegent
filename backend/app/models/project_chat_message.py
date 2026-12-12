@@ -103,6 +103,7 @@ class ProjectChatMessage(Base):
         ),
         Index("idx_project_chat_project_order", "project_id", "id"),
         Index("idx_project_chat_task_order", "task_id", "id"),
+        Index("idx_project_chat_scope_order", "project_id", "task_id", "id"),
         Index("idx_project_chat_thread_order", "thread_root_message_id", "id"),
         Index("idx_project_chat_trigger_agent", "trigger_message_id", "agent_id"),
         Index("idx_project_chat_runtime", "runtime_device_id", "runtime_task_id", "id"),

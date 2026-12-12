@@ -5,10 +5,7 @@ import { join } from 'node:path'
 import { requestExecutor } from '../e2e/desktop/modules/executor-rpc.mjs'
 import { writeDiagnosticFile } from './ai-verify-devtools.mjs'
 import { cpuSnapshot } from './profile-renderer-cpu.mjs'
-import {
-  readTaskStoreSqliteEvents,
-  summarizeTaskStoreSqlite,
-} from './profile-renderer-bound-refresh.mjs'
+import { waitForTaskStoreSqlite } from './profile-renderer-bound-refresh.mjs'
 
 // Match the populated inventory and the burst of deferred retries in the macOS sample.
 export const pluginHistoryTaskCount = 156
@@ -102,9 +99,11 @@ export async function measureDeferredPluginSync({ control, resultDir, executorPi
     cpuMs: executorCpuMs(before, after),
     wallMs: after.time - before.time,
     budgetMs: pluginSyncExecutorCpuBudgetMs,
-    taskStoreSqliteStatements: summarizeTaskStoreSqlite(
-      await readTaskStoreSqliteEvents(executorLog, start, requestIds),
-      requestIds
+    taskStoreSqliteStatements: await waitForTaskStoreSqlite(
+      executorLog,
+      start,
+      requestIds,
+      timeoutMs
     ),
   }
   await writeDiagnosticFile(join(resultDir, 'executor-plugin-sync-performance.json'), measurement)
@@ -153,9 +152,11 @@ export async function measureLargeTaskLists({ control, resultDir, executorPid, t
     cpuMs: executorCpuMs(before, after),
     wallMs: after.time - before.time,
     budgetMs: taskListExecutorCpuBudgetMs,
-    taskStoreSqliteStatements: summarizeTaskStoreSqlite(
-      await readTaskStoreSqliteEvents(executorLog, start, requestIds),
-      requestIds
+    taskStoreSqliteStatements: await waitForTaskStoreSqlite(
+      executorLog,
+      start,
+      requestIds,
+      timeoutMs
     ),
   }
   await writeDiagnosticFile(join(resultDir, 'executor-task-list-performance.json'), measurement)

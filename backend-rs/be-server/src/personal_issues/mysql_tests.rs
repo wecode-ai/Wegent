@@ -86,7 +86,7 @@ async fn seed(mysql: &MysqlService) {
                 .trim_start_matches("loop_items.");
             let kind = if name == "id" {
                 "VARCHAR(64) PRIMARY KEY"
-            } else if name == "cloud_project_id" {
+            } else if ["cloud_project_id", "loop_item_id"].contains(&name) {
                 "VARCHAR(64)"
             } else if name == "resource_type" {
                 "VARCHAR(24) NOT NULL"
@@ -113,6 +113,9 @@ async fn seed(mysql: &MysqlService) {
             ),
             (),
         )
+        .await
+        .unwrap();
+    wegent_backend_test_support::install_comment_event_index(mysql)
         .await
         .unwrap();
     mysql

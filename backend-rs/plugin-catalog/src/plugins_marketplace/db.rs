@@ -401,22 +401,50 @@ impl UserRepository {
             .await
     }
 
-    /// Load published marketplace plugins in source listing order.
-    pub async fn list_published_plugins<M>(mysql: &M) -> MysqlResult<Vec<PluginRow>>
+    /// Use the discovery and listing indexes to narrow the initial catalog read.
+    pub async fn list_published_plugins<M>(
+        mysql: &M,
+        user_id: Option<i64>,
+        listing_type: Option<&str>,
+    ) -> MysqlResult<Vec<PluginRow>>
     where
         M: Mysql,
     {
-        mysql
-            .fetch_all(
-                format!(
-                    "SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.status = 'published' \
-                     AND plugins.latest_release_id != 0 AND plugins.visibility IN ('personal', \
-                     'workspace', 'public') ORDER BY plugins.featured_rank = 0, \
-                     plugins.featured_rank DESC, plugins.id DESC"
-                ),
-                (),
+        let visibility = if let Some(user_id) = user_id {
+            // A personal plugin requires ownership or an approved grant.
+            // Grant interpretation stays with the caller and its resolvers.
+            format!(
+                "plugins.visibility IN ('personal', 'workspace', 'public') AND (
+                    plugins.visibility <> 'personal' OR plugins.owner_user_id = {user_id}
+                    OR EXISTS (
+                        SELECT 1 FROM resource_members AS catalog_grant
+                        WHERE catalog_grant.resource_id = plugins.id
+                          AND catalog_grant.resource_type IN ('Plugin', 'PLUGIN')
+                          AND catalog_grant.status IN ('approved', 'APPROVED')
+                    )
+                )"
             )
-            .await
+        } else {
+            "plugins.visibility = 'public'".to_owned()
+        };
+        let order =
+            "ORDER BY plugins.featured_rank = 0, plugins.featured_rank DESC, plugins.id DESC";
+        let sql = format!(
+            "SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.status = 'published' \
+             AND plugins.latest_release_id != 0 AND {visibility}"
+        );
+        if let Some(listing_type) = listing_type {
+            // The indexed comparison narrows candidates; the binary predicate
+            // preserves the API's case-sensitive, exact comparison.
+            mysql
+                .fetch_all(
+                    format!("{sql} AND plugins.listing_type = ? AND BINARY plugins.listing_type = BINARY ? {order}"),
+                    (listing_type, listing_type),
+                )
+                .await
+        } else {
+            mysql.fetch_all(format!("{sql} {order}"), ()).await
+        }
     }
 
     /// Load ready, scan-passed releases for the given release IDs.
@@ -586,26 +614,30 @@ impl UserRepository {
             .await
     }
 
-    /// Load all device installations owned by one user.
-    ///
-    /// Source `plugin_device_rows`: `WHERE user_id = ?`, then the caller
-    /// coalesces rows and filters by the canonical device id resolved from the
-    /// requested device. The full labeled column list matches the recorded
-    /// SQLAlchemy exchange.
-    pub async fn list_device_installations_by_user<M>(
+    /// Load installation state only for marketplace entries in this response.
+    pub async fn list_device_installations_by_kind_ids<M>(
         mysql: &M,
         user_id: i64,
+        installed_kind_ids: &[i64],
     ) -> MysqlResult<Vec<DeviceInstallationRow>>
     where
         M: Mysql,
     {
+        if installed_kind_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let placeholders = vec!["?"; installed_kind_ids.len()].join(", ");
+        let args: Vec<i64> = std::iter::once(user_id)
+            .chain(installed_kind_ids.iter().copied())
+            .collect();
         mysql
             .fetch_all(
                 format!(
                     "SELECT {DEVICE_COLUMNS} FROM plugin_device_installations WHERE \
-                     plugin_device_installations.user_id = ?"
+                     plugin_device_installations.user_id = ? AND \
+                     plugin_device_installations.installed_kind_id IN ({placeholders})"
                 ),
-                (user_id,),
+                args,
             )
             .await
     }

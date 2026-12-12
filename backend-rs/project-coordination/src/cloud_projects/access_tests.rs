@@ -1,10 +1,4 @@
-//! Shape guards for the shared `project_access_query` rendering.
-//!
-//! The list form is the unified collaboration catalog CTE; the point form is
-//! the same permission contract rendered with the caller and project ids
-//! inlined for `require_cloud_project_role`. These tests pin both shapes so a
-//! lost predicate, a reordered union branch, or a changed inlined grant value
-//! fails here.
+//! Shape guards for project authorization queries.
 
 use super::*;
 
@@ -111,63 +105,49 @@ fn projection_matches_the_source_loop_items_column_list() {
 fn list_and_point_filters_keep_their_recorded_contracts() {
     let list = list_sql(None);
     let point = point_sql();
-    // The list read keeps the unified catalog CTE; the point read keeps the
-    // unified permission union with the project id pushed into each branch.
-    assert!(list.contains("WITH parents AS ("));
-    assert!(list.contains("ORDER BY loop_items.updated_at DESC, loop_items.id"));
+    // Keep the unique-parent check in the derived relationship query.
+    assert!(list.contains("HAVING COUNT(DISTINCT entity_id) = 1"));
+    assert!(!list.contains("WITH parents AS ("));
+    assert!(list.contains("ORDER BY access.loop_items_updated_at DESC, access.loop_items_id"));
     assert!(list_sql(Some(1200)).contains("AND access.workspace_id = 1200"));
-    assert!(point.contains("AND resource_members.resource_id = 8308220868516891581"));
+    assert!(point.contains("AND resource_id = 8308220868516891581"));
     assert!(point.contains("AND loop_items.id = '8308220868516891581'"));
     assert!(point.ends_with("LIMIT 1"));
 }
 
-/// The single-project form renders the unified permission contract: the
-/// direct grant, the workspace-inherited grant (admins keep `Maintainer`;
-/// inherited members only apply in `inherit` mode), and the public grant,
-/// reduced by authority class and joined to the active project row plus its
-/// active parent workspace. Creators are no longer implicit administrators. A reordered
-/// branch or a lost predicate stops matching the recorded dependency during
-/// replay and fails the whole request.
 #[test]
-fn point_form_renders_the_unified_permission_contract() {
+fn point_form_keeps_active_parent_and_grant_rules() {
     let sql = point_sql();
-    let branches: Vec<&str> = sql.matches("UNION ALL").collect();
-    assert_eq!(branches.len(), 2);
-    let direct = sql.find("FROM resource_members").expect("direct branch");
-    let inherited = sql
-        .find("CASE WHEN (kinds.user_id = 52 OR anon_5.`role` = 'Maintainer')")
-        .expect("inherited branch");
-    let public = sql
-        .find("entity_type = 'authenticated_users'")
-        .expect("public branch");
-    assert!(direct < inherited && inherited < public);
-    assert!(sql.contains("resource_members.entity_id = '52'"));
-    assert!(!sql.contains("loop_items.created_by_user_id = 52"));
-    assert!(!sql.contains("WITH parents AS ("));
-    assert!(sql.contains("kinds.kind = 'CollaborationWorkspace'"));
-    assert!(sql.contains("kinds.is_active IS true"));
-    assert!(sql.contains("GROUP BY anon_4.project_id"));
-    assert!(
-        sql.contains("coalesce(min(CASE WHEN (anon_4.authority = 0) THEN anon_4.priority END)")
+    assert!(sql.starts_with("SELECT access.workspace_id AS anon_1,"));
+    assert!(sql.contains("access.priority AS anon_3_priority"));
+    assert_eq!(
+        sql.matches("HAVING COUNT(DISTINCT entity_id) = 1").count(),
+        1
     );
-    assert!(!sql.contains("min(anon_4.priority) AS priority"));
-    assert!(sql.contains("1 AS authority"));
-    assert!(sql.contains("3 AS authority"));
+    assert_eq!(
+        sql.matches("BINARY loop_items.id = BINARY '8308220868516891581'")
+            .count(),
+        2
+    );
+    assert!(sql.contains("caller.id = 52 AND caller.is_active IS TRUE"));
+    assert!(sql.contains("kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS TRUE"));
+    assert!(sql.contains("direct.entity_id = '52' AND direct.status = 'approved'"));
+    assert!(sql.contains("space_member.entity_id = '52' AND space_member.status = 'approved'"));
+    assert!(sql.contains("CASE direct.`role` WHEN 'Owner' THEN 1 WHEN 'Maintainer' THEN 1"));
+    assert!(sql.contains("kinds.user_id = 52 OR space_member.`role` IN ('Owner', 'Maintainer')"));
     assert!(sql.contains(
-        "AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer', 'Viewer', 'Reporter')"
+        "CASE JSON_EXTRACT(loop_items.metadata, '$.membership_mode') WHEN 'null' THEN NULL"
     ));
-    // The unified contract applies the collaboration aliases and the
-    // `membership_mode` inheritance predicate.
-    assert!(sql.contains("WHEN 'Owner' THEN 'Maintainer' WHEN 'Reporter' THEN 'Viewer'"));
-    // The recorded statement renders the JSON path with SQL-escaped quotes
-    // inside the string literal (`'$.\"membership_mode\"'`).
-    assert!(sql.contains("'$.\\\"membership_mode\\\"'"), "{sql}");
-    // The project row carries its parent workspace id and effective role.
-    assert!(sql.contains(") AS anon_1,"));
-    assert!(sql.contains("anon_3.priority AS anon_3_priority"));
-    assert!(sql.contains("EXISTS (SELECT users.id"));
-    assert!(sql.contains("users.id = 52 AND users.is_active IS true"));
-    assert!(sql.contains("AND loop_items.id = '8308220868516891581'"));
+    assert!(sql.contains("WHEN 'Reporter' THEN 4 WHEN 'Viewer' THEN 4"));
+    assert!(sql.contains(
+        "public_grant.entity_type = 'authenticated_users' AND public_grant.entity_id = '*'"
+    ));
+    assert!(sql.contains(
+        "public_grant.status = 'approved' AND public_grant.`role` IN ('Developer', 'Viewer')"
+    ));
+    assert!(sql.contains("CASE WHEN public_grant.resource_id IS NOT NULL THEN 4 END"));
+    assert!(!sql.contains("loop_items.created_by_user_id = 52"));
+    assert!(!sql.contains("UNION ALL"));
 }
 
 /// `ROLES_BY_PRIORITY` maps the aggregated priorities and nothing else.
@@ -186,35 +166,18 @@ fn role_priorities_map_to_the_role_hierarchy() {
     assert_eq!(role_for_priority(6), None);
 }
 
-/// The single-project form keeps the source's authority classes: the
-/// reduction is `coalesce(min(case authority ...))`, not a bare
-/// `min(priority)`. A bare minimum lets a lower-authority grant (for example
-/// an inherited membership) win over the direct grant, which the source never
-/// does; it also changes the rendered SQL, so Replay cannot match the
-/// recorded `project_access_query`.
 #[test]
-fn the_permission_check_statement_keeps_the_authority_classes() {
+fn the_permission_check_statement_keeps_authority_precedence() {
     let sql = normalize(&super::project_permission_statement(
         52,
         8308220868516891581,
     ));
-    assert!(
-        sql.contains("coalesce(min(CASE WHEN (anon_4.authority = 0) THEN anon_4.priority END)")
-    );
     assert!(sql.starts_with(
-        "SELECT anon_7.workspace_id AS workspace_id, anon_3.priority AS priority FROM loop_items"
+        "SELECT access.workspace_id AS workspace_id, access.priority AS priority FROM ("
     ));
-    assert!(sql.contains("1 AS authority"));
-    assert!(sql.contains("CASE WHEN (CASE WHEN (kinds.user_id = 52"));
-    assert!(sql.contains("3 AS authority"));
-    assert_eq!(
-        sql.matches(concat!(
-            "AND resource_members.status = 'approved' ",
-            "AND resource_members.resource_id = 8308220868516891581 ",
-            "GROUP BY resource_members.resource_id"
-        ))
-        .count(),
-        2
-    );
-    assert!(!sql.contains("WITH parents AS ("));
+    assert!(sql.contains(
+        "CASE WHEN inherited_priority = 1 THEN 1 ELSE COALESCE(direct_priority, inherited_priority, public_priority, 5) END"
+    ));
+    assert!(sql.contains("WHERE access.priority <= 4 LIMIT 1"));
+    assert!(!sql.contains("loop_items.metadata AS loop_items_metadata"));
 }

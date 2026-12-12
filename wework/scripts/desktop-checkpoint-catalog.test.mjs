@@ -392,6 +392,7 @@ test('database counters exclude the sampler and enforce declared limits', () => 
     mysql: {
       processId: 1,
       lost: 0,
+      binaryPrepared: { statements: 4, rowsExamined: 10, firstTableFullScans: 1 },
       digests: [
         { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
         { digest: 'a', statements: 2, rowsExamined: 10, firstTableFullScans: 1 },
@@ -402,6 +403,7 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   const after = {
     mysql: {
       ...before.mysql,
+      binaryPrepared: { statements: 6, rowsExamined: 16, firstTableFullScans: 2 },
       digests: [
         { digest: 'a', statements: 0, rowsExamined: 0, firstTableFullScans: 0 },
         { digest: 'a', statements: 3, rowsExamined: 14, firstTableFullScans: 2 },
@@ -416,6 +418,16 @@ test('database counters exclude the sampler and enforce declared limits', () => 
   const actual = measureResourceUsage(before, after)
   assert.equal(actual.mysqlStatements, 3)
   assert.equal(actual.mysqlRowsExamined, 11)
+  assert.deepEqual(actual.mysqlBinaryPrepared, {
+    statements: 2,
+    rowsExamined: 6,
+    firstTableFullScans: 1,
+  })
+  assert.equal(
+    measureResourceUsage(before, { ...after, mysql: { ...after.mysql, binaryPrepared: undefined } })
+      .mysqlBinaryPrepared,
+    undefined
+  )
   assert.deepEqual(
     actual.digests.map(({ digest, firstTableFullScans }) => [digest, firstTableFullScans]),
     [

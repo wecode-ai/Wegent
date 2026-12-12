@@ -1939,16 +1939,13 @@ export function createDesktopScenario({
           try {
             const paused = await evaluate(`(async () => {
             const key = Symbol.for('wework:profile-paused-carets');
-            const animations = document.getAnimations().filter(
-              animation =>
-                animation.animationName === 'local-skill-caret-blink' &&
-                animation.effect?.target?.classList.contains('composer-empty-caret') &&
-                animation.playState === 'running'
-            );
-            globalThis[key] = animations;
-            for (const animation of animations) animation.pause();
-            await Promise.all(animations.map(animation => animation.ready));
-            return animations.length;
+            const caret = document.activeElement;
+            if (!caret?.hasAttribute('data-composer-focus-visible') ||
+                !caret.querySelector('.composer-empty-caret')) return 0;
+            globalThis[key] = caret;
+            caret.removeAttribute('data-composer-focus-visible');
+            await new Promise(resolve => queueMicrotask(resolve));
+            return 1;
           })()`)
             if (paused > 0) {
               const start = await sampleCpu()
@@ -1969,7 +1966,10 @@ export function createDesktopScenario({
           } finally {
             await evaluate(`(() => {
               const key = Symbol.for('wework:profile-paused-carets');
-              for (const animation of globalThis[key] ?? []) animation.play();
+              const editor = globalThis[key];
+              if (editor && document.hasFocus() && document.activeElement === editor) {
+                editor.setAttribute('data-composer-focus-visible', '');
+              }
               delete globalThis[key];
             })()`).catch(error => {
               idleCaretComparison = { unavailable: true, restoreError: error.name }

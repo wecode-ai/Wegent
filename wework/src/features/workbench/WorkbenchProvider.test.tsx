@@ -1685,6 +1685,15 @@ function ProjectSendProbe({
       <button
         type="button"
         onClick={() => {
+          workbench.setProjectWorktreeBranch('feature/archive')
+          void workbench.sendCurrentInput('Archive selected branch')
+        }}
+      >
+        select branch and send before the next render
+      </button>
+      <button
+        type="button"
+        onClick={() => {
           const project =
             workbench.state.currentProject ??
             workbench.state.projects.find(candidate => candidate.id === 7)
@@ -7360,7 +7369,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     expect(prepareWorktree).not.toHaveBeenCalled()
   })
 
-  test('validates a managed workspace with the explicitly selected embedded project', async () => {
+  test.each([false, true])('preflights the chosen Worktree ref (%s)', async currentSelection => {
     const runtimeWorkApi = createRuntimeWorkApiMock({
       getWorktreeCapabilities: vi.fn().mockResolvedValue({
         success: true,
@@ -7405,22 +7414,44 @@ describe('WorkbenchProvider runtime tasks', () => {
       runtimeWorkApi: runtimeWorkApi as WorkbenchServices['runtimeWorkApi'],
     })
 
-    renderWorkbench(<ProjectSendProbe />, services)
-
-    await userEvent.click(await screen.findByText('send worktree with explicit project'))
+    const branch = currentSelection ? 'feature/archive' : 'main'
+    if (currentSelection) {
+      renderWorkbenchForUser(
+        <ProjectSendProbe />,
+        {
+          id: 1,
+          user_name: 'alice',
+          email: 'a@b.c',
+          preferences: {
+            wework_project_work_preferences: {
+              'project:7': { executionMode: 'git_worktree', worktreeBranch: 'main' },
+            },
+          },
+        },
+        services
+      )
+      await userEvent.click(await screen.findByText('select project'))
+      await waitFor(() =>
+        expect(screen.getByTestId('project-execution-mode')).toHaveTextContent('git_worktree')
+      )
+      await userEvent.click(screen.getByText('select branch and send before the next render'))
+    } else {
+      renderWorkbench(<ProjectSendProbe />, services)
+      await userEvent.click(await screen.findByText('send worktree with explicit project'))
+    }
 
     await waitFor(() => expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledTimes(1))
     expect(runtimeWorkApi.preflightWorktree).toHaveBeenCalledWith({
       deviceId: 'device-1',
       sourcePath: '/workspace/project-alpha',
-      ref: 'main',
+      ref: branch,
     })
     expect(runtimeWorkApi.createRuntimeTask).toHaveBeenCalledWith(
       expect.objectContaining({
         projectId: 7,
         deviceWorkspaceId: 22,
         execution: {
-          workspace: { source: 'git_worktree', branch: 'main' },
+          workspace: { source: 'git_worktree', branch },
         },
       })
     )

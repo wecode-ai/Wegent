@@ -14,10 +14,11 @@ from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.cloud_project_visibility import project_access_query
 
-SQL = (
-    Path(__file__).parents[2]
-    / "backend-rs/project-coordination/src/cloud_projects/collaboration_access.sql"
-).read_text()
+SQL_DIRECTORY = (
+    Path(__file__).parents[2] / "backend-rs/project-coordination/src/cloud_projects"
+)
+SQL = (SQL_DIRECTORY / "collaboration_access.sql").read_text()
+POINT_SQL = (SQL_DIRECTORY / "point_access.sql").read_text()
 
 
 def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
@@ -78,10 +79,11 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                 }
                 query = SQL.format(
                     columns="loop_items.id AS project_id",
+                    project_columns="access.project_id",
                     user_id=int(user_id),
+                    direct_index=" FORCE INDEX (idx_resource_members_entity_lookup)",
                     parent_filter="",
                     candidate_filter="",
-                    project_filter="",
                     workspace_filter="",
                 )
                 result = db.execute(sa.text(query))
@@ -106,10 +108,11 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                 for project_id in ("1001", "9999"):
                     point_query = SQL.format(
                         columns="loop_items.id AS project_id",
+                        project_columns="access.project_id",
                         user_id=int(user_id),
-                        parent_filter="",
-                        candidate_filter="",
-                        project_filter=f"AND loop_items.id = '{project_id}'",
+                        direct_index="",
+                        parent_filter=f" AND resource_id = {int(project_id)}",
+                        candidate_filter=f" AND loop_items.id = '{project_id}'",
                         workspace_filter="",
                     )
                     point_rows = db.execute(sa.text(point_query)).all()
@@ -121,12 +124,23 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
                     assert [
                         dict(row._mapping) for row in point_rows
                     ] == expected_point_rows
+                    permission_query = POINT_SQL.format(
+                        projection="access.workspace_id, access.priority",
+                        columns="loop_items.id AS loop_items_id",
+                        user_id=int(user_id),
+                        project_id=int(project_id),
+                    )
+                    assert db.execute(sa.text(permission_query)).all() == [
+                        (row["workspace_id"], row["anon_1_priority"])
+                        for row in expected_point_rows
+                    ]
                     bounded_query = SQL.format(
                         columns="loop_items.id AS project_id",
+                        project_columns="access.project_id",
                         user_id=int(user_id),
+                        direct_index="",
                         parent_filter=f" AND resource_id IN ({int(project_id)})",
                         candidate_filter=f" AND loop_items.id IN ('{project_id}')",
-                        project_filter="",
                         workspace_filter="",
                     )
                     bounded_rows = db.execute(sa.text(bounded_query)).all()
@@ -144,6 +158,9 @@ def test_cp02_cp03_cp04_cp05_cp06_cp07_cp13_cp18_cp19_rust_catalog_mysql_policy(
             # A creator's explicit administration is Maintainer, never Owner.
             direct_admin = grant("CloudProject", 1001, "user", member.id, "Maintainer")
             assert priorities(member.id) == {"1001": 1}
+            aliased_id = "001001"
+            assert project_access_query(db, member.id, aliased_id).one()[1] == 1
+            assert project_access_query(db, owner.id, aliased_id).first() is None
             db.delete(direct_admin)
             # Transferring actual ownership moves inherited project authority;
             # historical creator identity cannot preserve or elevate access.

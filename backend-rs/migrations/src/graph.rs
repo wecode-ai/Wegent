@@ -180,18 +180,18 @@ mod tests {
     #[test]
     fn checked_in_graph_preserves_all_legacy_revisions() {
         let graph = Graph::load().unwrap();
-        assert_eq!(graph.revisions.len(), 71);
-        assert_eq!(graph.head, "6a21c9de5e74");
+        assert_eq!(graph.revisions.len(), 79);
+        assert_eq!(graph.head, "e478f1c692ab");
         assert_eq!(
             graph
                 .revisions
                 .iter()
                 .filter(|r| r.parents.len() > 1)
                 .count(),
-            7
+            8
         );
         let plan = graph.upgrade(&BTreeSet::new(), &graph.head).unwrap();
-        assert_eq!(plan.len(), 71);
+        assert_eq!(plan.len(), 79);
         let mut applied = BTreeSet::new();
         for revision in plan {
             assert!(revision.parents.iter().all(|p| applied.contains(p)));
@@ -230,7 +230,7 @@ mod tests {
     fn comment_activation_and_provider_heads_converge() {
         let graph = Graph::load().unwrap();
         let from_comments = graph
-            .upgrade(&BTreeSet::from(["d91c4a7e2b50".into()]), &graph.head)
+            .upgrade(&BTreeSet::from(["d91c4a7e2b50".into()]), "6a21c9de5e74")
             .unwrap();
         assert_eq!(
             from_comments
@@ -240,7 +240,7 @@ mod tests {
             ["7ef1392c6bd0", "e2f6c951a40b", "6a21c9de5e74"],
         );
         let from_providers = graph
-            .upgrade(&BTreeSet::from(["7ef1392c6bd0".into()]), &graph.head)
+            .upgrade(&BTreeSet::from(["7ef1392c6bd0".into()]), "6a21c9de5e74")
             .unwrap();
         assert_eq!(
             from_providers
@@ -249,6 +249,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["d91c4a7e2b50", "e2f6c951a40b", "6a21c9de5e74"],
         );
+    }
+
+    #[test]
+    fn desktop_indexes_and_oauth_revisions_converge() {
+        let graph = Graph::load().unwrap();
+        for revision in ["91c63e4bf850", "6a21c9de5e74"] {
+            let head = BTreeSet::from([revision.into()]);
+            let plan = graph.upgrade(&head, &graph.head).unwrap();
+            assert_eq!(plan.last().unwrap().revision, graph.head);
+            let mut applied = graph.ancestors(&head).unwrap();
+            for step in plan {
+                assert!(step.parents.iter().all(|parent| applied.contains(parent)));
+                assert!(applied.insert(step.revision.clone()));
+            }
+            assert_eq!(
+                graph.frontier(&applied).unwrap(),
+                BTreeSet::from([graph.head.clone()])
+            );
+        }
+        let heads = BTreeSet::from(["91c63e4bf850".into(), "6a21c9de5e74".into()]);
+        let plan = graph.upgrade(&heads, &graph.head).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].revision, graph.head);
     }
 
     #[test]

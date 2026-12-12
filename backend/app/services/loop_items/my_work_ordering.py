@@ -90,7 +90,11 @@ def _approval_attention(user_id: int) -> ColumnElement[bool]:
 
 
 def attention_order(
-    user_id: int, assigned_only: bool, order: str = "attention"
+    user_id: int,
+    assigned_only: bool,
+    order: str,
+    *,
+    dialect: str,
 ) -> tuple[ColumnElement[int], ColumnElement[int], ColumnElement[str]]:
     nodes = LoopItem.__table__.alias("attention_node")
     mine = LoopItem.assignee_user_id == user_id
@@ -167,12 +171,19 @@ def attention_order(
         else cast(literal(0), Integer)
     )
     comment_at = (
-        select(func.max(nodes.c.created_at))
+        select(nodes.c.created_at)
         .where(
             nodes.c.resource_type == "comment",
             nodes.c.loop_item_id == LoopItem.id,
             loop_datetime_is_unset(nodes.c.deleted_at),
         )
+        # Include the equality prefix so MySQL can scan the correlated index backwards.
+        .order_by(
+            nodes.c.loop_item_id.desc(),
+            nodes.c.resource_type.desc(),
+            nodes.c.created_at.desc(),
+        )
+        .limit(1)
         .correlate(LoopItem)
         .scalar_subquery()
     )
@@ -186,10 +197,12 @@ def attention_order(
         .scalar_subquery()
     )
     # Execution heartbeat/stream updates are deliberately excluded.
-    activity = case(
-        (comment_at > LoopItem.updated_at, comment_at), else_=LoopItem.updated_at
+    greatest = func.max if dialect == "sqlite" else func.greatest
+    activity = greatest(
+        LoopItem.updated_at,
+        func.coalesce(comment_at, LoopItem.updated_at),
+        func.coalesce(completed_at, LoopItem.updated_at),
     )
-    activity = case((completed_at > activity, completed_at), else_=activity)
     if order != "attention":
         rank = case(
             (LoopItem.status.in_(["completed", "cancelled", "archived"]), 4), else_=0

@@ -152,7 +152,10 @@ import {
 } from './local-harness-diagnostics'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { nextConnectorSyncRevision } from '@/features/cloud-connection/connectorSyncRevision'
-import { flushDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
+import {
+  flushDesktopLocalStoragePersistence,
+  readCommittedLocalStorageValue,
+} from '@/desktop/localStoragePersistence'
 import type { LocalPluginInventoryRead } from '@/features/plugins/pluginInventorySources'
 import { checkForWeworkUpdate, downloadPendingWeworkUpdate } from '@/lib/app-updater'
 import { saveTelemetryConsent } from '@/telemetry/sessionConsent'
@@ -3031,6 +3034,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
       return ''
     case 'getLocalStorageItem':
       return localStorage.getItem(command.value ?? '') ?? ''
+    case 'getCommittedLocalStorageItem':
+      return (await readCommittedLocalStorageValue(command.value ?? '')) ?? ''
     case 'setLocalStorageItem': {
       const input = JSON.parse(command.value ?? '{}') as { key?: string; value?: string }
       if (!input.key) throw new Error('setLocalStorageItem requires a key')

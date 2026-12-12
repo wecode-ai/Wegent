@@ -8,7 +8,8 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use serde_json::json;
 
 use super::{
-    ProjectListRow, WorkspaceContext, collaboration_access, members, project_access_point_statement,
+    ProjectListRow, WorkspaceContext, collaboration_access, members,
+    project_access_point_statement, project_permission_statement,
 };
 use crate::ProjectState;
 use crate::auth::RuntimeAccount;
@@ -146,9 +147,7 @@ pub async fn project_access_details<M: Mysql>(
     let Some(row) = row else {
         return Ok(None);
     };
-    // The joined aggregate supplies the caller's role priority and the leading
-    // scalar subquery the parent workspace id; read both before the typed
-    // project projection consumes the row.
+    // Read authorization fields before the typed project projection consumes the row.
     let priority: i64 = row.get_required("anon_3_priority")?;
     let workspace_id: Option<i64> = row.get("anon_1")?;
     let project = ProjectListRow::from_mysql_row(row)?;
@@ -166,6 +165,28 @@ pub async fn project_access<M: Mysql>(
     Ok(project_access_details(mysql, project_id, user_id)
         .await?
         .map(|access| (access.project, access.priority)))
+}
+
+/// Resolve role priority and preserve the existing permission-source reads.
+pub async fn project_access_priority<M: Mysql>(
+    mysql: &M,
+    project_id: i64,
+    user_id: i32,
+) -> Result<Option<i64>, brz_mysql::MysqlError> {
+    #[derive(FromMysqlRow)]
+    struct Permission {
+        workspace_id: Option<i64>,
+        priority: i64,
+    }
+    let access: Option<Permission> = mysql
+        .fetch_optional(project_permission_statement(user_id, project_id), ())
+        .await?;
+    let Some(access) = access else {
+        return Ok(None);
+    };
+    members::record_project_sources(mysql, project_id, user_id, access.workspace_id, user_id)
+        .await?;
+    Ok(Some(access.priority))
 }
 
 /// `workspace_id` query parameter (`Query(default=None)`): the optional parent

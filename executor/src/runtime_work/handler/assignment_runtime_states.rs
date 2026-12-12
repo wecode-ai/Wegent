@@ -1,6 +1,7 @@
 //! Observe existing recipient-owned tasks; receipt sync never starts execution.
 use super::stand_in::settings_error;
 use super::*;
+use std::collections::BTreeSet;
 
 fn runtime_state(
     status: &str,
@@ -124,27 +125,43 @@ impl RuntimeWorkRpcHandler {
         owner: i64,
         store: &LocalTaskStore,
     ) -> Result<(), AppIpcError> {
+        let Ok(device_id) = self.cloud_device_id() else {
+            return Ok(());
+        };
         let storage_error =
             |error: std::io::Error| AppIpcError::new("receipt_persistence", error.to_string());
-        for task in self
+        let mut candidates = self
             .store
             .pending_assignment_state_tasks(backend, owner)
-            .map_err(storage_error)?
-        {
+            .map_err(storage_error)?;
+        let mut unique: BTreeSet<_> = candidates
+            .iter()
+            .map(|task| task.local_task_id.clone())
+            .collect();
+        candidates.extend(
+            self.store
+                .assignment_state_tasks_on_previous_device(backend, owner, &device_id)
+                .map_err(storage_error)?
+                .into_iter()
+                .filter(|task| unique.insert(task.local_task_id.clone())),
+        );
+        for task in candidates {
             if self.archived_link_is_deleted(&task) {
                 continue;
             }
             let input = receipt_input(&task);
-            if task.runtime_handle["assignmentReceiptObservation"] == input {
+            let same_device =
+                task.runtime_handle["assignmentReceiptDevice"].as_str() == Some(device_id.as_str());
+            if same_device && task.runtime_handle["assignmentReceiptObservation"] == input {
                 continue;
             }
             let origin = &task.runtime_handle["origin"];
             let (state, reason, result, signature) = observation(&task);
-            if task.runtime_handle["assignmentReceiptState"] != signature {
+            if !same_device || task.runtime_handle["assignmentReceiptState"] != signature {
                 store.queue_assignment_receipt(&json!({
                     "projectId":origin["cloudProjectId"], "issueId":origin["loopItemId"],
                     "assignmentId":origin["assignmentId"], "userId":origin["userId"],
-                    "backendUrl":origin["backendUrl"],"deviceId":self.cloud_device_id()?,
+                    "backendUrl":origin["backendUrl"],"deviceId":device_id,
                     "taskId":task.local_task_id,
                     "dispatch":{"state":state,"reasonCode":reason,"publicMessageId":result,"observedAt":chrono::Utc::now()},
                 })).map_err(settings_error)?;
@@ -153,6 +170,7 @@ impl RuntimeWorkRpcHandler {
                 .try_update_task(&task.local_task_id, |link| {
                     if receipt_scope(link) == Some((backend, owner)) && receipt_input(link) == input
                     {
+                        link.runtime_handle["assignmentReceiptDevice"] = json!(device_id);
                         link.runtime_handle["assignmentReceiptState"] = signature;
                         link.runtime_handle["assignmentReceiptObservation"] = input;
                     }

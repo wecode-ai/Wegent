@@ -12,6 +12,8 @@ Wework 内置一个默认关闭的前端性能诊断开关，用于定位 releas
 
 runner 从桌面控制器就绪后测到 checkpoint 结束。窗口内的后台操作和测试辅助操作也会计入。结果目录的 `resource-budget-<checkpoint>.json` 包含预算、实测、差值、SQL digest、归一化 SQL 模板和 Redis 命令。托管子用例有独立报告，其消耗也计入宿主。采集错误会使通过功能断言的用例失败。
 
+MySQL 摘要中的 `firstTableFullScans` 来自 `SUM_SELECT_SCAN`，同一语句的多个查询块可分别计数。结合 SQL 模板和执行计划区分业务表扫描与有界派生结果扫描。修复后用相同工作量比较 `mysqlStatements` 和 `mysqlRowsExamined`，并用更大的数据集验证访问路径。
+
 初始预算使用 `"observe"` 报告超限。用稳定的 CI 数据校准后设为 `"enforce"`，超过 `max` 会让现有 E2E job 失败。提高上限时在 PR 附实测结果和新增工作量。对集合处理，用固定的分页或批次上限验证更大的候选集合。
 
 ## 本地 SQLite 操作预算

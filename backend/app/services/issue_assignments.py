@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from hashlib import sha256
 
 from fastapi import HTTPException, status
+from sqlalchemy import literal, select, union_all
 from sqlalchemy.orm import Query, Session, load_only
+from sqlalchemy.sql.selectable import Subquery
 
 from app.db.timezone import database_datetime_as_utc
 from app.models.delivery import (
@@ -37,6 +39,7 @@ from app.services.loop_item_history_actor import automation_history_actor
 from app.services.loop_items.access import can_view_item
 
 ASSIGNMENT_EVENT_TYPE = "assignment"
+_ISSUE_SCOPE_BRANCH_SIZE = 512
 _TRACE_ASSIGNMENT_HISTORY = os.getenv("WEGENT_E2E_TRACE_ASSIGNMENT_HISTORY") == "1"
 logger = logging.getLogger(__name__)
 
@@ -118,7 +121,7 @@ class IssueAssignmentService:
         """Read assignment histories together and apply the same event reduction."""
         grouped: dict[str, list[LoopItemComment]] = {key: [] for key in issue_ids}
         if issue_ids:
-            comments = self._assignment_comments(db, issue_ids)
+            comments = self._assignment_comments(db, list(grouped))
             for comment in comments:
                 grouped[comment.loop_item_id].append(comment)
         return {
@@ -571,6 +574,8 @@ class IssueAssignmentService:
             len(issue_ids),
             len(comments),
         )
+        if len(issue_ids) == 4:
+            logger.info("assignment_history_four_issue_ids=%s", ",".join(issue_ids))
         return comments
 
     @staticmethod
@@ -578,9 +583,23 @@ class IssueAssignmentService:
         db: Session, issue_ids: list[str]
     ) -> Query[LoopItemComment]:
         comment = LoopItemComment
-        query = (
-            db.query(comment)
-            .options(
+        query = db.query(comment)
+        mysql = db.get_bind().dialect.name == "mysql"
+        if len(issue_ids) > 1 and mysql:
+            # MySQL 5.7 can use the resource_type index for medium-sized IN
+            # lists and read every comment. Drive the join from the Issue IDs.
+            scope = IssueAssignmentService._mysql_history_scope(issue_ids)
+            query = (
+                query.select_from(scope)
+                .join(comment, comment.loop_item_id == scope.c.issue_id)
+                .prefix_with("STRAIGHT_JOIN", dialect="mysql")
+            )
+        else:
+            query = query.filter(comment.loop_item_id.in_(issue_ids))
+        if mysql:
+            query = query.filter(comment.comment_event_type == ASSIGNMENT_EVENT_TYPE)
+        return (
+            query.options(
                 load_only(
                     comment.loop_item_id,
                     comment.created_by_user_id,
@@ -592,21 +611,29 @@ class IssueAssignmentService:
                 )
             )
             .filter(
-                comment.loop_item_id.in_(issue_ids),
                 loop_datetime_is_unset(comment.deleted_at),
                 comment.metadata_json["event_type"].as_string()
                 == ASSIGNMENT_EVENT_TYPE,
             )
             .order_by(comment.created_at, comment.id)
         )
-        if len(issue_ids) > 1:
-            # Keep batched history reads on the Issue FK instead of scanning comments.
-            # This hint leaves older servers and alternate index names usable.
-            query = query.prefix_with(
-                "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */",
-                dialect="mysql",
-            )
-        return query
+
+    @staticmethod
+    def _mysql_history_scope(issue_ids: list[str]) -> Subquery:
+        # Large flat UNIONs can exhaust MySQL's thread stack. Keep the
+        # branches bounded while sending the complete scope in one statement.
+        branches = [
+            union_all(
+                *(
+                    select(literal(issue_id).label("issue_id"))
+                    for issue_id in issue_ids[start : start + _ISSUE_SCOPE_BRANCH_SIZE]
+                )
+            ).subquery()
+            for start in range(0, len(issue_ids), _ISSUE_SCOPE_BRANCH_SIZE)
+        ]
+        if len(branches) == 1:
+            return branches[0]
+        return union_all(*(select(branch.c.issue_id) for branch in branches)).subquery()
 
     def _reduce_events(
         self, comments: list[LoopItemComment]

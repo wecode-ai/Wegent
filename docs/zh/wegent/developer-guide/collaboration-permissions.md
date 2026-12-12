@@ -531,7 +531,8 @@ Rust Socket.IO 的 Issue 评论在同一事务内写入评论、通知和助理�
 
 - 提及通知遵守 CP03、CP05、CP08、CP13 和 CP14：接收人必须是当前有效项目成员，Issue 评论和回复预览还要求接收人可读取该 Issue；任一接收人校验失败时，消息与通知一起回滚。GitHub/GitLab Issue 始终使用 provider 的读取权限，包括不存在本地记录或只有本地索引的情况。`test_project_chat_mentions.py` 覆盖权限矩阵；`frontend/e2e/tests/collaboration/project-mentions.spec.ts` 通过真实 WebSocket、持久化历史和接收人收件箱验证两种评论入口，并覆盖浏览器选择继承成员后发送及刷新。`external-issue-mentions.spec.ts` 覆盖 GitHub/GitLab、有无本地索引的发送者与接收人权限、跨项目拒绝、自提及及通知去重。这些外部 Issue 场景仅在第三方 HTTP 边界使用 mock；Wegent API、WebSocket、成员关系、权限、数据库与收件箱使用真实服务，不代表已完成真实 GitHub/GitLab 联调。两份 E2E 均由 `e2e-tests.yml` 的 Chromium 分片调用；外部场景通过显式配置的 `DATABASE_URL` 安排并检查真实索引记录，无需第三方凭据。
 
-- Rust 已接管的项目列表、详情和项目执行设备查询遵循同一 CP 契约。`test_rust_collaboration_permissions_mysql.py` 在真实 MySQL 上执行 Rust 使用的 SQL，核对角色覆盖、恢复继承、空间管理权、受限继承、项目访客、公开只读及撤权；Rust 单元测试保护来源字段与设备授权交集。Python 服务测试保留相同业务断言，迁移接口的 HTTP 断言沿现有桌面 CI 场景运行。
+- Python 项目读取使用单个父空间派生表，并在同一条 SQL 中解析空间管理员、直接授权、普通继承与公开授权。缺失或歧义父空间仍拒绝访问。
+- Rust 已接管的项目列表、详情和项目执行设备查询遵循同一 CP 契约。读取指定项目时，父空间与项目直接授权的聚合只处理请求中的项目 ID，仍在同一条 SQL 内要求有效的唯一父空间，并按原有优先级解析授权。`test_rust_collaboration_permissions_mysql.py` 在真实 MySQL 上执行 Rust 使用的 SQL，核对角色覆盖、恢复继承、空间管理权、受限继承、项目访客、公开只读及撤权；Rust 单元测试保护来源字段与设备授权交集。Python 服务测试保留相同业务断言，迁移接口的 HTTP 断言沿现有桌面 CI 场景运行。
 
 - API 角色矩阵与资源契约：`test_collaboration_permission_contract.py`、`test_collaboration_permission_resources.py`、`test_workspace_shared_agents.py`。
 - 领取、指派、评论与队列：`test_loop_item_executions.py`、`test_runner_routing.py`、`test_loop_item_assignment.py`、`test_project_comment_execution.py`。
@@ -581,6 +582,8 @@ Rust 评论入口与原有权限规则一致：先校验评论和提及对象的
 回执的高频读取复用 `loop_items` 中 `resource_type='assignment_index'` 的当前分配索引节点，以及现有的 `(parent_id, resource_type, sort_order)` 索引，再按分配事件主键读取回执。指派与撤销在事件事务内维护索引，所属 Issue 的行锁串行化转派与确认。存量 Issue 首次访问时在同一锁内一次性整理历史，随后不再重放动态；标记节点区分“尚未初始化”与“当前没有分配”。本地同样复用 `loop_items`，使用 `resource_type='issue_receipt'` 的小记录保存回执，按确定性主键定位；仅存量 Issue 首次读取时提取已有历史，后续不解析或重写 Issue metadata。不新增表、列、索引或数据库迁移。
 
 新建 Issue 的首次指派在创建事务中直接写入事件和活动索引，不锁定尚不存在的评论或索引范围，避免不同项目并发创建时的 MySQL 间隙锁死锁。只有创建服务能选择首次指派路径；已有 Issue 仍在 Issue 行锁下读取最新指派、去重并重建索引。`test_issue_assignment_initialization.py` 验证首次写入不加历史范围锁且索引完整；CI 的 MySQL 权限回归套件验证不同项目并发创建及首次指派均可提交。
+
+Rust 助手派发在项目事务内创建根 Issue 和成员 Issue，首条指派事件与活动索引复用创建 Issue 时读取的列定义。真实 MySQL 契约在可空列与历史哨兵值两种表结构下验证首次写入不发起额外的读取，并能返回已提交的指派。
 
 指派历史读取保留 `FOR UPDATE` 和 `populate_existing()`，但不强制指定 MySQL 索引名称，避免历史迁移库缺少 ORM 自动生成的同名索引时触发 MySQL 1176。锁定读取仅按 `loop_item_id` 查询当前 Issue 的节点，再筛选未删除的指派评论，避免评论类型或删除状态索引使锁定扫描经过其他 Issue 的未提交行；普通读取仍在 SQL 中筛选评论。`test_loop_item_assignment.py` 覆盖锁定 SQL 仅含 Issue 条件、无索引提示、刷新读取及评论筛选；跨 Issue 的并发锁等待由 MySQL 集成用例单独验证。
 

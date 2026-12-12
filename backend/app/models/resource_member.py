@@ -220,6 +220,13 @@ class ResourceMember(Base):
             "status",
             "resource_type",
         ),
+        Index(
+            "idx_resource_members_parent_scope",
+            "resource_type",
+            "entity_type",
+            "status",
+            "resource_id",
+        ),
         {
             "sqlite_autoincrement": True,
             "mysql_engine": "InnoDB",

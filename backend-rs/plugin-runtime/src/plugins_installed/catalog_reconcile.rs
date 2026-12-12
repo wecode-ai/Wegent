@@ -40,11 +40,11 @@ use super::catalog_write::{
     deactivate_duplicate_installed_kind, deactivate_orphaned_catalog_install,
     reset_failed_device_installations, write_kind,
 };
+use super::report::load_installation_scope;
 
 /// One active `InstalledPlugin` kinds row (`_desired_installs` projection).
 const LIST_INSTALLED_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.user_id = ? AND \
-     kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active IS true \
-     ORDER BY kinds.id ASC";
+     kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active IS true";
 
 /// `db.get(Plugin, id)` — the by-primary-key lookup the source uses for a
 /// stored catalog id.
@@ -543,25 +543,14 @@ where
     Q: MysqlQuery + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
-    let rows: Vec<InstalledKindRow> = match installed_ids {
-        None => {
-            mysql
-                .fetch_all(sql(LIST_INSTALLED_QUERY, KIND_COLUMNS), (user_id,))
-                .await?
-        }
-        Some([]) => return Ok(CatalogChanges::default()),
-        Some(ids) => {
-            let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", ids);
-            let statement = format!(
-                "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.user_id = ? AND \
-                 kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' \
-                 AND kinds.is_active IS true AND {filter} ORDER BY kinds.id ASC"
-            );
-            let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
-            arguments.extend(id_arguments);
-            mysql.fetch_all(statement, arguments).await?
-        }
-    };
+    let rows: Vec<InstalledKindRow> = load_installation_scope(
+        mysql,
+        &sql(LIST_INSTALLED_QUERY, KIND_COLUMNS),
+        " ORDER BY kinds.id ASC",
+        user_id,
+        installed_ids,
+    )
+    .await?;
     if rows.is_empty() {
         return Ok(CatalogChanges::default());
     }

@@ -20,7 +20,9 @@ use crate::plugins_marketplace::db::InstalledKindRow;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_plugin_store::PluginDeviceInstallationRow;
 
-use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
+use super::report::{
+    DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY, load_installation_scope,
+};
 
 mod local_completion;
 mod versioned;
@@ -199,21 +201,9 @@ where
         )
         .await;
     }
-    let mut installs: Vec<InstalledKindRow> = match installed_ids {
-        None => {
-            session
-                .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
-                .await?
-        }
-        Some([]) => Vec::new(),
-        Some(ids) => {
-            let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", ids);
-            let statement = format!("{DESIRED_INSTALLS_QUERY} AND {filter}");
-            let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
-            arguments.extend(id_arguments);
-            session.fetch_all(statement, arguments).await?
-        }
-    };
+    let mut installs: Vec<InstalledKindRow> =
+        load_installation_scope(session, DESIRED_INSTALLS_QUERY, "", user_id, installed_ids)
+            .await?;
     let hidden = super::builtin_cloud::hidden_for_target(
         session,
         user_id,

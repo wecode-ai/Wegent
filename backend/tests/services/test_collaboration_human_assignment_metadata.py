@@ -10,10 +10,12 @@ from sqlalchemy.orm import Session
 
 from app.models.delivery import CloudProject, LoopItem, LoopNode
 from app.models.user import User
+from app.models.wework_notification import WeworkNotification
 from app.services import collaboration_human_assignments
 from app.services.channels.dingtalk.notification_card import card_param_map
 from app.services.channels.dingtalk.sender import DingTalkRobotSender
 from app.services.notification_copy import NotificationTarget, push_copy
+from app.services.project_chat import stand_in_events
 
 
 @pytest.fixture
@@ -30,7 +32,7 @@ def capture_notification(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 
 def _db(*users: User) -> MagicMock:
     db = MagicMock(spec=Session)
-    db.query.return_value.filter.return_value.all.return_value = []
+    db.query.return_value.filter.return_value.first.return_value = None
     by_id = {user.id: user for user in users}
     db.get.side_effect = lambda model, key: by_id.get(key)
     return db
@@ -206,3 +208,67 @@ def test_external_assignment_card_uses_the_provider_target_not_the_sparse_index(
     assert db.get.call_args_list[1].args[1] == index.id
     assert index.title is None
     assert index.status is None
+
+
+def test_assignment_notice_deduplicates_only_exact_id_for_recipient(
+    test_db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    capture_notification: MagicMock,
+) -> None:
+    wakeup = MagicMock()
+    monkeypatch.setattr(stand_in_events, "enqueue_issue_wakeup", wakeup)
+    project, issue = _project(), _issue()
+    human = User(id=2, user_name="assignee")
+    assignment_id = "direct-assignment-1"
+    human_id = collaboration_human_assignments.direct_human_assignment_id(
+        issue_id=issue.id, assignment_id=assignment_id
+    )
+    target = NotificationTarget(
+        project_id=project.id,
+        project_name=project.name,
+        item_id=issue.id,
+        item_title=issue.title,
+    )
+
+    def notify() -> None:
+        collaboration_human_assignments.notify_direct_human_assignment(
+            test_db,
+            project=project,
+            issue=issue,
+            human=human,
+            actor_user_id=3,
+            assignment_id=assignment_id,
+            notification_target=target,
+        )
+
+    for notice_id, user_id, value in (
+        ("different-recipient", 4, human_id),
+        ("different-case", human.id, human_id.upper()),
+        ("missing-assignment-id", human.id, None),
+    ):
+        test_db.add(
+            WeworkNotification(
+                id=notice_id,
+                user_id=user_id,
+                kind="issue_dispatch_assignment",
+                body="",
+                payload={"humanAssignmentId": value} if value is not None else {},
+            )
+        )
+    test_db.flush()
+    notify()
+    capture_notification.assert_called_once()
+
+    test_db.add(
+        WeworkNotification(
+            id="exact-assignment",
+            user_id=human.id,
+            kind="issue_dispatch_assignment",
+            body="",
+            payload={"humanAssignmentId": human_id},
+        )
+    )
+    test_db.flush()
+    notify()
+    capture_notification.assert_called_once()
+    assert wakeup.call_count == 2

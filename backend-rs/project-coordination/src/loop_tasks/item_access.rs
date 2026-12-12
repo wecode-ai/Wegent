@@ -12,15 +12,13 @@ use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectAccess};
 use crate::cloud_projects::cloud_project_not_found;
 use crate::http_compat::FastApiError;
 use brz_http_server::StatusCode;
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlRow, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use super::http_error::HttpError;
 use super::loop_repository::{TaskItemFullRow, has_permission, is_related_item_on};
 use crate::cloud_projects::members;
-use crate::cloud_projects::{
-    CloudMetadataInput, project_access_details, project_access_point_statement, role_for_priority,
-};
+use crate::cloud_projects::{CloudMetadataInput, project_permission_statement, role_for_priority};
 
 pub struct ItemReadAccess {
     pub project: members::ProjectEntityRow,
@@ -106,6 +104,23 @@ pub async fn require_item_access(
     require_project_item_access(mysql, &item.id, &item.cloud_project_id, level, user_id).await
 }
 
+#[derive(FromMysqlRow)]
+struct ProjectPermission {
+    workspace_id: Option<i64>,
+    priority: i64,
+}
+
+async fn project_permission_on(
+    query: &mut impl MysqlQuery,
+    project_id: i64,
+    user_id: i32,
+) -> Result<Option<ProjectPermission>, HttpError> {
+    query
+        .fetch_optional(project_permission_statement(user_id, project_id), ())
+        .await
+        .map_err(HttpError::internal)
+}
+
 async fn require_project_item_access(
     mysql: &brz_mysql::MysqlService,
     issue_id: &str,
@@ -119,10 +134,18 @@ async fn require_project_item_access(
         .parse()
         .map_err(|_| HttpError::cloud_project_not_found())?;
 
-    // The access point statement plus the caller's permission-source reads.
-    let access = project_access_details(mysql, project_number, user_id)
+    let access = project_permission_on(&mut &*mysql, project_number, user_id).await?;
+    if let Some(access) = &access {
+        members::record_project_sources(
+            mysql,
+            project_number,
+            user_id,
+            access.workspace_id,
+            user_id,
+        )
         .await
         .map_err(HttpError::internal)?;
+    }
     let role = access
         .map(|access| role_for_priority(access.priority).ok_or_else(HttpError::internal_detail))
         .transpose()?;
@@ -147,15 +170,9 @@ pub async fn require_project_collaborator_edit(
     let project_number = project_id
         .parse()
         .map_err(|_| HttpError::cloud_project_not_found())?;
-    let row: Option<MysqlRow> = query
-        .fetch_optional(project_access_point_statement(user_id, project_number), ())
-        .await
-        .map_err(HttpError::internal)?;
-    let role = row
-        .map(|row| row.get_required("anon_3_priority"))
-        .transpose()
-        .map_err(HttpError::internal)?
-        .map(|priority| role_for_priority(priority).ok_or_else(HttpError::internal_detail))
+    let role = project_permission_on(query, project_number, user_id)
+        .await?
+        .map(|access| role_for_priority(access.priority).ok_or_else(HttpError::internal_detail))
         .transpose()?;
     let access = require_project_item_access_on(
         query,

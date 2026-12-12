@@ -619,6 +619,8 @@ pub struct RuntimeWorkRpcHandler {
     event_tx: Option<broadcast::Sender<Value>>,
     next_execution_id: Arc<AtomicU64>,
     task_send_gates: collection::TaskSendGates,
+    assignment_receipt_observation: Arc<AsyncMutex<()>>,
+    assignment_receipt_sync: Arc<AsyncMutex<()>>,
     worktree_lifecycle_gates: Arc<Mutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
     goal_status_revisions:
         Arc<Mutex<HashMap<String, Weak<Mutex<goal_status::GoalStatusRevision>>>>>,
@@ -628,6 +630,7 @@ pub struct RuntimeWorkRpcHandler {
     remote_role_result_hints:
         Arc<Mutex<std::collections::VecDeque<stand_in_role_results::RemoteRoleResultHint>>>,
     remote_role_result_wakeup: Arc<tokio::sync::Notify>,
+    remote_role_retry_revision: Arc<std::sync::atomic::AtomicU64>,
     device_role_relay: Arc<Mutex<Option<super::reader::DeviceRoleConnection>>>,
     turn_scheduler: Arc<Mutex<RuntimeTurnScheduler>>,
     active_goal_turns: Arc<Mutex<HashMap<String, SpawnTurnRequest>>>,
@@ -1259,6 +1262,8 @@ impl RuntimeWorkRpcHandler {
             event_tx,
             next_execution_id: Arc::new(AtomicU64::new(1)),
             task_send_gates: collection::TaskSendGates::default(),
+            assignment_receipt_observation: Arc::default(),
+            assignment_receipt_sync: Arc::default(),
             worktree_lifecycle_gates: Arc::new(Mutex::new(HashMap::new())),
             goal_status_revisions: Arc::new(Mutex::new(HashMap::new())),
             cancelled_pending_sends: Arc::new(Mutex::new(HashMap::new())),
@@ -1266,6 +1271,7 @@ impl RuntimeWorkRpcHandler {
             assistant_execution_placements: Arc::default(),
             remote_role_result_hints: Arc::default(),
             remote_role_result_wakeup: Arc::default(),
+            remote_role_retry_revision: Arc::default(),
             device_role_relay: Arc::default(),
             turn_scheduler: Arc::new(Mutex::new({
                 let mut scheduler = RuntimeTurnScheduler::new(runtime_settings, queued_turns);

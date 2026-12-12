@@ -645,8 +645,7 @@ struct ProjectAccessRecord {
     updated_at: Option<NaiveDateTime>,
     #[mysql(rename = "loop_items_metadata")]
     metadata: Option<Json<ProjectMetadata>>,
-    /// The leading scalar subquery column property (the single approved
-    /// `workspace` parent), or NULL when the project has no unique parent.
+    /// The single approved workspace parent from the authorization query.
     #[mysql(rename = "anon_1")]
     workspace_id: Option<i64>,
     #[mysql(rename = "anon_3_priority")]
@@ -730,11 +729,8 @@ impl<'a, M: Mysql> BoardSnapshotRepository<'a, M> {
         authenticated_user_id: i32,
     ) -> MysqlResult<Option<ProjectAccess>> {
         // The source inlines the user and project ids into the statement, so it
-        // carries no bind parameters. This is the recorded
-        // `project_access_query` point form: the direct, workspace-inherited,
-        // and public (`authenticated_users`) grants reduced to
-        // `min(priority)`, joined to the active project row and its active
-        // parent workspace.
+        // carries no bind parameters. The point form resolves grant authority
+        // and joins the active project and its unique active parent workspace.
         let statement = project_access_point_statement(user_id, project_id);
         let record: Option<ProjectAccessRecord> = self.mysql.fetch_optional(statement, ()).await?;
         let Some(record) = record else {

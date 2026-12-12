@@ -555,6 +555,7 @@ class DesktopE2EServer {
       void this.handleControl(request, response).catch(error => this.fail(error, response))
     })
     this.fatalError = null
+    this.desktopShutdownStarted = false
     this.fatalErrorPromise = new Promise((_, reject) => {
       this.rejectFatalError = reject
     })
@@ -768,6 +769,10 @@ class DesktopE2EServer {
   setDesktopScenario(desktopScenario) {
     this.desktopScenario = desktopScenario
     desktopScenario?.attachServer?.(this.server)
+  }
+
+  beginDesktopShutdown() {
+    this.desktopShutdownStarted = true
   }
 
   async start({
@@ -1570,7 +1575,21 @@ class DesktopE2EServer {
         request.method === 'POST' &&
         ['/responses', '/v1/responses'].includes(url.pathname)
       ) {
-        const body = await readRequestBody(request)
+        let body
+        try {
+          body = await readRequestBody(request)
+        } catch (error) {
+          // Stopping the app can cut off an upload before a scenario receives it.
+          if (
+            !this.desktopShutdownStarted ||
+            request.complete !== false ||
+            error.code !== 'ECONNRESET'
+          ) {
+            throw error
+          }
+          requestDiagnostic.abortedAtUnixMs = Date.now()
+          return
+        }
         scenarioModelRequest = { body, scenario: this.scenario, failed: true }
         if (await this.writeNativeApprovalReview(response, body, 'responses')) return
         // Prediction history carries the task's ordinary markers. Route its

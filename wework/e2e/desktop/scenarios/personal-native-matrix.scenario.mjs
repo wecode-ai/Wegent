@@ -15,6 +15,7 @@ export async function createDesktopScenario({
   executorHome,
   resultDir,
   uiTimeoutMs,
+  workbenchReadyTimeoutMs,
 }) {
   const withoutCodex = process.env.WEWORK_E2E_WITHOUT_CODEX === '1'
   const matrix = personalNativeMatrix({
@@ -85,6 +86,9 @@ export async function createDesktopScenario({
         value: JSON.stringify({ claude_code: CLAUDE_BINARY }),
       })
       active = true
+      await control.command('ensureLocalModelCatalogReady', 'body', {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
       const verified = await matrix.verify(control, cloud)
       if (!withoutCodex) return
       const { model, userId } = verified

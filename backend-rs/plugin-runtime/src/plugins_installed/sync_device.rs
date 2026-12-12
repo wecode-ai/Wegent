@@ -45,7 +45,9 @@ use super::plugin_sync_protocol::{
     supports_plugin_sync_v2, validate_plugin_ack,
 };
 use super::record_sync_result::{SyncResult, record_device_sync_result_for_installs};
-use super::report::{DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY};
+use super::report::{
+    DESIRED_INSTALLS_QUERY, DEVICE_ROW_QUERY, INSERT_INSTALLATION_QUERY, load_installation_scope,
+};
 use super::write_coordination::PluginWriteLease;
 
 /// `PLUGIN_AUTO_UPDATE_FAILURE_LIMIT` (`app/core/constants.py`).
@@ -606,21 +608,9 @@ where
     if normalized_device_id.is_empty() {
         return Ok(0);
     }
-    let mut desired: Vec<DesiredInstalledKind> = match installed_ids {
-        None => {
-            session
-                .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
-                .await?
-        }
-        Some([]) => Vec::new(),
-        Some(ids) => {
-            let (filter, id_arguments) = crate::sql_support::id_in_clause("kinds.id", ids);
-            let statement = format!("{DESIRED_INSTALLS_QUERY} AND {filter}");
-            let mut arguments = vec![crate::sql_support::StatementArg::Int(user_id)];
-            arguments.extend(id_arguments);
-            session.fetch_all(statement, arguments).await?
-        }
-    };
+    let mut desired: Vec<DesiredInstalledKind> =
+        load_installation_scope(session, DESIRED_INSTALLS_QUERY, "", user_id, installed_ids)
+            .await?;
     let hidden = super::builtin_cloud::hidden_for_target(
         session,
         user_id,

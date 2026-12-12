@@ -777,6 +777,7 @@ export function OwnedWorkbenchProvider({
     lifecycleStore: sharedLifecycleStore,
     projectExecutionMode,
     projectWorktreeBranch,
+    getProjectWorkSelection: stateSource.getSnapshot,
     isOptionsLocked,
     attachmentSelection,
     modelSelection,

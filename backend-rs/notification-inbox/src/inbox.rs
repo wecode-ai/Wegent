@@ -34,13 +34,13 @@ enum Category {
     General,
 }
 
-/// The source `COLLABORATION_NOTIFICATION_KINDS`
-/// (`app/services/notification_copy.py`): the kinds the desktop bell files
-/// under its collaboration category — board work a member is pulled into
-/// (assigned, mentioned or run) rather than a message sent to them directly.
-/// Rendered as the SQLAlchemy `IN`/`NOT IN` literal list.
-const COLLABORATION_NOTIFICATION_KINDS: &str =
-    "'assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared'";
+const COLLABORATION_KINDS: [&str; 5] = [
+    "'assignment'",
+    "'mention'",
+    "'execution'",
+    "'issue_dispatch_assignment'",
+    "'issue_shared'",
+];
 
 impl Category {
     /// FastAPI `Literal` coercion: an absent value stays `None`, a value inside
@@ -63,18 +63,15 @@ impl Category {
         }
     }
 
-    /// SQL kind predicate appended after the `user_id` predicate, mirroring the
-    /// source `WeworkNotification.kind.in_(COLLABORATION_NOTIFICATION_KINDS)`
-    /// and `.notin_(...)` rendering.
-    fn kind_predicate(self) -> String {
-        match self {
-            Self::Collaboration => {
-                format!(" AND wework_notifications.kind IN ({COLLABORATION_NOTIFICATION_KINDS})")
-            }
-            Self::General => format!(
-                " AND (wework_notifications.kind NOT IN ({COLLABORATION_NOTIFICATION_KINDS}))"
-            ),
-        }
+    fn predicate(self) -> String {
+        let operator = match self {
+            Self::Collaboration => "IN",
+            Self::General => "NOT IN",
+        };
+        format!(
+            " AND wework_notifications.kind {operator} ({})",
+            COLLABORATION_KINDS.join(", ")
+        )
     }
 }
 
@@ -185,8 +182,7 @@ struct NotificationRow {
     read_status_changed_at: NaiveDateTime,
 }
 
-/// Unread-count row: the source renders `SELECT count(*) AS count_1 FROM
-/// (SELECT ... WHERE user_id = ? AND is_read IS false) AS anon_1`.
+/// Number of unread entries matching the requested inbox scope.
 #[derive(Debug, FromMysqlRow)]
 struct UnreadCountRow {
     count_1: i64,
@@ -279,7 +275,10 @@ fn inbox_view(
 /// offset/limit. Replay matches the text form; the user id, offset, and limit
 /// are authenticated integers, so inlining is injection-safe.
 fn list_sql(user_id: i64, offset: i64, limit_plus_one: i64, category: Option<Category>) -> String {
-    let kind = category.map(Category::kind_predicate).unwrap_or_default();
+    if category == Some(Category::Collaboration) {
+        return collaboration_list_sql(user_id, offset, limit_plus_one);
+    }
+    let kind = category.map(Category::predicate).unwrap_or_default();
     format!(
         "SELECT {NOTIFICATION_COLUMNS} \nFROM wework_notifications \n\
          WHERE wework_notifications.user_id = {user_id}{kind} \
@@ -288,16 +287,36 @@ fn list_sql(user_id: i64, offset: i64, limit_plus_one: i64, category: Option<Cat
     )
 }
 
-/// The unread-count query rendered by the source
-/// `query.filter(is_read.is_(False)).count()`: a subquery over the same
-/// (category-filtered) projection wrapped in `SELECT count(*) ... AS anon_1`.
-fn unread_count_sql(user_id: i64, category: Option<Category>) -> String {
-    let kind = category.map(Category::kind_predicate).unwrap_or_default();
+/// The global page cannot include a row beyond the first offset + limit
+/// entries of any kind. Select keys first so only the final page needs payloads.
+fn collaboration_list_sql(user_id: i64, offset: i64, limit_plus_one: i64) -> String {
+    let candidate_limit = offset.saturating_add(limit_plus_one);
+    let candidates = COLLABORATION_KINDS
+        .iter()
+        .map(|kind| {
+            format!(
+                "(SELECT id, created_at FROM wework_notifications \
+                 WHERE user_id = {user_id} AND kind = {kind} \
+                 ORDER BY created_at DESC, id DESC LIMIT {candidate_limit})"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     format!(
-        "SELECT count(*) AS count_1 \nFROM (SELECT {NOTIFICATION_COLUMNS} \n\
-         FROM wework_notifications \n\
+        "SELECT {NOTIFICATION_COLUMNS} FROM (\
+         SELECT id, created_at FROM ({candidates}) AS candidates \
+         ORDER BY created_at DESC, id DESC LIMIT {offset}, {limit_plus_one}         ) AS page JOIN wework_notifications ON wework_notifications.id = page.id \
+         ORDER BY page.created_at DESC, page.id DESC"
+    )
+}
+
+/// Count unread entries directly using the inbox index.
+fn unread_count_sql(user_id: i64, category: Option<Category>) -> String {
+    let kind = category.map(Category::predicate).unwrap_or_default();
+    format!(
+        "SELECT count(*) AS count_1 FROM wework_notifications \
          WHERE wework_notifications.user_id = {user_id}{kind} \
-         AND wework_notifications.is_read IS false) AS anon_1",
+         AND wework_notifications.is_read = FALSE",
     )
 }
 
@@ -463,37 +482,35 @@ mod tests {
     }
 
     #[test]
-    fn list_sql_collaboration_matches_recorded() {
-        let expected = format!(
-            "SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND wework_notifications.kind IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared') ORDER BY wework_notifications.created_at DESC, wework_notifications.id DESC \n LIMIT 0, 51"
-        );
-        assert_eq!(
-            list_sql(151, 0, 51, Some(Category::Collaboration)),
-            expected
-        );
+    fn list_sql_collaboration_limits_each_kind_before_paging() {
+        let sql = list_sql(151, 10, 51, Some(Category::Collaboration));
+        for kind in COLLABORATION_KINDS {
+            assert!(sql.contains(&format!(
+                "WHERE user_id = 151 AND kind = {kind} ORDER BY created_at DESC, id DESC LIMIT 61)"
+            )));
+        }
+        assert_eq!(sql.matches(" UNION ALL ").count(), 4);
+        assert!(sql.contains("LIMIT 10, 51"));
+        assert!(sql.ends_with("ORDER BY page.created_at DESC, page.id DESC"));
     }
 
     #[test]
-    fn list_sql_general_matches_recorded() {
+    fn list_sql_general_uses_inbox_category() {
         let expected = format!(
-            "SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND (wework_notifications.kind NOT IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared')) ORDER BY wework_notifications.created_at DESC, wework_notifications.id DESC \n LIMIT 0, 51"
+            "SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND wework_notifications.kind NOT IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared') ORDER BY wework_notifications.created_at DESC, wework_notifications.id DESC \n LIMIT 0, 51"
         );
         assert_eq!(list_sql(151, 0, 51, Some(Category::General)), expected);
     }
 
     #[test]
-    fn unread_count_sql_without_category_matches_recorded() {
-        let expected = format!(
-            "SELECT count(*) AS count_1 \nFROM (SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND wework_notifications.is_read IS false) AS anon_1"
-        );
+    fn unread_count_sql_without_category_uses_read_state() {
+        let expected = "SELECT count(*) AS count_1 FROM wework_notifications WHERE wework_notifications.user_id = 151 AND wework_notifications.is_read = FALSE";
         assert_eq!(unread_count_sql(151, None), expected);
     }
 
     #[test]
-    fn unread_count_sql_collaboration_matches_recorded() {
-        let expected = format!(
-            "SELECT count(*) AS count_1 \nFROM (SELECT {RECORDED_COLUMNS} \nFROM wework_notifications \nWHERE wework_notifications.user_id = 151 AND wework_notifications.kind IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared') AND wework_notifications.is_read IS false) AS anon_1"
-        );
+    fn unread_count_sql_collaboration_uses_both_predicates() {
+        let expected = "SELECT count(*) AS count_1 FROM wework_notifications WHERE wework_notifications.user_id = 151 AND wework_notifications.kind IN ('assignment', 'mention', 'execution', 'issue_dispatch_assignment', 'issue_shared') AND wework_notifications.is_read = FALSE";
         assert_eq!(
             unread_count_sql(151, Some(Category::Collaboration)),
             expected

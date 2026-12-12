@@ -298,10 +298,12 @@ export async function verifyPluginPartialInventoryResilience({
       systemPressure,
     }
     report.lastIdleDiagnostics = observation
-    // Ignore changing idle durations when deduplicating equal scheduling states.
+    // Ignore timing samples when deduplicating equal scheduling states.
     const fingerprint = JSON.stringify({
       ...idleTasks,
       userIdleMs: undefined,
+      lastIdleRequestedAt: undefined,
+      lastIdleCallback: undefined,
       lastPressure: idleTasks.lastPressure
         ? { ...idleTasks.lastPressure, userIdleSeconds: undefined }
         : null,

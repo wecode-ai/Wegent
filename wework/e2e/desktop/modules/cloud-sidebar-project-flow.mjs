@@ -121,8 +121,10 @@ export async function verifyGitCloneDeviceRecovery(control, workspacePath, cloud
   try {
     assert.equal(await cloud.device(CLOUD_DEVICE_ID), null)
     await control.command('clickWhenEnabled', '[data-testid="remote-project-git-submit"]')
-    // The form can show a localized home lookup error for the unavailable device.
-    await control.command('waitFor', '[data-testid="remote-project-git-error"]', { visible: true })
+    await control.command('waitFor', '[data-testid="remote-project-git-error"]', {
+      text: '未找到执行设备，请确认设备在线，或切换到其他可用设备。',
+      visible: true,
+    })
     await control.command(
       'clickWhenEnabled',
       '[data-testid="remote-project-git-reselect-device"]',

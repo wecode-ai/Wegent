@@ -38,21 +38,6 @@ export function ConversationHeaderTitle({
   const [editingProject, setEditingProject] = useState(false)
   const project = projectWork?.project
   const workspacePath = address.workspacePath
-  const roots = Array.from(
-    new Set(
-      (project?.roots?.length
-        ? project.roots.map(root => root.path)
-        : projectWork
-          ? projectWork.deviceWorkspaces.map(workspace => workspace.workspacePath)
-          : [workspacePath ?? '']
-      )
-        .map(path => path.trim())
-        .filter(Boolean)
-    )
-  )
-  const taskCount = projectWork
-    ? (projectWork.totalTasks ?? getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).length)
-    : null
   const projectLabel = project?.name ?? t('workbench.conversation_workspace')
   const localDeviceId = getLocalRuntimeStateDeviceId(state.devices)
   const pinDeviceId = localDeviceId ?? project?.stateDeviceId ?? address.deviceId
@@ -153,44 +138,13 @@ export function ConversationHeaderTitle({
                   </ControlButton>
                 )}
               </div>
-              {taskCount !== null && (
-                <div
-                  data-testid="conversation-project-task-count"
-                  className="flex h-7 items-center gap-2 px-1"
-                >
-                  <MessageCircle className="h-4 w-4 shrink-0 text-text-muted" />
-                  <span>{t('workbench.project_hover_task_count', { count: taskCount })}</span>
-                </div>
-              )}
-              {roots.length > 0 && (
-                <div className="my-1 border-t border-border/60 pt-1">
-                  {roots.map(path => (
-                    <ControlButton
-                      variant="unstyled"
-                      key={path}
-                      type="button"
-                      data-testid="conversation-project-root"
-                      disabled={openingRoot || !canOpenRoot(path)}
-                      onClick={() => void openRoot(path)}
-                      aria-label={t('workbench.open_project_source', {
-                        source: shortenSidebarHomePath(path),
-                      })}
-                      className="group/root flex min-h-6 w-full items-center gap-2 rounded-lg px-1 text-left enabled:hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:cursor-default"
-                    >
-                      <Folder className="h-4 w-4 shrink-0 text-text-muted" />
-                      <span className="min-w-0 flex-1 break-all" title={path}>
-                        {shortenSidebarHomePath(path)}
-                      </span>
-                      {canOpenRoot(path) && (
-                        <ArrowUpRight
-                          aria-hidden="true"
-                          className="h-4 w-4 shrink-0 text-text-muted opacity-0 group-hover/root:opacity-100 group-focus-visible/root:opacity-100"
-                        />
-                      )}
-                    </ControlButton>
-                  ))}
-                </div>
-              )}
+              <ConversationProjectSources
+                projectWork={projectWork}
+                workspacePath={workspacePath}
+                openingRoot={openingRoot}
+                canOpenRoot={canOpenRoot}
+                openRoot={openRoot}
+              />
               {projectWork && (
                 <div className="mt-1 border-t border-border/60 pt-1">
                   <ControlButton
@@ -249,5 +203,86 @@ export function ConversationHeaderTitle({
         />
       )}
     </div>
+  )
+}
+
+// Popover content mounts on demand, so streaming renders of the title do not
+// traverse project roots or derive task counts for a closed popup.
+function ConversationProjectSources({
+  projectWork,
+  workspacePath,
+  openingRoot,
+  canOpenRoot,
+  openRoot,
+}: {
+  projectWork?: RuntimeProjectWork
+  workspacePath: RuntimeTaskAddress['workspacePath']
+  openingRoot: boolean
+  canOpenRoot: (path: string) => boolean
+  openRoot: (path: string) => Promise<void>
+}) {
+  const { t } = useTranslation('common')
+  const project = projectWork?.project
+  const roots = Array.from(
+    new Set(
+      (project?.roots?.length
+        ? project.roots.map(root => root.path)
+        : projectWork
+          ? projectWork.deviceWorkspaces.map(workspace => workspace.workspacePath)
+          : [workspacePath ?? '']
+      )
+        .map(path => path.trim())
+        .filter(Boolean)
+    )
+  )
+  const taskCount = projectWork
+    ? (projectWork.totalTasks ?? getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).length)
+    : null
+
+  return (
+    <>
+      {taskCount !== null && (
+        <div
+          data-testid="conversation-project-task-count"
+          className="flex h-7 items-center gap-2 px-1"
+        >
+          <MessageCircle className="h-4 w-4 shrink-0 text-text-muted" />
+          <span>{t('workbench.project_hover_task_count', { count: taskCount })}</span>
+        </div>
+      )}
+      {roots.length > 0 && (
+        <div className="my-1 border-t border-border/60 pt-1">
+          {roots.map(path => {
+            const canOpen = canOpenRoot(path)
+            const label = shortenSidebarHomePath(path)
+            return (
+              <ControlButton
+                variant="unstyled"
+                key={path}
+                type="button"
+                data-testid="conversation-project-root"
+                disabled={openingRoot || !canOpen}
+                onClick={() => void openRoot(path)}
+                aria-label={t('workbench.open_project_source', {
+                  source: label,
+                })}
+                className="group/root flex min-h-6 w-full items-center gap-2 rounded-lg px-1 text-left enabled:hover:bg-muted focus-visible:bg-muted focus-visible:outline-none disabled:cursor-default"
+              >
+                <Folder className="h-4 w-4 shrink-0 text-text-muted" />
+                <span className="min-w-0 flex-1 break-all" title={path}>
+                  {label}
+                </span>
+                {canOpen && (
+                  <ArrowUpRight
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 text-text-muted opacity-0 group-hover/root:opacity-100 group-focus-visible/root:opacity-100"
+                  />
+                )}
+              </ControlButton>
+            )
+          })}
+        </div>
+      )}
+    </>
   )
 }

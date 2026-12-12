@@ -141,10 +141,6 @@ mod tests {
         assert_eq!(error.detail_message(), Some("Cloud project not found"));
         // The access statement is the only read when no grant resolves.
         assert_eq!(mysql.queries().len(), 1);
-        assert!(
-            mysql.queries()[0]
-                .sql
-                .contains("resource_members.entity_id = '86'")
-        );
+        assert!(mysql.queries()[0].sql.contains("direct.entity_id = '86'"));
     }
 }

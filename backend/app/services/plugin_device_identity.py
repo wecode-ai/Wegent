@@ -1,6 +1,6 @@
 """Use owned logical device identities for plugin installation state."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import datetime
 from itertools import chain
 
@@ -137,12 +137,12 @@ def plugin_device_rows(
     user_id: int,
     device_id: str,
     *,
-    installed_ids: list[int] | None = None,
+    installed_ids: Collection[int] | None = None,
     persisted: bool = False,
 ) -> dict[int, PluginDeviceInstallation]:
     from app.services.plugin_device_snapshot import PluginDeviceSnapshot
 
-    if installed_ids == []:
+    if installed_ids is not None and not installed_ids:
         return {}
     query = db.query(PluginDeviceInstallation).filter(
         PluginDeviceInstallation.user_id == user_id

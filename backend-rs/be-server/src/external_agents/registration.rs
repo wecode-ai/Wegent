@@ -83,13 +83,14 @@ async fn create(
     state.mysql.with_transaction(async |tx| {
         let workspace = authority::parent_on(&mut &mut *tx, &project).await
             .map_err(|_| MysqlError::RowNotFound)?;
-        store::insert(tx, "chat_agent", json!({
+        let columns = store::InsertColumns::load(tx).await?;
+        columns.insert(tx, "chat_agent", json!({
             "id": agent, "cloud_project_id": project, "name": name, "title": name,
             "created_by_user_id": actor, "updated_by_user_id": actor, "status":"active",
             "metadata": {"runtime":"external", "execution_environment":"cloud",
                 "external_transport":mode, "visibility":"creator_admin", "authorization_version":2}
         })).await?;
-        store::insert(tx, AGENT_KIND, json!({
+        columns.insert(tx, AGENT_KIND, json!({
             "id": config_id(&agent), "cloud_project_id": project,
             "loop_item_id":agent, "created_by_user_id": actor, "status":"active", "metadata":private
         })).await?;

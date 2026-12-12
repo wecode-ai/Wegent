@@ -1305,6 +1305,7 @@ async function main() {
   let desktopScenarioVerified = false
   let testFailed = false
   let finishResourceBudget
+  let socketExhaustionDiagnostics
   const stopAsyncDiagnostics = startAsyncResourceDiagnostics(
     join(resultDir, 'node-async-resource-diagnostics.jsonl')
   )
@@ -1793,15 +1794,14 @@ async function main() {
         })
         if (process.platform === 'win32') {
           const stopObserving = observeWindowsSocketExhaustion([child.stdout, child.stderr], () => {
-            void Promise.resolve()
-              .then(() => {
-                const snapshot = collectWindowsNetworkDiagnostics()
-                return writeFile(
+            socketExhaustionDiagnostics ??= collectWindowsNetworkDiagnostics()
+              .then(snapshot =>
+                writeFile(
                   join(resultDir, 'windows-network-exhaustion-at-error.json'),
                   JSON.stringify(snapshot, null, 2),
                   { flag: 'wx' }
                 )
-              })
+              )
               .catch(error => {
                 if (error.code !== 'EEXIST') {
                   console.error('[desktop-e2e] Immediate network diagnostics failed:', error.code)
@@ -5002,13 +5002,6 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       `${JSON.stringify(await collectCodexSqliteDiagnostics(codexSqliteHome), null, 2)}\n`,
       'utf8'
     )
-    if (networkDiagnostics) {
-      await writeFile(
-        join(resultDir, 'windows-network-diagnostics.json'),
-        `${JSON.stringify(networkDiagnostics, null, 2)}\n`,
-        'utf8'
-      )
-    }
     await writeFile(
       join(resultDir, 'model-requests.json'),
       `${JSON.stringify(control.modelRequests, null, 2)}\n`,
@@ -5115,6 +5108,18 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     } catch {
       // The follow-up is best-effort evidence; never mask the original failure.
     }
+    try {
+      const snapshot = await networkDiagnostics
+      if (snapshot) {
+        await writeFile(
+          join(resultDir, 'windows-network-diagnostics.json'),
+          `${JSON.stringify(snapshot, null, 2)}\n`,
+          'utf8'
+        )
+      }
+    } catch {
+      // Keep the failed assertion when network evidence cannot be written.
+    }
     throw error
   } finally {
     stopAsyncDiagnostics()
@@ -5144,6 +5149,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
     }
     let applicationStopped = false
     await runTeardownStep('desktop application', async () => {
+      control.beginDesktopShutdown()
       const shutdownErrors = []
       try {
         if (process.platform === 'linux' && !testFailed && app && processIsAlive(app.pid)) {
@@ -5208,6 +5214,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
       await flushProcessOutput()
     })
+    await socketExhaustionDiagnostics
     if (applicationStopped) {
       await runTeardownStep('Codex SQLite home', async () =>
         rm(codexSqliteHome, {

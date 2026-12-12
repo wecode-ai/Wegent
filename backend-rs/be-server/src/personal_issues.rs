@@ -525,7 +525,8 @@ async fn create_issue_record(
             if !valid_people(tx, &metadata.participants).await? {
                 return Ok(Err(Admission::InvalidPeople));
             }
-            let inserted = wegent_project_coordination::project_store::insert(
+            let columns = wegent_project_coordination::project_store::InsertColumns::load(tx).await?;
+            let inserted = columns.insert(
                 tx,
                 "task",
                 json!({
@@ -566,14 +567,14 @@ async fn create_issue_record(
                 }
                 return Err(error);
             }
-            invitations::sync(tx, id, user_id, None, &metadata).await?;
+            invitations::sync(tx, Some(&columns), id, user_id, None, &metadata).await?;
             if body.assignee_id.is_some() && (project.is_none() || source.is_none()) {
-                update_human_assignment(tx, id, user_id, &body, &mut metadata, true).await?;
+                update_human_assignment(tx, id, user_id, &body, &mut metadata, Some(&columns)).await?;
                 tx.execute("UPDATE loop_items SET metadata=? WHERE id=?", (Json(&metadata), id))
                     .await?;
             }
             if let Some(upload) = upload {
-                let required = crate::loop_node_storage::required_columns(tx).await?;
+                let required = columns.required_columns();
                 if let Some(source) = source {
                     share::insert_source(tx, &required, id, user_id, source).await?;
                 }
@@ -588,7 +589,7 @@ async fn create_issue_record(
                 if let Some(assignee) = body.assignee_id.filter(|id| source.is_some() && *id != user_id) {
                     let issue = locked_issue_node(tx, id).await?;
                     crate::background_jobs::project::assignments::record_manual_human(
-                        tx, &issue, user_id, assignee, true, true,
+                        tx, &issue, user_id, assignee, true, Some(&columns),
                     ).await?;
                 }
             }
@@ -655,16 +656,22 @@ async fn update_human_assignment(
     actor: i32,
     issue: &Input,
     metadata: &mut Metadata,
-    fresh_issue: bool,
+    fresh_issue_columns: Option<&wegent_project_coordination::project_store::InsertColumns>,
 ) -> brz_mysql::MysqlResult<()> {
     use crate::background_jobs::project::assignments;
 
     let row = locked_issue_node(tx, issue_id).await?;
     if let Some(assignee) = issue.assignee_id {
         let notify = assignee != actor && !issue.archived && issue.status != "completed";
-        let identity =
-            assignments::record_manual_human(tx, &row, actor, assignee, notify, fresh_issue)
-                .await?;
+        let identity = assignments::record_manual_human(
+            tx,
+            &row,
+            actor,
+            assignee,
+            notify,
+            fresh_issue_columns,
+        )
+        .await?;
         metadata.assigned_at =
             Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true));
         metadata.assignment_id = Some(identity);
@@ -762,7 +769,7 @@ async fn update_issue(
         let resources = if participants::references(&row.metadata.0.resource_participants) == body.resource_participants { row.metadata.0.resource_participants.clone() } else { let Some(resources) = participants::resolve(tx, user.0.id, &body.resource_participants).await? else { return Ok(Admission::InvalidPeople) }; resources };
         metadata.set_resource_participants(resources);
         if !valid_people(tx, &metadata.participants).await? { return Ok(Admission::InvalidPeople); }
-        invitations::sync(tx, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
+        invitations::sync(tx, None, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
         metadata.status_history = row.metadata.0.status_history;
         if row.status != body.status {
             metadata.status_history.push(issue_status_event(
@@ -789,7 +796,7 @@ async fn update_issue(
             metadata.assignment_id = row.metadata.0.assignment_id;
         } else {
             assistant::retire_reservation(tx, issue_id, row.metadata.0.assignment_id.as_deref()).await?;
-            update_human_assignment(tx, issue_id, user.0.id, &body, &mut metadata, false).await?;
+            update_human_assignment(tx, issue_id, user.0.id, &body, &mut metadata, None).await?;
         }
         let due_at = body.stored_due_at();
         let unset_due_at = if due_at.is_none() {

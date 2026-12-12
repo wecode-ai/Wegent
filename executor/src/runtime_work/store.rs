@@ -93,6 +93,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     OWNER_STOPPED_THROUGH,
     "standInResult",
     "standInResultReceipt",
+    "assignmentReceiptState",
     "standInRoleConsumedResults",
     "standInIssueWakeups",
     PENDING_ISSUE_START,
@@ -100,8 +101,8 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInPublicTurn",
     "standInIssueReplies",
     "standInIssueReplyPendingCount",
-    "assignmentReceiptState",
     "assignmentReceiptObservation",
+    "assignmentReceiptDevice",
     "assignmentPublicResultRevision",
     "issueHumanRequestOutbox",
     "issueHumanRequestPendingCount",
@@ -130,6 +131,7 @@ pub(crate) struct RuntimeWorkStore {
     index_path: PathBuf,
     issue_publication_cursor: Arc<Mutex<Option<String>>>,
     stand_in_result_cursor: Arc<Mutex<Option<stand_in_results::ResultKey>>>,
+    assignment_device_cursor: Arc<Mutex<Option<assignment_tasks::AssignmentDeviceCursor>>>,
     assignment_state_cursor: Arc<Mutex<Option<assignment_tasks::AssignmentStateCursor>>>,
     telemetry: Arc<telemetry::Telemetry>,
     index: Arc<Mutex<RuntimeWorkIndex>>,
@@ -170,6 +172,8 @@ struct RuntimeWorkIndex {
     assignment_tasks: BTreeMap<AssignmentTaskKey, BTreeSet<String>>,
     #[serde(skip)]
     pending_assignment_states: BTreeMap<(String, i64), BTreeSet<String>>,
+    #[serde(skip)]
+    assignment_receipt_devices: BTreeMap<(String, i64), BTreeSet<(String, String)>>,
     #[serde(skip)]
     native_tasks: BTreeMap<String, BTreeSet<String>>,
     #[serde(skip)]
@@ -394,7 +398,7 @@ impl RuntimeWorkIndex {
         self.update_supervised_task(&id, supervision_enabled(&task));
         self.update_issue_publications(&id, issue_publications::ready(&task));
         self.update_collaboration_round(&id, collaboration_rounds::ready(&task));
-        let pending = assignment_tasks::pending_scope(&task);
+        let pending = assignment_tasks::assignment_index_key(&task);
         self.background_commands.sync(&task);
         let handoff = personal_pipeline_handoffs::updated_at(&task);
         let result = pending_stand_in_result_at(&task);
@@ -436,7 +440,9 @@ impl RuntimeWorkIndex {
         );
         self.update_pending_assignment_state(
             &id,
-            previous.as_ref().and_then(assignment_tasks::pending_scope),
+            previous
+                .as_ref()
+                .and_then(assignment_tasks::assignment_index_key),
             pending,
         );
         self.update_native_tasks(
@@ -481,7 +487,11 @@ impl RuntimeWorkIndex {
             personal_pipeline_handoffs::updated_at(&task),
             None,
         );
-        self.update_pending_assignment_state(id, assignment_tasks::pending_scope(&task), None);
+        self.update_pending_assignment_state(
+            id,
+            assignment_tasks::assignment_index_key(&task),
+            None,
+        );
         self.update_native_tasks(id, native_task_ids(&task), Default::default());
         update_closed_catalog_threads(
             &mut self.closed_catalog_threads,
@@ -570,6 +580,7 @@ impl RuntimeWorkIndex {
         self.assignment_tasks.clear();
         self.history_tasks = HistoryTasks::default();
         self.pending_assignment_states.clear();
+        self.assignment_receipt_devices.clear();
         self.native_tasks.clear();
         self.closed_catalog_threads.clear();
         self.supervised_tasks.clear();
@@ -595,11 +606,17 @@ impl RuntimeWorkIndex {
                 .update(id, None, history_tasks::position(task));
             let (workspaces, blocker) = task_workspace(task);
             self.background_commands.sync(task);
-            if let Some(scope) = assignment_tasks::pending_scope(task) {
-                self.pending_assignment_states
-                    .entry(scope)
+            if let Some(key) = assignment_tasks::assignment_index_key(task) {
+                if key.pending {
+                    self.pending_assignment_states
+                        .entry(key.scope.clone())
+                        .or_default()
+                        .insert(id.clone());
+                }
+                self.assignment_receipt_devices
+                    .entry(key.scope)
                     .or_default()
-                    .insert(id.clone());
+                    .insert((key.device, id.clone()));
             }
             if collaboration_rounds::ready(task) {
                 self.collaboration_rounds.insert(id.clone());
@@ -1377,6 +1394,7 @@ impl RuntimeWorkStore {
             telemetry: Arc::default(),
             issue_publication_cursor: Arc::default(),
             stand_in_result_cursor: Arc::default(),
+            assignment_device_cursor: Arc::default(),
             assignment_state_cursor: Arc::default(),
             index_path,
             index: Arc::new(Mutex::new(index)),
@@ -3445,7 +3463,7 @@ impl RuntimeWorkStore {
         let previous_assistant = active_assistant(task);
         let previous_role_child = RoleChildKey::position(task);
         let previous_assignment = AssignmentTaskKey::from_task(task);
-        let previous_pending = assignment_tasks::pending_scope(task);
+        let previous_pending = assignment_tasks::assignment_index_key(task);
         let previous_native_ids = native_task_ids(task);
         let previous_closed_sessions =
             may_bind_thread.then(|| task.runtime_handle.get(SESSIONS_KEY).cloned());
@@ -3496,7 +3514,7 @@ impl RuntimeWorkStore {
         let pending_result = pending_stand_in_result_at(task);
         let pending_round = collaboration_rounds::ready(task);
         let handoff = personal_pipeline_handoffs::updated_at(task);
-        let pending_assignment = assignment_tasks::pending_scope(task);
+        let pending_assignment = assignment_tasks::assignment_index_key(task);
         background_commands.sync(task);
         if let Some(previous_closed_sessions) = previous_closed_sessions {
             update_closed_catalog_threads(

@@ -253,7 +253,16 @@ pub async fn direct_human_on(
     assignment: &str,
 ) -> MysqlResult<Option<Pending>> {
     let human_id = direct_human_id(&issue.id, assignment);
-    let existing:Option<(i64,)>=tx.fetch_optional("SELECT 1 FROM wework_notifications WHERE user_id=? AND kind='issue_dispatch_assignment' AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.humanAssignmentId'))=? LIMIT 1",(user,human_id.as_str())).await?;
+    let existing: Option<(i64,)> = tx
+        .fetch_optional(
+            "SELECT 1 FROM wework_notifications
+             WHERE user_id=? AND kind='issue_dispatch_assignment'
+               AND human_assignment_key=SUBSTR(HEX(?),1,72)
+               AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.humanAssignmentId'))=?
+             LIMIT 1",
+            (user, human_id.as_str(), human_id.as_str()),
+        )
+        .await?;
     if existing.is_some() {
         return Ok(None);
     }

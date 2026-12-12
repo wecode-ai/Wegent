@@ -68,7 +68,7 @@ pub(crate) async fn seed(mysql: &MysqlService) {
         .await
         .unwrap();
     mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),is_active BOOL,json JSON)",()).await.unwrap();
-    mysql.execute("CREATE TABLE resource_members (id BIGINT PRIMARY KEY AUTO_INCREMENT,resource_type VARCHAR(50),resource_id BIGINT,entity_type VARCHAR(50),entity_id VARCHAR(100),status VARCHAR(50),role VARCHAR(50))",()).await.unwrap();
+    mysql.execute("CREATE TABLE resource_members (id BIGINT PRIMARY KEY AUTO_INCREMENT,resource_type VARCHAR(50),resource_id BIGINT,entity_type VARCHAR(50),entity_id VARCHAR(100),status VARCHAR(50),role VARCHAR(50),INDEX idx_resource_members_entity_lookup (entity_type,entity_id,status,resource_type))",()).await.unwrap();
     mysql
         .execute(
             "INSERT INTO users VALUES (1,true),(7,true),(8,true),(9,true)",

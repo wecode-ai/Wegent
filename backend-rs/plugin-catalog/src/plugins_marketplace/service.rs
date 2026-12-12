@@ -385,18 +385,19 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
     }
 }
 
-/// Source `plugin_device_rows`: resolve the requested device to its canonical
-/// id, load every installation row for the user, coalesce legacy aliases, then
-/// keep only rows on the canonical device, keyed by installed kind id.
+/// Read the requested installations together and coalesce legacy device aliases.
 async fn plugin_device_rows<M>(
     mysql: &M,
     user_id: i64,
     device_id: &str,
+    installed_kind_ids: &[i64],
 ) -> Result<HashMap<i64, DeviceInstallationRow>, brz_mysql::MysqlError>
 where
     M: Mysql,
 {
-    let rows = UserRepository::list_device_installations_by_user(mysql, user_id).await?;
+    let rows =
+        UserRepository::list_device_installations_by_kind_ids(mysql, user_id, installed_kind_ids)
+            .await?;
     let identities = std::iter::once((user_id, device_id.to_string()))
         .chain(rows.iter().map(|row| (row.user_id, row.device_id.clone())))
         .collect();
@@ -431,14 +432,26 @@ where
     let external_entity_types: HashSet<String> =
         resolvers.external_types().map(ToOwned::to_owned).collect();
 
-    let rows = UserRepository::list_published_plugins(mysql).await?;
-
     let normalized_query = query
         .q
         .as_deref()
         .map(str::trim)
         .unwrap_or("")
         .to_ascii_lowercase();
+
+    let mut rows =
+        UserRepository::list_published_plugins(mysql, user_id, query.listing_type.as_deref())
+            .await?;
+    rows.retain(|plugin| {
+        query
+            .source
+            .as_deref()
+            .is_none_or(|source| matches_source(plugin, source))
+            && (normalized_query.is_empty() || search_text(plugin).contains(&normalized_query))
+    });
+    if rows.is_empty() {
+        return Ok(MarketplaceListResponse { items: Vec::new() });
+    }
 
     let installed_by_plugin_id: HashMap<i64, InstalledSelection> = match user_id {
         Some(user_id) => {
@@ -479,8 +492,9 @@ where
     // plugin.owner_user_id}` — a set, so each owner binds once. Keep the
     // first-seen row order; Replay compares IN lists without value order.
     let mut owner_ids: Vec<i64> = Vec::new();
+    let mut seen_owners = HashSet::new();
     for owner_id in rows.iter().map(|plugin| plugin.owner_user_id) {
-        if owner_id != 0 && !owner_ids.contains(&owner_id) {
+        if owner_id != 0 && seen_owners.insert(owner_id) {
             owner_ids.push(owner_id);
         }
     }
@@ -500,6 +514,7 @@ where
             // strings, so each namespace id binds once. Keep first-seen
             // order; Replay compares IN lists without value order.
             let mut granted_namespace_ids: Vec<i64> = Vec::new();
+            let mut seen_namespaces = HashSet::new();
             for grant in grants_by_plugin_id.values().flatten() {
                 if grant.entity_type != "namespace"
                     || grant.entity_id.is_empty()
@@ -508,7 +523,7 @@ where
                     continue;
                 }
                 if let Ok(namespace_id) = grant.entity_id.parse()
-                    && !granted_namespace_ids.contains(&namespace_id)
+                    && seen_namespaces.insert(namespace_id)
                 {
                     granted_namespace_ids.push(namespace_id);
                 }
@@ -562,65 +577,58 @@ where
     };
 
     let catalog_loaded = started.elapsed();
-    let installed_kind_ids: Vec<i64> = installed_by_plugin_id
-        .values()
-        .map(|selection| selection.kind_id)
-        .collect();
-    // Source `list_plugins`: `if device_id and installed_kind_ids and
-    // user_id is not None`. An empty request value is falsy.
     let device_filter: Option<&str> = query
         .device_id
         .as_deref()
         .filter(|device_id| !device_id.is_empty());
-    let device_rows_by_kind_id: HashMap<i64, DeviceInstallationRow> =
-        match (device_filter, installed_kind_ids.is_empty()) {
-            (Some(device_id), false) => {
-                let user_id = user_id.expect("installed kinds require an authenticated user");
-                plugin_device_rows(mysql, user_id, device_id).await?
-            }
-            _ => HashMap::new(),
-        };
-
-    let mut items = Vec::new();
+    let mut selected = Vec::new();
     for plugin in &rows {
         let grants = grants_by_plugin_id
             .get(&plugin.id)
-            .cloned()
-            .unwrap_or_else(Vec::new);
-        if !can_access_plugin(plugin, user_id, &grants, access_context.as_ref()) {
-            continue;
-        }
-        if let Some(listing_type) = query.listing_type.as_deref()
-            && plugin.listing_type != listing_type
-        {
-            continue;
-        }
-        if let Some(source) = query.source.as_deref()
-            && !matches_source(plugin, source)
-        {
-            continue;
-        }
-        if !normalized_query.is_empty() && !search_text(plugin).contains(&normalized_query) {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !can_access_plugin(plugin, user_id, grants, access_context.as_ref()) {
             continue;
         }
         let Some(release) = releases_by_id.get(&plugin.latest_release_id) else {
             continue;
         };
-        let installed = installed_by_plugin_id.get(&plugin.id);
-        let device_row =
-            installed.and_then(|installed| device_rows_by_kind_id.get(&installed.kind_id));
-        items.push(marketplace_item(MarketplaceItemInput {
-            plugin,
-            release,
-            user_id,
-            device_id: device_filter,
-            device_row,
-            installed,
-            owner: owners_by_id.get(&plugin.owner_user_id),
-            grants: &grants,
-            external_entity_types: &external_entity_types,
-        }));
+        selected.push((plugin, release, grants));
     }
+
+    let installed_kind_ids: Vec<i64> = selected
+        .iter()
+        .filter_map(|(plugin, _, _)| installed_by_plugin_id.get(&plugin.id))
+        .map(|selection| selection.kind_id)
+        .collect();
+    let device_rows_by_kind_id: HashMap<i64, DeviceInstallationRow> =
+        match (device_filter, installed_kind_ids.is_empty()) {
+            (Some(device_id), false) => {
+                let user_id = user_id.expect("installed kinds require an authenticated user");
+                plugin_device_rows(mysql, user_id, device_id, &installed_kind_ids).await?
+            }
+            _ => HashMap::new(),
+        };
+
+    let items: Vec<_> = selected
+        .into_iter()
+        .map(|(plugin, release, grants)| {
+            let installed = installed_by_plugin_id.get(&plugin.id);
+            let device_row =
+                installed.and_then(|installed| device_rows_by_kind_id.get(&installed.kind_id));
+            marketplace_item(MarketplaceItemInput {
+                plugin,
+                release,
+                user_id,
+                device_id: device_filter,
+                device_row,
+                installed,
+                owner: owners_by_id.get(&plugin.owner_user_id),
+                grants,
+                external_entity_types: &external_entity_types,
+            })
+        })
+        .collect();
     tracing::debug!(
         plugins = rows.len(),
         items = items.len(),
@@ -957,7 +965,7 @@ mod tests {
     #[tokio::test]
     async fn plugin_device_rows_batches_installations_and_owned_devices() {
         let mysql = crate::sql_test_support::KindQueryCapture::default();
-        let rows = plugin_device_rows(&mysql, 1555, "electron-4958888b")
+        let rows = plugin_device_rows(&mysql, 1555, "electron-4958888b", &[42])
             .await
             .unwrap();
         assert!(rows.is_empty());
