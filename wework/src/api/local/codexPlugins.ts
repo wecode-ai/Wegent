@@ -1681,7 +1681,8 @@ async function ensureAuthorLink(
   // The caller verified ownership with the live marketplace. Keep the previous
   // endpoint's receipt and let the native lock reject concurrent conflicts.
   const connection = readStoredCloudConnection()
-  const previous = candidates.find(
+  // Native publication appends each updated receipt after removing its old entry.
+  const previous = candidates.findLast(
     link => link.cloudPluginId === cloudPluginId && link.accountScope?.userId === item.ownerUserId
   )
   if (linked.length || !connection || connection.user.id !== item.ownerUserId || !previous) {

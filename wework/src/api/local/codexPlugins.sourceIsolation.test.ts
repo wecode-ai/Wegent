@@ -251,8 +251,12 @@ describe('local plugin source isolation', () => {
 
   test.each([
     {
-      scenario: 'changed endpoint',
-      links: [accountLink(1, 17, 'https://old.example')],
+      scenario: 'successive endpoint changes after publishing a new release',
+      links: [
+        { ...accountLink(1, 17, 'https://first.example'), cloudReleaseId: 116 },
+        accountLink(1, 17, 'https://old.example'),
+        accountLink(2, 17, 'https://other.example'),
+      ],
       allowed: true,
     },
     {
