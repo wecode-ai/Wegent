@@ -97,7 +97,7 @@ If the conversation goal fails to load, the progress panel shows an error and a 
 
 <!-- ui-source: src/features/todo/WorkItemComposerGuide.tsx -->
 
-The work-item summary above the composer shows the current project or linked Issue. Click its title to open the current work-item details; when no Issue-details action is available, it opens the matching board. The details icon opens Issue details, and the board icon focuses the current work item in its project-space board. Opening the board preserves the original Task tab and reuses an already-open board tab for the same project instead of loading a duplicate. Reference chips in the composer and sent messages open a conversation or Issue according to their type; see [Working with AI](./tasks.md).
+The work-item summary above the composer shows the current project or linked Issue. Click the Issue title or the details icon to open the panel. Click either one again to hide it, then click to reopen it. If the panel shows a different Issue, the first click switches to the Issue linked to the current task. When details are unavailable, the title opens the board. The board icon focuses the current work item in its project-space board. Opening the board preserves the original Task tab and reuses an already-open board tab for the same project instead of loading a duplicate. Reference chips in the composer and sent messages open a conversation or Issue according to their type; see [Working with AI](./tasks.md).
 
 The work-item summary loads task counts and Issue content independently. If one read fails, loaded content remains available; use **Retry** beside the summary to reload only the failed part.
 
