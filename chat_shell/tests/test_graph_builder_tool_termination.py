@@ -212,7 +212,7 @@ async def test_concurrent_image_failures_preserve_successful_mcp_results() -> No
             if attempts[image] == 1:
                 return CallToolResult(
                     isError=True,
-                    content=[TextContent(type="text", text='{"code":503}')],
+                    content=[TextContent(type="text", text='{"code":"server_busy"}')],
                 )
             if attempts["first"] == attempts["second"] == 2:
                 retries_started.set()

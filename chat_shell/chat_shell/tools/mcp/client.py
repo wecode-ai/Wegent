@@ -31,6 +31,7 @@ from typing import Any, Optional
 from httpx import (
     ConnectError,
     ConnectTimeout,
+    HTTPStatusError,
     ReadError,
     ReadTimeout,
     RemoteProtocolError,
@@ -73,9 +74,9 @@ _CONNECTION_ERRORS = (
     ConnectionError,
     ConnectError,
     ConnectTimeout,
-    asyncio.CancelledError,
 )
 _UNKNOWN_TRANSPORT_RESULTS = (
+    asyncio.CancelledError,
     BrokenPipeError,
     ConnectionResetError,
     ReadError,
@@ -84,7 +85,15 @@ _UNKNOWN_TRANSPORT_RESULTS = (
     WriteError,
     WriteTimeout,
 )
-_UNKNOWN_MCP_RESULTS = frozenset({CONNECTION_CLOSED, HTTPStatus.REQUEST_TIMEOUT})
+_UNKNOWN_HTTP_RESULTS = frozenset(
+    {
+        HTTPStatus.REQUEST_TIMEOUT,
+        HTTPStatus.BAD_GATEWAY,
+        HTTPStatus.SERVICE_UNAVAILABLE,
+        HTTPStatus.GATEWAY_TIMEOUT,
+    }
+)
+_UNKNOWN_MCP_RESULTS = _UNKNOWN_HTTP_RESULTS | {CONNECTION_CLOSED}
 
 
 def _transport_errors(error: BaseException) -> Iterator[BaseException]:
@@ -104,6 +113,11 @@ def _tool_invocation_error(
     invalid_arguments = False
     for leaf in _transport_errors(error):
         if isinstance(leaf, _UNKNOWN_TRANSPORT_RESULTS):
+            return _unknown_result(tool_name, type(leaf).__name__)
+        if (
+            isinstance(leaf, HTTPStatusError)
+            and leaf.response.status_code in _UNKNOWN_HTTP_RESULTS
+        ):
             return _unknown_result(tool_name, type(leaf).__name__)
         if isinstance(leaf, McpError):
             code = leaf.error.code

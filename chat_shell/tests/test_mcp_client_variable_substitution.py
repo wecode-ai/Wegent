@@ -18,7 +18,14 @@ import threading
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from httpx import ConnectError, ReadTimeout, RemoteProtocolError
+from httpx import (
+    ConnectError,
+    HTTPStatusError,
+    ReadTimeout,
+    RemoteProtocolError,
+    Request,
+    Response,
+)
 from langchain_core.tools import StructuredTool
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest
 from mcp.shared.exceptions import McpError
@@ -264,6 +271,12 @@ class TestMCPClientToolNamePrefix:
             RemoteProtocolError("private server response"),
             McpError(ErrorData(code=CONNECTION_CLOSED, message="private session")),
             McpError(ErrorData(code=408, message="private session")),
+            McpError(ErrorData(code=504, message="private session")),
+            HTTPStatusError(
+                "private gateway response",
+                request=Request("POST", "https://example.test/mcp"),
+                response=Response(503),
+            ),
         ],
     )
     async def test_grouped_transport_error_classifies_connection_and_unknown_result(
@@ -349,13 +362,14 @@ class TestMCPClientToolNamePrefix:
                 stopped.set()
             return "response"
 
-        unavailable = wrap_tool_with_protection(
+        cancelled = wrap_tool_with_protection(
             StructuredTool.from_function(
                 coroutine=call, name="cancelled", description="Cancelled service"
             )
         )
-        assert "unavailable" in await unavailable.ainvoke({"fail": True})
-        assert unavailable._wegent_mcp_unavailable.is_set()
+        result = await cancelled.ainvoke({"fail": True})
+        assert "result is unknown" in result
+        assert not cancelled._wegent_mcp_unavailable.is_set()
         active = wrap_tool_with_protection(
             StructuredTool.from_function(
                 coroutine=call, name="active", description="Active service"
