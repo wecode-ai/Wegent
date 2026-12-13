@@ -11,6 +11,7 @@ from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember, ResourceRole
 from app.schemas.knowledge import KnowledgeBaseCreate
 from app.schemas.namespace import GroupRole
+from app.services.group_service import delete_group
 from app.services.knowledge.knowledge_service import KnowledgeService
 from tests.services.knowledge.test_namespace_knowledge_permissions import (
     _add_kb_member,
@@ -51,7 +52,7 @@ def test_personal_level_follows_grants_and_revocation(test_db: Session) -> None:
         ("pending", "user", "Reporter", "personal"),
         ("rejected", "user", "Reporter", "personal"),
         ("approved", "self", "Owner", "personal"),
-        ("approved", "namespace", "Reporter", "organization"),
+        ("approved", "namespace", "Reporter", "personal"),
         ("approved", "user", "RestrictedAnalyst", "organization"),
         ("APPROVED", "user", "Reporter", "organization"),
     ],
@@ -92,6 +93,48 @@ def test_personal_level_counts_only_current_external_grants(
     assert result.personal.created_by_me[0].knowledge_level == level
     assert result.personal.created_by_me[0].organization_name is None
     assert effective_read_shares(test_db, [kb_id])[kb_id] is (level == "organization")
+
+
+def test_deleted_and_inactive_recipients_do_not_keep_a_library_shared(
+    test_db: Session,
+) -> None:
+    owner = _create_user(test_db, "sharing-owner")
+    team = _create_namespace(test_db, owner, "recipient-team")
+    _add_member(test_db, team, owner, GroupRole.Owner, owner.id)
+    kb_id = KnowledgeService.create_knowledge_base(
+        test_db, owner.id, KnowledgeBaseCreate(name="team-share")
+    )
+    grant = ResourceMember(
+        resource_type="KnowledgeBase",
+        resource_id=kb_id,
+        entity_type="namespace",
+        entity_id=str(team.id),
+        role="Reporter",
+        status="approved",
+    )
+    test_db.add(grant)
+    test_db.commit()
+
+    def level() -> str | None:
+        grouped = KnowledgeService.get_all_knowledge_bases_grouped(test_db, owner.id)
+        return grouped.personal.created_by_me[0].knowledge_level
+
+    assert level() == "organization"
+    grant.entity_id = f"{team.id}bad"
+    test_db.commit()
+    assert level() == "personal"
+    grant.entity_id = str(team.id)
+    team.is_active = False
+    test_db.commit()
+    assert level() == "personal"
+    team.is_active = True
+    test_db.commit()
+    assert level() == "organization"
+    delete_group(test_db, team.name, owner.id)
+    assert level() == "personal"
+    recipient = _create_user(test_db, "other-recipient")
+    _add_kb_member(test_db, kb_id, recipient, ResourceRole.Reporter, owner.id)
+    assert level() == "organization"
 
 
 @pytest.mark.parametrize(

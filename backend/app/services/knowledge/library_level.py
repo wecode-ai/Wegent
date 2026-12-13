@@ -17,7 +17,6 @@ def enrich_library_levels(
     shares = effective_read_shares(
         db,
         list({kb.id for kb in libraries if kb.namespace == "default"}),
-        active_namespace_names=set(namespaces),
     )
     for kb in libraries:
         namespace = namespaces.get(kb.namespace)
