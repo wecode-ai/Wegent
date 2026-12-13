@@ -1,5 +1,5 @@
 import { recordPluginInstallationAccepted } from '@/features/plugins/pluginInstallTelemetry'
-import type { LocalPluginInstallSource } from '@/api/local/codexPlugins'
+import type { LocalPluginInstallSource } from '@/providers'
 import { beginOperation, type OperationAttempt } from '@/telemetry/operationBus'
 import {
   pluginDeviceReceiptPending,

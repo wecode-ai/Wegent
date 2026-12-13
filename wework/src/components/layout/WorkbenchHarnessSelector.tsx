@@ -2,13 +2,14 @@ import { unqualifiedExecutionToolId } from '@wegent/chat-core/runtime-model-sele
 import { Bot, ChevronDown } from 'lucide-react'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
+import { getRuntimeProvider, type RuntimeProviderId } from '@/providers'
 import type { ConversationExecutionTool } from '@/features/workbench/runtimeModelSelection'
 
 interface WorkbenchHarnessSelectorProps {
   conversationToolLabel?: string
   conversationTools: ConversationExecutionTool[]
   selectedToolId?: string
-  canUseNativeClaude?: boolean
+  nativeFallbackRuntimes?: ReadonlySet<RuntimeProviderId>
   disallowEmptySelection?: boolean
   onConversationToolChange(tool: ConversationExecutionTool): void
   onOpenChange?(open: boolean): void
@@ -18,7 +19,7 @@ export function WorkbenchHarnessSelector({
   conversationToolLabel,
   conversationTools,
   selectedToolId,
-  canUseNativeClaude = false,
+  nativeFallbackRuntimes,
   disallowEmptySelection = false,
   onConversationToolChange,
   onOpenChange,
@@ -28,7 +29,7 @@ export function WorkbenchHarnessSelector({
   const tools = disallowEmptySelection
     ? conversationTools
     : conversationTools.filter(
-        tool => tool.preferredModel || (tool.id === 'claude_code' && canUseNativeClaude)
+        tool => tool.preferredModel || Boolean(nativeFallbackRuntimes?.has(tool.runtime))
       )
   const labels = new Map<string, number>()
   for (const tool of tools) labels.set(tool.label, (labels.get(tool.label) ?? 0) + 1)
@@ -61,10 +62,7 @@ export function WorkbenchHarnessSelector({
               checked: selectedToolId === tool.id,
               disabled: disallowEmptySelection && !tool.preferredModel,
               icon: Bot,
-              testId:
-                tool.id === 'codex' || tool.id === 'claude_code'
-                  ? `workbench-harness-option-${tool.id}`
-                  : `workbench-conversation-tool-${tool.id}`,
+              testId: getRuntimeProvider(tool.runtime).modelPolicy.toolOptionTestId(tool.id),
               onSelect: () => onConversationToolChange(tool),
             }))
           : [

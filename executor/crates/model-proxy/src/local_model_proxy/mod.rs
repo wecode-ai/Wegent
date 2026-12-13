@@ -58,7 +58,7 @@ pub use gateway_credentials::GatewayCredentials;
 pub use official_http::{official_http_route, OFFICIAL_HTTP_ROUTE};
 pub use request_policy::CodexRequestMode;
 pub use text_generation::{generate_text, TextGenerationError};
-pub use turn_listener::HarnessTurnListener;
+pub use turn_listener::{model_proxy_router, shared_model_proxy_url, HarnessTurnRoute};
 
 pub const API_KEY: &str = "wework-local-router";
 pub const ROUTE: &str = "/v1/codex-router/responses";
@@ -130,13 +130,6 @@ where
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
 }
 
-pub fn harness_messages_route<S>() -> MethodRouter<S>
-where
-    S: Clone + Send + Sync + 'static,
-{
-    post(handle_harness_messages).layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct LocalModelProxyUpstream {
     pub base_url: String,
@@ -182,7 +175,7 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
     let token = registry
-        .tokens_by_scope
+        .harness_tokens_by_scope
         .get(route_scope)
         .filter(|token| {
             registry.routes.get(*token).is_none_or(|route| {
@@ -194,13 +187,14 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .unwrap_or_else(|| {
             let token = generate_registration_token(&registry);
             registry
-                .tokens_by_scope
+                .harness_tokens_by_scope
                 .insert(route_scope.to_owned(), token.clone());
             token
         });
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: true,
             upstream,
             gateway_credentials: None,
             vision_sidecar: None,
@@ -241,12 +235,13 @@ struct ResponsesToolCapabilities {
 impl LocalModelProxyUpstream {
     pub fn resolved_request_url(&self) -> String {
         self.request_url.clone().unwrap_or_else(|| {
+            let base = self.base_url.trim_end_matches('/');
             let path = match self.api_format.as_str() {
                 "anthropic-messages" => "/messages",
                 "openai-chat-completions" => "/chat/completions",
                 _ => "/responses",
             };
-            format!("{}{path}", self.base_url.trim_end_matches('/'))
+            format!("{base}{path}")
         })
     }
 
@@ -346,18 +341,28 @@ pub fn upstream_from_model_config(
         .or_else(|| non_empty_string(model_config, "apiKey"))
         .or_else(|| non_empty_string(model_config, "auth_token"))
         .unwrap_or_default();
-    let mut default_headers = header_pairs(model_config.get("default_headers"));
-    if codex_request_mode == CodexRequestMode::Passthrough
-        && model_config["wework_model_kind"] == "cloud"
-    {
+    let cloud = model_config["wework_model_kind"] == "cloud";
+    let interface = model_config["wework_model_interface"]
+        .as_str()
+        .filter(|_| cloud);
+    let mut default_headers = header_pairs(model_config.get("default_headers"), cloud);
+    if let Some(interface) = interface {
+        default_headers.push(("X-Wegent-Model-Interface".to_owned(), interface.to_owned()));
+    }
+    if codex_request_mode == CodexRequestMode::Passthrough && cloud {
         default_headers.push(("X-Wegent-Request-Mode".to_owned(), "passthrough".to_owned()));
     }
+    let base_url = base_url.trim_end_matches('/').to_owned();
     Ok(Some(LocalModelProxyUpstream {
-        base_url: base_url.trim_end_matches('/').to_owned(),
         request_url: non_empty_string(model_config, "responses_url")
             .or_else(|| non_empty_string(model_config, "responsesUrl"))
             .or_else(|| non_empty_string(model_config, "request_url"))
-            .or_else(|| non_empty_string(model_config, "requestUrl")),
+            .or_else(|| non_empty_string(model_config, "requestUrl"))
+            .or_else(|| {
+                (interface.is_some() && base_url.ends_with("/api/runtime-work/llm-responses-proxy"))
+                    .then(|| format!("{base_url}/responses"))
+            }),
+        base_url,
         api_format,
         codex_request_mode,
         convert_custom_tools: non_empty_string(model_config, "tool_profile")
@@ -432,10 +437,11 @@ fn boolean_value(value: &Value, key: &str) -> Option<bool> {
     value.get(key).and_then(Value::as_bool)
 }
 
-fn header_pairs(value: Option<&Value>) -> Vec<(String, String)> {
+fn header_pairs(value: Option<&Value>, cloud: bool) -> Vec<(String, String)> {
     match value {
         Some(Value::Object(headers)) => headers
             .iter()
+            .filter(|(key, _)| !cloud || !key.eq_ignore_ascii_case("x-wegent-model-interface"))
             .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
             .collect(),
         _ => Vec::new(),
@@ -456,6 +462,7 @@ pub struct VisionSidecarUpstream {
 
 #[derive(Debug, Clone)]
 struct RegisteredUpstream {
+    harness: bool,
     text_only: bool,
     require_text_only: bool,
     upstream: LocalModelProxyUpstream,
@@ -481,6 +488,7 @@ struct ModelRequestRouting {
 struct LocalModelProxyRegistry {
     routes: HashMap<String, RegisteredUpstream>,
     tokens_by_scope: HashMap<String, String>,
+    harness_tokens_by_scope: HashMap<String, String>,
 }
 
 const REGISTRY_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -595,6 +603,7 @@ pub fn register_codex_route(
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: false,
             upstream,
             gateway_credentials,
             vision_sidecar,
@@ -821,8 +830,16 @@ pub fn unregister_harness(token: &str) {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
-    let removed = registry.routes.remove(token).is_some();
-    registry.tokens_by_scope.retain(|_, value| value != token);
+    let removed = registry
+        .routes
+        .get(token)
+        .is_some_and(|entry| entry.harness);
+    if removed {
+        registry.routes.remove(token);
+        registry
+            .harness_tokens_by_scope
+            .retain(|_, value| value != token);
+    }
     log_executor_event(
         "harness model proxy unregistered",
         &[
@@ -941,6 +958,7 @@ use handlers::bound_thread_token;
 use handlers::handle_bound_thread;
 #[cfg(test)]
 use handlers::handle_for_token;
+#[cfg(test)]
 use handlers::handle_harness_messages;
 pub(super) use handlers::handle_token_route;
 #[cfg(any(test, feature = "test-support"))]

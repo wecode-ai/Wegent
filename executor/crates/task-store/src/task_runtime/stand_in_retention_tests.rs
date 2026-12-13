@@ -135,7 +135,8 @@ fn maintenance_yields_to_an_existing_writer_without_schema_changes() {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    let error = LocalTaskStore::maintain_stand_in_history(&path).unwrap_err();
+    // Reach the first write even if scheduling consumes the production cleanup budget.
+    let error = LocalTaskStore::maintain_with_budget(&path, Duration::MAX).unwrap_err();
     assert!(
         matches!(error, TaskRuntimeError::Database(rusqlite::Error::SqliteFailure(code, _)) if code.code == rusqlite::ErrorCode::DatabaseBusy)
     );

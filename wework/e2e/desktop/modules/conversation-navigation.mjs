@@ -76,7 +76,11 @@ import {
   withTimeout,
 } from './shared.mjs'
 
-import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import {
+  captureVerificationScreenshot,
+  stopRuntimeResponse,
+  waitForWorkbenchDebugState,
+} from './workspace-flows.mjs'
 
 function activeTranscriptSelector() {
   return (
@@ -1564,10 +1568,7 @@ async function startPausedQueueCase({
 }
 
 async function pauseQueuedConversation(control) {
-  await control.command('click', '[data-testid="pause-response-button"]')
-  await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await stopRuntimeResponse(control)
   await control.command('waitFor', '[data-testid="resume-queue-button"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })

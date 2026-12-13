@@ -195,6 +195,7 @@ export function ModelSelector({
     activePowerPreset,
     modelSelectionMode,
     defaultModelSelected,
+    showFixedModelLabel,
     selectFixedMode,
     selectPresetMode,
   } = useModelPresetSelection(
@@ -844,6 +845,7 @@ export function ModelSelector({
                         reasoningLabel={selectedReasoningLabel}
                         preset={activePowerPreset}
                         presetSelected={defaultModelSelected}
+                        showFixedModelLabel={showFixedModelLabel}
                         resetAvailable={
                           hasRecommendedDefault &&
                           !defaultModelSelected &&

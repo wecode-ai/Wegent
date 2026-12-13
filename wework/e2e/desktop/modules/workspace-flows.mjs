@@ -753,6 +753,28 @@ async function waitForWorkbenchDebugState(
   throw new Error(`${message}: ${JSON.stringify(lastSnapshot)}`)
 }
 
+export async function stopRuntimeResponse(
+  control,
+  { button = '[data-testid="pause-response-button"]', timeoutMs = DEFAULT_STEP_TIMEOUT_MS } = {}
+) {
+  await control.command('clickWhenEnabled', button, { visible: true, timeoutMs })
+  await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', { timeoutMs })
+}
+
+export async function reopenRuntimeConversation(control, { taskId, row, timeoutMs }) {
+  await control.command('waitFor', row, { timeoutMs })
+  await control.command('clickWhenEnabled', row, { timeoutMs })
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.transcript?.loading === false,
+    `The restarted workbench did not restore conversation ${taskId}`,
+    timeoutMs
+  )
+}
+
 async function waitForStableSnapshot(control, predicate, message) {
   const startedAt = Date.now()
   let stableSince = null

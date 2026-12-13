@@ -62,6 +62,11 @@ pub async fn begin_execution() -> RwLockReadGuard<'static, ()> {
     ACTIVATION.begin_execution().await
 }
 
+/// Serialize the short manifest commit with activation from a blocking worker.
+pub(crate) fn maintenance_guard() -> RwLockReadGuard<'static, ()> {
+    ACTIVATION.lock.blocking_read()
+}
+
 pub fn try_begin_execution() -> Option<RwLockReadGuard<'static, ()>> {
     ACTIVATION.lock.try_read().ok()
 }
