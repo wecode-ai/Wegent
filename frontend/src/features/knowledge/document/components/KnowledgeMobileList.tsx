@@ -4,6 +4,7 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { KbDataItem } from './KnowledgeGroupListPage'
+import { getKbShareSourceText } from '@/features/knowledge/utils/share-source'
 import { getListedPermission } from '../navigation'
 import { KnowledgeBaseIcon } from './KnowledgeBaseIcon'
 import { KnowledgeOwnership } from './KnowledgeOwnership'
@@ -12,10 +13,12 @@ import { KnowledgeBaseLink } from './KnowledgeBaseLink'
 
 export function KnowledgeMobileList({
   items,
+  showFromInfo,
   onSelect,
   renderActions,
 }: {
   items: KbDataItem[]
+  showFromInfo: boolean
   onSelect: (kb: KbDataItem) => void
   renderActions: (kb: KbDataItem) => ReactNode
 }) {
@@ -51,6 +54,12 @@ export function KnowledgeMobileList({
                   <KnowledgeCreatorName kb={kb} />
                 </dd>
               </div>
+              {showFromInfo && 'group_type' in kb && (
+                <div className="flex min-w-0 basis-full gap-1">
+                  <dt className="shrink-0">{t('document.table.from')}</dt>
+                  <dd>{getKbShareSourceText(kb)}</dd>
+                </div>
+              )}
               {getListedPermission(kb) && (
                 <div>
                   <dt className="sr-only">{t('document.navigation.effectivePermission')}</dt>

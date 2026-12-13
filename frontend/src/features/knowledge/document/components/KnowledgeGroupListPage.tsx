@@ -332,7 +332,7 @@ export function KnowledgeGroupListPage({
   }
 
   // Determine whether to show the "from" column
-  const showFromColumn = !isPersonalMode && !isAllMode
+  const showFromColumn = groupId === 'shared' || (!isPersonalMode && !isAllMode)
 
   // Sorted personal KBs for personal mode
   const sortedCreatedByMe = useMemo(
@@ -829,6 +829,7 @@ export function KnowledgeGroupListPage({
         ) : mobile ? (
           <KnowledgeMobileList
             items={filteredKbs}
+            showFromInfo={showFromColumn}
             onSelect={onSelectKb}
             renderActions={kb => (
               <KnowledgeBaseActions
@@ -924,8 +925,8 @@ function KnowledgeBaseRow({
       {/* From column - shows who shared the KB */}
       {showFromInfo && (
         <TableCell className="px-4 py-2 text-text-secondary overflow-hidden">
-          <span className="truncate block">
-            {'group_type' in kb ? getKbShareSourceText(kb as KnowledgeBaseWithGroupInfo) : '--'}
+          <span className="block whitespace-normal [overflow-wrap:anywhere]">
+            {'group_type' in kb ? getKbShareSourceText(kb) : '--'}
           </span>
         </TableCell>
       )}

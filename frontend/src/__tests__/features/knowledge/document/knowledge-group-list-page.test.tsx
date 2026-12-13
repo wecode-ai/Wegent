@@ -950,31 +950,36 @@ it('keeps an unresolved ownership unknown instead of treating its share destinat
   expect(screen.queryByTestId('knowledge-organization-link-903')).not.toBeInTheDocument()
 })
 
-it('shows share person display names while preserving group source labels', () => {
-  const kb = {
-    ...createKnowledgeBase(951, 'Shared library', 'notebook'),
-    group_id: 'default',
-    group_name: 'Personal',
-    group_type: 'personal-shared' as const,
-    source_group: 'Source group',
-    shared_from: 'mail-prefix',
-    shared_from_sources: [
-      { source_type: 'entity' as const, name: 'Source group' },
-      { source_type: 'entity' as const, name: 'mail-prefix' },
-      { source_type: 'user' as const, user_id: 15, name: 'mail-prefix', display_name: ' 张羽 ' },
-    ],
+it.each([false, true])(
+  'shows share people and group sources in shared navigation (mobile=%s)',
+  mobile => {
+    const kb = {
+      ...createKnowledgeBase(951, 'Shared library', 'notebook'),
+      group_id: 'default',
+      group_name: 'Personal',
+      group_type: 'personal-shared' as const,
+      source_group: 'Source group',
+      shared_from: 'mail-prefix',
+      shared_from_sources: [
+        { source_type: 'entity' as const, name: 'Source group' },
+        { source_type: 'entity' as const, name: 'mail-prefix' },
+        { source_type: 'user' as const, user_id: 15, name: 'mail-prefix', display_name: ' 张羽 ' },
+      ],
+    }
+    render(
+      <KnowledgeGroupListPage
+        isAllMode
+        mobile={mobile}
+        groupId="shared"
+        groupName="Shared"
+        knowledgeBases={[]}
+        knowledgeBasesWithGroupInfo={[kb]}
+        isLoading={false}
+        onSelectKb={jest.fn()}
+      />
+    )
+    const row = screen.getByTestId('kb-row-951')
+    expect(row).toHaveTextContent('Source group, mail-prefix, 张羽')
+    expect(row).not.toHaveTextContent('张羽, 张羽')
   }
-  render(
-    <KnowledgeGroupListPage
-      groupId="group-recipient"
-      groupName="Recipient"
-      knowledgeBases={[]}
-      knowledgeBasesWithGroupInfo={[kb]}
-      isLoading={false}
-      onSelectKb={jest.fn()}
-    />
-  )
-  const row = screen.getByTestId('kb-row-951')
-  expect(row).toHaveTextContent('Source group, mail-prefix, 张羽')
-  expect(row).not.toHaveTextContent('张羽, 张羽')
-})
+)
