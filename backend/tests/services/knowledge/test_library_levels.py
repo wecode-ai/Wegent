@@ -7,6 +7,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Connection, ExecutionContext
 from sqlalchemy.orm import Session
 
+from app.api.endpoints.admin.users import delete_user
 from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember, ResourceRole
 from app.schemas.knowledge import KnowledgeBaseCreate
@@ -46,6 +47,34 @@ def test_personal_level_follows_grants_and_revocation(test_db: Session) -> None:
     assert listed()["knowledge_level"] == "personal"
 
 
+@pytest.mark.asyncio
+async def test_personal_level_returns_after_last_recipient_is_deleted(
+    test_db: Session,
+) -> None:
+    admin = _create_user(test_db, "deletion-admin", role="admin")
+    owner = _create_user(test_db, "library-owner")
+    first = _create_user(test_db, "first-recipient")
+    last = _create_user(test_db, "last-recipient")
+    kb_id = KnowledgeService.create_knowledge_base(
+        test_db, owner.id, KnowledgeBaseCreate(name="recipient-deletion")
+    )
+    for recipient in (first, last):
+        _add_kb_member(test_db, kb_id, recipient, ResourceRole.Reporter, owner.id)
+
+    def level() -> str | None:
+        grouped = KnowledgeService.get_all_knowledge_bases_grouped(test_db, owner.id)
+        [library] = grouped.personal.created_by_me
+        assert library.id == kb_id
+        assert library.namespace == "default"
+        return library.knowledge_level
+
+    assert level() == "organization"
+    await delete_user(user_id=first.id, db=test_db, current_user=admin)
+    assert level() == "organization"
+    await delete_user(user_id=last.id, db=test_db, current_user=admin)
+    assert level() == "personal"
+
+
 @pytest.mark.parametrize(
     ("status", "recipient_type", "role", "level"),
     [
@@ -69,6 +98,11 @@ def test_personal_level_counts_only_current_external_grants(
     from app.services.knowledge.classification import effective_read_shares
 
     owner = _create_user(test_db, "grant-owner")
+    recipient_id = "999"  # Missing namespace
+    if recipient_type == "user":
+        recipient_id = str(_create_user(test_db, "grant-recipient").id)
+    elif recipient_type == "self":
+        recipient_id = str(owner.id)
     kb_id = KnowledgeService.create_knowledge_base(
         test_db,
         owner.id,
@@ -81,7 +115,7 @@ def test_personal_level_counts_only_current_external_grants(
             resource_type="KnowledgeBase",
             resource_id=kb_id,
             entity_type="user" if recipient_type == "self" else recipient_type,
-            entity_id=str(owner.id) if recipient_type == "self" else "999",
+            entity_id=recipient_id,
             role=role,
             status=status,
         )
@@ -95,7 +129,8 @@ def test_personal_level_counts_only_current_external_grants(
     assert effective_read_shares(test_db, [kb_id])[kb_id] is (level == "organization")
 
 
-def test_deleted_and_inactive_recipients_do_not_keep_a_library_shared(
+@pytest.mark.asyncio
+async def test_deleted_and_inactive_recipients_do_not_keep_a_library_shared(
     test_db: Session,
 ) -> None:
     owner = _create_user(test_db, "sharing-owner")
@@ -129,6 +164,11 @@ def test_deleted_and_inactive_recipients_do_not_keep_a_library_shared(
     assert level() == "personal"
     team.is_active = True
     test_db.commit()
+    assert level() == "organization"
+    admin = _create_user(test_db, "team-deletion-admin", role="admin")
+    recipient = _create_user(test_db, "team-share-recipient")
+    _add_kb_member(test_db, kb_id, recipient, ResourceRole.Reporter, owner.id)
+    await delete_user(user_id=recipient.id, db=test_db, current_user=admin)
     assert level() == "organization"
     delete_group(test_db, team.name, owner.id)
     assert level() == "personal"

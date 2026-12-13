@@ -14,6 +14,7 @@ from app.models.resource_member import (
     KNOWLEDGE_BASE_RESOURCE_TYPE_VALUES,
     ResourceMember,
 )
+from app.models.user import User
 from app.schemas.base_role import BaseRole
 from app.services.external_entity_resolver import get_all_entity_types
 from shared.telemetry.decorators import trace_sync
@@ -23,20 +24,30 @@ logger = logging.getLogger(__name__)
 
 def _share_roles(db: Session, ids: list[int]) -> dict[int, set[tuple[str, str]]]:
     """Collapse relationships to role/entity classes, rather than share lists."""
-    owner_identity: ColumnElement[str] = cast(Kind.user_id, String)
-    recipient_identity: ColumnElement[str] = cast(Namespace.id, String)
+    user_identity: ColumnElement[str] = cast(User.id, String)
+    namespace_identity: ColumnElement[str] = cast(Namespace.id, String)
     if db.get_bind().dialect.name == "mysql":
         # A numeric-to-text cast inherits the connection collation, which can
         # differ from the historical resource_members table collation.
-        owner_identity = owner_identity.collate("utf8mb4_bin")
-        recipient_identity = recipient_identity.collate("utf8mb4_bin")
+        user_identity = user_identity.collate("utf8mb4_bin")
+        namespace_identity = namespace_identity.collate("utf8mb4_bin")
     # Match the recipient by primary key, without expanding team membership.
-    active_recipient = (
+    recipient_id = cast(ResourceMember.entity_id, Integer)
+    existing_user = (
+        db.query(User.id)
+        .filter(
+            User.id == recipient_id,
+            user_identity == ResourceMember.entity_id,
+            User.id != Kind.user_id,
+        )
+        .exists()
+    )
+    active_namespace = (
         db.query(Namespace.id)
         .filter(
-            Namespace.id == cast(ResourceMember.entity_id, Integer),
+            Namespace.id == recipient_id,
             # Numeric casts alone also accept malformed IDs such as "12abc".
-            recipient_identity == ResourceMember.entity_id,
+            namespace_identity == ResourceMember.entity_id,
             Namespace.is_active.is_(True),
         )
         .exists()
@@ -51,11 +62,8 @@ def _share_roles(db: Session, ids: list[int]) -> dict[int, set[tuple[str, str]]]
             ResourceMember.resource_type.in_(KNOWLEDGE_BASE_RESOURCE_TYPE_VALUES),
             ResourceMember.status.in_(APPROVED_MEMBER_STATUS_VALUES),
             ResourceMember.entity_id != "",
-            or_(ResourceMember.entity_type != "namespace", active_recipient),
-            ~(
-                (ResourceMember.entity_type == "user")
-                & (ResourceMember.entity_id == owner_identity)
-            ),
+            or_(ResourceMember.entity_type != "namespace", active_namespace),
+            or_(ResourceMember.entity_type != "user", existing_user),
         )
         .distinct()
         .all()
