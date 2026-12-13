@@ -276,17 +276,17 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/icycrystal4">
-                    <img src="https://avatars.githubusercontent.com/u/946207?v=4" width="80;" alt="icycrystal4"/>
-                    <br />
-                    <sub><b>Icycrystal4</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/sdadunderscoresdad">
                     <img src="https://avatars.githubusercontent.com/u/130071748?v=4" width="80;" alt="sdadunderscoresdad"/>
                     <br />
                     <sub><b>+7</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/icycrystal4">
+                    <img src="https://avatars.githubusercontent.com/u/946207?v=4" width="80;" alt="icycrystal4"/>
+                    <br />
+                    <sub><b>Icycrystal4</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -392,6 +392,13 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/WangZhuo2015">
+                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
+                    <br />
+                    <sub><b>wang zhuo</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/DavidLeeUX">
                     <img src="https://avatars.githubusercontent.com/u/16267902?v=4" width="80;" alt="DavidLeeUX"/>
                     <br />
@@ -410,13 +417,6 @@ pnpm --filter wework dev:mac
                     <img src="https://avatars.githubusercontent.com/u/5766215?v=4" width="80;" alt="jnhu76"/>
                     <br />
                     <sub><b>Jm.hu</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/WangZhuo2015">
-                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
-                    <br />
-                    <sub><b>wang zhuo</b></sub>
                 </a>
             </td>
 		</tr>
@@ -522,105 +522,26 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/wuding129">
-                    <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
-                    <br />
-                    <sub><b>Wu</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/code-wangdi">
                     <img src="https://avatars.githubusercontent.com/u/11024395?v=4" width="80;" alt="code-wangdi"/>
                     <br />
                     <sub><b>Code-wangdi</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
-                <a href="https://github.com/emreyoleridev">
-                    <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>
+                <a href="https://github.com/wuding129">
+                    <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
                     <br />
-                    <sub><b>Emre Yoleri</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/DeadLion">
-                    <img src="https://avatars.githubusercontent.com/u/2594907?v=4" width="80;" alt="DeadLion"/>
-                    <br />
-                    <sub><b>Jasper Zhong</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/rayzhang0603">
-                    <img src="https://avatars.githubusercontent.com/u/2917437?v=4" width="80;" alt="rayzhang0603"/>
-                    <br />
-                    <sub><b>Ray</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/RichardoMrMu">
-                    <img src="https://avatars.githubusercontent.com/u/44485717?v=4" width="80;" alt="RichardoMrMu"/>
-                    <br />
-                    <sub><b>RichardoMu</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/Ged0">
-                    <img src="https://avatars.githubusercontent.com/u/4569451?v=4" width="80;" alt="Ged0"/>
-                    <br />
-                    <sub><b>_</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/pcbeingused33">
-                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
-                    <br />
-                    <sub><b>Alex Castillo González</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/andrewzq777">
-                    <img src="https://avatars.githubusercontent.com/u/223815624?v=4" width="80;" alt="andrewzq777"/>
-                    <br />
-                    <sub><b>Andrewzq777</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/ch15084">
-                    <img src="https://avatars.githubusercontent.com/u/2509224?v=4" width="80;" alt="ch15084"/>
-                    <br />
-                    <sub><b>Ch15084</b></sub>
+                    <sub><b>Wu</b></sub>
                 </a>
             </td>
 		</tr>
 		<tr>
             <td align="center">
-                <a href="https://github.com/gdouyang">
-                    <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
+                <a href="https://github.com/wxcfox">
+                    <img src="https://avatars.githubusercontent.com/u/33141411?v=4" width="80;" alt="wxcfox"/>
                     <br />
-                    <sub><b>Gdouyang</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/graindt">
-                    <img src="https://avatars.githubusercontent.com/u/3962041?v=4" width="80;" alt="graindt"/>
-                    <br />
-                    <sub><b>Graindt</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/haohaitao">
-                    <img src="https://avatars.githubusercontent.com/u/26541344?v=4" width="80;" alt="haohaitao"/>
-                    <br />
-                    <sub><b>haohaitao</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/qingchengliu">
-                    <img src="https://avatars.githubusercontent.com/u/20255838?v=4" width="80;" alt="qingchengliu"/>
-                    <br />
-                    <sub><b>Qingcheng</b></sub>
+                    <sub><b>Wxcfox</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -631,10 +552,103 @@ pnpm --filter wework dev:mac
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/wxcfox">
-                    <img src="https://avatars.githubusercontent.com/u/33141411?v=4" width="80;" alt="wxcfox"/>
+                <a href="https://github.com/qingchengliu">
+                    <img src="https://avatars.githubusercontent.com/u/20255838?v=4" width="80;" alt="qingchengliu"/>
                     <br />
-                    <sub><b>Wxcfox</b></sub>
+                    <sub><b>Qingcheng</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/haohaitao">
+                    <img src="https://avatars.githubusercontent.com/u/26541344?v=4" width="80;" alt="haohaitao"/>
+                    <br />
+                    <sub><b>haohaitao</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/graindt">
+                    <img src="https://avatars.githubusercontent.com/u/3962041?v=4" width="80;" alt="graindt"/>
+                    <br />
+                    <sub><b>Graindt</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/gdouyang">
+                    <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
+                    <br />
+                    <sub><b>Gdouyang</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/ch15084">
+                    <img src="https://avatars.githubusercontent.com/u/2509224?v=4" width="80;" alt="ch15084"/>
+                    <br />
+                    <sub><b>Ch15084</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/andrewzq777">
+                    <img src="https://avatars.githubusercontent.com/u/223815624?v=4" width="80;" alt="andrewzq777"/>
+                    <br />
+                    <sub><b>Andrewzq777</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
+                <a href="https://github.com/pcbeingused33">
+                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
+                    <br />
+                    <sub><b>Alex Castillo González</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/Ged0">
+                    <img src="https://avatars.githubusercontent.com/u/4569451?v=4" width="80;" alt="Ged0"/>
+                    <br />
+                    <sub><b>_</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/Xeltic69">
+                    <img src="https://avatars.githubusercontent.com/u/113298145?v=4" width="80;" alt="Xeltic69"/>
+                    <br />
+                    <sub><b>Xeltic69</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/RichardoMrMu">
+                    <img src="https://avatars.githubusercontent.com/u/44485717?v=4" width="80;" alt="RichardoMrMu"/>
+                    <br />
+                    <sub><b>RichardoMu</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/rayzhang0603">
+                    <img src="https://avatars.githubusercontent.com/u/2917437?v=4" width="80;" alt="rayzhang0603"/>
+                    <br />
+                    <sub><b>Ray</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/octo-patch">
+                    <img src="https://avatars.githubusercontent.com/u/266937838?v=4" width="80;" alt="octo-patch"/>
+                    <br />
+                    <sub><b>Octopus</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/DeadLion">
+                    <img src="https://avatars.githubusercontent.com/u/2594907?v=4" width="80;" alt="DeadLion"/>
+                    <br />
+                    <sub><b>Jasper Zhong</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/emreyoleridev">
+                    <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>
+                    <br />
+                    <sub><b>Emre Yoleri</b></sub>
                 </a>
             </td>
 		</tr>
