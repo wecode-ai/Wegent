@@ -54,6 +54,7 @@ struct InstalledSelection {
     release_id: Option<i64>,
     enabled: Option<bool>,
     requires_release_confirmation: bool,
+    builtin_cloud: bool,
 }
 
 fn is_featured_rank(value: i64) -> bool {
@@ -182,7 +183,12 @@ fn installed_selection(row: &InstalledKindRow) -> Option<(i64, InstalledSelectio
             enabled: spec.enabled,
             requires_release_confirmation: spec
                 .source_payload
+                .as_ref()
                 .is_some_and(|payload| !payload["confirmedRelease"].is_null()),
+            builtin_cloud: spec
+                .source_payload
+                .as_ref()
+                .is_some_and(|payload| payload["builtinCloud"] == true),
         },
     ))
 }
@@ -329,6 +335,9 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
         installed_plugin_id: installed
             .filter(|installed| installed.is_active)
             .map(|installed| installed.kind_id),
+        builtin_cloud: installed
+            .is_some_and(|installed| installed.is_active && installed.builtin_cloud)
+            .then_some(true),
         enabled: if installed_for_device {
             installed
                 .and_then(|installed| installed.enabled)
@@ -393,13 +402,13 @@ where
         .collect();
     let mut snapshot = DeviceIdentitySnapshot::load(mysql, identities).await?;
     let canonical_id = snapshot.resolve(user_id, device_id);
-    Ok(
-        coalesce_plugin_device_rows_resolved(rows, |owner, id| snapshot.resolve(owner, id))
-            .into_iter()
-            .filter(|((_, canonical), _)| *canonical == canonical_id)
-            .map(|((installed_id, _), row)| (installed_id, row))
-            .collect(),
-    )
+    Ok(coalesce_plugin_device_rows_resolved(rows, |owner, id| {
+        snapshot.resolve_persisted(owner, id)
+    })
+    .into_iter()
+    .filter(|((_, canonical), _)| *canonical == canonical_id)
+    .map(|((installed_id, _), row)| (installed_id, row))
+    .collect())
 }
 
 /// Build the marketplace listing response for one request.
@@ -830,6 +839,7 @@ mod tests {
                 release_id: Some(6),
                 enabled: Some(true),
                 requires_release_confirmation: true,
+                builtin_cloud: false,
             });
             let item = marketplace_item(MarketplaceItemInput {
                 plugin: &plugin,
@@ -870,6 +880,7 @@ mod tests {
                     release_id: Some(7),
                     enabled: Some(true),
                     requires_release_confirmation: false,
+                    builtin_cloud: state == "pending",
                 });
                 let row = DeviceInstallationRow {
                     id: 1,
@@ -902,6 +913,11 @@ mod tests {
                     active.filter(|active| *active).map(|_| 2)
                 );
                 let json = serde_json::to_value(&item).unwrap();
+                assert_eq!(
+                    json.get("builtinCloud"),
+                    (active == Some(true) && state == "pending")
+                        .then_some(&serde_json::json!(true))
+                );
                 if active == Some(true) {
                     assert_eq!(json["currentDeviceInstallation"]["state"], state);
                 } else {

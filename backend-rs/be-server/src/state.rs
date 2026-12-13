@@ -17,6 +17,8 @@ use std::sync::Arc;
 
 /// Application-wide state retained for the process lifetime.
 pub struct AppState {
+    /// Startup-owned, account-coalesced cold-history follow-up admission.
+    pub builtin_history: wegent_plugin_runtime::BuiltinHistoryQueue,
     /// Weak access for response streams that outlive their request borrow.
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.
@@ -173,6 +175,7 @@ impl AppState {
 
     pub(crate) fn plugin_runtime_state(&self) -> wegent_plugin_runtime::PluginState {
         wegent_plugin_runtime::PluginState {
+            builtin_history: self.builtin_history.clone(),
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
             auth: self.auth.clone(),

@@ -391,3 +391,4 @@ async def test_runtime_route_resolver_returns_stable_failures(
         )
 
     assert exc_info.value.code == expected_code
+    assert exc_info.value.device_type == (identity.device_type if identity else None)

@@ -48,6 +48,9 @@ struct RegisterAck<'a> {
     success: bool,
     device_id: &'a str,
     device_route_id: &'a str,
+    device_type: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_record_id: Option<i64>,
 }
 
 /// The source's business rejection ACK (`{"error": str}`).
@@ -186,6 +189,7 @@ async fn register_session(
     let runtime_transfer_port = payload.effective_transfer_port();
 
     let mut is_cloud_device = false;
+    let mut device_record_id = None;
     let mut route_id = payload.device_id.clone();
     let mut logical_device_id = None;
     let mut persisted_display_name = None;
@@ -201,6 +205,7 @@ async fn register_session(
     .await
     {
         Ok(Some(row)) => {
+            device_record_id = Some(row.id);
             is_cloud_device = true;
             if payload.device_type != DeviceType::Cloud {
                 tracing::warn!(
@@ -255,6 +260,7 @@ async fn register_session(
             .await
             {
                 Ok(row) => {
+                    device_record_id = Some(row.id);
                     // `upsert_device_crd` refreshes the committed row; the
                     // caller reads the fresh `displayName` (or name) and
                     // derives the route from it.
@@ -343,6 +349,8 @@ async fn register_session(
         // so the Runtime can address this exact installation even when
         // historical records share its name.
         device_route_id: &route_id,
+        device_type: payload.device_type.value(),
+        device_record_id,
     })
     .expect("a registration acknowledgement serializes");
     // Source `_schedule_background_task` runs the capability sync and then the

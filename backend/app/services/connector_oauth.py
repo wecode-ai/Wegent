@@ -13,6 +13,7 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -21,17 +22,17 @@ from fastapi import HTTPException, status
 from jose import JWTError, jwt
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.cache import cache_manager
 from app.core.config import settings
-from app.core.distributed_lock import distributed_lock
 from app.models.kind import Kind
 from app.models.user import User
 from app.schemas.connector import (
     ConnectorOAuthSessionCreateResponse,
     ConnectorOAuthSessionPollResponse,
 )
+from app.services import connector_oauth_registrations as registrations
+from app.services import connector_refresh_lease as refresh_lease
 from app.services.connector_apps import (
     CONNECTOR_APP_KIND,
     CONNECTOR_APP_NAMESPACE,
@@ -46,7 +47,6 @@ from app.services.connector_connections import (
     connector_connection_service,
 )
 from app.services.connector_oauth_discovery import discover_connector_oauth
-from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
 
 GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
 GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
@@ -68,9 +68,75 @@ class _RejectedRefresh(ValueError):
     """The provider explicitly rejected the stored refresh grant."""
 
 
+class _UncertainRefresh(RuntimeError):
+    """The provider may have rotated the grant before the exchange failed."""
+
+
+class _RefreshAppDisabled(RuntimeError):
+    """The grant was renewed, but the disabled app must not use it."""
+
+
 def _refresh_rejection_code(payload: object) -> str | None:
     code = payload.get("error") if isinstance(payload, dict) else None
     return code if isinstance(code, str) and code in REJECTED_REFRESH_ERRORS else None
+
+
+async def _dynamic_token_response(
+    client: httpx.AsyncClient, slug: str, endpoint: str, data: dict[str, str]
+) -> httpx.Response:
+    request = client.build_request(
+        "POST",
+        endpoint,
+        headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+        data=data,
+    )
+    for hop in range(4):
+        try:
+            response = await client.send(request, stream=True, follow_redirects=False)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            if hop:
+                # The provider already received the original POST.
+                raise _UncertainRefresh() from None
+            raise
+        try:
+            redirected = response.next_request
+            if (
+                hop < 3
+                and response.status_code in (307, 308)
+                and redirected is not None
+                and redirected.method == "POST"
+                and not redirected.url.userinfo
+                and (redirected.url.scheme, redirected.url.host, redirected.url.port)
+                == (request.url.scheme, request.url.host, request.url.port)
+            ):
+                request = redirected
+                continue
+            if response.is_redirect or response.is_server_error:
+                response.raise_for_status()
+            # Avoid expanding a compressed block before the body limit can be checked.
+            if (
+                response.headers.get("content-encoding", "identity").strip().lower()
+                != "identity"
+            ):
+                raise _UncertainRefresh("Unexpected encoding on token response")
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                if len(body) + len(chunk) > 64 * 1024:
+                    raise _UncertainRefresh("Token response exceeded 64 KiB")
+                body.extend(chunk)
+            headers = response.headers
+            return httpx.Response(
+                response.status_code,
+                headers=headers,
+                content=bytes(body),
+                request=request,
+            )
+        except (_UncertainRefresh, httpx.RequestError):
+            _report_refresh_response_failure(slug, response, None)
+            raise
+        finally:
+            await response.aclose()
+    raise AssertionError("Token redirect limit was not enforced")
 
 
 def _report_refresh_response_failure(
@@ -164,6 +230,21 @@ class ConnectorOAuthService:
     """Create and complete OAuth sessions without exposing provider tokens."""
 
     @staticmethod
+    def has_usable_grant(
+        db: Session, app: ConnectorApp, connection: ConnectorConnection
+    ) -> bool:
+        """Whether the grant can be used or renewed with its bound client."""
+        if not connector_connection_service.is_usable(connection):
+            return False
+        if app.slug == "github":
+            return True
+        registration_id = connection.oauth_registration_id
+        return (
+            registration_id is not None
+            and registrations.bound_client(db, app, registration_id) is not None
+        )
+
+    @staticmethod
     async def create_session(
         db: Session,
         *,
@@ -191,7 +272,7 @@ class ConnectorOAuthService:
             if (
                 connection
                 and connection.row.is_active
-                and connector_connection_service.is_usable(connection)
+                and ConnectorOAuthService.has_usable_grant(db, app, connection)
             ):
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
@@ -277,8 +358,17 @@ class ConnectorOAuthService:
         external_disconnect_id: str | None = None,
         wework_desktop: bool = False,
     ) -> ConnectorOAuthSessionCreateResponse:
+        connection = connector_connection_service.get(
+            db, slug=app.slug, user_id=user_id, include_inactive=True
+        )
+        preferred = connection.oauth_registration_id if connection else None
+        disconnect_id = connection.oauth_disconnect_id if connection else ""
+        db.rollback()
         metadata = await discover_connector_oauth(app.mcp_url)
-        client = await ConnectorOAuthService._dynamic_client(db, app, metadata)
+        client = await registrations.dynamic_client(
+            db, app, metadata, preferred=preferred
+        )
+        db.rollback()
         now = int(time.time())
         ttl = settings.CONNECTOR_OAUTH_SESSION_TTL_SECONDS
         session_id = str(uuid.uuid4())
@@ -309,12 +399,17 @@ class ConnectorOAuthService:
             "oauth": "dynamic",
             "wework_desktop": wework_desktop,
             "external": external_disconnect_id is not None,
-            "oauth_disconnect_id": external_disconnect_id,
+            "oauth_disconnect_id": (
+                external_disconnect_id
+                if external_disconnect_id is not None
+                else disconnect_id
+            ),
             "resource": app.mcp_url,
             "authorization_endpoint": metadata["authorization_endpoint"],
             "token_endpoint": metadata["token_endpoint"],
-            "redirect_uri": settings.CONNECTOR_OAUTH_REDIRECT_URI,
+            "redirect_uri": client["redirect_uri"],
             "client_id": client["client_id"],
+            "oauth_registration_id": client["registration_id"],
             "expires_at": now + ttl,
         }
         if not await cache_manager.set(
@@ -329,8 +424,8 @@ class ConnectorOAuthService:
             {
                 "response_type": "code",
                 "client_id": client["client_id"],
-                "redirect_uri": settings.CONNECTOR_OAUTH_REDIRECT_URI,
-                "scope": app.oauth_scope or metadata.get("scope") or "",
+                "redirect_uri": client["redirect_uri"],
+                "scope": client.get("oauth_scope") or metadata.get("scope") or "",
                 "resource": app.mcp_url,
                 "state": state,
                 "code_challenge": _pkce_challenge(verifier),
@@ -372,11 +467,18 @@ class ConnectorOAuthService:
                 status="failed",
                 error=str(session.get("error") or "Connector authorization failed"),
             )
-        connection = connector_connection_service.get(
-            db,
-            slug=str(session["slug"]),
-            user_id=user_id,
-        )
+        slug = str(session["slug"])
+        if session.get("oauth") == "dynamic":
+            app = ConnectorAppService.get_app_by_slug(db, slug, refresh_snapshot=True)
+            connection = (
+                registrations.current_grant(db, app, user_id)
+                if app is not None and app.id == session["app_id"]
+                else None
+            )
+        else:
+            connection = connector_connection_service.get(
+                db, slug=slug, user_id=user_id
+            )
         return ConnectorOAuthSessionPollResponse(
             status="success",
             connection=connector_connection_service.response(connection),
@@ -418,6 +520,11 @@ class ConnectorOAuthService:
             return "declined"
         try:
             if str(session.get("oauth")) == "dynamic":
+                if session.get("oauth_registration_id") is None:
+                    raise HTTPException(
+                        status.HTTP_409_CONFLICT,
+                        "Connector authorization must be restarted",
+                    )
                 token_payload = await ConnectorOAuthService._exchange_dynamic_code(
                     session=session, code=code
                 )
@@ -443,7 +550,7 @@ class ConnectorOAuthService:
                 if expires_in
                 else None
             )
-            ConnectorOAuthService._lock_callback_app(db, session)
+            app = ConnectorOAuthService._lock_callback_app(db, session)
             saved = connector_connection_service.save_oauth_connection(
                 db,
                 slug=str(session["slug"]),
@@ -454,13 +561,21 @@ class ConnectorOAuthService:
                 granted_scopes=scopes,
                 external_account_name=account_name,
                 expires_at=expires_at,
-                expected_oauth_disconnect_id=(
-                    session.get("oauth_disconnect_id", "")
+                oauth_registration_id=session.get("oauth_registration_id"),
+                expected_oauth_disconnect_id=session.get("oauth_disconnect_id"),
+                preserve_usable_connection=(
+                    partial(ConnectorOAuthService.has_usable_grant, db, app)
                     if session.get("external") is True
                     else None
                 ),
             )
             if saved is not None and str(session.get("oauth")) == "dynamic":
+                logger.info(
+                    "connector OAuth grant saved connector=%s connection_id=%s registration_id=%s",
+                    saved.slug,
+                    saved.row.id,
+                    saved.oauth_registration_id,
+                )
                 await ConnectorOAuthService._cache_authorized_tools(db, session)
         except ConnectorAuthorizationSuperseded as exc:
             db.rollback()
@@ -496,7 +611,7 @@ class ConnectorOAuthService:
         return "success"
 
     @staticmethod
-    def _lock_callback_app(db: Session, session: dict) -> None:
+    def _lock_callback_app(db: Session, session: dict) -> ConnectorApp:
         """Consent for a removed/reconfigured app must not create a connection."""
         row = (
             db.query(Kind)
@@ -516,9 +631,7 @@ class ConnectorOAuthService:
         if row is None or user is None or not user.is_active:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         app = ConnectorAppService._row_to_app(row)
-        if not app.enabled or (
-            app.visibility != "all" and user.role not in app.allowed_roles
-        ):
+        if not ConnectorAppService.is_visible_to_user(app, user):
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Connector app not found")
         if app.auth_type != "oauth2" or (
             session.get("oauth") == "dynamic" and app.mcp_url != session["resource"]
@@ -526,6 +639,24 @@ class ConnectorOAuthService:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, "Connector app changed during authorization"
             )
+        if session.get("oauth") == "dynamic":
+            registration_id = session.get("oauth_registration_id")
+            client = (
+                registrations.bound_client(db, app, registration_id)
+                if registration_id is not None
+                else None
+            )
+            if (
+                not client
+                or client.get("client_id") != session.get("client_id")
+                or client.get("redirect_uri") != session.get("redirect_uri")
+                or client.get("token_endpoint") != session.get("token_endpoint")
+                or client.get("oauth_scope") != app.oauth_scope
+            ):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, "Connector OAuth registration changed"
+                )
+        return app
 
     @staticmethod
     async def _cache_authorized_tools(db: Session, session: dict) -> None:
@@ -577,6 +708,75 @@ class ConnectorOAuthService:
         db: Session,
         connection: ConnectorConnection,
     ) -> ConnectorConnection | None:
+        if connection.slug == "github":
+            return await ConnectorOAuthService._exchange_refresh(db, connection)
+        if not connection.can_refresh:
+            return None
+        app = ConnectorAppService.get_app_by_slug(
+            db, connection.slug, refresh_snapshot=True
+        )
+        client = (
+            registrations.bound_client(db, app, connection.oauth_registration_id)
+            if app is not None and connection.oauth_registration_id is not None
+            else None
+        )
+        if app is None or client is None:
+            return None
+        connection_id = connection.row.id
+        outcome, owner = refresh_lease.claim(
+            db, connection_id, connection.refresh_token_encrypted
+        )
+        if outcome == "expired":
+            return None
+        if owner is None:
+            for delay in (0.15, 0.3, 0.55):
+                await asyncio.sleep(delay)
+                current = registrations.current_grant(db, app, connection.user_id)
+                db.rollback()
+                if current is None:
+                    return None
+                if connector_connection_service.response(current).status == "connected":
+                    return current
+                if not current.refresh_token_encrypted:
+                    return None
+            return None
+        try:
+            result = await asyncio.wait_for(
+                ConnectorOAuthService._exchange_refresh(db, connection, client, app),
+                timeout=30,
+            )
+        except _RefreshAppDisabled:
+            db.rollback()
+            return None
+        except (asyncio.TimeoutError, _UncertainRefresh):
+            db.rollback()
+            logger.warning(
+                "connector refresh outcome unknown connector=%s connection_id=%s",
+                connection.slug,
+                connection_id,
+            )
+            return None
+        except (Exception, asyncio.CancelledError):
+            # A cancelled exchange or failed local write may have consumed the
+            # token. Retain the lease for the next attempt to mark it expired.
+            db.rollback()
+            raise
+        # Saving a replacement grant drops the lease in the same write.
+        if result is not None and (
+            (result.row.json or {}).get("spec", {}).get("oauthRefreshOwner") != owner
+        ):
+            db.rollback()
+        else:
+            refresh_lease.release(db, connection_id, owner)
+        return result
+
+    @staticmethod
+    async def _exchange_refresh(
+        db: Session,
+        connection: ConnectorConnection,
+        dynamic_client: dict | None = None,
+        dynamic_app: ConnectorApp | None = None,
+    ) -> ConnectorConnection | None:
         refresh_token = connection.refresh_token()
         if not refresh_token:
             return None
@@ -584,6 +784,7 @@ class ConnectorOAuthService:
         # Two refreshes, a re-authorization or a disconnect can race the token
         # endpoint call; the older result must never overwrite the newer state.
         grant = connection.refresh_token_encrypted or ""
+        registration_id = dynamic_client["registration_id"] if dynamic_client else None
         try:
             if connection.slug == "github":
                 _require_github_config()
@@ -595,44 +796,73 @@ class ConnectorOAuthService:
                     "refresh_token": refresh_token,
                 }
             else:
-                app = ConnectorAppService.get_app_by_slug(db, connection.slug)
-                if not app:
+                if dynamic_client is None:
                     return None
-                client = ConnectorOAuthService._stored_dynamic_client(app)
-                if not client:
-                    return None
-                token_endpoint = str(client["token_endpoint"])
+                token_endpoint = str(dynamic_client["token_endpoint"])
                 data = {
-                    "client_id": str(client["client_id"]),
+                    "client_id": str(dynamic_client["client_id"]),
                     "grant_type": "refresh_token",
                     "refresh_token": refresh_token,
                 }
-                resource = str(client.get("resource") or "")
+                resource = str(dynamic_client.get("resource") or "")
                 if resource:
                     data["resource"] = resource
             async with create_connector_http_client(
-                timeout=httpx.Timeout(DISCOVERY_TIMEOUT_SECONDS)
+                timeout=httpx.Timeout(DISCOVERY_TIMEOUT_SECONDS),
+                follow_redirects=connection.slug == "github",
             ) as client:
-                response = await client.post(
-                    token_endpoint,
-                    headers={"Accept": "application/json"},
-                    data=data,
-                )
+                if registration_id:
+                    response = await _dynamic_token_response(
+                        client, connection.slug, token_endpoint, data
+                    )
+                else:
+                    response = await client.post(
+                        token_endpoint,
+                        headers={"Accept": "application/json"},
+                        data=data,
+                    )
                 response.raise_for_status()
                 try:
                     payload = response.json()
                 except ValueError:
                     _report_refresh_response_failure(connection.slug, response, None)
+                    if registration_id:
+                        raise _UncertainRefresh() from None
                     raise
+            if (
+                registration_id
+                and isinstance(payload, dict)
+                and payload.get("refresh_token") is not None
+                and payload.get("error") is not None
+            ):
+                _report_refresh_response_failure(connection.slug, response, None)
+                raise _UncertainRefresh()
             if code := _refresh_rejection_code(payload):
                 _report_refresh_response_failure(connection.slug, response, code)
                 raise _RejectedRefresh("Connector rejected the refresh grant")
             if not isinstance(payload, dict):
                 _report_refresh_response_failure(connection.slug, response, None)
+                if registration_id:
+                    raise _UncertainRefresh()
                 raise ValueError("Connector returned an invalid token payload")
-            access_token = str(payload.get("access_token") or "")
-            if not access_token or payload.get("error"):
+            access_token = payload.get("access_token")
+            rotated_refresh = payload.get("refresh_token")
+            provider_error = payload.get("error")
+            has_provider_error = isinstance(provider_error, str) and bool(
+                provider_error.strip()
+            )
+            if (
+                not isinstance(access_token, str)
+                or not access_token
+                or (
+                    rotated_refresh is not None
+                    and (not isinstance(rotated_refresh, str) or not rotated_refresh)
+                )
+                or provider_error
+            ):
                 _report_refresh_response_failure(connection.slug, response, None)
+                if registration_id and not has_provider_error:
+                    raise _UncertainRefresh()
                 raise ValueError("Connector token refresh failed")
             scope_value = str(payload.get("scope") or "")
             scopes = (
@@ -641,24 +871,60 @@ class ConnectorOAuthService:
                 else connection.granted_scopes
             )
             expires_in = payload.get("expires_in")
+            try:
+                seconds = None
+                if expires_in is not None:
+                    if type(expires_in) not in (int, str):
+                        raise ValueError("invalid expiry type")
+                    seconds = int(expires_in)
+                    if seconds < 0:
+                        raise ValueError("negative expiry")
+                expires_at = (
+                    datetime.now(timezone.utc).replace(tzinfo=None)
+                    + timedelta(seconds=seconds)
+                    if seconds is not None
+                    else None
+                )
+            except (TypeError, ValueError, OverflowError):
+                _report_refresh_response_failure(connection.slug, response, None)
+                if registration_id:
+                    raise _UncertainRefresh() from None
+                raise ValueError("Connector returned an invalid expiry") from None
+            app_enabled = True
+            if dynamic_app is not None:
+                try:
+                    # Refreshes share this lock. App edits still wait for the grant write.
+                    current = ConnectorAppService._row_to_app(
+                        ConnectorAppService._lock_app_row(db, dynamic_app, read=True)
+                    )
+                except HTTPException as error:
+                    if error.status_code != status.HTTP_404_NOT_FOUND:
+                        raise
+                    raise _UncertainRefresh() from None
+                if (
+                    registrations.epoch(current) != dynamic_client["registration_epoch"]
+                    or not current.row.is_active
+                    or current.auth_type != "oauth2"
+                ):
+                    raise _UncertainRefresh()
+                app_enabled = current.enabled
             saved = connector_connection_service.save_oauth_connection(
                 db,
                 slug=connection.slug,
                 user_id=connection.user_id,
                 access_token=access_token,
-                refresh_token=str(payload.get("refresh_token") or refresh_token),
+                refresh_token=rotated_refresh or refresh_token,
                 token_type=str(payload.get("token_type") or connection.token_type),
                 granted_scopes=scopes,
                 external_account_name=connection.external_account_name,
-                expires_at=(
-                    datetime.now(timezone.utc).replace(tzinfo=None)
-                    + timedelta(seconds=int(expires_in))
-                    if expires_in
-                    else None
-                ),
+                expires_at=expires_at,
                 expected_refresh_token_encrypted=grant,
                 expected_access_token_encrypted=connection.access_token_encrypted,
+                oauth_registration_id=registration_id,
             )
+            # A late rotation still belongs to this grant, even while use is paused.
+            if not app_enabled:
+                raise _RefreshAppDisabled()
             if saved is not None:
                 return saved
             return connector_connection_service.get(
@@ -668,12 +934,28 @@ class ConnectorOAuthService:
             # Rate limiting and other transient answers must not invalidate a
             # refresh token the user could reuse once the upstream recovers.
             code = None
-            if error.response.status_code < 500 and error.response.status_code != 429:
+            http_status = error.response.status_code
+            if 400 <= http_status < 500:
                 try:
-                    code = _refresh_rejection_code(error.response.json())
+                    failure = error.response.json()
+                    if (
+                        registration_id
+                        and isinstance(failure, dict)
+                        and failure.get("refresh_token") is not None
+                    ):
+                        _report_refresh_response_failure(
+                            connection.slug, error.response, None
+                        )
+                        raise _UncertainRefresh()
+                    # A redirect may include an arbitrary body. Only a client
+                    # error from the token endpoint can reject the grant.
+                    if http_status != 429:
+                        code = _refresh_rejection_code(failure)
                 except ValueError:
                     pass
             _report_refresh_response_failure(connection.slug, error.response, code)
+            if registration_id and http_status >= 500:
+                raise _UncertainRefresh() from None
             return ConnectorOAuthService._record_refresh_failure(
                 db,
                 connection,
@@ -690,13 +972,16 @@ class ConnectorOAuthService:
                 db, connection, grant=grant, clear_refresh_token=False
             )
         except httpx.HTTPError as error:
-            # Transport failures are transient; keep the refresh token for a retry.
             logger.warning(
                 "connector token endpoint request failed "
                 "connector=%s failure=%s trigger=automatic",
                 connection.slug,
                 type(error).__name__,
             )
+            if registration_id and not isinstance(
+                error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+            ):
+                raise _UncertainRefresh() from None
             return ConnectorOAuthService._record_refresh_failure(
                 db, connection, grant=grant, clear_refresh_token=False
             )
@@ -790,146 +1075,6 @@ class ConnectorOAuthService:
         if not payload.get("access_token"):
             raise ValueError("Connector did not return an access token")
         return payload
-
-    @staticmethod
-    async def _dynamic_client(
-        db: Session,
-        app: ConnectorApp,
-        metadata: dict,
-    ) -> dict:
-        app = ConnectorAppService.get_app(db, app.id)
-        stored = ConnectorOAuthService._usable_dynamic_client(app, metadata)
-        if stored:
-            return stored
-
-        lock_name = f"connector-oauth-client:{app.slug}"
-        deadline = time.monotonic() + DISCOVERY_TIMEOUT_SECONDS
-        while True:
-            async with distributed_lock.acquire_watchdog_context_async(
-                lock_name,
-                expire_seconds=60,
-            ) as acquired:
-                if acquired:
-                    # Re-read after entering the lock: another instance may have
-                    # registered while this request waited for the lock.
-                    app = ConnectorAppService.get_app(db, app.id)
-                    stored = ConnectorOAuthService._usable_dynamic_client(app, metadata)
-                    if stored:
-                        return stored
-                    return await ConnectorOAuthService._register_dynamic_client(
-                        db, app, metadata
-                    )
-
-            # The lock holder registers once; competing instances poll the shared
-            # Kind row instead of registering duplicate OAuth clients.
-            await asyncio.sleep(0.2)
-            app = ConnectorAppService.get_app(db, app.id)
-            stored = ConnectorOAuthService._usable_dynamic_client(app, metadata)
-            if stored:
-                return stored
-            if time.monotonic() >= deadline:
-                raise HTTPException(
-                    status.HTTP_503_SERVICE_UNAVAILABLE,
-                    "Connector OAuth client registration is in progress",
-                )
-
-    @staticmethod
-    def _usable_dynamic_client(app: ConnectorApp, metadata: dict) -> dict | None:
-        stored = ConnectorOAuthService._stored_dynamic_client(app)
-        if (
-            stored
-            and app.enabled
-            and app.auth_type == "oauth2"
-            and app.mcp_url == metadata.get("resource")
-            and stored.get("issuer") == metadata.get("issuer")
-            and stored.get("resource") == metadata.get("resource")
-            and stored.get("token_endpoint") == metadata.get("token_endpoint")
-            and stored.get("redirect_uri") == settings.CONNECTOR_OAUTH_REDIRECT_URI
-        ):
-            return stored
-        return None
-
-    @staticmethod
-    async def _register_dynamic_client(
-        db: Session,
-        app: ConnectorApp,
-        metadata: dict,
-    ) -> dict:
-        registration_endpoint = metadata.get("registration_endpoint")
-        if not registration_endpoint:
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY,
-                "Connector OAuth server does not support client registration",
-            )
-        body = {
-            "client_name": "Wegent",
-            "redirect_uris": [settings.CONNECTOR_OAUTH_REDIRECT_URI],
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "none",
-        }
-        if app.oauth_scope:
-            body["scope"] = app.oauth_scope
-        async with create_connector_http_client(
-            timeout=httpx.Timeout(DISCOVERY_TIMEOUT_SECONDS)
-        ) as client:
-            response = await client.post(str(registration_endpoint), json=body)
-            response.raise_for_status()
-            payload = response.json()
-        client_id = str(payload.get("client_id") or "")
-        if not client_id:
-            raise HTTPException(
-                status.HTTP_502_BAD_GATEWAY,
-                "Connector OAuth client registration failed",
-            )
-        client_data = {
-            "issuer": metadata["issuer"],
-            "resource": metadata["resource"],
-            "authorization_endpoint": metadata["authorization_endpoint"],
-            "token_endpoint": metadata["token_endpoint"],
-            "registration_endpoint": registration_endpoint,
-            "redirect_uri": settings.CONNECTOR_OAUTH_REDIRECT_URI,
-            "client_id": client_id,
-        }
-        # Registration waits on an external server. Re-read under the same app
-        # lock as administrator edits before merging the client into its spec.
-        # A late response must not undo an edit or bind an old client to a
-        # replacement resource.
-        current = ConnectorAppService._row_to_app(
-            ConnectorAppService._lock_app_row(db, app)
-        )
-        if (
-            not current.row.is_active
-            or not current.enabled
-            or current.auth_type != "oauth2"
-            or current.mcp_url != metadata["resource"]
-        ):
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Connector app changed during client registration",
-            )
-        ConnectorOAuthService._store_dynamic_client(current, client_data)
-        db.commit()
-        return client_data
-
-    @staticmethod
-    def _stored_dynamic_client(app: ConnectorApp) -> dict | None:
-        if not app.oauth_client_encrypted:
-            return None
-        try:
-            payload = json.loads(decrypt_sensitive_data(app.oauth_client_encrypted))
-        except (TypeError, ValueError):
-            return None
-        return payload if isinstance(payload, dict) else None
-
-    @staticmethod
-    def _store_dynamic_client(app: ConnectorApp, client_data: dict) -> None:
-        spec = dict((app.row.json or {}).get("spec") or {})
-        spec["oauthClientEncrypted"] = encrypt_sensitive_data(json.dumps(client_data))
-        data = dict(app.row.json or {})
-        data["spec"] = spec
-        app.row.json = data
-        flag_modified(app.row, "json")
 
     @staticmethod
     async def _fetch_github_login(access_token: str) -> str:

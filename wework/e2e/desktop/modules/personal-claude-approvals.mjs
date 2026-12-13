@@ -148,7 +148,13 @@ async function runApprovalTurn(context, target, action) {
       ' in ' +
       cell.id +
       ': ' +
-      JSON.stringify({ decisions, conversation })
+      JSON.stringify({
+        decisions,
+        conversation,
+        lastModelCall: cell.lastModelCall,
+        observedBots: Object.keys(cell.observed).length,
+        probeReceiptCount: cell.probe.receipts.length,
+      })
   )
 }
 

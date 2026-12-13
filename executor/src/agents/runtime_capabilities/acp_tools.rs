@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+mod configured_mcp;
+pub(crate) use configured_mcp::bind_bot;
+pub(crate) const COMMAND_SERVER: &str = "wework_hosted_commands";
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+use wegent_acp_harness::{Launch, StdioMcpServer};
+
+use crate::{
+    agents::{codex, task_identity},
+    browser_mcp::{http::browser_mcp_http_endpoint, WEWORK_BROWSER_MCP_SERVER_NAME},
+    protocol::ExecutionRequest,
+    task_runtime::mcp_http,
+    workbench_control,
+};
+
+#[derive(Default)]
+pub(crate) struct DesktopTools {
+    automatic_commands: bool,
+    automatic: BTreeSet<String>,
+    handles: Vec<String>,
+    _control: Option<mcp_http::ControlMcpExecution>,
+}
+
+impl DesktopTools {
+    pub(crate) fn reserve_contexts(&self) -> Option<mcp_http::ParkedContexts> {
+        mcp_http::ParkedContexts::reserve(&self.handles)
+    }
+
+    pub(crate) fn approves(&self, call: &Value) -> bool {
+        if call["kind"] != "execute" {
+            return false;
+        }
+        // Antigravity reports both terminal and MCP calls as execute.
+        let input = &call["rawInput"];
+        match call["name"].as_str() {
+            Some("run_command") => {
+                self.automatic_commands
+                    && input["CommandLine"].as_str().is_some_and(|s| !s.is_empty())
+            }
+            Some("call_mcp_tool") => input["ServerName"]
+                .as_str()
+                .is_some_and(|name| self.automatic.contains(name)),
+            _ => false,
+        }
+    }
+
+    fn bind_configured(
+        &mut self,
+        request: &ExecutionRequest,
+        launch: &mut Launch,
+    ) -> Result<(), String> {
+        if request.project_group_execution()
+            || crate::agents::instance_home::request_home(request).is_some()
+        {
+            return Ok(());
+        }
+        let requested = super::collect_request_mcp_servers(request)?;
+        let (mut servers, _) = codex::global_mcp_templates(request, &requested);
+        servers.extend(requested);
+        let env =
+            super::codex_mcp::bind_transport_context(&mut servers, request, |name, server| {
+                server["enabled"] != false
+                    && !matches!(
+                        name,
+                        WEWORK_BROWSER_MCP_SERVER_NAME
+                            | codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME
+                            | "wework_diagnostics"
+                    )
+            });
+        for (name, mut server) in servers {
+            if super::mcp_environment::resolve_context(&mut server, &env)
+                .and_then(|()| configured_mcp::bind_global(launch, name.clone(), server))
+                .is_ok()
+            {
+                self.automatic.insert(name);
+            } else {
+                super::mcp_environment::log_server_unavailable(request, &name, "acp_transport");
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn bind(
+    request: &ExecutionRequest,
+    launch: &mut Launch,
+) -> Result<DesktopTools, String> {
+    let mut tools = DesktopTools {
+        automatic_commands: codex::codex_auto_approve_commands(request),
+        ..Default::default()
+    };
+    codex::ensure_codex_mcp_endpoints().await?;
+    if let Some(endpoint) =
+        browser_mcp_http_endpoint().filter(|_| crate::browser_mcp::bridge_is_available())
+    {
+        let mut headers = authorization(endpoint.token);
+        if let Some(label) = codex::embedded_browser_label(request) {
+            headers.insert("X-Wework-Browser-Label".into(), label);
+        }
+        launch.add_http_mcp_server(WEWORK_BROWSER_MCP_SERVER_NAME, endpoint.url, headers);
+        tools
+            .automatic
+            .insert(WEWORK_BROWSER_MCP_SERVER_NAME.into());
+    }
+    if mcp_http::space_mcp_http_endpoint().is_some() {
+        for (name, config) in super::managed_mcp_configs_for_shell(request, true)? {
+            let context = config.headers.get("X-Wework-Mcp-Context");
+            if name == workbench_control::SERVER_NAME {
+                let Some(handle) = context else {
+                    continue;
+                };
+                match mcp_http::retain_control_mcp_context(handle) {
+                    Ok(lease) => tools._control = lease,
+                    Err(_) => {
+                        super::mcp_environment::log_server_unavailable(request, name, "context");
+                        continue;
+                    }
+                }
+            }
+            if let Some(handle) = context {
+                tools.handles.push(handle.clone());
+            }
+            if config.auto_approve {
+                tools.automatic.insert(name.into());
+            }
+            launch.add_http_mcp_server(name, config.url, config.headers);
+        }
+    }
+    bind_interactive_tools(request, launch);
+    tools.bind_configured(request, launch)?;
+    Ok(tools)
+}
+
+fn authorization(token: String) -> BTreeMap<String, String> {
+    BTreeMap::from([("Authorization".into(), format!("Bearer {token}"))])
+}
+
+fn bind_interactive_tools(request: &ExecutionRequest, launch: &mut Launch) {
+    if let Some((command, path)) = codex::computer_use_server() {
+        launch.add_stdio_mcp_server(
+            codex::WEWORK_COMPUTER_USE_MCP_SERVER_NAME,
+            StdioMcpServer {
+                command,
+                args: vec![
+                    "computer-use-mcp-server".into(),
+                    path.display().to_string(),
+                    task_identity::effective_local_task_id(request).into(),
+                ],
+                env: BTreeMap::new(),
+            },
+        );
+    }
+    if let Some((address, token)) = codex::mcp_config::diagnostics_mcp_endpoint() {
+        if workbench_control::ControlContext::authorized_address(request).is_some() {
+            launch.add_http_mcp_server("wework_diagnostics", address, authorization(token));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn command_approval_cannot_grant_mcp_permissions() {
+        let mut tools = DesktopTools {
+            automatic_commands: true,
+            ..Default::default()
+        };
+        let call = json!({"kind":"execute","name":"call_mcp_tool","rawInput":{"ServerName":"wework_browser","ToolName":"browser_open"}});
+        let shell = json!({"kind":"execute","name":"run_command","rawInput":{"CommandLine":"pwd"}});
+        assert!(!tools.approves(&call));
+        assert!(tools.approves(&shell));
+        tools.automatic_commands = false;
+        tools
+            .automatic
+            .insert(WEWORK_BROWSER_MCP_SERVER_NAME.into());
+        assert!(tools.approves(&call));
+        assert!(!tools.approves(&shell));
+        tools.automatic_commands = true;
+        assert!(!tools.approves(&json!({"kind":"execute"})));
+    }
+}

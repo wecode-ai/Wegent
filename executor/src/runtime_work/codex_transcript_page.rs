@@ -761,8 +761,15 @@ pub(super) async fn request_codex_turn_page(
     client: &CodexAppServerClient,
     params: Value,
 ) -> Result<Value, String> {
+    request_codex_history_page(|| client.request("thread/turns/list", params.clone())).await
+}
+
+pub(super) async fn request_codex_history_page<F>(request: impl Fn() -> F) -> Result<Value, String>
+where
+    F: std::future::Future<Output = Result<Value, String>>,
+{
     for attempt in 0..CODEX_TRANSCRIPT_STARTUP_RETRY_ATTEMPTS {
-        match client.request("thread/turns/list", params.clone()).await {
+        match request().await {
             Ok(response) => return Ok(response),
             Err(error)
                 if codex_turn_history_is_pending(&error)
@@ -777,9 +784,9 @@ pub(super) async fn request_codex_turn_page(
 }
 
 fn codex_turn_history_is_pending(error: &str) -> bool {
-    error
-        .to_ascii_lowercase()
-        .contains("list_turns is not supported yet")
+    let error = error.to_ascii_lowercase();
+    error.contains("list_turns is not supported yet")
+        || error == "thread/timeline/list is not supported yet"
 }
 
 pub(super) fn thread_uses_paginated_history(thread: &Value) -> bool {

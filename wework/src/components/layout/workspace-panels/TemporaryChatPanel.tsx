@@ -1,3 +1,4 @@
+import { getRuntimeProvider } from '@/providers'
 import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
@@ -696,10 +697,12 @@ export function TemporaryChatPanel({
     allowExecutionToolSwitch &&
     explicitNewSession &&
     address &&
-    (selectedRuntime !== boundRuntime ||
-      (selectedRuntime === 'acp' &&
-        selectedModelFields.modelOptions?.providerInstanceId !==
-          activeModelSelection?.options?.providerInstanceId))
+    getRuntimeProvider(selectedRuntime).modelPolicy.requiresConversationReplacement({
+      boundRuntime,
+      selectedRuntime,
+      selectedModelOptions: selectedModelFields.modelOptions,
+      activeModelSelection,
+    })
       ? { ...address, threadId: activeThreadId }
       : undefined
   const pendingRequest =

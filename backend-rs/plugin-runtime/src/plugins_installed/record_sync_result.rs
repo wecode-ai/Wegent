@@ -164,14 +164,25 @@ where
     // `reconcile_plugin_device_rows` owns the first flush boundaries: the
     // superseded alias DELETE batch and the selected canonical `device_id`
     // assignment (dirty even when the value is unchanged).
+    let binding = result.device_binding.as_ref();
+    if let Some(binding) = binding
+        && !binding.validate_on(session, user_id).await?
+    {
+        return Err(super::write_coordination::coordination_error(
+            "device_binding_changed",
+        ));
+    }
     wegent_plugin_store::reconcile_plugin_device_rows_for_installs_with_snapshot_on::<
         _,
         PluginDeviceInstallationRow,
     >(session, user_id, guard, installed_ids, devices)
     .await?;
-    let canonical_id = match devices {
-        Some(snapshot) => snapshot.resolve_shared(user_id, &result.device_id),
-        None => plugin_device_id_on(session, user_id, &result.device_id).await?,
+    let canonical_id = match binding {
+        Some(binding) => binding.canonical_id().to_owned(),
+        None => match devices {
+            Some(snapshot) => snapshot.resolve_shared(user_id, &result.device_id),
+            None => plugin_device_id_on(session, user_id, &result.device_id).await?,
+        },
     };
     if let Some(payload) = &result.desired_plugin_snapshot
         && payload.get("plugin_sync").is_some()
@@ -188,7 +199,7 @@ where
         )
         .await;
     }
-    let installs: Vec<InstalledKindRow> = match installed_ids {
+    let mut installs: Vec<InstalledKindRow> = match installed_ids {
         None => {
             session
                 .fetch_all(DESIRED_INSTALLS_QUERY, (user_id,))
@@ -203,6 +214,19 @@ where
             session.fetch_all(statement, arguments).await?
         }
     };
+    let hidden = super::builtin_cloud::hidden_for_target(
+        session,
+        user_id,
+        &canonical_id,
+        installs
+            .iter()
+            .filter_map(super::builtin_cloud::marked_row)
+            .collect(),
+        binding,
+        devices,
+    )
+    .await?;
+    installs.retain(|row| !hidden.contains(&row.id));
     // Source `current_legacy_plugin_ids` fences a legacy acknowledgement: only
     // installs whose desired payload is byte-identical to the one dispatched
     // may be rewritten. The fence re-loads that payload by the dispatched
@@ -217,6 +241,7 @@ where
                 snapshot,
                 installed_ids,
                 devices,
+                binding,
             )
             .await?,
         ),
@@ -227,6 +252,7 @@ where
         .plugins
         .iter()
         .filter_map(|item| item.id.as_i64().map(|id| (id, item.clone())))
+        .filter(|(id, _)| !hidden.contains(id))
         .collect();
     // Source `_record_removed_installs` receives `set(plugin_results)`: a
     // reported plugin item acknowledges its install attempt even when a newer
@@ -291,6 +317,7 @@ async fn current_legacy_plugin_ids<Q: MysqlQuery>(
     snapshot: &Value,
     installed_ids: Option<&[i64]>,
     devices: Option<&DeviceIdentitySnapshot>,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> MysqlResult<std::collections::HashSet<i64>> {
     let mut expected: Vec<(i64, &Value)> = Vec::new();
     for item in snapshot
@@ -315,7 +342,7 @@ async fn current_legacy_plugin_ids<Q: MysqlQuery>(
         return Ok(std::collections::HashSet::new());
     }
     let current = super::desired_capabilities::load_installed_plugins_for_ids_with_devices(
-        session, user_id, device_id, &only_ids, devices,
+        session, user_id, device_id, &only_ids, devices, binding,
     )
     .await
     .map_err(build_failure)?;
@@ -745,15 +772,18 @@ async fn record_installation_result<Q: MysqlQuery>(
         }
     }
     let Some(row) = row else {
-        // `PluginDeviceInstallation(...)` plus `db.add`; the INSERT waits for
-        // the session's dirty flush and keeps the model defaults.
+        // Only a fenced dispatched snapshot or validated local completion
+        // binds a first receipt to this release. Snapshot-free legacy ACKs
+        // may have acknowledged an older desired release.
         let now = Local::now().naive_local();
         flush.push_insert(DesiredInsert {
             installed_kind_id: installed_id,
             user_id,
             device_id: device_id.to_string(),
             release_id,
-            actual_release_id: if confirmed_local && state == "installed" {
+            actual_release_id: if state == "installed"
+                && (confirmed_local || result.desired_plugin_snapshot.is_some())
+            {
                 release_id
             } else {
                 0

@@ -4,6 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectChatMessage } from "@wegent/chat-core";
 import { useIssueActivityScroll } from "./useIssueActivityScroll";
+import { IssueActivityTimelineRows } from "./IssueActivityTimelineRows";
+import { IssueChatMessage } from "./IssueChatMessage";
+import { issueActivityTimeline } from "./issueActivityTimeline";
+import {
+  groupIssueTimelineThreads,
+  IssueActivityThread,
+} from "./IssueActivityThread";
 
 const message = (id: string, status = "streaming"): ProjectChatMessage =>
   ({
@@ -344,6 +351,7 @@ describe("visible Issue read state", () => {
     act(() => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("lands on the unread collapsed range and does not acknowledge hidden activity until expansion", async () => {
@@ -384,6 +392,108 @@ describe("visible Issue read state", () => {
     );
     await flushFrames();
     expect(onReadSequence).toHaveBeenLastCalledWith(21);
+  });
+
+  it("acknowledges agent progress only when the actual grouped messages are expanded and visible", async () => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const onReadSequence = vi.fn().mockResolvedValue(undefined);
+    const items = [1, 2].map<ProjectChatMessage>((sequenceNumber) => ({
+      messageId: `progress-${sequenceNumber}`,
+      projectId: "project",
+      taskId: "issue",
+      sequenceNumber,
+      type: "agent_status",
+      sender: { type: "agent", id: "agent", name: "Reviewer" },
+      content: `Checking step ${sequenceNumber}`,
+      status: "completed",
+      metadata: {},
+      createdAt: `2026-12-09T08:0${sequenceNumber}:00Z`,
+      updatedAt: `2026-12-09T08:0${sequenceNumber}:00Z`,
+    }));
+    const rows = issueActivityTimeline({
+      cards: groupIssueTimelineThreads(items),
+      enabled: false,
+      statusHistory: [],
+      assignmentHistory: [],
+    }).map((activity) => ({ kind: "activity" as const, activity }));
+    function ProgressFixture() {
+      const { listRef, checkVisibleRead } = useIssueActivityScroll({
+        messages: items,
+        loading: false,
+        issueId: "progress-issue",
+        readSequence: 0,
+        unread: true,
+        onReadSequence,
+        cardTestIdPrefix: "card-",
+      });
+      return (
+        <div
+          ref={(element) => {
+            if (element) element.scrollTo = () => {};
+            return listRef(element);
+          }}
+        >
+          <IssueActivityTimelineRows
+            rows={rows}
+            creator="Reviewer"
+            memberName={() => null}
+            translate={(key) => key}
+            expandLabel={String}
+            onExpand={() => {}}
+            collapseAgentProgress
+            onProgressGroupOpen={checkVisibleRead}
+            renderComment={(card) => (
+              <IssueActivityThread
+                thread={card}
+                variant="timeline"
+                renderMessage={(message) => (
+                  <IssueChatMessage
+                    message={message}
+                    mine={false}
+                    compact
+                    plain
+                    showInlineExecutionStatus
+                    translate={(key) => key}
+                    onOpenUrl={() => {}}
+                  />
+                )}
+              />
+            )}
+          />
+        </div>
+      );
+    }
+    await act(async () => root.render(<ProgressFixture />));
+    await flushFrames();
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="issue-agent-progress-trigger-progress-1"]',
+    )!;
+    expect(trigger.dataset.activityCollapsedFirstSequence).toBe("1");
+    expect(trigger.dataset.activityCollapsedLastSequence).toBe("2");
+    expect(container.querySelectorAll("[data-activity-sequence]")).toHaveLength(
+      0,
+    );
+    expect(onReadSequence).not.toHaveBeenCalled();
+    await act(async () => trigger.click());
+    await flushFrames();
+    expect(trigger.hasAttribute("data-activity-collapsed-last-sequence")).toBe(
+      false,
+    );
+    expect(container.querySelectorAll("[data-activity-sequence]")).toHaveLength(
+      2,
+    );
+    expect(onReadSequence).toHaveBeenCalledExactlyOnceWith(1);
+    positions.set(2, 200);
+    act(() => container.firstElementChild!.dispatchEvent(new Event("scroll")));
+    await flushFrames();
+    expect(onReadSequence.mock.calls).toEqual([[1], [2]]);
   });
 
   it("allows read progress beyond a collapsed range that was already read", async () => {

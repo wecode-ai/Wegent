@@ -404,6 +404,7 @@ export function CollaborationPage({
           sources={[api]}
           projects={projects}
           userId={user.id}
+          currentUserName={user.user_name}
           active={home?.contentVisible ?? true}
           home={home}
           language={locale}

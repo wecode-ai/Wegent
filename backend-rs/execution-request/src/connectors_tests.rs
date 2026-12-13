@@ -1015,9 +1015,9 @@ fn static_provider_uses_the_aggregate_once_and_personal_mcp_survives_missing_gra
     }
 }
 
-fn sql_kind(slug: &str, kind: &str, spec: Value) -> Row {
+fn sql_kind(id: i64, slug: &str, kind: &str, spec: Value) -> Row {
     vec![
-        ("kinds_id", SqlValue::I64(1)),
+        ("kinds_id", SqlValue::I64(id)),
         (
             "kinds_user_id",
             SqlValue::I64(if kind == "ConnectorApp" { 0 } else { 7 }),
@@ -1038,9 +1038,19 @@ fn sql_kind(slug: &str, kind: &str, spec: Value) -> Row {
 #[tokio::test]
 async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_probe() {
     let fixture = MysqlRows::start_results(|sql| {
+        if sql.contains("FROM kinds AS registration") {
+            assert!(sql.contains("registration.id IN (?,?)"));
+            assert!(sql.contains("registration.namespace = 'system' AND registration.user_id = 0"));
+            assert!(sql.contains("app.namespace = 'system' AND app.user_id = 0"));
+            let owner = |registration, app| vec![
+                ("registration_id", SqlValue::I64(registration)),
+                ("app_id", SqlValue::I64(app)),
+            ];
+            return (owner(11, 1), vec![owner(11, 1), owner(12, 2)]);
+        }
         if sql.contains("'ConnectorApp'") {
             assert!(sql.contains("namespace = 'system'") && sql.contains("user_id = 0"));
-            let alias = sql_kind("published-ai-table", "ConnectorApp", json!({
+            let alias = sql_kind(2, "published-ai-table", "ConnectorApp", json!({
                 "authType": "oauth2", "toolLoadingMode": "lazy",
                 "mcpUrl": "https://mcp-gw.dingtalk.com/oauth/server/aitable/"
             }));
@@ -1048,14 +1058,14 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
                 return (alias, Vec::new());
             }
             let rows = vec![
-                sql_kind("allowed", "ConnectorApp", json!({"authType":"oauth2","toolLoadingMode":"lazy","keywords":["write document"]})),
-                sql_kind("published_ai_table", "ConnectorApp", json!({
+                sql_kind(1, "allowed", "ConnectorApp", json!({"authType":"oauth2","toolLoadingMode":"lazy","keywords":["write document"]})),
+                sql_kind(3, "published_ai_table", "ConnectorApp", json!({
                     "authType": "oauth2", "toolLoadingMode": "lazy",
                     "mcpUrl": "https://mcp-gw.dingtalk.com/oauth/server/aitable"
                 })),
                 alias,
-                sql_kind("hidden", "ConnectorApp", json!({"visibility":"roles","allowedRoles":["admin"],"authType":"oauth2"})),
-                sql_kind("disabled", "ConnectorApp", json!({"enabled":false})),
+                sql_kind(4, "hidden", "ConnectorApp", json!({"visibility":"roles","allowedRoles":["admin"],"authType":"oauth2"})),
+                sql_kind(5, "disabled", "ConnectorApp", json!({"enabled":false})),
             ];
             return (rows[0].clone(), rows);
         }
@@ -1072,9 +1082,13 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
             return (row.clone(), vec![row]);
         }
         assert!(sql.contains("'ConnectorConnection'"));
-        assert!(sql.contains("namespace = 'system'") && sql.contains("kinds.name = ? AND kinds.user_id = ?"));
-        let row = sql_kind("allowed", "ConnectorConnection", json!({"status":"expired","refreshTokenEncrypted":"test-refresh"}));
-        (row.clone(), vec![row])
+        assert!(sql.contains("kinds.namespace = 'system' AND kinds.is_active = 1"));
+        assert!(sql.contains("kinds.user_id = CAST(? AS SIGNED)") && sql.contains("kinds.name IN (?,?,?)"));
+        let grant = |id, slug, registration: i64| sql_kind(id, slug, "ConnectorConnection", json!({
+            "status":"expired","refreshTokenEncrypted":"test-refresh","oauthRegistrationId":registration
+        }));
+        let allowed = grant(6, "allowed", 11);
+        (allowed.clone(), vec![allowed, grant(7, "published-ai-table", 12)])
     }).await;
     let mut request = request("Chat");
     request.prompt = json!("write a document");
@@ -1104,7 +1118,7 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
         request.skill_configs[0]["mcpServers"]["wegent-connector-published-ai-table"]["headers"]["X-Connector-App"],
         "published-ai-table"
     );
-    assert_eq!(fixture.queries().len(), 6);
+    assert_eq!(fixture.queries().len(), 5);
 
     let mut manual = self::request("Codex");
     manual.collaboration_model = "coordinate".into();

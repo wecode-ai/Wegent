@@ -34,6 +34,18 @@ const ROLE = 'triage-assistant'
 const PROVIDER = '@wegent/dsh-connection-dingtalk/dingtalk'
 const testId = name => `[data-testid="${name}"]`
 
+async function waitForMemoryReviewRun(rpc, automationId, runId, timeoutMs) {
+  return until(
+    async () =>
+      (await rpc('runtime.automation_runs.list', { automationId })).items.find(
+        item => item.id === runId
+      ),
+    item => ['succeeded', 'failed', 'cancelled'].includes(item?.status),
+    'The owner memory review run must finish before checking its result',
+    timeoutMs
+  )
+}
+
 async function verifyLearningModelDismissal(control, timeoutMs) {
   const panel = testId('stand-in-profile-panel')
   const backdrop = testId('stand-in-profile-backdrop')
@@ -361,7 +373,18 @@ export function createDesktopScenario(options) {
           45_000
         )
         await control.command('clearSystemNotifications', 'body')
-        await control.command('blurMainWindow', 'body')
+        // macOS can immediately reactivate the only visible window after BrowserWindow.blur().
+        if (process.platform === 'darwin') {
+          await control.command('minimizeMainWindow', 'body')
+          await until(
+            () => control.command('getWorkbenchWindowActivity', 'body'),
+            activity => activity === 'hidden',
+            'Minimize the main window before the background memory review',
+            5000
+          )
+        } else {
+          await control.command('blurMainWindow', 'body')
+        }
         await until(
           async () => JSON.parse(await control.command('getWindowFocusSnapshot', 'body')),
           snapshot => snapshot.tracker?.focused === false,
@@ -390,13 +413,10 @@ export function createDesktopScenario(options) {
           options.modelResponseTimeoutMs
         )
         assert.equal(pending.training.cases.length, DEMONSTRATIONS.length)
-        const finished = await until(
-          async () =>
-            (
-              await rpc('runtime.automation_runs.list', { automationId: arrangement.id })
-            ).items.find(item => item.id === run.run.id),
-          item => ['succeeded', 'failed', 'cancelled'].includes(item?.status),
-          'The background memory review must finish before checking for alerts',
+        const finished = await waitForMemoryReviewRun(
+          rpc,
+          arrangement.id,
+          run.run.id,
           options.modelResponseTimeoutMs
         )
         assert.equal(finished.status, 'succeeded', JSON.stringify(finished))
@@ -424,8 +444,7 @@ export function createDesktopScenario(options) {
           'Observe the native notification channel after the background review',
           options.uiTimeoutMs
         )
-        // The notification assertion needs native blur. Report and proposal clicks use renderer
-        // controls and only require a visible window.
+        if (process.platform === 'darwin') await control.command('restoreMainWindow', 'body')
         await verifyLearningReport(
           control,
           options.captureScreenshot,
@@ -534,7 +553,12 @@ export function createDesktopScenario(options) {
           { keepOpen: true }
         )
         await control.command('waitFor', testId('stand-in-history-review'), { visible: false })
+        const firstRound = testId('stand-in-learning-round-1')
+        await control.command('waitFor', firstRound, { text: '可在下方撤回' })
+        await control.command('scrollIntoView', firstRound)
+        await options.captureScreenshot(control, 'learning-report-04a-before-undo.png')
         await control.command('clickWhenEnabled', testId('stand-in-ghost-revision-undo'))
+        await control.command('waitFor', firstRound, { text: '已撤回本轮改进' })
         await control.command('waitFor', testId('stand-in-learning-report'), {
           text: '已撤回本轮改进',
         })
@@ -544,11 +568,24 @@ export function createDesktopScenario(options) {
           '0'
         )
         assert.equal(role(await profile()).prompt, ORIGINAL)
+        await control.command('scrollIntoView', firstRound)
         await options.captureScreenshot(control, 'learning-report-05-undone.png')
         // With another owner demonstration, learning must preserve previously validated behavior.
         model = createTrainingModel([NEW_CASE], regressionReply)
         await publishHistory(history, true, [NEW_CASE])
-        await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        const reviewDeadline =
+          Date.now() + options.modelResponseTimeoutMs * (DEMONSTRATIONS.length + 1)
+        const remainingReviewTime = () => Math.max(1, reviewDeadline - Date.now())
+        const nextRun = await rpc('runtime.automations.run_now', { automationId: arrangement.id })
+        assert.ok(nextRun.run.id)
+        // Arrangement completion starts a separate multi-case Ghost evaluation.
+        const reviewed = await waitForMemoryReviewRun(
+          rpc,
+          arrangement.id,
+          nextRun.run.id,
+          remainingReviewTime()
+        )
+        assert.equal(reviewed.status, 'succeeded', JSON.stringify(reviewed))
         const newCase = await until(
           async () =>
             (await rpc('runtime.stand_in.memory.list', { userId: USER })).items.find(
@@ -556,7 +593,7 @@ export function createDesktopScenario(options) {
             ),
           Boolean,
           'The second review must collect the new demonstration',
-          options.modelResponseTimeoutMs
+          remainingReviewTime()
         )
         const report = await until(
           () =>
@@ -567,7 +604,7 @@ export function createDesktopScenario(options) {
             }),
           result => result?.iterations === 2,
           'Evaluate the new format request alongside a historical triage incident',
-          options.modelResponseTimeoutMs
+          remainingReviewTime()
         )
         const judged = report.latest.judgments.filter(row => row.round === 'initial')
         const oldIds = new Set(pending.training.evaluation.map(row => row.caseId))
@@ -585,6 +622,18 @@ export function createDesktopScenario(options) {
           (await rpc('runtime.stand_in.learning.run', { userId: USER, roleId: ROLE })).status,
           'already_evaluated'
         )
+        await control.command('setMainWindowSize', 'body', {
+          value: JSON.stringify({ width: 1120, height: 900 }),
+        })
+        await control.command('clickWhenEnabled', testId('stand-in-learning-report-refresh'))
+        const secondRound = testId('stand-in-learning-round-2')
+        await control.command('waitFor', secondRound, {
+          text: '本轮未提出改进建议',
+          timeoutMs: 5000,
+        })
+        await control.command('waitFor', firstRound, { text: '已撤回本轮改进', timeoutMs: 5000 })
+        await control.command('scrollIntoView', secondRound)
+        await options.captureScreenshot(control, 'learning-report-06-history.png')
       } finally {
         if (arrangement)
           await rpc('runtime.automations.toggle', { automationId: arrangement.id, enabled: false })

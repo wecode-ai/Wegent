@@ -97,10 +97,45 @@ function applyAuthorizedMessageSource(
   return { ...message, ...source, metadata: { ...metadata, ...source.metadata } }
 }
 
+/** Reconcile only a current viewer snapshot for the exact retained source. */
+export function mergeVerifiedProjectChatSource(
+  previous: ProjectChatMessage,
+  message: ProjectChatMessage,
+  publishedReply?: string,
+): ProjectChatMessage {
+  if (
+    message.messageId !== previous.messageId ||
+    message.projectId !== previous.projectId ||
+    (message.taskId ?? undefined) !== (previous.taskId ?? undefined) ||
+    !message.traceRef ||
+    message.traceRef !== previous.traceRef ||
+    !message.traceState
+  )
+    return previous
+  if (previous.traceState === 'available' && message.traceState !== 'available') {
+    return {
+      ...message,
+      updatedAt: previous.updatedAt,
+      status: previous.status,
+      metadata: {
+        ...message.metadata,
+        externalReplyRevision: previous.metadata.externalReplyRevision,
+        runtime_event_sequence: previous.metadata.runtime_event_sequence,
+      },
+    }
+  }
+  const source = authorizedMessageSource(message)
+  if (typeof publishedReply === 'string')
+    source.metadata.public_execution_reply = publishedReply
+  return applyAuthorizedMessageSource(previous, source)
+}
+
 export interface ProjectChatSubscription {
   messages: ProjectChatMessage[]
   latestSequence: number
   currentUserId: string
+  /** Rows replaced by live callbacks during this page read. */
+  supersededMessageIds?: string[]
 }
 
 export interface LoopItemChangedEvent {
@@ -117,6 +152,13 @@ export interface ProjectTranscriptScope {
 
 function projectTranscriptScopeKey({ projectId, itemId }: ProjectTranscriptScope) {
   return JSON.stringify([projectId, itemId])
+}
+
+export type ProjectChatVerifiedMessageKind = 'source' | 'page'
+
+export interface ProjectChatSubscribeOptions {
+  onVerifiedMessage?: (message: ProjectChatMessage, kind: ProjectChatVerifiedMessageKind) => void
+  waitForSourceRootId?: string
 }
 
 export interface ProjectChatClient {
@@ -136,6 +178,7 @@ export interface ProjectChatClient {
     afterSequence: number,
     onMessage: (message: ProjectChatMessage) => void,
     onChunk?: (message: ProjectChatMessage) => void,
+    options?: ProjectChatSubscribeOptions,
   ) => Promise<{ snapshot: ProjectChatSubscription; unsubscribe: () => void }>
   send: (input: {
     projectId: string
@@ -288,7 +331,7 @@ export function createProjectChatClient(
         },
       )
     },
-    async subscribe(projectId, taskId, afterSequence, onMessage, onChunk) {
+    async subscribe(projectId, taskId, afterSequence, onMessage, onChunk, options) {
       await client.ensureConnected()
       const releaseSubscriptionLease = acquireSubscriptionLease(
         projectId,
@@ -303,8 +346,26 @@ export function createProjectChatClient(
         { source: AuthorizedMessageSource; connectionRevision: number }
       >()
       const sourceReads = new Map<string, Promise<void>>()
+      const rootId = options?.waitForSourceRootId
+      const pendingThreadReads = rootId ? new Set<string>() : undefined
+      const returnedMessageIds = rootId ? new Set<string>() : undefined
+      let wakeThreadRead: (() => void) | undefined
       const pendingCompletions = new Map<string, string>()
       let reconnectRevision = 0
+      let liveDuringPage: Set<string> | undefined = new Set()
+      const receiveVerifiedMessage = (
+        message: ProjectChatMessage,
+        kind: ProjectChatVerifiedMessageKind,
+      ) => {
+        if (options?.onVerifiedMessage) options.onVerifiedMessage(message, kind)
+        else onMessage(message)
+      }
+      const retireSourceRead = (messageId: string) => {
+        sourceReads.delete(messageId)
+        if (pendingThreadReads?.delete(messageId)) wakeThreadRead?.()
+      }
+      const isThreadMessage = (message: ProjectChatMessage) =>
+        message.messageId === rootId || message.rootMessageId === rootId
       const resolveSource = (message: ProjectChatMessage, revision: number) => {
         const { messageId, traceRef } = message
         if (!traceRef) return
@@ -360,11 +421,11 @@ export function createProjectChatClient(
                 source,
                 connectionRevision: connectedRevision,
               })
-              const refreshed = applyAuthorizedMessageSource(latest, source)
+              const refreshed = mergeVerifiedProjectChatSource(latest, resolved)
               if (typeof source.metadata.public_execution_reply === 'string')
                 pendingCompletions.delete(messageId)
               latestMessages.set(messageId, refreshed)
-              onMessage(refreshed)
+              receiveVerifiedMessage(refreshed, 'source')
             }
           })
           .catch((error) => {
@@ -376,9 +437,17 @@ export function createProjectChatClient(
           })
           .finally(() => {
             if (sourceReads.get(message.messageId) === read)
-              sourceReads.delete(message.messageId)
+              retireSourceRead(message.messageId)
           })
         sourceReads.set(message.messageId, read)
+        if (
+          pendingThreadReads &&
+          returnedMessageIds?.has(message.messageId) &&
+          isThreadMessage(message)
+        ) {
+          pendingThreadReads.add(message.messageId)
+          wakeThreadRead?.()
+        }
       }
       const inScope = (message: ProjectChatMessage) =>
         message.projectId === projectId &&
@@ -400,8 +469,10 @@ export function createProjectChatClient(
           )
         }
         if (!accepted) return
+        liveDuringPage?.add(message.messageId)
         const revision = (revisions.get(message.messageId) ?? 0) + 1
         revisions.set(message.messageId, revision)
+        retireSourceRead(message.messageId)
         resolvedSources.delete(message.messageId)
         latestMessages.set(message.messageId, message)
         onMessage(message)
@@ -420,6 +491,7 @@ export function createProjectChatClient(
         const isDelta = message.metadata.contentMode !== 'snapshot'
         if (previous && !acceptsProjectChatMessage(previous, message, isDelta))
           return
+        liveDuringPage?.add(message.messageId)
         latestMessages.set(message.messageId, {
           ...latest,
           content: isDelta
@@ -440,43 +512,60 @@ export function createProjectChatClient(
       const acceptAuthorizedPage = (
         messages: ProjectChatMessage[],
         notify: boolean,
+        receivedDuringRead: Set<string>,
       ) => {
+        const effective: ProjectChatMessage[] = []
+        const supersededMessageIds: string[] = []
         for (const message of messages) {
           if (!inScope(message)) continue
           const key = message.messageId
           const previous = latestMessages.get(key)
           const accepted = !previous || acceptsProjectChatMessage(previous, message)
+          if (
+            previous &&
+            receivedDuringRead.has(key) &&
+            (!accepted || acceptsProjectChatMessage(message, previous))
+          ) {
+            // A delayed page cannot authorize an equal or newer room update.
+            // Revalidate any pending exact read against that current update.
+            effective.push(previous)
+            supersededMessageIds.push(key)
+            if (
+              previous.traceRef &&
+              ((previous.traceState !== 'available' && sourceReads.has(key)) ||
+                (previous.status === 'completed' &&
+                  pendingCompletions.get(key) === previous.traceRef))
+            ) {
+              const revision = (revisions.get(key) ?? 0) + 1
+              revisions.set(key, revision)
+              resolveSource(previous, revision)
+            }
+            continue
+          }
           if (!accepted && (!message.traceRef || message.traceRef !== previous.traceRef))
             continue
-          const source = authorizedMessageSource(message)
-          const lostSourceAccess =
-            previous?.traceState === 'available' && message.traceState !== 'available'
-          let current = message
-          if (!accepted) {
-            // The page can change access independently of the latest live revision.
-            const published = resolvedSources.get(key)?.source.metadata.public_execution_reply
-            if (!lostSourceAccess && typeof published === 'string')
-              source.metadata.public_execution_reply = published
-            current = lostSourceAccess
-              ? {
-                  ...message,
-                  updatedAt: previous.updatedAt,
-                  status: previous.status,
-                  metadata: {
-                    ...message.metadata,
-                    externalReplyRevision: previous.metadata.externalReplyRevision,
-                    runtime_event_sequence: previous.metadata.runtime_event_sequence,
-                  },
-                }
-              : applyAuthorizedMessageSource(previous, source)
-          }
+          const cachedSource = resolvedSources.get(key)?.source
+          const published =
+            cachedSource?.traceRef === message.traceRef
+              ? cachedSource?.metadata.public_execution_reply
+              : undefined
+          const current = accepted
+            ? message
+            : mergeVerifiedProjectChatSource(
+                previous!,
+                message,
+                typeof published === 'string' ? published : undefined,
+              )
+          const source = authorizedMessageSource(current)
           const revision = (revisions.get(key) ?? 0) + 1
           revisions.set(key, revision)
+          retireSourceRead(key)
           if (source.traceRef)
             resolvedSources.set(key, { source, connectionRevision: reconnectRevision })
           else resolvedSources.delete(key)
           latestMessages.set(key, current)
-          if (notify) onMessage(current)
+          effective.push(current)
+          if (notify) receiveVerifiedMessage(current, accepted ? 'page' : 'source')
           // A page can supersede the read without including the public reply.
           // Keep resolving that same completion until a fresh viewer read supplies it.
           const pendingTrace = pendingCompletions.get(key)
@@ -492,11 +581,16 @@ export function createProjectChatClient(
             resolveSource(current, revision)
           }
         }
+        return { messages: effective, supersededMessageIds }
       }
       const reconnectHandler = () => {
         if (!subscribed) return
         const revision = ++reconnectRevision
+        const receivedDuringRead = new Set<string>()
+        liveDuringPage = receivedDuringRead
         sourceReads.clear()
+        pendingThreadReads?.clear()
+        wakeThreadRead?.()
         void emitWithAck<ProjectChatSubscription>(client, SUBSCRIBE_EVENT, {
           projectId,
           taskId,
@@ -507,9 +601,17 @@ export function createProjectChatClient(
               leaveUnusedRoom(projectId, taskId)
               return
             }
-            if (reconnectRevision === revision) acceptAuthorizedPage(snapshot.messages, true)
+            if (reconnectRevision === revision) {
+              liveDuringPage = undefined
+              acceptAuthorizedPage(snapshot.messages, true, receivedDuringRead)
+              wakeThreadRead?.()
+            }
           })
           .catch((error) => {
+            if (reconnectRevision === revision) {
+              liveDuringPage = undefined
+              wakeThreadRead?.()
+            }
             console.warn(
               '[Wework] Failed to refresh project chat after reconnect',
               error,
@@ -530,9 +632,39 @@ export function createProjectChatClient(
           },
         )
         subscribed = true
-        acceptAuthorizedPage(snapshot.messages, false)
+        const receivedDuringRead = liveDuringPage!
+        liveDuringPage = undefined
+        let { messages, supersededMessageIds } = acceptAuthorizedPage(snapshot.messages, false, receivedDuringRead)
+        if (pendingThreadReads && returnedMessageIds) {
+          for (const message of messages) {
+            returnedMessageIds.add(message.messageId)
+            if (isThreadMessage(message) && sourceReads.has(message.messageId))
+              pendingThreadReads.add(message.messageId)
+          }
+          // Replacements and settlements wake the one-shot action. Never use
+          // an obsolete read as a completion signal for a current source.
+          const deadline = Date.now() + ACK_TIMEOUT_MS
+          while (pendingThreadReads.size || liveDuringPage) {
+            const remaining = deadline - Date.now()
+            if (remaining <= 0) throw new Error('Project chat thread source timed out')
+            let timer: ReturnType<typeof setTimeout> | undefined
+            try {
+              await new Promise<void>((resolve, reject) => {
+                wakeThreadRead = resolve
+                timer = setTimeout(
+                  () => reject(new Error('Project chat thread source timed out')),
+                  remaining,
+                )
+              })
+            } finally {
+              clearTimeout(timer)
+              wakeThreadRead = undefined
+            }
+          }
+          messages = messages.map(message => latestMessages.get(message.messageId) ?? message)
+        }
         return {
-          snapshot,
+          snapshot: { ...snapshot, messages, supersededMessageIds },
           unsubscribe: () => {
             active = false
             client.socket.off(CREATED_EVENT, handler)

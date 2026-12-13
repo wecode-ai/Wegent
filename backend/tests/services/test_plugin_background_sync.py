@@ -548,7 +548,8 @@ async def test_background_failure_isolated_from_slow_device_and_request_session(
         enumerated_sessions.append(db)
         return [{"device_id": "failed"}, {"device_id": "slow"}]
 
-    async def sync_change(*, user_id, device_id, installed_plugin_ids):
+    async def sync_change(*, user_id, device_id, installed_plugin_ids, persisted=False):
+        assert persisted
         assert installed_plugin_ids == [17]
         if device_id == "failed":
             raise RuntimeError("device disconnected")

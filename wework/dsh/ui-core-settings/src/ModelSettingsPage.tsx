@@ -19,14 +19,17 @@ import { ProviderSettingsSection } from './ProviderSettingsSection'
 
 import { createDeviceApi } from '@/api/devices'
 import { createHttpClient } from '@/api/http'
-import { listLocalCodexAccounts, type LocalCodexAccounts } from '@/api/local/codexAuth'
-import { getLocalCodexOfficialModels } from '@/api/local/codexOfficialModels'
-import { getLocalCodexAuthStatus, type LocalRuntimeAuthStatus } from '@/api/local/runtimeAuthStatus'
+import {
+  getDefaultRuntimeProvider,
+  requireRuntimeProviderExtension,
+  type RuntimeOfficialModelList as CodexOfficialModelList,
+  type RuntimeProviderAccounts as LocalCodexAccounts,
+  type RuntimeProviderAuthStatus as LocalRuntimeAuthStatus,
+} from '@/providers'
 import { createModelApi } from '@/api/models'
 import type { UserRuntime, UserRuntimeConfig } from '@/api/users'
 import { createUserApi } from '@/api/users'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import type { CodexOfficialModelList } from '@/features/model-settings/codexOfficialModels'
 import {
   createAsyncResource,
   getIdleResourceSnapshot,
@@ -282,7 +285,7 @@ interface ModelSettingsPageProps {
 }
 
 export function ModelSettingsPage({
-  runtime = 'codex',
+  runtime = getDefaultRuntimeProvider().id as UserRuntime,
   onOpenCloudSettings,
 }: ModelSettingsPageProps) {
   const { t } = useTranslation('common')
@@ -299,13 +302,14 @@ export function ModelSettingsPage({
       createAsyncResource('local-codex-auth', async signal => {
         await Promise.resolve()
         signal.throwIfAborted()
+        const authService = requireRuntimeProviderExtension(runtime, 'auth')
         const [status, accounts] = await Promise.all([
-          getLocalCodexAuthStatus(),
-          listLocalCodexAccounts(),
+          authService.getAuthStatus(),
+          authService.listAccounts(),
         ])
         return { status, accounts }
       }),
-    []
+    [runtime]
   )
   const authSnapshot = useSyncExternalStore(
     subscriptionEnabled ? auth.subscribe : subscribeIdleResource,
@@ -346,7 +350,7 @@ export function ModelSettingsPage({
         async signal => {
           await Promise.resolve()
           signal.throwIfAborted()
-          return getLocalCodexOfficialModels()
+          return requireRuntimeProviderExtension(runtime, 'officialModels').getOfficialModels()
         },
         {
           success() {
@@ -354,7 +358,7 @@ export function ModelSettingsPage({
           },
         }
       ),
-    []
+    [runtime]
   )
   const officialSnapshot = useSyncExternalStore(
     subscriptionEnabled ? official.subscribe : subscribeIdleResource,

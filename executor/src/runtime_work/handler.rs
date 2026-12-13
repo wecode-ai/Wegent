@@ -653,7 +653,7 @@ pub struct RuntimeWorkRpcHandler {
     preparing_turns: Arc<Mutex<HashMap<String, PreparingTurn>>>,
     active_local_executions: Arc<Mutex<HashMap<String, ActiveLocalExecution>>>,
     active_codex_turn_count: Arc<AtomicUsize>,
-    live_acp_sessions: Arc<acp_sessions::AcpSessions<wegent_acp_harness::AcpSession>>,
+    live_acp_sessions: Arc<acp_sessions::AcpSessions<acp_turns::ParkedSession>>,
     active_text_generations: Arc<Mutex<HashMap<String, Option<oneshot::Sender<()>>>>>,
     training_preflights: Arc<Mutex<HashMap<String, stand_in_training_progress::TrainingPreflight>>>,
     active_codex_transcript_items: Arc<Mutex<HashMap<String, ActiveCodexTranscriptItems>>>,

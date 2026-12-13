@@ -11,6 +11,7 @@ import {
   runtimeDeviceId,
 } from '../modules/collaboration-cloud-story-checks.mjs'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
+import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { encodeSseEvent } from '../modules/model-sse.mjs'
 import {
   codexRequestKind,
@@ -237,15 +238,84 @@ export function createDesktopScenario({
     )
     cancellationIssueId = issue.id
     await assignStoryGroup(control, scoped, projectGroup.id, projectGroup.name, uiTimeoutMs)
-    await cancellation.verify({
-      control,
-      scoped,
-      request,
-      projectId: project.id,
-      issueId: issue.id,
-      deviceId: device.device_id,
-      timeoutMs: modelResponseTimeoutMs,
+    const deliveryPath = `/api/v1/loop-items/${issue.id}/deliveries`
+    const priorRule = proxy.rule
+    const faultStart = proxy.requests.length
+    const refreshError = scoped(
+      '[data-testid="collaboration-issue-detail"] .task-detail-comment-inline-error'
+    )
+    let binding
+    try {
+      binding = await cancellation.verify({
+        control,
+        scoped,
+        request,
+        projectId: project.id,
+        issueId: issue.id,
+        deviceId: device.device_id,
+        timeoutMs: modelResponseTimeoutMs,
+        async beforeStop(existing) {
+          await control.command(
+            'waitFor',
+            scoped(`[data-testid="cloud-todo-open-task-conversation-${existing.id}"]`),
+            { visible: true, timeoutMs: uiTimeoutMs }
+          )
+          // Interrupt only the real delivery read while the already running
+          // manager is stopped. Keep all other services and writes real.
+          proxy.rule = (entry, req) =>
+            entry.method === 'GET' && entry.path === deliveryPath
+              ? 'disconnect'
+              : priorRule(entry, req)
+        },
+      })
+      await control.command('waitFor', refreshError, {
+        text: '任务和交付物刷新失败',
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.ok(
+        proxy.requests
+          .slice(faultStart)
+          .some(entry => entry.path === deliveryPath && entry.fault === 'disconnect'),
+        'The terminal artifact read must encounter the real transport failure'
+      )
+      await openIssueLinkedTasks(control, scoped)
+      await control.command(
+        'waitFor',
+        scoped(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`),
+        { visible: true, timeoutMs: uiTimeoutMs }
+      )
+    } finally {
+      proxy.rule = priorRule
+    }
+    const recoveryStart = proxy.requests.length
+    // A real property update changes the Issue version without unmounting
+    // the activity source. It must recover the failed artifact refresh.
+    const priority = scoped('[data-testid="cloud-todo-detail-priority"]')
+    const currentPriority = await control.command('getValueWhenReady', priority, {
+      timeoutMs: uiTimeoutMs,
     })
+    const nextPriority = currentPriority === 'high' ? 'medium' : 'high'
+    await control.command('select', priority, {
+      value: nextPriority,
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', refreshError, { visible: false, timeoutMs: uiTimeoutMs })
+    assert.ok(
+      proxy.requests
+        .slice(recoveryStart)
+        .some(
+          entry => entry.path === deliveryPath && entry.status === 200 && entry.responseCompleted
+        ),
+      'Recovery must complete a real delivery read'
+    )
+    assert.equal((await request(`/api/v1/loop-items/${issue.id}`)).priority, nextPriority)
+    await openIssueLinkedTasks(control, scoped)
+    await control.command(
+      'waitFor',
+      scoped(`[data-testid="cloud-todo-open-task-conversation-${binding.id}"]`),
+      { visible: true, timeoutMs: uiTimeoutMs }
+    )
     cancellationIssueId = null
     await revokeCloudExecutorGrants()
     await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))

@@ -26,6 +26,7 @@ const MODEL_FIELDS = new Set([
   'enabled',
   'api_format',
   'request_path',
+  'interfaces',
   'context_window',
   'max_output_tokens',
   'tool_profile',
@@ -94,6 +95,20 @@ function validatePath(value: unknown, path: string): void {
   }
 }
 
+function validateModelInterfaces(value: unknown, path: string): void {
+  if (value === undefined) return
+  for (const [protocol, entry] of Object.entries(record(value, path))) {
+    const entryPath = path + '.' + protocol
+    if (!MODEL_API_FORMATS.includes(protocol as ModelApiFormat))
+      fail(entryPath, 'unsupported protocol')
+    const item = record(entry, entryPath)
+    knownFields(item, new Set(['provider_id', 'model_id', 'request_path']), entryPath)
+    optionalText(item, 'provider_id', entryPath)
+    if (item.model_id !== undefined) item.model_id = text(item.model_id, entryPath + '.model_id')
+    validatePath(item.request_path, entryPath + '.request_path')
+  }
+}
+
 /** Validate one model and its protocol-specific overrides without changing its identity. */
 function validateModel(value: unknown, path: string, provider: ModelProvider): ProviderModel {
   const item = record(value, path)
@@ -118,6 +133,7 @@ function validateModel(value: unknown, path: string, provider: ModelProvider): P
   optionalEnum(item, 'codex_tool_compatibility', ['native', 'standard'], path)
   optionalEnum(item, 'web_search_mode', ['disabled', 'cached', 'live'], path)
   validatePath(item.request_path, `${path}.request_path`)
+  validateModelInterfaces(item.interfaces, `${path}.interfaces`)
   for (const field of ['context_window', 'max_output_tokens']) {
     if (
       item[field] !== undefined &&
@@ -220,6 +236,10 @@ export function validateModelConfiguration(value: unknown): ModelConfiguration {
   // Legacy vision references may still point to an un-migrated local model.
   for (const provider of providers) {
     for (const model of provider.models) {
+      for (const endpoint of Object.values(model.interfaces ?? {})) {
+        if (endpoint.provider_id && !providerIds.has(endpoint.provider_id))
+          fail('interfaces.provider_id', 'unknown provider ID')
+      }
       if (model.vision_model_config_id === model.id)
         fail('vision_model_config_id', 'a model cannot reference itself')
     }

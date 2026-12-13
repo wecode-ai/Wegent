@@ -3,12 +3,18 @@
 
 """Expose Issue activity comments through MCP and authenticated HTTP."""
 
+import logging
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.db.mysql_errors import is_mysql_deadlock
 from app.models.delivery import loop_datetime_is_unset
 from app.models.project_chat_message import ProjectChatMessage
 from app.schemas.base_role import BaseRole
@@ -25,7 +31,58 @@ from app.schemas.project_chat import (
     ProjectChatSubscribe,
 )
 from app.services.project_chat.push import push_project_chat_message
-from app.services.project_chat.service import project_chat_service
+from app.services.project_chat.service import (
+    PENDING_LOOP_ITEM_CHANGES_KEY,
+    project_chat_service,
+)
+from shared.telemetry.decorators import trace_sync
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _IssueCommentWrite:
+    user_id: int
+    user_name: str
+    project_id: str
+    item_id: str
+    body: str
+    client_message_id: str
+    mentions: list[ProjectChatMention] | None
+    reply_to_comment_id: str | None
+
+
+@dataclass(frozen=True)
+class _PublicationSource:
+    stand_in: StandInPublicReply | None
+    collaboration: CollaborationPublicReply | None
+    assistant: AssistantPublicationSource | None
+    automation: AutomationPublicationSource | None
+
+
+def _persist_comment_with_retry(
+    db: Session, operation: Callable[[Session], ProjectChatMessageView]
+) -> ProjectChatMessageView:
+    committed = False
+
+    def did_commit(_session: Session) -> None:
+        nonlocal committed
+        committed = True
+
+    event.listen(db, "after_commit", did_commit)
+    try:
+        return operation(db)
+    except OperationalError as error:
+        if committed or not is_mysql_deadlock(error):
+            raise
+        db.rollback()
+        db.info.pop(PENDING_LOOP_ITEM_CHANGES_KEY, None)
+        logger.warning("Retrying Issue comment transaction after MySQL deadlock")
+    finally:
+        event.remove(db, "after_commit", did_commit)
+    # Rebuild permissions, source bindings and idempotency checks after rollback.
+    with Session(bind=db.get_bind(), autoflush=False) as retry:
+        return operation(retry)
 
 
 def _comment_view(message: ProjectChatMessageView) -> dict[str, Any]:
@@ -148,6 +205,7 @@ def _published_activity_content(
     )
 
 
+@trace_sync("issue_comment.write", tracer_name="backend.project_chat")
 def add_issue_comment(
     db: Session,
     *,
@@ -172,51 +230,68 @@ def add_issue_comment(
         > 1
     ):
         raise HTTPException(422, "Issue comment has multiple publication sources")
-    if collaboration is not None:
+    comment = _IssueCommentWrite(
+        user_id,
+        user_name,
+        project_id,
+        item_id,
+        body,
+        client_message_id or str(uuid.uuid4()),
+        mentions,
+        reply_to_comment_id,
+    )
+    source = _PublicationSource(
+        stand_in, collaboration, assistant_source, automation_source
+    )
+    message = _persist_comment_with_retry(
+        db, lambda attempt: _persist_issue_comment(attempt, comment, source)
+    )
+    push_project_chat_message(message.model_dump(mode="json", by_alias=True))
+    return _comment_view(message)
+
+
+def _persist_issue_comment(
+    db: Session, comment: _IssueCommentWrite, source: _PublicationSource
+) -> ProjectChatMessageView:
+    if source.collaboration is not None:
         from app.services.project_chat.collaboration_replies import (
             publish_collaboration_reply,
         )
 
-        message = publish_collaboration_reply(
+        return publish_collaboration_reply(
             db,
-            user_id=user_id,
-            project_id=project_id,
-            item_id=item_id,
-            body=body,
-            identity=collaboration,
-            reply_to_comment_id=reply_to_comment_id,
-            mentions=mentions,
+            user_id=comment.user_id,
+            project_id=comment.project_id,
+            item_id=comment.item_id,
+            body=comment.body,
+            identity=source.collaboration,
+            reply_to_comment_id=comment.reply_to_comment_id,
+            mentions=comment.mentions,
         )
-        push_project_chat_message(message.model_dump(mode="json", by_alias=True))
-        return _comment_view(message)
-    if stand_in is not None:
+    if source.stand_in is not None:
         from app.services.project_chat.stand_in_replies import publish_stand_in_reply
 
-        message = publish_stand_in_reply(
+        return publish_stand_in_reply(
             db,
-            user_id=user_id,
-            project_id=project_id,
-            item_id=item_id,
-            body=body,
-            identity=stand_in,
+            user_id=comment.user_id,
+            project_id=comment.project_id,
+            item_id=comment.item_id,
+            body=comment.body,
+            identity=source.stand_in,
         )
-        push_project_chat_message(message.model_dump(mode="json", by_alias=True))
-        return _comment_view(message)
     result = project_chat_service.send(
         db,
-        user_id=user_id,
-        user_name=user_name,
+        user_id=comment.user_id,
+        user_name=comment.user_name,
         request=ProjectChatSend(
-            client_message_id=client_message_id or str(uuid.uuid4()),
-            project_id=project_id,
-            task_id=item_id,
-            content=body,
-            mentions=mentions or [],
-            reply_to_message_id=reply_to_comment_id,
+            client_message_id=comment.client_message_id,
+            project_id=comment.project_id,
+            task_id=comment.item_id,
+            content=comment.body,
+            mentions=comment.mentions or [],
+            reply_to_message_id=comment.reply_to_comment_id,
         ),
-        assistant_source=assistant_source,
-        automation_source=automation_source,
+        assistant_source=source.assistant,
+        automation_source=source.automation,
     )
-    message = result.message
-    push_project_chat_message(message.model_dump(mode="json", by_alias=True))
-    return _comment_view(message)
+    return result.message

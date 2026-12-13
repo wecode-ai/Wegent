@@ -30,7 +30,18 @@ export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTim
         : copy?.label
   return (
     <div className="task-detail-thread-actions">
-      {children}
+      {reply ? (
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid={`cloud-task-activity-reply-toggle-${rootId}`}
+          aria-expanded={reply.active}
+          aria-controls="issue-reply-composer"
+          onClick={reply.onClick}
+        >
+          {reply.label}
+        </ControlButton>
+      ) : null}
       {copy ? (
         <ControlButton
           variant="unstyled"
@@ -48,18 +59,7 @@ export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTim
           {copyLabel}
         </ControlButton>
       ) : null}
-      {reply ? (
-        <ControlButton
-          variant="unstyled"
-          type="button"
-          data-testid={`cloud-task-activity-reply-toggle-${rootId}`}
-          aria-expanded={reply.active}
-          aria-controls="issue-reply-composer"
-          onClick={reply.onClick}
-        >
-          {reply.label}
-        </ControlButton>
-      ) : null}
+      {children}
     </div>
   )
 }

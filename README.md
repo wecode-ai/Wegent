@@ -1,6 +1,6 @@
 # Wegent
 
-> An open-source work system where people and AI move projects forward together.
+**An open-source AI workspace for individuals and teams.**
 
 English | [简体中文](README_zh.md)
 
@@ -11,41 +11,105 @@ English | [简体中文](README_zh.md)
 <img alt="LINUX DO"
             src="https://img.shields.io/badge/LINUX-DO-FFB003.svg?logo=data:image/svg%2bxml;base64,DQo8c3ZnIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIxMDAiPjxwYXRoIGQ9Ik00Ni44Mi0uMDU1aDYuMjVxMjMuOTY5IDIuMDYyIDM4IDIxLjQyNmM1LjI1OCA3LjY3NiA4LjIxNSAxNi4xNTYgOC44NzUgMjUuNDV2Ni4yNXEtMi4wNjQgMjMuOTY4LTIxLjQzIDM4LTExLjUxMiA3Ljg4NS0yNS40NDUgOC44NzRoLTYuMjVxLTIzLjk3LTIuMDY0LTM4LjAwNC0yMS40M1EuOTcxIDY3LjA1Ni0uMDU0IDUzLjE4di02LjQ3M0MxLjM2MiAzMC43ODEgOC41MDMgMTguMTQ4IDIxLjM3IDguODE3IDI5LjA0NyAzLjU2MiAzNy41MjcuNjA0IDQ2LjgyMS0uMDU2IiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZWNlY2VjO2ZpbGwtb3BhY2l0eToxIi8+PHBhdGggZD0iTTQ3LjI2NiAyLjk1N3EyMi41My0uNjUgMzcuNzc3IDE1LjczOGE0OS43IDQ5LjcgMCAwIDEgNi44NjcgMTAuMTU3cS00MS45NjQuMjIyLTgzLjkzIDAgOS43NS0xOC42MTYgMzAuMDI0LTI0LjM4N2E2MSA2MSAwIDAgMSA5LjI2Mi0xLjUwOCIgc3R5bGU9InN0cm9rZTpub25lO2ZpbGwtcnVsZTpldmVub2RkO2ZpbGw6IzE5MTkxOTtmaWxsLW9wYWNpdHk6MSIvPjxwYXRoIGQ9Ik03Ljk4IDcwLjkyNmMyNy45NzctLjAzNSA1NS45NTQgMCA4My45My4xMTNRODMuNDI2IDg3LjQ3MyA2Ni4xMyA5NC4wODZxLTE4LjgxIDYuNTQ0LTM2LjgzMi0xLjg5OC0xNC4yMDMtNy4wOS0yMS4zMTctMjEuMjYyIiBzdHlsZT0ic3Ryb2tlOm5vbmU7ZmlsbC1ydWxlOmV2ZW5vZGQ7ZmlsbDojZjlhZjAwO2ZpbGwtb3BhY2l0eToxIi8+PC9zdmc+" /></a>
 
-Wegent brings team members, AI agents, and personal stand-ins together around the same Issue: describe a goal, assign work, execute tasks, and deliver results. Discussions, execution records, and deliverables stay connected. Work on a local coding project on your own, or hand work across your team in a shared project space.
+Use AI to write code, work with documents, and browse the web. Create personal assistants or work on projects with teammates and AI agents.
+
+Run locally, choose from multiple models, work across devices, or host Wegent yourself.
 
 [Download the latest Wegent Desktop](https://github.com/wecode-ai/Wegent/releases/latest) · [Quick start](#quick-start) · [Documentation](https://wecode-ai.github.io/wegent-docs/) · [Contributing](CONTRIBUTING.md)
+
+![A conversation and traffic dashboard side by side in Wegent](docs/assets/images/wework-readme/en/overview.webp)
+
+## Features
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/workbench.md"><strong>AI workbench</strong></a>
+      <p>Ask AI to edit files and run tests, then review the diff line by line.</p>
+      <a href="docs/assets/images/wework-readme/en/workbench.webp"><img src="docs/assets/images/wework-readme/en/workbench.webp" width="100%" alt="A conversation alongside a code diff"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/user-guide/model-settings.md#parallel-models"><strong>Parallel tasks</strong></a>
+      <p>Ask multiple models the same question, compare answers side by side, and follow up with each.</p>
+      <a href="docs/assets/images/wework-readme/en/parallel.webp"><img src="docs/assets/images/wework-readme/en/parallel.webp" width="100%" alt="Example responses comparing signup funnel and traffic mix explanations for a drop in conversion"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/browser.md"><strong>Built-in browser</strong></a>
+      <p>Let AI navigate websites. Select an element to show exactly what to change.</p>
+      <a href="docs/assets/images/wework-readme/en/browser.webp"><img src="docs/assets/images/wework-readme/en/browser.webp" width="100%" alt="A trail guide in browser annotation mode"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/interface-navigation.md"><strong>App development</strong></a>
+      <p>Build a site or tool in chat, preview changes as you go, and publish it.</p>
+      <a href="docs/assets/images/wework-readme/en/apps.webp"><img src="docs/assets/images/wework-readme/en/apps.webp" width="100%" alt="Preview of a project cost calculator"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/personal-stand-in.md"><strong>Personal assistants</strong></a>
+      <p>Let your assistant remember your preferences and check your inbox and calendar for follow-ups.</p>
+      <a href="docs/assets/images/wework-readme/en/assistant.webp"><img src="docs/assets/images/wework-readme/en/assistant.webp" width="100%" alt="Templates for daily checks, knowledge capture, and development"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/personal-stand-in.md#assistant-teams"><strong>Assistant teams</strong></a>
+      <p>Give each assistant a role and have the lead combine their findings.</p>
+      <a href="docs/assets/images/wework-readme/en/team.webp"><img src="docs/assets/images/wework-readme/en/team.webp" width="100%" alt="Responsibilities of the analyst, researcher, and lead assistant"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/tasks.md"><strong>Scheduled tasks</strong></a>
+      <p>Schedule a morning brief, a weekly review, or a check for messages that need a reply.</p>
+      <a href="docs/assets/images/wework-readme/en/schedule.webp"><img src="docs/assets/images/wework-readme/en/schedule.webp" width="100%" alt="Daily brief, weekly review, and follow-up schedules"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/plugins-and-skills.md"><strong>Plugins and skills</strong></a>
+      <p>Connect your tools, install skills, or turn your own workflow into a reusable skill.</p>
+      <a href="docs/assets/images/wework-readme/en/plugins.webp"><img src="docs/assets/images/wework-readme/en/plugins.webp" width="100%" alt="Developer tools in the plugin marketplace"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/projects.md#independent-issues"><strong>Issues and deliveries</strong></a>
+      <p>Share part of a chat or create an issue to discuss with teammates. Link a project to deliver files and messages.</p>
+      <a href="docs/assets/images/wework-readme/en/issue.webp"><img src="docs/assets/images/wework-readme/en/issue.webp" width="100%" alt="A project issue with linked tasks and a delivery"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/projects.md#agent-capabilities"><strong>Standalone agents</strong></a>
+      <p>Give an agent tools and a role. Chat with it directly or assign it an issue.</p>
+      <a href="docs/assets/images/wework-readme/en/agent.webp"><img src="docs/assets/images/wework-readme/en/agent.webp" width="100%" alt="Setting up a code review agent"></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/projects.md"><strong>Shared projects</strong></a>
+      <p>Work with teammates and AI. Track progress on a board, calendar, or Gantt chart.</p>
+      <a href="docs/assets/images/wework-readme/en/project.webp"><img src="docs/assets/images/wework-readme/en/project.webp" width="100%" alt="Project board with issues in review and completed"></a>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/en/wework/devices.md"><strong>Work across devices</strong></a>
+      <p>Continue cloud tasks on your phone. To resume work on your computer, enable remote access and keep it online.</p>
+      <a href="docs/assets/images/wework-readme/en/devices.webp"><img src="docs/assets/images/wework-readme/en/devices.webp" width="100%" alt="The Allow remote access to tasks on this computer switch in Cloud connection settings"></a>
+    </td>
+  </tr>
+</table>
+
+*Screenshots use demo data. The split view shows sample responses.*
+
+## From personal work to team projects
+
+- **Hand off work.** Share selected messages as an issue and assign it to a teammate. Projects are optional.
+- **Delegate to your assistant.** For issues assigned to you, authorize your assistant to start work and ask you for decisions.
+- **Assign work to agents.** Give an issue directly to an agent or bring your [assistant team](docs/en/wework/personal-stand-in.md#assistant-teams) into a project as a group.
+- **Manage your organization.** Administer members, permissions, models, knowledge bases, and execution devices in one place.
 
 ## One Issue, the whole team
 
 [![Watch the 90-second collaboration demo (English)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.jpg)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4)
 
 [Watch the full demo (90 seconds, English)](https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-ai-collaboration-en-20261109.mp4)
-
-Start with “Build an interactive three-column iteration board.” Here is how the work can move forward:
-
-1. **Describe the goal** — Create an Issue and choose a team member, agent, or collaboration group to handle it.
-2. **Assign the work** — A configured AI lead can delegate planning and implementation to the appropriate roles. Members receive notifications and open the same Issue.
-3. **Execute and deliver** — Members create linked tasks in Wework, use AI to work with files, commands, and tests, then select results to deliver back to the Issue.
-4. **Discuss and hand off** — Add feedback and reassign from the discussion. The next member or agent continues with the existing plan and files.
-5. **Let a stand-in help, then confirm** — A configured personal stand-in handles work according to its intake scope and processing policy, then hands it back for your confirmation.
-
-**Assignment is not completion, and AI output is not personal confirmation.** The Issue connects ownership, execution, discussion, and deliverables so the team can inspect progress, ask questions, and continue the work.
-
-<img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-project-workspace.png" width="100%" alt="A Wegent Desktop project space showing its task board, project navigation, and a task running on a remote work machine" />
-
-<p align="center"><sub>Organize work in a project space with task boards, shared files, and execution status.</sub></p>
-
-## Core capabilities
-
-- **People and AI working together** — Assign, discuss, and hand off Issues among team members, agents, and collaboration groups in one project.
-- **Task execution and delivery** — Create linked tasks from Issues, inspect execution, and deliver selected files and notes back to the project.
-- **Personal stand-ins (Beta)** — Receive work from authorized project sources according to configured responsibilities and processing policies, with execution records and human-intervention controls.
-- **Project management and automation** — Organize projects with task boards, shared files, execution records, and deliverables. Configure automatic processing rules and execution queues.
-- **Local coding workbench** — Use Codex directly with project code, files, commands, and development environments. Review tool activity, tests, and diffs together.
-- **Reusable agents and execution targets** — Combine models, prompts, Skills, knowledge, and tools. Run tasks locally, on remote work machines, or with server-managed executors.
-- **Self-hosting** — Deploy Wegent Web and Backend so your team can manage access, permissions, models, scheduling, knowledge services, and remote devices.
-
-Personal stand-ins require source authorization, model configuration, and an available execution device. Automatic processing follows project permissions and operation approvals; it does not mean work continues on a powered-off computer. See the [project lead guide](docs/en/wework/personal-stand-in.md#project-lead-controls) for AI lead conversation and automatic-processing requirements; lead conversations currently require experimental features to be enabled. See [Personal stand-in and scenario roles](docs/en/wework/personal-stand-in.md) for configuration.
 
 ## Quick start
 
@@ -56,15 +120,14 @@ Personal stand-ins require source authorization, model configuration, and an ava
 3. Create a task describing what to analyze, change, or verify.
 4. Inspect agent activity, command output, test results, and file diffs to review the outcome.
 
-### Team collaboration: start with one Issue
+### Team collaboration: start with an Issue
 
-1. Create a collaboration project. For shared team access, connect to Wegent Backend and create or join a cloud collaboration project.
-2. Add project members. For AI execution, explicitly add agents and configure an available execution environment and model.
-3. Create an Issue, describe its goal, and assign it to a member, agent, or collaboration group.
-4. Create a linked task from the Issue and deliver the results after execution. Use comments to give feedback and hand work to the next owner.
-5. To let a personal stand-in help, configure its project sources, responsibilities, and processing policy in **My stand-in**, then handle human questions and confirmations as needed.
+Connect to your team’s Wegent service. Choose **New issue** in Collaboration or **Share as issue** in a conversation.
 
-New projects do not automatically add agents or enable stand-ins. See [Creating Issues in Collaboration](docs/en/wegent/user-guide/coding/collaboration-issue-home.md) and the [personal stand-in guide](docs/en/wework/personal-stand-in.md) for detailed controls.
+- **Independent issue.** Leave the project unset, invite teammates, and choose an assignee. If you start a personal AI task from the issue, share your findings in a comment.
+- **Project issue.** Choose a project now or link one later. Open a linked task, then use **Deliver** in the workbench summary to send files, messages, and notes back to the issue.
+
+[Independent issues](docs/en/wework/projects.md#independent-issues) · [Project deliveries](docs/en/wework/projects.md#editing-deliveries) · [Personal assistants](docs/en/wework/personal-stand-in.md)
 
 ### Self-host Wegent Web and Backend
 
@@ -82,17 +145,9 @@ Open http://localhost:3000 and follow the setup flow to create the administrator
 
 Wework is the Wegent desktop workbench, connecting project collaboration to execution. It retains the full local coding workflow: organize conversations by project and task, work directly with files, run commands and tests, and review changes and diffs in one workbench. Connect to Backend to use shared project spaces, cloud models, and remote execution devices.
 
-<img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-desktop-workbench.png" width="100%" alt="A real Wegent Desktop coding task showing the verified result, changed files, and an expanded source-code diff in one workbench" />
-
-<p align="center"><sub>Running and reviewing a local coding task in Wegent Desktop.</sub></p>
-
 ### Wegent Web and Backend
 
 Wegent Web provides browser-based project collaboration, remote agents, knowledge, automation, and administration. Agents use configured models, knowledge, Skills, and tools. Backend provides shared project resources, access permissions, APIs, scheduling, and execution-device management. Teams can self-host Web and Backend to manage their services and data.
-
-<img src="https://github.com/wecode-ai/Wegent/releases/download/readme-assets/wegent-remote-agent.png" width="100%" alt="A Wegent remote agent using tools to generate and display a Gantt chart" />
-
-<p align="center"><sub>A Wegent remote agent uses tools to generate a Gantt chart.</sub></p>
 
 ## Development
 
@@ -221,17 +276,17 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/icycrystal4">
-                    <img src="https://avatars.githubusercontent.com/u/946207?v=4" width="80;" alt="icycrystal4"/>
-                    <br />
-                    <sub><b>Icycrystal4</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/sdadunderscoresdad">
                     <img src="https://avatars.githubusercontent.com/u/130071748?v=4" width="80;" alt="sdadunderscoresdad"/>
                     <br />
                     <sub><b>+7</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/icycrystal4">
+                    <img src="https://avatars.githubusercontent.com/u/946207?v=4" width="80;" alt="icycrystal4"/>
+                    <br />
+                    <sub><b>Icycrystal4</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -337,6 +392,13 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
+                <a href="https://github.com/WangZhuo2015">
+                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
+                    <br />
+                    <sub><b>wang zhuo</b></sub>
+                </a>
+            </td>
+            <td align="center">
                 <a href="https://github.com/DavidLeeUX">
                     <img src="https://avatars.githubusercontent.com/u/16267902?v=4" width="80;" alt="DavidLeeUX"/>
                     <br />
@@ -355,13 +417,6 @@ Thanks to everyone who helps Wegent grow.
                     <img src="https://avatars.githubusercontent.com/u/5766215?v=4" width="80;" alt="jnhu76"/>
                     <br />
                     <sub><b>Jm.hu</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/WangZhuo2015">
-                    <img src="https://avatars.githubusercontent.com/u/12570477?v=4" width="80;" alt="WangZhuo2015"/>
-                    <br />
-                    <sub><b>wang zhuo</b></sub>
                 </a>
             </td>
 		</tr>
@@ -467,105 +522,26 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/wuding129">
-                    <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
-                    <br />
-                    <sub><b>Wu</b></sub>
-                </a>
-            </td>
-            <td align="center">
                 <a href="https://github.com/code-wangdi">
                     <img src="https://avatars.githubusercontent.com/u/11024395?v=4" width="80;" alt="code-wangdi"/>
                     <br />
                     <sub><b>Code-wangdi</b></sub>
                 </a>
             </td>
-		</tr>
-		<tr>
             <td align="center">
-                <a href="https://github.com/emreyoleridev">
-                    <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>
+                <a href="https://github.com/wuding129">
+                    <img src="https://avatars.githubusercontent.com/u/13380031?v=4" width="80;" alt="wuding129"/>
                     <br />
-                    <sub><b>Emre Yoleri</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/DeadLion">
-                    <img src="https://avatars.githubusercontent.com/u/2594907?v=4" width="80;" alt="DeadLion"/>
-                    <br />
-                    <sub><b>Jasper Zhong</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/rayzhang0603">
-                    <img src="https://avatars.githubusercontent.com/u/2917437?v=4" width="80;" alt="rayzhang0603"/>
-                    <br />
-                    <sub><b>Ray</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/RichardoMrMu">
-                    <img src="https://avatars.githubusercontent.com/u/44485717?v=4" width="80;" alt="RichardoMrMu"/>
-                    <br />
-                    <sub><b>RichardoMu</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/Ged0">
-                    <img src="https://avatars.githubusercontent.com/u/4569451?v=4" width="80;" alt="Ged0"/>
-                    <br />
-                    <sub><b>_</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/pcbeingused33">
-                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
-                    <br />
-                    <sub><b>Alex Castillo González</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/andrewzq777">
-                    <img src="https://avatars.githubusercontent.com/u/223815624?v=4" width="80;" alt="andrewzq777"/>
-                    <br />
-                    <sub><b>Andrewzq777</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/ch15084">
-                    <img src="https://avatars.githubusercontent.com/u/2509224?v=4" width="80;" alt="ch15084"/>
-                    <br />
-                    <sub><b>Ch15084</b></sub>
+                    <sub><b>Wu</b></sub>
                 </a>
             </td>
 		</tr>
 		<tr>
             <td align="center">
-                <a href="https://github.com/gdouyang">
-                    <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
+                <a href="https://github.com/wxcfox">
+                    <img src="https://avatars.githubusercontent.com/u/33141411?v=4" width="80;" alt="wxcfox"/>
                     <br />
-                    <sub><b>Gdouyang</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/graindt">
-                    <img src="https://avatars.githubusercontent.com/u/3962041?v=4" width="80;" alt="graindt"/>
-                    <br />
-                    <sub><b>Graindt</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/haohaitao">
-                    <img src="https://avatars.githubusercontent.com/u/26541344?v=4" width="80;" alt="haohaitao"/>
-                    <br />
-                    <sub><b>haohaitao</b></sub>
-                </a>
-            </td>
-            <td align="center">
-                <a href="https://github.com/qingchengliu">
-                    <img src="https://avatars.githubusercontent.com/u/20255838?v=4" width="80;" alt="qingchengliu"/>
-                    <br />
-                    <sub><b>Qingcheng</b></sub>
+                    <sub><b>Wxcfox</b></sub>
                 </a>
             </td>
             <td align="center">
@@ -576,10 +552,103 @@ Thanks to everyone who helps Wegent grow.
                 </a>
             </td>
             <td align="center">
-                <a href="https://github.com/wxcfox">
-                    <img src="https://avatars.githubusercontent.com/u/33141411?v=4" width="80;" alt="wxcfox"/>
+                <a href="https://github.com/qingchengliu">
+                    <img src="https://avatars.githubusercontent.com/u/20255838?v=4" width="80;" alt="qingchengliu"/>
                     <br />
-                    <sub><b>Wxcfox</b></sub>
+                    <sub><b>Qingcheng</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/haohaitao">
+                    <img src="https://avatars.githubusercontent.com/u/26541344?v=4" width="80;" alt="haohaitao"/>
+                    <br />
+                    <sub><b>haohaitao</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/graindt">
+                    <img src="https://avatars.githubusercontent.com/u/3962041?v=4" width="80;" alt="graindt"/>
+                    <br />
+                    <sub><b>Graindt</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/gdouyang">
+                    <img src="https://avatars.githubusercontent.com/u/13996763?v=4" width="80;" alt="gdouyang"/>
+                    <br />
+                    <sub><b>Gdouyang</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/ch15084">
+                    <img src="https://avatars.githubusercontent.com/u/2509224?v=4" width="80;" alt="ch15084"/>
+                    <br />
+                    <sub><b>Ch15084</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/andrewzq777">
+                    <img src="https://avatars.githubusercontent.com/u/223815624?v=4" width="80;" alt="andrewzq777"/>
+                    <br />
+                    <sub><b>Andrewzq777</b></sub>
+                </a>
+            </td>
+		</tr>
+		<tr>
+            <td align="center">
+                <a href="https://github.com/pcbeingused33">
+                    <img src="https://avatars.githubusercontent.com/u/82875882?v=4" width="80;" alt="pcbeingused33"/>
+                    <br />
+                    <sub><b>Alex Castillo González</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/Ged0">
+                    <img src="https://avatars.githubusercontent.com/u/4569451?v=4" width="80;" alt="Ged0"/>
+                    <br />
+                    <sub><b>_</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/Xeltic69">
+                    <img src="https://avatars.githubusercontent.com/u/113298145?v=4" width="80;" alt="Xeltic69"/>
+                    <br />
+                    <sub><b>Xeltic69</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/RichardoMrMu">
+                    <img src="https://avatars.githubusercontent.com/u/44485717?v=4" width="80;" alt="RichardoMrMu"/>
+                    <br />
+                    <sub><b>RichardoMu</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/rayzhang0603">
+                    <img src="https://avatars.githubusercontent.com/u/2917437?v=4" width="80;" alt="rayzhang0603"/>
+                    <br />
+                    <sub><b>Ray</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/octo-patch">
+                    <img src="https://avatars.githubusercontent.com/u/266937838?v=4" width="80;" alt="octo-patch"/>
+                    <br />
+                    <sub><b>Octopus</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/DeadLion">
+                    <img src="https://avatars.githubusercontent.com/u/2594907?v=4" width="80;" alt="DeadLion"/>
+                    <br />
+                    <sub><b>Jasper Zhong</b></sub>
+                </a>
+            </td>
+            <td align="center">
+                <a href="https://github.com/emreyoleridev">
+                    <img src="https://avatars.githubusercontent.com/u/86043612?v=4" width="80;" alt="emreyoleridev"/>
+                    <br />
+                    <sub><b>Emre Yoleri</b></sub>
                 </a>
             </td>
 		</tr>

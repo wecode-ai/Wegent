@@ -262,7 +262,7 @@ describe('creating a normal knowledge base', () => {
 it('rechecks the selected team before creating even through a previously captured submit callback', async () => {
   const sidebar = {
     groups: [{ id: 'group-team', name: 'team', displayName: 'Team', type: 'group' }],
-    filterGroupId: 'group-team',
+    filterLevel: 'organization' as const,
     selectedGroupId: null,
     currentUser: { id: 1 },
     selectedKbId: null,
@@ -281,7 +281,7 @@ it('rechecks the selected team before creating even through a previously capture
     { initialProps: { canCreate: true } }
   )
   act(() => result.current.handleCreateKbFromAll('notebook'))
-  expect(result.current.defaultCreateGroupId).toBe('group-team')
+  expect(result.current.defaultCreateGroupId).toBe('personal')
   const submit = result.current.handleCreate
   const calls = jest.mocked(createKnowledgeBase).mock.calls.length
   rerender({ canCreate: false })
@@ -363,12 +363,13 @@ it('does not send the deferred document create when its account scope has alread
 })
 
 it.each([
-  ['space:personal', 'personal'],
-  ['organization', 'organization'],
-])('opens creation in the selected space %s', (filter, expected) => {
+  ['personal', 'personal'],
+  ['organization', 'personal'],
+  ['company', 'organization'],
+] as const)('opens creation in the selected space %s', (filter, expected) => {
   const sidebar = {
     groups: [],
-    filterGroupId: filter,
+    filterLevel: filter,
     selectedGroupId: null,
     currentUser: { id: 1 },
     selectedKbId: null,

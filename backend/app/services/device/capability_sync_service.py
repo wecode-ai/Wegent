@@ -21,12 +21,14 @@ from app.schemas.device import (
     DeviceCapabilityItemResult,
     DeviceCapabilitySyncResponse,
     DeviceCapabilitySyncResult,
+    DeviceType,
 )
 from app.services.device.capability_payloads import (
     CapabilityPayloadResolver,
     DeviceCapabilityResolutionError,
 )
 from app.services.device.capability_sync_rpc import call_capability_sync
+from app.services.device.identity import owned_device_target_id
 from app.services.device.plugin_sync_io import (
     await_plugin_sync_device,
     run_plugin_sync_db,
@@ -35,7 +37,11 @@ from app.services.device.plugin_sync_protocol import (
     load_versioned_plugin_payload,
     supports_plugin_sync_v2,
 )
-from app.services.device.runtime_route import RuntimeRouteError, runtime_route_resolver
+from app.services.device.runtime_route import (
+    RuntimeRoute,
+    RuntimeRouteError,
+    runtime_route_resolver,
+)
 from app.services.device_service import device_service
 from app.services.plugin_write_errors import PluginWriteError
 
@@ -84,6 +90,28 @@ def capability_snapshot(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _route_failure(
+    device_id: str,
+    error: RuntimeRouteError,
+    *,
+    canonical: bool = False,
+    snapshot: dict[str, Any] | None = None,
+) -> DeviceCapabilitySyncResult:
+    result = DeviceCapabilitySyncResult(
+        device_id=device_id,
+        success=False,
+        desired_plugin_snapshot=snapshot,
+        error=(
+            "device not found or access denied"
+            if error.code == "device_not_found"
+            else "device is offline"
+        ),
+    )
+    if canonical:
+        result._canonical_device_id = device_id
+    return result
+
+
 class DeviceCapabilitySyncError(RuntimeError):
     """Raised when capability sync cannot be dispatched to a device."""
 
@@ -105,12 +133,15 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         mode: str = "replace",
         device_id: str | None = None,
         include_plugins: bool = True,
+        device_type: DeviceType | None = None,
     ) -> dict[str, Any]:
         """Build desired state, merging Skills/MCP only when plugins are deferred."""
         self._validate_mode(mode)
         skills = self._load_enabled_installed_skills(db, user_id=user_id)
         plugins = (
-            self._load_installed_plugins(db, user_id=user_id, device_id=device_id)
+            self._load_installed_plugins(
+                db, user_id=user_id, device_id=device_id, device_type=device_type
+            )
             if include_plugins
             else []
         )
@@ -136,13 +167,18 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         return payload
 
     def build_desired_plugins(
-        self, db: Session, *, user_id: int, device_id: str
+        self,
+        db: Session,
+        *,
+        user_id: int,
+        device_id: str,
+        device_type: DeviceType | None = None,
     ) -> dict[str, Any]:
         return {
             "mode": "merge",
             "scope": "plugins",
             "plugins": self._load_installed_plugins(
-                db, user_id=user_id, device_id=device_id
+                db, user_id=user_id, device_id=device_id, device_type=device_type
             ),
         }
 
@@ -158,6 +194,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         mcp_ids: Optional[list[str]] = None,
         mode: str = "merge",
         device_id: str | None = None,
+        device_type: DeviceType | None = None,
     ) -> dict[str, Any]:
         """Resolve user-selected capability IDs into an executor payload."""
         self._validate_mode(mode)
@@ -183,6 +220,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
             installed_plugin_ids=installed_plugin_ids or [],
             strict=True,
             device_id=device_id,
+            device_type=device_type,
         )
         if plugins:
             payload["plugins"] = plugins
@@ -229,6 +267,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
                     user_id=user_id,
                     device_id=device_id,
                     mode=mode,
+                    persisted=True,
                 )
             )
 
@@ -244,12 +283,25 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         include_plugins: bool = True,
         versioned: bool | None = None,
         capture_plugin_revisions: Callable[[Session], dict[int, int]] | None = None,
+        device_type: DeviceType | None = None,
+        route: RuntimeRoute | None = None,
+        persisted: bool = False,
     ) -> DeviceCapabilitySyncResult:
         """Sync a fresh snapshot and correct changes made during the round trip."""
 
+        if route is not None:
+            device_type = route.device_type
+        device_types = {device_id: device_type} if device_type is not None else {}
         if versioned is None:
-            versioned = include_plugins and await self.supports_plugin_delta(
-                user_id, device_id
+            versioned = include_plugins and (
+                supports_plugin_sync_v2(route.online_info.get("runtime_features"))
+                if route is not None
+                else await self.supports_plugin_delta(
+                    user_id,
+                    device_id,
+                    device_types=device_types,
+                    **({"persisted": True} if persisted else {}),
+                )
             )
 
         def build(snapshot_db: Session) -> dict[str, Any]:
@@ -264,6 +316,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
                 mode=mode,
                 device_id=device_id,
                 include_plugins=include_plugins,
+                device_type=device_types.get(device_id),
             )
             if revisions is not None:
                 payload["_receipt_revisions"] = revisions
@@ -285,15 +338,30 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
             device_id=device_id,
             load_payload=load_payload,
             timeout_seconds=timeout_seconds,
+            route=route,
+            persisted=persisted,
         )
 
-    async def supports_plugin_delta(self, user_id: int, device_id: str) -> bool:
+    async def supports_plugin_delta(
+        self,
+        user_id: int,
+        device_id: str,
+        *,
+        device_types: dict[str, DeviceType] | None = None,
+        persisted: bool = False,
+    ) -> bool:
         try:
             route = await runtime_route_resolver.resolve(
-                user_id=user_id, submitted_device_id=device_id
+                user_id=user_id,
+                submitted_device_id=device_id,
+                **({"persisted": True} if persisted else {}),
             )
-        except RuntimeRouteError:
+        except RuntimeRouteError as exc:
+            if device_types is not None and exc.device_type is not None:
+                device_types[device_id] = exc.device_type
             return False
+        if device_types is not None:
+            device_types[device_id] = route.device_type
         return supports_plugin_sync_v2(route.online_info.get("runtime_features"))
 
     async def sync_plugin_change(
@@ -303,6 +371,9 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         device_id: str,
         installed_plugin_ids: list[int],
         versioned: bool | None = None,
+        device_type: DeviceType | None = None,
+        route: RuntimeRoute | None = None,
+        persisted: bool = False,
     ) -> DeviceCapabilitySyncResult:
         from app.services.device.plugin_change_sync import sync_plugin_change
 
@@ -312,6 +383,9 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
             device_id=device_id,
             installed_plugin_ids=installed_plugin_ids,
             versioned=versioned,
+            device_type=device_type,
+            route=route,
+            persisted=persisted,
         )
 
     async def sync_latest_device_capabilities(
@@ -321,6 +395,8 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         device_id: str,
         load_payload: Callable[[], dict[str, Any]],
         timeout_seconds: int = SYNC_TIMEOUT_SECONDS,
+        route: RuntimeRoute | None = None,
+        persisted: bool = False,
     ) -> DeviceCapabilitySyncResult:
         """Dispatch desired state until the acknowledged snapshot is still current."""
         payload = await run_plugin_sync_db(load_payload)
@@ -334,6 +410,8 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
                 device_id=device_id,
                 payload=payload,
                 timeout_seconds=timeout_seconds,
+                route=route,
+                persisted=persisted,
             )
             if not result.acknowledged:
                 return result
@@ -401,10 +479,15 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         installed_skill_ids = list(installed_skill_ids or [])
         installed_plugin_ids = list(installed_plugin_ids or [])
         installed_mcp_ids = list(installed_mcp_ids or [])
+        device_types: dict[str, DeviceType] = {}
+        versioned = await self.supports_plugin_delta(
+            user.id, device_id, device_types=device_types
+        )
         payload = self.resolve_payload(
             db,
             user=user,
             device_id=device_id,
+            device_type=device_types.get(device_id),
             skill_ids=skill_ids,
             installed_skill_ids=installed_skill_ids,
             installed_plugin_ids=installed_plugin_ids,
@@ -412,7 +495,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
             mcp_ids=mcp_ids,
             mode=mode,
         )
-        if await self.supports_plugin_delta(user.id, device_id):
+        if versioned:
             from app.services.device.plugin_change_sync import (
                 sync_selected_capabilities,
             )
@@ -427,6 +510,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
                 installed_plugin_ids=installed_plugin_ids,
                 installed_mcp_ids=installed_mcp_ids,
                 mode=mode,
+                device_type=device_types.get(device_id),
             )
         result = await self._dispatch_payload_or_raise(
             user_id=user.id,
@@ -503,17 +587,23 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         installed_plugin_id: int,
     ) -> DeviceCapabilitySyncResponse:
         """Merge one plugin and preserve its item-level failure in the response."""
-        if await self.supports_plugin_delta(user_id, device_id):
+        device_types: dict[str, DeviceType] = {}
+        if await self.supports_plugin_delta(
+            user_id, device_id, device_types=device_types
+        ):
             result = await self.sync_plugin_change(
                 user_id=user_id,
                 device_id=device_id,
                 installed_plugin_ids=[installed_plugin_id],
+                versioned=True,
+                device_type=device_types.get(device_id),
             )
             return self._aggregate_response([result], skipped=0, mode="merge")
         payload = self.resolve_payload(
             db,
             user=User(id=user_id),
             device_id=device_id,
+            device_type=device_types.get(device_id),
             skill_ids=[],
             installed_plugin_ids=[installed_plugin_id],
             mode="merge",
@@ -532,14 +622,18 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         device_id: str,
         payload: dict[str, Any],
         timeout_seconds: int = SYNC_TIMEOUT_SECONDS,
+        route: RuntimeRoute | None = None,
+        persisted: bool = False,
     ) -> DeviceCapabilitySyncResult:
         """Push an already-built desired payload to one online device."""
         snapshot = payload if "plugins" in payload else None
         try:
-            route = await runtime_route_resolver.resolve(
-                user_id=user_id,
-                submitted_device_id=device_id,
-            )
+            if route is None:
+                route = await runtime_route_resolver.resolve(
+                    user_id=user_id,
+                    submitted_device_id=device_id,
+                    **({"persisted": True} if persisted else {}),
+                )
         except RuntimeRouteError as exc:
             logger.info(
                 "Skipping capability sync without Runtime route: user_id=%s "
@@ -548,17 +642,30 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
                 device_id,
                 exc.code,
             )
-            return DeviceCapabilitySyncResult(
-                device_id=device_id,
-                success=False,
-                desired_plugin_snapshot=snapshot,
-                error=(
-                    "device not found or access denied"
-                    if exc.code == "device_not_found"
-                    else "device is offline"
-                ),
+            return _route_failure(
+                device_id, exc, snapshot=snapshot, canonical=persisted
             )
 
+        result = await self._sync_runtime_payload(
+            user_id=user_id,
+            device_id=device_id,
+            payload=payload,
+            timeout_seconds=timeout_seconds,
+            route=route,
+        )
+        result._canonical_device_id = route.logical_device_id
+        return result
+
+    async def _sync_runtime_payload(
+        self,
+        *,
+        user_id: int,
+        device_id: str,
+        payload: dict[str, Any],
+        timeout_seconds: int,
+        route: RuntimeRoute,
+    ) -> DeviceCapabilitySyncResult:
+        snapshot = payload if "plugins" in payload else None
         if payload.get("plugin_sync") and not supports_plugin_sync_v2(
             route.online_info.get("runtime_features")
         ):
@@ -580,7 +687,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
                 register_plugin_snapshot_intent,
                 self._session_factory,
                 user_id=user_id,
-                device_id=device_id,
+                device_id=route.logical_device_id,
                 payload=payload,
             )
         try:
@@ -785,14 +892,7 @@ class DeviceCapabilitySyncService(CapabilityPayloadResolver):
         return None
 
     def _extract_device_id(self, device: dict[str, Any]) -> Optional[str]:
-        value = (
-            device.get("socket_device_id")
-            or device.get("runtime_device_id")
-            or device.get("device_id")
-            or device.get("deviceId")
-            or device.get("name")
-        )
-        return str(value) if value else None
+        return owned_device_target_id(device)
 
     def _validate_mode(self, mode: str) -> None:
         if mode not in {"merge", "replace"}:

@@ -354,7 +354,11 @@ export type RagConfigMode = 'auto' | 'disabled'
 export type DirectAccessRequirement = 'read' | 'edit'
 
 // Knowledge Base types
+export type KnowledgeLevel = 'personal' | 'organization' | 'company'
+
 export interface KnowledgeBase {
+  knowledge_level?: KnowledgeLevel | null
+  organization_name?: string | null
   id: number
   name: string
   description: string | null
@@ -971,6 +975,8 @@ export interface KbGroupInfo {
 
 /** Knowledge base with group info for all-grouped response */
 export interface KnowledgeBaseWithGroupInfo {
+  knowledge_level?: KnowledgeLevel | null
+  organization_name?: string | null
   id: number
   name: string
   description: string | null
@@ -994,10 +1000,18 @@ export interface KnowledgeBaseWithGroupInfo {
   shared_from?: string | null
   /** Multiple share source user names for multi-source shared KBs in All mode */
   shared_from_users?: string[]
+  shared_from_sources?: {
+    source_type: 'user' | 'entity'
+    user_id?: number | null
+    name: string
+    display_name?: string | null
+  }[]
   /** Share via entity type: 'user', 'namespace', or other registered types */
   shared_via?: string
-  /** Knowledge base creator's user name for display fallback */
+  /** Knowledge base creator's account name */
   owner_name?: string
+  /** Optional creator display name, kept separate from the account name */
+  owner_display_name?: string | null
 }
 
 /** Personal knowledge bases in all-grouped response */

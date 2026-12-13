@@ -1,6 +1,7 @@
 import { useDesktopSidebarSectionArchives } from './useDesktopSidebarSectionArchives'
 import { useDesktopSidebarProjectEditor } from './useDesktopSidebarProjectEditor'
 import { useDesktopSidebarCatalog } from './useDesktopSidebarCatalog'
+import { useRuntimeSidebarProjectStatuses } from './runtimeSidebarProjectStatus'
 import { createRuntimeTaskPinSource } from './runtimeTaskPinSource'
 import { useScrollRequest, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { createDesktopSidebarPreferences } from './desktopSidebarPreferences'
@@ -92,6 +93,7 @@ export function useDesktopSidebarModel({
   standaloneWorkspacePath,
   imNotificationSettings,
   unreadRuntimeTaskKeys,
+  unreadKeySource,
   standInUnreadCount = 0,
   preferredDeviceId,
   activeItem = 'chat',
@@ -256,6 +258,7 @@ export function useDesktopSidebarModel({
     sidebarRuntimeProjectSource,
     allSidebarRuntimeProjects,
     sidebarRuntimeProjects,
+    sidebarStatusProjects,
     sidebarProjects,
     visibleExpandedProjectIds,
     runtimeWorkByProjectId,
@@ -287,6 +290,11 @@ export function useDesktopSidebarModel({
     waitingTaskKeys,
     storageScope,
   })
+  const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
+    sidebarStatusProjects,
+    visibleUnreadRuntimeTaskKeys,
+    unreadKeySource
+  )
   const priorityInventory = useMemo<Omit<RuntimePriorityTaskItem, 'reason'>[]>(() => {
     const projectTasks = sidebarRuntimeProjects.flatMap(projectWork =>
       getRuntimeSidebarTaskItems(projectWork.deviceWorkspaces).map(({ workspace, task }) => ({
@@ -818,6 +826,7 @@ export function useDesktopSidebarModel({
     isArchivingPriority,
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
+    getRuntimeProjectStatus,
     imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,
