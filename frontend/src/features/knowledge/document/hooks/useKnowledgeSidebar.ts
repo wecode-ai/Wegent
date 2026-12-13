@@ -19,6 +19,7 @@ import { useUser } from '@/features/common/UserContext'
 import { documentViewOf } from '@/types/knowledge'
 import type {
   KnowledgeBase,
+  KnowledgeLevel,
   AllGroupedKnowledgeResponse,
   KnowledgeBaseWithGroupInfo,
   KbGroupInfo,
@@ -102,8 +103,8 @@ export interface UseKnowledgeSidebarReturn {
   // View mode
   viewMode: ViewMode
   selectAll: () => void
-  filterGroupId: string | null
-  setFilterGroupId: (groupId: string | null) => void
+  filterLevel: KnowledgeLevel | null
+  setFilterLevel: (level: KnowledgeLevel | null) => void
 
   // Raw KBs for navigation and ID lookups
   allKnowledgeBases: KnowledgeBase[]
@@ -166,6 +167,8 @@ function toKnowledgeBase(kb: KnowledgeBaseWithGroupInfo): KnowledgeBase {
     description: kb.description,
     user_id: kb.user_id,
     namespace: kb.namespace,
+    knowledge_level: kb.knowledge_level,
+    organization_name: kb.organization_name,
     document_count: kb.document_count,
     is_active: true,
     summary_enabled: false,
@@ -283,7 +286,7 @@ export function useKnowledgeSidebar({
 
   // View mode state
   const [viewMode, setViewMode] = useState<ViewMode>('all')
-  const [filterGroupId, setFilterGroupId] = useState<string | null>(null)
+  const [filterLevel, setFilterLevel] = useState<KnowledgeLevel | null>(null)
 
   if (stateScope !== scope) {
     viewSaves.current = new Map()
@@ -299,7 +302,7 @@ export function useKnowledgeSidebar({
     setSelectedGroupId(null)
     setSelectedSourceViewId(null)
     setViewMode('all')
-    setFilterGroupId(null)
+    setFilterLevel(null)
     setFavorites([])
     setRecentAccessItems(loadRecentAccess(recentKey))
     setIsLoading(true)
@@ -418,13 +421,14 @@ export function useKnowledgeSidebar({
 
   const visibleCounts = useMemo(() => {
     const rows = visibleKnowledgeBases.allWithGroupInfo
+    const groupCounts = new Map<string, number>()
+    for (const kb of rows) {
+      for (const name of kb.team_ids ?? []) {
+        groupCounts.set(name, (groupCounts.get(name) ?? 0) + 1)
+      }
+    }
     return {
-      groupCounts: new Map(
-        allGroupedData?.groups.map(group => [
-          group.group_name,
-          rows.filter(kb => kb.team_ids?.includes(group.group_name)).length,
-        ]) ?? []
-      ),
+      groupCounts,
       summary: {
         total_count: rows.length,
         personal_count: visibleKnowledgeBases.personalCreatedByMe.length,
@@ -432,7 +436,7 @@ export function useKnowledgeSidebar({
         organization_count: rows.filter(kb => kb.namespace_level === 'organization').length,
       },
     }
-  }, [allGroupedData, visibleKnowledgeBases])
+  }, [visibleKnowledgeBases])
 
   // Build groups list with KB counts
   const groups = useMemo((): KnowledgeGroup[] => {
@@ -474,8 +478,7 @@ export function useKnowledgeSidebar({
         type: 'group',
         name,
         displayName,
-        kbCount: visibleKnowledgeBases.allWithGroupInfo.filter(kb => kb.team_ids?.includes(name))
-          .length,
+        kbCount: visibleCounts.groupCounts.get(name) ?? 0,
       })
     })
 
@@ -744,7 +747,7 @@ export function useKnowledgeSidebar({
     setSelectedSourceViewId(null)
     setSelectedKb(null)
     setViewMode('group')
-    setFilterGroupId(groupId.startsWith('group-') ? groupId : null)
+    setFilterLevel(null)
   }, [])
 
   const selectAll = useCallback(() => {
@@ -754,7 +757,7 @@ export function useKnowledgeSidebar({
     setSelectedSourceViewId(null)
     setSelectedKb(null)
     setViewMode('all')
-    setFilterGroupId(null)
+    setFilterLevel(null)
   }, [])
 
   const selectGroups = useCallback(() => {
@@ -764,7 +767,7 @@ export function useKnowledgeSidebar({
     setSelectedSourceViewId(null)
     setSelectedKb(null)
     setViewMode('groups')
-    setFilterGroupId(null)
+    setFilterLevel(null)
   }, [])
 
   const selectSourceView = useCallback((sourceViewId: string) => {
@@ -774,7 +777,7 @@ export function useKnowledgeSidebar({
     setSelectedSourceViewId(sourceViewId)
     setSelectedKb(null)
     setViewMode('source')
-    setFilterGroupId(null)
+    setFilterLevel(null)
   }, [])
 
   const clearSelection = useCallback(() => {
@@ -784,7 +787,7 @@ export function useKnowledgeSidebar({
     setSelectedGroupId(null)
     setSelectedSourceViewId(null)
     setViewMode('all')
-    setFilterGroupId(null)
+    setFilterLevel(null)
   }, [])
 
   const removeInaccessibleKnowledgeBase = useCallback(
@@ -824,11 +827,6 @@ export function useKnowledgeSidebar({
     },
     [scope, recentKey]
   )
-
-  // Refresh all data
-  const refreshAll = useCallback(async () => {
-    await loadInitialData()
-  }, [loadInitialData])
 
   return {
     // Favorites
@@ -871,8 +869,8 @@ export function useKnowledgeSidebar({
     // View mode
     viewMode,
     selectAll,
-    filterGroupId,
-    setFilterGroupId,
+    filterLevel,
+    setFilterLevel,
 
     // Raw KBs for navigation and ID lookups
     allKnowledgeBases,
@@ -893,7 +891,7 @@ export function useKnowledgeSidebar({
     hasLoaded,
     listRevision,
     // Refresh
-    refreshAll,
+    refreshAll: loadInitialData,
   }
 }
 

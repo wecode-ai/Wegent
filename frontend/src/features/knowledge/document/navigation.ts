@@ -7,9 +7,6 @@ import type {
   MemberRole,
 } from '@/types/knowledge'
 
-export const COMPANY_SPACE_FILTER = 'organization'
-export const PERSONAL_SPACE_FILTER = 'space:personal'
-
 export interface NavigationKnowledgeBase extends KnowledgeBaseWithGroupInfo {
   namespace_level: 'personal' | 'group' | 'organization' | null
   namespace_display_name: string | null
@@ -45,14 +42,18 @@ export function collectNavigationKnowledge(
       spaces.set(row.namespace, { level: 'organization', label: row.namespace })
     }
   })
-  const copies = new Map<
-    number,
-    Array<{ row: KnowledgeBaseWithGroupInfo; rank: number; key: string }>
-  >()
+  const copies = new Map<number, { row: KnowledgeBaseWithGroupInfo; rank: number; key: string }>()
   const teams = new Map<number, Set<string>>()
   const add = (row: KnowledgeBaseWithGroupInfo, rank: number, key: string, team?: string) => {
-    copies.set(row.id, [...(copies.get(row.id) ?? []), { row, rank, key }])
-    if (team) teams.set(row.id, new Set([...(teams.get(row.id) ?? []), team]))
+    const best = copies.get(row.id)
+    if (!best || rank < best.rank || (rank === best.rank && key.localeCompare(best.key) < 0)) {
+      copies.set(row.id, { row, rank, key })
+    }
+    if (team) {
+      const names = teams.get(row.id) ?? new Set<string>()
+      names.add(team)
+      teams.set(row.id, names)
+    }
   }
   response.personal.created_by_me.forEach(row => add(row, 0, 'personal'))
   response.personal.shared_with_me.forEach(row => add(row, 1, 'shared'))
@@ -63,8 +64,7 @@ export function collectNavigationKnowledge(
   )
   company.knowledge_bases.forEach(row => add(row, 0, 'company'))
   return [...copies.values()]
-    .map(entries => {
-      const { row } = entries.sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key))[0]
+    .map(({ row }) => {
       const space = spaces.get(row.namespace)
       return {
         ...row,
