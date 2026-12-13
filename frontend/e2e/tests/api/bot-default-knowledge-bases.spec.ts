@@ -3,6 +3,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { test as base, expect } from '@playwright/test'
+import { deleteDedicatedBotModel } from '../../utils/cleanup-dedicated-bot-model'
 import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient, type ApiClient } from '../../utils/api-client'
 
@@ -69,10 +70,15 @@ const test = base.extend<{ bindings: Bindings }>({
           return { id, name }
         },
         async createBot(api, namespace, refs) {
-          const result = await api.post<{ id: number }>('/api/bots', botData(namespace, refs))
+          const data = botData(namespace, refs)
+          const result = await api.post<{ id: number }>('/api/bots', data)
           expect(result.status, 'Create bot in ' + namespace).toBe(201)
           const path = '/api/bots/' + result.data!.id
-          cleanup.push(() => api.delete(path))
+          cleanup.push(async () => {
+            const removed = await api.delete(path)
+            if (removed.status === 200) await deleteDedicatedBotModel(api, data.name, namespace)
+            return removed
+          })
           return path
         },
       })
