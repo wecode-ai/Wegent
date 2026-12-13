@@ -27,12 +27,20 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
                     device(5, "local-name", "local", "local-alias"),
                     device(6, "cloud-name", "cloud", "cloud-alias"),
                     device(7, "remote-name", "remote", "remote-alias"),
+                    device(8, "collision-cloud", "cloud", "cloud-runtime"),
+                    device(9, "collision-app", "app", "collision-cloud"),
+                    DeviceKindRow {
+                        id: 10,
+                        name: "desktop-a".into(),
+                        json: json!({"spec":{"deviceType":"app","deviceId":"app-record-10","appDeviceId":"desktop-a"}}),
+                    },
                 ],
             ),
             (8, vec![device(11, "app", "app", "shared")]),
         ]),
         ..Default::default()
     };
+    snapshot.rebuild_indices();
     for (owner, submitted, canonical) in [
         (7, "shared", "app-record-1"),
         (8, "shared", "app-record-11"),
@@ -41,6 +49,8 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
         (7, "local-alias", "local-name"),
         (7, "cloud-alias", "cloud-name"),
         (7, "remote-alias", "remote-name"),
+        (7, "collision-cloud", "app-record-9"),
+        (7, "desktop-a", "app-record-10"),
         (7, "app-record-1", "app-record-1"),
         (7, "app-record-11", "app-record-11"),
         (7, "app-record-5", "app-record-5"),
@@ -50,6 +60,29 @@ fn snapshot_preserves_alias_precedence_ambiguity_and_owner_boundaries() {
     ] {
         assert_eq!(snapshot.resolve(owner, submitted), canonical);
     }
+    assert_eq!(
+        snapshot.resolve_persisted(7, "collision-cloud"),
+        "collision-cloud",
+        "an existing canonical receipt is not an external alias"
+    );
+    assert_eq!(
+        snapshot.read_target(7, "collision-cloud"),
+        Some(("collision-cloud".into(), true))
+    );
+    assert_eq!(
+        snapshot.read_target(7, "app-record-9"),
+        Some(("app-record-9".into(), false))
+    );
+    assert_eq!(
+        snapshot.resolve_persisted(7, "cloud-runtime"),
+        "collision-cloud",
+        "legacy Runtime aliases still converge"
+    );
+    assert_eq!(
+        snapshot.resolve_persisted(8, "collision-cloud"),
+        "collision-cloud",
+        "persisted identities stay owner scoped"
+    );
     let cached = snapshot.identities.len();
     assert_eq!(snapshot.resolve(7, " unknown "), "unknown");
     assert_eq!(snapshot.resolve(7, "shared"), "app-record-1");
@@ -87,6 +120,46 @@ fn account_binding_checks_use_the_same_owned_route_precedence_as_dispatch() {
             "binding {binding}"
         );
     }
+}
+
+#[tokio::test]
+async fn loaded_canonical_cloud_status_is_not_reclassified_by_another_runtime_alias() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
+    let fixture = MysqlRows::start_results(|_| {
+        let row = |id, name: &str, kind: &str, runtime: &str| {
+            vec![
+                ("kinds_user_id", Cell::I64(7)),
+                ("kinds_id", Cell::I64(id)),
+                ("kinds_name", Cell::Text(name.to_owned())),
+                (
+                    "kinds_json",
+                    Cell::Text(json!({"spec":{"deviceType":kind,"deviceId":runtime}}).to_string()),
+                ),
+            ]
+        };
+        let cloud = row(1, "cloud-name", "cloud", "cloud-runtime");
+        (
+            cloud.clone(),
+            vec![cloud, row(2, "local-name", "local", "cloud-name")],
+        )
+    })
+    .await;
+    let mut snapshot = DeviceIdentitySnapshot::load(&fixture.mysql, vec![(7, "cloud-name".into())])
+        .await
+        .unwrap();
+    assert_eq!(
+        snapshot.read_target(7, "cloud-name"),
+        Some(("cloud-name".into(), true))
+    );
+    assert_eq!(
+        snapshot.read_target(7, "cloud-runtime"),
+        Some(("cloud-name".into(), true))
+    );
+    assert_eq!(
+        snapshot.read_target(7, "local-name"),
+        Some(("local-name".into(), false))
+    );
+    assert_eq!(fixture.queries().len(), 1);
 }
 
 #[tokio::test]

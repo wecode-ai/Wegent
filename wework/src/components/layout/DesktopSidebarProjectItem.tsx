@@ -27,11 +27,6 @@ import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHel
 
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 
-import {
-  getRuntimeTaskLifecycleKey,
-  useRuntimeTaskSidebarSnapshot,
-} from '@/features/workbench/runtimeTaskLifecycle'
-
 import { useTranslation } from '@/hooks/useTranslation'
 
 import { fileManagerRevealLabel } from '@/lib/file-manager'
@@ -89,7 +84,6 @@ import {
   getRuntimeTaskSplitGroup,
   getSidebarDeviceState,
   isRuntimeRemoteProject,
-  isRuntimeTaskWaiting,
   isSidebarDeviceOnline,
   shouldShowProjectDeviceStatus,
 } from './desktopSidebarHelpers'
@@ -102,6 +96,7 @@ import {
 } from './DesktopSidebarWidgets'
 import type { LocalHarnessWorkbenchSession } from './localHarnessWorkbench'
 import type { WorkbenchSplitGroupMembership } from './workbenchSplitGroups'
+import type { RuntimeSidebarProjectStatus } from './runtimeSidebarProjectStatus'
 const EMPTY_PROJECT_ACTIONS: ActionMenuItem[] = []
 
 export function ProjectItem({
@@ -113,6 +108,7 @@ export function ProjectItem({
   onToggleProject,
   devices,
   runtimeProjectWork,
+  runtimeProjectStatus,
   currentRuntimeTask,
   splitGroupMemberships,
   unreadTaskKeys,
@@ -145,6 +141,7 @@ export function ProjectItem({
   onToggleProject: (projectId: number) => void
   devices: DeviceInfo[]
   runtimeProjectWork?: RuntimeProjectWork
+  runtimeProjectStatus: RuntimeSidebarProjectStatus
   currentRuntimeTask?: RuntimeTaskAddress | null
   splitGroupMemberships: Readonly<Record<string, WorkbenchSplitGroupMembership>>
   unreadTaskKeys: ReadonlySet<string>
@@ -185,24 +182,16 @@ export function ProjectItem({
 }) {
   const { t } = useTranslation('common')
   const workbench = useContext(WorkbenchContext)
-  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot()
+  const {
+    runningTaskKeys,
+    activeCount: projectActiveTaskCount,
+    waitingCount: projectWaitingTaskCount,
+    unreadCount: projectUnreadTaskCount,
+  } = runtimeProjectStatus
   const runtimeWorkspaces = runtimeProjectWork?.deviceWorkspaces
   const allRuntimeTaskItems = useMemo(
     () => getRuntimeSidebarTaskItems(runtimeWorkspaces ?? []),
     [runtimeWorkspaces]
-  )
-  const lifecycleKeys = useMemo(
-    () =>
-      new Map(
-        allRuntimeTaskItems.map(item => [
-          item,
-          getRuntimeTaskLifecycleKey({
-            deviceId: item.workspace.deviceId,
-            taskId: item.task.taskId,
-          }),
-        ])
-      ),
-    [allRuntimeTaskItems]
   )
   const runtimeTaskItems = useMemo(
     () =>
@@ -237,11 +226,10 @@ export function ProjectItem({
         prioritizedRuntimeTaskItems,
         runtimeTaskVisibleLimit,
         currentRuntimeTask?.taskId,
-        item => runningTaskKeys.has(lifecycleKeys.get(item)!)
+        runningTaskKeys
       ),
     [
       currentRuntimeTask?.taskId,
-      lifecycleKeys,
       runningTaskKeys,
       prioritizedRuntimeTaskItems,
       runtimeTaskVisibleLimit,
@@ -310,27 +298,6 @@ export function ProjectItem({
         source: shortenSidebarHomePath(path),
       })
   )
-  const {
-    activeCount: projectActiveTaskCount,
-    waitingCount: projectWaitingTaskCount,
-    unreadCount: projectUnreadTaskCount,
-  } = useMemo(() => {
-    let activeCount = 0
-    let waitingCount = 0
-    let unreadCount = 0
-    for (const item of allRuntimeTaskItems) {
-      const lifecycleKey = lifecycleKeys.get(item)!
-      if (waitingTaskKeys.has(lifecycleKey) || isRuntimeTaskWaiting(item.task)) {
-        waitingCount += 1
-      } else if (runningTaskKeys.has(lifecycleKey)) {
-        activeCount += 1
-      }
-      if (unreadTaskKeys.has(getRuntimeTaskReminderItemKey(item.workspace, item.task))) {
-        unreadCount += 1
-      }
-    }
-    return { activeCount, waitingCount, unreadCount }
-  }, [allRuntimeTaskItems, lifecycleKeys, runningTaskKeys, waitingTaskKeys, unreadTaskKeys])
   const projectRunningLabel = t('workbench.project_has_running_tasks')
   const toggleProjectPinned = async () => {
     const projectKey = projectSidebarStateKey

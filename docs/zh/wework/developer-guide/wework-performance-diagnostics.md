@@ -76,7 +76,7 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer 上限分别为 3%、15%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
-门禁在十任务的会话和待处理事项阶段同步记录有界的渲染线程时间线。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录这次测量的线程 CPU 下界及捕获完整性，便于与同一次运行的进程峰值对照。可手动运行 `profile:renderer --capture --thread-timing` 采集完整原生堆栈。
+门禁用一条有界的渲染线程时间线覆盖十任务的前台会话和待处理事项阶段。CI 的 `renderer-threshold-measurements.json` 在 `pendingRendererTrace` 中记录待处理事项窗口的线程 CPU 下界及整条 trace 的捕获完整性，便于与同一次运行的进程峰值对照；事件仅保留在 `concurrentTrace.traceEvents` 中。可手动运行 `profile:renderer --capture --thread-timing` 单独采集完整原生堆栈。
 
 绑定 Issue 刷新的状态投影最多执行 2 条 SQLite 语句。门禁按 RPC 请求 ID 测量整次刷新，覆盖存储就绪检查、状态投影和看板查询。本地基线使用含 2,633 条 Issue 的数据库，被测看板有 480 条 Issue。刷新检查 10 个运行任务和 2 个已完成任务的绑定状态，原实现执行 30 条语句和 52,844 条 SQLite 虚拟机指令。真实性能门禁显式将 10 个并发任务绑定到被测看板。此前完成的预热任务和单任务场景由 Executor 自动绑定到默认事项看板，也参与状态检查。门禁上限分别为 6 条语句和 10,568 条指令。SQLite 通过完成语句的虚拟机计数报告实际执行的指令，事务控制语句和 Codex 子进程的数据库不计入。
 

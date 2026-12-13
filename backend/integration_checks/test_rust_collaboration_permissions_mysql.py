@@ -13,9 +13,6 @@ from app.models.kind import Kind
 from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.cloud_project_visibility import project_access_query
-from integration_checks import test_collaboration_permission_mysql as mysql_contract
-
-mysql_url = mysql_contract.mysql_url
 
 SQL = (
     Path(__file__).parents[2]

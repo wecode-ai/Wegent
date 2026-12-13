@@ -3,7 +3,7 @@ import { WorkbenchOwnerLeaseContext } from './workbenchContexts'
 import { WorkspaceTabSurface } from '@/AppWorkspaceRoutes'
 import { renderRuntimeTaskLifecycle } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStreamCoordinator.fixtures'
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
-import { clearLocalCodexPluginsReadStateCache } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { resetLocalRuntimeChatStreamsForTests } from '@/api/local/localServices'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { ChatInput } from '@/components/chat/ChatInput'
@@ -150,9 +150,20 @@ const localExecutorMocks = vi.hoisted(() => ({
   subscribeLocalExecutorEvents: vi.fn(),
 }))
 
-vi.mock('@/api/local/runtimeAuthStatus', () => ({
-  getLocalCodexAuthStatus: vi.fn().mockResolvedValue({ sha256: 'test-account' }),
-}))
+vi.mock('@/providers', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/providers')>()
+  vi.spyOn(actual.resolveRuntimeProviderExtension('auth'), 'getAuthStatus').mockResolvedValue({
+    runtime: actual.getDefaultRuntimeProvider().id,
+    targetPath: '',
+    exists: true,
+    updatedAt: null,
+    sha256: 'test-account',
+    catalogScope: null,
+    sizeBytes: null,
+    error: null,
+  })
+  return actual
+})
 
 vi.mock('@/api/cloud/connectorApps', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/cloud/connectorApps')>()),
@@ -3184,7 +3195,7 @@ describe('WorkbenchProvider runtime tasks', () => {
     clearElectronRuntime()
     window.history.pushState({}, '', '/')
     localStorage.clear()
-    clearLocalCodexPluginsReadStateCache()
+    resolveRuntimeProviderExtension('plugins').clearReadStateCache()
     clearPluginMarketplaceCache()
     sessionStorage.clear()
     vi.clearAllMocks()

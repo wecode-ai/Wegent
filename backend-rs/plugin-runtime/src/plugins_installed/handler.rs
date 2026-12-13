@@ -12,7 +12,6 @@ struct InstalledPluginsResponse {
 }
 
 use super::auth;
-use super::enrich_installed_list;
 use super::kind_to_item;
 use super::list_installed_kinds;
 use crate::PluginState;
@@ -82,7 +81,7 @@ where
         "loaded installed plugins"
     );
     let mut items: Vec<serde_json::Value> = rows.iter().filter_map(kind_to_item).collect();
-    enrich_installed_list(mysql, &mut items, device_id).await?;
+    super::list::enrich_device_list(mysql, user_id, &mut items, device_id).await?;
     Ok(InstalledPluginsResponse {
         items: items.iter().map(raw_json).collect(),
     })

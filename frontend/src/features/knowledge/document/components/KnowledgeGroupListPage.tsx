@@ -14,7 +14,7 @@
 'use client'
 
 import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
-import { COMPANY_SPACE_FILTER, PERSONAL_SPACE_FILTER, getListedPermission } from '../navigation'
+import { getListedPermission } from '../navigation'
 import { Input } from '@/components/ui/input'
 import { getKbShareSourceText } from '@/features/knowledge/utils/share-source'
 import {
@@ -33,7 +33,7 @@ import {
   type KnowledgeBaseCategory,
 } from './KnowledgeBaseCategoryFilter'
 import { AdvancedKnowledgeToggle } from './AdvancedKnowledgeToggle'
-import { KnowledgeLibraryFilter, type KnowledgeTeamOption } from './KnowledgeLibraryFilter'
+import { KnowledgeLibraryFilter } from './KnowledgeLibraryFilter'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -56,12 +56,15 @@ import {
 import { useTranslation } from '@/hooks/useTranslation'
 import type {
   KnowledgeBase,
+  KnowledgeLevel,
   KnowledgeBaseType,
   KnowledgeBaseWithGroupInfo,
-  KbGroupInfo,
 } from '@/types/knowledge'
 import { KnowledgeBaseActions } from './KnowledgeBaseActions'
 import { KnowledgeMobileList } from './KnowledgeMobileList'
+import { KnowledgeOwnership } from './KnowledgeOwnership'
+import { KnowledgeCreatorName } from './KnowledgeCreatorName'
+import { KnowledgeBaseLink } from './KnowledgeBaseLink'
 import { hasAdvancedKnowledgeBases } from '../hooks/useAdvancedKnowledgeMode'
 
 /** Union type for KB data that can be either KnowledgeBase or KnowledgeBaseWithGroupInfo */
@@ -103,17 +106,12 @@ export interface KnowledgeGroupListPageProps {
   onToggleFavorite?: (kbId: number, isFavorite: boolean) => void
   /** Check if KB is favorite */
   isFavorite?: (kbId: number) => boolean
-  /** Get group info for a KB (for "All" mode) */
-  getKbGroupInfo?: (kb: KbDataItem) => KbGroupInfo
   /** Whether this is "All" mode */
   isAllMode?: boolean
-  showCompanySpace?: boolean
-  /** Selected team identity or personal-space filter (for "All" mode). */
-  filterGroupId?: string | null
-  /** Set filter group ID (for "All" mode) */
-  onFilterGroupChange?: (groupId: string | null) => void
-  /** Available groups for filter (for "All" mode) */
-  availableGroups?: Omit<KnowledgeTeamOption, 'kbCount'>[]
+  /** Selected library level filter (for "All" mode). */
+  filterLevel?: KnowledgeLevel | null
+  /** Set the selected library level (for "All" mode) */
+  onFilterLevelChange?: (level: KnowledgeLevel | null) => void
   /** Whether this is "Personal" mode (to show created/shared sections) */
   isPersonalMode?: boolean
   /** Knowledge bases created by current user (for personal mode) */
@@ -177,15 +175,6 @@ function formatDateTime(dateStr: string | undefined, locale: string): string {
   }
 }
 
-function matchesSpaceFilter(kb: KbDataItem, spaceId: string): boolean {
-  const level = 'namespace_level' in kb ? kb.namespace_level : null
-  if (spaceId === COMPANY_SPACE_FILTER) return level === 'organization'
-  if (spaceId === PERSONAL_SPACE_FILTER) {
-    return level ? level === 'personal' : kb.namespace === 'default'
-  }
-  return (!level || level === 'group') && kb.namespace === spaceId.replace(/^group-/, '')
-}
-
 export function KnowledgeGroupListPage({
   mobile = false,
   onViewPermissions,
@@ -206,12 +195,9 @@ export function KnowledgeGroupListPage({
   canManageKb,
   onToggleFavorite,
   isFavorite,
-  getKbGroupInfo,
   isAllMode = false,
-  showCompanySpace = false,
-  filterGroupId,
-  onFilterGroupChange,
-  availableGroups,
+  filterLevel,
+  onFilterLevelChange,
   isPersonalMode = false,
   personalCreatedByMe = [],
   personalSharedWithMe = [],
@@ -228,8 +214,8 @@ export function KnowledgeGroupListPage({
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc')
   const [category, setCategory] = useState<KnowledgeBaseCategory>('all')
   const searchQuery = search.trim().toLocaleLowerCase()
-  const supportsSpaceFilter = isAllMode && groupId !== 'organization'
-  const spaceFilter = supportsSpaceFilter ? filterGroupId : null
+  const supportsLevelFilter = isAllMode && groupId !== 'organization'
+  const levelFilter = supportsLevelFilter ? filterLevel : null
   // Determine which data source to use
   // Prefer knowledgeBasesWithGroupInfo when available (has my_role field)
   const dataSource = useMemo(() => {
@@ -297,11 +283,10 @@ export function KnowledgeGroupListPage({
             comparison = a.updatedTime - b.updatedTime
             break
           case 'group':
-            if (getKbGroupInfo) {
-              const groupA = getKbGroupInfo(a.kb).groupName
-              const groupB = getKbGroupInfo(b.kb).groupName
-              comparison = groupA.localeCompare(groupB)
-            }
+            comparison =
+              `${a.kb.knowledge_level ?? ''}:${a.kb.organization_name ?? ''}`.localeCompare(
+                `${b.kb.knowledge_level ?? ''}:${b.kb.organization_name ?? ''}`
+              )
             break
           case 'permission':
             comparison = getRolePriority(getKbRole(a.kb)) - getRolePriority(getKbRole(b.kb))
@@ -314,46 +299,40 @@ export function KnowledgeGroupListPage({
 
       return withTimestamps.map(item => item.kb)
     },
-    [sortBy, sortOrder, getKbGroupInfo, getKbRole]
+    [sortBy, sortOrder, getKbRole]
   )
 
-  // Facet counts and rows share one deduplicated scope before the team filter.
-  const candidateKbs = useMemo(() => {
+  // Facet counts and rows share one deduplicated scope before the level filter.
+  const { candidateKbs, levelCounts } = useMemo(() => {
+    const levelCounts = { personal: 0, organization: 0, company: 0 }
     const seen = new Set<number>()
-    return filterByCategory(dataSource).filter(kb => {
+    const candidateKbs = filterByCategory(dataSource).filter(kb => {
       if (!kb.name.toLocaleLowerCase().includes(searchQuery)) return false
       if (seen.has(kb.id)) return false
       seen.add(kb.id)
+      if (kb.knowledge_level) levelCounts[kb.knowledge_level]++
       return true
     })
+    return { candidateKbs, levelCounts }
   }, [dataSource, filterByCategory, searchQuery])
 
-  const filterGroups = useMemo(
-    () =>
-      (availableGroups ?? []).map(group => ({
-        ...group,
-        kbCount: candidateKbs.filter(kb => matchesSpaceFilter(kb, group.id)).length,
-      })),
-    [availableGroups, candidateKbs]
-  )
-
   const filteredKbs = useMemo(
-    () => sortKbs(candidateKbs.filter(kb => !spaceFilter || matchesSpaceFilter(kb, spaceFilter))),
-    [candidateKbs, spaceFilter, sortKbs]
+    () => sortKbs(candidateKbs.filter(kb => !levelFilter || kb.knowledge_level === levelFilter)),
+    [candidateKbs, levelFilter, sortKbs]
   )
-  const hasActiveFilters = Boolean(searchQuery || category !== 'all' || spaceFilter)
+  const hasActiveFilters = Boolean(searchQuery || category !== 'all' || levelFilter)
   const canClearFilters = Boolean(
-    searchQuery || category !== 'all' || (spaceFilter && onFilterGroupChange)
+    searchQuery || category !== 'all' || (levelFilter && onFilterLevelChange)
   )
   const clearFilters = () => {
     setSearch('')
     setCategory('all')
-    onFilterGroupChange?.(null)
+    onFilterLevelChange?.(null)
     resultHeadingRef.current?.focus()
   }
 
   // Determine whether to show the "from" column
-  const showFromColumn = !isPersonalMode && !isAllMode
+  const showFromColumn = groupId === 'shared' || (!isPersonalMode && !isAllMode)
 
   // Sorted personal KBs for personal mode
   const sortedCreatedByMe = useMemo(
@@ -410,7 +389,7 @@ export function KnowledgeGroupListPage({
     showFromColumn: boolean,
     groupColumnTitle?: string
   ) => (
-    <TableHeader className="sticky top-0 bg-surface">
+    <TableHeader className="sticky top-0 z-10 bg-surface">
       <TableRow className="text-left text-sm text-text-secondary">
         <TableHead className="h-auto px-4 py-2 font-medium">
           <button
@@ -427,11 +406,14 @@ export function KnowledgeGroupListPage({
               className="flex items-center hover:text-text-primary transition-colors"
               onClick={() => handleSort('group')}
             >
-              {groupColumnTitle || t('document.table.group', '归属')}
+              {groupColumnTitle || t('document.navigation.ownership')}
               <SortIcon column="group" />
             </button>
           </TableHead>
         )}
+        <TableHead className="h-auto w-28 px-3 py-2 font-medium">
+          {t('document.table.creator')}
+        </TableHead>
         {showFromColumn && (
           <TableHead className="h-auto px-4 py-2 font-medium w-[12%]">
             {t('document.table.from', '来自')}
@@ -488,7 +470,6 @@ export function KnowledgeGroupListPage({
           showPermissionInfo={showPermissionInfo}
           showGroupInfo={showGroupColumn}
           showFromInfo={showFromColumn}
-          groupInfo={getKbGroupInfo?.(kb)}
           canMigrate={canMigrate?.(kb)}
         />
       ))}
@@ -577,7 +558,7 @@ export function KnowledgeGroupListPage({
           </h3>
           {hasShared ? (
             <Table className="w-full min-w-[720px] table-fixed">
-              {renderTableHeader(true, true, t('document.table.belongsTo', '归属'))}
+              {renderTableHeader(true, true, t('document.navigation.ownership'))}
               {renderTableRows(sortedSharedWithMe, true, true)}
             </Table>
           ) : (
@@ -785,20 +766,14 @@ export function KnowledgeGroupListPage({
                 : 'h-9 w-48'
             }
           />
-          {supportsSpaceFilter && onFilterGroupChange && (
+          {supportsLevelFilter && onFilterLevelChange && (
             <div className={mobile ? 'min-w-0 flex-1' : undefined}>
               <KnowledgeLibraryFilter
-                groups={filterGroups}
-                personalCount={
-                  candidateKbs.filter(kb => matchesSpaceFilter(kb, PERSONAL_SPACE_FILTER)).length
-                }
-                companyCount={
-                  showCompanySpace
-                    ? candidateKbs.filter(kb => matchesSpaceFilter(kb, COMPANY_SPACE_FILTER)).length
-                    : undefined
-                }
-                value={spaceFilter ?? null}
-                onValueChange={onFilterGroupChange}
+                personalCount={levelCounts.personal}
+                organizationCount={levelCounts.organization}
+                companyCount={levelCounts.company}
+                value={levelFilter ?? null}
+                onValueChange={onFilterLevelChange}
                 mobile={mobile}
               />
             </div>
@@ -838,7 +813,7 @@ export function KnowledgeGroupListPage({
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-auto min-w-0">
+      <div className="isolate flex-1 overflow-auto min-w-0">
         {isLoading ? (
           <div className="flex items-center justify-center py-12">
             <Spinner />
@@ -854,8 +829,8 @@ export function KnowledgeGroupListPage({
         ) : mobile ? (
           <KnowledgeMobileList
             items={filteredKbs}
+            showFromInfo={showFromColumn}
             onSelect={onSelectKb}
-            getSpace={getKbGroupInfo}
             renderActions={kb => (
               <KnowledgeBaseActions
                 mobile
@@ -891,7 +866,6 @@ interface KnowledgeBaseRowProps {
   showPermissionInfo?: boolean
   showGroupInfo?: boolean
   showFromInfo?: boolean
-  groupInfo?: KbGroupInfo
   canMigrate?: boolean
 }
 
@@ -907,39 +881,52 @@ function KnowledgeBaseRow({
   showPermissionInfo,
   showGroupInfo,
   showFromInfo,
-  groupInfo,
   canMigrate,
 }: KnowledgeBaseRowProps) {
   const { t, i18n } = useTranslation('knowledge')
   return (
     <TableRow
-      className="border-b border-border hover:bg-surface-hover cursor-pointer transition-colors"
-      onClick={onClick}
+      className="border-b border-border hover:bg-surface-hover transition-colors"
       data-testid={`kb-row-${kb.id}`}
     >
       {/* Name column */}
-      <TableCell className="px-4 py-2 overflow-hidden">
-        <div className="flex items-center gap-3 min-w-0">
+      <TableCell className="relative p-0 overflow-hidden">
+        <KnowledgeBaseLink
+          kb={kb}
+          onSelect={onClick}
+          className="group flex min-h-11 h-full w-full items-center gap-3 px-4 py-2 min-w-0 hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary before:absolute before:inset-0"
+        >
           <KnowledgeBaseIcon kbType={kb.kb_type} className="w-5 h-5 flex-shrink-0" />
-          <span className="text-sm font-medium text-text-primary truncate" title={kb.name}>
+          <span
+            className="text-sm font-medium text-text-primary truncate group-hover:text-primary group-hover:underline"
+            title={kb.name}
+          >
             {kb.name}
           </span>
           {isFavorite && <Star className="w-4 h-4 text-yellow-500 fill-yellow-500 flex-shrink-0" />}
-        </div>
+        </KnowledgeBaseLink>
       </TableCell>
 
       {/* Group column - only in "All" mode */}
       {showGroupInfo && (
         <TableCell className="px-4 py-2 text-text-secondary overflow-hidden">
-          <span className="truncate block">{groupInfo ? groupInfo.groupName : '--'}</span>
+          <span className="truncate block">
+            <KnowledgeOwnership kb={kb} />
+          </span>
         </TableCell>
       )}
+
+      <TableCell className="px-3 py-2 text-text-secondary overflow-hidden">
+        <span className="truncate block">
+          <KnowledgeCreatorName kb={kb} />
+        </span>
+      </TableCell>
 
       {/* From column - shows who shared the KB */}
       {showFromInfo && (
         <TableCell className="px-4 py-2 text-text-secondary overflow-hidden">
-          <span className="truncate block">
-            {'group_type' in kb ? getKbShareSourceText(kb as KnowledgeBaseWithGroupInfo) : '--'}
+          <span className="block whitespace-normal [overflow-wrap:anywhere]">
+            {'group_type' in kb ? getKbShareSourceText(kb) : '--'}
           </span>
         </TableCell>
       )}

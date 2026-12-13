@@ -1,3 +1,4 @@
+import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type {
@@ -8,7 +9,7 @@ import type {
 } from '@/types/workspace-files'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Code2, Eye, Folders, Loader2 } from 'lucide-react'
+import { Code2, Eye, Folders, Loader2, RefreshCw } from 'lucide-react'
 import { useCallback, useImperativeHandle, useMemo, useSyncExternalStore, type Ref } from 'react'
 import { createFileWorkspacePanelState } from './fileWorkspacePanelState'
 import { useWorkspaceMarkdownFileNavigation } from './useWorkspaceFileNavigation'
@@ -220,6 +221,21 @@ export function FileWorkspacePanel({
             onSelect={target => navigateWithDirtyGuard(() => onSelectWorkspaceTarget(target))}
           />
         )}
+        {selectedFilePath && !selectedPathIsDirectory && (
+          <Tooltip label={t('workbench.workspace_file_refresh_preview')} side="bottom">
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              data-testid="workspace-file-refresh-preview-button"
+              disabled={previewLoading || previewTransitionVisible}
+              onClick={source.refreshFile}
+              className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-40 md:h-8 md:w-8"
+              aria-label={t('workbench.workspace_file_refresh_preview')}
+            >
+              <RefreshCw className="h-4 w-4" />
+            </ControlButton>
+          </Tooltip>
+        )}
         {preview && isPreviewableTextFile(preview.name) && (
           <ControlButton
             variant="unstyled"
@@ -277,7 +293,7 @@ export function FileWorkspacePanel({
           loading={previewLoading}
           loadingProgress={previewLoadingProgress}
           error={previewError}
-          onRetry={() => selectedFilePath && source.openFilePath(selectedFilePath)}
+          onRetry={source.refreshFile}
           targetLineStart={activePreviewLineTarget?.lineStart}
           targetLineEnd={activePreviewLineTarget?.lineEnd}
           onAddCodeComment={onAddCodeComment}

@@ -2685,7 +2685,7 @@ class LoopItemService:
         user_id: int,
         activity_sequence: int | None = None,
         observed_content_revision: int | None = None,
-    ) -> LoopItem:
+    ) -> tuple[LoopItem, int]:
         item = self.get(db, item_id, user_id)
         mark_loop_item_read(
             db,
@@ -2698,15 +2698,18 @@ class LoopItemService:
 
         db.expire(item)
         db.refresh(item)
+        notifications_marked_read = 0
         if not is_unread(item.metadata_json, user_id) and (
             observed_content_revision is None
             or observed_content_revision >= content_revision(item.metadata_json)
         ):
-            mark_issue_notifications_read(db, item_id=item.id, user_id=user_id)
+            notifications_marked_read = mark_issue_notifications_read(
+                db, item_id=item.id, user_id=user_id
+            )
         db.commit()
         db.expire(item)
         db.refresh(item)
-        return item
+        return item, notifications_marked_read
 
     def _notify_updated_assignee(
         self,

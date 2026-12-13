@@ -91,12 +91,16 @@ impl std::fmt::Debug for ControlContext {
 }
 
 impl ControlContext {
-    pub fn from_request(request: &ExecutionRequest) -> Option<Self> {
+    pub(crate) fn authorized_address(request: &ExecutionRequest) -> Option<(&str, &str)> {
         // Restricted executions retain their own managed tools and approval boundaries.
         if restricted_request(request) {
             return None;
         }
-        let (device_id, task_id) = Self::address(request)?;
+        Self::address(request)
+    }
+
+    pub fn from_request(request: &ExecutionRequest) -> Option<Self> {
+        let (device_id, task_id) = Self::authorized_address(request)?;
         Some(Self {
             request: request.clone(),
             device_id: device_id.to_owned(),

@@ -7,6 +7,7 @@ import { composerIconActionDensity } from '../controls/recipes'
 export function IssueCommentActionPicker({
   testId,
   label,
+  valuePrefix,
   placeholder = label,
   icon: Icon,
   currentLabel,
@@ -21,6 +22,7 @@ export function IssueCommentActionPicker({
 }: {
   testId: string
   label: string
+  valuePrefix?: string
   placeholder?: string
   icon?: LucideIcon
   currentLabel?: string
@@ -60,9 +62,19 @@ export function IssueCommentActionPicker({
               />
             ) : null}
             {name ? (
-              <span className="task-detail-comment-action-value min-w-0 truncate" title={name}>
-                {name}
-              </span>
+              <>
+                {valuePrefix ? (
+                  <span aria-hidden="true" className="shrink-0 text-text-muted">
+                    {valuePrefix}
+                  </span>
+                ) : null}
+                <span
+                  className="task-detail-comment-action-value min-w-0 truncate"
+                  title={valuePrefix ? `${valuePrefix}${name}` : name}
+                >
+                  {name}
+                </span>
+              </>
             ) : (
               <span className="task-detail-comment-action-label min-w-0 truncate">
                 {placeholder}

@@ -287,7 +287,8 @@ describe('shared IssueDetail', () => {
       issue.id,
       0,
       expect.any(Function),
-      expect.any(Function)
+      expect.any(Function),
+      { onVerifiedMessage: expect.any(Function) }
     )
     expect(screen.queryByTestId('collaboration-current-assignment')).not.toBeInTheDocument()
     writeComposer('collaboration-chat-reply-input-chat-root', 'Follow up')

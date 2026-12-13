@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
+import tempfile
 import time
+from dataclasses import dataclass, fields
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.exc import OperationalError
 
@@ -25,6 +29,23 @@ from app.services.plugin_write_coordination import (  # noqa: E402
 
 MYSQL_DEADLOCK_ERROR = 1213
 PUBLISH_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class PreparedSource:
+    """Keep validated archives on disk rather than retaining every ZIP in memory."""
+
+    archive: Path
+    metadata: dict[str, Any]
+
+    def load(self) -> OfficialPluginPackage:
+        package = self.archive.read_bytes()
+        if (
+            len(package) != self.metadata["size_bytes"]
+            or hashlib.sha256(package).hexdigest() != self.metadata["sha256"]
+        ):
+            raise ValueError("Prepared plugin archive changed after validation")
+        return OfficialPluginPackage(package=package, **self.metadata)
 
 
 def _is_mysql_deadlock(error: OperationalError) -> bool:
@@ -67,18 +88,26 @@ def publish_release(
     raise AssertionError("unreachable")
 
 
-def main() -> int:
+def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Publish one official plugin through Marketplace V2"
+        description="Publish official plugins through Marketplace V2"
     )
     parser.add_argument(
-        "source", type=Path, help="Plugin source directory or prebuilt ZIP"
+        "source",
+        type=Path,
+        nargs="+",
+        help="Plugin source directories or prebuilt ZIPs",
     )
     parser.add_argument(
         "--prebuilt", action="store_true", help="Publish the exact CI-built ZIP"
     )
     parser.add_argument(
-        "--sha256", help="Required expected archive checksum with --prebuilt"
+        "--sha256",
+        action="append",
+        help=(
+            "Expected archive checksum with --prebuilt; repeat in source order, "
+            "or share one checksum for byte-identical archives"
+        ),
     )
     parser.add_argument("--slug", help="Catalog slug; defaults to manifest name")
     parser.add_argument("--listing-type", choices=("plugin", "skill"), default="plugin")
@@ -101,11 +130,76 @@ def main() -> int:
         parser.error("--prebuilt requires --sha256")
     if args.sha256 and not args.prebuilt:
         parser.error("--sha256 requires --prebuilt")
-    built = (
-        official_plugin_publisher.load_archive(args.source, expected_sha256=args.sha256)
-        if args.prebuilt
-        else official_plugin_publisher.build_package(args.source)
+    if args.prebuilt and len(args.sha256) not in {1, len(args.source)}:
+        parser.error("Provide one shared --sha256 or one --sha256 per source")
+    return args
+
+
+def prepare_sources(
+    args: argparse.Namespace, destination: Path
+) -> list[PreparedSource]:
+    """Validate the complete batch before opening MySQL or object storage."""
+    prepared = []
+    previous: dict[str, tuple[str, str]] = {}
+    checksums = args.sha256 or [None]
+    for index, source in enumerate(args.source):
+        built = (
+            official_plugin_publisher.load_archive(
+                source,
+                expected_sha256=checksums[index if len(checksums) > 1 else 0],
+            )
+            if args.prebuilt
+            else official_plugin_publisher.build_package(source)
+        )
+        official_plugin_publisher.validate_publication_input(
+            built, slug=args.slug, previous=previous.get(built.name)
+        )
+        previous[built.name] = built.version, built.sha256
+        archive = destination / f"{index}.zip"
+        archive.write_bytes(built.package)
+        metadata = {
+            field.name: getattr(built, field.name)
+            for field in fields(OfficialPluginPackage)
+            if field.name != "package"
+        }
+        prepared.append(PreparedSource(archive, metadata))
+        del built
+    return prepared
+
+
+def print_outputs(outputs: list[dict[str, Any]], *, batch: bool) -> None:
+    print(
+        json.dumps(
+            outputs if batch else outputs[0],
+            ensure_ascii=False,
+            sort_keys=True,
+        ),
+        flush=True,
     )
+
+
+def main() -> int:
+    args = parse_arguments()
+    outputs = []
+    with tempfile.TemporaryDirectory(prefix="wework-official-publish-") as temporary:
+        prepared = prepare_sources(args, Path(temporary))
+        try:
+            for source in prepared:
+                outputs.append(publish_prepared(source.load(), args))
+        except Exception:
+            # Releases commit independently. Retain known results on a later
+            # storage/database failure, then preserve the original error exit.
+            if len(args.source) > 1:
+                print_outputs(outputs, batch=True)
+            raise
+    print_outputs(outputs, batch=len(args.source) > 1)
+    return 0
+
+
+def publish_prepared(
+    built: OfficialPluginPackage, args: argparse.Namespace
+) -> dict[str, Any]:
+    """Keep each release transaction independent while reusing one CLI process."""
     output = {
         "name": built.name,
         "version": built.version,
@@ -132,8 +226,7 @@ def main() -> int:
                 "storageKey": result.release.storage_key,
             }
         )
-    print(json.dumps(output, ensure_ascii=False, sort_keys=True))
-    return 0
+    return output
 
 
 if __name__ == "__main__":

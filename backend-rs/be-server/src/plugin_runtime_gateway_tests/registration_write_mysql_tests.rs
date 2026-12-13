@@ -76,6 +76,7 @@ async fn verify_row_wait_budget(
         81001,
         &context.device,
         &plan["payload"],
+        None,
     )
     .await?;
     let mut result = wegent_plugin_runtime::test_support::record_sync_result::SyncResult::from_ack(
@@ -337,6 +338,7 @@ async fn verify_batch_receipt_isolation(
                 81001,
                 &context.device,
                 &plan["payload"],
+                None,
             )
             .await?;
         }

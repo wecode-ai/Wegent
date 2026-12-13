@@ -4,6 +4,7 @@
 
 use axum::extract::ws::{Message as ClientMessage, WebSocket, WebSocketUpgrade};
 use futures_util::SinkExt;
+use tokio::sync::Semaphore;
 use tokio_tungstenite::{
     tungstenite::{
         handshake::{client::generate_key, derive_accept_key},
@@ -21,6 +22,8 @@ use super::{
 
 const TIMING_HEADER: &str = "x-responsesapi-include-timing-metrics";
 const UPSTREAM_TIMING_EVENT: &str = "responsesapi.websocket_timing";
+// Upgraded sockets can outlive both the HTTP admission slot and the active turn.
+static WEBSOCKET_CAPACITY: Semaphore = Semaphore::const_new(32);
 
 fn supports_websocket(upstream: &LocalModelProxyUpstream) -> bool {
     upstream.uses_native_chatgpt_auth()
@@ -43,12 +46,15 @@ pub(super) async fn handle_upgrade(
         registry
             .routes
             .get(&token)
-            .filter(|route| supports_websocket(&route.upstream))
+            .filter(|route| !route.harness && supports_websocket(&route.upstream))
             .map(|route| route.upstream.clone())
     }
     // Codex handles 426 by switching to POST. POST can recover a persisted
     // route token using the thread identity in its body.
     .ok_or_else(|| upgrade_required("This model route requires HTTP POST"))?;
+    let permit = WEBSOCKET_CAPACITY
+        .try_acquire()
+        .map_err(|_| upgrade_required("Responses WebSocket capacity is full. Use HTTP POST."))?;
     let started_at = Instant::now();
     let client = proxy_client_builder(upstream.proxy_url.as_deref())?
         .redirect(reqwest::redirect::Policy::none())
@@ -136,7 +142,10 @@ pub(super) async fn handle_upgrade(
         .max_frame_size(MAX_REQUEST_BODY_BYTES)
         .on_upgrade({
             let upstream = upstream.clone();
-            move |socket| relay(socket, remote, token, headers, upstream, trace_enabled)
+            move |socket| async move {
+                let _permit = permit;
+                relay(socket, remote, token, headers, upstream, trace_enabled).await;
+            }
         });
     forward_official_response_headers(&upstream, &upstream_headers, response.headers_mut());
     Ok(response)

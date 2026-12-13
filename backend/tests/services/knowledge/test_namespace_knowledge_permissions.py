@@ -30,6 +30,9 @@ from app.schemas.knowledge import (
 from app.schemas.namespace import GroupRole
 from app.services.knowledge import knowledge_visibility_query
 from app.services.knowledge.folder_service import KnowledgeFolderService
+from app.services.knowledge.knowledge_access_policy import (
+    default_knowledge_base_binding_error,
+)
 from app.services.knowledge.knowledge_service import (
     ExternalKnowledgeBaseListFilters,
     KnowledgeService,
@@ -288,6 +291,7 @@ def test_edit_direct_access_requirement_hides_kb_from_reporter(
     ("requirement", "member_role", "expected_access"),
     [
         ("read", GroupRole.Reporter, True),
+        ("read", GroupRole.RestrictedAnalyst, False),
         ("edit", GroupRole.Reporter, False),
         ("edit", GroupRole.Developer, True),
     ],
@@ -325,6 +329,10 @@ def test_single_and_paginated_direct_access_policies_match(
         ResourceScope.ALL,
     )
 
+    binding_error = default_knowledge_base_binding_error(
+        test_db, [knowledge_base_id], member.id, str(namespace.name)
+    )
+    assert (binding_error is None) is expected_access
     assert single_access is expected_access
     assert (knowledge_base_id in {kb.id for kb in page}) is expected_access
 

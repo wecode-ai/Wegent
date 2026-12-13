@@ -44,13 +44,24 @@ fn long_context_alias_is_stripped_like_the_source() {
 #[test]
 fn messages_path_detection_matches_the_source() {
     assert!(is_anthropic_messages_request(
-        "/api/runtime-work/llm-responses-proxy/messages"
+        "/api/runtime-work/llm-responses-proxy/messages",
+        None
     ));
     assert!(is_anthropic_messages_request(
-        "/api/runtime-work/llm-responses-proxy/messages/"
+        "/api/runtime-work/llm-responses-proxy/messages/",
+        None
     ));
     assert!(!is_anthropic_messages_request(
-        "/api/runtime-work/llm-responses-proxy/responses"
+        "/api/runtime-work/llm-responses-proxy/responses",
+        None
+    ));
+    assert!(is_anthropic_messages_request(
+        "/api/runtime-work/llm-responses-proxy/responses",
+        Some("anthropic-messages")
+    ));
+    assert!(!is_anthropic_messages_request(
+        "/api/runtime-work/llm-responses-proxy/responses",
+        Some("openai-responses")
     ));
 }
 

@@ -154,8 +154,9 @@
       "all": "全部分组"
     },
     "table": {
+      "creator": "创建人",
       "name": "名称",
-      "group": "所在空间",
+      "group": "归属",
       "belongsTo": "归属",
       "from": "来自",
       "permission": "权限",
@@ -987,6 +988,11 @@
       "reanalyzeFailed": "重新分析失败"
     },
     "navigation": {
+      "ownership": "层级",
+      "unknownOwnership": "未知层级",
+      "personalOwnership": "个人",
+      "companyOwnership": "公司",
+      "organizationLevel": "组织",
       "created": "我创建的",
       "shared": "与我共享",
       "company": "公司知识",
@@ -1011,7 +1017,7 @@
       "sortLabel": "知识库排序",
       "sort": {
         "name": "名称",
-        "group": "所在空间",
+        "group": "层级",
         "permission": "权限",
         "created": "创建时间",
         "updated": "更新时间"
@@ -1029,10 +1035,9 @@
       "emptySharedHint": "其他成员授权后，知识库会显示在这里。",
       "emptyCompany": "暂无可访问的公司知识库",
       "emptyCompanyHint": "这里展示你有权限访问的公司知识库。",
-      "libraryFilter": "知识库筛选",
-      "anyScope": "全部空间",
+      "libraryFilter": "按层级筛选",
+      "anyScope": "全部层级",
       "searchLibraryFilters": "搜索空间名称或标识",
-      "noMatchingFilters": "无匹配的筛选项",
       "typeAndSort": "类型与排序",
       "companySpace": "公司空间",
       "manageTeams": "管理团队",

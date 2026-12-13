@@ -732,7 +732,8 @@ export function StandInOverviewPage({
             version={saved.version}
             currentPrompt={savedRole?.prompt ?? saved.primary?.prompt ?? ''}
             teamRef={savedRole?.teamRef ?? (roleId ? undefined : saved.primary?.teamRef)}
-            onApply={async (before, after) => {
+            onUndo={reload}
+            onApply={async (before, after, expectedVersion) => {
               const linked = (savedRole ?? saved.primary)?.teamRef?.startsWith('LA-')
               const latest = await api.personalGet(
                 saved.userId,
@@ -744,6 +745,7 @@ export function StandInOverviewPage({
               if (
                 !identity ||
                 identity.teamRef !== (savedRole ?? saved.primary)?.teamRef ||
+                (expectedVersion !== undefined && latest.version !== expectedVersion) ||
                 actual !== before
               )
                 throw new Error(t('standIn.workspace.learning_report.stale'))

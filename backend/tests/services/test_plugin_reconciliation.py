@@ -12,11 +12,12 @@ from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
-from app.schemas.device import DeviceCapabilitySyncResult
+from app.schemas.device import DeviceCapabilitySyncResult, DeviceType
 from app.services import plugin_write_operations
 from app.services.device import capability_sync_service
 from app.services.device import plugin_reconciliation as module
 from app.services.device import plugin_removal_sync
+from app.services.device.runtime_route import RuntimeRoute
 from app.services.plugin_installation_operations import uninstall_account_plugin
 from app.services.plugin_package_storage import plugin_package_storage
 from app.services.plugin_write_errors import PluginWriteError
@@ -565,8 +566,13 @@ async def test_legacy_removal_records_an_install_ack_in_the_same_full_snapshot(
         plugin_removal_sync.runtime_route_resolver,
         "resolve",
         AsyncMock(
-            return_value=SimpleNamespace(
-                online_info={}, runtime_device_id="desktop", socket_id="socket"
+            return_value=RuntimeRoute(
+                logical_device_id="desktop",
+                online_info={},
+                runtime_device_id="desktop",
+                runtime_instance_id=None,
+                socket_id="socket",
+                device_type=DeviceType.LOCAL,
             )
         ),
     )
@@ -610,8 +616,15 @@ async def test_removal_retains_heartbeat_received_before_snapshot_failure(
         plugin_removal_sync.runtime_route_resolver,
         "resolve",
         AsyncMock(
-            return_value=Mock(
-                online_info={"runtime_features": {"pluginSync": {"protocolVersion": 2}}}
+            return_value=RuntimeRoute(
+                logical_device_id="desktop",
+                runtime_device_id="desktop",
+                runtime_instance_id=None,
+                socket_id="socket",
+                device_type=DeviceType.LOCAL,
+                online_info={
+                    "runtime_features": {"pluginSync": {"protocolVersion": 2}}
+                },
             )
         ),
     )
@@ -619,6 +632,7 @@ async def test_removal_retains_heartbeat_received_before_snapshot_failure(
 
     async def synchronize(**kwargs):
         assert kwargs.pop("versioned") is True
+        assert kwargs.pop("route").logical_device_id == "desktop"
         if dispatch.await_count == 1:
             started.set()
             await release.wait()

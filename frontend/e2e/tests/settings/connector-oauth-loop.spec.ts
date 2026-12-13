@@ -18,8 +18,8 @@ import {
  * The administrator-published connector flow end to end: real RFC 9728/8414
  * discovery, dynamic client registration, PKCE, the browser redirect, the
  * stored grant, the administrator allowlist, and the refresh/re-authorization
- * states. Only the model service is mocked elsewhere in the stack; nothing in
- * this file stubs the provider, the backend or the MCP resource.
+ * states. These protocol integration tests use a simulated OAuth/MCP provider
+ * over real HTTP. Compatibility with the live DingTalk service is unverified.
  */
 
 const API_URL = process.env.E2E_API_URL || 'http://localhost:8000'
@@ -82,10 +82,11 @@ function authHeaders(token: string): Record<string, string> {
 
 async function installedApp(
   request: APIRequestContext,
-  token: string
+  token: string,
+  compact = false
 ): Promise<InstalledAppView | undefined> {
   const response = await request.get(`${API_URL}/api/apps/installed`, {
-    headers: authHeaders(token),
+    headers: { ...authHeaders(token), ...(compact ? { 'X-Connector-Loading': 'compact' } : {}) },
   })
   expect(response.ok(), await response.text()).toBeTruthy()
   const body = (await response.json()) as { apps: InstalledAppView[] }
@@ -461,6 +462,76 @@ test.describe('Connector app OAuth loop', () => {
     // The admin's own grant survives the second caller's read.
     const admin = await installedApp(request, adminToken)
     expect(admin?.connection.status).toBe('connected')
+  })
+
+  test('requires consent after client reset even with an unexpired access token', async ({
+    page,
+    request,
+  }) => {
+    const headers = authHeaders(adminToken)
+    await providerControl(request, { tokenTtlSeconds: 3600, rejectRefresh: false })
+    await authorizeViaApi(request, adminToken, SLUG)
+    const issued = await request.post(`${API_URL}/api/users/me/wegent-runtime-token`, { headers })
+    expect(issued.ok(), await issued.text()).toBeTruthy()
+    const { auth_token: runtimeToken } = (await issued.json()) as { auth_token: string }
+    const call = async () => {
+      const response = await request.post(`${API_URL}/api/mcp/connectors/sse`, {
+        headers: {
+          ...authHeaders(runtimeToken),
+          Accept: 'application/json, text/event-stream',
+          'X-Connector-App': SLUG,
+        },
+        data: {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: `${SLUG}__${CONNECTOR_OAUTH_ALLOWED_TOOL}`, arguments: {} },
+        },
+        timeout: 10_000,
+      })
+      expect(response.ok(), await response.text()).toBeTruthy()
+      return (await response.json()).result
+    }
+    expect(JSON.stringify(await call())).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
+    const reset = await request.patch(`${API_URL}/api/admin/connector-apps/${appId}`, {
+      headers,
+      data: { clear_oauth_client: true },
+      timeout: 10_000,
+    })
+    expect(reset.ok(), await reset.text()).toBeTruthy()
+    const before = await providerControl(request, {})
+
+    const blocked = await call()
+    expect(blocked.isError).toBe(true)
+    expect(JSON.stringify(blocked.content)).toContain('connector_auth_required')
+    for (const compact of [false, true]) {
+      expect(await installedApp(request, adminToken, compact)).toMatchObject({
+        connection: { status: 'expired' },
+        callable: false,
+        tool_summaries: [],
+      })
+    }
+    const refresh = await request.post(`${API_URL}/api/connector-apps/${SLUG}/connection/refresh`, {
+      headers,
+      timeout: 10_000,
+    })
+    expect(await providerControl(request, {})).toMatchObject({
+      authenticatedMcpRequests: before.authenticatedMcpRequests,
+      refreshAttempts: before.refreshAttempts,
+    })
+    expect(refresh.status()).toBe(404)
+
+    await openIntegrations(page)
+    await expect(page.getByTestId(`authorize-connector-app-${SLUG}`)).toBeVisible()
+    await expect(page.getByTestId(`retry-connector-app-${SLUG}`)).toHaveCount(0)
+    await authorizeThroughProvider(page)
+    await expect(page.getByTestId(`disconnect-connector-app-${SLUG}`)).toBeVisible({
+      timeout: 10_000,
+    })
+    expect(JSON.stringify(await call())).toContain(CONNECTOR_OAUTH_TOOL_RESULT)
+    expect((await providerControl(request, {})).registrationRequests).toBe(
+      Number(before.registrationRequests) + 1
+    )
   })
 
   for (const [mutation, change, expectedStatus] of [

@@ -7,6 +7,7 @@ import type { IssueAssigneeTarget } from './IssueDetailDraft'
 
 export interface CommentChildInput {
   body: string
+  title?: string
   target: string
   requestId: string
   sourceMessageId?: string
