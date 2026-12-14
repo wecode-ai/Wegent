@@ -183,8 +183,29 @@ impl DeviceIdentitySnapshot {
                 }
             }
         }
+        Ok(Self::from_devices_by_user(
+            Self::load_scopes(mysql, scopes).await?,
+        ))
+    }
+
+    /// Include all active aliases even for record routes so ambiguous names stay ambiguous.
+    pub async fn owned_rows<M: brz_mysql::Mysql>(
+        mysql: &M,
+        owners: impl IntoIterator<Item = i64>,
+    ) -> MysqlResult<HashMap<i64, Vec<DeviceKindRow>>> {
+        Self::load_scopes(
+            &mut &*mysql,
+            owners.into_iter().map(|id| (id, None)).collect(),
+        )
+        .await
+    }
+
+    async fn load_scopes<Q: wegent_backend_persistence::mysql_query::MysqlQuery>(
+        mysql: &mut Q,
+        scopes: BTreeMap<i64, Option<BTreeSet<i64>>>,
+    ) -> MysqlResult<HashMap<i64, Vec<DeviceKindRow>>> {
         if scopes.is_empty() {
-            return Ok(Self::default());
+            return Ok(HashMap::new());
         }
         let mut clauses = Vec::new();
         let mut arguments = Vec::new();
@@ -206,21 +227,16 @@ impl DeviceIdentitySnapshot {
             clauses.join(" OR ")
         );
         let rows: Vec<SnapshotDeviceRow> = mysql.fetch_all(sql, arguments).await?;
-        let mut snapshot = Self::default();
+        let mut grouped: HashMap<i64, Vec<DeviceKindRow>> = HashMap::new();
         for row in rows {
             let device = DeviceKindRow {
                 id: row.id,
                 name: row.name,
                 json: row.json,
             };
-            snapshot
-                .devices_by_user
-                .entry(row.user_id)
-                .or_default()
-                .push(device);
+            grouped.entry(row.user_id).or_default().push(device);
         }
-        snapshot.rebuild_indices();
-        Ok(snapshot)
+        Ok(grouped)
     }
 
     fn rebuild_indices(&mut self) {
