@@ -37,6 +37,7 @@ import {
   pendingRequestUserInputResponses,
 } from './requestUserInputOverlay'
 import { useWorkbenchPaneSession } from './useWorkbenchPaneSession'
+import { conversationTerminals, useTerminalMessages } from './backgroundTerminals'
 
 const mocks = vi.hoisted(() => ({
   context: {} as Record<string, unknown>,
@@ -425,6 +426,8 @@ test('publishes live text to the transcript without replacing the pane snapshot'
     expect(pane.transcript.getSnapshot().messages.at(-1)?.content).toBe('First and second')
   )
   expect(result.current).toBe(pane)
+  act(() => notifyRuntimeConversation(runtimeConversationKey(address)))
+  expect(result.current).toBe(pane)
 
   const taskPlan = { plan: [{ step: 'Finish the response', status: 'inProgress' as const }] }
   act(() => {
@@ -450,6 +453,70 @@ test('publishes live text to the transcript without replacing the pane snapshot'
   })
   await waitFor(() => expect(result.current.messages.at(-1)?.status).toBe('done'))
   expect(result.current.messages.at(-1)?.content).toBe('First and second and third')
+})
+
+test('streams foreground commands to the transcript but exposes connector login in the pane', async () => {
+  const { result } = await renderSession(address, true)
+  const subtaskId = 'command-turn'
+  const block = {
+    id: 'command',
+    subtaskId,
+    type: 'tool' as const,
+    toolName: 'exec_command',
+    status: 'streaming' as const,
+    createdAt: 1,
+    renderPayload: { kind: 'command_execution', status: 'inProgress' },
+  }
+  await act(async () => {
+    lifecycleStore.turnStarted(address, subtaskId)
+    reconcileRuntimeConversationSnapshot(address, [
+      {
+        id: subtaskId,
+        status: 'streaming',
+        items: [{ id: block.id, type: 'block', block }],
+      },
+    ])
+  })
+  await waitFor(() => expect(result.current.messages.at(-1)?.blocks).toHaveLength(1))
+  const pane = result.current
+  const blockId = 'second'
+  act(() => {
+    applyRuntimeConversationAction(address, {
+      type: 'block_created',
+      subtaskId,
+      block: { ...block, id: blockId, createdAt: 2 },
+    })
+  })
+  await waitFor(() => expect(pane.transcript.getSnapshot().messages.at(-1)?.blocks).toHaveLength(2))
+  expect(result.current).toBe(pane)
+
+  const tabs = [`background-terminal:${address.taskId}:${block.id}`]
+  const terminal = renderHook(
+    () => conversationTerminals(useTerminalMessages(pane, tabs), address.taskId, tabs)[0]
+  )
+  act(() => {
+    applyRuntimeConversationAction(address, {
+      type: 'block_updated',
+      subtaskId,
+      blockId: block.id,
+      updates: { status: 'done', toolOutput: 'finished' },
+    })
+  })
+  await waitFor(() => expect(terminal.result.current?.block.toolOutput).toBe('finished'))
+  expect(result.current).toBe(pane)
+
+  const toolOutput = '{"error":"need_login","connectorSlug":"calendar"}'
+  act(() => {
+    applyRuntimeConversationAction(address, {
+      type: 'block_updated',
+      subtaskId,
+      blockId,
+      updates: { status: 'done', toolOutput },
+    })
+  })
+  await waitFor(() =>
+    expect(result.current.messages.at(-1)?.blocks?.at(-1)).toMatchObject({ toolOutput })
+  )
 })
 
 function expectDraftPreserved(session: ReturnType<typeof useWorkbenchPaneSession>) {
