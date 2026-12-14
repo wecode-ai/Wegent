@@ -205,6 +205,10 @@ pub async fn plugins(mysql: &MysqlService) -> Result<()> {
     plugins::apply(mysql).await
 }
 
+pub async fn cloud_plugins(mysql: &MysqlService) -> Result<()> {
+    plugins::publish_cloud_builtins(mysql).await
+}
+
 pub async fn connectors(mysql: &MysqlService) -> Result<()> {
     connectors::apply(mysql).await
 }

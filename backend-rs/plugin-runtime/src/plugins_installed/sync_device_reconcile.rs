@@ -13,12 +13,12 @@
 //! conditional persistence of an acknowledged snapshot.
 
 use super::*;
-use crate::device_identity::resolve_plugin_runtime_device_id_on;
+use crate::device_identity::{DeviceBinding, resolve_plugin_runtime_binding_on};
 use crate::plugins_installed::desired_capabilities::{BuildError, build_desired_plugins_on};
 use crate::plugins_installed::online_route::supports_plugin_delta;
 use crate::plugins_installed::plugin_sync_protocol::{
-    WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state, retry_plugin_receipt,
-    touch_desired_state, write_sync_state_document,
+    BoundPluginSnapshot, WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state,
+    retry_plugin_receipt, touch_desired_state, write_sync_state_document,
 };
 use crate::plugins_installed::record_sync_result::SyncItem;
 use crate::plugins_installed::write_coordination;
@@ -29,7 +29,8 @@ enum ReconcileSession {
     Rejected(FastApiError),
     Resolved {
         user_id: i64,
-        device_id: Option<String>,
+        binding: Option<DeviceBinding>,
+        request_id: String,
     },
 }
 
@@ -39,6 +40,7 @@ pub(super) async fn reconcile_device_plugins(
     state: &PluginState,
     actor: &auth::SyncDeviceUser,
     device_id: Result<&str, FastApiError>,
+    correlation_id: Option<&str>,
 ) -> Result<Value, FastApiError> {
     // `current_user` is the auth dependency's row, read on the same request
     // session the endpoint receives. A device key resolves through
@@ -97,13 +99,17 @@ pub(super) async fn reconcile_device_plugins(
                         }
                     };
                     // `resolve_plugin_runtime_device_id` on the request session (`kinds` reads).
-                    let device_id = resolve_plugin_runtime_device_id_on(
+                    let binding = resolve_plugin_runtime_binding_on(
                         &mut session,
                         user_id,
                         normalized_device_id,
                     )
                     .await?;
-                    slot = Some(ReconcileSession::Resolved { user_id, device_id });
+                    slot = Some(ReconcileSession::Resolved {
+                        user_id,
+                        binding,
+                        request_id: normalized_device_id.to_owned(),
+                    });
                     Err(request_session_rollback())
                 },
             )
@@ -119,30 +125,48 @@ pub(super) async fn reconcile_device_plugins(
             Ok(()) => unreachable!("the request-session transaction always rolls back"),
         }
     };
-    let (user_id, device_id) = match resolved {
+    let (user_id, binding, request_id) = match resolved {
         ReconcileSession::Rejected(rejection) => return Err(rejection),
-        ReconcileSession::Resolved { user_id, device_id } => (user_id, device_id),
+        ReconcileSession::Resolved {
+            user_id,
+            binding,
+            request_id,
+        } => (user_id, binding, request_id),
     };
-    let Some(device_id) = device_id else {
+    let Some(binding) = binding else {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::NOT_FOUND,
             "Device not found",
         ));
     };
-    let versioned = supports_plugin_delta(state, user_id, &device_id).await;
+    let device_id = binding.canonical_id().to_owned();
+    // Reconcile builtin intent before any installation lease or payload snapshot.
+    // Older Runtimes already call this entry on their ordinary periodic timer.
+    if let Err(error) = crate::plugins_installed::builtin_cloud::reconcile_state_bound(
+        state,
+        user_id,
+        &binding,
+        correlation_id.unwrap_or_default(),
+    )
+    .await
+    {
+        tracing::warn!(user_id, %error, "automatic builtin reconciliation failed; continuing account plugin sync");
+    }
+    let versioned = supports_plugin_delta(state, user_id, &request_id).await;
     // Repair catalog references before taking the ordered complete snapshot.
     if versioned {
-        desired_plugins(state, user_id, &device_id).await?;
+        desired_plugins(state, user_id, &binding).await?;
     }
-    let mut payload = load_plugins_payload(state, user_id, &device_id, versioned).await?;
+    let mut snapshot = load_plugins_payload(state, user_id, &binding, versioned).await?;
     for _attempt in 0..DESIRED_STATE_SYNC_ATTEMPTS {
         let result = sync_device_payload(
             state,
             user_id,
-            &device_id,
-            &payload,
+            &request_id,
+            &snapshot.payload,
             None,
             SYNC_TIMEOUT_SECONDS,
+            Some(&snapshot.binding),
         )
         .await?;
         if !result.success || !result.errors.is_empty() || result.plugins.iter().any(is_failed_item)
@@ -158,13 +182,22 @@ pub(super) async fn reconcile_device_plugins(
                 "Update the desktop runtime to reconcile plugins",
             ));
         }
-        let latest =
-            record_reconciliation_result(state, user_id, &device_id, &payload, &result).await?;
+        let (latest, result) = record_reconciliation_result(
+            state,
+            user_id,
+            &snapshot.binding,
+            snapshot.payload,
+            result,
+        )
+        .await?;
         if let Some(latest) = latest {
-            payload = if versioned {
-                load_plugins_payload(state, user_id, &device_id, true).await?
+            snapshot = if versioned {
+                load_plugins_payload(state, user_id, &binding, true).await?
             } else {
-                latest
+                BoundPluginSnapshot {
+                    payload: latest,
+                    binding: binding.clone(),
+                }
             };
             continue;
         }
@@ -184,21 +217,31 @@ pub(super) async fn reconcile_device_plugins(
 /// `load_payload` of `reconcile_device_plugins`: the versioned loader bumps the
 /// ordered snapshot generation; every other device takes the legacy desired
 /// state.
-async fn load_plugins_payload(
+pub(crate) async fn load_plugins_payload(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
     versioned: bool,
-) -> Result<Value, FastApiError> {
+) -> Result<BoundPluginSnapshot, FastApiError> {
     if versioned {
-        load_versioned_plugins_payload(state, user_id, device_id)
-            .await
-            .map_err(|error| {
-                log_build_error(user_id, &error);
-                FastApiError::unhandled()
-            })
+        let state = state.clone();
+        let binding = binding.clone();
+        write_coordination::complete_plugin_write(async move {
+            Ok(load_versioned_plugins_payload(&state, user_id, &binding).await)
+        })
+        .await
+        .unwrap_or_else(|error| Err(BuildError::from(error)))
+        .map_err(|error| {
+            log_build_error(user_id, &error);
+            FastApiError::unhandled()
+        })
     } else {
-        desired_plugins(state, user_id, device_id).await
+        desired_plugins(state, user_id, binding)
+            .await
+            .map(|payload| BoundPluginSnapshot {
+                payload,
+                binding: binding.clone(),
+            })
     }
 }
 
@@ -210,13 +253,19 @@ async fn load_plugins_payload(
 async fn record_reconciliation_result(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
-    payload: &Value,
-    result: &SyncResult,
-) -> Result<Option<Value>, FastApiError> {
+    binding: &DeviceBinding,
+    payload: Value,
+    result: SyncResult,
+) -> Result<(Option<Value>, SyncResult), FastApiError> {
     let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
-    retry_plugin_receipt(deadline, || {
-        persist_reconciliation_result(state, user_id, device_id, payload, result)
+    let state = state.clone();
+    let binding = binding.clone();
+    write_coordination::complete_plugin_write(async move {
+        let latest = retry_plugin_receipt(deadline, || {
+            persist_reconciliation_result(&state, user_id, &binding, &payload, &result)
+        })
+        .await?;
+        Ok((latest, result))
     })
     .await
     .map_err(|error| {
@@ -231,7 +280,7 @@ async fn record_reconciliation_result(
 async fn persist_reconciliation_result(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
     payload: &Value,
     result: &SyncResult,
 ) -> MysqlResult<Option<Value>> {
@@ -246,7 +295,18 @@ async fn persist_reconciliation_result(
                 let mut session = &mut *transaction;
                 let revisions = lease.read_plugin_revisions(&mut *session).await?;
                 let sync_state = lock_plugin_sync_state(&mut session, user_id).await?;
-                let latest = match build_desired_plugins_on(&mut session, user_id, device_id).await
+                if !binding.validate_on(&mut session, user_id).await? {
+                    return Err(write_coordination::coordination_error(
+                        "device_binding_changed",
+                    ));
+                }
+                let latest = match build_desired_plugins_on(
+                    &mut session,
+                    user_id,
+                    binding.canonical_id(),
+                    Some(binding),
+                )
+                .await
                 {
                     Ok(latest) => latest,
                     Err(error) => {
@@ -296,11 +356,16 @@ async fn persist_reconciliation_result(
 async fn desired_plugins(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
 ) -> Result<Value, FastApiError> {
     let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
-    retry_plugin_receipt(deadline, || {
-        refresh_catalog_snapshot(state, user_id, device_id)
+    let state = state.clone();
+    let binding = binding.clone();
+    write_coordination::complete_plugin_write(async move {
+        retry_plugin_receipt(deadline, || {
+            refresh_catalog_snapshot(&state, user_id, &binding)
+        })
+        .await
     })
     .await
     .map_err(|error| {
@@ -315,7 +380,7 @@ async fn desired_plugins(
 async fn refresh_catalog_snapshot(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
+    binding: &DeviceBinding,
 ) -> MysqlResult<Value> {
     let lease = acquire_sync_installations(state, user_id, None).await?;
     let mut build_error: Option<BuildError> = None;
@@ -335,7 +400,18 @@ async fn refresh_catalog_snapshot(
                     lease.installation_ids(),
                 )
                 .await?;
-                let payload = match build_desired_plugins_on(&mut session, user_id, device_id).await
+                if !binding.validate_on(&mut session, user_id).await? {
+                    return Err(write_coordination::coordination_error(
+                        "device_binding_changed",
+                    ));
+                }
+                let payload = match build_desired_plugins_on(
+                    &mut session,
+                    user_id,
+                    binding.canonical_id(),
+                    Some(binding),
+                )
+                .await
                 {
                     Ok(payload) => payload,
                     Err(error) => {
@@ -345,11 +421,20 @@ async fn refresh_catalog_snapshot(
                         ));
                     }
                 };
-                if changed > 0 {
+                if changed.count > 0 {
                     lease
                         .commit_plugin_revisions(&mut *session, revisions)
                         .await?;
-                    touch_desired_state(&mut session, user_id).await?;
+                    if !changed.renamed_names.is_empty() {
+                        super::super::builtin_cloud::history_cache::invalidate(
+                            &mut session,
+                            user_id,
+                            &changed.renamed_names,
+                        )
+                        .await?;
+                    } else {
+                        touch_desired_state(&mut session, user_id).await?;
+                    }
                 }
                 Ok(payload)
             },

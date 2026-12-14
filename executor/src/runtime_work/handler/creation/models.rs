@@ -174,10 +174,19 @@ impl RuntimeWorkRpcHandler {
         selection: &Value,
         inherited: &Value,
     ) -> Result<Value, AppIpcError> {
-        let name = selection["modelName"]
-            .as_str()
+        let managed_antigravity = (runtime == "acp"
+            && selection["options"]["providerInstanceId"] == "antigravity")
+            .then(|| selection["options"]["weworkAntigravityModel"].as_str())
+            .flatten();
+        let name = managed_antigravity
+            .or_else(|| selection["modelName"].as_str())
             .ok_or_else(|| creation_error("Model name is required"))?;
         let model_type = selection["modelType"].as_str().unwrap_or("runtime");
+        if let Some(local) = managed_antigravity.filter(|_| model_type == "runtime") {
+            return self.antigravity_local_model(local).ok_or_else(|| {
+                creation_error("The selected local Antigravity model is unavailable")
+            });
+        }
         if let Some(config) = self
             .native_provider_model_config(runtime, selection, name, model_type)
             .await?

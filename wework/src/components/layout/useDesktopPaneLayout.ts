@@ -9,6 +9,7 @@ import {
 } from './workspace-panels/RightWorkspacePanel'
 import { isRightWorkspaceExtensionTab } from './workspace-panels/rightWorkspaceDshSidebar'
 import {
+  RIGHT_SPLIT_MAIN_MIN_WIDTH,
   RIGHT_SPLIT_PANEL_MIN_WIDTH,
   RIGHT_WORKSPACE_COMPACT_PANEL_DEFAULT_WIDTH,
   useResizableRightSplitChat,
@@ -157,6 +158,7 @@ export function useDesktopPaneLayout({
     width: rightSplitChatWidth,
     resizing: rightSplitResizing,
     handleResizeStart: handleRightSplitResizeStart,
+    handleKeyDown: handleRightSplitResizeKeyDown,
   } = useResizableRightSplitChat({
     containerRef: workbenchMainRef,
     onCollapse: closeRightPanel,
@@ -386,6 +388,12 @@ export function useDesktopPaneLayout({
     environmentInfoPanelElement,
     setEnvironmentInfoPanelRef,
     handleRightSplitResizeStart,
+    handleRightSplitResizeKeyDown,
+    rightPanelMinWidth: RIGHT_SPLIT_PANEL_MIN_WIDTH,
+    rightPanelMaxWidth: Math.max(
+      RIGHT_SPLIT_PANEL_MIN_WIDTH,
+      Math.round(workbenchContentWidth - RIGHT_SPLIT_MAIN_MIN_WIDTH)
+    ),
     rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,

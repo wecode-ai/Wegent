@@ -1,9 +1,18 @@
 import { useTranslation } from '@/hooks/useTranslation'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
-import { InvitedIssuePanel } from '@wegent/collaboration'
+import {
+  canEditCollaborationIssue,
+  collaborationMessages,
+  createCollaborationTranslator,
+  InvitedIssuePanel,
+  IssueCreate,
+  projectStatuses,
+} from '@wegent/collaboration'
 import type {
   CollaborationIssue,
   CollaborationIssueDetailRenderContext,
+  CollaborationLocale,
+  IssueCreateDialogOptions,
   SharedWorkspaceApi,
 } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -11,6 +20,7 @@ import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { PersonalHomeIssueDetail } from './personalHomeIssueDetail'
+import { ISSUE_ASSIGNMENTS_CHANGED } from './issueAssignmentEvents'
 import type { PersonalHomeIssueDetailContext } from './WeworkPersonalHome'
 
 /** Load an authorized Issue and reuse the board's complete detail and task workflow. */
@@ -26,13 +36,24 @@ export function PersonalHomeIssuePanel({
   onCreateTask,
   refreshKey,
   presentation,
+  locale = 'zh-CN',
+  dialogOptions,
+  normalizePastedFiles,
+  onCreateError,
 }: PersonalHomeIssueDetailContext & {
   api: SharedWorkspaceApi
   renderDetail(context: CollaborationIssueDetailRenderContext): ReactNode
   onCreateTask?(issue: CollaborationIssue): Promise<void> | void
   refreshKey: number
+  locale?: CollaborationLocale
+  dialogOptions?: IssueCreateDialogOptions
+  normalizePastedFiles?(files: File[]): Promise<File[]>
+  onCreateError?(message: string): void
 }) {
   const { t } = useTranslation('common')
+  const [childParentId, setChildParentId] = useState<string | null>(null)
+  const messages = collaborationMessages[locale]
+  const translate = useMemo(() => createCollaborationTranslator(locale), [locale])
   const scope = useMemo(
     () => new PersonalHomeIssueDetail(api, issue.id, String(project.id), project.project_store),
     [api, issue.id, project.id, project.project_store]
@@ -91,6 +112,7 @@ export function PersonalHomeIssuePanel({
     )
   }
   const detail = current.detail
+  const canAddChild = canEditCollaborationIssue(detail.issue)
   return (
     <InvitedIssuePanel
       key={detail.issue.id}
@@ -109,8 +131,37 @@ export function PersonalHomeIssuePanel({
         onChange: saveIssue,
         onRead: confirmRead,
         onOpenRelatedIssue: onOpenIssue,
+        onAddChild: canAddChild ? () => setChildParentId(detail.issue.id) : undefined,
         onCreateTask: onCreateTask ? () => void onCreateTask(detail.issue) : undefined,
       })}
+      {canAddChild && childParentId === detail.issue.id ? (
+        <IssueCreate
+          defaults={{
+            status: projectStatuses(project, messages, translate)[0]?.id ?? 'inbox',
+            tags: [],
+            draftScope: `child:${detail.issue.id}`,
+            parent: detail.issue,
+          }}
+          dialogOptions={{
+            ...dialogOptions,
+            suspended: Boolean(dialogOptions?.suspended) || !active,
+          }}
+          api={api}
+          project={project}
+          allIssues={detail.allIssues}
+          messages={messages}
+          translate={translate}
+          normalizePastedFiles={normalizePastedFiles}
+          onClose={() => setChildParentId(null)}
+          onCreated={created => {
+            setChildParentId(null)
+            void scope.reload()
+            window.dispatchEvent(new Event(ISSUE_ASSIGNMENTS_CHANGED))
+            onOpenIssue(created)
+          }}
+          onError={() => onCreateError?.(messages.saveFailed)}
+        />
+      ) : null}
     </InvitedIssuePanel>
   )
 }

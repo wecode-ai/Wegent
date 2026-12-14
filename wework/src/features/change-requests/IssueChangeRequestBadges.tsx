@@ -4,7 +4,7 @@ import type { CollaborationIssueBadge } from '@wegent/collaboration'
 import { linkedChangeRequestTarget } from '@/api/changeRequests'
 import type { DeviceCommandApi } from '@/api/environment'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
-import { IssueBadges } from '@/features/todo/IssueBadges'
+import { IssueBadges, type IssueBadgeDisplay } from '@/features/todo/IssueBadges'
 import {
   getChangeRequestMonitor,
   type ChangeRequestMonitor,
@@ -113,10 +113,20 @@ export function IssueChangeRequestBadges({
     [monitor, active, lookupEnabled, urls]
   )
   useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot)
-  const liveBadges = badges.map(badge => {
-    if (!lookupEnabled || !monitor || !badge.url) return badge
-    const target = linkedChangeRequestTarget(LOCAL_WORKBENCH_DEVICE_ALIAS, badge.url)
-    if (!target) return badge
+  const liveBadges: IssueBadgeDisplay[] = badges.map(badge => {
+    const target = badge.url
+      ? linkedChangeRequestTarget(LOCAL_WORKBENCH_DEVICE_ALIAS, badge.url)
+      : null
+    const inferredPrefix = target
+      ? badge.label.startsWith('!')
+        ? 'MR '
+        : badge.label.startsWith('#')
+          ? 'PR '
+          : ''
+      : ''
+    const displayRef = inferredPrefix ? `${inferredPrefix}${badge.label}` : badge.label
+    const objectIcon: IssueBadgeDisplay['objectIcon'] = target ? 'git-pull-request' : undefined
+    if (!lookupEnabled || !monitor || !target) return { ...badge, displayRef, objectIcon }
     const snapshot = monitor.getSnapshot(target)
     const request = snapshot?.changeRequest
     if (!request) {
@@ -129,18 +139,34 @@ export function IssueChangeRequestBadges({
         : t(
             `workbench.environment_change_request_${state === 'unavailable' || state === 'unauthenticated' ? state : 'error'}_${provider}`
           )
-      return { ...badge, tooltip, icon: loading ? 'loader' : badge.icon }
+      return { ...badge, displayRef, objectIcon, tooltip, icon: loading ? 'loader' : badge.icon }
     }
     const status = changeRequestVisualStatus(request)
+    const statusObjectIcon: IssueBadgeDisplay['objectIcon'] =
+      status === 'merged'
+        ? 'git-merge'
+        : status === 'closed'
+          ? 'git-pull-request-closed'
+          : 'git-pull-request'
+    const statusLabel = t(`workbench.change_request_status_${status}`)
+    const detailTitle = request.title?.trim() || undefined
     const tooltip = [
-      request.title,
-      t(`workbench.change_request_status_${status}`),
+      detailTitle,
+      statusLabel,
       snapshot?.stale ? t('workbench.change_request_status_stale') : null,
       snapshot?.observation ? t(observationLabelKey(snapshot.observation)) : null,
     ]
       .filter(Boolean)
       .join(' · ')
-    return { ...badge, ...visuals[status], tooltip }
+    return {
+      ...badge,
+      ...visuals[status],
+      objectIcon: statusObjectIcon,
+      displayRef,
+      statusLabel,
+      detailTitle,
+      tooltip,
+    }
   })
 
   if (!badges.length) return null

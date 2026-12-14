@@ -805,7 +805,7 @@ mod tests {
             return;
         }
         stream
-            .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n")
+            .write_all(b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
             .await
             .ok();
         if let Some(reply) = response_for(&body) {

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod cli;
+mod maintenance;
 mod shutdown;
 #[cfg(all(test, windows))]
 mod windows_plugin_recovery_tests;
@@ -178,6 +179,14 @@ pub async fn run_with_shell_environment(
         None
     };
     let python_prewarm = crate::python_runtime::prewarm::start();
+    if plan.local_sidecar.as_ref().is_some_and(|sidecar| {
+        matches!(
+            sidecar.transport,
+            LocalSidecarTransport::LocalEndpoint | LocalSidecarTransport::Stdio
+        )
+    }) {
+        tokio::spawn(maintenance::maintain_desktop_home());
+    }
     if plan
         .local_sidecar
         .as_ref()

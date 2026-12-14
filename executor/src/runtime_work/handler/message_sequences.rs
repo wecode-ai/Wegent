@@ -877,6 +877,7 @@ impl RuntimeWorkRpcHandler {
             .get("modelSelection")
             .or_else(|| link.runtime_handle.get("model_selection"));
         let selection = step.model_selection.as_ref().or(inherited_selection);
+        let mut resolved_model_in_this_turn = false;
         if let Some(override_selection) = &step.model_selection {
             super::providers::validate_sequence_provider(link, override_selection)?;
             if inherited_selection.is_none()
@@ -888,6 +889,7 @@ impl RuntimeWorkRpcHandler {
                 request.model_config = self
                     .creation_model_config(&link.runtime, override_selection, &Value::Null)
                     .await?;
+                resolved_model_in_this_turn = true;
             }
             let mut options = json!({
                 "modelSelection": override_selection,
@@ -916,8 +918,10 @@ impl RuntimeWorkRpcHandler {
         if step.mode == storage::Mode::Goal {
             payload["initialGoal"] = json!({"objective":step.content,"status":"active"});
         }
-        self.refresh_persisted_model_credentials(&mut payload)
-            .await?;
+        if !resolved_model_in_this_turn {
+            self.refresh_persisted_model_credentials(&mut payload)
+                .await?;
+        }
         self.send_sequence_step_under_gate(payload).await
     }
 }

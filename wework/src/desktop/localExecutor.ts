@@ -1,3 +1,7 @@
+import {
+  requirePrimaryRuntimeLifecycleService,
+  requiresRuntimeExecutorWarmup,
+} from '@/providers/runtimeLifecycle'
 import type { DeviceInfo } from '@/types/api'
 import type { RuntimeEvent as LocalExecutorEvent } from '@wegent/chat-core'
 import { readRuntimeTranscript } from '@wegent/chat-core'
@@ -67,12 +71,6 @@ export interface LocalExecutorLog {
 }
 
 export type { RuntimeEvent as LocalExecutorEvent } from '@wegent/chat-core'
-
-interface CodexStartupStatus {
-  ready: boolean
-  started: boolean
-  initializeElapsedMs: number
-}
 
 export interface LocalExecutorBackendConnection {
   backendUrl: string
@@ -181,10 +179,12 @@ async function synchronizeBundledPlugin(
   if (pending) return pending
   const epoch = bundledPluginUpdateEpoch
   setBundledPluginUpdateState(name, { status: 'updating' })
-  const task = requestLocalExecutor<{ status: 'ready' | 'deferred'; updated: boolean }>(
-    'runtime.codex.plugin.sync_bundled',
-    { pluginName: name, marketplacePath: bundledMarketplaceManifestPath(marketplace.path) }
-  )
+  const lifecycle = requirePrimaryRuntimeLifecycleService()
+  const task = lifecycle
+    .syncBundledPlugin(requestLocalExecutor, {
+      pluginName: name,
+      marketplacePath: bundledMarketplaceManifestPath(marketplace.path),
+    })
     .then(result => {
       if (epoch !== bundledPluginUpdateEpoch || pausedBundledPluginUpdates.has(name)) return
       setBundledPluginUpdateState(name, { status: result.status })
@@ -218,11 +218,6 @@ function hasDeferredBundledPlugins(): boolean {
   return [...bundledPluginUpdates.values()].some(state => state.status === 'deferred')
 }
 
-interface BundledPluginBatchResult extends BundledPluginUpdateState {
-  name: string
-  updated?: boolean
-}
-
 async function synchronizeBundledPluginBatch(
   requestedNames: string[],
   marketplace: BundledPluginMarketplace
@@ -238,7 +233,7 @@ async function synchronizeBundledPluginBatch(
   const task = Promise.resolve()
     .then(() => {
       if (epoch !== bundledPluginUpdateEpoch) return []
-      return requestLocalExecutor<BundledPluginBatchResult[]>('runtime.codex.plugin.sync_bundled', {
+      return requirePrimaryRuntimeLifecycleService().syncBundledPluginBatch(requestLocalExecutor, {
         pluginNames: names,
         marketplacePath: bundledMarketplaceManifestPath(marketplace.path),
       })
@@ -428,8 +423,8 @@ async function reconcileBundledPluginMarketplace(
   ].join(':')
   if (reconciledBundledPluginMarketplaceKey === reconciliationKey) return
   const epoch = bundledPluginUpdateEpoch
-  const reconciled = await requestLocalExecutor<{ marketplaceName: string; action: string }>(
-    'runtime.codex.plugin.reconcile_bundled_marketplace',
+  const reconciled = await requirePrimaryRuntimeLifecycleService().reconcileBundledMarketplace(
+    requestLocalExecutor,
     {
       marketplaceId: marketplace.id,
       source: marketplace.path,
@@ -466,7 +461,9 @@ async function registerBundledPluginMarketplace(
   marketplace: BundledPluginMarketplace,
   status: LocalExecutorStatus
 ): Promise<void> {
-  if (!isExecutorHealthy(status) || status.runtimeFeatures?.codexAvailable === false) return
+  const lifecycle = requirePrimaryRuntimeLifecycleService()
+  if (!isExecutorHealthy(status) || !lifecycle.isRuntimeFeatureAvailable(status.runtimeFeatures))
+    return
   const reconciliationKey = [
     status.runtimeInstanceId || 'current-runtime',
     normalizedMarketplacePath(marketplace.path),
@@ -659,21 +656,23 @@ export function ensureLocalExecutorConfigured(traceId?: string): Promise<LocalEx
         'executor.available',
         ensureLocalExecutorAvailable
       )
-      if (available.runtimeFeatures?.codexAvailable === false) return available
+      const lifecycle = requirePrimaryRuntimeLifecycleService()
+      if (!lifecycle.isRuntimeFeatureAvailable(available.runtimeFeatures)) return available
       const proxyUrl = await traceModelLoading(
         configurationTraceId,
         'executor.proxy',
         resolveLocalCodexProxyUrl
       )
       await traceModelLoading(configurationTraceId, 'executor.runtime_config', () =>
-        requestDshExecutor('runtime.codex.runtime_config.update', { proxyUrl })
+        lifecycle.updateRuntimeConfig(requestDshExecutor, { proxyUrl })
       )
       ensureLocalExecutorIdentityUnchanged(epoch)
       return available
     })().then(
       available => {
+        const lifecycle = requirePrimaryRuntimeLifecycleService()
         if (
-          available.runtimeFeatures?.codexAvailable === false &&
+          !lifecycle.isRuntimeFeatureAvailable(available.runtimeFeatures) &&
           ensureLocalExecutorConfiguredPromise === configuration
         ) {
           ensureLocalExecutorConfiguredPromise = null
@@ -708,14 +707,15 @@ export function ensureLocalExecutorStarted(): Promise<LocalExecutorStatus> {
     const traceId = createModelLoadingTrace()
     const startup = (async () => {
       const available = await ensureLocalExecutorConfigured(traceId)
-      if (available.runtimeFeatures?.codexAvailable === false) {
+      const lifecycle = requirePrimaryRuntimeLifecycleService()
+      if (!lifecycle.isRuntimeFeatureAvailable(available.runtimeFeatures)) {
         throw new DshExecutorTransportError(
-          'codex_not_installed',
-          'Codex is not installed on this device'
+          lifecycle.unavailableErrorCode,
+          lifecycle.unavailableErrorMessage
         )
       }
       const codexStartup = await traceModelLoading(traceId, 'executor.codex_start', () =>
-        requestDshExecutor<CodexStartupStatus>('runtime.codex.ensure_started')
+        lifecycle.ensureRuntimeStarted(requestDshExecutor)
       )
       ensureLocalExecutorIdentityUnchanged(epoch)
       const status: LocalExecutorStatus = {
@@ -849,11 +849,13 @@ export function requestLocalExecutor<T = unknown>(
 ): Promise<T> {
   const dispatch = async (): Promise<T> => {
     const address = params.address as { runtime?: unknown } | null | undefined
-    const runtime = params.runtime ?? address?.runtime
-    const needsCodexConfiguration =
-      runtime !== 'claude_code' && runtime !== 'claude' && runtime !== 'acp'
+    const runtime =
+      typeof (params.runtime ?? address?.runtime) === 'string'
+        ? String(params.runtime ?? address?.runtime)
+        : undefined
+    const needsExecutorWarmup = requiresRuntimeExecutorWarmup(runtime)
     if (
-      needsCodexConfiguration &&
+      needsExecutorWarmup &&
       (method === 'runtime.tasks.transcript' ||
         method === 'runtime.tasks.transcript.search' ||
         method.startsWith('runtime.tasks.goal.'))

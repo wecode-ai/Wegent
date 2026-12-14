@@ -164,6 +164,7 @@ describe("collaboration workspace controller", () => {
     },
     myWorkEnabled = false,
     deferDispatch = false,
+    loadDefaultIssueCollections = true,
   ) {
     const dispatch = (action: CollaborationWorkspaceControllerAction) => {
       actions.push(action);
@@ -176,6 +177,7 @@ describe("collaboration workspace controller", () => {
       commands: createCollaborationWorkspaceControllerCommands({
         api,
         myWorkEnabled,
+        loadDefaultIssueCollections,
         messages: {
           loadFailed: "load failed",
           saveFailed: "save failed",
@@ -1848,4 +1850,23 @@ describe("collaboration workspace controller", () => {
     expect(api.projects.get).not.toHaveBeenCalled();
     expect(api.members.list).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "only loads controller collections for an invited Issue when a custom detail host is used (%s)",
+    async (invited) => {
+      const api = createApi();
+      const detail = { ...issue, invited_only: invited, detail_loaded: true };
+      vi.mocked(api.issues.get).mockResolvedValue(detail);
+      api.assignments = { list: vi.fn().mockResolvedValue([]), create: vi.fn() };
+      const { commands } = createController(
+        api, undefined, undefined, false, false, false,
+      );
+      expect(await commands.loadSelectedIssue(issue.id)).toEqual(detail);
+      expect(api.assignments.list).toHaveBeenCalledExactlyOnceWith(issue.id);
+      expect(api.executions!.list).not.toHaveBeenCalled();
+      expect(api.attachments.list).not.toHaveBeenCalled();
+      expect(api.comments.list).toHaveBeenCalledTimes(invited ? 1 : 0);
+      expect(state.comments).toEqual(invited ? [comment] : []);
+    },
+  );
 });

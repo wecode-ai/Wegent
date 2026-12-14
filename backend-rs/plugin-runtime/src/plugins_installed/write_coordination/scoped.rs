@@ -37,6 +37,33 @@ pub(crate) fn installation_write_revision(document: &Value) -> MysqlResult<i64> 
 }
 
 impl<'a, R: Redis> PluginWriteLease<'a, R> {
+    /// Keep a read-only history scan alive without extending installation writers.
+    pub(crate) async fn renew_background(&mut self) -> MysqlResult<()> {
+        if self.name != "@builtin-history" || !self.additional.is_empty() {
+            return Err(coordination_error("plugin_write_conflict"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(coordination_error("plugin_write_lease_lost"));
+        }
+        let ttl = OPERATION_BUDGET.as_millis().to_string();
+        let renewed = tokio::time::timeout_at(
+            self.deadline,
+            self.redis.eval::<_, _, _, i64>(
+                "if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('pexpire',KEYS[1],ARGV[2]) else return 0 end",
+                [self.key.as_str()],
+                [self.token.as_str(), ttl.as_str()],
+            ),
+        )
+        .await
+        .map_err(|_| coordination_error("plugin_write_lease_lost"))?
+        .map_err(|_| coordination_error("plugin_write_unavailable"))?;
+        if renewed != 1 {
+            return Err(coordination_error("plugin_write_lease_lost"));
+        }
+        self.deadline = Instant::now() + OPERATION_BUDGET;
+        Ok(())
+    }
+
     pub async fn acquire_names(
         redis: Option<&'a R>,
         user_id: i64,
@@ -158,11 +185,33 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         user_id: i64,
         ids: Option<&[i64]>,
     ) -> MysqlResult<Self> {
+        let started = Instant::now();
         let (names, ids) = mysql
             .with_transaction(async |tx| installation_scope(tx, user_id, ids).await)
-            .await?;
+            .await
+            .inspect_err(|error| {
+                log_write_stage_error(
+                    error,
+                    user_id,
+                    "installation_acquire",
+                    "scope_mysql",
+                    started,
+                    None,
+                );
+            })?;
+        let started = Instant::now();
         Ok(Self::acquire_names(redis, user_id, names)
-            .await?
+            .await
+            .inspect_err(|error| {
+                log_write_stage_error(
+                    error,
+                    user_id,
+                    "installation_acquire",
+                    "redis_group",
+                    started,
+                    None,
+                );
+            })?
             .for_installations(ids))
     }
 
@@ -187,21 +236,43 @@ impl<'a, R: Redis> PluginWriteLease<'a, R> {
         deadline: Instant,
     ) -> MysqlResult<Self> {
         let single_installation = matches!(ids, Some([_]));
+        let started = Instant::now();
         let (names, ids) = tokio::time::timeout_at(
             deadline,
             mysql.with_transaction(async |tx| installation_scope(tx, user_id, ids).await),
         )
         .await
-        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))?;
+        .unwrap_or_else(|_| Err(coordination_error("plugin_write_busy")))
+        .inspect_err(|error| {
+            log_write_stage_error(
+                error,
+                user_id,
+                "installation_acquire",
+                "scope_mysql",
+                started,
+                Some(deadline),
+            );
+        })?;
+        let started = Instant::now();
         let lease = if single_installation {
-            Self::acquire_receipt_names_until(redis, user_id, names, deadline).await?
+            Self::acquire_receipt_names_until(redis, user_id, names, deadline).await
         } else {
-            Self::acquire_names_until(redis, user_id, names, ACQUIRE_WAIT, deadline).await?
-        };
+            Self::acquire_names_until(redis, user_id, names, ACQUIRE_WAIT, deadline).await
+        }
+        .inspect_err(|error| {
+            log_write_stage_error(
+                error,
+                user_id,
+                "installation_acquire",
+                "redis_group",
+                started,
+                Some(deadline),
+            );
+        })?;
         Ok(lease.for_installations(ids))
     }
 
-    pub(super) async fn acquire_receipt_names_until(
+    pub(in crate::plugins_installed) async fn acquire_receipt_names_until(
         redis: Option<&'a R>,
         user_id: i64,
         names: Vec<String>,

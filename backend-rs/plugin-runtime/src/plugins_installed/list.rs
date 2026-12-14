@@ -16,12 +16,46 @@ use wegent_plugin_store::coalesce_plugin_device_rows_resolved;
 
 /// Preserve the device view and marketplace comparison with at most three reads.
 #[tracing::instrument(name = "plugins_installed.enrich", skip_all)]
+#[cfg(test)]
 pub async fn enrich_installed_list<M: Mysql>(
     mysql: &M,
     items: &mut [Value],
     device_id: Option<&str>,
 ) -> MysqlResult<()> {
+    enrich_with_projection(mysql, items, device_id, None)
+        .await
+        .map(|_| ())
+}
+
+#[tracing::instrument(name = "plugins_installed.enrich", skip_all)]
+pub(super) async fn enrich_device_list<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    items: &mut Vec<Value>,
+    device_id: Option<&str>,
+) -> MysqlResult<()> {
+    let hidden = enrich_with_projection(mysql, items, device_id, Some(user_id)).await?;
+    items.retain(|item| installed_item_id(item).is_none_or(|id| !hidden.contains(&id)));
+    Ok(())
+}
+
+async fn enrich_with_projection<M: Mysql>(
+    mysql: &M,
+    items: &mut [Value],
+    device_id: Option<&str>,
+    user_id: Option<i64>,
+) -> MysqlResult<std::collections::BTreeSet<i64>> {
     let start = Instant::now();
+    let marked = if device_id.is_some() && user_id.is_some() {
+        items
+            .iter()
+            .filter_map(|item| {
+                installed_item_id(item).and_then(|id| super::builtin_cloud::marked_value(id, item))
+            })
+            .collect()
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let items_by_id: HashMap<_, _> = items
         .iter()
         .enumerate()
@@ -32,16 +66,32 @@ pub async fn enrich_installed_list<M: Mysql>(
     let installation_count = device_rows.len();
     let installations_ms = start.elapsed().as_secs_f64() * 1000.0;
     let identity_start = Instant::now();
-    let identities = device_rows
+    let identities: Vec<_> = device_rows
         .iter()
         .flat_map(|row| {
             std::iter::once((row.user_id, row.device_id.clone()))
                 .chain(device_id.map(|id| (row.user_id, id.to_string())))
         })
         .collect();
+    let no_receipts = device_rows.is_empty();
     let mut snapshot = DeviceIdentitySnapshot::load(mysql, identities).await?;
-    let coalesced =
-        coalesce_plugin_device_rows_resolved(device_rows, |user, id| snapshot.resolve(user, id));
+    let cloud = match (user_id, device_id) {
+        (Some(user), Some(device)) if no_receipts && !marked.is_empty() => {
+            // An unresolved raw Runtime alias keeps the account intent visible;
+            // it does not create a device receipt or authorize delivery.
+            super::builtin_cloud::indexed_cloud_target(&mut &*mysql, user, device)
+                .await?
+                .unwrap_or(true)
+        }
+        (Some(user), Some(device)) => snapshot
+            .read_target(user, device)
+            .is_none_or(|(_, cloud)| cloud),
+        _ => false,
+    };
+    let hidden = super::builtin_cloud::hidden_installations(&mut &*mysql, cloud, marked).await?;
+    let coalesced = coalesce_plugin_device_rows_resolved(device_rows, |user, id| {
+        snapshot.resolve_persisted(user, id)
+    });
     let rows_by_install = append_devices(items, &items_by_id, &coalesced, &mut snapshot, device_id);
     let identity_ms = identity_start.elapsed().as_secs_f64() * 1000.0;
     let candidates = marketplace_candidates(items, &rows_by_install, device_id);
@@ -76,7 +126,7 @@ pub async fn enrich_installed_list<M: Mysql>(
         total_ms = start.elapsed().as_secs_f64() * 1000.0,
         "enriched installed plugins"
     );
-    Ok(())
+    Ok(hidden)
 }
 
 fn append_devices<'a>(
@@ -91,8 +141,14 @@ fn append_devices<'a>(
         let Some(&index) = items_by_id.get(&row.installed_kind_id) else {
             continue;
         };
-        let matches =
-            device_id.is_some_and(|id| snapshot.resolve(row.user_id, id) == *canonical_id);
+        let matches = device_id.is_some_and(|id| {
+            snapshot
+                .read_target(row.user_id, id)
+                .map(|(target, _)| target)
+                // Legacy receipts can predate Device registration and retain exact-address semantics.
+                .unwrap_or_else(|| snapshot.resolve(row.user_id, id))
+                == *canonical_id
+        });
         let display = match device_id {
             Some(request_id) if matches => request_id,
             _ => canonical_id.as_str(),

@@ -181,6 +181,9 @@ export function IssueMainCommentComposer({
   const modeLabel = translate(
     transfer.mode === 'child' ? 'todo.create_child_issue' : 'todo.assign_current_issue'
   )
+  const modeShortLabel = translate(
+    transfer.mode === 'child' ? 'todo.comment_mode_child_short' : 'todo.comment_mode_current_short'
+  )
   const ModeIcon = transfer.mode === 'child' ? GitBranch : ListTodo
   const hasSendOptions = Boolean(issueActions?.canToggle && !issueActions.closed)
   const modeControl = assignment?.createChild ? (
@@ -206,7 +209,8 @@ export function IssueMainCommentComposer({
           appearance="composer"
           className="task-detail-comment-mode max-w-full"
         >
-          <ModeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <ModeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate text-xs">{modeShortLabel}</span>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="current" disabled={assignment.canAssignCurrent === false}>
@@ -229,6 +233,7 @@ export function IssueMainCommentComposer({
               testId={`${testIds.form}-assignee`}
               icon={assignment.createChild ? UserRound : GitBranch}
               label={translate('todo.comment_assign_action')}
+              valuePrefix={translate('todo.comment_assign_prefix')}
               placeholder={translate('todo.comment_assign_placeholder')}
               currentLabel={transfer.mode === 'current' ? assignment.currentAssignee : undefined}
               unavailableLabel={transfer.invalidTarget ? reselectLabel : undefined}
@@ -290,6 +295,7 @@ export function IssueMainCommentComposer({
           testId={`${testIds.form}-move`}
           icon={ArrowRightLeft}
           label={translate('todo.comment_move_to')}
+          valuePrefix={translate('todo.comment_move_prefix')}
           placeholder={translate('todo.comment_move_placeholder')}
           value={transfer.moveTarget}
           options={[

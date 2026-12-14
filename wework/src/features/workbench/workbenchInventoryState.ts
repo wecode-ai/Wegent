@@ -1,3 +1,4 @@
+import { taskAddressRuntimeField } from '@/providers'
 import { dequal } from 'dequal'
 import type {
   DeviceWorkspaceResponse,
@@ -563,7 +564,7 @@ function findRuntimeTaskAddressByTaskId(
     const address = {
       deviceId: workspace.deviceId,
       taskId,
-      ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+      ...taskAddressRuntimeField(task.runtime),
       ...(task.workspacePath ? { workspacePath: task.workspacePath } : {}),
       ...(task.taskId ? { taskId: task.taskId } : {}),
       ...(task.threadId ? { threadId: task.threadId } : {}),

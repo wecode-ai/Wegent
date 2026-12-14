@@ -147,6 +147,8 @@ jobs:
         with:
           context: .
           file: docker/backend/Dockerfile
+          build-args: |
+            WEWORK_SOURCE_SHA=${{ env.GIT_REF }}
           push: true
           platforms: linux/amd64
           tags: ${{ env.IMAGE_PREFIX }}/wegent-backend:${{ needs.prepare-release.outputs.new_version }}-amd64
@@ -189,6 +191,8 @@ jobs:
         with:
           context: .
           file: docker/backend/Dockerfile
+          build-args: |
+            WEWORK_SOURCE_SHA=${{ env.GIT_REF }}
           push: true
           platforms: linux/arm64
           tags: ${{ env.IMAGE_PREFIX }}/wegent-backend:${{ needs.prepare-release.outputs.new_version }}-arm64

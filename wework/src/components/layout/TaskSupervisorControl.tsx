@@ -1,3 +1,4 @@
+import { listRuntimeProviders } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { Button } from '@/components/ui/button'
@@ -552,9 +553,13 @@ function TaskSupervisorDialogContent({
 
 function modelSelectionKey(model: UnifiedModel | undefined): string {
   if (!model) return ''
-  const codexProviderId = model.config?.codexProviderId
-  if (model.type === 'runtime' && typeof codexProviderId === 'string') {
-    return JSON.stringify([model.type, model.name, codexProviderId])
+  let runtimeProviderId: string | undefined
+  for (const provider of listRuntimeProviders()) {
+    runtimeProviderId = provider.modelPolicy.resolveModelProviderId?.(model)
+    if (runtimeProviderId) break
+  }
+  if (model.type === 'runtime' && runtimeProviderId) {
+    return JSON.stringify([model.type, model.name, runtimeProviderId])
   }
   return [
     model.type,
@@ -570,8 +575,13 @@ function modelMatchesSelection(
 ): boolean {
   if (!selection || model.name !== selection.modelName) return false
   if (selection.modelType && model.type !== selection.modelType) return false
-  const codexProviderId = selection.options?.codexProviderId
-  if (codexProviderId && model.config?.codexProviderId !== codexProviderId) return false
+  let selectionProviderId: string | undefined
+  let modelProviderId: string | undefined
+  for (const provider of listRuntimeProviders()) {
+    selectionProviderId ??= provider.modelPolicy.resolveOptionProviderId?.(selection.options)
+    modelProviderId ??= provider.modelPolicy.resolveModelProviderId?.(model)
+  }
+  if (selectionProviderId && modelProviderId !== selectionProviderId) return false
   const namespace = selection.options?.weworkCloudModelNamespace
   if (namespace && model.namespace !== namespace) return false
   const resourceUserId = selection.options?.weworkCloudModelResourceUserId

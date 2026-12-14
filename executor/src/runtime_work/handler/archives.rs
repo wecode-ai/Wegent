@@ -951,6 +951,18 @@ impl RuntimeWorkRpcHandler {
                 errors.push(error.message);
             }
         }
+        if errors.is_empty()
+            && link.runtime_handle["providerRevision"]
+                == super::providers::antigravity::catalog::MANAGED_REVISION
+        {
+            if let Err(error) =
+                super::providers::antigravity::catalog::delete_profile(&link.local_task_id).await
+            {
+                errors.push(format!(
+                    "Could not clean up the Antigravity conversation profile: {error}"
+                ));
+            }
+        }
         if errors.is_empty() {
             self.store.finish_archived_task_deletion(&link);
             self.history_maintenance_wakeup.notify_one();
