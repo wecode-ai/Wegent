@@ -215,10 +215,26 @@ export function createDesktopScenario({
   }
 
   async function bundledRuntime(control) {
+    // Startup RPCs can defer the background upgrade. Observe its completion
+    // before the one explicit install check, which rejects a deferred update.
+    const name = 'wework-runtime'
+    const deadline = Date.now() + workbenchReadyTimeoutMs
+    await storyUntil(
+      async () =>
+        JSON.parse(await control.command('getBundledPluginUpdates', 'body')).states?.[name],
+      state => {
+        assert.notEqual(state?.status, 'failed', state?.error ?? 'Runtime plugin update failed')
+        return state?.status === 'ready'
+      },
+      workbenchReadyTimeoutMs,
+      'The wework-runtime plugin did not reach ready during startup'
+    )
+    const remainingMs = deadline - Date.now()
+    assert.ok(remainingMs > 0, 'Runtime plugin readiness exceeded the startup deadline')
     const result = JSON.parse(
       await control.command('ensureBundledPluginUpdated', 'body', {
-        value: 'wework-runtime',
-        timeoutMs: workbenchReadyTimeoutMs,
+        value: name,
+        timeoutMs: remainingMs,
       })
     )
     assert.equal(result.state?.status, 'ready', 'The default runtime plugin must be ready')
@@ -1120,7 +1136,8 @@ export function createDesktopScenario({
           async () => {
             const task = await readTask()
             // The task API omits the observations used by the retention scheduler.
-            const persisted = task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
+            const persisted =
+              task?.taskId && readPersistedRuntimeWorkTask(executorHome, task.taskId)
             const observed = persisted?.runtime_handle?.conversationRolloutObservation
             return { task, observedThreadId: observed?.threadId }
           },
