@@ -423,7 +423,7 @@ export function CollaborationPlatformNavigation({
       <ProjectNavigationRow
         key={key}
         project={project}
-        showBoardIcon={workbench && pinned}
+        pinnedInWorkbench={workbench && pinned}
         host={navigationHost}
         messages={messages}
         onArchiveProject={onArchiveProject}
@@ -626,7 +626,7 @@ export function CollaborationPlatformNavigation({
 
 function ProjectNavigationRow({
   project,
-  showBoardIcon,
+  pinnedInWorkbench,
   host,
   messages,
   onArchiveProject,
@@ -635,7 +635,7 @@ function ProjectNavigationRow({
   onFocusRestored,
 }: {
   project: CollaborationProject
-  showBoardIcon: boolean
+  pinnedInWorkbench: boolean
   host: CollaborationPlatformHostAdapter
   messages: PlatformMessages
   onArchiveProject(project: CollaborationProject): void
@@ -645,11 +645,11 @@ function ProjectNavigationRow({
 }) {
   const rowButton = useRef<HTMLButtonElement>(null)
   useFocusRequest(rowButton, focusRequest, { enabled: Boolean(focusRequest) })
+  const isLocal = project.project_store === 'local'
+  const collaborationDomain = isLocal ? 'local' : 'cloud'
   const canManage = canAccessCollaborationProjectView(project, 'manage')
   return (
-    <div
-      className={`collaboration-workspace-project-row${project.project_store === 'local' ? ' has-offline-project' : ''}`}
-    >
+    <div className={`collaboration-workspace-project-row${isLocal ? ' has-offline-project' : ''}`}>
       <ControlButton
         variant="unstyled"
         ref={rowButton}
@@ -665,7 +665,7 @@ function ProjectNavigationRow({
           host.navigate({
             platformView: 'spaces',
             workspaceId: project.workspace_id ?? null,
-            collaborationDomain: project.project_store === 'local' ? 'local' : 'cloud',
+            collaborationDomain,
             workspaceView: 'projects',
             projectId: project.id,
             projectView: 'board',
@@ -674,10 +674,10 @@ function ProjectNavigationRow({
         }
       >
         {host.renderProjectSidebarBadge?.(project) ??
-          (showBoardIcon && <PanelsTopLeft aria-hidden="true" />)}
+          (pinnedInWorkbench && !isLocal && <PanelsTopLeft aria-hidden="true" />)}
         <span>{project.name}</span>
       </ControlButton>
-      {project.project_store === 'local' ? (
+      {isLocal ? (
         host.convertLocalProjectToCloud ? (
           <ControlButton
             variant="unstyled"
@@ -720,8 +720,7 @@ function ProjectNavigationRow({
                       onSelect: () =>
                         host.navigate({
                           platformView: 'spaces',
-                          collaborationDomain:
-                            project.project_store === 'local' ? 'local' : 'cloud',
+                          collaborationDomain,
                           workspaceId: project.workspace_id ?? null,
                           workspaceView: 'projects',
                           projectId: project.id,
