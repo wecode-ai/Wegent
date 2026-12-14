@@ -24,6 +24,7 @@ tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
 url = { workspace = true }
 wegent-backend-config = { workspace = true }
+wegent-backend-persistence = { workspace = true }
 wegent-crypto = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-identity = { workspace = true }

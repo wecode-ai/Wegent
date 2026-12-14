@@ -5021,6 +5021,7 @@ dependencies = [
  "tracing",
  "url",
  "wegent-backend-config",
+ "wegent-backend-persistence",
  "wegent-backend-test-support",
  "wegent-crypto",
  "wegent-http-compat",
