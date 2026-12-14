@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-import os
+import sys
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -121,8 +121,7 @@ async def seed(request: dict[str, Any]) -> dict[str, Any]:
     return {"sessionKey": session.session_key}
 
 
-async def run() -> None:
-    request = json.loads(os.environ["WEWORK_IM_QUESTION_FIXTURE"])
+async def handle(request: dict[str, Any]) -> dict[str, Any]:
     operation = request["operation"]
     if operation == "seed":
         result = await seed(request)
@@ -165,8 +164,17 @@ async def run() -> None:
         result = {"disabled": True}
     else:
         raise ValueError("Unknown question fixture operation")
-    print(json.dumps(result, ensure_ascii=False))
-    await cache_manager.aclose()
+    return result
+
+
+async def run() -> None:
+    # Keep the Socket.IO listener on one live event loop between protocol inputs.
+    try:
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            result = await handle(json.loads(line))
+            print("IM_REPLY " + json.dumps(result), flush=True)
+    finally:
+        await cache_manager.aclose()
 
 
 if __name__ == "__main__":

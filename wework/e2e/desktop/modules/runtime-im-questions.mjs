@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { mkdir } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
-import { commandOutputAsync, DEFAULT_MODEL_ID, fetchJson, repoDir } from './shared.mjs'
+import { createInterface } from 'node:readline'
+import { stopProcess } from '../process-lifecycle.mjs'
+import { DEFAULT_MODEL_ID, fetchJson, repoDir, withTimeout } from './shared.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { interpretedImReplyEvents } from './runtime-im-question-understanding.mjs'
@@ -26,13 +29,82 @@ import {
 
 const PREFIX = 'WEWORK_IM_QUESTION_'
 
+// Import the Backend once per checkpoint. Each input still creates its own real handler.
+function startQuestionFixture(backendEnv, userId, timeoutMs) {
+  const child = spawn(
+    'uv',
+    ['run', '--no-sync', 'python', 'tests/e2e/runtime_question_reply_fixture.py'],
+    {
+      cwd: join(repoDir, 'backend'),
+      env: { ...backendEnv, PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter) },
+      stdio: ['pipe', 'pipe', 'inherit'],
+    }
+  )
+  const lines = createInterface({ input: child.stdout })
+  let pending
+  let failure
+  const fail = error => {
+    failure ??= error
+    pending?.reject(failure)
+  }
+  child.once('error', fail)
+  child.stdin.on('error', fail)
+  lines.on('error', fail)
+  const closed = new Promise(resolve =>
+    child.once('close', code => {
+      fail(new Error(`IM question fixture exited (${code})`))
+      resolve(code)
+    })
+  )
+  lines.on('line', line => {
+    if (line.startsWith('IM_REPLY ')) pending?.resolve(line.slice('IM_REPLY '.length))
+  })
+  return {
+    get failed() {
+      return Boolean(failure) || child.exitCode !== null || child.signalCode !== null
+    },
+    async request(payload) {
+      if (failure) throw failure
+      assert.ok(!pending, 'The IM question fixture handles one request at a time')
+      pending = Promise.withResolvers()
+      const step = payload.messageId ?? payload.operation
+      try {
+        child.stdin.write(JSON.stringify({ userId, ...payload }) + '\n')
+        const line = await withTimeout(
+          pending.promise,
+          payload.operation === 'seed' ? 2 * timeoutMs : timeoutMs,
+          `IM question fixture timed out during ${step}`
+        )
+        return JSON.parse(line)
+      } catch (error) {
+        failure = error
+        throw new Error(`IM question fixture failed during ${step}: ${error.message}`, {
+          cause: error,
+        })
+      } finally {
+        pending = undefined
+      }
+    },
+    async close() {
+      child.stdin.end()
+      try {
+        if (!failure)
+          assert.equal(await withTimeout(closed, timeoutMs, 'IM question fixture did not exit'), 0)
+      } finally {
+        lines.close()
+        await stopProcess(child)
+      }
+    },
+  }
+}
+
 // Protocol integration: only the model and external DingTalk API are simulated.
 export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
   let active = false
   let cloud
   let api
   let userId
-  let seeded = false
+  let sessionFixture
   let standInSnapshot
   let nativeControl
   let standInTaskId
@@ -41,21 +113,6 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
   let heldQuestionText = null
   const delivered = []
   const requested = new Set()
-  const fixture = async payload => {
-    const output = await commandOutputAsync(
-      'uv',
-      ['run', '--no-sync', 'python', 'tests/e2e/runtime_question_reply_fixture.py'],
-      {
-        cwd: join(repoDir, 'backend'),
-        env: {
-          ...cloud.backendEnv,
-          PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter),
-          WEWORK_IM_QUESTION_FIXTURE: JSON.stringify({ userId, ...payload }),
-        },
-      }
-    )
-    return JSON.parse(output.trim().split('\n').at(-1))
-  }
   return {
     async handleHttp(request, response, url) {
       if (
@@ -243,8 +300,10 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         }
       })
       await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
+      let verificationError
       try {
-        seeded = true
+        sessionFixture = startQuestionFixture(cloud.backendEnv, userId, modelResponseTimeoutMs)
+        const fixture = sessionFixture.request
         const session = await fixture({
           operation: 'seed',
           apiBase: `http://127.0.0.1:${api.address().port}`,
@@ -444,17 +503,35 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
             1
           )
         }
+      } catch (error) {
+        verificationError = error
+        throw error
       } finally {
-        await this.cleanup()
+        try {
+          await this.cleanup()
+        } catch (error) {
+          if (!verificationError) throw error
+          throw new AggregateError([verificationError, error], verificationError.message)
+        }
       }
     },
     async cleanup() {
       finishBusyResponse?.()
       active = false
       try {
-        if (seeded) {
-          seeded = false
-          await fixture({ operation: 'cleanup' })
+        if (sessionFixture) {
+          let fixture = sessionFixture
+          sessionFixture = undefined
+          // Never replay a failed message. Restore the saved state independently if the worker died or hung.
+          if (fixture.failed) {
+            await fixture.close()
+            fixture = startQuestionFixture(cloud.backendEnv, userId, modelResponseTimeoutMs)
+          }
+          try {
+            await fixture.request({ operation: 'cleanup' })
+          } finally {
+            await fixture.close()
+          }
         }
       } finally {
         try {
