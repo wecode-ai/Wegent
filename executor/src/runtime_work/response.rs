@@ -980,22 +980,24 @@ fn runtime_task_sort_time(link: &RuntimeTaskLink) -> i64 {
 pub(crate) fn archived_conversations_response(
     mut links: Vec<RuntimeTaskLink>,
     device_id: &str,
+    worktrees: &super::worktrees::WorktreeManager,
 ) -> Value {
     links.sort_by_key(|link| Reverse(link.updated_at));
-    let items = links
-        .iter()
-        .map(|link| archived_conversation_item(link, device_id))
-        .collect::<Vec<_>>();
-    let total = items.len();
-
+    let mut items = Vec::with_capacity(links.len());
+    let mut archive_root = None;
     let mut groups = std::collections::HashMap::<String, (String, u64)>::new();
-    for link in &links {
-        let project_key = archived_conversation_project_key(link);
-        let entry = groups
-            .entry(project_key.clone())
-            .or_insert_with(|| (workspace_label(&project_key), 0));
-        entry.1 += 1;
+    for link in &mut links {
+        // A cleaned managed worktree no longer has a .git file. Read the existing
+        // worktree index at most once, and only for a list with missing paths.
+        if link.group_workspace_path.is_none() && !Path::new(&link.workspace_path).is_dir() {
+            let resolve = archive_root.get_or_insert_with(|| worktrees.archive_root_resolver());
+            link.group_workspace_path = resolve(&link.workspace_path);
+        }
+        let (key, name) = archived_conversation_project(link);
+        items.push(archived_conversation_item(link, device_id, &key, &name));
+        groups.entry(key).or_insert((name, 0)).1 += 1;
     }
+    let total = items.len();
     let mut project_groups = groups
         .into_iter()
         .map(|(project_key, (project_name, count))| {
@@ -1186,9 +1188,12 @@ fn local_task_json_with_location(
     Value::Object(task)
 }
 
-fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value {
-    let project_key = archived_conversation_project_key(link);
-    let project_name = workspace_label(&project_key);
+fn archived_conversation_item(
+    link: &RuntimeTaskLink,
+    device_id: &str,
+    project_key: &str,
+    project_name: &str,
+) -> Value {
     let selection = link
         .runtime_handle
         .get("modelSelection")
@@ -1223,10 +1228,13 @@ fn archived_conversation_item(link: &RuntimeTaskLink, device_id: &str) -> Value 
     })
 }
 
-fn archived_conversation_project_key(link: &RuntimeTaskLink) -> String {
-    link.group_workspace_path
+pub(super) fn archived_conversation_project(link: &RuntimeTaskLink) -> (String, String) {
+    let key = link
+        .group_workspace_path
         .clone()
-        .unwrap_or_else(|| workspace_group_path(&link.workspace_path))
+        .unwrap_or_else(|| workspace_group_path(&link.workspace_path));
+    let name = workspace_label(&key);
+    (key, name)
 }
 
 fn archived_cleanup_runtime_handle(link: &RuntimeTaskLink) -> Value {

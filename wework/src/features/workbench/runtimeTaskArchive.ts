@@ -21,7 +21,6 @@ export function archivedReceiptItems(
     if (!response?.accepted || response.cleaned) return []
     const task = findRuntimeTask(runtimeWork, address) ?? lifecycleStore.getTask(address)?.task
     const workspace = findRuntimeTaskWorkspace(runtimeWork, address)
-    const project = findRuntimeTaskProjectWork(runtimeWork, address)?.project
     const workspacePath =
       response.workspacePath ||
       task?.workspacePath ||
@@ -29,6 +28,8 @@ export function archivedReceiptItems(
       workspace?.workspacePath
     if (!workspacePath) return []
     const source = response.source ?? 'local'
+    const cloudProject =
+      source === 'cloud' ? findRuntimeTaskProjectWork(runtimeWork, address)?.project : undefined
     const deviceId = address.deviceId
     const taskId = response.taskId || address.taskId
     const options = task?.modelSelection?.options
@@ -44,9 +45,9 @@ export function archivedReceiptItems(
         workspacePath,
         workspaceKind: task?.workspaceKind ?? address.workspaceKind,
         title: task?.title || taskId,
-        projectId: source === 'cloud' ? project?.id : undefined,
-        projectName: project?.name,
-        projectKey: project?.key,
+        projectId: cloudProject?.id,
+        projectName: cloudProject?.name ?? response.projectName,
+        projectKey: cloudProject?.key ?? response.projectKey,
         threadId: task?.threadId ?? address.threadId,
         runtime: task?.runtime ?? address.runtime,
         modelName: task?.modelSelection?.modelName,

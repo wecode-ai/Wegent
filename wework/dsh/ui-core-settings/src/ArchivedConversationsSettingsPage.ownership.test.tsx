@@ -2,6 +2,8 @@ import '@/i18n'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { createCloudArchiveCache } from '@/api/hybrid/cloudArchiveCache'
+import { archivedReceiptItems } from '@/features/workbench/runtimeTaskArchive'
+import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
 import {
   notifyWorkbenchArchivesChanged,
   publishRuntimeArchives,
@@ -147,6 +149,81 @@ test('ends pending cloud feedback if the notified archive read fails and allows 
   fireEvent.click(retry)
   await waitFor(() => expect(screen.getByTestId('archived-bulk-delete-button')).toBeEnabled())
   expect(screen.queryByTestId('archived-error')).not.toBeInTheDocument()
+})
+
+test('project deletion includes a worktree receipt but never a different same-name workspace', async () => {
+  const other = archivedItemAt(2, {
+    projectKey: '/other/weekly-mail',
+    workspacePath: '/other/weekly-mail',
+  })
+  const address = { deviceId: archivedItem.deviceId, taskId: 'worktree-task' }
+  const [incoming] = archivedReceiptItems(
+    [
+      {
+        address,
+        response: {
+          accepted: true,
+          taskId: address.taskId,
+          workspacePath: '/worktree/branch',
+          projectKey: 'project-1',
+          projectName: 'Renamed',
+        },
+      },
+    ],
+    null,
+    new RuntimeTaskLifecycleStore(null)
+  )
+  const current = source()
+  current.list
+    .mockResolvedValueOnce({ items: [archivedItem, other] })
+    .mockResolvedValue({ items: [other] })
+  current.bulk.mockResolvedValue({
+    results: [archivedItem, incoming].map(item => ({ taskId: item.taskId, deleted: true })),
+  })
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText(archivedItem.title)
+  act(() => publishRuntimeArchives(current.api, () => [incoming]))
+  const group = within(screen.getByText(archivedItem.title).closest('section')!)
+  expect(group.queryByText(other.title)).not.toBeInTheDocument()
+  expect(group.getByText(incoming.title)).toBeInTheDocument()
+  fireEvent.click(group.getByTestId('archived-project-actions-weekly-mail'))
+  fireEvent.click(await screen.findByTestId('archived-delete-project-weekly-mail'))
+  fireEvent.click(screen.getByTestId('archived-project-delete-confirm-dialog-confirm-button'))
+  await waitFor(() => expect(getArchivedBulkDeleteProgress()?.running).toBe(false))
+  expect(current.bulk).toHaveBeenCalledExactlyOnceWith({
+    items: [archivedItem, incoming].map(({ taskId, workspacePath }) =>
+      expect.objectContaining({ taskId, workspacePath })
+    ),
+  })
+  expect(screen.getByText(other.title)).toBeInTheDocument()
+})
+
+test('large archive updates keep rows bounded and offscreen items searchable', async () => {
+  const items = Array.from({ length: 4000 }, (_, index) =>
+    archivedItemAt(index, {
+      projectKey: index < 2000 ? 'large' : String(index),
+      projectName: index < 2000 ? 'Large' : String(index),
+    })
+  )
+  const current = source(items)
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText(items[0].title)
+  expect(screen.getAllByTestId(/^archived-item-/).length).toBeLessThan(50)
+  const receipt = archivedItemAt(4001, { updatedAt: '2026-08-01T00:00:00Z' })
+  act(() => publishRuntimeArchives(current.api, () => [receipt]))
+  expect(screen.getByText(receipt.title)).toBeInTheDocument()
+  expect(screen.getAllByTestId(/^archived-item-/).length).toBeLessThan(50)
+  const list = screen.getByText(receipt.title).closest('section')!.parentElement!
+  // Move past the large project into the region of single-task groups.
+  vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -200000, 760, 430000))
+  fireEvent.scroll(list.parentElement!)
+  expect(screen.queryByText(receipt.title)).not.toBeInTheDocument()
+  expect(screen.getAllByTestId(/^archived-group-count-/).length).toBeGreaterThan(1)
+  expect(screen.getAllByTestId(/^archived-item-/).length).toBeLessThan(50)
+  const last = items[items.length - 1]
+  fireEvent.change(screen.getByTestId('archived-search-input'), { target: { value: last.title } })
+  expect(screen.getByText(last.title)).toBeInTheDocument()
+  expect(current.list).toHaveBeenCalledTimes(1)
 })
 
 test('verifies a local project deletion during a cloud outage without losing cloud rows', async () => {

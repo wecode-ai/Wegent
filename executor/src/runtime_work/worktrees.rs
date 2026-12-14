@@ -320,13 +320,36 @@ impl WorktreeManager {
     }
 
     pub(super) fn source_path_resolver(&self) -> impl Fn(&str) -> Option<String> {
+        self.path_resolver(|record| record.source_path.as_deref())
+    }
+
+    pub(super) fn archive_root_resolver(&self) -> impl Fn(&str) -> Option<String> {
+        self.path_resolver(|record| {
+            // The source may itself be a linked worktree. Match workspace_group_path
+            // even after cleanup removes the checkout's .git file.
+            record
+                .git_common_dir
+                .as_deref()
+                .map(Path::new)
+                .filter(|path| path.ends_with(".git"))
+                .and_then(Path::parent)
+                .and_then(Path::to_str)
+                .or(record.source_path.as_deref())
+        })
+    }
+
+    fn path_resolver(
+        &self,
+        select: fn(&ManagedWorktree) -> Option<&str>,
+    ) -> impl Fn(&str) -> Option<String> {
         let state = self.load();
         move |workspace_path| {
             let normalized_path = normalized_path_key(Path::new(workspace_path));
             state
                 .records
                 .get(&normalized_path)
-                .and_then(|record| record.source_path.clone())
+                .and_then(select)
+                .map(str::to_owned)
         }
     }
 
@@ -4469,12 +4492,14 @@ mod tests {
         let manager = WorktreeManager::new(root.join("runtime-work/worktrees.json"));
         let worktree_path = root.join("managed/task-1/project");
         let source_path = root.join("source/project");
+        let main_repo = root.join("main/project");
         let mut records = HashMap::new();
         records.insert(
             normalized_path_key(&worktree_path),
             ManagedWorktree {
                 path: worktree_path.display().to_string(),
                 source_path: Some(source_path.display().to_string()),
+                git_common_dir: Some(main_repo.join(".git").display().to_string()),
                 ..ManagedWorktree::default()
             },
         );
@@ -4489,6 +4514,10 @@ mod tests {
         assert_eq!(
             manager.source_path_resolver()(&worktree_path.display().to_string()),
             Some(source_path.display().to_string())
+        );
+        assert_eq!(
+            manager.archive_root_resolver()(&worktree_path.display().to_string()),
+            Some(main_repo.display().to_string())
         );
         let _ = fs::remove_dir_all(root);
     }

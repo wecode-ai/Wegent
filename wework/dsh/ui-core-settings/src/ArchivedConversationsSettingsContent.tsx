@@ -1,5 +1,11 @@
 import type { BTreeEx } from 'sorted-btree/extended/index.js'
-import type { ArchiveOrder, ProjectOption } from './archivedConversationView'
+import {
+  archiveWindow,
+  type ArchivedProjectGroup,
+  type ProjectOption,
+} from './archivedConversationView'
+import type { OrderedItemList } from '@wegent/collaboration/platform'
+import { useElementGeometry } from '@wegent/collaboration/dom-events'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -20,17 +26,10 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
 import { Check, ChevronDown, Folder, ListFilter, Loader2, Search, Trash2 } from 'lucide-react'
 import type { ReactNode } from 'react'
-import { useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 
 export type ArchivedSourceFilter = NonNullable<ArchivedConversationsListRequest['source']>
 export type ArchivedSortFilter = NonNullable<ArchivedConversationsListRequest['sort']>
-
-export interface ArchivedProjectGroup {
-  key: string
-  name: string
-  first: ArchiveOrder
-  items: BTreeEx<ArchiveOrder, ArchivedConversationItem>
-}
 
 interface ArchivedConversationsFiltersProps {
   search: string
@@ -47,7 +46,7 @@ interface ArchivedConversationsFiltersProps {
 
 interface ArchivedConversationGroupsProps {
   canDeleteProject: (key: string) => boolean
-  groups: BTreeEx<ArchiveOrder, ArchivedProjectGroup>
+  groups: OrderedItemList<ArchivedProjectGroup>
   showHeaders: boolean
   busyKey: string | null
   onDelete: (item: ArchivedConversationItem) => void
@@ -142,6 +141,25 @@ function MenuOption({
     </MenuRadioItem>
   )
 }
+
+// Defer building options until the menu mounts. A new row for an existing
+// project does not change the set of options.
+const ArchiveProjectOptions = memo(function ArchiveProjectOptions({
+  projects,
+  projectKey,
+}: Pick<ArchivedConversationsFiltersProps, 'projects' | 'projectKey'>) {
+  return Array.from(projects.values(), project => (
+    <MenuOption
+      key={project.key}
+      value={project.key}
+      testId={`archived-project-option-${sanitizeTestId(project.testId)}`}
+      selected={projectKey === project.key}
+      icon={<Folder className="h-4 w-4" />}
+    >
+      {project.name}
+    </MenuOption>
+  ))
+})
 
 export function ArchivedConversationsFilters({
   search,
@@ -265,17 +283,7 @@ export function ArchivedConversationsFilters({
               {t('workbench.archived_project_all', '所有项目')}
             </MenuOption>
             {projects.size > 0 && <MenuSeparator />}
-            {Array.from(projects.values(), project => (
-              <MenuOption
-                key={project.key}
-                value={project.key}
-                testId={`archived-project-option-${sanitizeTestId(project.key)}`}
-                selected={projectKey === project.key}
-                icon={<Folder className="h-4 w-4" />}
-              >
-                {project.name}
-              </MenuOption>
-            ))}
+            <ArchiveProjectOptions projects={projects} projectKey={projectKey} />
           </MenuRadioGroup>
         )}
       </ArchiveDropdown>
@@ -294,10 +302,29 @@ export function ArchivedConversationGroups({
 }: ArchivedConversationGroupsProps) {
   const { t } = useTranslation('common')
 
+  const list = useRef<HTMLDivElement>(null)
+  const geometry = useElementGeometry([list], groups.totalWeight > window.innerHeight)
+  const formatter = useMemo(
+    () =>
+      new Intl.DateTimeFormat(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    []
+  )
+  const { sections, paddingTop, paddingBottom } = archiveWindow(
+    groups,
+    showHeaders,
+    -(geometry?.elements[0]?.top ?? 0),
+    geometry?.viewportHeight ?? window.innerHeight
+  )
   return (
-    <div className="space-y-7">
-      {Array.from(groups.values(), group => (
-        <section key={group.key} data-testid={`archived-group-${sanitizeTestId(group.key)}`}>
+    <div ref={list} className="space-y-7" style={{ paddingTop, paddingBottom }}>
+      {sections.map(({ group, rows, paddingTop: before, paddingBottom: after }) => (
+        <section key={group.key} data-testid={`archived-group-${sanitizeTestId(group.testId)}`}>
           {showHeaders && (
             <div className="mb-2 flex h-8 items-center justify-between gap-3 px-0.5 text-sm">
               <h2 className="flex min-w-0 items-center gap-2 font-medium text-text-primary">
@@ -305,14 +332,14 @@ export function ArchivedConversationGroups({
                 <span className="truncate">{group.name}</span>
               </h2>
               <div className="flex shrink-0 items-center gap-1 text-text-muted">
-                <span data-testid={`archived-group-count-${sanitizeTestId(group.key)}`}>
+                <span data-testid={`archived-group-count-${sanitizeTestId(group.testId)}`}>
                   {t('workbench.archived_group_count', '{{count}} 个任务', {
                     count: group.items.size,
                   })}
                 </span>
                 <ActionMenu
                   ariaLabel={t('workbench.archived_project_actions', '项目操作')}
-                  testId={`archived-project-actions-${sanitizeTestId(group.key)}`}
+                  testId={`archived-project-actions-${sanitizeTestId(group.testId)}`}
                   placement="bottom-end"
                   density="compact"
                   triggerClassName="flex items-center justify-center rounded-md text-text-muted hover:bg-muted hover:text-text-primary"
@@ -322,7 +349,7 @@ export function ArchivedConversationGroups({
                       icon: Trash2,
                       danger: true,
                       disabled: busyKey !== null || !canDeleteProject(group.key),
-                      testId: `archived-delete-project-${sanitizeTestId(group.key)}`,
+                      testId: `archived-delete-project-${sanitizeTestId(group.testId)}`,
                       onSelect: () => onDeleteProject(group),
                     },
                   ]}
@@ -331,15 +358,18 @@ export function ArchivedConversationGroups({
             </div>
           )}
 
-          <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/45">
-            {Array.from(group.items.values(), item => {
+          <div
+            style={{ paddingTop: before, paddingBottom: after }}
+            className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/45"
+          >
+            {rows.map(({ item }) => {
               const suffix = itemTestId(item)
               const rowBusy = busyKey === `delete:${item.id}` || busyKey === `unarchive:${item.id}`
               const deleteLabel = t('workbench.archived_delete_tooltip', '删除已归档任务')
               const deviceLabel =
                 item.source === 'cloud' ? item.deviceAddress || item.deviceId : null
               const modelLabel = [item.modelName, item.modelProvider].filter(Boolean).join(' · ')
-              const archivedTime = formatArchivedTime(item.updatedAt || item.createdAt)
+              const archivedTime = formatArchivedTime(formatter, item.updatedAt || item.createdAt)
 
               return (
                 <div
@@ -414,16 +444,13 @@ function sanitizeTestId(value: string) {
   return value.replace(/[^a-zA-Z0-9_-]/g, '-')
 }
 
-function formatArchivedTime(value?: string | number | null): string {
+function formatArchivedTime(
+  formatter: Intl.DateTimeFormat,
+  value?: string | number | null
+): string {
   if (!value) return ''
   try {
-    return new Intl.DateTimeFormat(undefined, {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-    }).format(new Date(value))
+    return formatter.format(new Date(value))
   } catch {
     return String(value)
   }

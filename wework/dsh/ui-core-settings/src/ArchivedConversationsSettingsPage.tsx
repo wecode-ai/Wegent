@@ -22,12 +22,16 @@ import { Loader2, Trash2 } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { itemAddressKey, localHarnessSessionId } from './archivedConversationItems'
-import { archiveGroups, archiveProjects, itemProjectKey } from './archivedConversationView'
+import {
+  archiveGroups,
+  archiveProjects,
+  itemProjectKey,
+  type ArchivedProjectGroup,
+} from './archivedConversationView'
 import { createArchivedConversationsResource } from './archivedConversationsResource'
 import {
   ArchivedConversationGroups,
   ArchivedConversationsFilters,
-  type ArchivedProjectGroup,
   type ArchivedSortFilter,
   type ArchivedSourceFilter,
 } from './ArchivedConversationsSettingsContent'
