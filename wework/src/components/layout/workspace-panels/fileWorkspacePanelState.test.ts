@@ -95,3 +95,43 @@ test('refreshes a clean document after a failed save and reverted edit', async (
     unsubscribe()
   }
 })
+
+test('decodes truncated HTML across chunk boundaries without making it writable', async () => {
+  const path = '/repo/preview.html'
+  const content = ' '.repeat(512 * 1024 - 1) + '界<script>render()</script>'
+  const bytes = Buffer.from(content)
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en: { common: {} } } })
+  const source = createFileWorkspacePanelState(
+    { deviceId: 'device', path: '/repo', source: 'project' },
+    {
+      listWorkspaceEntries: async (_device, path) => ({ path, entries: [] }),
+      readWorkspaceTextFile: async () => ({
+        ...file(path, content.slice(0, 256 * 1024)),
+        size: bytes.length,
+        truncated: true,
+        editable: false,
+      }),
+      readWorkspaceFileChunk: async (_device, path, offset) => ({
+        path,
+        name: 'preview.html',
+        offset,
+        size: bytes.length,
+        contentBase64: bytes.subarray(offset, offset + 512 * 1024).toString('base64'),
+        eof: offset + 512 * 1024 >= bytes.length,
+      }),
+    }
+  )
+  const unsubscribe = source.subscribe(() => {}, { t: i18n.getFixedT('en', 'common') })
+  try {
+    source.selectFile(entry(path))
+    await waitFor(() => expect(source.getSnapshot().preview?.path).toBe(path))
+    expect(source.getSnapshot().preview).toMatchObject({
+      htmlContent: content,
+      truncated: true,
+      editable: false,
+    })
+  } finally {
+    unsubscribe()
+  }
+})
