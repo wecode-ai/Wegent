@@ -99,6 +99,7 @@ impl TurnDiagnostics<'_> {
         result: &Result<wegent_acp_harness::PromptOutcome, AcpError>,
         outcome: ExecutionOutcome,
         approval_expired: bool,
+        interrupted_reply: &mut String,
     ) -> ExecutionOutcome {
         let (reason, outcome) = match result {
             Err(AcpError::Rpc {
@@ -106,12 +107,17 @@ impl TurnDiagnostics<'_> {
                 code: 404,
             }) => ("rpc_404", outcome),
             Ok(_) => match interruption(&outcome, approval_expired) {
-                Some((code, message)) => (
-                    code,
-                    ExecutionOutcome::Failed {
-                        message: message.into(),
-                    },
-                ),
+                Some((code, message)) => {
+                    if let ExecutionOutcome::Completed { content } = outcome {
+                        *interrupted_reply = content;
+                    }
+                    (
+                        code,
+                        ExecutionOutcome::Failed {
+                            message: message.into(),
+                        },
+                    )
+                }
                 None => return outcome,
             },
             _ => return outcome,

@@ -624,7 +624,9 @@ impl RuntimeWorkRpcHandler {
                         "end_turn" | "max_tokens" | "max_turn_requests"
                     ) =>
                 {
-                    ExecutionOutcome::Completed { content: output }
+                    ExecutionOutcome::Completed {
+                        content: std::mem::take(&mut output),
+                    }
                 }
                 Ok(_) => ExecutionOutcome::Failed {
                     message: "ACP agent ended the turn without completing it".into(),
@@ -633,7 +635,7 @@ impl RuntimeWorkRpcHandler {
             }
         };
         let outcome = if launch.is_antigravity() && !stopped_by_owner {
-            antigravity::TurnDiagnostics {
+            let settled = antigravity::TurnDiagnostics {
                 task_id: id,
                 execution_id,
                 model,
@@ -648,7 +650,10 @@ impl RuntimeWorkRpcHandler {
                 &result,
                 outcome,
                 permission_count > 0 && sink.approval_expired(),
-            )
+                &mut output,
+            );
+            sink.retain_interrupted_reply(output);
+            settled
         } else {
             outcome
         };
