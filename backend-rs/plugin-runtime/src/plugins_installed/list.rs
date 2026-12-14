@@ -16,7 +16,6 @@ use wegent_plugin_store::coalesce_plugin_device_rows_resolved;
 
 /// Preserve the device view and marketplace comparison with at most three reads.
 #[tracing::instrument(name = "plugins_installed.enrich", skip_all)]
-#[cfg(test)]
 pub async fn enrich_installed_list<M: Mysql>(
     mysql: &M,
     items: &mut [Value],

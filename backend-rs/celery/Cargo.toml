@@ -13,5 +13,9 @@ chrono = { workspace = true, features = ["clock", "serde"] }
 getrandom = { workspace = true }
 md-5 = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
+tokio = { workspace = true, features = ["rt"] }
 tracing = { workspace = true }
 wegent-python-compat = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "sync", "time"] }

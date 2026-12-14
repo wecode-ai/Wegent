@@ -10,7 +10,7 @@
 //! fallback reuses the shared `team_union` renderer.
 use crate::sql_support::quote_sql_literal;
 use brz_json::OpaqueJson;
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
+use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow, MysqlTransaction};
 
 use super::super::teams_repository::KIND_COLUMNS;
 
@@ -62,17 +62,21 @@ pub(crate) fn decode_recent_task_team_ref(row: &MysqlRow) -> MysqlResult<RecentT
 /// parameters; the cross-protocol matcher materializes them against the
 /// recorded inline literals. In the recorded flow every ref carries an owner
 /// id, so only the inline form is emitted.
-pub async fn query_recent_team_kinds<M>(
-    mysql: &M,
+pub async fn query_recent_team_kinds(
+    transaction: &mut brz_mysql::MysqlTransactionService,
     refs: &[TeamRef],
-) -> MysqlResult<Vec<RecentKindRow>>
-where
-    M: Mysql,
-{
+) -> MysqlResult<Vec<RecentKindRow>> {
+    let Some((statement, args)) = recent_team_kinds_statement(refs) else {
+        return Ok(Vec::new());
+    };
+    transaction.fetch_all(statement, args).await
+}
+
+fn recent_team_kinds_statement(refs: &[TeamRef]) -> Option<(String, Vec<String>)> {
     let exact: Vec<&TeamRef> = refs.iter().filter(|r| r.owner_id.is_some()).collect();
     let ownerless: Vec<&TeamRef> = refs.iter().filter(|r| r.owner_id.is_none()).collect();
     if exact.is_empty() && ownerless.is_empty() {
-        return Ok(Vec::new());
+        return None;
     }
     let mut groups: Vec<String> = Vec::new();
     if !exact.is_empty() {
@@ -106,16 +110,11 @@ where
         "SELECT {KIND_COLUMNS} \nFROM kinds \n\
          WHERE kinds.kind = 'Team' AND kinds.is_active IS true AND {condition}"
     );
-    if ownerless.is_empty() {
-        mysql.fetch_all(sql.as_str(), ()).await
-    } else {
-        let mut args: Vec<String> = Vec::with_capacity(ownerless.len() * 2);
-        for r in &ownerless {
-            args.push(r.name.clone());
-            args.push(r.namespace.clone());
-        }
-        mysql.fetch_all(sql.as_str(), args).await
-    }
+    let args = ownerless
+        .into_iter()
+        .flat_map(|reference| [reference.name.clone(), reference.namespace.clone()])
+        .collect();
+    Some((sql, args))
 }
 
 #[cfg(test)]
@@ -160,24 +159,18 @@ mod tests {
         assert_eq!(rendered, "(0, 'Team', 'default', 1, 'wegent-chat')");
     }
 
-    #[tokio::test]
-    async fn a_single_exact_ref_group_keeps_the_sqlalchemy_conjunction_shape() {
-        // A one-element `or_` renders as the bare tuple-`IN`; only two or more
-        // groups get the `(g1 OR g2)` wrapper. The recorded COM_QUERY therefore
-        // has no second pair of parentheses around the tuple.
-        let mysql = crate::sql_test_support::KindQueryCapture::default();
+    #[test]
+    fn a_single_exact_ref_group_keeps_the_sqlalchemy_conjunction_shape() {
         let refs = [reference("wegent-chat", "default", Some(0))];
-        let _ = query_recent_team_kinds(&mysql, &refs).await;
-        let queries = mysql.queries();
-        assert_eq!(queries.len(), 1);
+        let (sql, args) = recent_team_kinds_statement(&refs).unwrap();
+        assert!(args.is_empty());
         assert!(
-            queries[0].sql.ends_with(
+            sql.ends_with(
                 "WHERE kinds.kind = 'Team' AND kinds.is_active IS true AND \
                  (kinds.user_id, kinds.kind, kinds.namespace, kinds.is_active, \
                  kinds.name) IN ((0, 'Team', 'default', 1, 'wegent-chat'))"
             ),
-            "{}",
-            queries[0].sql
+            "{sql}"
         );
     }
 }

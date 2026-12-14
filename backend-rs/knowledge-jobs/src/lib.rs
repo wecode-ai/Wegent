@@ -36,7 +36,6 @@ use wegent_job_runtime::{
 };
 use wegent_knowledge::knowledge_documents_content;
 use wegent_mcp_providers::mcp_providers;
-use wegent_network_policy::http_trust;
 
 pub use index::{NAME as INDEX_JOB, dispatch_failed};
 

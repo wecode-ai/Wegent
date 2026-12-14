@@ -76,6 +76,7 @@ from shared.telemetry.decorators import (
 )
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
 def _runtime_worktree_payload(request: RuntimeWorktreeDeviceRequest) -> dict:
@@ -340,7 +341,8 @@ async def search_runtime_workspace_endpoint(
     )
 
 
-@router.post(
+# @router.post('/transcript')  # Public route handled by Rust.
+@reference_router.post(
     "/transcript",
     response_model=RuntimeTranscriptResponse | RuntimeTranscriptChunkResponse,
     response_model_by_alias=True,
@@ -805,8 +807,10 @@ async def materialize_runtime_task_endpoint(
     )
 
 
-@router.post("/llm-responses-proxy/chat/completions")
-@router.post("/llm-responses-proxy/messages")
+# @router.post('/llm-responses-proxy/chat/completions')  # Public route handled by Rust.
+@reference_router.post("/llm-responses-proxy/chat/completions")
+# @router.post('/llm-responses-proxy/messages')  # Public route handled by Rust.
+@reference_router.post("/llm-responses-proxy/messages")
 @router.post("/llm-responses-proxy/v1/messages")
 @trace_async("runtime_work.llm_proxy", "runtime_work.api")
 async def llm_responses_proxy_endpoint(

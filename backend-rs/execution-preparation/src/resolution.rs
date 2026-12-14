@@ -26,7 +26,7 @@ use serde_json::Value;
 use crate::permissions::{EntityResolvers, user_groups};
 use crate::request_sql::{RequestSql, RouteKey, fetch_optional_as};
 use crate::task_skills::kinds::KindCacheStore;
-use wegent_backend_persistence::sql_support::{StatementArg, placeholders};
+use wegent_backend_persistence::sql_support::{StatementArg, quote_sql_literal};
 
 pub use wegent_resource_store::kind_rows::*;
 
@@ -429,27 +429,32 @@ pub fn namespace_member_statement() -> String {
 
 /// `_find_model_with_namespace`'s private read: the caller's own Model by
 /// name, through the Source's requested-names relation.
-pub fn model_named_personal_statement(name_count: usize) -> String {
-    named_kind_rows_statement(name_count, "kinds.kind = 'Model' AND kinds.user_id = ?")
+pub fn model_named_personal_statement(names: &[String], user_id: i64) -> String {
+    named_kind_rows_statement(
+        names,
+        &format!("kinds.kind = 'Model' AND kinds.user_id = {user_id}"),
+    )
 }
 
 /// `_find_model_with_namespace`'s group read: Models by name in the caller's
 /// group namespaces, through the requested-names relation.
-pub fn model_named_group_statement(name_count: usize, group_count: usize) -> String {
+pub fn model_named_group_statement(names: &[String], group_names: &[String]) -> String {
+    let groups = group_names
+        .iter()
+        .map(|group| quote_sql_literal(group))
+        .collect::<Vec<_>>()
+        .join(", ");
     named_kind_rows_statement(
-        name_count,
-        &format!(
-            "kinds.kind = 'Model' AND kinds.namespace IN ({})",
-            placeholders(group_count)
-        ),
+        names,
+        &format!("kinds.kind = 'Model' AND kinds.namespace IN ({groups})"),
     )
 }
 
 /// `_find_model_with_namespace`'s public read (`user_id = 0`, `default`),
 /// through the requested-names relation.
-pub fn model_named_public_statement(name_count: usize) -> String {
+pub fn model_named_public_statement(names: &[String]) -> String {
     named_kind_rows_statement(
-        name_count,
+        names,
         "kinds.kind = 'Model' AND kinds.user_id = 0 AND kinds.namespace = 'default'",
     )
 }
@@ -468,37 +473,24 @@ async fn referenced_model_lookup<M: Mysql>(
     pending: &mut Vec<String>,
     recorded: Option<RecordedModel<'_>>,
 ) -> MysqlResult<Option<KindRow>> {
-    let (statement, arguments) = if group_names.is_empty() {
-        (
-            referenced_user_listing_statement("Model"),
-            vec![StatementArg::Str(user_id.to_string())],
-        )
+    let statement = if group_names.is_empty() {
+        referenced_user_listing_statement("Model", user_id)
     } else {
         // `capability_reference_service.py:115-120`: the group reference
         // targets' namespace ids, in the caller's group order.
         let ids = mysql
-            .fetch_all::<_, _, MysqlRow>(
-                &namespace_ids_by_names_statement(group_names.len()),
-                group_names
-                    .iter()
-                    .cloned()
-                    .map(StatementArg::Str)
-                    .collect::<Vec<_>>(),
-            )
+            .fetch_all::<_, _, MysqlRow>(&namespace_ids_by_names_statement(group_names), ())
             .await?;
         let mut target_ids = Vec::with_capacity(ids.len());
         for row in &ids {
-            target_ids.push(row.get_at::<i64>(0)?.to_string());
+            target_ids.push(row.get_at::<i64>(0)?);
         }
         if target_ids.is_empty() {
             return Ok(None);
         }
-        (
-            referenced_namespace_listing_statement("Model", target_ids.len()),
-            target_ids.into_iter().map(StatementArg::Str).collect(),
-        )
+        referenced_namespace_listing_statement("Model", &target_ids)
     };
-    let rows = referenced_listing(mysql, &statement, arguments).await?;
+    let rows = referenced_listing(mysql, &statement, Vec::new()).await?;
     extend_pending(pending, referenced_bind_model_pointers(&rows));
     if rows.is_empty() {
         // `_match_model_reference_names` has no target id to restrict to.
@@ -512,8 +504,8 @@ async fn referenced_model_lookup<M: Mysql>(
     }
     let matches = named_kind_rows(
         mysql,
-        &named_reference_match_statement(pending.len(), target_ids.len()),
-        named_rows_arguments(pending, target_ids.into_iter().map(StatementArg::Int)),
+        &named_reference_match_statement(pending.as_slice(), &target_ids),
+        Vec::new(),
     )
     .await?;
     Ok(first_visible_model(matches, name, recorded))
@@ -548,8 +540,8 @@ async fn find_visible_model<R: Redis>(
     if user_id != 0 {
         let rows = named_kind_rows(
             mysql,
-            &model_named_personal_statement(pending.len()),
-            named_rows_arguments(&pending, [StatementArg::Int(user_id)]),
+            &model_named_personal_statement(&pending, user_id),
+            Vec::new(),
         )
         .await?;
         extend_pending(&mut pending, bind_model_pointers(&rows));
@@ -569,8 +561,8 @@ async fn find_visible_model<R: Redis>(
     if !user_groups.is_empty() {
         let rows = named_kind_rows(
             mysql,
-            &model_named_group_statement(pending.len(), user_groups.len()),
-            named_rows_arguments(&pending, user_groups.iter().cloned().map(StatementArg::Str)),
+            &model_named_group_statement(&pending, &user_groups),
+            Vec::new(),
         )
         .await?;
         extend_pending(&mut pending, bind_model_pointers(&rows));
@@ -588,12 +580,8 @@ async fn find_visible_model<R: Redis>(
             return Ok(Some(model));
         }
     }
-    let public_rows = named_kind_rows(
-        mysql,
-        &model_named_public_statement(pending.len()),
-        named_rows_arguments(&pending, []),
-    )
-    .await?;
+    let public_rows =
+        named_kind_rows(mysql, &model_named_public_statement(&pending), Vec::new()).await?;
     let Some(model) = first_visible_model(public_rows, name, recorded) else {
         return Ok(None);
     };
@@ -686,7 +674,7 @@ pub async fn check_model_override<R: Redis>(
 /// `_resolve_allowed_model_names` (`model_resolver.py:569-614`): the bot's
 /// `allowed_models` whitelist, either on `agent_config` or on a bound Model's
 /// `modelConfig`. `None` means the bot does not restrict models.
-async fn resolve_allowed_model_names<R: Redis>(
+pub async fn resolve_allowed_model_names<R: Redis>(
     mysql: &MysqlService,
     resolvers: &EntityResolvers<R>,
     redis: Option<&R>,
@@ -916,18 +904,20 @@ pub fn team_member_check_statement() -> String {
 }
 
 /// `team_share_service.check_permission`'s entity-grant read for a Team: the
-/// Team's non-user approved grants (empty for the recorded cases).
-pub fn team_entity_check_statement() -> String {
-    "SELECT resource_members.entity_type AS resource_members_entity_type, \
-     resource_members.entity_id AS resource_members_entity_id, \
-     resource_members.`role` AS resource_members_role \nFROM resource_members \n\
-     WHERE resource_members.resource_type IN ('Team') \
-     AND resource_members.resource_id = ? \
-     AND resource_members.entity_type != 'user' \
-     AND resource_members.entity_type != '' \
-     AND resource_members.entity_id IS NOT NULL \
-     AND resource_members.status IN ('approved', 'APPROVED')"
-        .to_string()
+/// Team's non-user approved grants (empty for the recorded cases). The Team id
+/// is inlined so the read runs as the source's text-protocol statement.
+pub fn team_entity_check_statement(team_id: i64) -> String {
+    format!(
+        "SELECT resource_members.entity_type AS resource_members_entity_type, \
+         resource_members.entity_id AS resource_members_entity_id, \
+         resource_members.`role` AS resource_members_role \nFROM resource_members \n\
+         WHERE resource_members.resource_type IN ('Team') \
+         AND resource_members.resource_id = {team_id} \
+         AND resource_members.entity_type != 'user' \
+         AND resource_members.entity_type != '' \
+         AND resource_members.entity_id IS NOT NULL \
+         AND resource_members.status IN ('approved', 'APPROVED')"
+    )
 }
 
 /// `check_permission`'s entity-grant read for a Namespace: the Namespace's

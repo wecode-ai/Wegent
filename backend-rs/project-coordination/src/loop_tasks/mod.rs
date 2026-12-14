@@ -3,6 +3,7 @@
 pub mod assignment_repository;
 pub mod loop_columns;
 pub mod loop_repository;
+pub mod task_binding;
 
 pub mod assignment_events;
 pub mod http_error;

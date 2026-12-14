@@ -14,10 +14,9 @@
 //!
 //! Source pipeline (`app.services.loop_items.external_provider.list_page`):
 //! 1. `require_cloud_project_role(db, project_id, user_id, Viewer)` — the
-//!    set-based `project_access_query` resolves the active project row and the
-//!    caller's effective role in one statement; raises 404 when no permission
-//!    source grants the caller access to that project and 403 when the
-//!    resolved role is below `Viewer` (`RestrictedAnalyst`).
+//!    set-based `project_access_query` resolves the role, followed by the
+//!    permission-source queries and the project entity read. No access yields
+//!    404. A role below `Viewer` yields 403.
 //! 2. `_require_external(project)` — 409 when the project is not github/gitlab.
 //! 3. `item_status not in EXTERNAL_BOARD_STATUSES` — 422 "Unsupported board
 //!    status".
@@ -33,9 +32,9 @@
 //! and every other provider failure becomes
 //! `502 "Provider request failed: {e}"`; on success the handler mirrors the
 //! source's dependency sequence — the authenticated `users` read, the
-//! `project_access_query`, the provider request, one
+//! project access and entity reads, the provider request, one
 //! `loop_item_executions` lookup and assignee `users` read per matched item,
-//! the second `project_access_query`, and the bindings read.
+//! the second project access and entity reads, and the bindings read.
 use base64::Engine as _;
 use serde::Serialize;
 use serde_json::json;
@@ -43,7 +42,9 @@ use serde_json::json;
 use crate::auth::SessionUser;
 use crate::board_snapshot::bindings::{BindingResponse, binding_response};
 use crate::board_snapshot::external_provider::PROVIDER_REQUEST_FAILED_PREFIX;
-use crate::board_snapshot::repository::{BoardSnapshotRepository, ProjectRow, has_permission};
+use crate::board_snapshot::repository::{
+    BoardSnapshotRepository, ProjectAccess, ProjectEntityRow, ProjectRow, has_permission,
+};
 use crate::http_compat::FastApiError;
 use crate::{ExternalIssueReads, ProjectState};
 
@@ -51,10 +52,18 @@ mod execution;
 mod page_cache;
 pub mod projection;
 mod provider;
+pub use page_cache::{IssuePageCache, PageCacheKey, new_issue_page_cache};
+pub use provider::ProviderError;
 pub use provider::get_issue;
 
-use projection::{LoopItemResponse, issue_response};
-use provider::{ProviderError, request_issue_page};
+use projection::{LoopItemResponse, issue_response_for_caller};
+use provider::request_issue_page;
+
+// The canonical `LoopItemResponse` body shared by every loop-item read. The
+// external-provider issue DTO converts into this body so the endpoint emits
+// the full source schema, including fields the projection leaves at their
+// pydantic defaults.
+use crate::loop_items::response::LoopItemResponse as LoopItemBody;
 
 /// `EXTERNAL_BOARD_STATUSES` (`app.services.loop_items.external_provider`).
 const EXTERNAL_BOARD_STATUSES: &[&str] =
@@ -101,7 +110,7 @@ pub struct LoopItemPageQuery {
 
 /// FastAPI-style 422 validation error body.
 fn validation_error(field: &str, kind: &str, message: &str, input: &str) -> FastApiError {
-    FastApiError::validation(json!([{
+    FastApiError::request_validation(json!([{
         "type": kind,
         "loc": ["query", field],
         "msg": message,
@@ -113,7 +122,7 @@ fn validation_error(field: &str, kind: &str, message: &str, input: &str) -> Fast
 /// source declares `project_id: int`, so a non-numeric path segment is
 /// rejected before the handler runs.
 fn path_validation_error(value: &str) -> FastApiError {
-    FastApiError::validation(json!([{
+    FastApiError::request_validation(json!([{
         "type": "int_parsing",
         "loc": ["path", "project_id"],
         "msg": "Input should be a valid integer, unable to parse string as an integer",
@@ -130,7 +139,7 @@ impl LoopItemPageQuery {
             None => {
                 return Err(validation_error("status", "missing", "Field required", ""));
             }
-            Some(value) if value.len() > 32 => {
+            Some(value) if value.chars().count() > 32 => {
                 return Err(validation_error(
                     "status",
                     "string_too_long",
@@ -142,7 +151,7 @@ impl LoopItemPageQuery {
         };
 
         let parent_id = match &self.parent_id {
-            Some(value) if value.len() > 64 => {
+            Some(value) if value.chars().count() > 64 => {
                 return Err(validation_error(
                     "parent_id",
                     "string_too_long",
@@ -156,7 +165,7 @@ impl LoopItemPageQuery {
         };
 
         let cursor = match &self.cursor {
-            Some(value) if value.len() > 64 => {
+            Some(value) if value.chars().count() > 64 => {
                 return Err(validation_error(
                     "cursor",
                     "string_too_long",
@@ -206,12 +215,12 @@ impl LoopItemPageQuery {
 
 /// The `LoopItemPageResponse` payload returned by the source.
 ///
-/// `items` carries the typed `LoopItemResponse` projection built by the
+/// `items` carries the canonical `LoopItemResponse` body built by the
 /// loop-item-pages read path; `task_bindings` and `next_cursor` mirror the
 /// source `LoopItemPageResponse` schema.
 #[derive(Debug, Serialize)]
 struct LoopItemPageResponse {
-    items: Vec<LoopItemResponse>,
+    items: Vec<LoopItemBody>,
     task_bindings: Vec<BindingResponse>,
     next_cursor: Option<String>,
 }
@@ -221,16 +230,18 @@ struct LoopItemPageResponse {
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/loop-item-pages", group = project_coordination)]
 async fn list_loop_item_page(
     #[inject(state)] state: &ProjectState,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     #[auth] current_user: SessionUser,
     query: brz_http_server::Query<LoopItemPageQuery>,
 ) -> Result<LoopItemPageResponse, FastApiError> {
-    loop_item_page(state, project_id, &current_user, &query).await
+    loop_item_page(state, &http, project_id, &current_user, &query).await
 }
 
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}/loop-item-pages`.
 async fn loop_item_page(
     state: &ProjectState,
+    http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     current_user: &SessionUser,
     params: &LoopItemPageQuery,
@@ -251,27 +262,11 @@ async fn loop_item_page(
         .parse()
         .map_err(|_| path_validation_error(project_id))?;
 
-    // `require_cloud_project_role(db, project_id, user_id, BaseRole.Viewer)`:
-    // the set-based `project_access_query` resolves the active project row and
-    // the caller's effective role in one statement, so the request is
-    // authorized against the same grants as every other cloud-project route.
-    // A caller below `Viewer` fails `has_permission(role, Viewer)` and the
-    // source raises `403 {"detail": "Insufficient permission"}`.
-    let access = repository
-        .require_cloud_project_role(project_number, current_user.id)
-        .await
-        .map_err(internal_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::NOT_FOUND,
-                "Cloud project not found",
-            )
-        })?;
+    let load_access = || load_page_project_access(&repository, project_number, current_user.id);
+    let (access, project_entity) = load_access().await?;
+    project_entity.ok_or_else(FastApiError::unhandled)?;
     let project = access.project;
     let role = access.role;
-    if !has_permission(&role, "Viewer") {
-        return Err(FastApiError::forbidden("Insufficient permission"));
-    }
 
     // `_require_external(project)`: 409 when the project is not github/gitlab.
     let task_provider = project.task_provider();
@@ -301,8 +296,8 @@ async fn loop_item_page(
     // `task_provider`/`api_base`, both read from the already-resolved access
     // row, so the failure reaches this branch without another read.
     let batch = request_issue_page(
-        &state.attachment_http,
-        &state.jwt_key,
+        state,
+        http,
         &project,
         &item_status,
         parent_id.as_deref(),
@@ -310,15 +305,7 @@ async fn loop_item_page(
         limit,
     )
     .await
-    .map_err(|error| match error {
-        ProviderError::NotFound => {
-            FastApiError::detail(brz_http_server::StatusCode::NOT_FOUND, "TODO not found")
-        }
-        ProviderError::Failed(text) => FastApiError::detail(
-            brz_http_server::StatusCode::BAD_GATEWAY,
-            format!("{PROVIDER_REQUEST_FAILED_PREFIX}{text}"),
-        ),
-    })?;
+    .map_err(ProviderError::into_fastapi)?;
 
     // The source projects each issue to a `LoopItemResponse` row via
     // `_response` (`_base_response` merged with `_with_execution_state`).
@@ -331,9 +318,16 @@ async fn loop_item_page(
         {
             continue;
         }
-        let item = issue_response(&state.mysql, &project, &role, current_user.id, issue)
-            .await
-            .map_err(internal_error)?;
+        let item = issue_response_for_caller(
+            &state.mysql,
+            &project,
+            &role,
+            current_user.id,
+            &current_user.user_name,
+            issue,
+        )
+        .await
+        .map_err(internal_error)?;
         matched.push(item);
     }
 
@@ -344,22 +338,53 @@ async fn loop_item_page(
         None
     };
 
-    // `list_page` returns `[r for r in responses if r["can_view_detail"]]`, and
-    // the endpoint derives the bindings lookup from exactly those items.
-    let items: Vec<LoopItemResponse> = matched
+    // `list_page` returns `[r for r in responses if r["can_view_detail"]]`
+    // after `_attach_badges` reads the stored badge metadata for exactly those
+    // visible items; the endpoint derives the bindings lookup from the same
+    // items. The issue projection converts into the canonical response body so
+    // the wire shape always carries every schema field.
+    let visible: Vec<LoopItemResponse> = matched
         .into_iter()
         .filter(LoopItemResponse::can_view_detail)
         .collect();
-    let item_ids: Vec<String> = items.iter().map(|item| item.id()).collect();
+    let visible = LoopItemResponse::attach_badges(&state.mysql, visible)
+        .await
+        .map_err(internal_error)?;
+    let items: Vec<LoopItemBody> = visible
+        .into_iter()
+        .map(LoopItemResponse::into_loop_items)
+        .collect();
+    let item_ids: Vec<String> = items.iter().map(|item| item.id().to_string()).collect();
 
-    // `loop_item_service.list_project_task_bindings`: active execution rows
-    // whose `loop_item_id` is in the item list. The source resolves
-    // `require_cloud_project_role(db, project_id, user_id)` again with the
-    // default `required_role = Viewer` before the query. A caller below
-    // `Viewer` fails `has_permission(role, Viewer)` and the source raises
-    // `403 {"detail": "Insufficient permission"}`.
-    let bindings_access = repository
-        .require_cloud_project_role(project_number, current_user.id)
+    // The bindings lookup performs another access check even on an empty page.
+    let (_, bindings_entity) = load_access().await?;
+    let bindings = if item_ids.is_empty() {
+        Vec::new()
+    } else {
+        let entity = bindings_entity.ok_or_else(FastApiError::unhandled)?;
+        repository
+            .list_project_task_bindings(&entity.id, current_user.id, &item_ids)
+            .await
+            .map_err(internal_error)?
+    };
+
+    Ok(LoopItemPageResponse {
+        items,
+        task_bindings: bindings.iter().map(binding_response).collect(),
+        next_cursor,
+    })
+}
+
+/// Source `require_cloud_project_role`: resolve grants and their provenance,
+/// read the project entity, then enforce the Viewer role. Each caller handles
+/// the entity when it needs the project data.
+async fn load_page_project_access<M: brz_mysql::Mysql>(
+    repository: &BoardSnapshotRepository<'_, M>,
+    project_number: i64,
+    user_id: i32,
+) -> Result<(ProjectAccess, Option<ProjectEntityRow>), FastApiError> {
+    let access = repository
+        .require_cloud_project_role(project_number, user_id)
         .await
         .map_err(internal_error)?
         .ok_or_else(|| {
@@ -368,20 +393,14 @@ async fn loop_item_page(
                 "Cloud project not found",
             )
         })?;
-    if !has_permission(&bindings_access.role, "Viewer") {
-        return Err(FastApiError::forbidden("Insufficient permission"));
-    }
-
-    let bindings = repository
-        .list_project_task_bindings(&project.id, &item_ids)
+    let entity = repository
+        .project_entity(project_number)
         .await
         .map_err(internal_error)?;
-
-    Ok(LoopItemPageResponse {
-        items,
-        task_bindings: bindings.iter().map(binding_response).collect(),
-        next_cursor,
-    })
+    if !has_permission(&access.role, "Viewer") {
+        return Err(FastApiError::forbidden("Insufficient permission"));
+    }
+    Ok((access, entity))
 }
 
 /// `_decode_page_cursor(cursor)`: base64url decode the page cursor. Returns
@@ -446,6 +465,7 @@ pub async fn list_external_items(
     project: &ProjectRow,
     role: &str,
     user_id: i32,
+    user_name: &str,
     assignee_type: Option<&str>,
     assignee_id: Option<&str>,
 ) -> Result<Vec<crate::loop_items::response::LoopItemResponse>, FastApiError> {
@@ -480,9 +500,10 @@ pub async fn list_external_items(
             continue;
         }
         // `_response(include_description=False, include_badges=False)`.
-        let response = projection::issue_response(state.mysql, project, role, user_id, &issue)
-            .await
-            .map_err(internal_error)?;
+        let response =
+            issue_response_for_caller(state.mysql, project, role, user_id, user_name, &issue)
+                .await
+                .map_err(internal_error)?;
         if response.can_view_detail() {
             matched.push(response);
         }
@@ -588,7 +609,7 @@ impl PageIssue {
     }
 
     /// `_status(labels, state)`: the board status from labels.
-    fn status(&self) -> String {
+    pub fn status(&self) -> String {
         let labels = self.labels();
         let value = labels
             .iter()
@@ -680,6 +701,47 @@ fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn restricted_page_access_loads_the_entity_before_rejecting_the_role() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+        let database = MysqlRows::start_results(|sql| {
+            if sql.contains("AS anon_3_priority") {
+                let access = vec![
+                    ("loop_items_id", Value::Text("42".into())),
+                    ("loop_items_public_id", Value::Null),
+                    ("loop_items_project_key", Value::Null),
+                    ("loop_items_name", Value::Null),
+                    ("loop_items_description", Value::Null),
+                    ("loop_items_created_by_user_id", Value::I32(7)),
+                    ("loop_items_status", Value::Text("active".into())),
+                    ("loop_items_version", Value::I64(1)),
+                    ("loop_items_created_at", Value::Null),
+                    ("loop_items_updated_at", Value::Null),
+                    ("loop_items_metadata", Value::Null),
+                    ("anon_1", Value::Null),
+                    ("anon_3_priority", Value::I64(5)),
+                ];
+                return (access.clone(), vec![access]);
+            }
+            (vec![("id", Value::I64(1))], Vec::new())
+        })
+        .await;
+        let repository = BoardSnapshotRepository::new(&database.mysql);
+        let error = load_page_project_access(&repository, 42, 7)
+            .await
+            .err()
+            .expect("restricted access must fail");
+        assert_eq!(error.status(), brz_http_server::StatusCode::FORBIDDEN);
+
+        let queries = database.queries();
+        assert_eq!(queries.len(), 3);
+        assert!(queries[0].contains("AS anon_3_priority"));
+        assert!(queries[1].contains("FROM resource_members"));
+        assert!(queries[2].contains("loop_items.id = '42'"));
+        assert!(!queries[2].contains("AS anon_3_priority"));
+    }
+
     #[test]
     fn decode_page_cursor_defaults_to_one() {
         assert_eq!(decode_page_cursor(None).unwrap(), 1);
@@ -731,7 +793,7 @@ mod tests {
             error.status(),
             brz_http_server::StatusCode::UNPROCESSABLE_ENTITY
         );
-        let detail = error.validation_detail();
+        let detail = error.body_json()["errors"].to_string();
         assert!(detail.contains("\"int_parsing\""), "{detail}");
         assert!(detail.contains("\"path\""), "{detail}");
         assert!(detail.contains("\"project_id\""), "{detail}");

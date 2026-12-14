@@ -429,21 +429,22 @@ async fn write_transaction(
     let started = Instant::now();
     let mut transaction_end = None;
     timing.failure_stage = Some("auth_begin_mysql");
-    let outcome = tokio::time::timeout_at(
-        lease.deadline,
-        app.mysql.with_transaction_options(
-            MysqlTransactionOptions::default()
-                .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |tx| {
-                timing.transaction.begin_mysql_ms = Some(started.elapsed().as_millis() as u64);
-                let result =
-                    apply_authorization_write(tx, principal, body, targets, lease, timing).await;
-                transaction_end = Some((Instant::now(), result.is_ok()));
-                result
-            },
-        ),
-    )
-    .await;
+    let outcome = lease
+        .within_budget(
+            app.mysql.with_transaction_options(
+                MysqlTransactionOptions::default()
+                    .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                async |tx| {
+                    timing.transaction.begin_mysql_ms = Some(started.elapsed().as_millis() as u64);
+                    let result =
+                        apply_authorization_write(tx, principal, body, targets, lease, timing)
+                            .await;
+                    transaction_end = Some((Instant::now(), result.is_ok()));
+                    result
+                },
+            ),
+        )
+        .await;
     // The MySQL wrapper starts the transaction before the callback and
     // finalizes it after the callback returns.
     match transaction_end {

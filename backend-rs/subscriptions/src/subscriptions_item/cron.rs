@@ -76,16 +76,60 @@ fn next_cron_utc(
     Some(next_utc)
 }
 
-/// `one_time`: ISO-8601 `execute_at`, honoring `Z` and an optional config
-/// timezone for naive values.
-fn one_time_utc(raw: &str, timezone: Option<&str>) -> Option<NaiveDateTime> {
-    let normalized = raw.replace('Z', "+00:00");
-    if let Ok(aware) = chrono::DateTime::parse_from_rfc3339(&normalized) {
-        return Some(aware.with_timezone(&Utc).naive_utc());
+/// Persist the submitted wall time and offset. Only the scheduler converts to UTC.
+pub(crate) struct OneTime {
+    local: NaiveDateTime,
+    offset: Option<chrono::FixedOffset>,
+}
+
+impl OneTime {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let value = raw.replace('Z', "+00:00");
+        if let Ok(aware) = chrono::DateTime::parse_from_rfc3339(&value)
+            .or_else(|_| chrono::DateTime::parse_from_str(&value, "%Y-%m-%dT%H:%M%:z"))
+        {
+            return Some(Self {
+                local: aware.naive_local(),
+                offset: Some(*aware.offset()),
+            });
+        }
+        let local = [
+            "%Y-%m-%dT%H:%M:%S%.f",
+            "%Y-%m-%d %H:%M:%S%.f",
+            "%Y-%m-%dT%H:%M",
+        ]
+        .iter()
+        .find_map(|format| NaiveDateTime::parse_from_str(&value, format).ok())
+        .or_else(|| {
+            NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+                .ok()?
+                .and_hms_opt(0, 0, 0)
+        })?;
+        Some(Self {
+            local,
+            offset: None,
+        })
     }
-    let naive = NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S")
-        .or_else(|_| NaiveDateTime::parse_from_str(&normalized, "%Y-%m-%dT%H:%M:%S%.f"))
-        .ok()?;
+
+    pub(super) fn stored(&self) -> String {
+        let mut value = super::crd::pydantic_datetime(self.local);
+        match self.offset {
+            None => {}
+            Some(offset) if offset.local_minus_utc() == 0 => value.push('Z'),
+            Some(offset) => value.push_str(&offset.to_string()),
+        }
+        value
+    }
+}
+
+fn one_time_utc(raw: &str, timezone: Option<&str>) -> Option<NaiveDateTime> {
+    let OneTime {
+        local: naive,
+        offset,
+    } = OneTime::parse(raw)?;
+    if let Some(offset) = offset {
+        return naive.checked_sub_offset(offset);
+    }
     if let Some(timezone) = timezone
         && let Ok(tz) = Tz::from_str(timezone)
         && let Some(aware) = tz.from_local_datetime(&naive).single()
@@ -239,6 +283,32 @@ mod tests {
 
     fn utc(s: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").unwrap()
+    }
+
+    #[test]
+    fn one_time_preview_preserves_wall_time_while_scheduling_in_utc() {
+        for (input, stored, hour) in [
+            (
+                "2026-12-20T16:17:41.373910",
+                "2026-12-20T16:17:41.373910",
+                8,
+            ),
+            ("2026-12-20T16:17:41.723", "2026-12-20T16:17:41.723000", 8),
+            ("2026-12-20T16:17:41", "2026-12-20T16:17:41", 8),
+            ("2026-12-20T16:17", "2026-12-20T16:17:00", 8),
+            ("2026-12-20T16:17:41Z", "2026-12-20T16:17:41Z", 16),
+            ("2026-12-20T16:17:41+03:00", "2026-12-20T16:17:41+03:00", 13),
+        ] {
+            let config = serde_json::json!({"execute_at":input,"timezone":"Asia/Shanghai"});
+            let trigger = super::super::update::build_trigger_value("one_time", &config);
+            assert_eq!(trigger["one_time"]["execute_at"], stored);
+            let scheduled = one_time_utc(input, Some("Asia/Shanghai")).unwrap();
+            assert_eq!(scheduled.hour(), hour);
+            assert_eq!(
+                scheduled.nanosecond(),
+                OneTime::parse(stored).unwrap().local.nanosecond()
+            );
+        }
     }
 
     #[test]

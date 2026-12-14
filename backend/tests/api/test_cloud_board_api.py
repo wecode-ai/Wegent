@@ -16,6 +16,8 @@ from app.models.cloud_project import CloudProject
 from app.models.delivery import LoopItem
 from app.models.user import User
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def test_personal_api_key_creates_board_and_task(
     test_client: TestClient,

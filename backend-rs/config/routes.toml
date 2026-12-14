@@ -89,9 +89,7 @@ path = "/api/v1/wework-notifications/preferences"
 [[routes]]
 methods = ["GET"]
 path = "/api/runtime-work/im-notifications"
-# `POST /api/runtime-work/llm-responses-proxy/responses` is the authenticated
-# LLM proxy gateway (`llm_proxy::llm_responses_proxy`). The `/chat/completions`
-# and `/messages` physical siblings have no recorded contract cases yet and
+# The three authenticated LLM proxy routes share the same handler.
 # still fall back to Python.
 [[routes]]
 methods = ["POST"]
@@ -106,11 +104,11 @@ path = "/api/runtime-work/im-notifications/presence"
 #methods = ["POST"]
 #path = "/api/auth/login"
 [[routes]]
-methods = ["GET"]
+methods = ["GET", "POST"]
 path = "/api/v1/cloud-projects/:project_id/members"
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/loop-items"
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/cloud-projects/:project_id/loop-items"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/users/me/pet"
@@ -119,11 +117,11 @@ methods = ["GET"]
 path = "/api/v1/cloud-projects"
 # `GET /api/v1/cloud-projects/{project_id}/runtime-default` reads the
 # current user's default Runtime profile binding for one cloud project.
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/runtime-default"
 [[routes]]
 methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/runtime-default"
+[[routes]]
+methods = ["GET", "POST"]
 path = "/api/v1/cloud-projects/:project_id/execution-environments"
 [[routes]]
 methods = ["GET"]
@@ -134,12 +132,12 @@ path = "/api/v1/workspaces"
 #[[routes]]
 #methods = ["DELETE"]
 #path = "/api/projects/:project_id"
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/chat-agents"
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/cloud-projects/:project_id/chat-agents"
 
 [[routes]]
-methods = ["DELETE"]
+methods = ["DELETE", "PATCH"]
 path = "/api/v1/cloud-projects/:project_id/chat-agents/:agent_id"
 #[[routes]]
 #methods = ["GET"]
@@ -224,15 +222,15 @@ path = "/api/projects"
 #[[routes]]
 #methods = ["DELETE"]
 #path = "/api/projects/:project_id/tasks/:task_id"
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/automations"
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/cloud-projects/:project_id/automations"
 [[routes]]
 methods = ["GET"]
 path = "/api/groups"
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/loop-item-pages"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/loop-item-pages"
 # Older wework clients still call this retired Python API; Rust returns a JSON 404.
 [[routes]]
 methods = ["POST"]
@@ -479,9 +477,9 @@ path = "/api/tasks/archived"
 [[routes]]
 methods = ["GET"]
 path = "/api/connector-runtime/tools"
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/board-snapshot"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/board-snapshot"
 [[routes]]
 methods = ["GET"]
 path = "/api/work-queues/messages/unread-count"
@@ -588,14 +586,9 @@ path = "/api/v1/responses/:response_id"
 #[[routes]]
 #methods = ["POST"]
 #path = "/api/mcp/knowledge/sse"
-# The stateless GET stream is independent of the Python subscription tools.
 [[routes]]
-methods = ["GET"]
+methods = ["GET", "POST"]
 path = "/api/mcp/subscription/sse"
-# Subscription tool calls remain Python-owned until their bodies are migrated.
-#[[routes]]
-#methods = ["POST"]
-#path = "/api/mcp/subscription/sse"
 # `GET`/`POST /api/mcp/connectors/sse` — the dynamic connector MCP surface
 # (`mcp::connectors`). Public API ownership stays in Rust; Python keeps only the
 # internal unprefixed alias addressed by `BACKEND_INTERNAL_URL`.
@@ -718,9 +711,9 @@ path = "/api/internal/chat/history/:session_id/messages/:message_id"
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id"
 
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/executions"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/executions"
 
 # `POST /api/v1/dsh-plugin-storage/units/{unit}/load`
 # (`app/api/endpoints/dsh_plugin_storage.py`, `dsh_plugin_storage::load_unit`).
@@ -922,9 +915,9 @@ path = "/api/mcp/interactive-form-question/sse" # app/mcp_server/server.py:1032
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/mcp/knowledge-external/sse" # app/mcp_server/server.py:1032
-#[[routes]]
-#methods = ["POST"]
-#path = "/api/mcp/media-understanding/sse" # app/mcp_server/server.py:1032
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/mcp/media-understanding/sse"
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/mcp/prompt-optimization/sse" # app/mcp_server/server.py:1032
@@ -1082,9 +1075,9 @@ path = "/api/v1/me/project-coordinator-bindings"
 # project collaboration-group listing
 # (`app/api/endpoints/project_automations.py:39`), implemented by
 # `cloud_projects::collaboration_groups`.
-#[[routes]]
-#methods = ["GET"]
-#path = "/api/v1/cloud-projects/:project_id/collaboration-groups" # app/api/endpoints/project_automations.py:39
+[[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/cloud-projects/:project_id/collaboration-groups"
 [[routes]]
 methods = ["GET", "POST"]
 path = "/api/v1/cloud-projects/:project_id/assistant-roster"
@@ -1146,9 +1139,9 @@ path = "/api/v1/responses/:response_id" # app/api/endpoints/openapi_responses.py
 #[[routes]]
 #methods = ["POST"]
 #path = "/api/v1/token-issuers/:issuer_id/issue" # app/api/endpoints/token_issuers.py:25
-#[[routes]]
-#methods = ["POST"]
-#path = "/api/wework-transcripts/:transcript_id/segments" # app/api/endpoints/wework_transcripts.py:179
+[[routes]]
+methods = ["POST"]
+path = "/api/wework-transcripts/:transcript_id/segments" # app/api/endpoints/wework_transcripts.py:179
 #[[routes]]
 #methods = ["GET"]
 #path = "/api/wiki/connections" # app/api/endpoints/external_wiki.py:224
@@ -1379,3 +1372,79 @@ path = "/api/v1/external-agent-replies"
 [[routes]]
 methods = ["GET"]
 path = "/api/v1/cloud-projects/:project_id/external-agents/:agent_id/connection"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/connector-apps"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/connector-apps/oauth/callback"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/connector-apps/oauth/sessions/:session_id/poll"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/mcp/system"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/files"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/connector-apps/:slug/oauth/sessions"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/internal/workspace-archives/:task_id/archive-sandbox"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/mcp/system"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/llm-responses-proxy/chat/completions"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/llm-responses-proxy/messages"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/runtime-work/transcript"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/activity-comments"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/archived-loop-items"
+
+[[routes]]
+methods = ["DELETE", "PATCH"]
+path = "/api/v1/cloud-projects/:project_id/automations/:automation_id"
+
+[[routes]]
+methods = ["PATCH"]
+path = "/api/v1/cloud-projects/:project_id/collaboration-groups/:group_id"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/delivery-files"
+
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/cloud-projects/:project_id/loop-items/:item_id/assign"
+
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/cloud-projects/:project_id/task-attachments"

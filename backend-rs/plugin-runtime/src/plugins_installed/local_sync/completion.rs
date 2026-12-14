@@ -290,8 +290,8 @@ async fn device_aliases<Q: MysqlQuery>(
     device_id: &str,
 ) -> MysqlResult<Vec<String>> {
     use crate::device_identity::{
-        DeviceKindRow, KINDS_DEVICE_QUERY, unambiguous_device_identity_ids,
+        DeviceKindRow, kinds_device_query, unambiguous_device_identity_ids,
     };
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(unambiguous_device_identity_ids(&devices, device_id))
 }

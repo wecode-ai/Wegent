@@ -29,6 +29,7 @@
 //! The post-commit `users` reload reproduces SQLAlchemy's `expire_on_commit`:
 //! the response path re-reads the caller by primary key before its first read.
 mod fields;
+pub(crate) use fields::workflow_definition_value;
 mod metadata;
 pub use metadata::metadata_board_statuses;
 mod provider;

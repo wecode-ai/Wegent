@@ -30,6 +30,18 @@ use crate::task_store_statements::{
 /// trait, so `dyn TaskStore` still exposes every method.
 #[async_trait]
 pub trait TaskStoreCreate: Send + Sync {
+    /// Physical or routed tables for an existing turn, resolved on the caller's transaction.
+    async fn message_storage_tables_on(
+        &self,
+        _sql: &mut dyn RequestSql,
+        _task_id: i64,
+    ) -> MysqlResult<MessageStorageTables> {
+        Ok(MessageStorageTables {
+            tasks: crate::task_store_statements::TASKS_TABLE.to_owned(),
+            subtasks: crate::task_store_statements::SUBTASKS_TABLE.to_owned(),
+        })
+    }
+
     /// `task_store.update_fields(name=...)` + `update_json(payload)` on a
     /// freshly created task: rewrite `name` / `json` / `updated_at` in the one
     /// UPDATE SQLAlchemy flushes for the changed columns.
@@ -119,6 +131,11 @@ pub trait TaskStoreCreate: Send + Sync {
         sql: &mut dyn RequestSql,
         task_id: i64,
     ) -> MysqlResult<Option<i64>>;
+}
+
+pub struct MessageStorageTables {
+    pub tasks: String,
+    pub subtasks: String,
 }
 
 /// One `tasks` row insert (`create_pending_task_shell` / `create_workspace`).
