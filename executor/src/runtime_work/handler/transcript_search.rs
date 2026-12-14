@@ -5,7 +5,7 @@
 use super::*;
 use crate::runtime_work::transcript_search_projection::search_ranges;
 use crate::runtime_work::transcript_search_text::{
-    canonical_turn_search_regions, AsyncReplySearchProjection,
+    canonical_turn_search_regions, AsyncReplySearchProjection, SearchUserPresentations,
 };
 
 const MAX_TRANSCRIPT_SEARCH_MATCHES: usize = 250;
@@ -91,9 +91,9 @@ impl RuntimeWorkRpcHandler {
             .filter(|_| !direct_thread_override)
             .map(|link| superseded_transcript_turn_ids(&link.runtime_handle))
             .unwrap_or_default();
-        let user_content_by_client_id = link
+        let presentations = link
             .filter(|_| !direct_thread_override)
-            .map(search_user_content_by_client_id)
+            .map(search_user_presentations)
             .unwrap_or_default();
         crate::runtime_work::codex_transcript_search::search_codex_transcript(
             &client,
@@ -101,31 +101,40 @@ impl RuntimeWorkRpcHandler {
             &query,
             limit,
             &excluded_turn_ids,
-            &user_content_by_client_id,
+            &presentations,
         )
         .await
         .map_err(|error| AppIpcError::new("transcript_search_failed", error))
     }
 }
 
-fn search_user_content_by_client_id(link: &RuntimeTaskLink) -> HashMap<String, String> {
-    user_message_presentations(link)
-        .iter()
-        .filter_map(|presentation| {
-            let id = string_field(presentation, "clientUserMessageId")
-                .or_else(|| string_field(presentation, "client_user_message_id"))?;
-            let content = raw_string_field(presentation, "content").unwrap_or_default();
-            if bool_field(presentation, "suppressUserMessage") == Some(true) {
-                return None;
+fn search_user_presentations(link: &RuntimeTaskLink) -> SearchUserPresentations {
+    let mut result = SearchUserPresentations::default();
+    for presentation in user_message_presentations(link) {
+        let Some(id) = string_field(&presentation, "clientUserMessageId")
+            .or_else(|| string_field(&presentation, "client_user_message_id"))
+        else {
+            continue;
+        };
+        if bool_field(&presentation, "suppressUserMessage") == Some(true) {
+            result.hidden_clients.insert(id);
+            if let Some(turn) = string_field(&presentation, "turnId")
+                .or_else(|| string_field(&presentation, "turn_id"))
+            {
+                result.hidden_turn_prompts.insert(turn);
             }
-            user_presentation_restores_content(
-                presentation,
-                &content,
-                !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
-            )
-            .then_some((id, content))
-        })
-        .collect()
+            continue;
+        }
+        let content = raw_string_field(&presentation, "content").unwrap_or_default();
+        if user_presentation_restores_content(
+            &presentation,
+            &content,
+            !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
+        ) {
+            result.restored.insert(id, content);
+        }
+    }
+    result
 }
 
 fn cached_search_messages(link: &RuntimeTaskLink, revision_sources: &[String]) -> Vec<Value> {
@@ -155,6 +164,7 @@ fn cached_search_messages(link: &RuntimeTaskLink, revision_sources: &[String]) -
         true,
         true,
     );
+    messages.retain(|message| message["suppressedUserMessage"] != true);
     messages
 }
 
@@ -509,7 +519,7 @@ mod tests {
             ]}),
             ..RuntimeTaskLink::default()
         };
-        let content_by_id = search_user_content_by_client_id(&link);
+        let content_by_id = search_user_presentations(&link).restored;
         assert_eq!(content_by_id.len(), 3);
         assert_eq!(content_by_id["edited-user"], "    run()  \n");
         assert!(!content_by_id.contains_key("hidden-user"));
@@ -520,6 +530,44 @@ mod tests {
             })];
             attach_user_message_presentations(&mut messages, user_message_presentations(&link));
             assert_eq!(messages[0]["content"].as_str(), Some(expected.as_str()));
+        }
+    }
+
+    #[test]
+    fn search_skips_hidden_corrections_but_keeps_their_answers() {
+        let link = RuntimeTaskLink {
+            runtime_handle: json!({
+                "messages":[
+                    {"id":"prompt","role":"user","turnId":"correction","content":"hidden needle"},
+                    {"id":"answer","role":"assistant","turnId":"correction","content":"visible needle"}
+                ],
+                "userMessagePresentations":[{
+                    "clientUserMessageId":"client-correction","turnId":"correction",
+                    "content":"internal","suppressUserMessage":true
+                }]
+            }),
+            ..RuntimeTaskLink::default()
+        };
+        let messages = cached_search_messages(&link, &[]);
+        let result = search_cached_transcript(&messages, "needle", 250);
+        assert_eq!(result["totalMatches"], 1, "{result}");
+        assert_eq!(result["matches"][0]["itemId"], "answer");
+
+        for (turn_id, client_id) in [
+            ("unbound", json!("client-correction")),
+            ("correction", Value::Null),
+        ] {
+            let turn = json!({"id":turn_id,"status":"completed","items":[
+                {"type":"userMessage","id":"prompt","clientId":client_id,"text":"hidden needle"},
+                {"type":"agentMessage","id":"answer","text":"visible needle"}
+            ]});
+            let sources = crate::runtime_work::transcript_search_text::codex_turn_search_sources(
+                &turn,
+                &search_user_presentations(&link),
+                None,
+                &mut Default::default(),
+            );
+            assert_eq!(sources, vec![("answer".into(), "visible needle".into())]);
         }
     }
 
