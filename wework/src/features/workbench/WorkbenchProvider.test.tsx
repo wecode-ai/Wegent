@@ -17624,7 +17624,7 @@ describe('WorkbenchProvider runtime tasks', () => {
 
     renderWorkbench(
       <>
-        <RuntimeOpenProbe />
+        <RuntimeOpenProbe runtime="claude_code" />
         <FollowUpProbe />
       </>,
       services

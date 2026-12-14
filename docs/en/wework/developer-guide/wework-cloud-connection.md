@@ -6,7 +6,7 @@ sidebar_position: 32
 
 Wework remains a complete local app by default. Local Codex, local model configs, the local executor, local workspaces, and local conversations do not require Backend login or cloud devices. Cloud connection is an optional capability layer: after the user enters a Backend URL from the sidebar and signs in with the WeWork login flow, server models, cloud devices, and cloud Codex auth sync join the same workbench.
 
-Set `VITE_WEGENT_BACKEND_URL` at build time to provide the default Backend URL in Connect cloud. This value only prefills the field and remains editable; an existing local connection address takes precedence over the build default. When configured, the desktop account area shows "Wegent account / Not signed in" while disconnected and continues to open the full account menu. Users start cloud authorization through "Sign in to Wegent" at the top of that menu. After connection, the account area shows the cloud username and email; Log out in the account menu only disconnects the cloud connection.
+Set `VITE_WEGENT_BACKEND_URL` at build time to provide the default Backend URL in Connect cloud. This value only prefills the field and remains editable; an existing local connection address takes precedence over the build default. When configured, users who are signed out can open the cloud authorization dialog directly from "Sign in to Wegent" at the bottom of the sidebar. The adjacent gear opens the account menu. After connection, the account area shows the cloud username and email; Log out in the account menu only disconnects the cloud connection.
 
 Cloud connections support HTTP and HTTPS services, including private IP addresses and internal hostnames. The authorization page may use a different host or port from Backend; configure its reachable Web address through the server's WEWORK_AUTHORIZE_BASE_URL or FRONTEND_URL. HTTP traffic is unencrypted, so deployments should select a protocol appropriate for their network.
 
@@ -59,7 +59,7 @@ Plugin account authentication processes disable Python bytecode writes so import
 The desktop sidebar provides two cloud entry points with distinct responsibilities:
 
 - The workspace entry shows cloud connection status. It says "Connect cloud" while disconnected and "Cloud connection expired" after login expiry; clicking it allows the user to reconnect or select "Disconnect" to clear a failed or expired state and return to the disconnected state.
-- The account area always opens the account menu and does not change its click behavior with login state. While signed out, "Sign in to Wegent" appears at the top of the menu, and Settings, Check for updates, and Remaining usage stay accessible.
+- While signed out, use the gear next to "Sign in to Wegent" to access Settings, Check for updates, and remaining usage. After signing in, select the account name to open the same menu.
 - After connection, the account area shows the cloud username and email, while the workspace entry shows the cloud host, cloud user, and online cloud device count.
 - Expired or failed cloud connections do not block local features.
 

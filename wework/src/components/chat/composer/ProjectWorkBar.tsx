@@ -20,6 +20,12 @@ export function ProjectWorkBar({
   return (
     <SharedProjectWorkBar
       {...props}
+      menuLabels={{
+        search: t('workbench.search_projects_and_devices'),
+        noResults: t('workbench.project_device_no_results'),
+        localDevice: t('todo.workflow_execution_local_device'),
+        ...props.menuLabels,
+      }}
       translate={(key, fallback, options) =>
         String(t(key, { ...options, ...(fallback ? { defaultValue: fallback } : {}) }))
       }

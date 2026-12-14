@@ -96,12 +96,17 @@ test('copies a release tree with independent bytes, private modes and relative l
   try {
     const source = join(root, 'source')
     const target = join(root, 'target')
+    const externalDir = join(root, 'external-dir')
     await mkdir(join(source, 'private'), { recursive: true })
+    await mkdir(externalDir, { recursive: true })
     await writeFile(join(source, 'private', 'payload'), 'immutable source bytes')
+    await writeFile(join(externalDir, 'shared.txt'), 'shared runtime asset')
     if (process.platform !== 'win32') {
       await chmod(join(source, 'private'), 0o700)
       await chmod(join(source, 'private', 'payload'), 0o600)
       await symlink('private/payload', join(source, 'linked'))
+    } else {
+      await symlink(externalDir, join(source, 'linked-dir'), 'junction')
     }
     const module = pathToFileURL(resolve('src/runtime/physical-release-files.ts')).href
     await promisify(execFile)(
@@ -123,6 +128,14 @@ test('copies a release tree with independent bytes, private modes and relative l
       expect((await stat(payload)).mode & 0o777).toBe(0o600)
       expect((await lstat(join(target, 'linked'))).isSymbolicLink()).toBe(true)
       expect(await readlink(join(target, 'linked'))).toBe('private/payload')
+    } else {
+      expect((await lstat(join(target, 'linked-dir'))).isSymbolicLink()).toBe(true)
+      expect(await readlink(join(target, 'linked-dir'))).toBe(
+        await readlink(join(source, 'linked-dir'))
+      )
+      expect(await readFile(join(target, 'linked-dir', 'shared.txt'), 'utf8')).toBe(
+        'shared runtime asset'
+      )
     }
     await writeFile(payload, 'target mutation')
     expect(await readFile(join(source, 'private', 'payload'), 'utf8')).toBe(

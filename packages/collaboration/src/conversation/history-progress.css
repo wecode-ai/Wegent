@@ -1,0 +1,70 @@
+/* The sticky host has zero height. Its contents leave in viewport coordinates
+   even if prepending a page moves the start marker far above the viewport. */
+.conversation-history-progress {
+  display: flex;
+  transition:
+    opacity 140ms ease-out,
+    transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    display 170ms allow-discrete;
+}
+
+.conversation-history-progress[aria-hidden='true'] {
+  display: none;
+  opacity: 0;
+  transform: translateY(-3px) scale(0.88);
+}
+
+@starting-style {
+  .conversation-history-progress[aria-hidden='false'] {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.88);
+  }
+}
+
+/* Paint the tapered trail once. Only its rotation needs to animate while
+   the main thread commits the incoming Markdown and measures new rows. */
+.conversation-history-spinner {
+  position: relative;
+  display: block;
+  flex: none;
+  will-change: transform;
+  animation: conversation-history-turn 960ms cubic-bezier(0.35, 0.22, 0.65, 0.78) infinite;
+}
+
+.conversation-history-spinner::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: conic-gradient(transparent 30deg, currentColor 340deg);
+  mask: radial-gradient(closest-side, transparent 69%, #000 77% 92%, transparent 100%);
+}
+
+.conversation-history-spinner::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 14%;
+  height: 14%;
+  border-radius: 50%;
+  background: currentColor;
+  transform: translateX(-50%);
+}
+
+@keyframes conversation-history-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .conversation-history-progress {
+    transition: none;
+  }
+
+  .conversation-history-spinner {
+    will-change: auto;
+    animation: none;
+  }
+}

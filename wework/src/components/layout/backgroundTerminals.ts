@@ -1,5 +1,8 @@
 import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { useMemo, useSyncExternalStore } from 'react'
 import type { ToolBlock, WorkbenchMessage } from '@/types/workbench'
+import type { WorkbenchPaneSession } from './useWorkbenchPaneSession'
 import type { RightWorkspaceBackgroundTerminalTab } from './workspace-panels/RightWorkspacePanel'
 
 export interface BackgroundTerminal {
@@ -10,6 +13,18 @@ export interface BackgroundTerminal {
   block: ToolBlock
   running: boolean
   background: boolean
+}
+
+/** A command can resume in the foreground while its terminal tab is still open. */
+export function useTerminalMessages(
+  { messages, transcript }: Pick<WorkbenchPaneSession, 'messages' | 'transcript'>,
+  tabs: readonly string[]
+) {
+  const open = useMemo(() => tabs.some(tab => tab.startsWith('background-terminal:')), [tabs])
+  return useSyncExternalStore(
+    open ? transcript.subscribe : subscribeIdleResource,
+    open ? transcript.getTerminalMessages : () => messages
+  )
 }
 
 export function conversationTerminals(

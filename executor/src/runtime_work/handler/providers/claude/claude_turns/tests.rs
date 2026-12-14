@@ -1158,10 +1158,12 @@ async fn claude_approval_is_single_use_owner_and_turn_scoped() {
         }
     }
 
+    assert!(!sink.approval_expired());
     let mut expiring = sink.decide("second".into(), "Write".into(), json!({}));
     assert!(futures_util::poll!(&mut expiring).is_pending());
     tokio::time::advance(Duration::from_secs(301)).await;
     assert!(!expiring.await);
+    assert!(sink.approval_expired());
     response["requestId"] = json!("second");
     assert_eq!(
         handler

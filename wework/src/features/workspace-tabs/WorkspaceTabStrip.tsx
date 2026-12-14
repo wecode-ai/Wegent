@@ -22,8 +22,9 @@ import {
 } from '@/features/notifications/RuntimeInteractionsContext'
 import { openRuntimeInteractionsTab } from '@/features/notifications/runtimeInteractionsNavigation'
 import { useTranslation } from '@/hooks/useTranslation'
-import { navigationShortcutKey } from '@/lib/keybindings'
+import { navigationShortcutKey, requestWorkspaceClose } from '@/lib/keybindings'
 import { navigateTo } from '@/lib/navigation'
+import { getPlatform } from '@/lib/platform'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
 import { cn } from '@/lib/utils'
 import {
@@ -33,7 +34,7 @@ import {
 } from '@wegent/chat-core/async-resource'
 import { ActionMenu } from '@wegent/collaboration/controls/ActionMenu'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
-import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Bot, Boxes, CheckSquare2, CloudOff, Columns3, Pin, Plus, X } from 'lucide-react'
 import {
@@ -177,7 +178,7 @@ function WorkspaceTabButton({
         if (event.button === 1 && !tab.fixed) closeTab(tab.id)
       }}
       className={cn(
-        'group relative flex h-12 w-36 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center rounded-md text-sm transition-[background-color,color,opacity] duration-150 md:h-8',
+        'group relative flex h-12 w-36 min-w-0 max-w-[min(188px,var(--workspace-tab-viewport-width,188px))] flex-none items-center rounded-md text-sm transition-[background-color,color,opacity] duration-150 md:h-7',
         pendingCount !== null && 'w-40',
         tab.contentRoute.startsWith('/app/harness-') && 'smart-app-workspace-tab-enter',
         active
@@ -231,7 +232,7 @@ function WorkspaceTabButton({
             tab.id
           )
         }}
-        className="flex h-full min-w-11 flex-1 items-center gap-1.5 px-2.5 text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0 wework:keyboard:focus-visible:ring-blue-500"
+        className="flex h-full min-w-11 flex-1 items-center gap-1.5 px-2.5 text-left outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:min-w-0"
         title={tabTitle}
         onClick={() => {
           if (!active) return
@@ -253,11 +254,9 @@ function WorkspaceTabButton({
           {issueAssignmentCount !== null && (
             <span
               data-testid="workspace-tab-issue-assignment-count"
-              className="shrink-0 whitespace-pre tabular-nums"
+              className="ml-1.5 shrink-0 rounded-full bg-text-primary/[0.07] px-1.5 text-xs font-normal tabular-nums text-text-secondary"
             >
-              {t('interactions.tab_pending_count', '（{{count}}）', {
-                count: issueAssignmentCount,
-              })}
+              {issueAssignmentCount}
             </span>
           )}
         </span>
@@ -279,7 +278,7 @@ function WorkspaceTabButton({
             closeTab(tab.id)
           }}
           className={cn(
-            'flex h-11 w-11 shrink-0 items-center justify-center rounded outline-none transition-[background-color,color,opacity] hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:mr-1.5 md:h-6 md:w-6 wework:hover:bg-black/[0.06] wework:keyboard:focus-visible:ring-blue-500 wework:dark:hover:bg-white/[0.08]',
+            'flex h-11 w-11 shrink-0 items-center justify-center rounded outline-none transition-[background-color,color,opacity] hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:mr-1.5 md:h-6 md:w-6 wework:hover:bg-black/[0.06] wework:dark:hover:bg-white/[0.08]',
             active
               ? 'text-text-secondary'
               : 'text-text-secondary md:opacity-0 group-hover:opacity-100 group-hover:text-text-secondary group-focus-within:opacity-100'
@@ -308,6 +307,7 @@ export function WorkspaceTabStrip({
   )
   const {
     tabs,
+    activeTab,
     openTab,
     selectTab,
     closeTab,
@@ -383,19 +383,29 @@ export function WorkspaceTabStrip({
     [revealTabIndex, rovingTabId]
   )
 
-  useDOMEvent<KeyboardEvent>('window', 'keydown', event => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey) return
-    if (event.key.toLowerCase() === 'w' && !event.shiftKey) {
+  const platform = getPlatform()
+  useWindowEvent(
+    'keydown',
+    event => {
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey) return
+      if (navigationShortcutKey(event).toLowerCase() !== 'w') return
       event.preventDefault()
+      // xterm handles Ctrl+W on its textarea and sends a delete-word control code to the shell.
+      if (platform === 'win') event.stopPropagation()
+      if (event.repeat || (platform !== 'linux' && requestWorkspaceClose(activeTab, tabs.length)))
+        return
       closeTab(visibleActiveTabId)
-      return
-    }
-    if (event.key.toLowerCase() === 't' && event.shiftKey) {
+    },
+    { capture: platform === 'win' }
+  )
+
+  useWindowEvent('keydown', event => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || !event.shiftKey) return
+    if (event.key.toLowerCase() === 't') {
       event.preventDefault()
       restoreClosedTab()
       return
     }
-    if (!event.shiftKey) return
     const key = navigationShortcutKey(event)
     let tab: WorkspaceTab | undefined
     if (key === '[' || key === ']') {
@@ -538,6 +548,12 @@ export function WorkspaceTabStrip({
       ['agent', Bot, t('workbench.workspace_tab_agent', '智能体')],
     ] as const
   ).filter(([kind]) => availableKindSet.has(kind))
+  const groupTabMenu = addMenuKinds.length > 0 && availableKindSet.has('auxiliary')
+  const menuHeading = (id: string, label: string) => ({
+    id,
+    label,
+    custom: <div className="px-2.5 py-1 text-xs text-text-secondary">{label}</div>,
+  })
 
   return (
     <>
@@ -624,7 +640,10 @@ export function WorkspaceTabStrip({
           testId="workspace-tab-add"
           icon={Plus}
           density="dense"
-          triggerClassName="ml-1 shrink-0 transition-colors hover:text-text-primary wework:hover:bg-black/[0.04] wework:keyboard:focus-visible:ring-blue-500"
+          triggerClassName={cn(
+            'ml-1 shrink-0 transition-colors hover:text-text-primary wework:hover:bg-black/[0.04] keyboard:focus-visible:ring-focus',
+            addMenuOpen && 'bg-muted text-text-primary'
+          )}
           open={addMenuOpen}
           onOpenChange={next => {
             if (next) setContextMenu(null)
@@ -635,6 +654,9 @@ export function WorkspaceTabStrip({
           placement="bottom-start"
           width={220}
           items={[
+            ...(groupTabMenu
+              ? [menuHeading('workspaces', t('workbench.workspace_tab_auxiliary'))]
+              : []),
             ...addMenuKinds.map(([kind, Icon, label]) => ({
               testId: `workspace-tab-add-${kind}`,
               label,
@@ -648,6 +670,12 @@ export function WorkspaceTabStrip({
                 openNewTab(kind)
               },
             })),
+            ...(groupTabMenu
+              ? [
+                  { id: 'workspace-groups-divider', separator: true, label: null },
+                  menuHeading('workbenches', t('workbench.workspace_tab_workbenches')),
+                ]
+              : []),
             ...(availableKindSet.has('auxiliary')
               ? [
                   {

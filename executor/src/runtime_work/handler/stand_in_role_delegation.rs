@@ -1722,13 +1722,7 @@ fn role_failure_error_code(link: &RuntimeTaskLink) -> Value {
 }
 
 fn remote_role_status(metadata: &Value) -> &str {
-    if metadata["cancelRequested"] == true && metadata["resultReceipt"].is_null() {
-        if metadata["resultStatus"] == "cancelling_waiting_for_device" {
-            "cancelling_waiting_for_device"
-        } else {
-            "cancelling"
-        }
-    } else if let Some(status) = metadata["resultStatus"].as_str() {
+    let status = if let Some(status) = metadata["resultStatus"].as_str() {
         status
     } else if metadata["terminalError"].is_string() {
         "failed"
@@ -1748,6 +1742,14 @@ fn remote_role_status(metadata: &Value) -> &str {
         "running"
     } else {
         "waiting_for_device"
+    };
+    if metadata["cancelRequested"] != true || !metadata["resultReceipt"].is_null() {
+        return status;
+    }
+    // Requesting cancellation does not make a waiting device reachable.
+    match status {
+        "waiting_for_device" | "cancelling_waiting_for_device" => "cancelling_waiting_for_device",
+        _ => "cancelling",
     }
 }
 
@@ -2342,7 +2344,11 @@ mod tests {
         assert_eq!(remote_role_status(&row), "retrying");
         row["retrying"] = json!(false);
         assert_eq!(remote_role_status(&row), "waiting_for_device");
+        row["cancelRequested"] = json!(true);
+        assert_eq!(remote_role_status(&row), "cancelling_waiting_for_device");
         row["intent"]["sourceRoute"] = Value::Null;
+        assert_eq!(remote_role_status(&row), "cancelling");
+        row["cancelRequested"] = json!(false);
         assert_eq!(remote_role_status(&row), "running");
         row["intent"]["dependsOn"] = json!(["review"]);
         assert_eq!(remote_role_status(&row), "waiting_for_dependencies");

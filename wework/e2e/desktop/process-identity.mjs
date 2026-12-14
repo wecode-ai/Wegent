@@ -88,7 +88,9 @@ export function readNativeProcessIdentity(
     } catch (probeError) {
       if (probeError.code === 'ESRCH') return null
     }
-    throw new Error(`Could not verify process ${pid} identity`, { cause: error })
+    throw new Error(`Could not verify process ${pid} identity: ${error.code ?? error.message}`, {
+      cause: error,
+    })
   }
 }
 
