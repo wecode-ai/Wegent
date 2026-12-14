@@ -301,6 +301,24 @@ export function createQueuedIssueDelegationRevocation() {
         )
         assert.equal(terminal.root, branch.root)
         assert.equal(terminal.attempt, branch.attempt)
+        // The source role reads the failed Issue in a separate turn after branch reconciliation.
+        phase = 'verify-source-report'
+        await until(
+          () =>
+            local.rpc('runtime.tasks.transcript', {
+              taskId: `stand-in-chat-${userId}-role-${sourceRoleId}`,
+              refresh: true,
+              limit: 20,
+            }),
+          value =>
+            value.messages?.some(
+              row =>
+                row.role === 'assistant' &&
+                row.content?.startsWith(`任务 ${binding.task_id}（failed）：`)
+            ),
+          timeoutMs,
+          'The source role must report the failed Issue before it is removed'
+        )
         assert.equal(childModelRequests, 0)
         return {
           issueId: issue.id,
