@@ -243,6 +243,7 @@ async fn assert_initialization(mysql: &MysqlService, sentinel: bool) {
         ensure_active_index(mysql, "issue-1"),
     );
     first.unwrap_or_else(|error| panic!("sentinel={sentinel}: {error:?}"));
+    wegent_project_participation::test_support::verify_receipt_recipients(mysql).await;
     concurrent.unwrap_or_else(|error| panic!("concurrent sentinel={sentinel}: {error:?}"));
     for _ in 0..2 {
         ensure_active_index(mysql, "issue-1").await.unwrap();

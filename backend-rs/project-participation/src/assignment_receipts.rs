@@ -5,7 +5,7 @@ use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::assignment_index::{ensure_active_index, index_id};
+use super::assignment_index::{INDEX_QUERY, index_id, initialize_missing_index};
 use crate::ParticipationState;
 use wegent_http_compat::FastApiError;
 use wegent_identity::flexible_auth::FlexibleUser;
@@ -56,7 +56,7 @@ struct ReceiptInput {
 const RECEIPT_QUERY: &str = "SELECT event.metadata FROM loop_items active \
     JOIN loop_items event ON event.id = active.loop_item_id \
     WHERE active.parent_id = ? AND active.resource_type = 'assignment_index' AND event.resource_type = 'comment' \
-    AND (event.deleted_at IS NULL OR event.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
+    AND (event.deleted_at IS NULL OR event.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND active.id = ? AND event.id = ?";
 
 #[derive(FromMysqlRow)]
 struct ReceiptRow {
@@ -82,6 +82,32 @@ fn require_active_recipient(row: Option<&ReceiptRow>, user_id: i32) -> Result<()
     )
 }
 
+/// A missing marker returns no row. A current marker with no matching event
+/// returns NULL metadata, so stale assignments still fail before the write.
+async fn read_assignment(
+    mysql: &MysqlService,
+    item_id: &str,
+    assignment_id: &str,
+    active_id: &str,
+) -> Result<Option<ReceiptRow>, FastApiError> {
+    let marker = index_id("assignment-index", item_id);
+    let indexed: Option<ReceiptRow> = mysql
+        .fetch_optional(
+            format!("SELECT ({RECEIPT_QUERY}) AS metadata FROM ({INDEX_QUERY}) AS marker"),
+            (item_id, active_id, assignment_id, marker.as_str()),
+        )
+        .await
+        .map_err(internal)?;
+    if indexed.is_some() {
+        return Ok(indexed);
+    }
+    initialize_missing_index(mysql, item_id, &marker).await?;
+    mysql
+        .fetch_optional(RECEIPT_QUERY, (item_id, active_id, assignment_id))
+        .await
+        .map_err(internal)
+}
+
 #[brz_http_server::post("/api/v1/loop-items/:item_id/assignments/:assignment_id/receipt", group = project_participation)]
 async fn acknowledge_assignment(
     #[inject(state)] state: &ParticipationState,
@@ -93,18 +119,8 @@ async fn acknowledge_assignment(
     // The existing read policy includes project membership and Issue security.
     state.support.require_issue_read(item_id, user.id).await?;
     let mysql = &state.mysql;
-    ensure_active_index(mysql, item_id).await?;
-    let assignment: Option<ReceiptRow> = mysql
-        .fetch_optional(
-            format!("{RECEIPT_QUERY} AND active.id = ? AND event.id = ?"),
-            (
-                item_id,
-                index_id("active-assignment", assignment_id),
-                assignment_id,
-            ),
-        )
-        .await
-        .map_err(internal)?;
+    let active_id = index_id("active-assignment", assignment_id);
+    let assignment = read_assignment(mysql, item_id, assignment_id, &active_id).await?;
     require_active_recipient(assignment.as_ref(), user.id)?;
     if payload.dispatch.is_some() && payload.kind != ReceiptKind::StandInState {
         return Err(FastApiError::detail(
@@ -174,10 +190,10 @@ async fn acknowledge_assignment(
             };
             let assignment: Option<ReceiptRow> = tx
                 .fetch_optional(
-                    format!("{RECEIPT_QUERY} AND active.id = ? AND event.id = ? FOR UPDATE"),
+                    format!("{RECEIPT_QUERY} FOR UPDATE"),
                     (
                         item_id,
-                        index_id("active-assignment", assignment_id),
+                        active_id.as_str(),
                         assignment_id,
                     ),
                 )
@@ -652,6 +668,34 @@ mod tests {
 #[cfg(feature = "test-support")]
 pub mod test_support {
     use super::*;
+    pub async fn ensure_active_index(
+        mysql: &MysqlService,
+        item_id: &str,
+    ) -> Result<(), FastApiError> {
+        read_assignment(mysql, item_id, "12", &index_id("active-assignment", "12"))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn verify_receipt_recipients(mysql: &MysqlService) {
+        for (id, user, expected) in [
+            ("12", 7, None),
+            ("12", 8, Some(StatusCode::FORBIDDEN)),
+            ("13", 7, Some(StatusCode::FORBIDDEN)),
+            ("15", 8, Some(StatusCode::CONFLICT)),
+        ] {
+            let receipt = read_assignment(mysql, "issue-1", id, &index_id("active-assignment", id))
+                .await
+                .unwrap();
+            assert_eq!(
+                require_active_recipient(receipt.as_ref(), user)
+                    .err()
+                    .map(|error| error.status()),
+                expected
+            );
+        }
+    }
+
     pub async fn receipt_requires_exact_active_runtime_binding(
         mysql: &MysqlService,
     ) -> anyhow::Result<()> {

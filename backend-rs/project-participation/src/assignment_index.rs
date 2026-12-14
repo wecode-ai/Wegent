@@ -11,7 +11,7 @@ use wegent_project_coordination::loop_tasks::{
     assignment_events::active_events, item_access::assignment_error as internal,
 };
 
-const INDEX_QUERY: &str = "SELECT id FROM loop_items WHERE id = ? AND resource_type = 'assignment_index' AND version >= 2";
+pub(crate) const INDEX_QUERY: &str = "SELECT id FROM loop_items WHERE id = ? AND resource_type = 'assignment_index' AND version >= 2";
 
 pub fn index_id(kind: &str, id: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{kind}:{id}").as_bytes()))
@@ -23,19 +23,14 @@ struct IndexRow {
     id: String,
 }
 
-pub async fn ensure_active_index(mysql: &MysqlService, item_id: &str) -> Result<(), FastApiError> {
-    let marker = index_id("assignment-index", item_id);
-    let initialized: Option<IndexRow> = mysql
-        .fetch_optional(INDEX_QUERY, (marker.as_str(),))
-        .await
-        .map_err(internal)?;
-    if initialized.is_some() {
-        return Ok(());
-    }
-    // Legacy Issues are initialized once, under the same lock as assignment changes.
-    // The normal path above and all subsequent receipt requests use only indexed reads.
+/// Recheck the marker under the Issue lock before rebuilding a legacy index.
+pub(crate) async fn initialize_missing_index(
+    mysql: &MysqlService,
+    item_id: &str,
+    marker: &str,
+) -> Result<(), FastApiError> {
     let exists = mysql
-        .with_transaction(async |tx| initialize_index(tx, item_id, &marker).await)
+        .with_transaction(async |tx| initialize_index(tx, item_id, marker).await)
         .await
         .map_err(internal)?;
     if exists {
