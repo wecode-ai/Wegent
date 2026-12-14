@@ -8,7 +8,7 @@ use super::{
     authority,
     store::{self, COLUMNS, LIVE, Node},
 };
-use crate::{device_identity::DeviceKindRow, state::AppState};
+use crate::{device_identity::DeviceKindRow, sql_support::id_in_clause, state::AppState};
 use anyhow::{Context, Result, bail};
 use brz_mysql::FromMysqlRow;
 use serde_json::{Value, json};
@@ -26,6 +26,30 @@ struct Grant {
     resource_id: i64,
     status: String,
     role: String,
+}
+
+async fn active_devices_on(
+    query: &mut impl MysqlQuery,
+    allowed: &BTreeSet<i64>,
+    policy: &Value,
+    automatic: bool,
+) -> Result<Vec<Device>> {
+    let mut ids = allowed.clone();
+    if !automatic && policy["mode"] == "fixed" {
+        ids.extend(authority::integer(&policy["environment_id"]));
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (clause, args) = id_in_clause("id", &ids.into_iter().collect::<Vec<_>>());
+    Ok(query
+        .fetch_all(
+            format!(
+                "SELECT id,user_id,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true AND {clause}"
+            ),
+            args,
+        )
+        .await?)
 }
 
 pub(crate) async fn allowed_devices(
@@ -167,7 +191,7 @@ pub(crate) async fn resolve(
         bail!("RUNNER_CONFIGURATION_REQUIRED: Invalid environment policy")
     }
     let allowed = allowed_devices(state, project_id, agent_id).await?;
-    let all:Vec<Device>=state.mysql.fetch_all("SELECT id,user_id,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true",()).await?;
+    let all = active_devices_on(&mut &state.mysql, &allowed, &policy, automatic).await?;
     let fixed = authority::integer(&policy["environment_id"]);
     let mut candidates: Vec<_> = all
         .into_iter()
@@ -319,7 +343,8 @@ pub(crate) async fn candidates_for_snapshot_on(
     automatic: bool,
 ) -> Result<BTreeSet<i64>> {
     let allowed = allowed_devices_on(query, project, agent).await?;
-    let devices:Vec<Device>=query.fetch_all("SELECT id,user_id,json FROM kinds WHERE kind='Device' AND namespace='default' AND is_active=true",()).await?;
+    let devices =
+        active_devices_on(query, &allowed, &snapshot["execution_policy"], automatic).await?;
     Ok(devices
         .into_iter()
         .filter(|device| {
@@ -551,6 +576,10 @@ mod tests {
             assert!(
                 sql.contains("kind='Device' AND namespace='default' AND is_active=true"),
                 "{sql}"
+            );
+            assert!(
+                sql.contains("id IN (?)"),
+                "Runner lookup scanned unrelated devices: {sql}"
             );
             let row = vec![
                 ("id", Col::I64(42)),

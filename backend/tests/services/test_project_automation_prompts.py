@@ -30,14 +30,13 @@ def isolate_notification_delivery():
         yield
 
 
+# Collaboration-group dispatch is covered by the Rust-backed desktop E2E checkpoint.
 @pytest.mark.asyncio
-@pytest.mark.parametrize("target_kind", ["agent", "collaboration_group"])
 @pytest.mark.parametrize("environment", ["local", "cloud"])
 @pytest.mark.parametrize("override", [None, "只分析本轮变更，不修改文件。"])
 async def test_saved_prompt_reaches_ai_runtime_request(
     test_db: Session,
     test_user: User,
-    target_kind: str,
     environment: str,
     override: str | None,
 ) -> None:
@@ -64,8 +63,8 @@ async def test_saved_prompt_reaches_ai_runtime_request(
                 name="Review the existing Issue",
                 prompt=prompt,
                 trigger_type="manual",
-                target_kind=target_kind,
-                target_id=(manager.id if target_kind == "agent" else str(group["id"])),
+                target_kind="agent",
+                target_id=manager.id,
             ),
         )
         rule = test_db.get(ProjectAutomationRule, saved["id"])
@@ -108,33 +107,6 @@ async def test_saved_prompt_reaches_ai_runtime_request(
     assert item.description == original_description
     if override is not None:
         assert prompt not in request.message
-    if target_kind == "collaboration_group":
-        assert original_description in request.message
-        assert group["instructions"] in request.message
-        assert manager.id in request.message
-        continuation = loop_item_execution_service.enqueue_for_assignment(
-            test_db,
-            loop_item_id=item.id,
-            cloud_project_id=str(project.id),
-            agent=manager,
-            assigner_user_id=test_user.id,
-            environment=environment,
-            execution_device_id=manager.device_id,
-            priority=None,
-            automation_context={
-                **execution.runtime_origin_context,
-                "collaboration_dispatch_execution_id": execution.id,
-                "comment_continue_task_id": execution.runtime_task_id,
-            },
-        )
-        profile, context = loop_item_execution_service._runtime_profile_and_context(
-            test_db, execution=continuation
-        )
-        assert effective_prompt in profile.execution_prompt
-        assert (
-            context["execution_prompt"]
-            == execution.runtime_origin_context["execution_prompt"]
-        )
 
 
 @pytest.mark.parametrize("override", [None, "Apply the current workflow instruction."])

@@ -36,10 +36,11 @@ pub(crate) async fn runner_requirements(
 ) -> Result<Value> {
     let mut requirements = serde_json::Map::new();
     let mut intersection: Option<std::collections::BTreeSet<i64>> = None;
+    let mut seen_agents = std::collections::BTreeSet::new();
     for member in
         std::iter::once(&group["leader"]).chain(group["members"].as_array().into_iter().flatten())
     {
-        if member["kind"] != "agent" {
+        if member["kind"] != "agent" || !seen_agents.insert(member_id(member)) {
             continue;
         }
         let agent = resolve_agent(&state.mysql, project_id, &member_id(member)).await?;
@@ -163,7 +164,7 @@ pub(crate) async fn prepare_assignment(
         } else {
             leader.created_by_user_id
         });
-        let instruction = manager_message(project, &issue, &group)?;
+        let instruction = manager_message(project, &issue, &group, &context)?;
         let mut plan = assignments::agent_admission(
             state,
             &issue,
@@ -261,14 +262,23 @@ pub(super) async fn assign(
 }
 
 const MANAGER_INSTRUCTIONS: &str = "You are the manager for one project Issue.\nCoordinate the collaboration group through the project-space management tools.\nAssign one concurrent batch of concrete tasks at a time. Each task must identify\nits assignee and, when configured, its workflow stage. Do not execute member work\nyourself. After every batch finishes, evaluate the evidence and either assign the\nnext batch or explicitly update the Issue status. When updating the Issue status,\nuse the optional comment field of update_issue_status if collaborators need an\nexplanation. Do not publish the same decision again with a separate comment tool;\nthe Executor already records manager and member runs in the Issue activity.";
-fn manager_message(project: &Node, issue: &Node, group: &Value) -> Result<String> {
+fn manager_message(project: &Node, issue: &Node, group: &Value, context: &Value) -> Result<String> {
     let rules = json!({"group":{"id":group["id"],"name":group["name"],"description":group["description"],"coordination_mode":group["coordination_mode"]},"group_instructions":group["instructions"],"leader":group["leader"],"members":group["members"],"group_stages":group["stages"],"project_workflow":project.metadata.0.get("workflow_definition").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
-    Ok(format!(
+    let mut message = format!(
         "Issue: {}\n\nIssue description:\n{}\n\nProject collaboration rules and workflow:\n{}\n\nCoordinate this Issue with the configured collaboration group. Use the Issue status tool only after you have evaluated the member results.",
         issue.title,
         issue.description,
         serde_json::to_string_pretty(&rules)?
-    ))
+    );
+    if let Some(instruction) = context["automation_instruction"]
+        .as_str()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        message.push_str("\n\nAutomation instructions:\n");
+        message.push_str(instruction);
+    }
+    Ok(message)
 }
 fn human_instructions(project: &Node, issue: &Node, group: &Value) -> Result<String> {
     Ok(format!(
