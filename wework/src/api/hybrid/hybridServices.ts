@@ -777,14 +777,18 @@ export function createHybridWorkbenchServices(
     })
     return unscopedLocalDevicesRequest
   }
-  const fetchCloudDevices = async (signal?: AbortSignal) => {
+  const fetchCloudDevices = async (signal?: AbortSignal, deletedDeviceIds?: readonly string[]) => {
     const revision = nextCloudDevicesRevision
     nextCloudDevicesRevision += 1
+    const deviceRequestOptions = {
+      ...(signal ? { signal } : {}),
+      ...(deletedDeviceIds && deletedDeviceIds.length > 0 ? { deletedDeviceIds } : {}),
+    }
     const [local, cloud] = await Promise.allSettled([
       rememberedLocalDevices.length === 0 ? listLocalDevices(signal) : rememberedLocalDevices,
-      signal
-        ? cloudServices.deviceApi.listDevices({ signal, includeDeletedIds: true })
-        : cloudServices.deviceApi.listDevices({ includeDeletedIds: true }),
+      Object.keys(deviceRequestOptions).length > 0
+        ? cloudServices.deviceApi.listDevices(deviceRequestOptions)
+        : cloudServices.deviceApi.listDevices(),
     ])
     signal?.throwIfAborted()
     if (cloud.status === 'rejected') throw cloud.reason
@@ -809,7 +813,13 @@ export function createHybridWorkbenchServices(
       rememberedLocalDevices
     )
   }
-  const listCloudDevices = (signal?: AbortSignal): Promise<DeviceInfo[]> => {
+  const listCloudDevices = (
+    signal?: AbortSignal,
+    deletedDeviceIds?: readonly string[]
+  ): Promise<DeviceInfo[]> => {
+    if (deletedDeviceIds && deletedDeviceIds.length > 0) {
+      return fetchCloudDevices(signal, deletedDeviceIds)
+    }
     if (signal) {
       const existing = cloudDevicesRequestsBySignal.get(signal)
       if (existing) return existing
@@ -2328,7 +2338,10 @@ export function createHybridWorkbenchServices(
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
       listDevices: async requestOptions => {
-        const cloudDevices = await listCloudDevices(requestOptions?.signal)
+        const cloudDevices = await listCloudDevices(
+          requestOptions?.signal,
+          requestOptions?.deletedDeviceIds
+        )
         return attachDeletedDeviceIds(
           mergeKnownDevices(rememberedLocalDevices, cloudDevices),
           readDeletedDeviceIds(cloudDevices),

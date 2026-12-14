@@ -197,4 +197,113 @@ mod tests {
         );
         client.restart().await;
     }
+
+    #[tokio::test]
+    async fn config_mutating_rpc_waiting_on_gate_honors_timeout_and_cleans_pending_state() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let client = client_with_shell_script(home.clone(), "cat >/dev/null").await;
+
+        let _read_guard = read_codex_config_file_gate(&home).await;
+        let params = json!({"edits": [], "reloadUserConfig": true});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &params)
+            .await
+            .expect("prepare config/batchWrite");
+        let error = CodexAppServerClient::send_request_and_wait(
+            "config/batchWrite",
+            params,
+            1,
+            request_id,
+            handle,
+            response_rx,
+            None,
+        )
+        .await
+        .expect_err("config write blocked on gate must respect RPC timeout");
+        assert!(
+            error.contains("timed out"),
+            "expected RPC timeout error, got: {error}"
+        );
+        assert_eq!(
+            client.restart_if_idle().await,
+            Ok(()),
+            "timed-out config write must not leak pending requests or block idle restart"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_config_mutating_requests_waiting_on_gate_do_not_block_idle_restart() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let client = client_with_shell_script(home.clone(), "cat >/dev/null").await;
+        let _read_guard = read_codex_config_file_gate(&home).await;
+
+        let pending_request = Box::pin(client.request(
+            "config/batchWrite",
+            json!({"edits": [], "reloadUserConfig": true}),
+        ));
+        let pending_existing = Box::pin(client.request_existing(
+            "config/batchWrite",
+            json!({"edits": [], "reloadUserConfig": true}),
+        ));
+
+        let mut req_fut = pending_request;
+        let mut existing_fut = pending_existing;
+        tokio::select! {
+            result = &mut req_fut => panic!("blocked request completed: {result:?}"),
+            result = &mut existing_fut => panic!("blocked request_existing completed: {result:?}"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        assert_eq!(
+            client.restart_if_idle().await,
+            Err((0, 2)),
+            "both in-flight requests should be tracked while still active"
+        );
+
+        drop(req_fut);
+        drop(existing_fut);
+        assert_eq!(
+            client.restart_if_idle().await,
+            Ok(()),
+            "cancelling config-mutating requests waiting on gate must clear pending entries"
+        );
+    }
+
+    #[tokio::test]
+    async fn config_mutating_rpc_waiting_on_gate_aborts_immediately_on_shutdown() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let client = client_with_shell_script(home.clone(), "cat >/dev/null").await;
+        let _read_guard = read_codex_config_file_gate(&home).await;
+
+        let request_client = client.clone();
+        let request_task = tokio::spawn(async move {
+            request_client
+                .request(
+                    "config/batchWrite",
+                    json!({"edits": [], "reloadUserConfig": true}),
+                )
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        client.state.request_shutdown();
+        client
+            .state
+            .lock()
+            .await
+            .thread_activity_changed
+            .notify_waiters();
+
+        let error = tokio::time::timeout(Duration::from_secs(2), request_task)
+            .await
+            .expect("shutdown should wake config gate wait promptly")
+            .expect("join request task")
+            .expect_err("shutdown must fail blocked config write");
+        assert_eq!(error, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN);
+        assert_eq!(client.restart_if_idle().await, Ok(()));
+    }
 }

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   EMPTY_CLOUD_RUNTIME_STATE,
   filterDisconnectedRemoteRuntimeWork,
+  filterForeignAccountRemoteRuntimeWork,
   filterUnknownRemoteRuntimeWork,
   finishCloudRuntimeSync,
   getRetainedRemoteHostIds,
@@ -1050,5 +1051,66 @@ describe('cloud runtime sync state', () => {
       available: false,
       tasks: [expect.objectContaining({ taskId: 'cached-task' })],
     })
+  })
+
+  test('filters foreign-account remote mirrors while preserving current-account, unscoped legacy, and local workspaces', () => {
+    const localWorkspace = workspace('local-device', [{ taskId: 'task-local' }], '/repo/shared')
+    const ownRemoteWorkspace: RuntimeDeviceWorkspace = {
+      ...workspace('cloud-own', [{ taskId: 'task-own' }], '/repo/own'),
+      workspaceSource: 'remote',
+      remoteHostId: 'cloud-own',
+      remoteAccountScope: 'scope-b',
+    }
+    const foreignRemoteWorkspace: RuntimeDeviceWorkspace = {
+      ...workspace('cloud-foreign', [{ taskId: 'task-foreign' }], '/repo/foreign'),
+      workspaceSource: 'remote',
+      remoteHostId: 'cloud-foreign',
+      remoteAccountScope: 'scope-a',
+    }
+    const unscopedLegacyWorkspace: RuntimeDeviceWorkspace = {
+      ...workspace('cloud-legacy', [{ taskId: 'task-legacy' }], '/repo/legacy'),
+      workspaceSource: 'remote',
+      remoteHostId: 'cloud-legacy',
+    }
+    const work: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: { key: '/repo/shared', name: 'Shared' },
+          deviceWorkspaces: [localWorkspace, foreignRemoteWorkspace],
+          totalTasks: 2,
+        },
+        {
+          project: { key: '/repo/foreign-only', name: 'Foreign Only', kind: 'remote' },
+          deviceWorkspaces: [foreignRemoteWorkspace],
+          totalTasks: 1,
+        },
+        {
+          project: { key: '/repo/own', name: 'Own', kind: 'remote' },
+          deviceWorkspaces: [ownRemoteWorkspace],
+          totalTasks: 1,
+        },
+        {
+          project: { key: '/repo/legacy', name: 'Legacy', kind: 'remote' },
+          deviceWorkspaces: [unscopedLegacyWorkspace],
+          totalTasks: 1,
+        },
+      ],
+      chats: [foreignRemoteWorkspace, ownRemoteWorkspace],
+      totalTasks: 7,
+    }
+
+    const filtered = filterForeignAccountRemoteRuntimeWork(work, 'scope-b')
+    expect(filtered.projects.map(project => project.project.key)).toEqual([
+      '/repo/shared',
+      '/repo/own',
+      '/repo/legacy',
+    ])
+    expect(filtered.projects[0].deviceWorkspaces).toEqual([localWorkspace])
+    expect(filtered.projects[0].totalTasks).toBe(1)
+    expect(filtered.chats).toEqual([ownRemoteWorkspace])
+    expect(filtered.totalTasks).toBe(4)
+
+    // No-op fast path returns the exact same object reference when no foreign scope exists.
+    expect(filterForeignAccountRemoteRuntimeWork(filtered, 'scope-b')).toBe(filtered)
   })
 })

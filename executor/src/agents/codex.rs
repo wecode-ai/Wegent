@@ -811,39 +811,44 @@ impl CodexAppServerClient {
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
-        let _config_write = if request_mutates_codex_config_file(method) {
-            Some(
-                Arc::clone(&handle.notifications.config_file_gate)
-                    .write_owned()
-                    .await,
-            )
-        } else {
-            None
-        };
-        let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
-            request_id,
-            handle: handle.clone(),
-        });
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_admitted_message(message, admission).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
+        let mut pending_guard = Some(PendingCodexRequest::new(request_id, handle.clone()));
+        let keep_guard_after_write = auth_mode::request_is_read_only(method);
 
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+        let result =
+            with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
+                let _config_write = if request_mutates_codex_config_file(method) {
+                    Some(acquire_codex_config_write_gate(&handle, &shutdown_requested).await?)
                 } else {
-                    "codex app-server response channel closed".to_owned()
+                    None
+                };
+                let message = json!({
+                    "method": method,
+                    "id": request_id,
+                    "params": params,
+                });
+                handle.write_admitted_message(message, admission).await?;
+                if !keep_guard_after_write {
+                    if let Some(guard) = pending_guard.take() {
+                        guard.disarm();
+                    }
                 }
-            })?
-        })
-        .await
+                response_rx.await.map_err(|_| {
+                    if shutdown_requested.load(Ordering::Acquire) {
+                        CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
+                    } else {
+                        "codex app-server response channel closed".to_owned()
+                    }
+                })?
+            })
+            .await;
+
+        if let Some(guard) = pending_guard.take() {
+            if result.is_err() {
+                handle.remove_pending(request_id).await;
+            }
+            guard.disarm();
+        }
+        result
     }
 
     pub async fn ensure_started(&self) -> Result<Option<Duration>, String> {
@@ -905,35 +910,15 @@ impl CodexAppServerClient {
         let (request_id, handle, response_rx) = self
             .prepare_request_with_process(false, None, method, &params)
             .await?;
-        let _config_write = if request_mutates_codex_config_file(method) {
-            Some(
-                Arc::clone(&handle.notifications.config_file_gate)
-                    .write_owned()
-                    .await,
-            )
-        } else {
-            None
-        };
-        let message = json!({
-            "method": method,
-            "id": request_id,
-            "params": params,
-        });
-        if let Err(error) = handle.write_message(message).await {
-            handle.remove_pending(request_id).await;
-            return Err(error);
-        }
-        let shutdown_requested = self.state.shutdown_flag();
-
-        with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
-            response_rx.await.map_err(|_| {
-                if shutdown_requested.load(Ordering::Acquire) {
-                    CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned()
-                } else {
-                    "codex app-server response channel closed".to_owned()
-                }
-            })?
-        })
+        Self::send_request_and_wait(
+            method,
+            params,
+            timeout_seconds,
+            request_id,
+            handle,
+            response_rx,
+            None,
+        )
         .await
     }
 
@@ -2231,12 +2216,30 @@ impl Drop for CodexAppServerProcess {
 struct PendingCodexRequest {
     request_id: u64,
     handle: CodexAppServerHandle,
+    armed: bool,
+}
+
+impl PendingCodexRequest {
+    fn new(request_id: u64, handle: CodexAppServerHandle) -> Self {
+        Self {
+            request_id,
+            handle,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
 }
 
 impl Drop for PendingCodexRequest {
     fn drop(&mut self) {
-        // A cancelled read or configuration reload has no receiver. Its pending entry
-        // would indefinitely defer recovery of the invalidated process.
+        if !self.armed {
+            return;
+        }
+        // A cancelled read, unsent request, or configuration reload has no receiver.
+        // Its pending entry would indefinitely defer recovery of the invalidated process.
         if let Ok(mut pending) = self.handle.pending.try_lock() {
             if pending.remove(&self.request_id).is_some() {
                 self.handle
@@ -2248,6 +2251,31 @@ impl Drop for PendingCodexRequest {
             let handle = self.handle.clone();
             let request_id = self.request_id;
             tokio::spawn(async move { handle.remove_pending(request_id).await });
+        }
+    }
+}
+
+async fn acquire_codex_config_write_gate(
+    handle: &CodexAppServerHandle,
+    shutdown_requested: &AtomicBool,
+) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
+    let gate = Arc::clone(&handle.notifications.config_file_gate);
+    let write_fut = gate.write_owned();
+    tokio::pin!(write_fut);
+    loop {
+        if shutdown_requested.load(Ordering::Acquire) {
+            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+        }
+        let notified = handle.notifications.thread_activity_changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if shutdown_requested.load(Ordering::Acquire) {
+            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+        }
+        tokio::select! {
+            biased;
+            guard = &mut write_fut => return Ok(guard),
+            _ = notified => {}
         }
     }
 }
@@ -2314,8 +2342,9 @@ impl CodexAppServerHandle {
     }
 
     async fn remove_pending(&self, request_id: u64) {
-        self.pending.lock().await.remove(&request_id);
-        self.notifications.thread_activity_changed.notify_waiters();
+        if self.pending.lock().await.remove(&request_id).is_some() {
+            self.notifications.thread_activity_changed.notify_waiters();
+        }
     }
 
     fn track_server_interaction(&self, message: &Value) {

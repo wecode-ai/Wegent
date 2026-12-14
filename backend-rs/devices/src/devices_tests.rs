@@ -490,3 +490,87 @@ fn deleted_remote_device_ids_collect_inactive_remote_aliases_and_exclude_active_
         json!(["deleted-cloud-1"])
     );
 }
+
+#[tokio::test]
+async fn deleted_device_lookup_uses_indexed_targeted_batches_without_history_limit() {
+    assert_eq!(
+        parse_candidate_deleted_device_ids(Some(" cloud-b, ,cloud-a, cloud-b , app-record-42 "))
+            .unwrap(),
+        vec![
+            "app-record-42".to_string(),
+            "cloud-a".to_string(),
+            "cloud-b".to_string(),
+        ]
+    );
+    assert_eq!(
+        parse_candidate_deleted_device_ids(None).unwrap(),
+        Vec::<String>::new()
+    );
+    let oversized_query = (0..=MAX_DELETED_DEVICE_IDS_PER_REQUEST)
+        .map(|idx| format!("id-{idx}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(parse_candidate_deleted_device_ids(Some(&oversized_query)).is_err());
+    assert_eq!(parse_app_record_id("app-record-42"), Some(42));
+    assert_eq!(parse_app_record_id("app-record-0"), None);
+    assert_eq!(parse_app_record_id("app-record--5"), None);
+    assert_eq!(parse_app_record_id("app-record-abc"), None);
+    assert_eq!(parse_app_record_id("cloud-42"), None);
+
+    // Empty candidate list issues zero MySQL queries.
+    let empty_capture = wegent_backend_test_support::KindQueryCapture::default();
+    let empty_rows = fetch_deleted_device_kind_rows(&empty_capture, 7, &[])
+        .await
+        .unwrap();
+    assert!(empty_rows.is_empty());
+    assert!(empty_capture.queries().is_empty());
+
+    // Mixed candidate set exceeding the legacy 512 cap chunks into bounded
+    // indexed lookups on kinds.name and kinds.id with no LIMIT/ORDER BY/JSON_EXTRACT.
+    let mut candidates: Vec<String> = (0..550).map(|idx| format!("legacy-cloud-{idx}")).collect();
+    candidates.push("app-record-901".to_string());
+    candidates.push("app-record-902".to_string());
+
+    let capture = wegent_backend_test_support::KindQueryCapture::default();
+    let _ = fetch_deleted_device_kind_rows(&capture, 42, &candidates)
+        .await
+        .unwrap();
+    let queries = capture.queries();
+    assert_eq!(queries.len(), 7);
+    for (idx, query) in queries.iter().enumerate() {
+        assert!(
+            !query.sql.contains("LIMIT"),
+            "unexpected LIMIT: {}",
+            query.sql
+        );
+        assert!(
+            !query.sql.contains("ORDER BY"),
+            "unexpected ORDER BY: {}",
+            query.sql
+        );
+        assert!(
+            !query.sql.contains("JSON_EXTRACT"),
+            "unexpected JSON_EXTRACT: {}",
+            query.sql
+        );
+        if idx < 6 {
+            assert!(
+                query.sql.contains("WHERE kinds.name IN (")
+                    && query
+                        .sql
+                        .contains("AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active = false AND kinds.user_id = ?"),
+                "expected idx_kinds_name_kind_ns_active lookup: {}",
+                query.sql
+            );
+            let expected_batch = if idx < 5 { 100 } else { 50 };
+            assert_eq!(query.args, expected_batch + 1);
+        } else {
+            assert!(
+                query.sql.contains("WHERE kinds.id IN (?, ?) AND kinds.user_id = ? AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active = false"),
+                "expected PRIMARY KEY lookup for app-record IDs: {}",
+                query.sql
+            );
+            assert_eq!(query.args, 3);
+        }
+    }
+}

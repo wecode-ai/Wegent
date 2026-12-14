@@ -2040,4 +2040,177 @@ describe('useWorkbenchDataRefresh', () => {
     expect(multiHook.result.current.getRemoteHostRetention()).toBeUndefined()
     multiHook.unmount()
   })
+
+  test('hides previous-account scoped remote projects even when device discovery fails and requests deletedDeviceIds only for unscoped mirrors', async () => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    const currentScope = workbenchCacheScope('', LOCAL_USER.id)
+    const previousAccountScope = workbenchCacheScope('', LOCAL_USER.id + 99)
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+    }
+    const workWithForeignAndLocal: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: { key: '/repo/local', name: 'Local Project' },
+          deviceWorkspaces: [
+            {
+              deviceId: 'local-device',
+              deviceName: 'Local Executor',
+              deviceStatus: 'online',
+              workspacePath: '/repo/local',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
+            key: '/repo/prev-account',
+            name: 'Previous Account Cloud',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-prev-account',
+              remoteHostId: 'cloud-prev-account',
+              remoteAccountScope: previousAccountScope,
+              deviceName: 'Previous Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/prev-account',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
+            key: '/repo/current-account',
+            name: 'Current Account Cloud',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-current-account',
+              remoteHostId: 'cloud-current-account',
+              remoteAccountScope: currentScope,
+              deviceName: 'Current Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/current-account',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+    const failingListDevices = vi.fn().mockRejectedValue(new Error('gateway unavailable'))
+    const failingHook = setup(
+      vi.fn().mockResolvedValue(workWithForeignAndLocal),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices: failingListDevices,
+          listRuntimeWork: vi.fn().mockRejectedValue(new Error('gateway unavailable')),
+        },
+      } as WorkbenchServices
+    )
+    await waitFor(() =>
+      expect(failingHook.result.current.cloudWorkStatus.deviceInventory).toBe('unavailable')
+    )
+    expect(failingHook.result.current.state.runtimeWork?.projects.map(p => p.project.key)).toEqual([
+      '/repo/local',
+      '/repo/current-account',
+    ])
+    // Steady state with no unscoped legacy mirrors must not pass deletedDeviceIds.
+    expect(failingListDevices).toHaveBeenCalled()
+    expect(failingListDevices.mock.calls[0]?.[0]?.deletedDeviceIds).toBeUndefined()
+    expect(failingHook.result.current.getRemoteHostRetention()).toBeUndefined()
+    failingHook.unmount()
+
+    // Bootstrap race: local work resolves AFTER initial cloud device discovery and carries an
+    // unscoped legacy host, triggering one targeted follow-up lookup with only that host ID.
+    const delayedLocalWork = deferred<RuntimeWorkListResponse>()
+    const targetedListDevices = vi
+      .fn()
+      .mockImplementation(async (options?: { deletedDeviceIds?: readonly string[] }) => {
+        if (options?.deletedDeviceIds?.includes('legacy-old-host')) {
+          return attachDeletedDeviceIds([], ['legacy-old-host'])
+        }
+        return []
+      })
+    const raceHook = setup(
+      vi.fn().mockImplementation(() => delayedLocalWork.promise),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices: targetedListDevices,
+          listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+        },
+      } as WorkbenchServices
+    )
+    await waitFor(() => expect(targetedListDevices).toHaveBeenCalledTimes(1))
+    expect(targetedListDevices.mock.calls[0]?.[0]?.deletedDeviceIds).toBeUndefined()
+
+    act(() => {
+      delayedLocalWork.resolve({
+        projects: [
+          {
+            project: {
+              key: '/repo/legacy-old',
+              name: 'Legacy Old Remote',
+              kind: 'remote',
+              source: 'remote_project',
+            },
+            deviceWorkspaces: [
+              {
+                deviceId: 'legacy-old-host',
+                remoteHostId: 'legacy-old-host',
+                deviceName: 'Legacy Old',
+                deviceStatus: 'offline',
+                workspacePath: '/repo/legacy-old',
+                workspaceSource: 'remote',
+                available: false,
+                mapped: true,
+                tasks: [],
+              },
+            ],
+            totalTasks: 0,
+          },
+        ],
+        chats: [],
+        totalTasks: 0,
+      })
+    })
+
+    await waitFor(() =>
+      expect(raceHook.result.current.getRemoteHostRetention()).toEqual({
+        accountScope: currentScope,
+        retainedHostIds: [],
+        removedHostIds: ['legacy-old-host'],
+      })
+    )
+    expect(targetedListDevices).toHaveBeenCalledTimes(2)
+    expect(targetedListDevices.mock.calls[1]?.[0]?.deletedDeviceIds).toEqual(['legacy-old-host'])
+    raceHook.unmount()
+  })
 })

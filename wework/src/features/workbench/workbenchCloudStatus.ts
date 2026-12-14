@@ -596,6 +596,8 @@ export interface RuntimeWorkRemoteHostIndex {
   readonly entries: readonly IndexedRemoteWorkEntry[]
   readonly allRemoteHostIds: ReadonlySet<string>
   readonly remoteHostIdsByScope: ReadonlyMap<string, ReadonlySet<string>>
+  readonly unscopedRemoteHostIds: ReadonlySet<string>
+  readonly accountScopes: ReadonlySet<string>
 }
 
 const remoteDeviceInventoryIndexCache = new WeakMap<
@@ -678,6 +680,8 @@ export function getRuntimeWorkRemoteHostIndex(
   const seenKeys = new Set<string>()
   const allRemoteHostIds = new Set<string>()
   const remoteHostIdsByScope = new Map<string, Set<string>>()
+  const unscopedRemoteHostIds = new Set<string>()
+  const accountScopes = new Set<string>()
 
   const recordHostIds = (
     primaryHostId: string | undefined,
@@ -686,15 +690,21 @@ export function getRuntimeWorkRemoteHostIndex(
   ) => {
     if (primaryHostId) allRemoteHostIds.add(primaryHostId)
     if (secondaryHostId) allRemoteHostIds.add(secondaryHostId)
-    if (accountScope && (primaryHostId || secondaryHostId)) {
-      let scopedSet = remoteHostIdsByScope.get(accountScope)
-      if (!scopedSet) {
-        scopedSet = new Set<string>()
-        remoteHostIdsByScope.set(accountScope, scopedSet)
+    if (accountScope) {
+      accountScopes.add(accountScope)
+      if (primaryHostId || secondaryHostId) {
+        let scopedSet = remoteHostIdsByScope.get(accountScope)
+        if (!scopedSet) {
+          scopedSet = new Set<string>()
+          remoteHostIdsByScope.set(accountScope, scopedSet)
+        }
+        if (primaryHostId) scopedSet.add(primaryHostId)
+        if (secondaryHostId) scopedSet.add(secondaryHostId)
       }
-      if (primaryHostId) scopedSet.add(primaryHostId)
-      if (secondaryHostId) scopedSet.add(secondaryHostId)
+      return
     }
+    if (primaryHostId) unscopedRemoteHostIds.add(primaryHostId)
+    if (secondaryHostId) unscopedRemoteHostIds.add(secondaryHostId)
   }
 
   const pushEntry = (
@@ -749,9 +759,79 @@ export function getRuntimeWorkRemoteHostIndex(
     entries,
     allRemoteHostIds,
     remoteHostIdsByScope,
+    unscopedRemoteHostIds,
+    accountScopes,
   }
   runtimeWorkRemoteHostIndexCache.set(runtimeWork, index)
   return index
+}
+
+function isForeignAccountRemoteWorkspace(
+  workspace: RuntimeDeviceWorkspace,
+  accountScope: string
+): boolean {
+  if (!isRemoteRuntimeWorkspace(workspace)) return false
+  const workspaceScope = workspace.remoteAccountScope?.trim()
+  return Boolean(workspaceScope && workspaceScope !== accountScope)
+}
+
+export function hasForeignAccountRemoteRuntimeWork(
+  runtimeWork: RuntimeWorkListResponse,
+  accountScope: string | undefined
+): boolean {
+  const normalizedScope = accountScope?.trim()
+  if (!normalizedScope) return false
+  const { accountScopes } = getRuntimeWorkRemoteHostIndex(runtimeWork)
+  for (const scope of accountScopes) {
+    if (scope !== normalizedScope) return true
+  }
+  return false
+}
+
+export function filterForeignAccountRemoteRuntimeWork(
+  runtimeWork: RuntimeWorkListResponse,
+  accountScope: string | undefined
+): RuntimeWorkListResponse {
+  const normalizedScope = accountScope?.trim()
+  if (!normalizedScope || !hasForeignAccountRemoteRuntimeWork(runtimeWork, normalizedScope)) {
+    return runtimeWork
+  }
+  let changed = false
+  const projects = runtimeWork.projects.flatMap(project => {
+    if (project.deviceWorkspaces.length === 0) return [project]
+    const deviceWorkspaces = project.deviceWorkspaces.filter(
+      workspace => !isForeignAccountRemoteWorkspace(workspace, normalizedScope)
+    )
+    if (deviceWorkspaces.length === project.deviceWorkspaces.length) {
+      return [project]
+    }
+    changed = true
+    if (deviceWorkspaces.length === 0) return []
+    return [
+      {
+        ...project,
+        deviceWorkspaces,
+        totalTasks: countWorkspaceTasks(deviceWorkspaces),
+      },
+    ]
+  })
+  const chats = runtimeWork.chats.filter(
+    workspace => !isForeignAccountRemoteWorkspace(workspace, normalizedScope)
+  )
+  if (chats.length !== runtimeWork.chats.length) {
+    changed = true
+  }
+  if (!changed) return runtimeWork
+  return {
+    ...runtimeWork,
+    projects,
+    chats,
+    totalTasks:
+      projects.reduce(
+        (total, project) => total + countWorkspaceTasks(project.deviceWorkspaces),
+        0
+      ) + countWorkspaceTasks(chats),
+  }
 }
 
 function isKnownRemoteRuntimeWorkspace(

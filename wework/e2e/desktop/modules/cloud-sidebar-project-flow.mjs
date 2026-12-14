@@ -843,12 +843,14 @@ export async function verifyDeletedCloudDeviceProjectPruning(
           })
 
           await runTimedStage('account-switch-isolation', async () => {
-            // Switch to the brand-new second account (zero scoped device/work cache) and reload
-            // the renderer in-process to clear all in-memory state without a redundant full
-            // Electron/Executor/Codex cold restart.
+            // Switch to the brand-new second account (zero scoped device/work cache), then stop
+            // the fast Rust gateway before reloading so device discovery fails on first boot for
+            // the switched account: previous-account scoped projects must still stay hidden.
             await control.command('setCloudSessionToken', 'body', {
               value: otherLogin.access_token,
             })
+            await cloud.stopRustGateway()
+            gatewayStopped = true
             await reloadMainWindow(
               control,
               'The Wework WebView did not reconnect after switching to the second account'
@@ -866,6 +868,44 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               WORKBENCH_READY_TIMEOUT_MS,
               'Switched account did not load in wework.cloudConnection'
             )
+            await control.command('navigate', 'body', { value: '/' })
+            await waitForE2ECondition(
+              async () => {
+                const snapshot = await readWorkbenchDebugSnapshot(control)
+                const inventory = snapshot.workbench?.cloudWorkStatus?.deviceInventory
+                return inventory === 'unavailable'
+                  ? { ok: true, value: snapshot }
+                  : { ok: false, detail: `otherUser deviceInventory=${inventory ?? 'missing'}` }
+              },
+              WORKBENCH_READY_TIMEOUT_MS,
+              'Switched account did not report unavailable deviceInventory while gateway was stopped'
+            )
+            await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
+            const { combinedText: offlineOtherSidebarText } = await readSidebarProjectsText(control)
+            assert.equal(
+              hasText(offlineOtherSidebarText, offlineProjectName),
+              false,
+              'Previous account scoped remote project leaked into switched account sidebar during device discovery failure'
+            )
+            assert.equal(
+              hasText(offlineOtherSidebarText, samePathLocalName),
+              true,
+              'Local workspace disappeared after switching accounts during device discovery failure'
+            )
+
+            await control.command('navigate', 'body', { value: '/cloud-work' })
+            await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
+            await cloud.startRustGateway()
+            gatewayStopped = false
+            await control.command('clickIfPresent', '[data-testid="cloud-work-devices-retry"]')
+            await control.command('waitFor', '[data-testid="cloud-work-devices-retry"]', {
+              visible: false,
+              timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+            })
             await control.command('navigate', 'body', { value: '/' })
             await waitForE2ECondition(
               async () => {

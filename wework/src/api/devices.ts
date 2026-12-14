@@ -36,6 +36,17 @@ import {
 import { ApiError, type HttpClient, type HttpRequestOptions } from './http'
 
 const WORKSPACE_TEXT_FILE_MAX_OUTPUT_BYTES = 1024 * 1024 * 2
+const DELETED_DEVICE_ID_QUERY_BATCH_SIZE = 64
+
+function normalizeCandidateDeletedDeviceIds(ids?: readonly string[]): string[] {
+  if (!ids || ids.length === 0) return []
+  const unique = new Set<string>()
+  for (const id of ids) {
+    const trimmed = id.trim()
+    if (trimmed) unique.add(trimmed)
+  }
+  return [...unique].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+}
 
 function getCommandText(response: DeviceCommandResponse): string {
   const output =
@@ -88,15 +99,40 @@ export function createDeviceApi(client: HttpClient) {
   }
 
   async function fetchDevices(
-    requestOptions?: Pick<HttpRequestOptions, 'signal'> & { includeDeletedIds?: boolean }
+    requestOptions?: Pick<HttpRequestOptions, 'signal'> & {
+      deletedDeviceIds?: readonly string[]
+    }
   ): Promise<DeviceInfo[]> {
-    const path = requestOptions?.includeDeletedIds
-      ? '/devices?include_deleted_ids=true'
-      : '/devices'
+    const candidateDeletedIds = normalizeCandidateDeletedDeviceIds(requestOptions?.deletedDeviceIds)
     const httpOptions = requestOptions?.signal ? { signal: requestOptions.signal } : undefined
-    const response = httpOptions
-      ? await client.get<DeviceListResponse>(path, httpOptions)
-      : await client.get<DeviceListResponse>(path)
+    const getList = (path: string) =>
+      httpOptions
+        ? client.get<DeviceListResponse>(path, httpOptions)
+        : client.get<DeviceListResponse>(path)
+    const firstBatch = candidateDeletedIds.slice(0, DELETED_DEVICE_ID_QUERY_BATCH_SIZE)
+    const firstPath =
+      firstBatch.length > 0
+        ? `/devices?deleted_device_ids=${encodeURIComponent(firstBatch.join(','))}`
+        : '/devices'
+    const response = await getList(firstPath)
+    let deletedDeviceIds = response.deleted_device_ids
+    if (candidateDeletedIds.length > DELETED_DEVICE_ID_QUERY_BATCH_SIZE) {
+      const mergedDeletedIds = new Set<string>(deletedDeviceIds ?? [])
+      for (
+        let offset = DELETED_DEVICE_ID_QUERY_BATCH_SIZE;
+        offset < candidateDeletedIds.length;
+        offset += DELETED_DEVICE_ID_QUERY_BATCH_SIZE
+      ) {
+        const batch = candidateDeletedIds.slice(offset, offset + DELETED_DEVICE_ID_QUERY_BATCH_SIZE)
+        const extraResponse = await getList(
+          `/devices?deleted_device_ids=${encodeURIComponent(batch.join(','))}`
+        )
+        for (const id of extraResponse.deleted_device_ids ?? []) {
+          mergedDeletedIds.add(id)
+        }
+      }
+      deletedDeviceIds = [...mergedDeletedIds]
+    }
     const devices = filterClaudeCodeDevices(response.items).map(device =>
       device.device_type === 'app' &&
       isRemoteTaskAccessEnabled(device) &&
@@ -104,7 +140,7 @@ export function createDeviceApi(client: HttpClient) {
         ? { ...device, device_id: device.execution_target_id }
         : device
     )
-    return attachDeletedDeviceIds(devices, response.deleted_device_ids)
+    return attachDeletedDeviceIds(devices, deletedDeviceIds)
   }
 
   return {
