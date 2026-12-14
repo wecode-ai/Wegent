@@ -1072,6 +1072,7 @@
     "workspace_file_local_comment": "本地评论",
     "workspace_file_comment_placeholder": "请输入评论",
     "workspace_file_load_failed": "加载文件失败",
+    "workspace_html_read_failed": "无法完整读取 HTML，请刷新重试或在浏览器中打开。",
     "workspace_file_preview_failed": "无法读取文件，请确认文件仍然存在且你有读取权限。",
     "diagram_copy_image": "复制图片",
     "diagram_image_copied": "图片已复制",

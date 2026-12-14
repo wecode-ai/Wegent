@@ -177,7 +177,11 @@ export function FileWorkspacePanel({
     selectedFilePath !== null &&
     retainedPreview.path !== selectedFilePath
   const displayedPreview =
-    preview && canEditPreview && !editing ? { ...preview, content: editedContent } : preview
+    previewMode === 'preview' && preview?.htmlContent !== undefined
+      ? { ...preview, content: preview.htmlContent, truncated: false }
+      : preview && canEditPreview && !editing
+        ? { ...preview, content: editedContent }
+        : preview
 
   return (
     <div

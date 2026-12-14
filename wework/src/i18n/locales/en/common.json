@@ -1074,6 +1074,7 @@
     "workspace_file_local_comment": "Local comment",
     "workspace_file_comment_placeholder": "Write a comment",
     "workspace_file_load_failed": "Failed to load files",
+    "workspace_html_read_failed": "Could not read the complete HTML file. Refresh or open it in your browser.",
     "workspace_file_preview_failed": "The file could not be read. Check that it still exists and that you have permission to read it.",
     "diagram_copy_image": "Copy image",
     "diagram_image_copied": "Image copied",
