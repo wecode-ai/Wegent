@@ -17,6 +17,7 @@ import { restartCodexWhenIdle } from './executor-restart-readiness.mjs'
 import {
   CONCURRENT_CASES,
   CONCURRENT_EVIDENCE_FILENAME,
+  CONCURRENT_REQUESTS_PER_CASE,
   CONCURRENT_SCENARIO,
   CONCURRENT_QUESTION_ID,
   concurrentCompletion,
@@ -190,9 +191,12 @@ async function verifyConcurrentCases(control, runtime) {
       )
       let taskId
       if (ordinaryFirst) {
-        // Resolve the active task before starting the timed form. The model has
-        // yielded its MCP cell and is waiting to publish the ordinary question.
-        await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, index * 5 + 3)
+        // Keep the form gated until the native wait has confirmed the live MCP
+        // cell. An open elicitation would block that wait from returning.
+        await control.awaitScenarioRequestCount(
+          CONCURRENT_SCENARIO,
+          index * CONCURRENT_REQUESTS_PER_CASE + 4
+        )
         taskId = await readActiveTaskId(control)
         // The composer shows the newest pending card, so open the MCP form first.
         await writeFile(`${evidencePath}.concurrent_${action}.ready`, 'ready')
@@ -286,7 +290,10 @@ async function verifyConcurrentCases(control, runtime) {
         JSON.stringify(transcript)
       )
       releaseMcp()
-      await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, (index + 1) * 5)
+      await control.awaitScenarioRequestCount(
+        CONCURRENT_SCENARIO,
+        (index + 1) * CONCURRENT_REQUESTS_PER_CASE
+      )
       // Assert before allowing the model to finish: turn completion cannot clear waiting for us.
       await assertWaiting(control, runtime, taskId, false)
       await reloadMainWindow(control, 'Reload failed after the last concurrent request settled')
