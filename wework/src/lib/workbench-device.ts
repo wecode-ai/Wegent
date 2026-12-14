@@ -23,6 +23,41 @@ export {
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], ReadonlyMap<string, number | null>>()
+const deletedDeviceIdsByList = new WeakMap<readonly DeviceInfo[], readonly string[]>()
+
+export function attachDeletedDeviceIds<T extends DeviceInfo[]>(
+  devices: T,
+  deletedDeviceIds: readonly string[] | undefined,
+  excludedDevices?: readonly DeviceInfo[]
+): T {
+  if (!deletedDeviceIds || deletedDeviceIds.length === 0) return devices
+  const excluded = new Set<string>()
+  for (const device of devices) {
+    for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+  }
+  if (excludedDevices) {
+    for (const device of excludedDevices) {
+      for (const id of getWorkbenchDeviceIds(device)) excluded.add(id)
+    }
+  }
+  const normalized = new Set<string>()
+  for (const rawId of deletedDeviceIds) {
+    const trimmed = rawId?.trim()
+    if (trimmed && !excluded.has(trimmed)) normalized.add(trimmed)
+  }
+  if (normalized.size === 0) return devices
+  const sorted = [...normalized].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  deletedDeviceIdsByList.set(devices, sorted)
+  return devices
+}
+
+export function readDeletedDeviceIds(devices: readonly DeviceInfo[]): readonly string[] {
+  const fromMap = deletedDeviceIdsByList.get(devices)
+  if (fromMap) return fromMap
+  const inline = (devices as { deletedDeviceIds?: readonly string[] }).deletedDeviceIds
+  if (!Array.isArray(inline) || inline.length === 0) return []
+  return inline
+}
 
 export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   const existing = deviceAliasIndexes.get(devices)

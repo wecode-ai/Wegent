@@ -382,3 +382,111 @@ fn connection_event_protocol_projection_is_explicit_and_preserves_denials() {
     .unwrap();
     assert!(old.get("connectionEvents").is_none());
 }
+
+#[test]
+fn deleted_remote_device_ids_collect_inactive_remote_aliases_and_exclude_active_or_local() {
+    let active_item = DeviceItem {
+        id: 10,
+        execution_target_id: Some("app-record-10".to_string()),
+        device_id: "active-cloud".to_string(),
+        name: "Active Cloud".to_string(),
+        status: "online".to_string(),
+        is_default: false,
+        last_heartbeat: None,
+        last_seen_at: None,
+        device_type: DeviceType::Cloud,
+        connection_mode: "websocket".to_string(),
+        capabilities: None,
+        slot_used: 0,
+        slot_max: 0,
+        running_tasks: Vec::new(),
+        executor_version: None,
+        latest_version: None,
+        update_available: false,
+        cloud_upgrade_reminder: None,
+        client_ip: None,
+        runtime_transfer_host: None,
+        runtime_instance_id: Some(raw_json(&json!("shared-runtime-id"))),
+        app_device_id: Some(raw_json(&json!("active-app-id"))),
+        socket_device_id: Some("active-socket-id".to_string()),
+        runtime_features: None,
+        cloud_config: None,
+        remote_config: None,
+        bind_shell: "claudecode".to_string(),
+    };
+    let deleted_rows = vec![
+        DeletedDeviceKindRow {
+            id: 21,
+            name: "deleted-cloud-1".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "cloud",
+                    "deviceId": "deleted-cloud-alias",
+                    "runtimeInstanceId": "deleted-cloud-runtime",
+                }
+            }))),
+        },
+        DeletedDeviceKindRow {
+            id: 22,
+            name: "deleted-app-logical".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "app",
+                    "appDeviceId": "deleted-app-device-id",
+                    "runtimeInstanceId": "shared-runtime-id",
+                }
+            }))),
+        },
+        DeletedDeviceKindRow {
+            id: 23,
+            name: "active-cloud".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "remote",
+                    "deviceId": "active-socket-id",
+                }
+            }))),
+        },
+        DeletedDeviceKindRow {
+            id: 24,
+            name: "deleted-local-cli".to_string(),
+            json: brz_mysql::Json(JsonProjection::from(json!({
+                "spec": {
+                    "deviceType": "local",
+                }
+            }))),
+        },
+    ];
+
+    let deleted_ids = collect_deleted_remote_device_ids(&deleted_rows, &[active_item]);
+    assert_eq!(
+        deleted_ids,
+        vec![
+            "app-record-22".to_string(),
+            "deleted-app-device-id".to_string(),
+            "deleted-app-logical".to_string(),
+            "deleted-cloud-1".to_string(),
+            "deleted-cloud-alias".to_string(),
+            "deleted-cloud-runtime".to_string(),
+        ]
+    );
+
+    let default_response = wegent_backend_test_support::serialized(DeviceListResponse {
+        items: Vec::new(),
+        total: 0,
+        deleted_device_ids: None,
+    })
+    .unwrap();
+    assert!(default_response.get("deleted_device_ids").is_none());
+
+    let extended_response = wegent_backend_test_support::serialized(DeviceListResponse {
+        items: Vec::new(),
+        total: 0,
+        deleted_device_ids: Some(vec!["deleted-cloud-1".to_string()]),
+    })
+    .unwrap();
+    assert_eq!(
+        extended_response["deleted_device_ids"],
+        json!(["deleted-cloud-1"])
+    );
+}

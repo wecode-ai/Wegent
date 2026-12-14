@@ -12304,6 +12304,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       {
         deviceId: 'local-device',
         accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
+        incremental: true,
         projects: [
           {
             id: 'remote-project-id',
@@ -12386,6 +12387,7 @@ describe('WorkbenchProvider runtime tasks', () => {
       {
         deviceId: 'local-device',
         accountScope: workbenchCacheScope(JSON.stringify(['/api', 1]), 1),
+        incremental: true,
         projects: [
           {
             id: 'remote-project-id',
@@ -13122,6 +13124,157 @@ describe('WorkbenchProvider runtime tasks', () => {
         projects: [],
         retainedHostIds: [],
         removedHostIds: ['cloud-keep'],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+  })
+
+  test('marks same-device single-project edits incremental and sends removedProjectIds without touching sibling projects', async () => {
+    const localIdentity = {
+      deviceId: 'local-device',
+      runtimeInstanceId: 'local-runtime',
+      provenance: 'local-ipc' as const,
+    }
+    const currentAccountScope = workbenchCacheScope(JSON.stringify(['/api', 1]), 1)
+    const buildSameHostWork = (bLabel: string | null): RuntimeWorkListResponse => {
+      const projects: RuntimeWorkListResponse['projects'] = [
+        {
+          project: {
+            id: 11,
+            key: '/srv/project-a',
+            sidebarStateKey: 'wegent-remote:remote-device:%2Fsrv%2Fproject-a',
+            name: 'Project A',
+            kind: 'remote',
+            source: 'remote_project',
+            stateDeviceId: 'local-device',
+            pinned: true,
+          },
+          deviceWorkspaces: [
+            {
+              id: 110,
+              projectId: 11,
+              deviceId: 'remote-device',
+              remoteHostId: 'remote-device',
+              remoteAccountScope: currentAccountScope,
+              deviceName: 'Remote Device',
+              deviceStatus: 'online',
+              workspacePath: '/srv/project-a',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ]
+      if (bLabel !== null) {
+        projects.push({
+          project: {
+            id: 12,
+            key: '/srv/project-b',
+            sidebarStateKey: 'wegent-remote:remote-device:%2Fsrv%2Fproject-b',
+            name: bLabel,
+            kind: 'remote',
+            source: 'remote_project',
+            stateDeviceId: 'local-device',
+          },
+          deviceWorkspaces: [
+            {
+              id: 120,
+              projectId: 12,
+              deviceId: 'remote-device',
+              remoteHostId: 'remote-device',
+              remoteAccountScope: currentAccountScope,
+              deviceName: 'Remote Device',
+              deviceStatus: 'online',
+              workspacePath: '/srv/project-b',
+              workspaceSource: 'remote',
+              available: true,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        })
+      }
+      return createRuntimeWork({ projects, totalTasks: 0 })
+    }
+
+    let currentWork = buildSameHostWork('Project B')
+    const runtimeWorkApi = createRuntimeWorkApiMock({
+      listRuntimeWork: vi
+        .fn()
+        .mockImplementation(async () => qualifyLocalRuntimeWork(currentWork, localIdentity)),
+    })
+    const services = createRemoteProjectSyncServices(runtimeWorkApi, () => currentWork)
+
+    render(
+      <WorkbenchProvider user={{ id: 1, user_name: 'alice', email: 'a@b.c' }} services={services}>
+        <RuntimeProjectMutationProbe />
+      </WorkbenchProvider>
+    )
+
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(1))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        projects: [
+          expect.objectContaining({
+            id: 'wegent-remote:remote-device:%2Fsrv%2Fproject-a',
+            label: 'Project A',
+          }),
+          expect.objectContaining({
+            id: 'wegent-remote:remote-device:%2Fsrv%2Fproject-b',
+            label: 'Project B',
+          }),
+        ],
+      }),
+      { localSidebarIdentity: localIdentity }
+    )
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects.mock.calls[0]?.[0]).not.toHaveProperty(
+      'incremental'
+    )
+
+    // Modify only Project B on the same device: must send incremental: true with only Project B.
+    currentWork = buildSameHostWork('Project B Edited')
+    await userEvent.click(screen.getByText('refresh runtime projects'))
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(2))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        incremental: true,
+        projects: [
+          {
+            id: 'wegent-remote:remote-device:%2Fsrv%2Fproject-b',
+            hostId: 'remote-device',
+            remotePath: '/srv/project-b',
+            label: 'Project B Edited',
+            projectKey: '/srv/project-b',
+            roots: ['/srv/project-b'],
+            aiSettings: null,
+            defaultProjectSpace: null,
+            accountScope: currentAccountScope,
+          },
+        ],
+      },
+      { localSidebarIdentity: localIdentity }
+    )
+
+    // Remove Project B while Project A stays on the same device: must send incremental: true + removedProjectIds.
+    currentWork = buildSameHostWork(null)
+    await userEvent.click(screen.getByText('refresh runtime projects'))
+    await waitFor(() => expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenCalledTimes(3))
+    expect(runtimeWorkApi.syncRuntimeRemoteProjects).toHaveBeenLastCalledWith(
+      {
+        deviceId: 'local-device',
+        accountScope: currentAccountScope,
+        incremental: true,
+        projects: [],
+        removedProjectIds: ['wegent-remote:remote-device:%2Fsrv%2Fproject-b'],
       },
       { localSidebarIdentity: localIdentity }
     )

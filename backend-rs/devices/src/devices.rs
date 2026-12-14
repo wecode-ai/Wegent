@@ -109,6 +109,29 @@ const KINDS_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_u
      WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
      AND kinds.namespace = 'default' AND kinds.is_active = true";
 
+const DELETED_KINDS_QUERY: &str = "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, \
+     kinds.json AS kinds_json FROM kinds \
+     WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
+     AND kinds.namespace = 'default' AND kinds.is_active = false \
+     AND JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.deviceType')) IN ('cloud', 'remote', 'app') \
+     ORDER BY kinds.updated_at DESC LIMIT 512";
+
+#[derive(Debug, brz_mysql::FromMysqlRow)]
+struct DeletedDeviceKindRow {
+    #[mysql(rename = "kinds_id")]
+    id: i64,
+    #[mysql(rename = "kinds_name")]
+    name: String,
+    #[mysql(rename = "kinds_json")]
+    json: brz_mysql::Json<JsonProjection<DeviceDocumentInput>>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct DevicesQuery {
+    #[serde(default)]
+    include_deleted_ids: bool,
+}
+
 /// Source `record_route_id`: App devices use `app-record-<id>` as the transport
 /// identity (Redis key, execution_target_id, socket_device_id); all other device
 /// types use the Kind `name` (the logical device_id).
@@ -159,6 +182,8 @@ pub struct DeviceItem {
 struct DeviceListResponse {
     items: Vec<ManagedDeviceItem>,
     total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deleted_device_ids: Option<Vec<String>>,
 }
 
 #[derive(serde::Serialize)]
@@ -849,6 +874,76 @@ impl DeviceItem {
     }
 }
 
+fn raw_json_string(value: Option<&RawJson>) -> Option<String> {
+    let serialized = serde_json::to_value(value?).ok()?;
+    let trimmed = serialized.as_str()?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn opaque_json_string(value: Option<&OpaqueJson>) -> Option<String> {
+    let projected = value?.project::<String>()?;
+    let trimmed = projected.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn collect_deleted_remote_device_ids(
+    deleted_rows: &[DeletedDeviceKindRow],
+    active_items: &[DeviceItem],
+) -> Vec<String> {
+    let mut active_aliases = std::collections::HashSet::<String>::new();
+    let mut record_active = |candidate: Option<&str>| {
+        if let Some(trimmed) = candidate.map(str::trim).filter(|value| !value.is_empty()) {
+            active_aliases.insert(trimmed.to_owned());
+        }
+    };
+    for item in active_items {
+        record_active(Some(&item.device_id));
+        record_active(item.execution_target_id.as_deref());
+        record_active(item.socket_device_id.as_deref());
+        let app_id = raw_json_string(item.app_device_id.as_ref());
+        record_active(app_id.as_deref());
+        let runtime_id = raw_json_string(item.runtime_instance_id.as_ref());
+        record_active(runtime_id.as_deref());
+    }
+
+    let mut deleted_ids = std::collections::BTreeSet::<String>::new();
+    let mut record_deleted = |candidate: Option<&str>| {
+        if let Some(trimmed) = candidate
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && !active_aliases.contains(*value))
+        {
+            deleted_ids.insert(trimmed.to_owned());
+        }
+    };
+    for row in deleted_rows {
+        let spec = row
+            .json
+            .0
+            .value
+            .as_ref()
+            .and_then(|document| document.spec.clone())
+            .unwrap_or_default();
+        let device_type = DeviceType::from_spec(&spec);
+        if !matches!(
+            device_type,
+            DeviceType::Cloud | DeviceType::Remote | DeviceType::App
+        ) {
+            continue;
+        }
+        record_deleted(Some(&row.name));
+        record_deleted(spec.device_id.as_deref());
+        let app_id = opaque_json_string(spec.app_device_id.as_ref());
+        record_deleted(app_id.as_deref());
+        let runtime_id = opaque_json_string(spec.runtime_instance_id.as_ref());
+        record_deleted(runtime_id.as_deref());
+        if device_type == DeviceType::App {
+            let route_id = format!("app-record-{}", row.id);
+            record_deleted(Some(&route_id));
+        }
+    }
+    deleted_ids.into_iter().collect()
+}
+
 /// GET /api/devices: the devices free function, injecting the process-lifetime
 /// application state.
 #[brz_http_server::get("/api/devices")]
@@ -856,23 +951,47 @@ async fn get_all_devices(
     #[inject(state)] state: &DevicesState,
     #[header("x-request-id")] request_id: Option<String>,
     #[auth] user: RuntimeAccount,
+    query: brz_http_server::Query<DevicesQuery>,
 ) -> Result<DeviceListResponse, FastApiError> {
     let items = list_all_devices(state, user.id, request_id.as_deref()).await?;
-    let references: Vec<DeviceWorkspaceReference> = if items.is_empty() {
-        Vec::new()
-    } else {
-        state.mysql.fetch_all(
-            "SELECT DISTINCT device.id AS device_id, membership.entity_id AS workspace_id \
-             FROM resource_members membership JOIN kinds device ON device.id = membership.resource_id \
-             WHERE device.user_id = ? AND device.kind = 'Device' AND device.namespace = 'default' \
-             AND device.is_active = true AND membership.resource_type = 'Device' \
-             AND membership.entity_type = 'workspace' AND membership.status = 'approved'",
-            (user.id,),
-        ).await.map_err(|error| {
-            tracing::error!(%error, "device workspace reference lookup failed");
-            internal_error()
-        })?
+    let deleted_future = async {
+        if !query.include_deleted_ids {
+            return Ok(None);
+        }
+        let deleted_rows: Vec<DeletedDeviceKindRow> = state
+            .mysql
+            .fetch_all(DELETED_KINDS_QUERY, (user.id,))
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "deleted device kinds lookup failed");
+                internal_error()
+            })?;
+        Ok::<Option<Vec<String>>, FastApiError>(Some(collect_deleted_remote_device_ids(
+            &deleted_rows,
+            &items,
+        )))
     };
+    let references_future = async {
+        if items.is_empty() {
+            return Ok::<Vec<DeviceWorkspaceReference>, FastApiError>(Vec::new());
+        }
+        state
+            .mysql
+            .fetch_all(
+                "SELECT DISTINCT device.id AS device_id, membership.entity_id AS workspace_id \
+                 FROM resource_members membership JOIN kinds device ON device.id = membership.resource_id \
+                 WHERE device.user_id = ? AND device.kind = 'Device' AND device.namespace = 'default' \
+                 AND device.is_active = true AND membership.resource_type = 'Device' \
+                 AND membership.entity_type = 'workspace' AND membership.status = 'approved'",
+                (user.id,),
+            )
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "device workspace reference lookup failed");
+                internal_error()
+            })
+    };
+    let (deleted_device_ids, references) = tokio::try_join!(deleted_future, references_future)?;
     let mut workspaces = std::collections::HashMap::<i64, Vec<String>>::new();
     for reference in references {
         workspaces
@@ -889,6 +1008,7 @@ async fn get_all_devices(
                 device,
             })
             .collect(),
+        deleted_device_ids,
     })
 }
 

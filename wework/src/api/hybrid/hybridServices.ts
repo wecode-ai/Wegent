@@ -23,9 +23,11 @@ import {
   type ProjectDevicePluginApi,
 } from '@/providers'
 import {
+  attachDeletedDeviceIds,
   createWorkbenchDeviceResolver,
   getWorkbenchDeviceIds,
   mergeDeviceLists,
+  readDeletedDeviceIds,
   workbenchDevicesShareRuntimeIdentity,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
@@ -781,8 +783,8 @@ export function createHybridWorkbenchServices(
     const [local, cloud] = await Promise.allSettled([
       rememberedLocalDevices.length === 0 ? listLocalDevices(signal) : rememberedLocalDevices,
       signal
-        ? cloudServices.deviceApi.listDevices({ signal })
-        : cloudServices.deviceApi.listDevices(),
+        ? cloudServices.deviceApi.listDevices({ signal, includeDeletedIds: true })
+        : cloudServices.deviceApi.listDevices({ includeDeletedIds: true }),
     ])
     signal?.throwIfAborted()
     if (cloud.status === 'rejected') throw cloud.reason
@@ -801,7 +803,11 @@ export function createHybridWorkbenchServices(
     )
     const appDeviceRegistrations = discoveredDevices.filter(isAppDeviceRegistration)
     rememberCloudDevices(devices, appDeviceRegistrations, revision)
-    return devices
+    return attachDeletedDeviceIds(
+      devices,
+      readDeletedDeviceIds(discoveredDevices),
+      rememberedLocalDevices
+    )
   }
   const listCloudDevices = (signal?: AbortSignal): Promise<DeviceInfo[]> => {
     if (signal) {
@@ -2305,8 +2311,14 @@ export function createHybridWorkbenchServices(
     readProjectRuntimeTaskSnapshot: cloudServices.readProjectRuntimeTaskSnapshot,
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
-      listDevices: async requestOptions =>
-        mergeKnownDevices(rememberedLocalDevices, await listCloudDevices(requestOptions?.signal)),
+      listDevices: async requestOptions => {
+        const cloudDevices = await listCloudDevices(requestOptions?.signal)
+        return attachDeletedDeviceIds(
+          mergeKnownDevices(rememberedLocalDevices, cloudDevices),
+          readDeletedDeviceIds(cloudDevices),
+          rememberedLocalDevices
+        )
+      },
       listRuntimeWork: requestOptions => listCloudRuntimeWork(requestOptions?.signal),
     },
     getLocalRuntimeSidebarIdentity,

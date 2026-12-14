@@ -924,7 +924,8 @@ async function verifyCloudCheckpoint({
       cloudEnvironment,
       executorHome,
       cloudEnvironment.remoteExecutorEnv.WEGENT_EXECUTOR_HOME,
-      restartDesktopApp
+      restartDesktopApp,
+      electronUserDataDirectory
     )
     return
   }

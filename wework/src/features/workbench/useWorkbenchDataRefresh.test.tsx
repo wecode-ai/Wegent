@@ -10,7 +10,7 @@ import { createWorkbenchSessionState } from './workbenchSessionState'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { readCachedDeviceList } from './workbenchCloudStatus'
 import { qualifyLocalRuntimeWork } from '@/lib/local-runtime-sidebar-identity'
-import { AmbiguousExecutorIdentityError } from '@/lib/workbench-device'
+import { AmbiguousExecutorIdentityError, attachDeletedDeviceIds } from '@/lib/workbench-device'
 import { runtimeProjectUiId, standaloneRuntimeProjectKey } from '@/lib/runtime-project'
 import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import * as refreshHelpers from './workbenchDataRefreshHelpers'
@@ -1744,9 +1744,41 @@ describe('useWorkbenchDataRefresh', () => {
     })
   })
 
-  test('does not mark a newly registered device deleted from a stale snapshot and scopes legacy unscoped pruning', async () => {
+  test('prunes deleted hosts despite stale cloud cache, honors authoritative deletedDeviceIds for unscoped legacy mirrors, and preserves unscoped mirrors across cache-less account switches', async () => {
     window.localStorage.clear()
+    window.sessionStorage.clear()
     const scope = workbenchCacheScope('', LOCAL_USER.id)
+    // Seed stale cached remote runtime work for cloud-cached-deleted BEFORE bootstrap:
+    // stale cache must not prevent initial deletion confirmation.
+    writeCachedRemoteRuntimeWork(scope, {
+      projects: [
+        {
+          project: {
+            key: '/repo/cached-deleted',
+            name: 'Stale Cached Deleted Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-cached-deleted',
+              remoteHostId: 'cloud-cached-deleted',
+              remoteAccountScope: scope,
+              deviceName: 'Cached Deleted Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/cached-deleted',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    })
     const localDevice: DeviceInfo = {
       id: 1,
       device_id: 'local-device',
@@ -1790,6 +1822,29 @@ describe('useWorkbenchDataRefresh', () => {
         },
         {
           project: {
+            key: '/repo/cached-deleted',
+            name: 'Stale Cached Deleted Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'cloud-cached-deleted',
+              remoteHostId: 'cloud-cached-deleted',
+              remoteAccountScope: scope,
+              deviceName: 'Cached Deleted Cloud',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/cached-deleted',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+        {
+          project: {
             key: '/repo/legacy',
             name: 'Legacy Unscoped Remote',
             kind: 'remote',
@@ -1820,7 +1875,11 @@ describe('useWorkbenchDataRefresh', () => {
       listDevices: vi
         .fn()
         .mockImplementation(() =>
-          pendingDevices ? pendingDevices.promise : Promise.resolve([existingCloudDevice])
+          pendingDevices
+            ? pendingDevices.promise
+            : Promise.resolve(
+                attachDeletedDeviceIds([existingCloudDevice], ['legacy-deleted-host'])
+              )
         ),
       listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
     }
@@ -1829,19 +1888,25 @@ describe('useWorkbenchDataRefresh', () => {
       vi.fn().mockResolvedValue([localDevice]),
       { cloudBackgroundApi } as WorkbenchServices
     )
-    // Single-account machine: pre-upgrade unscoped legacy mirror without device cache IS pruned.
+    // Authoritative deletedDeviceIds prunes owned legacy unscoped mirror AND stale cloud cache
+    // does not block initial deletion confirmation of cloud-cached-deleted.
     await waitFor(() =>
       expect(hook.result.current.getRemoteHostRetention()).toEqual({
         accountScope: scope,
         retainedHostIds: ['cloud-existing'],
-        removedHostIds: ['legacy-deleted-host'],
+        removedHostIds: ['cloud-cached-deleted', 'legacy-deleted-host'],
       })
     )
+    expect(
+      readCachedRemoteRuntimeWork(scope).projects.map(project => project.project.key)
+    ).not.toContain('/repo/cached-deleted')
 
-    // Remove legacy project from local work and simulate a stale device fetch racing with a newly registered device.
+    // Remove pruned projects from local work and simulate a stale device fetch racing with a newly registered device.
     localWork = {
       ...localWork,
-      projects: localWork.projects.filter(item => item.project.key !== '/repo/legacy'),
+      projects: localWork.projects.filter(
+        item => item.project.key !== '/repo/legacy' && item.project.key !== '/repo/cached-deleted'
+      ),
     }
     await act(async () => {
       await hook.result.current.refreshWorkLists({ refreshDevices: false, syncCloud: false })
@@ -1895,12 +1960,11 @@ describe('useWorkbenchDataRefresh', () => {
     expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
     hook.unmount()
 
-    // Multi-account machine: another account scope already exists, so unscoped legacy mirrors must NOT be pruned.
-    const otherScope = workbenchCacheScope('', LOCAL_USER.id + 99)
-    window.localStorage.setItem(
-      'wework.workbench.knownCloudAccountScopes.v1',
-      JSON.stringify([otherScope])
-    )
+    // Cache-less cross-account switch: clear ALL localStorage and sessionStorage, then log into
+    // another account whose authoritative deletedDeviceIds does not include other-legacy-host.
+    // The unscoped legacy mirror belonging to the previous account must NOT be marked for pruning.
+    window.localStorage.clear()
+    window.sessionStorage.clear()
     const multiAccountWork: RuntimeWorkListResponse = {
       projects: [
         {
@@ -1935,7 +1999,9 @@ describe('useWorkbenchDataRefresh', () => {
       {
         cloudBackgroundApi: {
           listTeams: vi.fn().mockResolvedValue([]),
-          listDevices: vi.fn().mockResolvedValue([]),
+          listDevices: vi
+            .fn()
+            .mockImplementation(async () => attachDeletedDeviceIds([], ['unrelated-deleted-host'])),
           listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
         },
       } as WorkbenchServices
@@ -1943,6 +2009,7 @@ describe('useWorkbenchDataRefresh', () => {
     await waitFor(() =>
       expect(multiHook.result.current.cloudWorkStatus.deviceInventory).toBe('empty')
     )
+    expect(multiHook.result.current.state.runtimeWork?.projects).toEqual([])
     expect(multiHook.result.current.getRemoteHostRetention()).toBeUndefined()
     multiHook.unmount()
   })

@@ -11,8 +11,8 @@ use super::{
     reorder_codex_global_project_thread, reorder_codex_global_projects,
     set_codex_global_project_appearance, set_codex_global_project_pinned,
     set_codex_global_thread_pinned, sidebar_mutation_response, string_field,
-    sync_codex_global_remote_projects, workspace_path, CodexGlobalRemoteProject, RuntimeTaskLink,
-    RuntimeWorkRpcHandler,
+    sync_codex_global_remote_projects, workspace_path, CodexGlobalRemoteProject,
+    RemoteProjectsSyncOptions, RuntimeTaskLink, RuntimeWorkRpcHandler,
 };
 
 pub(super) fn apply_sidebar_task_pin(
@@ -172,11 +172,32 @@ impl RuntimeWorkRpcHandler {
             .map(|value| parse_host_id_list(value, "removedHostIds"))
             .transpose()?
             .unwrap_or_default();
+        let incremental = payload
+            .get("incremental")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                value
+                    .as_bool()
+                    .ok_or_else(|| AppIpcError::new("bad_request", "incremental must be a boolean"))
+            })
+            .transpose()?
+            .unwrap_or(false);
+        let removed_project_ids = payload
+            .get("removedProjectIds")
+            .or_else(|| payload.get("removed_project_ids"))
+            .filter(|value| !value.is_null())
+            .map(|value| parse_host_id_list(value, "removedProjectIds"))
+            .transpose()?
+            .unwrap_or_default();
         sync_codex_global_remote_projects(
             &projects,
-            account_scope.as_deref(),
-            retained_host_ids.as_deref(),
-            &removed_host_ids,
+            RemoteProjectsSyncOptions {
+                account_scope: account_scope.as_deref(),
+                retained_host_ids: retained_host_ids.as_deref(),
+                removed_host_ids: &removed_host_ids,
+                incremental,
+                removed_project_ids: &removed_project_ids,
+            },
         )
         .map_err(|error| AppIpcError::new("codex_global_state_error", error))?;
         Ok(sidebar_mutation_response(&self.device_id))

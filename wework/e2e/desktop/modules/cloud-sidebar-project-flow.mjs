@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises'
 import { basename } from 'node:path'
 import {
   assert,
@@ -292,19 +293,26 @@ export async function verifyDeletedCloudDeviceProjectPruning(
   cloud,
   executorHome,
   homePath,
-  restartDesktopApp
+  restartDesktopApp,
+  electronUserDataDirectory
 ) {
   assert.equal(new URL(cloud.backendUrl).hostname, '127.0.0.1')
   const samePathLocalName = 'Same Path Local Workspace'
   const offlineProjectName = 'offline-kept-remote-project'
   const deletedProjectName = 'Cloud edited project'
+  const siblingUpdatedName = 'Cloud sibling incremental'
   const legacyProjectName = 'Legacy Pre-Upgrade Project'
   const legacyHostId = 'legacy-deleted-cloud-host'
   const legacyMirrorId = `wegent-remote:${legacyHostId}:%2Fsrv%2Flegacy-pre-upgrade`
+  const adminUnscopedLegacyName = 'Admin Unscoped Legacy Project'
+  const adminUnscopedLegacyHostId = 'admin-unscoped-legacy-host'
+  const adminUnscopedLegacyMirrorId = `wegent-remote:${adminUnscopedLegacyHostId}:%2Fsrv%2Fadmin-unscoped-legacy`
+  const cacheClearedProbeKey = 'wework.e2e.preSwitchCacheProbe'
   const user = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
     headers: { Authorization: `Bearer ${cloud.authToken}` },
   })
   const deletedDeviceIdentity = [user.id, 'default', CLOUD_DEVICE_ID]
+  const legacyDeletedDeviceIdentity = [user.id, 'default', legacyHostId]
   const rows = await cloud.queryDatabase(
     "SELECT id FROM kinds WHERE user_id=%s AND kind='Device' AND namespace=%s AND name=%s AND is_active=1",
     deletedDeviceIdentity
@@ -367,6 +375,9 @@ export async function verifyDeletedCloudDeviceProjectPruning(
         const remoteProjects = state?.['remote-projects'] ?? []
         const cloudMirrors = remoteProjects.filter(project => project.hostId === CLOUD_DEVICE_ID)
         const editedCloudMirror = cloudMirrors.find(project => project.label === deletedProjectName)
+        const siblingCloudMirror = cloudMirrors.find(
+          project => project.id !== editedCloudMirror?.id
+        )
         const offlineMirrors = remoteProjects.filter(
           project =>
             project.hostId === REMOTE_DOCKER_DEVICE_ID &&
@@ -383,9 +394,10 @@ export async function verifyDeletedCloudDeviceProjectPruning(
         )
         const isSelected = state?.['selected-remote-host-id'] === CLOUD_DEVICE_ID
         if (
-          cloudMirrors.length > 0 &&
+          cloudMirrors.length >= 2 &&
           cloudMirrors.every(project => Boolean(project.accountScope)) &&
           editedCloudMirror &&
+          siblingCloudMirror &&
           isPinned &&
           isActive &&
           isSelected &&
@@ -396,8 +408,10 @@ export async function verifyDeletedCloudDeviceProjectPruning(
           return {
             ok: true,
             value: {
+              deletedProjectId,
               cloudMirrors,
               editedCloudMirror,
+              siblingCloudMirror,
               offlineMirrors,
               localProject,
             },
@@ -412,7 +426,114 @@ export async function verifyDeletedCloudDeviceProjectPruning(
       'Expected scoped cloud mirrors with established pin/active/selected state, offline mirror, and same-path local workspace'
     )
   })
-  const deletedMirrorIds = new Set(initialState.cloudMirrors.map(project => project.id))
+  await runTimedStage('same-device-incremental-sync', async () => {
+    const siblingUiProject = await waitForE2ECondition(
+      async () => {
+        const snapshot = await readWorkbenchDebugSnapshot(control)
+        const projects = snapshot.workbench?.runtimeWork?.projects ?? []
+        const match = projects.find(
+          item =>
+            String(item.project?.id) !== String(initialState.deletedProjectId) &&
+            (item.project?.sidebarStateKey === initialState.siblingCloudMirror.id ||
+              (item.deviceWorkspaces ?? []).some(
+                ws =>
+                  (ws.remoteHostId === CLOUD_DEVICE_ID || ws.deviceId === CLOUD_DEVICE_ID) &&
+                  ws.workspacePath === initialState.siblingCloudMirror.remotePath
+              ))
+        )
+        return match
+          ? { ok: true, value: match }
+          : { ok: false, detail: `projects=${projects.length}` }
+      },
+      DEFAULT_STEP_TIMEOUT_MS,
+      'Could not resolve sibling project on the same cloud device'
+    )
+    const siblingId = String(siblingUiProject.project.id)
+    await control.command('hover', `[data-testid="project-row-${siblingId}"]`)
+    await control.command('click', `[data-testid="project-menu-${siblingId}"]`)
+    await control.command(
+      'waitFor',
+      `[data-testid="project-menu-${siblingId}"][aria-expanded="true"]`,
+      {
+        stableMs: COMPOSER_READY_STABILITY_MS,
+      }
+    )
+    await control.command(
+      'clickWhenEnabled',
+      `[data-testid="edit-project-${siblingId}"], [data-testid="rename-project-${siblingId}"]`
+    )
+    await control.command(
+      'waitFor',
+      '[data-testid="local-project-edit-dialog"], [data-testid="rename-project-input"]',
+      { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    )
+    const snapshot = JSON.parse(await control.command('snapshot', 'body'))
+    if (snapshot.testIds.includes('local-project-edit-dialog')) {
+      await control.command('fill', '[data-testid="local-project-name-input"]', {
+        value: siblingUpdatedName,
+      })
+      await control.command('clickWhenEnabled', '[data-testid="save-local-project-button"]')
+      await control.command('waitFor', '[data-testid="local-project-edit-dialog"]', {
+        visible: false,
+      })
+    } else {
+      await control.command('waitFor', '[data-testid="rename-project-input"]')
+      await control.command('fill', '[data-testid="rename-project-input"]', {
+        value: siblingUpdatedName,
+      })
+      await control.command('clickWhenEnabled', '[data-testid="confirm-rename-project-button"]')
+      await control.command('waitFor', '[data-testid="rename-project-input"]', {
+        visible: false,
+      })
+    }
+
+    await waitForE2ECondition(
+      async () => {
+        const state = await readProjectState(executorHome)
+        const remoteProjects = state['remote-projects'] ?? []
+        const preservedPrimary = remoteProjects.find(
+          project => project.id === initialState.editedCloudMirror.id
+        )
+        const updatedSibling = remoteProjects.find(
+          project =>
+            project.hostId === CLOUD_DEVICE_ID &&
+            project.id !== initialState.editedCloudMirror.id &&
+            project.label === siblingUpdatedName
+        )
+        const primaryStillPinned = (state['pinned-project-ids'] ?? []).includes(
+          initialState.editedCloudMirror.id
+        )
+        const primaryStillOrdered = (state['project-order'] ?? []).includes(
+          initialState.editedCloudMirror.id
+        )
+        const { pinnedText, combinedText } = await readSidebarProjectsText(control)
+        const primaryVisibleInPinned = hasText(pinnedText, deletedProjectName)
+        const siblingVisible = hasText(combinedText, siblingUpdatedName)
+        if (
+          preservedPrimary &&
+          updatedSibling &&
+          primaryStillPinned &&
+          primaryStillOrdered &&
+          primaryVisibleInPinned &&
+          siblingVisible
+        ) {
+          return { ok: true, value: state }
+        }
+        return {
+          ok: false,
+          detail: `preservedPrimary=${Boolean(preservedPrimary)} updatedSibling=${Boolean(updatedSibling)} primaryStillPinned=${primaryStillPinned} primaryStillOrdered=${primaryStillOrdered} primaryVisibleInPinned=${primaryVisibleInPinned} siblingVisible=${siblingVisible}`,
+        }
+      },
+      DEFAULT_STEP_TIMEOUT_MS,
+      'Incremental update of a sibling project on the same cloud device corrupted the pinned sibling mirror'
+    )
+  })
+  const postIncrementalState = await readProjectState(executorHome)
+  const deletedMirrorIds = new Set(
+    (postIncrementalState['remote-projects'] ?? [])
+      .filter(project => project.hostId === CLOUD_DEVICE_ID)
+      .map(project => project.id)
+  )
   const offlineMirrorIds = initialState.offlineMirrors.map(project => project.id)
   const offlineAccountScope = initialState.offlineMirrors[0].accountScope
 
@@ -448,8 +569,27 @@ export async function verifyDeletedCloudDeviceProjectPruning(
       beforeSpawn: async () => {
         let gatewayStopped = false
         let cloudDeviceDeactivated = false
+        let legacyDeletedRowInserted = false
         try {
           await runTimedStage('device-discovery-failure', async () => {
+            // Seed a real soft-deleted Device record for the pre-upgrade legacy host owned by user.id.
+            await cloud.executeDatabase(
+              "INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at) VALUES (%s, 'Device', %s, %s, %s, 0, NOW(), NOW())",
+              [
+                user.id,
+                legacyHostId,
+                'default',
+                JSON.stringify({
+                  spec: {
+                    deviceType: 'cloud',
+                    displayName: 'Legacy Deleted Cloud',
+                    bindShell: 'claudecode',
+                  },
+                }),
+              ]
+            )
+            legacyDeletedRowInserted = true
+
             // Stop only the fast Rust HTTP gateway (~2s restart vs ~35s Python/Celery restart).
             await cloud.stopRustGateway()
             gatewayStopped = true
@@ -478,6 +618,11 @@ export async function verifyDeletedCloudDeviceProjectPruning(
                   legacyMirrorId,
                   ...(state['pinned-project-ids'] ?? []).filter(id => id !== legacyMirrorId),
                 ]
+                state['thread-project-assignments'] = {
+                  ...(state['thread-project-assignments'] ?? {}),
+                  'e2e-deleted-cloud-thread': { projectId: initialState.editedCloudMirror.id },
+                  'e2e-deleted-legacy-thread': { projectId: legacyMirrorId },
+                }
                 await writeFile(statePath, JSON.stringify(state, null, 2))
               },
             })
@@ -612,6 +757,11 @@ export async function verifyDeletedCloudDeviceProjectPruning(
                 )
                 const activeDeleted = deletedMirrorIds.has(state['active-remote-project-id'])
                 const selectedDeleted = state['selected-remote-host-id'] === CLOUD_DEVICE_ID
+                const assignments = state['thread-project-assignments'] ?? {}
+                const deletedThreadRemains = Boolean(
+                  assignments['e2e-deleted-cloud-thread'] ||
+                  assignments['e2e-deleted-legacy-thread']
+                )
                 const offlineKept = offlineMirrorIds.every(id =>
                   remoteProjects.some(
                     project => project.id === id && project.accountScope === offlineAccountScope
@@ -629,6 +779,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
                   !deletedPinRemains &&
                   !activeDeleted &&
                   !selectedDeleted &&
+                  !deletedThreadRemains &&
                   offlineKept &&
                   localKept
                 ) {
@@ -636,7 +787,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
                 }
                 return {
                   ok: false,
-                  detail: `deletedRemains=${deletedRemains} orderRemains=${deletedOrderRemains} pinRemains=${deletedPinRemains} activeDeleted=${activeDeleted} selectedDeleted=${selectedDeleted} offlineKept=${offlineKept} localKept=${localKept}`,
+                  detail: `deletedRemains=${deletedRemains} orderRemains=${deletedOrderRemains} pinRemains=${deletedPinRemains} activeDeleted=${activeDeleted} selectedDeleted=${selectedDeleted} deletedThreadRemains=${deletedThreadRemains} offlineKept=${offlineKept} localKept=${localKept}`,
                 }
               },
               DEFAULT_STEP_TIMEOUT_MS,
@@ -664,8 +815,59 @@ export async function verifyDeletedCloudDeviceProjectPruning(
           })
 
           await runTimedStage('account-switch-isolation', async () => {
+            await control.command('setLocalStorageItem', 'body', {
+              value: JSON.stringify({ key: cacheClearedProbeKey, value: 'present' }),
+            })
             await restartDesktopApp({
               appEnvironmentOverrides: { WEWORK_E2E_CLOUD_TOKEN: otherLogin.access_token },
+              afterStop: async () => {
+                // Wipe all persisted renderer localStorage and sessionStorage caches before first login
+                // as otherUser, and seed an unscoped legacy mirror belonging to the previous account.
+                assert.ok(
+                  electronUserDataDirectory,
+                  'Expected electronUserDataDirectory to clear renderer storage before account switch'
+                )
+                for (const entry of [
+                  'renderer-local-storage.json',
+                  'renderer-local-storage-origins.json',
+                  'Local Storage',
+                  'Session Storage',
+                ]) {
+                  await rm(join(electronUserDataDirectory, entry), {
+                    recursive: true,
+                    force: true,
+                  })
+                }
+                const statePath = join(executorHome, 'runtime-work', 'project-state.json')
+                const state = JSON.parse(await readFile(statePath, 'utf8'))
+                state['remote-projects'] = [
+                  ...(state['remote-projects'] ?? []),
+                  {
+                    id: adminUnscopedLegacyMirrorId,
+                    hostId: adminUnscopedLegacyHostId,
+                    remotePath: '/srv/admin-unscoped-legacy',
+                    label: adminUnscopedLegacyName,
+                    roots: ['/srv/admin-unscoped-legacy'],
+                  },
+                ]
+                state['project-order'] = [
+                  adminUnscopedLegacyMirrorId,
+                  ...(state['project-order'] ?? []).filter(
+                    id => id !== adminUnscopedLegacyMirrorId
+                  ),
+                ]
+                state['pinned-project-ids'] = [
+                  adminUnscopedLegacyMirrorId,
+                  ...(state['pinned-project-ids'] ?? []).filter(
+                    id => id !== adminUnscopedLegacyMirrorId
+                  ),
+                ]
+                state['thread-project-assignments'] = {
+                  ...(state['thread-project-assignments'] ?? {}),
+                  'e2e-admin-legacy-thread': { projectId: adminUnscopedLegacyMirrorId },
+                }
+                await writeFile(statePath, JSON.stringify(state, null, 2))
+              },
             })
             await waitForE2ECondition(
               async () => {
@@ -679,6 +881,13 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               },
               WORKBENCH_READY_TIMEOUT_MS,
               'Switched account did not load in wework.cloudConnection'
+            )
+            assert.equal(
+              await control.command('getLocalStorageItem', 'body', {
+                value: cacheClearedProbeKey,
+              }),
+              '',
+              'Renderer localStorage cache was not cleared before cross-account switch'
             )
             await control.command('navigate', 'body', { value: '/' })
             await waitForE2ECondition(
@@ -702,6 +911,11 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               hasText(otherSidebarText, offlineProjectName),
               false,
               'Previous account remote project leaked into the switched account sidebar'
+            )
+            assert.equal(
+              hasText(otherSidebarText, adminUnscopedLegacyName),
+              false,
+              'Previous account unscoped legacy project leaked into the switched account sidebar'
             )
             assert.equal(
               hasText(otherSidebarText, legacyProjectName),
@@ -730,6 +944,29 @@ export async function verifyDeletedCloudDeviceProjectPruning(
                 'Switching accounts overwrote the previous account ownership scope'
               )
             }
+            const preservedUnscopedLegacy = (stateAfterSwitch['remote-projects'] ?? []).find(
+              project => project.id === adminUnscopedLegacyMirrorId
+            )
+            assert.ok(
+              preservedUnscopedLegacy,
+              'Cache-less cross-account switch pruned an unscoped legacy mirror belonging to another account'
+            )
+            assert.equal(
+              preservedUnscopedLegacy.accountScope,
+              undefined,
+              'Cache-less cross-account switch adopted another account unscoped legacy mirror'
+            )
+            assert.equal(
+              (stateAfterSwitch['pinned-project-ids'] ?? []).includes(adminUnscopedLegacyMirrorId),
+              true,
+              'Cache-less cross-account switch removed pin state of another account unscoped legacy mirror'
+            )
+            assert.equal(
+              stateAfterSwitch['thread-project-assignments']?.['e2e-admin-legacy-thread']
+                ?.projectId,
+              adminUnscopedLegacyMirrorId,
+              'Cache-less cross-account switch removed thread assignment of another account unscoped legacy mirror'
+            )
             assert.equal(
               (stateAfterSwitch['remote-projects'] ?? []).some(
                 project => project.id === legacyMirrorId
@@ -746,6 +983,12 @@ export async function verifyDeletedCloudDeviceProjectPruning(
             await cloud.executeDatabase(
               "UPDATE kinds SET is_active=1 WHERE user_id=%s AND kind='Device' AND namespace=%s AND name=%s",
               deletedDeviceIdentity
+            )
+          }
+          if (legacyDeletedRowInserted) {
+            await cloud.executeDatabase(
+              "DELETE FROM kinds WHERE user_id=%s AND kind='Device' AND namespace=%s AND name=%s",
+              legacyDeletedDeviceIdentity
             )
           }
         }

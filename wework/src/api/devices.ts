@@ -25,6 +25,7 @@ import type {
 } from '@/types/devices'
 import type { DeviceGitAccountSyncResult, GitAccountSyncSummary } from '@/types/gitCredentials'
 import { filterClaudeCodeDevices, isRemoteTaskAccessEnabled } from '@/lib/device-capabilities'
+import { attachDeletedDeviceIds } from '@/lib/workbench-device'
 import {
   normalizeAbsoluteWorkspacePath,
   normalizeWorkspaceFileChunk,
@@ -87,18 +88,23 @@ export function createDeviceApi(client: HttpClient) {
   }
 
   async function fetchDevices(
-    requestOptions?: Pick<HttpRequestOptions, 'signal'>
+    requestOptions?: Pick<HttpRequestOptions, 'signal'> & { includeDeletedIds?: boolean }
   ): Promise<DeviceInfo[]> {
-    const response = requestOptions
-      ? await client.get<DeviceListResponse>('/devices', requestOptions)
-      : await client.get<DeviceListResponse>('/devices')
-    return filterClaudeCodeDevices(response.items).map(device =>
+    const path = requestOptions?.includeDeletedIds
+      ? '/devices?include_deleted_ids=true'
+      : '/devices'
+    const httpOptions = requestOptions?.signal ? { signal: requestOptions.signal } : undefined
+    const response = httpOptions
+      ? await client.get<DeviceListResponse>(path, httpOptions)
+      : await client.get<DeviceListResponse>(path)
+    const devices = filterClaudeCodeDevices(response.items).map(device =>
       device.device_type === 'app' &&
       isRemoteTaskAccessEnabled(device) &&
       device.execution_target_id
         ? { ...device, device_id: device.execution_target_id }
         : device
     )
+    return attachDeletedDeviceIds(devices, response.deleted_device_ids)
   }
 
   return {
