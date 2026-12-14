@@ -313,6 +313,13 @@ const addressedTurnIndexes = new WeakMap<
   { turnId: string; index: number }
 >();
 
+function addressedTurnIndex(turns: RuntimeConversationTurn[], turnId: string) {
+  const previous = addressedTurnIndexes.get(turns)
+  return previous?.turnId === turnId
+    ? previous.index
+    : turns.findIndex(turn => turn.id === turnId)
+}
+
 export function updateTurn(
   turns: RuntimeConversationTurn[],
   turnId: string | undefined,
@@ -320,11 +327,7 @@ export function updateTurn(
   allowCancelled = false,
 ): RuntimeConversationTurn[] {
   if (!turnId) return turns;
-  const previous = addressedTurnIndexes.get(turns);
-  const index =
-    previous?.turnId === turnId
-      ? previous.index
-      : turns.findIndex((turn) => turn.id === turnId);
+  const index = addressedTurnIndex(turns, turnId)
   if (index < 0) return turns;
   const turn = turns[index];
   if (turn.status === "cancelled" && !allowCancelled) return turns;
@@ -342,13 +345,14 @@ export function updateTurn(
 export function updateFailedTurn(
   turns: RuntimeConversationTurn[],
   turnId: string | undefined,
-  update: (turn: RuntimeConversationTurn) => RuntimeConversationTurn,
+  update: (turn: RuntimeConversationTurn, edits?: TurnAliasChanges) => RuntimeConversationTurn,
 ): RuntimeConversationTurn[] {
   if (!turnId) return turns;
-  const existingIndex = turns.findIndex((turn) => turn.id === turnId);
+  const existingIndex = addressedTurnIndex(turns, turnId)
   if (existingIndex >= 0) {
     if (turns[existingIndex].status === "cancelled") return turns;
-    return replaceTurn(turns, existingIndex, update(turns[existingIndex]))
+    const edits = new TurnAliasChanges()
+    return replaceTurn(turns, existingIndex, update(turns[existingIndex], edits), edits)
   }
   const optimisticIndex = findLastIndex(
     turns,

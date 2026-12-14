@@ -200,6 +200,16 @@ describe("native positions mixed with streamed turns", () => {
     const changed = update(current, 'shell')
     expect(reads).toBe(0)
     expect(changed[1].items[0]).toMatchObject({ block: { toolOutput: 'updated' } })
+    const reconnecting = update(changed, 'runtime_reconnecting')
+    const failed = reduceRuntimeConversationTurns(reconnecting, {
+      type: 'assistant_error',
+      subtaskId: 'live',
+      error: 'Disconnected',
+    })
+    expect(reads).toBe(0)
+    expect(failed[1].status).toBe('failed')
+    expect(failed[1].items[0]).toMatchObject({ block: { status: 'done' } })
+    expect(reconnecting[1].items[0]).toMatchObject({ block: { status: 'streaming' } })
     const page: RuntimeConversationTurn = {
       ...latest,
       position: 2,
@@ -210,6 +220,7 @@ describe("native positions mixed with streamed turns", () => {
     const scoped = update(changed, 'request_user_input')
     expect(ids(scoped)).toEqual(['latest', 'older', 'live'])
     expect(ids(update(scoped, 'shell'))).toEqual(['latest', 'older'])
+    expect(ids(failed)).toEqual(['latest', 'older'])
     expect(ids(changed)).toEqual(['latest', 'older'])
   })
 
