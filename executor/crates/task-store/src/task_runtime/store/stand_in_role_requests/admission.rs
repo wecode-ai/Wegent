@@ -120,12 +120,18 @@ fn trigger_result_consumed(record: &Value, attempt: u64) -> bool {
             })
 }
 
+enum PreparedStep<'a> {
+    Reserve,
+    Activate(&'a str),
+    Replay(&'a str),
+}
+
 fn validate_prepared_coordination(
     tx: &Transaction<'_>,
     user: i64,
     target: &Value,
     plan: &Value,
-    dispatched: bool,
+    step: PreparedStep<'_>,
 ) -> Result<Value, TaskRuntimeError> {
     let invalid = || TaskRuntimeError::VersionConflict;
     let intent = &target["intent"];
@@ -150,14 +156,10 @@ fn validate_prepared_coordination(
     {
         return Err(invalid());
     }
-    let rows = delegation_rows(tx, user, root)?;
+    let mut rows = delegation_rows(tx, user, root)?;
     let record = rows.get(source).ok_or_else(invalid)?;
     let prior = &record["intent"];
-    if record["attempt"].as_u64().unwrap_or(0) != attempt
-        || cancellation::stopped(tx, user, source, attempt)?
-        || (!dispatched && trigger_result_consumed(record, attempt))
-        || (dispatched && !record["taskAddress"].is_object())
-        || record["terminalError"].is_string()
+    if cancellation::stopped(tx, user, source, attempt)?
         || prior["sourceDevice"] != intent["sourceDevice"]
         || prior["sourceTaskId"] != intent["sourceTaskId"]
         || prior["roleId"] == "@primary"
@@ -169,7 +171,31 @@ fn validate_prepared_coordination(
         return Err(invalid());
     }
     check_cancellation(&rows, source, prior)?;
-    Ok(record.clone())
+    let current = record["attempt"].as_u64().unwrap_or_default();
+    if current != attempt {
+        // The new attempt has its own address and outcome. Only the receipt
+        // already accepted on the target can outlive the original attempt.
+        if current < attempt
+            || !matches!(step, PreparedStep::Replay(_))
+            || cancellation::stopped(tx, user, source, current)?
+        {
+            return Err(invalid());
+        }
+    } else {
+        let ready = match step {
+            PreparedStep::Reserve => !trigger_result_consumed(record, attempt),
+            PreparedStep::Activate(receipt) | PreparedStep::Replay(receipt) => {
+                record["taskAddress"].is_object()
+                    && (prior["sourceRoute"].is_null()
+                        || record["resultReceipt"] == receipt
+                        || record["pendingResult"]["resultId"] == receipt)
+            }
+        };
+        if !ready || record["terminalError"].is_string() {
+            return Err(invalid());
+        }
+    }
+    rows.remove(source).ok_or_else(invalid)
 }
 
 pub(super) fn block_prepared_targets(
@@ -430,19 +456,23 @@ impl LocalTaskStore {
             .ok_or(TaskRuntimeError::VersionConflict)?;
         let rows = delegation_rows(&tx, user, root)?;
         check_cancellation(&rows, id, &row["intent"])?;
-        let source = validate_prepared_coordination(&tx, user, &row, &plan, true)?;
-        if !source["intent"]["sourceRoute"].is_null()
-            && source["resultReceipt"] != receipt
-            && source["pendingResult"]["resultId"] != receipt
-        {
-            return Err(TaskRuntimeError::VersionConflict);
-        }
         if replayed {
-            if plan["activatedReceipt"] != receipt {
+            if plan["activatedReceipt"] != receipt
+                || row["dependencyEvidence"][0] != activation["evidence"]
+                || cancellation::stopped(&tx, user, id, expected_attempt)?
+            {
                 return Err(TaskRuntimeError::VersionConflict);
             }
+            validate_prepared_coordination(&tx, user, &row, &plan, PreparedStep::Replay(receipt))?;
             return Ok((row, true));
         }
+        let source = validate_prepared_coordination(
+            &tx,
+            user,
+            &row,
+            &plan,
+            PreparedStep::Activate(receipt),
+        )?;
         if source["resultConsumedReceipt"] == receipt {
             return Err(TaskRuntimeError::VersionConflict);
         }
@@ -689,7 +719,8 @@ impl LocalTaskStore {
                 return Err(TaskRuntimeError::VersionConflict);
             }
             unlink_pending_prepared_target(&tx, user, id, &row["pendingPreparedCoordination"])?;
-            let mut source = validate_prepared_coordination(&tx, user, &row, plan, false)?;
+            let mut source =
+                validate_prepared_coordination(&tx, user, &row, plan, PreparedStep::Reserve)?;
             let targets = source["preparedTargets"].as_array_mut();
             let entry = json!({"taskId":id,"attempt":attempt.checked_add(1).ok_or(TaskRuntimeError::VersionConflict)?,"triggerAttempt":plan["triggerAttempt"]});
             if let Some(targets) = targets {

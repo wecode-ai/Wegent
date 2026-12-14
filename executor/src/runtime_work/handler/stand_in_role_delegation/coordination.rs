@@ -428,8 +428,18 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let (mut activation, source, _) =
-            self.verified_coordination_trigger(store, actor, TriggerUse::Current)?;
+        let verify_trigger = |record: &Value| {
+            let purpose = if record["attempt"].as_u64() == Some(expected_attempt)
+                && caller_command.is_some()
+                && record["preparedCoordination"]["activatedReceipt"].as_str() == caller_command
+            {
+                TriggerUse::Handoff
+            } else {
+                TriggerUse::Current
+            };
+            self.verified_coordination_trigger(store, actor, purpose)
+        };
+        let (mut activation, source, _) = verify_trigger(&target)?;
         if caller_command != activation["receipt"].as_str() {
             return Err(denied());
         }
@@ -498,8 +508,7 @@ impl RuntimeWorkRpcHandler {
         }
         let (row, replayed) =
             self.with_locked_delegation_command(actor, caller_command, false, || {
-                let (current, source, _) =
-                    self.verified_coordination_trigger(store, actor, TriggerUse::Current)?;
+                let (current, source, _) = verify_trigger(&current)?;
                 if [
                     "scope",
                     "triggerTaskId",

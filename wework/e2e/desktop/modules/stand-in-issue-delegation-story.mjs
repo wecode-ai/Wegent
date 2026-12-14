@@ -540,9 +540,16 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           errors.push(error)
         }
         // Keep the relay connected until both Executors have restored their settings.
+        const failure = errors[0]
         errors.push(...(await collectCleanupErrors(cleanups.reverse())))
         if (errors.length === 1) throw errors[0]
-        if (errors.length) throw new AggregateError(errors, 'Issue delegation fixture failed')
+        if (errors.length)
+          throw new AggregateError(
+            errors,
+            failure
+              ? `${failure.message} (Issue delegation fixture cleanup also failed)`
+              : 'Failed to clean up Issue delegation fixtures'
+          )
       })
     },
     async verify({

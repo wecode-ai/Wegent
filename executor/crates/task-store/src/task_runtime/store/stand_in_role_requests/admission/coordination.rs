@@ -371,6 +371,32 @@ mod tests {
         let first = retest().unwrap();
         assert_eq!(first["attempt"], 1);
         assert_eq!(retest().unwrap()["alreadyAccepted"], true);
+
+        let mut revision = assignment("admin");
+        revision["followupRequestId"] = json!("revise-admin");
+        store
+            .continue_stand_in_role_request("admin", 7, "admin", &revision, Some(0))
+            .unwrap();
+        drop(store);
+        let store = LocalTaskStore::open(dir.path().join("tasks.sqlite")).unwrap();
+        let accepted = store.stand_in_role_request("site", 7).unwrap().unwrap();
+        let replay =
+            |activation: &Value| store.activate_prepared_role_task("site", 7, 1, activation);
+        assert_eq!(replay(&plan).unwrap(), (accepted.clone(), true));
+        let mut stale = plan.clone();
+        stale["receipt"] = json!("unaccepted");
+        assert!(replay(&stale).is_err());
+        let mut altered = plan.clone();
+        altered["evidence"]["status"] = json!("failed");
+        assert!(replay(&altered).is_err());
+        assert_eq!(
+            store.stand_in_role_request("site", 7).unwrap().unwrap(),
+            accepted
+        );
+        store
+            .request_stand_in_role_cancellation(7, "desktop", "parent", "admin", Some("admin"))
+            .unwrap();
+        assert!(replay(&plan).is_err());
     }
 
     #[test]

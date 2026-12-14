@@ -253,11 +253,18 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
       phase = 'result'
       await sendOwner(CHANGE, 'handoff')
       // No owner input or prepared action follows the second dispatch.
-      for (const [i, id] of [
-        'operations-state',
-        'original-adaptation',
-        'original-retest',
+      for (const [i, [id, target]] of [
+        ['operations-state', admin],
+        ['original-adaptation', dev],
+        ['original-retest', qa],
       ].entries()) {
+        // The parent reads the real result and confirms both admission receipts
+        // before the specialist's execution can be judged against its own budget.
+        await until(
+          async () => (i === 0 ? admin.id : admissions[i - 1]?.target),
+          taskId => Boolean(taskId) && taskId === target.id,
+          `Accept ${id} on the expected specialist task`
+        )
         await until(
           async () => executions[i + 2],
           value => value === id,

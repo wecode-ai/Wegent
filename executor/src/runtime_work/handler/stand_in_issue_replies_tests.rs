@@ -497,6 +497,28 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
     assert_eq!(second["attempt"], 1);
     let row = store.stand_in_role_request("test", 7).unwrap().unwrap();
     assert_eq!(row["attempt"], 1);
+    if matches!(
+        activation,
+        IssueActivation::Legacy | IssueActivation::Prepared
+    ) {
+        // Replaying an accepted handoff is a read, even after the source starts rework.
+        store
+            .record_remote_stand_in_role_result("build", 7, 0, "done", Some(receipt))
+            .unwrap();
+        trigger["followupRequestId"] = json!("later-revision");
+        store
+            .continue_stand_in_role_request("build", 7, "build-root", &trigger, Some(0))
+            .unwrap();
+        let original = handler
+            .role_delegation_operation(&identity, tool, &duplicate, Some(receipt))
+            .await
+            .unwrap();
+        assert_eq!(original, second);
+        assert_eq!(
+            store.stand_in_role_request("test", 7).unwrap().unwrap(),
+            row
+        );
+    }
     if dynamic {
         // A retry cannot deliver or overwrite a later, still pending result.
         handler.store.update_task("test", |link| {
@@ -532,26 +554,6 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
                 .as_deref(),
             Some("test-thread")
         );
-
-        if activation == IssueActivation::Legacy {
-            // Replaying an accepted handoff is a read, even after the source starts rework.
-            store
-                .record_remote_stand_in_role_result("build", 7, 0, "done", Some(receipt))
-                .unwrap();
-            trigger["followupRequestId"] = json!("later-revision");
-            store
-                .continue_stand_in_role_request("build", 7, "build-root", &trigger, Some(0))
-                .unwrap();
-            let original = handler
-                .role_delegation_operation(&identity, tool, &duplicate, Some(receipt))
-                .await
-                .unwrap();
-            assert_eq!(original, second);
-            assert_eq!(
-                store.stand_in_role_request("test", 7).unwrap().unwrap(),
-                row
-            );
-        }
 
         // Cancellation during a cloud lookup invalidates the pending handoff.
         let parent = handler.local_task_link("issue-chat").unwrap();
