@@ -11,6 +11,7 @@ import type {
 const ROOT_PATHS: Record<CollaborationPlatformRootView, string> = {
   templates: '/resource-library?type=template',
   home: '/collaboration',
+  projects: '/collaboration/projects',
   agents: '/collaboration/agents',
   teams: '/collaboration/teams',
   devices: '/collaboration/devices',

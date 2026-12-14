@@ -273,6 +273,7 @@ describe('CollaborationPage platform routing', () => {
   })
 
   it.each([
+    ['projects', '/collaboration/projects'],
     ['agents', '/collaboration/agents'],
     ['teams', '/collaboration/teams'],
     ['devices', '/collaboration/devices'],
@@ -492,8 +493,8 @@ describe('CollaborationPage platform routing', () => {
     )
   })
 
-  it.each(['agents', 'teams', 'devices'] as const)(
-    'round-trips the %s resource root without treating it as a legacy project',
+  it.each(['projects', 'agents', 'teams', 'devices'] as const)(
+    'round-trips the %s root without treating it as a legacy project',
     rootView => {
       mockPathname = `/collaboration/${rootView}`
 
