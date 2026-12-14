@@ -104,7 +104,9 @@ export async function respondToConcurrentMcpInput(
     if (stage === 2) return send(id, tool)
     const name =
       tool.codeMode?.targetName ?? (tool.namespace ? tool.namespace + '__' + tool.name : tool.name)
-    const input = '// @exec: {"yield_time_ms": 1}\n' + programmaticInput(name, tool.arguments)
+    // Yield from inside the isolate before entering the blocking native call.
+    // A timer can expire while the isolate is still starting.
+    const input = 'await yield_control()\n' + programmaticInput(name, tool.arguments)
     return send(id, { codeMode: selectProgrammaticExec(body, input) })
   }
   if (stage === 3) return wait('wait-' + first, runningCell(toolOutputText(body, first)))
