@@ -32,7 +32,7 @@ For desktop continuation from a web device task or an Issue activity task card, 
 | Bottom panel        | Below the conversation; collapsible    | Terminal and other auxiliary sessions                                                                         |
 | Settings navigation | Left side after opening settings       | Select pages grouped under Personal, Integrations, Coding and Archived                                        |
 
-On macOS, the default shortcuts are `Command+B` for the left sidebar, `Option+Command+B` for the right workspace and `Command+J` for the bottom panel. For other systems or customized toggle shortcuts, check **Settings → Shortcuts**. To [close one tab or panel at a time](./workbench.md#workspace-top-tabs), press `Command+W` on macOS or `Ctrl+W` on Windows.
+On macOS, the default shortcuts are `Command+B` for the left sidebar, `Option+Command+B` for the right workspace and `Command+J` for the bottom panel. For other systems or customized toggle shortcuts, check **Settings → Shortcuts**. To [close tabs one at a time, return to New chat or close the window](./workbench.md#workspace-top-tabs), press `Command+W` on macOS or `Ctrl+W` on Windows.
 
 For the Cross-device history menu and previously pinned tabs, see [Use top-level tabs](./workbench.md#workspace-top-tabs).
 

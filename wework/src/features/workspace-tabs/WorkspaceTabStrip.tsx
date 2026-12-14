@@ -309,6 +309,7 @@ export function WorkspaceTabStrip({
   )
   const {
     tabs,
+    activeTab,
     openTab,
     selectTab,
     closeTab,
@@ -393,7 +394,8 @@ export function WorkspaceTabStrip({
       event.preventDefault()
       // xterm handles Ctrl+W on its textarea and sends a delete-word control code to the shell.
       if (platform === 'win') event.stopPropagation()
-      if (event.repeat || (platform !== 'linux' && requestWorkspaceClose())) return
+      if (event.repeat || (platform !== 'linux' && requestWorkspaceClose(activeTab, tabs.length)))
+        return
       closeTab(visibleActiveTabId)
     },
     { capture: platform === 'win' }

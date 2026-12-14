@@ -39,7 +39,9 @@ Process attribution and collection have the following limits:
 
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
-With the right workspace hidden and the bottom terminal open, the shortcut ends the active terminal session just like clicking **×** on its tab. Other terminals keep running. Closing the last terminal hides the bottom panel. With both panels hidden, the shortcut closes the current top-level tab if it is unpinned. To close a top-level tab directly, click its **×**.
+With the right workspace hidden and the bottom terminal open, the shortcut ends the active terminal session just like clicking **×** on its tab. This can interrupt a running command. Other terminals keep running. Closing the last terminal hides the bottom panel.
+
+With both panels hidden, the shortcut closes an extra unpinned tab. In the main window, if the Tasks tab is pinned or is the only tab, pressing the shortcut in a single-pane conversation returns you to New chat and keeps your history. Press it again to close the window just like clicking **×**. Your settings determine whether Wework stays in the tray or quits.
 
 On Linux, `Ctrl+W` closes the active unpinned top-level tab without first dismissing a dialog or closing a workspace panel.
 

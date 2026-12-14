@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import { verifyTrayPositionPersistence } from './tray-position.mjs'
 import { waitForClosedStartupSplash, waitForWindowState } from '../modules/native-window-state.mjs'
-import { createSingleRootLocalProject, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import { sendPrompt } from '../modules/conversation-navigation.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
+  createSingleRootLocalProject,
+  DEFAULT_STEP_TIMEOUT_MS,
+  FRESH_CHAT_COMPLETION_TEXT,
+  FRESH_CHAT_PROMPT,
+  selectE2EModel,
+} from '../modules/shared.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
 
@@ -208,6 +217,55 @@ async function verifyWorkspaceCloseShortcut(control, workspacePath, platform) {
   await control.command('nativePress', `${task}[aria-selected="true"]`, { key: `${modifier}+W` })
   await control.command('waitFor', task, { visible: false })
   assert.equal(Number(await control.command('getElementCount', task)), 0)
+  await verifyMainTaskCloseShortcut(control, `${modifier}+W`)
+}
+
+async function verifyMainTaskCloseShortcut(control, key) {
+  const mainTab = '[data-testid="workspace-tab-select-fixed-task"]'
+  const home = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-empty-composer-frame"]`
+  const input = `${home} [data-testid="chat-message-input"]`
+  await control.command('clickWhenEnabled', mainTab)
+  await control.command('waitFor', `${mainTab}[aria-selected="true"]`)
+  await control.command('waitFor', input, { visible: true })
+  const readyCount = control.readyCount
+  if (process.env.WEWORK_E2E_WITHOUT_CODEX !== '1') {
+    control.setScenario('fresh_chat')
+    await selectE2EModel(control)
+    await sendPrompt(control, ACTIVE_COMPOSER_SELECTOR, FRESH_CHAT_PROMPT)
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      {
+        text: FRESH_CHAT_COMPLETION_TEXT,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
+    )
+    await control.command('nativePress', ACTIVE_COMPOSER_SELECTOR, { key })
+    await control.command('waitFor', input, { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS })
+    const windowState = JSON.parse(await control.command('getNativeWindowState', 'body'))
+    assert.ok(windowState.visible && !windowState.minimized, 'Leaving a chat hid the window')
+    assert.equal(await control.command('getAttribute', mainTab, { value: 'aria-selected' }), 'true')
+    console.info(`[tray-lifecycle] ${key} returned from a conversation to the new chat composer`)
+  }
+
+  // The first close in this checkpoint already confirmed the close-to-tray preference.
+  await control.command('nativePress', input, { key })
+  await waitForWindowState(
+    control,
+    state => !state.visible,
+    `${key} on new chat did not hide the main window`,
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  await control.command('activateTray', 'body', { value: JSON.stringify({ type: 'click' }) })
+  await waitForWindowState(
+    control,
+    state => state.visible && !state.minimized,
+    'The tray did not restore the main window after the close shortcut',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  await control.command('waitFor', input, { visible: true })
+  assert.equal(control.readyCount, readyCount, 'Closing to tray reloaded the renderer')
+  console.info(`[tray-lifecycle] ${key} on new chat closed to tray and restored without a reload`)
 }
 
 async function waitForRoute(control, expected, timeoutMs) {
