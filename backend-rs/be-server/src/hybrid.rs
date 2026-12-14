@@ -305,9 +305,12 @@ where
     let gateway_stop = stop_servers.clone();
     let mut gateway_stopped = stop_servers.subscribe();
     let external_stop_jobs = stop_jobs.clone();
+    let shutdown_state = Arc::clone(&state);
     let shutdown = async move {
         tokio::select! {
-            () = shutdown => {}
+            () = shutdown => {
+                shutdown_state.shutdown.start_and_publish(shutdown_state.redis.as_ref()).await;
+            }
             _ = gateway_stopped.wait_for(|stopped| *stopped) => {}
         }
         let _ = gateway_stop.send(true);

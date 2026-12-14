@@ -9,7 +9,7 @@
 //! the OAuth status and encrypted tokens in `spec`, and a stored expiry that is
 //! at or before the current UTC time turns a `connected` status into
 //! `expired`.
-use chrono::{NaiveDateTime, Utc};
+use chrono::{NaiveDateTime, Timelike, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -333,23 +333,29 @@ struct LastErrorMessage {
     message: Option<String>,
 }
 
-/// `datetime.fromisoformat(raw.replace("Z", "+00:00"))`, then `.replace(tzinfo=None)`:
-/// a timezone suffix is dropped without converting the wall-clock value.
+/// Normalize timezone-aware stored timestamps to naive UTC, as in _parse_timestamp.
 fn parse_expires_at(raw: &str) -> Option<NaiveDateTime> {
     if raw.is_empty() {
         return None;
     }
     let normalized = raw.replace('Z', "+00:00");
-    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&normalized) {
-        // `replace(tzinfo=None)` drops the offset; it does not convert.
-        return Some(parsed.naive_local());
-    }
-    NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").ok()
+    let parsed = if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&normalized) {
+        parsed.naive_utc()
+    } else {
+        NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").ok()?
+    };
+    // Python datetimes discard fractional digits below microsecond precision.
+    parsed.with_nanosecond(parsed.nanosecond() / 1_000 * 1_000)
 }
 
 /// Pydantic's naive-datetime wire form (`2026-10-16T09:01:23.898264`).
 pub(crate) fn render_datetime(value: NaiveDateTime) -> String {
-    value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()
+    let format = if value.nanosecond() < 1_000 {
+        "%Y-%m-%dT%H:%M:%S"
+    } else {
+        "%Y-%m-%dT%H:%M:%S%.6f"
+    };
+    value.format(format).to_string()
 }
 
 /// `ConnectorConnectionService.response`: a missing connection answers
@@ -422,6 +428,20 @@ mod tests {
     }
 
     #[test]
+    fn stored_offsets_are_normalized_before_comparing_and_rendering() {
+        let connection = ConnectorConnection::from_row(&row(serde_json::json!({
+            "expiresAt": "2026-10-16T01:01:23.898264+08:00",
+            "toolsDiscoveredAt": "2026-10-15T13:01:23.898264-04:00",
+        })));
+        let view = response(Some(&connection));
+        assert_eq!(
+            view.expires_at.as_deref(),
+            Some("2026-10-15T17:01:23.898264")
+        );
+        assert_eq!(view.last_discovered_at, view.expires_at);
+    }
+
+    #[test]
     fn decodes_the_stored_spec() {
         let connection = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
@@ -477,8 +497,33 @@ mod tests {
     }
 
     #[test]
+    fn response_renders_stored_expiry_with_python_microsecond_precision() {
+        let cases = [
+            (
+                "2025-08-09T03:04:05.123456789",
+                "2025-08-09T03:04:05.123456",
+            ),
+            ("2025-08-09T03:04:05.123", "2025-08-09T03:04:05.123000"),
+            ("2025-08-09T03:04:05.000000999", "2025-08-09T03:04:05"),
+            ("2025-08-09T03:04:05", "2025-08-09T03:04:05"),
+        ];
+        for (stored, expected) in cases {
+            let connection = ConnectorConnection::from_row(&row(serde_json::json!({
+                "status": "expired",
+                "expiresAt": stored,
+            })));
+
+            assert_eq!(
+                response(Some(&connection)).expires_at.as_deref(),
+                Some(expected),
+                "stored {stored}",
+            );
+        }
+    }
+
+    #[test]
     fn response_forwards_the_recorded_view() {
-        let expires_at = iso(Utc::now().naive_utc() + Duration::hours(1));
+        let expires_at = "2099-08-09T03:04:05.123456";
         let connection = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
             "oauthRegistrationId": 42,
@@ -489,12 +534,12 @@ mod tests {
         let view = response(Some(&connection));
         assert_eq!(view.status, "connected");
         assert_eq!(view.external_account_name.as_deref(), Some("chenbo"));
-        assert_eq!(view.expires_at.as_deref(), Some(expires_at.as_str()));
+        assert_eq!(view.expires_at.as_deref(), Some(expires_at));
     }
 
     #[test]
     fn response_carries_the_discovery_state() {
-        let discovered_at = iso(Utc::now().naive_utc());
+        let discovered_at = "2025-08-09T03:04:05.123456";
         let connection = ConnectorConnection::from_row(&row(serde_json::json!({
             "status": "connected",
             "toolsDiscoveredAt": discovered_at,
@@ -506,10 +551,7 @@ mod tests {
         let view = response(Some(&connection));
 
         assert_eq!(view.last_error.as_deref(), Some("upstream unavailable"));
-        assert_eq!(
-            view.last_discovered_at.as_deref(),
-            Some(discovered_at.as_str())
-        );
+        assert_eq!(view.last_discovered_at.as_deref(), Some(discovered_at));
         assert_eq!(view.tool_count, 1);
     }
 

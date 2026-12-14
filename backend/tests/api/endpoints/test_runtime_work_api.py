@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.responses import StreamingResponse
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def _auth_headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}

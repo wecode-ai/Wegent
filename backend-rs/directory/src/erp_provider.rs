@@ -75,6 +75,11 @@ pub trait ErpProvider<R: brz_redis::Redis = brz_redis::RedisService>: Send + Syn
         }
     }
 
+    /// Resolve an exact email without treating an unavailable directory as a confirmed miss.
+    async fn lookup_employee_by_email(&self, _email: &str) -> EmployeeSearchOutcome {
+        EmployeeSearchOutcome::Unavailable
+    }
+
     /// Entity type exposed by this directory provider. Open-source builds
     /// return `None`; private deployments register their concrete entity type
     /// (such as a department) through the permissions registry.

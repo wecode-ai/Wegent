@@ -26,7 +26,7 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use jsonwebtoken::Algorithm;
 use sha2::{Digest, Sha256};
 
-use crate::user_reader::{USER_BY_ID_QUERY, USER_BY_NAME_QUERY, UserRecord};
+use crate::user_reader::{USER_BY_NAME_QUERY, UserRecord};
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 /// Source `OAuth2PasswordBearer.make_not_authenticated_error`.
@@ -277,8 +277,9 @@ pub(super) fn reconcile_flag(value: Option<&str>) -> Result<bool, &str> {
 /// `find_valid_api_key(key_type='personal')` and the owner read
 /// (`app/core/auth_utils.py::verify_api_key` with `update_last_used_at=False`).
 ///
-/// The hash, key type and active flag are rendered as literals exactly like the
-/// source's client-side parameter substitution.
+/// Both reads render their request values as literals exactly like the source's
+/// client-side parameter substitution, so each arrives as one `COM_QUERY` with
+/// no prepared-statement round trip.
 pub(crate) async fn verify_personal_api_key_on<Q>(
     query: &mut Q,
     api_key: &str,
@@ -306,14 +307,29 @@ where
     if expires_at.is_some_and(|expires_at| expires_at < chrono::Utc::now().naive_utc()) {
         return Ok(None);
     }
+    let owner_statement = user_by_id_text_query(user_id);
     let Some(owner) = query
-        .fetch_optional::<_, _, brz_mysql::MysqlRow>(USER_BY_ID_QUERY, (user_id,))
+        .fetch_optional::<_, _, brz_mysql::MysqlRow>(owner_statement, ())
         .await?
     else {
         return Ok(None);
     };
     let user = UserRecord::from_mysql_row(&owner)?;
     Ok(user.is_active.then_some(user))
+}
+
+/// The owner read `verify_api_key` issues after it resolves the key
+/// (`db.query(User).filter(User.id == api_key_record.user_id).first()`).
+///
+/// The source client substitutes the integer id into the statement and sends a
+/// single `COM_QUERY`; binding the id would force a `COM_STMT_PREPARE` the
+/// recorded session does not contain. The shared `.first()` projection is
+/// emitted with the ORM's `FROM`/`WHERE`/`LIMIT` line layout and the id inlined.
+fn user_by_id_text_query(user_id: i64) -> String {
+    format!(
+        "SELECT {}\nFROM users \nWHERE users.id = {user_id} \n LIMIT 1",
+        crate::user_reader::users_projection()
+    )
 }
 
 /// `db.query(User).filter(User.user_name == user_name).first()` on the caller's
@@ -622,6 +638,21 @@ mod tests {
         );
         assert!(queries[0].sql.contains("api_keys.key_type = 'personal'"));
         assert!(queries[0].sql.contains("api_keys.is_active = true"));
+    }
+
+    /// The owner read (`verify_api_key`'s `db.query(User).filter(User.id ==
+    /// ...).first()`) is a single `COM_QUERY` with the integer id inlined; the
+    /// recorded exchange carries no placeholder and no bound argument.
+    #[test]
+    fn owner_read_inlines_the_id_for_the_text_protocol() {
+        let sql = user_by_id_text_query(975);
+        assert!(!sql.contains('?'), "{sql}");
+        assert!(sql.contains("WHERE users.id = 975"), "{sql}");
+        assert!(sql.contains("LIMIT 1"), "{sql}");
+        assert!(
+            sql.contains("users.updated_at AS users_updated_at"),
+            "{sql}"
+        );
     }
 }
 

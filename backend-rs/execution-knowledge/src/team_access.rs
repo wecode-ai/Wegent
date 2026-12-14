@@ -89,7 +89,7 @@ async fn team_share_member_or_entity<M: Mysql>(
         return Ok(true);
     }
     let entities = mysql
-        .fetch_all::<_, _, MysqlRow>(team_entity_check_statement(), (team_id,))
+        .fetch_all::<_, _, MysqlRow>(team_entity_check_statement(team_id), ())
         .await?;
     Ok(!entities.is_empty())
 }

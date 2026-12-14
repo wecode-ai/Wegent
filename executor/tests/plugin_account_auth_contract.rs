@@ -602,12 +602,50 @@ async fn provider_failure_and_oversized_output_do_not_escape() {
             .err()
             .unwrap();
         assert!(!error.to_string().contains("synthetic-native-secret"));
-        assert!([
-            "plugin_auth_execution_failed",
-            "plugin_auth_output_too_large"
-        ]
-        .contains(&error.0));
+        assert_eq!(
+            error.0,
+            if command == "fail" {
+                "plugin_auth_adapter_failed"
+            } else {
+                "plugin_auth_output_too_large"
+            }
+        );
     }
+    fs::write(
+        root.path().join("scripts/account-auth.py"),
+        "import sys\nsys.stdin.buffer.read(32)\nprint('x' * (1024 * 1024 + 1), flush=True)\n",
+    )
+    .unwrap();
+    let output_error = tokio::time::timeout(
+        Duration::from_secs(2),
+        adapter.export(&python(), Duration::from_secs(5)),
+    )
+    .await
+    .expect("oversized stdout must be drained while the private channel is pending")
+    .err()
+    .unwrap();
+    assert_eq!(output_error, AuthError("plugin_auth_output_too_large"));
+}
+
+#[tokio::test]
+async fn export_business_failure_survives_authenticated_channel_eof() {
+    let root = fixture();
+    fs::write(root.path().join("scripts/account-auth.py"), r#"
+import sys
+from wegent_plugin_auth import AccountAuthAdapter, AuthError
+def export():
+    raise AuthError("plugin_auth_oauth_source_unavailable", stage="source_validate", credential_effect="none")
+adapter = AccountAuthAdapter(connector_slug="mail", credential_type="password", export=export,
+    account_id=lambda value:"alice", execute=lambda value,args:0, allowed_commands=("read",))
+raise SystemExit(adapter.main(sys.argv[1:]))
+"#).unwrap();
+    let adapter = NativeAdapter::load(root.path(), "mail", &definition()).unwrap();
+    let failure = adapter
+        .export(&python(), Duration::from_secs(5))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure, AuthError("plugin_auth_oauth_source_unavailable"));
 }
 
 #[tokio::test]
@@ -950,7 +988,7 @@ adapter = AccountAuthAdapter"#,
         wegent_executor::plugin_account_auth::migrate(transport.clone(), &home, &"b".repeat(64))
             .await
             .unwrap_err();
-    assert_eq!(error, AuthError("plugin_auth_execution_failed"));
+    assert_eq!(error, AuthError("plugin_auth_adapter_failed"));
     assert!(!transport
         .calls
         .lock()
@@ -1277,3 +1315,6 @@ async fn public_sdk_cli_reaches_native_broker_without_local_login_or_secret_outp
     }
     assert!(broker::environment().is_empty());
 }
+
+#[path = "plugin_account_auth_contract/recovery.rs"]
+mod recovery;

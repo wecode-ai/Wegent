@@ -7,6 +7,7 @@ description = "Incremental Rust migration gateway for the Wegent backend"
 license.workspace = true
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 wegent-workspaces = { workspace = true }
 wegent-wework-transcripts = { workspace = true }
 wegent-tasks = { workspace = true }
@@ -85,6 +86,7 @@ wegent-access = { workspace = true }
 wegent-admin-api = { workspace = true }
 wegent-directory = { workspace = true }
 wegent-identity = { workspace = true }
+wegent-device-identity = { workspace = true }
 wegent-backend-config = { workspace = true }
 wegent-backend-persistence = { workspace = true }
 wegent-celery = { workspace = true }

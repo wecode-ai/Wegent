@@ -32,11 +32,12 @@ pub(crate) struct SegmentRequest {
     pub(crate) format: String,
     pub(crate) turn_id: String,
     pub(crate) summary: Value,
+    pub(crate) has_preview: bool,
 }
 
 /// `TranscriptSegmentCommitRequest.model_validate_json(metadata)`: pydantic v2
 /// validation of the JSON manifest. A failure is the endpoint's
-/// `HTTPException(422, detail=exc.errors())`.
+/// `HTTPException(422, detail=exc.errors(include_input=False))`.
 pub(crate) fn parse_segment_request(raw: &str) -> Result<SegmentRequest, FastApiError> {
     let value: Value = match serde_json::from_str(raw) {
         Ok(value) => value,
@@ -45,7 +46,6 @@ pub(crate) fn parse_segment_request(raw: &str) -> Result<SegmentRequest, FastApi
                 "json_invalid",
                 &[],
                 &format!("Invalid JSON: {error}"),
-                &Value::String(raw.to_string()),
                 Some(json!({"error": error.to_string()})),
             )]));
         }
@@ -55,7 +55,6 @@ pub(crate) fn parse_segment_request(raw: &str) -> Result<SegmentRequest, FastApi
             "model_type",
             &[],
             "Input should be an object",
-            &value,
             Some(json!({"class_name": "TranscriptSegmentCommitRequest"})),
         )]));
     };
@@ -154,6 +153,18 @@ pub(crate) fn parse_segment_request(raw: &str) -> Result<SegmentRequest, FastApi
     let turn_id = string_field(object, "turnId", "turn_id", 1, Some(100), &mut errors);
     let summary = required_object(object, "summary", "summary", &mut errors);
 
+    let has_preview = field_value(object, "encryptedPreview", "encrypted_preview")
+        .is_some_and(|(_, value)| !value.is_null());
+    if has_preview {
+        string_field(
+            object,
+            "encryptedPreview",
+            "encrypted_preview",
+            1,
+            Some(768),
+            &mut errors,
+        );
+    }
     if !errors.is_empty() {
         return Err(FastApiError::validation(errors));
     }
@@ -168,14 +179,16 @@ pub(crate) fn parse_segment_request(raw: &str) -> Result<SegmentRequest, FastApi
         size_bytes: size_bytes.expect("validated"),
         format: format.expect("validated"),
         turn_id: turn_id.expect("validated"),
+        has_preview,
         summary: summary.expect("validated"),
     })
 }
 
 /// `^[0-9a-f]{64}$`.
 pub(crate) const SHA256_PATTERN: &str = "^[0-9a-f]{64}$";
-/// `^codex-(delta|snapshot)\.v1\.tgz\.aes256gcm$`.
-pub(crate) const FORMAT_PATTERN: &str = "^codex-(delta|snapshot)\\.v1\\.tgz\\.aes256gcm$";
+pub(crate) const PORTABLE_FORMAT: &str = "history-turn.v1.json.aes256gcm";
+pub(crate) const FORMAT_PATTERN: &str =
+    r"^(codex-(delta|snapshot)\.v1\.tgz\.aes256gcm|history-turn\.v1\.json\.aes256gcm)$";
 
 /// The field's input value and the key name actually used in the body (the
 /// alias wins over the snake_case name, and pydantic reports the used key in
@@ -201,13 +214,7 @@ fn string_field(
     errors: &mut Vec<Value>,
 ) -> Option<String> {
     let Some((loc, value)) = field_value(object, alias, name) else {
-        errors.push(pydantic_error(
-            "missing",
-            &[alias],
-            "Field required",
-            &Value::Object(object.clone()),
-            None,
-        ));
+        errors.push(pydantic_error("missing", &[alias], "Field required", None));
         return None;
     };
     let Value::String(text) = value else {
@@ -215,7 +222,6 @@ fn string_field(
             "string_type",
             &[loc],
             "Input should be a valid string",
-            value,
             None,
         ));
         return None;
@@ -226,7 +232,6 @@ fn string_field(
             "string_too_short",
             &[loc],
             &format!("String should have at least {min} character{}", plural(min)),
-            value,
             Some(json!({"min_length": min})),
         ));
         return None;
@@ -238,7 +243,6 @@ fn string_field(
             "string_too_long",
             &[loc],
             &format!("String should have at most {max} character{}", plural(max)),
-            value,
             Some(json!({"max_length": max})),
         ));
         return None;
@@ -261,12 +265,11 @@ fn optional_string(
             }
             Some(text.clone())
         }
-        Some(value) => {
+        Some(_) => {
             errors.push(pydantic_error(
                 "string_type",
                 &[name],
                 "Input should be a valid string",
-                value,
                 None,
             ));
             None
@@ -281,19 +284,13 @@ fn int_field(
     errors: &mut Vec<Value>,
 ) -> Option<i64> {
     let Some((loc, value)) = field_value(object, alias, name) else {
-        errors.push(pydantic_error(
-            "missing",
-            &[alias],
-            "Field required",
-            &Value::Object(object.clone()),
-            None,
-        ));
+        errors.push(pydantic_error("missing", &[alias], "Field required", None));
         return None;
     };
     match parse_int(value) {
         Ok(parsed) => Some(parsed),
         Err((kind, message)) => {
-            errors.push(pydantic_error(kind, &[loc], message, value, None));
+            errors.push(pydantic_error(kind, &[loc], message, None));
             None
         }
     }
@@ -354,13 +351,7 @@ fn required_object(
     errors: &mut Vec<Value>,
 ) -> Option<Value> {
     let Some((loc, value)) = field_value(object, alias, name) else {
-        errors.push(pydantic_error(
-            "missing",
-            &[alias],
-            "Field required",
-            &Value::Object(object.clone()),
-            None,
-        ));
+        errors.push(pydantic_error("missing", &[alias], "Field required", None));
         return None;
     };
     if value.is_object() {
@@ -370,7 +361,6 @@ fn required_object(
             "dict_type",
             &[loc],
             "Input should be an object",
-            value,
             None,
         ));
         None
@@ -386,10 +376,10 @@ fn push_bound_error(
     message: &str,
     ctx: Value,
 ) {
-    let Some((loc, value)) = field_value(object, alias, name) else {
+    let Some((loc, _)) = field_value(object, alias, name) else {
         return;
     };
-    errors.push(pydantic_error(kind, &[loc], message, value, Some(ctx)));
+    errors.push(pydantic_error(kind, &[loc], message, Some(ctx)));
 }
 
 fn push_pattern_error(
@@ -399,14 +389,13 @@ fn push_pattern_error(
     object: &Map<String, Value>,
     pattern: &str,
 ) {
-    let Some((loc, value)) = field_value(object, alias, name) else {
+    let Some((loc, _)) = field_value(object, alias, name) else {
         return;
     };
     errors.push(pydantic_error(
         "string_pattern_mismatch",
         &[loc],
         &format!("String should match pattern '{pattern}'"),
-        value,
         Some(json!({"pattern": pattern})),
     ));
 }
@@ -418,14 +407,13 @@ fn push_string_too_long(
     object: &Map<String, Value>,
     max: usize,
 ) {
-    let Some((loc, value)) = field_value(object, alias, name) else {
+    let Some((loc, _)) = field_value(object, alias, name) else {
         return;
     };
     errors.push(pydantic_error(
         "string_too_long",
         &[loc],
         &format!("String should have at most {max} characters"),
-        value,
         Some(json!({"max_length": max})),
     ));
 }
@@ -436,18 +424,11 @@ fn plural(count: usize) -> &'static str {
 
 /// One pydantic v2 error entry, including the documentation URL pydantic
 /// attaches to `ValidationError.errors()`.
-pub(crate) fn pydantic_error(
-    kind: &str,
-    loc: &[&str],
-    message: &str,
-    input: &Value,
-    ctx: Option<Value>,
-) -> Value {
+pub(crate) fn pydantic_error(kind: &str, loc: &[&str], message: &str, ctx: Option<Value>) -> Value {
     let mut entry = json!({
         "type": kind,
         "loc": loc,
         "msg": message,
-        "input": input,
         "url": format!("https://errors.pydantic.dev/2.12/v/{kind}"),
     });
     if let Some(ctx) = ctx {
@@ -466,6 +447,6 @@ fn is_sha256(value: &str) -> bool {
 fn is_segment_format(value: &str) -> bool {
     matches!(
         value,
-        "codex-delta.v1.tgz.aes256gcm" | "codex-snapshot.v1.tgz.aes256gcm"
+        "codex-delta.v1.tgz.aes256gcm" | "codex-snapshot.v1.tgz.aes256gcm" | PORTABLE_FORMAT
     )
 }

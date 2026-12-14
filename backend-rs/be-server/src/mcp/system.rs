@@ -12,11 +12,8 @@
 //! streamable-HTTP transport as the other feature servers, exposing the
 //! `silent_exit` tool.
 //!
-//! Scope of this batch: the transport framing, the initialization handshake,
-//! the prompt/resource listings, and `tools/list` for `silent_exit`. Its
-//! `tools/call` body (subtask `silent_exit` result update) is not migrated, so
-//! the transport keeps the protocol's `Unknown tool` error instead of
-//! inventing a result.
+//! `silent_exit` returns a terminal marker and updates the subtask identified
+//! by a verified task token.
 //!
 //! Separately, `get_mcp_system_config` advertises the task-injection URL as
 //! `{BACKEND_INTERNAL_URL}{API_PREFIX}/mcp/system`. Because
@@ -29,15 +26,22 @@
 //!
 //! `config/routes.toml` selects the methods and paths for the Rust listener.
 
-use brz_http_server::{Response, StatusCode};
-use serde_json::json;
+use std::time::Duration;
+
+use brz_http_server::{Context, Response, StatusCode};
+use serde_json::{Value, json};
+use wegent_execution_runtime::{task_run_metric_hooks, task_run_metrics};
+use wegent_identity::task_token::{extract_token_from_header, verify_mcp_task_token};
+use wegent_python_compat::json_compat::python_json_value;
 
 use super::protocol::{self, InboundMessage, RpcRequest};
 use super::tools::{self, Literal, Param, ParamKind, Tool};
 use super::transport;
+use crate::state::AppState;
 
 /// `_SYSTEM_MCP_SPEC.service_name` and the FastMCP server name.
 const SERVER_NAME: &str = "wegent-system-mcp";
+const SILENT_EXIT_METRICS_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// The source's `silent_exit` parameter definitions
 /// (`app/mcp_server/server.py`, registered directly with `FastMCP.tool()`).
@@ -86,13 +90,28 @@ async fn system_sse_get(
 /// `POST /api/mcp/system`: exchange one JSON-RPC message.
 #[brz_http_server::post("/api/mcp/system", access = public)]
 async fn system_sse_post(
+    #[inject(state)] state: &AppState,
     #[header("accept")] accept: Option<&str>,
     #[header("content-type")] content_type: Option<&str>,
     #[header("mcp-protocol-version")] protocol_version: Option<&str>,
+    #[header("authorization")] authorization: Option<&str>,
     #[header("origin")] origin: Option<&str>,
     body: &[u8],
 ) -> Response {
     let response = match transport::prepare_message(accept, content_type, protocol_version, body) {
+        Ok(InboundMessage::Request(request))
+            if request.method == "tools/call"
+                && request
+                    .params
+                    .as_ref()
+                    .and_then(|params| params["name"].as_str())
+                    == Some("silent_exit") =>
+        {
+            transport::json_response(
+                StatusCode::OK,
+                silent_exit(state, authorization, &request).await,
+            )
+        }
         Ok(InboundMessage::Request(request)) => {
             transport::json_response(StatusCode::OK, dispatch(&request))
         }
@@ -102,6 +121,84 @@ async fn system_sse_post(
         Err(response) => response,
     };
     transport::source_cors(response, origin)
+}
+
+async fn silent_exit(
+    state: &AppState,
+    authorization: Option<&str>,
+    request: &RpcRequest,
+) -> String {
+    let reason = match request
+        .params
+        .as_ref()
+        .and_then(|params| params["arguments"].get("reason"))
+    {
+        None => "",
+        Some(Value::String(reason)) => reason,
+        Some(_) => {
+            return protocol::error_body(
+                &request.id,
+                protocol::INVALID_PARAMS,
+                "Invalid arguments for tool: silent_exit",
+            );
+        }
+    };
+    let subtask_id = authorization
+        .and_then(extract_token_from_header)
+        .and_then(|token| verify_mcp_task_token(&state.auth, token).ok())
+        .filter(|(claims, _)| {
+            claims["task_id"].is_i64()
+                && claims["user_id"].is_i64()
+                && claims["user_name"].is_string()
+        })
+        .and_then(|(claims, _)| claims["subtask_id"].as_i64());
+    if let Some(subtask_id) = subtask_id {
+        match state
+            .task_store
+            .mark_subtask_silent_exit(&state.mysql, subtask_id, reason)
+            .await
+        {
+            Ok(Some(change)) => publish_silent_exit_metrics(state, subtask_id, change).await,
+            Ok(None) => {}
+            Err(error) => tracing::warn!(subtask_id, %error, "failed to persist silent exit"),
+        }
+    }
+    let text = python_json_value(&json!({"__silent_exit__": true, "reason": reason}));
+    protocol::success_body(&request.id, &tools::text_result(text))
+}
+
+async fn publish_silent_exit_metrics(
+    state: &AppState,
+    subtask_id: i64,
+    change: wegent_task_store::task_store_silent_exit::SilentExitStatusChange,
+) {
+    let Some(redis) = state.redis.as_ref() else {
+        return;
+    };
+    let Some(event) = task_run_metric_hooks::committed_status_change(
+        Some(change.created_at),
+        subtask_id,
+        false,
+        change.error_message.as_deref(),
+        Some(&change.result),
+        change.changed_at,
+    ) else {
+        return;
+    };
+    let context = Context::current();
+    let redis = redis.with_ctx(&context);
+    match tokio::time::timeout(
+        SILENT_EXIT_METRICS_TIMEOUT,
+        task_run_metrics::record_events(&redis, &[event]),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(subtask_id, %error, "failed to publish silent exit metrics")
+        }
+        Err(_) => tracing::warn!(subtask_id, "silent exit metrics timed out"),
+    }
 }
 
 /// Builds the JSON-RPC reply for one request.
@@ -140,6 +237,11 @@ async fn system_mcp_post() -> Response {
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    async fn test_state() -> std::sync::Arc<AppState> {
+        let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start(|_| Vec::new()).await;
+        crate::app_test_support::app(fixture.mysql.clone())
+    }
 
     fn request(method: &str, id: Value, params: Option<Value>) -> RpcRequest {
         RpcRequest {
@@ -203,12 +305,12 @@ mod tests {
     }
 
     #[test]
-    fn unmigrated_tool_calls_report_unknown_tool() {
-        let params = Some(json!({ "name": "silent_exit" }));
+    fn unregistered_tool_calls_report_unknown_tool() {
+        let params = Some(json!({ "name": "unregistered" }));
         let value: Value =
             serde_json::from_str(&dispatch(&request("tools/call", json!(3), params))).unwrap();
         assert_eq!(value["error"]["code"], json!(-32602));
-        assert_eq!(value["error"]["message"], "Unknown tool: silent_exit");
+        assert_eq!(value["error"]["message"], "Unknown tool: unregistered");
     }
 
     #[tokio::test]
@@ -230,6 +332,7 @@ mod tests {
 
     #[tokio::test]
     async fn headerless_requests_do_not_vary_by_origin() {
+        let state = test_state().await;
         let headerless = system_sse_get(Some("text/event-stream"), Some("2025-11-25"), None).await;
         assert_eq!(
             headerless.cors_policy(),
@@ -249,9 +352,11 @@ mod tests {
 
         let body = br#"{"method":"tools/list","jsonrpc":"2.0","id":1}"#;
         let post = system_sse_post(
+            &state,
             Some("application/json, text/event-stream"),
             Some("application/json"),
             Some("2025-11-25"),
+            None,
             None,
             body,
         )
@@ -259,9 +364,11 @@ mod tests {
         assert_eq!(post.cors_policy(), brz_http_server::ResponseCors::Skip);
 
         let post_cross = system_sse_post(
+            &state,
             Some("application/json, text/event-stream"),
             Some("application/json"),
             Some("2025-11-25"),
+            None,
             Some("https://a.example"),
             body,
         )
@@ -274,10 +381,13 @@ mod tests {
 
     #[tokio::test]
     async fn post_initialize_returns_the_handshake_without_a_protocol_header() {
+        let state = test_state().await;
         let body = br#"{"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"mcp","version":"0.1.0"}},"jsonrpc":"2.0","id":0}"#;
         let response = system_sse_post(
+            &state,
             Some("application/json, text/event-stream"),
             Some("application/json"),
+            None,
             None,
             None,
             body,
@@ -290,10 +400,13 @@ mod tests {
 
     #[tokio::test]
     async fn post_notifications_are_accepted_without_a_body() {
+        let state = test_state().await;
         let response = system_sse_post(
+            &state,
             Some("application/json, text/event-stream"),
             Some("application/json"),
             Some("2025-11-25"),
+            None,
             None,
             br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
         )
@@ -304,14 +417,17 @@ mod tests {
 
     #[tokio::test]
     async fn post_rejects_an_unsupported_protocol_version() {
+        let state = test_state().await;
         // The recorded `server/discover` probe: the header version is
         // unsupported, so the transport rejects it before dispatch.
         let body =
             br#"{"jsonrpc":"2.0","id":"server-discover-probe-1","method":"server/discover"}"#;
         let response = system_sse_post(
+            &state,
             Some("application/json, text/event-stream"),
             Some("application/json"),
             Some("2026-07-28"),
+            None,
             None,
             body,
         )
@@ -325,6 +441,29 @@ mod tests {
                 .unwrap()
                 .contains("Unsupported protocol version: 2026-07-28")
         );
+    }
+
+    #[tokio::test]
+    async fn silent_exit_returns_the_marker_even_without_a_task_token() {
+        let state = test_state().await;
+        let body = json!({
+            "jsonrpc": "2.0", "method": "tools/call", "id": 4,
+            "params": {"name": "silent_exit", "arguments": {"reason": "正常"}}
+        })
+        .to_string();
+        let response = system_sse_post(
+            &state,
+            Some("application/json, text/event-stream"),
+            Some("application/json"),
+            Some("2025-11-25"),
+            None,
+            None,
+            body.as_bytes(),
+        )
+        .await;
+        let reply: Value = serde_json::from_slice(body_bytes(&response)).unwrap();
+        let text = r#"{"__silent_exit__": true, "reason": "\u6b63\u5e38"}"#;
+        assert_eq!(reply["result"], tools::text_result(text.to_owned()));
     }
 
     #[tokio::test]
@@ -348,7 +487,12 @@ mod tests {
         const GET: u16 = 1 << 1;
         const POST: u16 = 1 << 5;
 
-        let table = crate::app_test_support::cutover_route_table(&[(PATH, &["GET", "POST"])]);
+        let table = {
+            let file =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+            let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
+            crate::RouteTable::compile(config).expect("routes compile")
+        };
         assert!(table.matches(&http::Method::GET, PATH));
         assert!(table.matches(&http::Method::POST, PATH));
         for method in [http::Method::PUT, http::Method::DELETE] {

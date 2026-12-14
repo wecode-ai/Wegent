@@ -26,17 +26,22 @@
 //!    ordered `sort_order ASC`;
 //! 3. per project, `task_store.list_active_project_tasks` reads the
 //!    configured task repository. The public repository reads the base
-//!    `tasks` table once; the private deployment enables the migration
-//!    repository, which reads the base table (legacy rows), probes the owner's
-//!    shard table for migrated legacy ids, then reads the owner's shard table,
-//!    and finally merges both halves with id deduplication.
+//!    `tasks` table once; the private deployment fans the summary query out
+//!    over the base `tasks` index (its migrated copies excluded through
+//!    `NOT EXISTS`) and the owner's shard table, merges, and re-orders.
 //! 4. `ProjectWithTasksResponse` per project with `task_count=len(tasks)`
 //!    and the `_get_project_tasks` projection (`task_title` from
 //!    `spec.title or task.name or "Task #{id}"`, `task_status` from
-//!    `status.phase` defaulting `PENDING`, workspace fields trimmed from
+//!    `status.status` defaulting `PENDING`, workspace fields trimmed from
 //!    `spec.execution.workspace.{source,path}`).
 //!
 //! The response is the `ProjectListResponse` (`total`, `items`).
+//!
+//! `GET /api/projects/{project_id}/tasks` lists one page of an accessible
+//! project's active tasks (`list_project_tasks_endpoint` ->
+//! `project_task_queries.list_project_tasks`): the readable project, the
+//! optional title-filtered total, the cursor/offset page ordered by
+//! `(created_at, id)` descending, and the opaque next-page cursor.
 //!
 //! `delete_project_endpoint` (recorded case `api-projects-2500`) resolves the
 //! caller's active frontend project, detaches the project's owned tasks via
@@ -51,6 +56,8 @@ use chrono::NaiveDateTime;
 use serde::Deserialize;
 use serde_json::json;
 use wegent_backend_persistence::project_projection::PROJECT_COLUMNS;
+#[cfg(test)]
+use wegent_task_store::task_store::ProjectTaskSummary;
 
 use crate::ProjectsState;
 use crate::http_compat::FastApiError;
@@ -86,7 +93,7 @@ pub async fn project_config_on<Q: MysqlQuery>(
 /// statement matches the recorded exchange; `is_active` is filtered in
 /// SQL and not consumed).
 #[derive(Debug, FromMysqlRow)]
-struct ProjectRow {
+pub(crate) struct ProjectRow {
     projects_id: i64,
     projects_user_id: i64,
     projects_name: String,
@@ -277,8 +284,10 @@ impl<'de> Deserialize<'de> for TaskCrd {
                 let mut status = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
-                        "spec" => spec = map.next_value()?,
-                        "status" => status = map.next_value()?,
+                        // `_task_json`/`_task_spec` guard with `isinstance`:
+                        // a non-object `spec`/`status` behaves as absent.
+                        "spec" => spec = tolerant_section(map.next_value()?),
+                        "status" => status = tolerant_section(map.next_value()?),
                         _ => {
                             let _: serde::de::IgnoredAny = map.next_value()?;
                         }
@@ -327,9 +336,15 @@ impl TaskCrd {
         self.spec.as_ref()
     }
 
-    fn status_phase(&self) -> Option<&str> {
-        self.status.as_ref().and_then(|s| s.phase.as_deref())
+    fn status_value(&self) -> Option<&str> {
+        self.status.as_ref().and_then(|s| s.status.as_deref())
     }
+}
+
+/// Deserialize one CRD section only when it is an object, mirroring the
+/// source's `isinstance(section, dict)` guard.
+fn tolerant_section<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Option<T> {
+    serde_json::from_value(value).ok()
 }
 
 /// `spec` fields consumed by `_task_spec` and `_get_project_tasks`.
@@ -360,11 +375,11 @@ struct TaskWorkspace {
     path: Option<String>,
 }
 
-/// `status.phase` (defaults `"PENDING"` when absent or non-dict).
+/// `status.status` (`"PENDING"` when absent or falsy).
 #[derive(Debug, Clone, Default, Deserialize)]
 struct TaskStatus {
     #[serde(default)]
-    phase: Option<String>,
+    status: Option<String>,
 }
 
 /// Decode one task row by its unqualified column names.
@@ -385,7 +400,7 @@ fn decode_task_row(row: &MysqlRow) -> MysqlResult<ProjectTaskRow> {
 /// The task projection (`ProjectTaskResponse`), in the pydantic model's
 /// field order.
 #[derive(Debug, serde::Serialize)]
-struct ProjectTaskItem {
+pub(crate) struct ProjectTaskItem {
     task_id: i64,
     task_title: String,
     task_status: String,
@@ -541,11 +556,11 @@ fn task_item(task: &ProjectTaskRow, project_id: i64) -> ProjectTaskItem {
                 task.name.clone()
             }
         });
-    // `str(status.get("phase") or "PENDING")` over a non-dict guard.
+    // `str(status.get("status") or "PENDING")` over a non-dict guard.
     let task_status = task
         .crd
-        .status_phase()
-        .filter(|phase| !phase.is_empty())
+        .status_value()
+        .filter(|status| !status.is_empty())
         .unwrap_or("PENDING")
         .to_string();
     // `task_execution_workspace_{source,path}`: trimmed non-empty strings.
@@ -911,6 +926,17 @@ pub(super) mod add_task;
 
 #[path = "projects_update/mod.rs"]
 mod update;
+
+#[path = "projects_task_list.rs"]
+mod task_list;
+
+// Keep the task-list read's own items reachable from `use super::*` in the
+// tests without widening their visibility beyond the crate.
+#[cfg(test)]
+pub(crate) use self::task_list::{
+    ListProjectTasksParams, ProjectTaskListResponse, decode_task_cursor, encode_task_cursor,
+    list_project_tasks, query_readable_project, summary_task_item,
+};
 
 #[cfg(test)]
 #[path = "projects_tests.rs"]

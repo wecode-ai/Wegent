@@ -672,3 +672,50 @@ def test_admin_api_key(test_db: Session, test_admin_user: User) -> Tuple[str, AP
     test_db.commit()
     test_db.refresh(api_key)
     return raw_key, api_key
+
+
+@pytest.fixture(scope="module")
+def python_reference_routes(test_app):
+    """Exercise the former Python contracts without mounting them in production."""
+    from fastapi import APIRouter
+
+    from app.api.endpoints import (
+        cloud_projects,
+        connector_apps,
+        deliveries,
+        issue_activity_comments,
+        loop_item_executions,
+        project_automations,
+        runtime_profiles,
+        runtime_work,
+        wework_transcripts,
+    )
+    from app.api.endpoints.internal import workspace_archives
+    from app.core.config import settings
+
+    refs = APIRouter(dependency_overrides_provider=test_app)
+    for module, prefix in (
+        (cloud_projects, "/v1/cloud-projects"),
+        (connector_apps, "/connector-apps"),
+        (deliveries, "/v1"),
+        (issue_activity_comments, "/v1"),
+        (loop_item_executions, "/v1/cloud-projects"),
+        (project_automations, "/v1/cloud-projects"),
+        (runtime_profiles, "/v1/cloud-projects"),
+        (runtime_work, "/runtime-work"),
+        (wework_transcripts, "/wework-transcripts"),
+        (workspace_archives, "/internal"),
+    ):
+        refs.include_router(
+            module.reference_router, prefix=settings.API_PREFIX + prefix
+        )
+
+    original = test_app.router.routes
+    schema = test_app.openapi_schema
+    test_app.openapi_schema = None
+    test_app.router.routes = [*refs.routes, *original]
+    try:
+        yield
+    finally:
+        test_app.router.routes = original
+        test_app.openapi_schema = schema

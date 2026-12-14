@@ -15,15 +15,21 @@
 //! app with a `connected` user view is projected into a
 //! `ConnectorInstalledApp`.
 
+/// Default user agent of the Python Source's connector HTTP client
+/// (`create_connector_http_client`, a plain `httpx.AsyncClient` 0.28.1).
+/// Every outbound connector call inherits it from the library default, so
+/// each request the Target sends must carry it too.
+pub(crate) const SOURCE_USER_AGENT: &str = "python-httpx/0.28.1";
+
 pub(crate) mod connection;
 pub mod db;
-mod handler;
+pub(crate) mod handler;
 pub(crate) mod http_tools;
 pub mod mcp;
 pub(crate) mod mcp_sse;
 pub mod models;
 pub(crate) mod refresh;
-mod refresh_endpoint;
+pub(crate) mod refresh_endpoint;
 #[cfg(test)]
 mod refresh_mysql_tests;
 pub mod service;

@@ -15,6 +15,31 @@ fn record_id_from_route_matches_source() {
     assert_eq!(record_id_from_route(""), None);
 }
 
+#[tokio::test]
+async fn record_route_aliases_load_the_device_by_inlined_primary_key() {
+    // Recorded `resolve_owned_device_alias` for `app-record-272081`: the
+    // source's pymysql driver inlines both the owner id and the record id in
+    // one text `COM_QUERY`.
+    let mysql = wegent_backend_test_support::KindQueryCapture::default();
+    let device = resolve_owned_device_alias(&mysql, 1387, "app-record-272081")
+        .await
+        .unwrap();
+    assert!(device.is_none());
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].args, 0);
+    assert_eq!(queries[0].first_integer, None);
+    for filter in [
+        "kinds.user_id = 1387",
+        "kinds.kind = 'Device'",
+        "kinds.namespace = 'default'",
+        "kinds.is_active = true",
+        "kinds.id = 272081",
+    ] {
+        assert!(queries[0].sql.contains(filter));
+    }
+}
+
 #[test]
 fn binding_accepts_cloud_config_route_without_changing_logical_aliases() {
     let rows = [DeviceKindRow {
@@ -225,13 +250,14 @@ async fn session_aliases_load_only_the_owners_active_default_devices() {
     );
     let queries = mysql.queries();
     assert_eq!(queries.len(), 1);
-    assert_eq!(queries[0].first_integer, Some(19));
-    assert_eq!(queries[0].args, 1);
-    assert!(queries[0].sql.starts_with(
-        "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.json AS kinds_json FROM kinds",
-    ));
+    assert_eq!(queries[0].first_integer, None);
+    assert_eq!(queries[0].args, 0);
+    assert_eq!(
+        queries[0].sql.split_once(" FROM ").unwrap().0,
+        "SELECT kinds.id AS kinds_id, kinds.name AS kinds_name, kinds.json AS kinds_json"
+    );
     for filter in [
-        "kinds.user_id = ?",
+        "kinds.user_id = 19",
         "kinds.kind = 'Device'",
         "kinds.namespace = 'default'",
         "kinds.is_active = true",
@@ -246,7 +272,13 @@ async fn session_aliases_load_only_the_owners_active_default_devices() {
     );
     let dispatch_queries = mysql.queries();
     assert_eq!(dispatch_queries.len(), 2);
-    assert_eq!(dispatch_queries[1].sql, queries[0].sql);
+    assert_eq!(
+        dispatch_queries[1]
+            .sql
+            .replace("user_id = ?", "user_id = 19"),
+        queries[0].sql
+    );
+    assert_eq!(dispatch_queries[1].args, 1);
     assert_eq!(dispatch_queries[1].first_integer, Some(19));
 }
 

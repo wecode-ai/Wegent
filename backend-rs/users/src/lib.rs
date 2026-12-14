@@ -20,6 +20,7 @@ pub mod users_features;
 pub mod users_me;
 pub mod users_me_available_channels;
 mod users_me_bootstrap;
+pub use users_me_bootstrap::load_admin_password_setup_state;
 pub mod users_me_proxy_config;
 pub mod users_me_update;
 pub mod users_me_wegent_runtime;

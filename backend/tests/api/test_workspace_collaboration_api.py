@@ -36,6 +36,8 @@ from app.services.workspaces.responses import list_workspace_responses
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.fixture(autouse=True)
 def device_online_infos(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
