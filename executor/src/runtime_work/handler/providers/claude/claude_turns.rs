@@ -88,6 +88,7 @@ pub(super) struct TurnTranscript {
     native_session: Option<String>,
     native_journal: Option<ClaudeJournalObservation>,
     native_launch: Option<String>,
+    approval_expired: bool,
     closed: bool,
 }
 
