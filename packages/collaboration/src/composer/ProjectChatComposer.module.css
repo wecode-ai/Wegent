@@ -3,6 +3,16 @@
   overflow-y: auto;
 }
 
+.toolbar[data-action-hints] {
+  container: composer-actions / inline-size;
+}
+
+@container composer-actions (min-width: 40rem) {
+  .toolbar [data-permission-summary] {
+    display: block;
+  }
+}
+
 @media (max-width: 767px) {
   .surface > :global(.project-work-bar) button,
   .toolbar button,

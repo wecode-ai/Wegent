@@ -1,4 +1,5 @@
-import { appendFile, access, writeFile } from 'node:fs/promises'
+import { writeFileSync } from 'node:fs'
+import { appendFile, access } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
 import readline from 'node:readline'
 
@@ -236,13 +237,10 @@ input.on('line', async line => {
       return
     }
     if (scenario?.startsWith('concurrent_')) {
-      // Signal that Codex completed approval review and entered the real MCP
-      // tools/call before keeping it pending behind the fixture gate while Code
-      // Mode yields. The desktop opens this gate after the ordinary question is
-      // visible, or before releasing that model response when testing the
-      // reverse card/answer order.
+      // Publish entry after approval, before readline can dispatch the next
+      // tools/list request. Only the wait for the desktop gate should yield.
       const entered = `${scenarioEvidencePath(scenario)}.${scenario}.entered`
-      await writeFile(entered, 'entered', 'utf8')
+      writeFileSync(entered, 'entered')
       const gate = `${scenarioEvidencePath(scenario)}.${scenario}.ready`
       const deadline = performance.now() + 30_000
       while (true) {

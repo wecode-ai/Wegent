@@ -1,6 +1,10 @@
 import { waitFor } from '@testing-library/react'
 import { createInstance } from 'i18next'
 import { expect, test } from 'vitest'
+import {
+  SELECTED_TEXT_CHANGED_EVENT,
+  type SelectedTextChangedDetail,
+} from '@/lib/selected-text-drag'
 import type { WorkspaceFileEntry, WorkspaceTextFileResponse } from '@/types/workspace-files'
 import { createFileWorkspacePanelState } from './fileWorkspacePanelState'
 
@@ -19,6 +23,52 @@ function file(path: string, content = path): WorkspaceTextFileResponse {
 function entry(path: string): WorkspaceFileEntry {
   return { path, name: file(path).name, isDirectory: false, size: path.length }
 }
+
+test('refresh only keeps the current document for a known, unchanged revision', async () => {
+  const path = '/repo/preview.txt'
+  const i18n = createInstance()
+  await i18n.init({ lng: 'en', resources: { en: { common: {} } } })
+  let response = { ...file(path, 'one'), editable: false, revision: '' }
+  const source = createFileWorkspacePanelState(
+    { deviceId: 'device', path: '/repo', source: 'project' },
+    {
+      listWorkspaceEntries: async (_device, path) => ({ path, entries: [] }),
+      readWorkspaceTextFile: async () => response,
+    }
+  )
+  const unsubscribe = source.subscribe(() => {}, { t: i18n.getFixedT('en', 'common') })
+  const refresh = async (next: WorkspaceTextFileResponse) => {
+    response = next
+    source.refreshFile()
+    await waitFor(() => expect(source.getSnapshot().previewLoading).toBe(false))
+  }
+  const cleared = new Set<string>()
+  const onSelection = (event: Event) => {
+    const { source, text } = (event as CustomEvent<SelectedTextChangedDetail>).detail
+    if (text === null) cleared.add(source)
+  }
+  window.addEventListener(SELECTED_TEXT_CHANGED_EVENT, onSelection)
+  try {
+    source.selectFile(entry(path))
+    await waitFor(() => expect(source.getSnapshot().preview?.content).toBe('one'))
+    await refresh({ ...response, content: 'two' })
+    expect(source.getSnapshot().editedContent).toBe('two')
+    await refresh({ ...response, revision: 'v2' })
+    cleared.clear()
+    await refresh({ ...response, revision: 'v3', content: 'three' })
+    expect(source.getSnapshot().editedContent).toBe('three')
+    expect(cleared).toContain(`workspace-preview:${path}`)
+    expect(cleared).toContain(`workspace-editor:${path}`)
+    cleared.clear()
+    const version = source.getSnapshot().loadVersion
+    await refresh({ ...response, modifiedAt: '2026-12-12T00:00:00Z' })
+    expect(source.getSnapshot().loadVersion).toBe(version)
+    expect(cleared.size).toBe(0)
+  } finally {
+    window.removeEventListener(SELECTED_TEXT_CHANGED_EVENT, onSelection)
+    unsubscribe()
+  }
+})
 
 test('opens the latest selection after saving while an earlier read finishes', async () => {
   const first = '/repo/first.txt'
@@ -99,7 +149,7 @@ test('refreshes a clean document after a failed save and reverted edit', async (
 test('decodes truncated HTML across chunk boundaries without making it writable', async () => {
   const path = '/repo/preview.html'
   const content = ' '.repeat(512 * 1024 - 1) + '界<script>render()</script>'
-  const bytes = Buffer.from(content)
+  let bytes = Buffer.from(content)
   const i18n = createInstance()
   await i18n.init({ lng: 'en', resources: { en: { common: {} } } })
   const source = createFileWorkspacePanelState(
@@ -131,6 +181,13 @@ test('decodes truncated HTML across chunk boundaries without making it writable'
       truncated: true,
       editable: false,
     })
+    const version = source.getSnapshot().loadVersion
+    const updated = content.replace('render()', 'update()')
+    bytes = Buffer.from(updated)
+    source.refreshFile()
+    await waitFor(() => expect(source.getSnapshot().previewLoading).toBe(false))
+    expect(source.getSnapshot().preview?.htmlContent).toBe(updated)
+    expect(source.getSnapshot().loadVersion).toBe(version)
   } finally {
     unsubscribe()
   }

@@ -1907,6 +1907,7 @@ async def test_archive_runtime_task_dispatches_to_owned_device_without_task_rows
         return_value={
             "success": True,
             "accepted": True,
+            "cleaned": True,
             "taskId": "codex-1",
             "workspacePath": "/repo/Wegent",
         }
@@ -1923,6 +1924,7 @@ async def test_archive_runtime_task_dispatches_to_owned_device_without_task_rows
     )
 
     assert response.accepted is True
+    assert response.cleaned is True
     assert response.local_task_id == "codex-1"
     rpc.assert_awaited_once_with(
         user_id=test_user.id,
