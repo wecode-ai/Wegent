@@ -380,10 +380,10 @@ export function ProjectBoardBody<TItem>({
           </span>
         </div>
       ) : (
-        <div className="project-board-toolbar flex min-w-0 shrink-0 items-start">
+        <div className="project-board-toolbar flex min-w-0 shrink-0 items-center gap-2 pb-3">
           <div
             data-testid="cloud-board-toolbar"
-            className="scrollbar-none flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain px-6 pb-3"
+            className="scrollbar-none flex min-w-0 flex-1 items-center gap-2 overflow-x-auto overscroll-x-contain pl-6 last:pr-6"
           >
             {isMyTasksBoard &&
             localProjectFilter &&
@@ -452,7 +452,7 @@ export function ProjectBoardBody<TItem>({
               </span>
             </Tooltip>
             {filterAction}
-            <label className="project-board-search relative min-w-52 flex-1">
+            <label className="relative min-w-32 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary" />
               <ControlInput
                 data-testid="cloud-board-search"
@@ -523,7 +523,7 @@ export function ProjectBoardBody<TItem>({
           {toolbarAction && (
             <div
               data-testid="project-board-toolbar-action"
-              className="flex shrink-0 items-center gap-2 pb-3 pr-6"
+              className="flex shrink-0 items-center gap-2 pr-6"
             >
               {toolbarAction}
             </div>
