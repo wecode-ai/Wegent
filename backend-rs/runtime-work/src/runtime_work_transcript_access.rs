@@ -34,7 +34,8 @@ use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
 use crate::device_identity::{
-    DeviceKindRow, resolve_owned_device_alias, unambiguous_device_identity_ids,
+    DeviceKindRow, common_device_id, record_id_from_route, resolve_owned_device_alias,
+    unambiguous_device_identity_ids,
 };
 use crate::http_compat::FastApiError;
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
@@ -581,27 +582,45 @@ async fn collaboration_member_assignment<M: Mysql>(
     let Some(manager_device_id) = dispatch.runtime_device_id.as_deref() else {
         return Err(no_execution_binding());
     };
-    let manager_device = resolve_owned_device_alias(
-        mysql,
-        i64::from(dispatch.executor_owner_user_id),
-        manager_device_id,
-    )
-    .await
-    .map_err(mysql_failure)?;
     let Some(member_device_id) = activity.runtime_device_id.as_deref() else {
         return Err(incomplete_member_identity());
     };
-    let member_device = resolve_owned_device_alias(
+    if !assignment_devices_match(
         mysql,
         i64::from(dispatch.executor_owner_user_id),
+        manager_device_id,
         member_device_id,
     )
     .await
-    .map_err(mysql_failure)?;
-    match (manager_device, member_device) {
-        (Some(manager), Some(member)) if manager.id == member.id => Ok(assignment),
-        _ => Err(member_assignment_mismatch()),
+    .map_err(mysql_failure)?
+    {
+        return Err(member_assignment_mismatch());
     }
+    Ok(assignment)
+}
+
+// Resolve both addresses against one owner snapshot. Even identical aliases
+// must identify an active, unambiguous device owned by the dispatch owner.
+async fn assignment_devices_match<M: Mysql>(
+    mysql: &M,
+    owner: i64,
+    manager: &str,
+    member: &str,
+) -> MysqlResult<bool> {
+    let (manager, member) = (manager.trim(), member.trim());
+    if manager.is_empty() || member.is_empty() {
+        return Ok(false);
+    }
+    if let (Some(left), Some(right)) = (record_id_from_route(manager), record_id_from_route(member))
+    {
+        return Ok(left == right
+            && resolve_owned_device_alias(mysql, owner, manager)
+                .await?
+                .is_some());
+    }
+    let devices = owned_device_rows(mysql, owner).await?;
+    let aliases = HashSet::from([manager.to_owned(), member.to_owned()]);
+    Ok(common_device_id(&devices, aliases).is_some())
 }
 
 pub async fn comment_member_assignment<M: Mysql>(
