@@ -353,6 +353,7 @@ impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) fn mark_antigravity_sign_in_required(
         &self,
         expected_revision: &str,
+        expected_generation: &str,
     ) {
         if !provider_db_path().try_exists().unwrap_or(false) {
             return;
@@ -361,14 +362,17 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let needs_update = |conn: &Connection| -> Option<AcpProvider> {
-            let (config, snapshot): (String, String) = conn
+            let (config, snapshot, generation): (String, String, String) = conn
                 .query_row(
-                    "SELECT config, snapshot FROM providers WHERE id = ?1",
+                    "SELECT config, snapshot, generation FROM providers WHERE id = ?1",
                     [ANTIGRAVITY_ID],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()
                 .ok()??;
+            if generation != expected_generation {
+                return None;
+            }
             let provider: AcpProvider = serde_json::from_str(&config).ok()?;
             if provider.revision() != expected_revision {
                 return None;
@@ -398,13 +402,13 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let generation = uuid::Uuid::new_v4().to_string();
-        if tx
-            .execute(
-                "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4 WHERE id = ?1",
-                params![ANTIGRAVITY_ID, config, snapshot, generation],
-            )
-            .is_ok()
-            && model_index::replace(&tx, &provider, &discovery).is_ok()
+        if matches!(
+            tx.execute(
+                "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4 WHERE id = ?1 AND generation = ?5",
+                params![ANTIGRAVITY_ID, config, snapshot, generation, expected_generation],
+            ),
+            Ok(1)
+        ) && model_index::replace(&tx, &provider, &discovery).is_ok()
             && tx.commit().is_ok()
         {
             self.live_acp_sessions
@@ -418,12 +422,35 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) fn resolve_acp_provider(&self, id: &str) -> Result<AcpProvider, AppIpcError> {
+        self.resolve_acp_provider_with_generation(id)
+            .map(|(provider, _)| provider)
+    }
+
+    pub(super) fn resolve_acp_provider_with_generation(
+        &self,
+        id: &str,
+    ) -> Result<(AcpProvider, String), AppIpcError> {
         if !valid_id(id) {
             return Err(invalid_provider("Invalid ACP provider id"));
         }
-        stored_provider(&provider_db()?, id)?.ok_or_else(|| {
-            AppIpcError::new("provider_unavailable", "ACP provider is not configured")
-        })
+        provider_db()?
+            .query_row(
+                "SELECT config, generation FROM providers WHERE id = ?1",
+                [id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(store_error)?
+            .map(|(data, generation)| {
+                Ok((
+                    serde_json::from_str(&data).map_err(store_error)?,
+                    generation,
+                ))
+            })
+            .transpose()?
+            .ok_or_else(|| {
+                AppIpcError::new("provider_unavailable", "ACP provider is not configured")
+            })
     }
 }
 

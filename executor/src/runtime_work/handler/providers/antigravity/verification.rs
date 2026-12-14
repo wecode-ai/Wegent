@@ -275,24 +275,27 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authent
             handler
                 .persist_acp_provider(&provider, &initial, generation.as_deref())
                 .unwrap();
+            let current_generation = provider_generation(ANTIGRAVITY_ID).unwrap().unwrap();
             assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
             let lease = handler
                 .live_acp_sessions
                 .acquire(ANTIGRAVITY_ID, &provider.revision());
-            handler.mark_antigravity_sign_in_required("stale-revision");
+            handler.mark_antigravity_sign_in_required("stale-revision", &current_generation);
             assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
-            handler.mark_antigravity_sign_in_required(&provider.revision());
+            handler.mark_antigravity_sign_in_required(&provider.revision(), "stale-generation");
+            assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
+            handler.mark_antigravity_sign_in_required(&provider.revision(), &current_generation);
             assert!(!*lease.revocation().borrow());
-            let after_first_mark = provider_generation(ANTIGRAVITY_ID).unwrap();
-            handler.mark_antigravity_sign_in_required(&provider.revision());
+            let after_first_mark = provider_generation(ANTIGRAVITY_ID).unwrap().unwrap();
+            handler.mark_antigravity_sign_in_required(&provider.revision(), &after_first_mark);
             assert_eq!(
-                provider_generation(ANTIGRAVITY_ID).unwrap(),
-                after_first_mark,
+                provider_generation(ANTIGRAVITY_ID).unwrap().as_deref(),
+                Some(after_first_mark.as_str()),
                 "repeating sign-in expiration must not rewrite an already-marked snapshot"
             );
 
             handler
-                .persist_acp_provider(&provider, &initial, after_first_mark.as_deref())
+                .persist_acp_provider(&provider, &initial, Some(after_first_mark.as_str()))
                 .unwrap();
             assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
             let (events, mut receiver) = tokio::sync::broadcast::channel(16);
