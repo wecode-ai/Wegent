@@ -987,7 +987,7 @@ export function createStandInExecutorApi(
           resolveRuntimeProviderExtension('plugins').writeDevicePluginEnabled(
             pluginId,
             true,
-            (rpcMethod, rpcParams) => request(rpcMethod, rpcParams, deviceId)
+            (rpcMethod, rpcParams) => request(rpcMethod, rpcParams ?? {}, deviceId)
           ),
       }),
     ...(options?.enableConnectionPlugin
