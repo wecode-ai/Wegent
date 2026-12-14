@@ -2126,6 +2126,8 @@
     "wegent_remaining_usage": "云端额度",
     "quota_load_failed": "额度信息获取失败",
     "quota_resets_at": "{{time}} 重置",
+    "quota_window_5h": "5小时额度",
+    "quota_window_7d": "7天额度",
     "quota_model_label": "模型额度",
     "quota_remaining_label": "剩余",
     "quota_unit_yuan": "元",

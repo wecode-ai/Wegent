@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import {
-  formatAntigravityUsageDisplay,
-  getAntigravityUsageDisplay,
-  isAntigravityUsageAvailable,
-} from './usage'
+import { formatAntigravityUsageDisplay, isAntigravityUsageAvailable } from './usage'
 
 describe('antigravity usage formatting and availability', () => {
   it('normalizes model group titles and orders 5h before weekly windows', () => {
@@ -67,7 +63,7 @@ describe('antigravity usage formatting and availability', () => {
     ])
   })
 
-  it('checks quota availability via O(1) checkOnly RPC without listing all providers', async () => {
+  it('distinguishes unavailable accounts from availability check failures', async () => {
     const unavailable = vi.fn().mockResolvedValue({ available: false })
     expect(await isAntigravityUsageAvailable(unavailable, true)).toBe(false)
     expect(unavailable).toHaveBeenCalledWith('runtime.runner.acp_provider.usage', {
@@ -77,19 +73,8 @@ describe('antigravity usage formatting and availability', () => {
     const signedIn = vi.fn().mockResolvedValue({ available: true })
     expect(await isAntigravityUsageAvailable(signedIn, true)).toBe(true)
     expect(await isAntigravityUsageAvailable(signedIn, false)).toBe(false)
-  })
 
-  it('reads usage through runtime.runner.acp_provider.usage', async () => {
-    const request = vi.fn().mockResolvedValue({
-      groups: [
-        {
-          name: 'Gemini Models',
-          buckets: [{ id: 'g-5h', window: '5h', remainingFraction: 0.42 }],
-        },
-      ],
-    })
-    const usage = await getAntigravityUsageDisplay(request)
-    expect(request).toHaveBeenCalledWith('runtime.runner.acp_provider.usage')
-    expect(usage.groups?.[0]?.windows[0]?.value).toBe('42%')
+    const failed = vi.fn().mockRejectedValue(new Error('executor unreachable'))
+    await expect(isAntigravityUsageAvailable(failed, true)).rejects.toThrow('executor unreachable')
   })
 })

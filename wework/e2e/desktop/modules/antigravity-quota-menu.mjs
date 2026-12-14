@@ -7,6 +7,8 @@ import { testId, until } from './plugin-regression-fixture.mjs'
 const shellQuote = value => `'${value.replaceAll("'", "'\\''")}'`
 const windowsQuote = value => `"${value.replaceAll('%', '%%')}"`
 
+// Simulates the external Antigravity account/quota service while keeping Electron, React,
+// IPC, Executor SQLite storage, isolated profile staging, and GroupedChild execution real.
 const CLI_SCRIPT = `import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -109,11 +111,24 @@ if (args[0] === 'acp') {
 `
 
 async function closeSettingsMenu(control) {
-  const menu = testId('settings-menu')
-  if (Number(await control.command('getElementCount', menu, { visible: true })) > 0) {
-    await control.command('press', menu, { key: 'Escape' })
-    await control.command('waitFor', menu, { visible: false })
+  const settingsMenuItem = testId('settings-menu-button')
+  if (Number(await control.command('getElementCount', settingsMenuItem, { visible: true })) > 0) {
+    await control.command('press', settingsMenuItem, { key: 'Escape' })
+    await control.command('waitFor', settingsMenuItem, { visible: false })
   }
+}
+
+async function waitForQuotaAvailabilitySettled(control, timeoutMs) {
+  const settingsMenu = testId('settings-menu')
+  await until(
+    () =>
+      control.command('getAttribute', settingsMenu, {
+        value: 'data-antigravity-quota-state',
+      }),
+    state => state === 'ready',
+    'Antigravity quota availability check did not settle',
+    timeoutMs
+  )
 }
 
 export async function verifyAntigravityAccountMenuQuota({
@@ -125,12 +140,13 @@ export async function verifyAntigravityAccountMenuQuota({
   capture,
 }) {
   const settingsButton = testId('settings-button')
-  const settingsMenu = testId('settings-menu')
+  const settingsMenuItem = testId('settings-menu-button')
   const quotaButton = testId('antigravity-usage-menu-button')
   const quotaPanel = testId('antigravity-usage-detail-panel')
 
   await control.command('clickWhenEnabled', settingsButton)
-  await control.command('waitFor', settingsMenu, { visible: true })
+  await control.command('waitFor', settingsMenuItem, { visible: true })
+  await waitForQuotaAvailabilitySettled(control, uiTimeoutMs)
   assert.equal(
     Number(await control.command('getElementCount', quotaButton)),
     0,
@@ -203,7 +219,8 @@ export async function verifyAntigravityAccountMenuQuota({
   }
 
   await control.command('clickWhenEnabled', settingsButton)
-  await control.command('waitFor', settingsMenu, { visible: true })
+  await control.command('waitFor', settingsMenuItem, { visible: true })
+  await waitForQuotaAvailabilitySettled(control, uiTimeoutMs)
   await control.command('waitFor', quotaButton, { visible: false })
   assert.equal(
     Number(await control.command('getElementCount', quotaButton)),

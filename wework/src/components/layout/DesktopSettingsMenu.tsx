@@ -43,8 +43,8 @@ import { useMemo, useState, useSyncExternalStore } from 'react'
 const getCodexUsageService = () => resolveRuntimeProviderExtension('usage', 'codex')
 const getAntigravityUsageService = () => getRuntimeProviderExtension('acp', 'usage')
 const emptyCodexUsageDisplay = () => getCodexUsageService().getEmptyUsageDisplay()
-const formatCodexUsageResetTime = (resetsAt: number | null, now?: Date) =>
-  getCodexUsageService().formatUsageResetTime(resetsAt, now)
+const formatCodexUsageResetTime = (resetsAt: number | null, now?: Date, locale?: string) =>
+  getCodexUsageService().formatUsageResetTime(resetsAt, now, locale)
 const getLocalCodexUsageDisplay = () => getCodexUsageService().getUsageDisplay()
 
 const antigravityAvailabilityResource = createAsyncResource(
@@ -96,6 +96,8 @@ export function DesktopSettingsMenu({
     { enabled: Boolean(antigravityUsageService?.isUsageAvailable) }
   )
   const antigravityQuotaAvailable = Boolean(antigravityAvailabilitySnapshot.data)
+  const antigravityAvailabilityError =
+    antigravityAvailabilitySnapshot.status === 'error' && !antigravityQuotaAvailable
   const antigravityUsageResource = useMemo(
     () =>
       createAsyncResource(
@@ -260,7 +262,11 @@ export function DesktopSettingsMenu({
     updateStatus === 'downloading' ? formatAppUpdateProgress(downloadProgress, t) : null
 
   return (
-    <div data-testid="settings-menu" className="contents">
+    <div
+      data-testid="settings-menu"
+      data-antigravity-quota-state={antigravityAvailabilitySnapshot.status}
+      className="contents"
+    >
       {onLogin ? (
         <>
           <SettingsMenuItem
@@ -388,6 +394,20 @@ export function DesktopSettingsMenu({
             <UsageDisplayContent usage={codexUsage} formatResetTime={formatCodexUsageResetTime} />
           ) : null}
         </div>
+      ) : null}
+      {antigravityAvailabilityError ? (
+        <SettingsMenuItem
+          testId="antigravity-usage-retry-button"
+          icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
+          label={t('workbench.antigravity_remaining_usage', 'Antigravity 剩余额度')}
+          description={t('workbench.quota_load_failed', '额度信息获取失败')}
+          onClick={() => void antigravityAvailabilityResource.reload()}
+          trailing={
+            <span className="shrink-0 text-xs text-text-secondary">
+              {t('common.retry', '重试')}
+            </span>
+          }
+        />
       ) : null}
       {antigravityQuotaAvailable ? (
         <SettingsMenuItem
@@ -552,12 +572,19 @@ function UsageWindowRow({
   window: RuntimeUsageWindowDisplay
   formatResetTime: RuntimeProviderUsageService['formatUsageResetTime']
 }) {
-  const { t } = useTranslation('common')
-  const resetTime = formatResetTime(window.resetsAt)
+  const { t, i18n } = useTranslation('common')
+  const normalizedLabel = window.label.trim().toLowerCase()
+  const title =
+    normalizedLabel === '5h'
+      ? t('workbench.quota_window_5h', window.title)
+      : normalizedLabel === 'weekly' || normalizedLabel === '7d'
+        ? t('workbench.quota_window_7d', window.title)
+        : window.title
+  const resetTime = formatResetTime(window.resetsAt, undefined, i18n.language)
   return (
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
-        <div className="whitespace-nowrap">{window.title}</div>
+        <div className="whitespace-nowrap">{title}</div>
         {resetTime ? (
           <div className="mt-0.5 whitespace-nowrap text-xs leading-4 text-text-muted">
             {t('workbench.quota_resets_at', {

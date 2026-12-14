@@ -412,7 +412,7 @@ export interface RuntimeProviderUsageService {
   isUsageAvailable?(): Promise<boolean>
   getUsageDisplay(): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
-  formatUsageResetTime(resetsAt: number | null, now?: Date): string | null
+  formatUsageResetTime(resetsAt: number | null, now?: Date, locale?: string): string | null
 }
 
 export interface RuntimeTransportOption {

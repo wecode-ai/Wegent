@@ -68,6 +68,8 @@ type InFlightReceiver = watch::Receiver<Option<SharedUsageResult>>;
 
 static IN_FLIGHT_USAGE: LazyLock<Mutex<HashMap<String, InFlightReceiver>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static EXPIRED_USAGE_GENERATIONS: LazyLock<Mutex<HashMap<PathBuf, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct InFlightGuard {
     key: String,
@@ -149,7 +151,31 @@ pub(in crate::runtime_work::handler) fn supports_account_quota(profile: Option<&
 
 struct PreparedAntigravityProvider {
     provider: AcpProvider,
+    db_path: PathBuf,
+    generation: String,
     flight_key: String,
+}
+
+fn is_generation_expired(db_path: &Path, generation: &str) -> bool {
+    EXPIRED_USAGE_GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(db_path)
+        .is_some_and(|expired| expired == generation)
+}
+
+fn mark_generation_expired(db_path: PathBuf, generation: String) {
+    EXPIRED_USAGE_GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(db_path, generation);
+}
+
+fn clear_generation_expired(db_path: &Path) {
+    EXPIRED_USAGE_GENERATIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(db_path);
 }
 
 fn read_antigravity_quota_available_sync() -> Result<bool, AppIpcError> {
@@ -167,13 +193,14 @@ fn read_antigravity_quota_available_sync() -> Result<bool, AppIpcError> {
     let _ = db.busy_timeout(Duration::from_secs(2));
     let row = match db
         .query_row(
-            "SELECT json_extract(config, '$.profile_directory'), json_extract(snapshot, '$.error')
+            "SELECT json_extract(config, '$.profile_directory'), json_extract(snapshot, '$.error'), generation
              FROM providers WHERE id = ?1",
             [ANTIGRAVITY_ID],
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
                 ))
             },
         )
@@ -182,8 +209,10 @@ fn read_antigravity_quota_available_sync() -> Result<bool, AppIpcError> {
         Ok(Some(row)) => row,
         Ok(None) | Err(_) => return Ok(false),
     };
-    let (profile_directory, error) = row;
-    Ok(error.is_none() && supports_account_quota(profile_directory.as_deref()))
+    let (profile_directory, error, generation) = row;
+    Ok(error.is_none()
+        && !is_generation_expired(&db_path, &generation)
+        && supports_account_quota(profile_directory.as_deref()))
 }
 
 fn resolve_antigravity_for_usage_sync() -> Result<PreparedAntigravityProvider, AppIpcError> {
@@ -274,6 +303,8 @@ fn resolve_antigravity_for_usage_sync() -> Result<PreparedAntigravityProvider, A
     );
     Ok(PreparedAntigravityProvider {
         provider,
+        db_path,
+        generation,
         flight_key,
     })
 }
@@ -349,6 +380,13 @@ impl RuntimeWorkRpcHandler {
         .map_err(|_| usage_unavailable("Antigravity quota staging failed"))??;
 
         let result = run_usage_command(&prepared.provider, temp_home.path(), temp_cwd.path()).await;
+        match &result {
+            Ok(_) => clear_generation_expired(&prepared.db_path),
+            Err(error) if error.code == "authentication_required" => {
+                mark_generation_expired(prepared.db_path.clone(), prepared.generation.clone());
+            }
+            Err(_) => {}
+        }
         let _ = tokio::task::spawn_blocking(move || drop((temp_home, temp_cwd))).await;
         guard.finish(to_shared_result(&result));
         result
@@ -479,9 +517,50 @@ fn copy_verified_regular_file(
     if !canonical.starts_with(expected_parent) {
         return Err(usage_unavailable("Antigravity state file escaped profile"));
     }
-    let bytes = fs::read(&canonical)
-        .map_err(|_| usage_unavailable("Antigravity state file cannot be read"))?;
+    let Some(bytes) = read_verified_regular_file(source, max_bytes)? else {
+        return Ok(());
+    };
     write_private_file(destination, &bytes)
+}
+
+fn read_verified_regular_file(
+    source: &Path,
+    max_bytes: u64,
+) -> Result<Option<Vec<u8>>, AppIpcError> {
+    use std::io::Read;
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = match options.open(source) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(usage_unavailable(
+                "Antigravity state file must not be a symlink",
+            ))
+        }
+        Err(_) => return Err(usage_unavailable("Antigravity state file cannot be opened")),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|_| usage_unavailable("Antigravity state file metadata is unavailable"))?;
+    if !metadata.is_file() || metadata.len() > max_bytes {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len().min(max_bytes) as usize);
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| usage_unavailable("Antigravity state file cannot be read"))?;
+    if bytes.len() as u64 > max_bytes {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
 }
 
 fn create_private_dir(path: &Path) -> Result<(), AppIpcError> {
@@ -534,6 +613,8 @@ async fn run_usage_command(
         .env("HOME", temp_home)
         .env("USERPROFILE", temp_home)
         .env("GEMINI_HOME", temp_home.join(".gemini"))
+        // Antigravity CLI 1.5 reads AGY_CLI_FORCE_FILE_TOKEN_STORAGE to stay on file token
+        // storage inside the staged temporary HOME rather than touching the host OS keyring.
         .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")
         .env("PYTHONUNBUFFERED", "1")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
@@ -871,6 +952,39 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
             assert_eq!(
                 spawn_count, 1,
                 "Concurrent usage reads must coalesce into one CLI execution"
+            );
+
+            // Confirmed authentication_required invalidates availability for the current
+            // generation until re-authentication writes a new generation.
+            fs::remove_file(profile_app_dir.join("authstore.enc")).unwrap();
+            assert_eq!(
+                handler.read_antigravity_usage().await.unwrap_err().code,
+                "authentication_required"
+            );
+            assert_eq!(
+                handler
+                    .antigravity_usage_rpc(json!({"checkOnly": true}))
+                    .await
+                    .unwrap(),
+                json!({"available": false})
+            );
+            fs::write(profile_app_dir.join("authstore.enc"), "Gemini Models").unwrap();
+            let current_generation =
+                crate::runtime_work::handler::acp_providers::provider_generation(ANTIGRAVITY_ID)
+                    .unwrap();
+            handler
+                .persist_acp_provider(
+                    &provider,
+                    &Discovery::default(),
+                    current_generation.as_deref(),
+                )
+                .unwrap();
+            assert_eq!(
+                handler
+                    .antigravity_usage_rpc(json!({"checkOnly": true}))
+                    .await
+                    .unwrap(),
+                json!({"available": true})
             );
 
             // Gateway-only profiles without Google sign-in must not report account quota.

@@ -32,7 +32,11 @@ function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, Math.round(value)))
 }
 
-function isEnglishLocale(): boolean {
+function isEnglishLocale(locale?: string): boolean {
+  const candidate = locale?.trim()
+  if (candidate) {
+    return candidate.toLowerCase().startsWith('en')
+  }
   if (typeof navigator === 'undefined') {
     return false
   }
@@ -49,7 +53,8 @@ function isSameLocalDate(a: Date, b: Date): boolean {
 
 export function formatAntigravityUsageResetTime(
   resetsAt: number | null,
-  now = new Date()
+  now = new Date(),
+  locale?: string
 ): string | null {
   if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) {
     return null
@@ -60,7 +65,7 @@ export function formatAntigravityUsageResetTime(
     return null
   }
 
-  if (isEnglishLocale()) {
+  if (isEnglishLocale(locale)) {
     const time = resetDate.toLocaleTimeString('en-US', {
       hour: 'numeric',
       minute: '2-digit',
@@ -188,14 +193,10 @@ export async function isAntigravityUsageAvailable(
   if (!desktopRuntime) {
     return false
   }
-  try {
-    const result = await request<{ available?: boolean }>('runtime.runner.acp_provider.usage', {
-      checkOnly: true,
-    })
-    return result.available === true
-  } catch {
-    return false
-  }
+  const result = await request<{ available?: boolean }>('runtime.runner.acp_provider.usage', {
+    checkOnly: true,
+  })
+  return result.available === true
 }
 
 export async function getAntigravityUsageDisplay(
