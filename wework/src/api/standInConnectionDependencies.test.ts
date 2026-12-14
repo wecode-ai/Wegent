@@ -90,7 +90,7 @@ test('falls back to native Codex config enable for local or native disabled depe
     enableNative,
   })
 
-  expect(enableNative).toHaveBeenCalledExactlyOnceWith('plugins."mail@company".enabled')
+  expect(enableNative).toHaveBeenCalledExactlyOnceWith('mail@company')
 })
 
 test('deduplicates aliases sharing one plugin and bounds marketplace query concurrency', async () => {

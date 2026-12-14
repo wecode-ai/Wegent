@@ -19,6 +19,7 @@ import {
   normalizeMarketplaceSource,
   peekLocalCodexPluginsReadState,
   peekLocalInstalledPluginInventory,
+  pluginEnabledConfigKeyPath,
   pluginMarketplaceIdentity,
   readLocalInstalledInventoryFromDisk,
   readPluginReconciliationInventory,
@@ -45,6 +46,15 @@ export const codexPluginService: RuntimeProviderPluginService = {
   createLocalPluginApi: createLocalCodexPluginApi,
   createLocalProjectDevicePluginApi,
   createRemoteProjectDevicePluginApi,
+  writeDevicePluginEnabled: (pluginId, enabled, request) =>
+    request('runtime.codex.app_server.request', {
+      method: 'config/value/write',
+      params: {
+        keyPath: pluginEnabledConfigKeyPath(pluginId),
+        value: enabled,
+        mergeStrategy: 'upsert',
+      },
+    }),
   createHomeInitializationSource: skip => createCodexHomeInitializationSource(skip),
   clearReadStateCache: clearLocalCodexPluginsReadStateCache,
   peekReadState: peekLocalCodexPluginsReadState,

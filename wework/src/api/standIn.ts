@@ -18,6 +18,7 @@ import type { RuntimeTaskSummary } from '@/types/api'
 import type { Automation } from '@/types/automation'
 import { createRuntimeTaskCommandsApi, type RuntimeTaskCommandsApi } from './runtimeTaskCommands'
 import { LOCAL_USER } from './local/localSession'
+import { resolveRuntimeProviderExtension } from '@/providers'
 
 export interface StandInOnboardingResult {
   settings?: PersonalStandInSettings | null
@@ -982,14 +983,11 @@ export function createStandInExecutorApi(
             { providerId, catalogSource: 'device', checkAccounts: false },
             deviceId
           ),
-        enableNative: keyPath =>
-          request(
-            'runtime.codex.app_server.request',
-            {
-              method: 'config/value/write',
-              params: { keyPath, value: true, mergeStrategy: 'upsert' },
-            },
-            deviceId
+        enableNative: pluginId =>
+          resolveRuntimeProviderExtension('plugins').writeDevicePluginEnabled(
+            pluginId,
+            true,
+            (rpcMethod, rpcParams) => request(rpcMethod, rpcParams, deviceId)
           ),
       }),
     ...(options?.enableConnectionPlugin

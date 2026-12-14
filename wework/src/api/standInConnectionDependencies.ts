@@ -15,10 +15,6 @@ function failure(code: string): Error {
   return Object.assign(new Error(code), { code })
 }
 
-function pluginEnabledConfigKeyPath(pluginId: string): string {
-  return `plugins.${JSON.stringify(pluginId)}.enabled`
-}
-
 // Match the backend's plugin_marketplace_identity.py, without UI alias normalization.
 function marketplaceForVisibility(visibility: string): string | undefined {
   const marketplaces: Record<string, string> = {
@@ -192,7 +188,7 @@ export async function enableStandInConnectionDependencies(options: {
   aliases: string[]
   deviceId: string
   catalog(): Promise<{ items: ConnectionProviderDescriptor[] }>
-  enableNative(keyPath: string): Promise<unknown>
+  enableNative(pluginId: string): Promise<unknown>
   plugins?: ConnectionDependencyPluginApi
 }): Promise<unknown> {
   const { providerId, aliases, deviceId, plugins } = options
@@ -262,7 +258,7 @@ export async function enableStandInConnectionDependencies(options: {
   }
   if (nativePluginIds.size) {
     for (const pluginId of nativePluginIds) {
-      await options.enableNative(pluginEnabledConfigKeyPath(pluginId))
+      await options.enableNative(pluginId)
     }
     refreshedProvider = (await options.catalog()).items.find(item => item.id === providerId)
   }
