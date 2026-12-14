@@ -14,7 +14,9 @@ use super::{
         read_codex_thread_metadata, CodexTranscriptDirection, CodexTranscriptPage,
     },
     transcript_search_projection::search_ranges,
-    transcript_search_text::{codex_turn_search_regions, AsyncReplySearchProjection},
+    transcript_search_text::{
+        codex_turn_search_regions, AsyncReplySearchProjection, SearchUserPresentations,
+    },
     util::{item_type, string_field},
 };
 
@@ -147,7 +149,7 @@ pub(super) async fn search_codex_transcript(
     query: &str,
     limit: usize,
     excluded_turn_ids: &HashSet<String>,
-    user_content_by_client_id: &HashMap<String, String>,
+    presentations: &SearchUserPresentations,
 ) -> Result<Value, String> {
     if limit == 0 {
         return Ok(search_result(Vec::new(), true));
@@ -169,7 +171,7 @@ pub(super) async fn search_codex_transcript(
             query.to_owned(),
             limit,
             excluded_turn_ids.clone(),
-            user_content_by_client_id.clone(),
+            presentations.clone(),
         )
         .await;
     }
@@ -179,7 +181,7 @@ pub(super) async fn search_codex_transcript(
         query,
         limit,
         excluded_turn_ids,
-        user_content_by_client_id,
+        presentations,
     )
     .await
 }
@@ -190,14 +192,14 @@ async fn search_paginated_codex_transcript(
     query: &str,
     limit: usize,
     excluded_turn_ids: &HashSet<String>,
-    user_content_by_client_id: &HashMap<String, String>,
+    presentations: &SearchUserPresentations,
 ) -> Result<Value, String> {
     let needle = query.trim();
     let search = CodexSearchQuery {
         thread_id,
         needle,
         limit,
-        user_content_by_client_id,
+        presentations,
     };
     let mut matches = Vec::new();
     let mut cursor = None;
@@ -300,7 +302,7 @@ struct CodexSearchQuery<'a> {
     thread_id: &'a str,
     needle: &'a str,
     limit: usize,
-    user_content_by_client_id: &'a HashMap<String, String>,
+    presentations: &'a SearchUserPresentations,
 }
 
 fn search_turn_items(
@@ -333,7 +335,7 @@ fn search_turn_items(
         .collect();
     for region in codex_turn_search_regions(
         turn,
-        search.user_content_by_client_id,
+        search.presentations,
         Some(search.thread_id),
         reply_projection,
     ) {
@@ -772,7 +774,7 @@ mod tests {
             let turn = native_turn(&case);
             let regions = codex_turn_search_regions(
                 &turn,
-                &HashMap::new(),
+                &Default::default(),
                 None,
                 &mut AsyncReplySearchProjection::default(),
             );
@@ -784,7 +786,7 @@ mod tests {
                         thread_id: "contract-thread",
                         needle: query["query"].as_str().unwrap(),
                         limit: 250,
-                        user_content_by_client_id: &HashMap::new(),
+                        presentations: &Default::default(),
                     },
                     &turn,
                     CodexSearchCursor {
@@ -826,7 +828,7 @@ mod tests {
                 thread_id: "root-thread",
                 needle: "needle",
                 limit: 10,
-                user_content_by_client_id: &HashMap::new(),
+                presentations: &Default::default(),
             },
             &turn,
             CodexSearchCursor {
@@ -864,7 +866,7 @@ mod tests {
                     thread_id: "root-thread",
                     needle: "needle",
                     limit: 10,
-                    user_content_by_client_id: &HashMap::new(),
+                    presentations: &Default::default(),
                 },
                 &turn,
                 CodexSearchCursor {

@@ -6,6 +6,7 @@ import { useConversationTranslation } from '../ConversationTranslation'
 import type { TurnFileChangeItem, TurnFileChangesSummary } from '@wegent/chat-core/runtime'
 import { parseUnifiedDiff } from '../parseUnifiedDiff'
 import { basename } from './toolBlockText'
+import { diffAddition, diffDeletion } from './toolDiffStyles'
 
 const INLINE_DIFF_MAX_LINES = 96
 
@@ -114,9 +115,9 @@ export function InlineDiffPreview({
             className={[
               'grid min-w-max grid-cols-[3.25rem_max-content]',
               line.type === 'addition'
-                ? 'border-l-4 border-[rgb(var(--color-diff-added,34_197_94))] bg-[rgb(var(--color-diff-added,34_197_94)/0.1)] wework:border-green-500 wework:bg-green-500/10'
+                ? diffAddition
                 : line.type === 'deletion'
-                  ? 'border-l-4 border-[rgb(var(--color-diff-removed,239_68_68))] bg-[rgb(var(--color-diff-removed,239_68_68)/0.1)] wework:border-red-500 wework:bg-red-500/10'
+                  ? diffDeletion
                   : line.type === 'separator'
                     ? 'border-l-4 border-transparent bg-muted/60'
                     : 'border-l-4 border-transparent',

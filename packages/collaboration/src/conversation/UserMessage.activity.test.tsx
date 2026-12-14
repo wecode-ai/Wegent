@@ -241,6 +241,25 @@ it('historical event receipts without source metadata do not expose continuation
   expect(container.textContent).not.toContain(content)
 })
 
+it('preserves indented code in a wrapped Codex request', () => {
+  const prefix = 'context\n## My request for Codex:\n'
+  const code = '    if ready:\n        run()  \n'
+  const onSubmitEdit = vi.fn()
+  render(
+    <UserMessage
+      message={{ ...message(), content: prefix + code }}
+      services={{ images }}
+      editing
+      onSubmitEdit={onSubmitEdit}
+    />
+  )
+  const send = container.querySelector<HTMLButtonElement>(
+    '[data-testid="submit-edit-user-message-button"]'
+  )
+  act(() => send?.click())
+  expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith(code)
+})
+
 it('opens the correction editor and enables submission for attachment-only guidance', () => {
   const guidance = {
     id: 'guidance-attachment',
@@ -262,14 +281,16 @@ it('opens the correction editor and enables submission for attachment-only guida
     ],
   } satisfies WorkbenchMessage
 
-  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={vi.fn()} />)
+  const onSubmitEdit = vi.fn()
+  render(<UserMessage message={guidance} services={{ images }} editing onSubmitEdit={onSubmitEdit} />)
 
   expect(container.querySelector('[data-testid="edit-user-message-form"]')).not.toBeNull()
-  expect(
-    container
-      .querySelector('[data-testid="submit-edit-user-message-button"]')
-      ?.hasAttribute('disabled')
-  ).toBe(false)
+  const send = container.querySelector<HTMLButtonElement>(
+    '[data-testid="submit-edit-user-message-button"]'
+  )
+  expect(send?.disabled).toBe(false)
+  act(() => send?.click())
+  expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith('')
 })
 
 it('attributes successful Markdown copies only to assistant output', async () => {

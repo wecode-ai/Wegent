@@ -269,7 +269,20 @@ function AssistantMessageContent({
     hasBlocks || message.blocks?.some(block => block.type === 'thinking')
   const hasVisibleContent = Boolean(visibleContent.trim())
   const isStreaming = !isHistoricalTurn && !isCancelled && message.status === 'streaming'
-  const hasRunningBlocks = hasRunningProcessingBlocks(displayBlocks)
+  // Prose and reasoning deltas reuse the projected tool history.
+  const { hasRunningBlocks, hasPlanResponse, mcpBlocks } = useMemo(
+    () => ({
+      hasRunningBlocks: hasRunningProcessingBlocks(displayBlocks),
+      hasPlanResponse: displayBlocks.some(
+        block => block.type === 'plan' && Boolean(block.content.trim())
+      ),
+      mcpBlocks: displayBlocks.filter(
+        (block): block is Extract<ProcessingBlock, { type: 'tool' }> =>
+          block.type === 'tool' && Boolean(block.mcpServer)
+      ),
+    }),
+    [displayBlocks]
+  )
   const isAssistantSettled =
     isHistoricalTurn || isCancelled || message.status === 'done' || message.status === 'failed'
   const isAssistantRunning = !isAssistantSettled && (isStreaming || hasRunningBlocks)
@@ -286,9 +299,6 @@ function AssistantMessageContent({
   )
   const isProcessingOnlyBeforeGuidance =
     Boolean(message.runtimeGuidanceSplitBefore) && !hasVisibleContent
-  const hasPlanResponse = displayBlocks.some(
-    block => block.type === 'plan' && Boolean(block.content.trim())
-  )
   const orderedProcessingSegments = useMemo(
     () =>
       hasProcessingAfterContent
@@ -587,13 +597,11 @@ function AssistantMessageContent({
           ) : (
             processingTimeline
           )}
-          {displayBlocks.map(block =>
-            block.type === 'tool' && block.mcpServer ? (
-              <Fragment key={`mcp-app:${block.id}`}>
-                {interactions.renderMcpApp?.(block, message.turnId)}
-              </Fragment>
-            ) : null
-          )}
+          {mcpBlocks.map(block => (
+            <Fragment key={`mcp-app:${block.id}`}>
+              {interactions.renderMcpApp?.(block, message.turnId)}
+            </Fragment>
+          ))}
           {showProcessingStatus && shouldShowThinking && !hasVisibleContent && (
             <AssistantThinkingIndicator content={thinkingContent} />
           )}

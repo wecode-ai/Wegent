@@ -171,11 +171,8 @@ async fn read_transcript(handler: &mut RuntimeWorkRpcHandler) -> Value {
         }))
         .await
         .unwrap();
-    handler
-        .codex_app_server
-        .request("test/stop", json!({}))
-        .await
-        .unwrap();
+    // A test/stop acknowledgement can arrive before the client observes process exit.
+    handler.codex_app_server.restart().await;
     result
 }
 

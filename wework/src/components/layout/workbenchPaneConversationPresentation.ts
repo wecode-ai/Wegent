@@ -1,12 +1,21 @@
 import type { getRuntimeConversationSnapshot } from '@/features/workbench/runtimeConversationCache'
 import { latestConnectorAuthMessage } from '@/features/plugins/localConnectorAuthGate'
-import type { RuntimeConversationItem, RuntimeConversationTurn } from '@/types/workbench'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import type {
+  ProcessingBlock,
+  RuntimeConversationItem,
+  RuntimeConversationTurn,
+} from '@/types/workbench'
+import { commandExecutionPayload } from '@wegent/chat-core/command-execution'
+import {
+  MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
+  projectRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 
 type Conversation = ReturnType<typeof getRuntimeConversationSnapshot>
 
 export interface PaneTranscript {
   getSnapshot: () => Conversation
+  getTerminalMessages: () => Conversation['messages']
   subscribe: (listener: () => void) => () => void
 }
 
@@ -28,6 +37,58 @@ export function equalExcept<T extends object>(before: T, after: T, ...omitted: (
 
 function grows(before: string, after: string) {
   return after.length > before.length && after.startsWith(before)
+}
+
+function hasStructuredOutput(block: ProcessingBlock) {
+  return 'toolOutput' in block && block.toolOutput != null && typeof block.toolOutput !== 'string'
+}
+
+function isForegroundCommand(block: ProcessingBlock) {
+  return !block.parentToolUseId && commandExecutionPayload(block) !== null
+}
+
+/** Active commands are displayed by the transcript. Settlement and background terminals need the pane. */
+export function isTranscriptOnlyCommandUpdate(previous: Conversation, current: Conversation) {
+  const before = previous.messages.at(-1)
+  const after = current.messages.at(-1)
+  if (
+    before?.role !== 'assistant' ||
+    before.status !== 'streaming' ||
+    !before.blocks?.length ||
+    !after?.blocks ||
+    after.blocks.length < before.blocks.length ||
+    // Bound the comparison even when older transcript pages have been loaded.
+    after.blocks.length > MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS ||
+    current.messages.length > MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS ||
+    previous.messages.length !== current.messages.length ||
+    !equalExcept(before, after, 'blocks', 'runtimeDisplayItems', 'streamingThinkingContent') ||
+    previous.messages.some(
+      (message, index) =>
+        index < previous.messages.length - 1 && message !== current.messages[index]
+    )
+  )
+    return false
+
+  let changed = false
+  for (let index = 0; index < after.blocks.length; index++) {
+    const block = after.blocks[index]
+    const prior = before.blocks[index]
+    // Connector output objects can be mutable and unbounded. Leave them to the pane.
+    if (hasStructuredOutput(block)) return false
+    if (prior === block) continue
+    if (
+      !isForegroundCommand(block) ||
+      (prior &&
+        (prior.id !== block.id || hasStructuredOutput(prior) || !isForegroundCommand(prior)))
+    )
+      return false
+    changed = true
+  }
+  return (
+    changed &&
+    !latestConnectorAuthMessage(previous.messages) &&
+    !latestConnectorAuthMessage(current.messages)
+  )
 }
 
 function isReasoningUpdate(before: RuntimeConversationTurn, after: RuntimeConversationTurn) {

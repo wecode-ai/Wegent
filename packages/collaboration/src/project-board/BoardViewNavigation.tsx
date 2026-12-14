@@ -10,6 +10,7 @@ import {
   MenuRadioItem,
   MenuItem,
 } from '../controls/MenuParts'
+import { controlMenuOption, controlPopupSurface } from '../controls/recipes'
 import { Check, ChevronDown, Columns3, Plus, Settings2 } from 'lucide-react'
 import { useRef, useState } from 'react'
 import type { CollaborationTranslate } from '../i18n'
@@ -44,8 +45,7 @@ export function BoardViewNavigation({
     name: t('todo.board_view_builtin'),
     columns: [],
   }
-  const itemStyle =
-    'flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-text-primary outline-none hover:bg-muted focus:bg-muted disabled:opacity-50 md:min-h-8'
+  const itemStyle = `${controlMenuOption} flex w-full min-w-0 items-center gap-2 px-2.5 py-1 text-left text-text-primary focus:bg-muted data-[checked]:bg-muted/60 disabled:opacity-50`
   return (
     <>
       <nav aria-label={t('board')} data-testid="board-view-navigation" className="shrink-0">
@@ -57,13 +57,16 @@ export function BoardViewNavigation({
                 type="button"
                 data-testid="board-view-picker"
                 aria-haspopup="menu"
-                className="flex min-h-11 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-text-primary outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-focus/30 md:min-h-8"
+                className="group/view flex min-h-11 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-text-primary outline-none hover:bg-muted data-[open]:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-8"
               />
             }
           >
             <Columns3 className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
             <span className="max-w-64 truncate">{view?.name ?? builtIn.name}</span>
-            <ChevronDown className="ml-2 h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <ChevronDown
+              className="ml-1 h-4 w-4 shrink-0 text-text-secondary transition-transform group-data-[open]/view:rotate-180 motion-reduce:transition-none"
+              aria-hidden="true"
+            />
           </MenuTrigger>
           <>
             <MenuContent
@@ -74,7 +77,7 @@ export function BoardViewNavigation({
               collisionPadding={8}
               data-testid="board-view-menu"
               data-embedded-browser-occlusion
-              className={`${theme.className} z-system-popover max-h-[var(--available-height)] w-64 max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl border border-border bg-popover p-1 text-text-primary shadow-lg outline-none`}
+              className={`${theme.className} ${controlPopupSurface} max-h-[var(--available-height)] w-64 max-w-[calc(100vw-1rem)] overflow-y-auto p-1`}
             >
               <MenuRadioGroup
                 value={controller.selectedId}

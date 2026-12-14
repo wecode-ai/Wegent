@@ -5,9 +5,15 @@ import { goToNextCell, isInTable } from "prosemirror-tables";
 import { composerSchema } from "./composerProseMirrorModel";
 
 export const insertComposerLineBreak: Command = (state, dispatch, view) => {
-  if (state.selection.$from.parent.type.spec.code) {
-    dispatch?.(state.tr.insertText("\n").scrollIntoView());
-    return true;
+  const { parent } = state.selection.$from
+  if (parent.type.spec.code) {
+    // Continue the Markdown code indent without copying the snippet's nesting.
+    const indent =
+      parent.attrs.fenced === false
+        ? (parent.firstChild?.text?.match(/^ {0,3}\t/)?.[0] ?? '    ')
+        : ''
+    dispatch?.(state.tr.insertText(`\n${indent}`).scrollIntoView())
+    return true
   }
   if (isInTable(state)) {
     dispatch?.(

@@ -1,3 +1,4 @@
+import { controlPopupSurface } from '../controls/recipes'
 import { Checkbox } from '../controls/Checkbox'
 import { TextField as ControlInput } from '../controls/TextField'
 import { Button as ControlButton } from '../markdown/Button'
@@ -27,6 +28,7 @@ function BoardTagFilter({
   const triggerRef = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const theme = useCollaborationPortalTheme()
+  const selectedTags = new Set(selected)
   const options = [...new Set([...tags, ...selected])].filter(tag =>
     tag.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   )
@@ -46,14 +48,14 @@ function BoardTagFilter({
                 type="button"
                 data-testid="cloud-board-tag-filter"
                 aria-label={t('todo.board_filter_tag')}
-                className={`project-board-compact-action inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg border px-3 text-xs outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-focus max-md:h-11 ${selected.length ? 'border-text-primary/30 bg-muted text-text-primary' : 'border-border bg-background text-text-secondary'}`}
+                className={`group/tags project-board-compact-action inline-flex h-8 max-w-52 items-center gap-1.5 rounded-lg border px-3 text-xs outline-none hover:bg-muted data-[open]:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus max-md:h-11 ${selected.length ? 'border-text-primary/30 bg-muted text-text-primary' : 'border-border bg-background text-text-secondary'}`}
               />
             }
           >
             <Tag className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span className="project-board-action-label truncate">{label}</span>
             <ChevronDown
-              className="project-board-action-chevron h-3 w-3 shrink-0"
+              className="project-board-action-chevron h-3.5 w-3.5 shrink-0 transition-transform group-data-[open]/tags:rotate-180 motion-reduce:transition-none"
               aria-hidden="true"
             />
           </PopoverTrigger>
@@ -70,7 +72,7 @@ function BoardTagFilter({
             initialFocus={() => {
               return searchRef.current
             }}
-            className={`${theme.className} z-system-popover w-64 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-popover p-1 text-text-primary shadow-lg`}
+            className={`${theme.className} ${controlPopupSurface} w-64 max-w-[calc(100vw-1rem)] p-1`}
           >
             <label className="flex min-h-9 items-center gap-2 border-b border-border px-2 max-md:min-h-11">
               <Search className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
@@ -94,15 +96,15 @@ function BoardTagFilter({
               {options.map(tag => (
                 <label
                   key={tag}
-                  className="flex min-h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm hover:bg-muted focus-within:bg-muted max-md:min-h-11"
+                  className={`flex min-h-8 cursor-pointer items-center gap-2 rounded-lg px-2 text-sm hover:bg-muted focus-within:bg-muted max-md:min-h-11 ${selectedTags.has(tag) ? 'bg-muted/60' : ''}`}
                 >
                   <Checkbox
-                    checked={selected.includes(tag)}
+                    checked={selectedTags.has(tag)}
                     aria-label={tag}
                     data-testid={`cloud-board-tag-filter-option-${tag}`}
                     onCheckedChange={() =>
                       onChange(
-                        selected.includes(tag)
+                        selectedTags.has(tag)
                           ? selected.filter(value => value !== tag)
                           : [...selected, tag]
                       )
