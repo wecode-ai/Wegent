@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { waitForValue } from './wait.mjs'
 import { refreshPluginInventory } from './plugin-inventory-state.mjs'
 import { createZipFixture } from './zip-fixtures.mjs'
-import { ACTIVE_COMPOSER_SELECTOR, selectE2EModel } from './shared.mjs'
+import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS, selectE2EModel } from './shared.mjs'
 
 /** A local import can declare accountAuth without being a cloud installation. */
 export async function verifyLocalPluginLogin({ control, homePath, resultDir, authModel }) {
@@ -115,8 +116,20 @@ console.log(JSON.stringify({ status: existsSync(marker) || action === 'logout' ?
   await control.command('waitFor', ACTIVE_COMPOSER_SELECTOR)
   await selectE2EModel(control)
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: conversation.prompt })
-  conversation.release()
   await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+  await waitForValue(
+    () => conversation.requests,
+    count => count > 0,
+    'Local plugin prompt did not reach the model',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  conversation.release()
+  await waitForValue(
+    () => conversation.continuations.length,
+    count => count > 0,
+    'Local plugin authorization did not resume the conversation',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
   await control.command('waitFor', 'body', { text: `${conversation.prompt} completed` })
   conversation.completed = true
   assert.equal(conversation.requests, 1, 'Local recovery replayed the original prompt')
