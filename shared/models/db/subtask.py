@@ -70,6 +70,7 @@ class Subtask(Base):
 
     __table_args__ = (
         Index("idx_task_id", "task_id"),
+        Index("idx_task_id_message_id", "task_id", "message_id"),
         {
             "sqlite_autoincrement": True,
             "mysql_engine": "InnoDB",
