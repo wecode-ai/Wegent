@@ -2821,54 +2821,13 @@
   border-radius: 6px;
 }
 
-@media (min-width: 768px) {
-  @container issue-comment (min-width: 360px) {
-    .task-detail-new-comment[data-workflow='true'] .task-detail-new-comment-actions {
-      /* Let the mode label shrink before moving the staged actions to a new row. */
-      flex-wrap: nowrap;
-    }
-  }
-}
-
 .task-detail-comment-pending-actions {
   --comment-action-size: 28px;
-  --comment-picker-min-width: 0px;
-  --comment-clear-min-width: 0px;
   display: flex;
   align-items: center;
   flex: 1 1 0;
-  min-width: min(
-    100%,
-    calc(var(--comment-picker-min-width) + var(--comment-clear-min-width))
-  );
+  min-width: 0;
   gap: 6px;
-}
-
-.task-detail-comment-pending-actions:has(> .task-detail-comment-action-chip) {
-  --comment-picker-min-width: var(--comment-action-size);
-}
-
-.task-detail-comment-pending-actions:has(
-  > .task-detail-comment-action-chip + .task-detail-comment-action-chip
-) {
-  --comment-picker-min-width: calc(2 * var(--comment-action-size) + 6px);
-}
-
-.task-detail-comment-pending-actions:has(> .is-selected) {
-  --comment-clear-min-width: var(--comment-action-size);
-}
-
-.task-detail-comment-pending-actions:has(> .has-action-value) {
-  --comment-name-min-width: 3em;
-  flex-wrap: wrap;
-  min-width: min(
-    100%,
-    calc(var(--comment-picker-min-width) + var(--comment-clear-min-width) + var(--comment-name-min-width))
-  );
-}
-
-.task-detail-comment-pending-actions:has(> .is-selected + .is-selected) {
-  --comment-clear-min-width: calc(2 * var(--comment-action-size));
 }
 
 .task-detail-comment-action-chip {
@@ -2893,15 +2852,11 @@
   max-width: 100%;
 }
 
-.task-detail-comment-action-chip.has-action-value > .task-detail-comment-action-picker {
-  min-width: calc(var(--comment-action-size) + var(--comment-name-min-width));
-}
-
 .task-detail-comment-action-icon {
   display: none;
 }
 
-@container issue-comment (max-width: 420px) {
+@container issue-comment (max-width: 475px) {
   .task-detail-comment-action-picker:has(.task-detail-comment-action-icon)
     .task-detail-comment-action-label {
     display: none;
@@ -2909,6 +2864,52 @@
 
   .task-detail-comment-action-icon {
     display: block;
+  }
+}
+
+@media (min-width: 768px) {
+  @container issue-comment (min-width: 360px) {
+    .task-detail-new-comment[data-workflow='true'] .task-detail-new-comment-actions {
+      flex-wrap: nowrap;
+    }
+  }
+
+  @container issue-comment (max-width: 475px) {
+    .task-detail-comment-action-prefix,
+    .task-detail-new-comment-actions:has(.has-action-value) .task-detail-comment-mode-label {
+      display: none;
+    }
+
+    .task-detail-comment-action-chip > .task-detail-comment-action-picker,
+    .task-detail-new-comment-actions .task-detail-comment-mode {
+      padding-inline: 6px;
+      gap: 4px;
+    }
+
+    /* Keep both names readable and leave room for the clear buttons. */
+    .task-detail-comment-pending-actions:has(> .is-selected + .is-selected) {
+      gap: 3px;
+
+      .task-detail-comment-action-icon {
+        display: none;
+      }
+
+      .task-detail-comment-action-picker {
+        padding-inline: 4px 0;
+      }
+    }
+  }
+
+  @container issue-comment (width < 360px) {
+    /* Start a row with the pickers and leave the trailing space for Send. */
+    .task-detail-comment-pending-actions:not(:empty) {
+      flex-basis: 60%;
+    }
+
+    .task-detail-comment-pending-actions:has(> .has-action-value) {
+      flex-basis: 100%;
+      order: -1;
+    }
   }
 }
 

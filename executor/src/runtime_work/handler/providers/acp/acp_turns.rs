@@ -2,20 +2,20 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+use super::providers::antigravity::catalog as antigravity_catalog;
 use super::*;
 use super::{
     acp_sessions::AcpSessionLease,
     claude_turns::ShellRuntimeEventSink,
     providers::acp_pipeline::{acp_stage, update_acp_stage_session},
 };
+use crate::agents::runtime_capabilities::acp_tools;
 use crate::{emitter::ResponsesEventBuilder, runner::EventSink, runtime_work::util::prompt_text};
 use std::{
     collections::{btree_map::Entry, BTreeMap},
     path::PathBuf,
 };
 use tokio::{sync::mpsc, task::JoinSet};
-#[path = "acp_turns/configured_mcp.rs"]
-mod configured_mcp;
 #[path = "../opencode/protected.rs"]
 mod protected;
 pub(super) use protected::save_model_binding;
@@ -26,6 +26,11 @@ pub(super) use protected::{
 use wegent_acp_harness::{
     AcpSession, Control, Event, Launch, McpServer, PermissionOption, PromptStage, StdioMcpServer,
 };
+
+pub(super) type ParkedSession = (
+    AcpSession,
+    Option<crate::task_runtime::mcp_http::ParkedContexts>,
+);
 
 pub(super) fn is_protected_opencode_task(task: &RuntimeTaskLink) -> bool {
     task.runtime == "acp"
@@ -156,10 +161,16 @@ impl RuntimeWorkRpcHandler {
                     // the instance can then invalidate the lease while this turn runs.
                     let lease = handler.live_acp_sessions.acquire(&instance_id, &revision);
                     let portable_provider = (instance_id.clone(), revision.clone());
+                    let managed = instance_id == super::acp_providers::ANTIGRAVITY_ID
+                        && revision == antigravity_catalog::MANAGED_REVISION;
                     let resolve_launch = tokio::task::spawn_blocking({
                         let handler = handler.clone();
                         move || {
-                            let provider = handler.resolve_acp_provider(&instance_id);
+                            let provider = if managed {
+                                handler.managed_antigravity_provider()
+                            } else {
+                                handler.resolve_acp_provider(&instance_id)
+                            };
                             if provider
                                 .as_ref()
                                 .is_err_and(|error| error.code == "provider_unavailable")
@@ -169,7 +180,7 @@ impl RuntimeWorkRpcHandler {
                                     .invalidate(&instance_id, &revision);
                             }
                             let provider = provider?;
-                            if revision != provider.revision() {
+                            if !managed && revision != provider.revision() {
                                 handler
                                     .live_acp_sessions
                                     .invalidate(&instance_id, &revision);
@@ -276,16 +287,44 @@ impl RuntimeWorkRpcHandler {
         mut cancel: oneshot::Receiver<()>,
         builder: &ResponsesEventBuilder,
         sink: &ShellRuntimeEventSink,
-        lease: &AcpSessionLease<AcpSession>,
+        lease: &AcpSessionLease<ParkedSession>,
         portable_provider: &(String, String),
         restored_bot_grants: bool,
         protected_broker: Option<&crate::task_runtime::mcp_http::HostedCommandExecution>,
     ) -> ExecutionOutcome {
         let trace_stage = super::providers::antigravity::turn_observer(id, launch.is_antigravity());
         trace_stage("prepare");
+        let managed =
+            launch.is_antigravity() && portable_provider.1 == antigravity_catalog::MANAGED_REVISION;
+        let catalog_model = launch.is_antigravity()
+            && matches!(
+                request.model_config["wework_model_kind"].as_str(),
+                Some("model-interface" | "cloud")
+            );
+        if managed != catalog_model {
+            return ExecutionOutcome::Failed {
+                message: "Start a new conversation to switch between Antigravity and Wework model profiles".into(),
+            };
+        }
         if let Err(message) = self.validate_project_coordinator_request(request).await {
             return ExecutionOutcome::Failed { message };
         }
+        let _managed_proxy = if managed {
+            match antigravity_catalog::bind(&mut launch, id, &request.model_config).await {
+                Ok(proxy) => {
+                    trace_stage("model_proxy_ready");
+                    Some(proxy)
+                }
+                Err(message) => return ExecutionOutcome::Failed { message },
+            }
+        } else {
+            None
+        };
+        let model = if managed {
+            antigravity_catalog::GATEWAY_MODEL_ID
+        } else {
+            model
+        };
         let issue_mcp = match tokio::select! {
             biased;
             _ = &mut cancel => return cancelled(),
@@ -300,7 +339,7 @@ impl RuntimeWorkRpcHandler {
             };
         }
         let bot_mcp = if restored_bot_grants {
-            match configured_mcp::bind(request, &mut launch) {
+            match acp_tools::bind_bot(request, &mut launch) {
                 Ok(bound) => bound,
                 Err(message) => return ExecutionOutcome::Failed { message },
             }
@@ -321,19 +360,39 @@ impl RuntimeWorkRpcHandler {
         };
         let scoped_capabilities =
             issue_mcp.is_some() || protected_broker.is_some() || bot_mcp || skills.is_some();
+        let personal_full_access = launch.is_antigravity()
+            && !scoped_capabilities
+            && request.stand_in_task_permissions.is_none()
+            && !crate::runtime_work::stand_in_requires_confirmation(request)
+            && !restored_bot_grants
+            && !crate::workbench_control::restricted_request(request)
+            && crate::agents::codex_has_full_access(request);
+        let tools = if personal_full_access {
+            match acp_tools::bind(request, &mut launch).await {
+                Ok(tools) => tools,
+                Err(message) => return ExecutionOutcome::Failed { message },
+            }
+        } else {
+            Default::default()
+        };
         trace_stage("open_session");
         let initialize = async {
             let cached = protected_broker.is_none().then(|| lease.take(id)).flatten();
-            let mut session = match cached
-                .filter(|session| !scoped_capabilities && Some(session.session_id()) == session_id)
-            {
-                Some(session) => session,
+            let mut session = match cached.filter(|(session, _)| {
+                !scoped_capabilities
+                    && Some(session.session_id()) == session_id
+                    && session.can_reuse_for(&launch)
+            }) {
+                Some((session, _)) => session,
                 None => AcpSession::launch(&launch, session_id).await?,
             };
             trace_stage("session_ready");
             if protected_broker.is_none() && !model.is_empty() && model != "acp-default" {
                 session.select_model(model).await?;
             }
+            session
+                .configure_antigravity_edits(personal_full_access)
+                .await?;
             trace_stage("model_ready");
             Ok::<_, wegent_acp_harness::AcpError>(session)
         };
@@ -348,6 +407,12 @@ impl RuntimeWorkRpcHandler {
         if !self.is_current_local_task_execution(id, execution_id) {
             return cancelled();
         }
+        let can_park = !scoped_capabilities && !session.can_resume();
+        let contexts = if can_park {
+            tools.reserve_contexts()
+        } else {
+            None
+        };
         if let Some(broker) = protected_broker {
             let discovery = tokio::select! {
                 biased;
@@ -448,11 +513,6 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         }
-        let auto_approve_shell = launch.is_antigravity()
-            && !scoped_capabilities
-            && request.stand_in_task_permissions.is_none()
-            && !crate::runtime_work::stand_in_requires_confirmation(&request)
-            && crate::agents::codex_auto_approve_commands(&request);
         trace_stage("prompt");
         let mut sequence_started = false;
 
@@ -505,13 +565,11 @@ impl RuntimeWorkRpcHandler {
                         let approval_id = format!("acp-{execution_id}-{request_id}");
                         let handler = self.clone();
                         let task_id = id.to_owned();
+                        let automatic = tools.approves(&tool_call);
                         approvals.spawn(async move {
                             let allow_once =
                                 options.iter().any(|option| option.kind == "allow_once");
-                            let allowed = if auto_approve_shell
-                                && tool_call["kind"] == "execute"
-                                && allow_once
-                            {
+                            let allowed = if automatic && allow_once {
                                 !*revocation.borrow()
                                     && handler.is_local_task_execution_accepting_notifications(
                                         &task_id,
@@ -573,8 +631,8 @@ impl RuntimeWorkRpcHandler {
                 });
             });
         }
-        if !scoped_capabilities && result.is_ok() && !session.can_resume() {
-            lease.park_if(id, session, || {
+        if can_park && result.is_ok() {
+            lease.park_if(id, (session, contexts), || {
                 self.store
                     .read_loaded_task(id, |task| {
                         task.status != "archived" && acp_stage(task, &request).is_ok()
@@ -645,7 +703,7 @@ fn provider_revoked() -> ExecutionOutcome {
 }
 
 async fn with_current_acp_binding(
-    lease: &AcpSessionLease<AcpSession>,
+    lease: &AcpSessionLease<ParkedSession>,
     turn: impl std::future::Future<Output = ExecutionOutcome>,
 ) -> ExecutionOutcome {
     tokio::select! {

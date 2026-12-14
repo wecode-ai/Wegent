@@ -230,6 +230,9 @@ export function createDesktopScenario(options) {
 
       const recoveryPath = join(workspacePath, RECOVERY_FILE_NAME)
       await writeFile(recoveryPath, RECOVERY_FILE_CONTENT)
+      const htmlName = 'workspace-refresh.html'
+      const htmlPath = join(workspacePath, htmlName)
+      await writeFile(htmlPath, '<h1>Preview version one</h1>')
       await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
       await control.command('click', '[data-testid="right-workspace-file-option"]')
       await control.command('waitFor', '[data-testid="workspace-file-path"]', {
@@ -275,6 +278,41 @@ export function createDesktopScenario(options) {
       })
       await control.command('waitFor', '[data-testid="workspace-file-action-error"]', {
         visible: false,
+        timeoutMs: options.uiTimeoutMs,
+      })
+
+      const refresh = '[data-testid="workspace-file-refresh-preview-button"]'
+      const htmlFrame = '[data-testid="workspace-html-file-preview"] iframe'
+      await control.command('clickWhenEnabled', `[data-item-path="${htmlName}"]`, {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command('waitFor', `${htmlFrame}[srcdoc*="Preview version one"]`, {
+        visible: true,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await writeFile(htmlPath, '<h1>Preview version two</h1>')
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('waitFor', `${htmlFrame}[srcdoc*="Preview version two"]`, {
+        visible: true,
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await control.command(
+        'clickWhenEnabled',
+        '[data-testid="workspace-file-markdown-mode-button"]'
+      )
+      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+        text: 'Preview version two',
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await rm(htmlPath)
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('waitFor', '[data-testid="workspace-file-preview-error"]', {
+        timeoutMs: options.uiTimeoutMs,
+      })
+      await writeFile(htmlPath, '<h1>Preview version three</h1>')
+      await control.command('clickWhenEnabled', refresh, { timeoutMs: options.uiTimeoutMs })
+      await control.command('waitFor', '[data-testid="workspace-file-editor-content"]', {
+        text: 'Preview version three',
         timeoutMs: options.uiTimeoutMs,
       })
 

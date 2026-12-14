@@ -11,8 +11,27 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use brz_json::OpaqueJson;
+
+/// `ConnectorToolCallRequest` (`app/schemas/connector.py`): one `<slug>__<tool>`
+/// name plus its arguments. `arguments` defaults to an empty object.
+#[derive(Debug, Deserialize)]
+pub struct ConnectorToolCallRequest {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: serde_json::Map<String, Value>,
+}
+
+/// `ConnectorToolCallResponse`: the MCP `tools/call` result surfaced to the
+/// executor. `structured_content` stays `null` when the upstream sent none.
+#[derive(Debug, Serialize)]
+pub struct ConnectorToolCallResponse {
+    pub content: Value,
+    pub structured_content: Option<Value>,
+    pub is_error: bool,
+}
 
 /// The `annotations` object of one upstream MCP tool
 /// (`mcp.types.ToolAnnotations`).

@@ -45,6 +45,10 @@ interface PreviewLineTarget {
   lineEnd?: number
 }
 
+interface FileReadOptions extends WorkspaceFileOpenOptions {
+  preserveView?: boolean
+}
+
 interface WorkspaceBinaryPreview {
   path: string
   name: string
@@ -252,12 +256,12 @@ export function createFileWorkspacePanelState(
     if (isDirty() || saving) {
       pendingNavigation = action
       if (isDirty() && !saving) void saveFile()
-    } else action()
+    } else {
+      pendingNavigation = null
+      action()
+    }
   }
-  async function openFile(
-    entry: WorkspaceFileEntry,
-    options?: WorkspaceFileOpenOptions
-  ): Promise<void> {
+  async function openFile(entry: WorkspaceFileEntry, options?: FileReadOptions): Promise<void> {
     if (!stableTarget || entry.isDirectory || !listeners.size || !callbacks) return
     const t = callbacks.t
     const traceId = options?.traceId ?? createFilePreviewTraceId()
@@ -270,7 +274,9 @@ export function createFileWorkspacePanelState(
       navigate(() => void openFile(entry, options))
       return true
     }
-    const nextLineTarget = createPreviewLineTarget(entry.path, options)
+    const nextLineTarget = options?.preserveView
+      ? snapshot.previewLineTarget
+      : createPreviewLineTarget(entry.path, options)
     fileRequestSequence = requestId
     logFilePreviewDiagnostic(traceId, 'open_file_start', {
       ...pathMetadata,
@@ -285,7 +291,7 @@ export function createFileWorkspacePanelState(
     flushSync(() => setPreviewTransitionVisible(true))
     publish({
       selectedFilePath: entry.path,
-      previewMode: 'preview',
+      previewMode: options?.preserveView ? snapshot.previewMode : 'preview',
       selectedPathIsDirectory: false,
       previewLineTarget: nextLineTarget,
       previewLoading: true,
@@ -293,7 +299,8 @@ export function createFileWorkspacePanelState(
       previewError: null,
       saveError: null,
     })
-    callbacks.onSelectionChange?.({ path: entry.path, isDirectory: false })
+    if (!options?.preserveView)
+      callbacks.onSelectionChange?.({ path: entry.path, isDirectory: false })
     logFilePreviewDiagnostic(traceId, 'preview_loading_set', { requestId })
     scheduleFilePreviewMainThreadProbe(traceId, 'preview_loading_set')
     try {
@@ -327,8 +334,11 @@ export function createFileWorkspacePanelState(
         if (deferIfEdited()) return
         setBinaryPreview(null)
         acceptRead(file, requestId)
-        const nextPreviewMode =
-          isHtmlFile(file.name) && options?.lineStart !== undefined ? 'source' : 'preview'
+        const nextPreviewMode = options?.preserveView
+          ? snapshot.previewMode
+          : isHtmlFile(file.name) && options?.lineStart !== undefined
+            ? 'source'
+            : 'preview'
         setPreviewMode(nextPreviewMode)
         setEditing(
           Boolean(file.editable && writeWorkspaceTextFile) &&
@@ -447,7 +457,7 @@ export function createFileWorkspacePanelState(
       }
     }
   }
-  function openFilePath(path: string, options?: WorkspaceFileOpenOptions) {
+  function openFilePath(path: string, options?: FileReadOptions) {
     if (!stableTarget || !listeners.size) return
     const resolvedPath = resolveWorkspaceFilePath(stableTarget, path)
     if (!resolvedPath) return
@@ -697,6 +707,11 @@ export function createFileWorkspacePanelState(
       openTreeDirectory(entry.path)
     },
     refreshTree: () => navigate(() => void directories.refresh()),
+    refreshFile() {
+      const { selectedFilePath, selectedPathIsDirectory, previewLoading } = snapshot
+      if (!selectedFilePath || selectedPathIsDirectory || previewLoading) return
+      navigate(() => openFilePath(selectedFilePath, { isDirectory: false, preserveView: true }))
+    },
     edit(content: string) {
       editVersion += 1
       publish({ editedContent: content })

@@ -15,6 +15,7 @@ struct Execution {
     installed_plugin_id: i64,
     connector_slug: String,
     account_id: Option<String>,
+    connection_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +23,9 @@ struct Lifecycle {
     installed_plugin_id: i64,
     connector_slug: String,
     action: String,
+    connection_id: Option<String>,
+    account_id: Option<String>,
+    authorization_attempt_id: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,8 +56,21 @@ async fn resolve(
         false,
     )
     .await?;
-    let mut candidates: Vec<_> = rows(tx, p.user_id, "ConnectorConnection")
-        .await?
+    let connections = if let Some(name) = &input.connection_id {
+        get(tx, p.user_id, "ConnectorConnection", name, true)
+            .await?
+            .into_iter()
+            .collect()
+    } else if let Some(account) = &input.account_id {
+        let name = credentials::digest(&json!([package.source(), package.slug, account]));
+        get(tx, p.user_id, "ConnectorConnection", &name, true)
+            .await?
+            .into_iter()
+            .collect()
+    } else {
+        rows(tx, p.user_id, "ConnectorConnection").await?
+    };
+    let mut candidates: Vec<_> = connections
         .into_iter()
         .filter(|r| {
             let s = &r.json["spec"];
@@ -89,6 +106,7 @@ pub(super) async fn exchange(
     data: &Value,
 ) -> MysqlResult<ExchangeOutcome> {
     let result = match operation {
+        "plugin.auth.recovery" => return recovery(tx, p, data).await,
         "plugin.auth.local_lifecycle" => lifecycle(tx, p, data).await,
         "plugin.auth.oauth.revocations" => pending_revocations(tx, p, data).await,
         "plugin.auth.oauth.revoke_begin" => revoke_begin(tx, p, data).await,
@@ -100,14 +118,66 @@ pub(super) async fn exchange(
             let (package, row, raw) = resolve(tx, p, data).await?;
             if operation == "plugin.auth.execute" {
                 return Ok(ExchangeOutcome::Fresh(
-                    json!({"package":package.metadata()?,"credential":credentials::business(raw,&row.json["spec"]["credentialType"])?}),
+                    json!({"package":package.metadata()?,"credential":credentials::business(raw,&row.json["spec"]["credentialType"])?,"connection_id":row.name,"credential_generation":crate::plugin_account_auth::lifecycle_state::generation(&row.json["spec"])}),
                 ));
             }
-            refresh_begin(tx, p, &package, &row, raw).await
+            return refresh_begin(tx, p, &package, &row, raw).await;
         }
         _ => Err(invalid()),
     };
     result.map(ExchangeOutcome::Fresh)
+}
+
+async fn recovery(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    data: &Value,
+) -> MysqlResult<ExchangeOutcome> {
+    use crate::plugin_account_auth::recovery;
+    let source = recovery::native_source(&p.thumbprint);
+    let (result, replayed) = match data["action"].as_str() {
+        Some("pending") => (
+            recovery::pending(tx, p.user_id, &source, data)
+                .await
+                .map_err(credentials::failure)?,
+            true,
+        ),
+        Some("claim") => recovery::claim(tx, p.user_id, &source, data)
+            .await
+            .map_err(credentials::failure)?,
+        Some("finish") => recovery::finish(tx, p.user_id, &source, data)
+            .await
+            .map_err(credentials::failure)?,
+        Some("request") => {
+            if !data["connection_id"].is_string() && !data["account_id"].is_string() {
+                return Err(fail("plugin_auth_account_selection_required"));
+            }
+            let target = json!({"installed_plugin_id":data["installed_plugin_id"],"connector_slug":data["connector_slug"],"account_id":data["account_id"],"connection_id":data["connection_id"]});
+            let (_, native_row, _) = resolve(tx, p, &target).await?;
+            if data["connection_id"].is_string() && data["connection_id"] != native_row.name {
+                return Err(fail("plugin_auth_connection_mismatch"));
+            }
+            let row = crate::device_identity::DeviceKindRow {
+                id: native_row.id,
+                name: native_row.name,
+                json: native_row.json,
+            };
+            if recovery::superseded(&row.json["spec"], data) {
+                return Ok(ExchangeOutcome::Replayed(
+                    json!({"state":"completed","connection_id":row.name}),
+                ));
+            }
+            recovery::request(tx, p.user_id, row)
+                .await
+                .map_err(credentials::failure)?
+        }
+        _ => return Err(invalid()),
+    };
+    Ok(if replayed {
+        ExchangeOutcome::Replayed(result)
+    } else {
+        ExchangeOutcome::Fresh(result)
+    })
 }
 
 async fn accounts(
@@ -193,7 +263,7 @@ async fn refresh_begin(
     package: &Package,
     row: &Row,
     raw: String,
-) -> MysqlResult<Value> {
+) -> MysqlResult<ExchangeOutcome> {
     let mut spec = row.json["spec"].clone();
     no_transfer(
         tx,
@@ -212,17 +282,29 @@ async fn refresh_begin(
     }
     let payload = credentials::token_payload(&raw)?;
     if !credentials::expired(&payload) {
-        return Ok(json!({"state":"ready"}));
-    }
-    if payload["refresh_token"].as_str().is_none_or(str::is_empty) {
-        return Err(fail("plugin_auth_reconnect_required"));
+        return Ok(ExchangeOutcome::Replayed(json!({"state":"ready"})));
     }
     let old = &spec["oauthRefresh"];
     if old["state"] == "in_flight" && old["expiresAt"].as_i64().unwrap_or(0) > now() {
         return Err(fail("plugin_auth_refresh_in_progress"));
     }
-    if matches!(old["state"].as_str(), Some("in_flight" | "uncertain")) {
-        return Err(fail("plugin_auth_reconnect_required"));
+    if payload["refresh_token"].as_str().is_none_or(str::is_empty)
+        || matches!(old["state"].as_str(), Some("in_flight" | "uncertain"))
+    {
+        let row = crate::device_identity::DeviceKindRow {
+            id: row.id,
+            name: row.name.clone(),
+            json: row.json.clone(),
+        };
+        let (recovery, replayed) =
+            crate::plugin_account_auth::recovery::after_refresh_failure(tx, p.user_id, row)
+                .await
+                .map_err(credentials::failure)?;
+        return Ok(ExchangeOutcome::CommittedRefusal {
+            code: "plugin_auth_reconnect_required",
+            body: json!({"recovery":recovery}),
+            replayed,
+        });
     }
     let id = nonce()?;
     spec["oauthRefresh"] =
@@ -237,9 +319,9 @@ async fn refresh_begin(
         true,
     )
     .await?;
-    Ok(
+    Ok(ExchangeOutcome::Fresh(
         json!({"state":"claimed","operation_id":id,"connection_id":row.name,"package":package.metadata()?,"credential":raw}),
-    )
+    ))
 }
 
 async fn refresh_finish(
@@ -269,10 +351,19 @@ async fn refresh_finish(
         return Err(fail("plugin_auth_operation_mismatch"));
     }
     if op["state"] == "finished" {
-        return Ok(ExchangeOutcome::Replayed(json!({"state":"finished"})));
+        return Ok(ExchangeOutcome::Refresh(
+            crate::plugin_account_auth::oauth_refresh::finished(&spec, true),
+        ));
     }
     if op["state"] == "cancelled" && !input.succeeded && !input.attempted {
-        return Ok(ExchangeOutcome::Replayed(json!({"state":"cancelled"})));
+        return Ok(ExchangeOutcome::Refresh(
+            crate::plugin_account_auth::oauth_refresh::finished(&spec, true),
+        ));
+    }
+    if op["state"] == "uncertain" && !input.succeeded && input.attempted {
+        return Ok(ExchangeOutcome::Refresh(
+            crate::plugin_account_auth::oauth_refresh::finished(&spec, true),
+        ));
     }
     let mut revoke = spec["oauthRevocation"].clone();
     let revoking = spec["status"] == "disconnected"
@@ -310,6 +401,8 @@ async fn refresh_finish(
         if revoking {
             revoke["credential"] = encrypted;
         } else {
+            let previous = spec.clone();
+            crate::plugin_account_auth::lifecycle_state::replaced(&mut spec, &previous, raw, None);
             spec["credential"] = encrypted;
         }
     }
@@ -331,18 +424,19 @@ async fn refresh_finish(
     } else {
         "cancelled"
     });
-    let state = spec["oauthRefresh"]["state"].clone();
     save(
         tx,
         p.user_id,
         "ConnectorConnection",
         &row.name,
         Some(&row),
-        spec,
+        spec.clone(),
         true,
     )
     .await?;
-    Ok(ExchangeOutcome::Fresh(json!({"state":state})))
+    Ok(ExchangeOutcome::Refresh(
+        crate::plugin_account_auth::oauth_refresh::finished(&spec, false),
+    ))
 }
 
 async fn lifecycle(
@@ -366,27 +460,117 @@ async fn lifecycle(
         .unwrap_or(json!({"enabled":true}));
     match input.action.as_str() {
         "status" => {
-            let connections = lifecycle_connections(tx, p, &pkg).await?;
+            let connections = lifecycle_connections_target(tx, p, &pkg, &input).await?;
             if policy["enabled"] == false {
-                return Ok(json!({"status":"need_login"}));
+                return Ok(crate::plugin_account_auth::lifecycle_state::disabled(
+                    "plugin_auth_sync_disabled",
+                ));
+            }
+            if connections
+                .iter()
+                .filter(|row| {
+                    row.json["spec"]["status"] == "connected" && granted(&row.json["spec"], p)
+                })
+                .take(2)
+                .count()
+                > 1
+            {
+                return Ok(
+                    json!({"status":"error","managedState":"unavailable","probeOutcome":"confirmed","reasonCode":"plugin_auth_account_selection_required","actionScope":"managed"}),
+                );
             }
             for row in &connections {
                 let spec = &row.json["spec"];
                 if spec["status"] == "connected" && granted(spec, p) {
                     validate_connection(&pkg, spec)?;
-                    return Ok(
-                        json!({"status":if spec["oauthRefresh"]["state"]=="uncertain"{"need_login"}else{"ok"}}),
-                    );
+                    return crate::plugin_account_auth::lifecycle_state::projected_current(
+                        p.user_id,
+                        spec,
+                        &row.name,
+                        now() as f64,
+                    )
+                    .map_err(credentials::failure);
                 }
             }
-            Ok(json!({"status":if connections.is_empty(){Value::Null}else{json!("need_login")}}))
+            if !connections.is_empty() {
+                let disconnected = connections
+                    .iter()
+                    .any(|row| row.json["spec"]["status"] == "disconnected");
+                return Ok(crate::plugin_account_auth::lifecycle_state::disabled(
+                    if disconnected {
+                        "plugin_auth_disconnected"
+                    } else {
+                        "plugin_auth_device_not_granted"
+                    },
+                ));
+            }
+            Ok(json!({"status":Value::Null}))
         }
         "login" => {
+            if input
+                .authorization_attempt_id
+                .as_ref()
+                .is_some_and(|id| !crate::plugin_account_auth::hex64(Some(&json!(id))))
+            {
+                return Err(invalid());
+            }
+            let selected = if input.connection_id.is_some() {
+                lifecycle_connections_target(tx, p, &pkg, &input).await?
+            } else {
+                Vec::new()
+            };
+            if input.connection_id.is_some() && selected.is_empty() {
+                return Err(fail("plugin_auth_connection_not_found"));
+            }
+            let expected = input.account_id.clone().or_else(|| {
+                (input.connection_id.is_some() && selected.len() == 1)
+                    .then(|| {
+                        selected.first().and_then(|row| {
+                            row.json["spec"]["accountId"].as_str().map(str::to_owned)
+                        })
+                    })
+                    .flatten()
+            });
+            if let Some(attempt) = &input.authorization_attempt_id {
+                if policy["lastNativeAuthorizationAttempts"][&p.thumbprint] == *attempt {
+                    if policy["enabled"] == false
+                        || policy["pendingNativeLoginTargets"][&p.thumbprint]["authorization_attempt_id"]
+                            != *attempt
+                    {
+                        return Err(fail("plugin_auth_migration_expired"));
+                    }
+                    let pending = &policy["pendingNativeLoginTargets"][&p.thumbprint];
+                    if pending["account_id"] != json!(expected)
+                        || pending["connection_id"] != json!(input.connection_id)
+                    {
+                        return Err(fail("plugin_auth_account_mismatch"));
+                    }
+                    return Ok(json!({"status":"ok"}));
+                }
+                if !policy["lastNativeAuthorizationAttempts"].is_object() {
+                    policy["lastNativeAuthorizationAttempts"] = json!({});
+                }
+                crate::plugin_account_auth::login_attempts::reserve(
+                    tx,
+                    p.user_id,
+                    &pkg.source(),
+                    &pkg.slug,
+                    &json!({"kind":"native","id":p.thumbprint}),
+                    attempt,
+                )
+                .await
+                .map_err(credentials::failure)?;
+                policy["lastNativeAuthorizationAttempts"][&p.thumbprint] = json!(attempt);
+            }
             policy["enabled"] = json!(true);
             if !policy["pendingNativeLogins"].is_object() {
                 policy["pendingNativeLogins"] = json!({});
             }
             policy["pendingNativeLogins"][&p.thumbprint] = json!(nonce()?);
+            if !policy["pendingNativeLoginTargets"].is_object() {
+                policy["pendingNativeLoginTargets"] = json!({});
+            }
+            policy["pendingNativeLoginTargets"][&p.thumbprint] = json!({"account_id":expected,"connection_id":input.connection_id,"authorization_attempt_id":input.authorization_attempt_id});
             save(
                 tx,
                 p.user_id,
@@ -411,6 +595,7 @@ async fn lifecycle(
             policy["enabled"] = json!(false);
             policy["pendingLogins"] = json!({});
             policy["pendingNativeLogins"] = json!({});
+            policy["pendingNativeLoginTargets"] = json!({});
             save(
                 tx,
                 p.user_id,
@@ -446,6 +631,37 @@ async fn lifecycle(
     }
 }
 
+async fn lifecycle_connections_target(
+    tx: &mut impl MysqlTransaction,
+    p: &Principal,
+    pkg: &Package,
+    input: &Lifecycle,
+) -> MysqlResult<Vec<Row>> {
+    let name = input.connection_id.clone().or_else(|| {
+        input
+            .account_id
+            .as_ref()
+            .map(|account| credentials::digest(&json!([pkg.source(), pkg.slug, account])))
+    });
+    let Some(name) = name else {
+        return lifecycle_connections(tx, p, pkg).await;
+    };
+    let row = get(tx, p.user_id, "ConnectorConnection", &name, true).await?;
+    let Some(row) = row else { return Ok(vec![]) };
+    let spec = &row.json["spec"];
+    if spec["installedPluginId"] != pkg.id
+        || spec["sourceIdentity"] != pkg.source()
+        || spec["connectorSlug"] != pkg.slug
+        || input
+            .account_id
+            .as_ref()
+            .is_some_and(|account| spec["accountId"] != *account)
+    {
+        return Err(fail("plugin_auth_account_mismatch"));
+    }
+    Ok(vec![row])
+}
+
 async fn lifecycle_connections(
     tx: &mut impl MysqlTransaction,
     p: &Principal,
@@ -464,6 +680,12 @@ async fn lifecycle_connections(
 
 async fn disconnect(tx: &mut impl MysqlTransaction, p: &Principal, row: &Row) -> MysqlResult<()> {
     let mut s = row.json["spec"].clone();
+    crate::plugin_account_auth::recovery::retire_pending(tx, p.user_id, &s)
+        .await
+        .map_err(credentials::failure)?;
+    if s["authRecovery"].is_object() {
+        s["authRecovery"]["state"] = json!("cancelled");
+    }
     if s["status"] == "connected" && s["credentialType"] == "oauth2" {
         if s["authDefinition"]["oauth2"]
             .as_array()

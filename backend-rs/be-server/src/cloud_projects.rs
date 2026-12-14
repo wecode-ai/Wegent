@@ -25,5 +25,6 @@ pub(crate) use wegent_project_coordination::cloud_projects::{
 mod assistant_roster;
 #[cfg(test)]
 mod collaboration_metrics;
+pub(crate) mod issue_creation;
 
 pub(crate) use wegent_project_coordination::cloud_projects::metadata_board_statuses;

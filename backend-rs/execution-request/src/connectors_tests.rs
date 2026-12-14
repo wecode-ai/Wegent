@@ -1070,7 +1070,7 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
             return (rows[0].clone(), rows);
         }
         if sql.contains("FROM users") {
-            assert!(sql.contains("users.id = ? AND users.user_name = ?"));
+            assert!(sql.contains("users.id = 7 AND users.user_name = 'connector-test'"));
             let row = vec![
                 ("users_id", SqlValue::I64(7)), ("users_user_name", SqlValue::Text("connector-test".into())),
                 ("users_password_hash", SqlValue::Text("unused".into())), ("users_email", SqlValue::Text("".into())),
@@ -1082,8 +1082,12 @@ async fn catalog_and_grant_reads_enforce_identity_visibility_and_no_upstream_pro
             return (row.clone(), vec![row]);
         }
         assert!(sql.contains("'ConnectorConnection'"));
-        assert!(sql.contains("kinds.namespace = 'system' AND kinds.is_active = 1"));
-        assert!(sql.contains("kinds.user_id = CAST(? AS SIGNED)") && sql.contains("kinds.name IN (?,?,?)"));
+        assert!(sql.contains("kinds.namespace = 'system' AND kinds.user_id = 7"));
+        let (_, names) = sql.split_once("kinds.name IN (").unwrap();
+        let mut names = names.strip_suffix(") AND kinds.is_active = 1").unwrap()
+            .split(", ").collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["'allowed'", "'published-ai-table'", "'published_ai_table'"]);
         let grant = |id, slug, registration: i64| sql_kind(id, slug, "ConnectorConnection", json!({
             "status":"expired","refreshTokenEncrypted":"test-refresh","oauthRegistrationId":registration
         }));

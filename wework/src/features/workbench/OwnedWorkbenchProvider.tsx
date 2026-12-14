@@ -28,7 +28,7 @@ import {
 } from '@wegent/chat-core/runtime-permission'
 import { createPersonalHomeTaskDraftStore } from '../todo/personalHomeTaskDrafts'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
-import { CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME } from '@/features/model-settings/codexOfficialModels'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { pluginMarketplaceCacheKey } from '@/features/plugins/pluginMarketplaceCache'
 import {
   LOCAL_PLUGIN_SKILLS_CHANGED_EVENT,
@@ -81,6 +81,7 @@ import {
   useSetProjectWorktreeBranch,
 } from './useWorkbenchModelCallbacks'
 import { useWorkbenchModels } from './useWorkbenchModels'
+import { fixedProjectModelSelection } from './workbenchModelSelection'
 import {
   useClearRemoteProjectSyncRemoval,
   useEnqueueRemoteProjectStateMutation,
@@ -405,9 +406,10 @@ export function OwnedWorkbenchProvider({
     const runtimeProject = state.runtimeWork.projects.find(
       item => runtimeProjectUiId(item.project) === state.currentProject?.id
     )?.project
-    return isDeviceRuntimeProject(runtimeProject)
+    const selection = isDeviceRuntimeProject(runtimeProject)
       ? (runtimeProject?.aiSettings?.modelSelection ?? null)
       : null
+    return selection ? fixedProjectModelSelection(selection) : null
   }, [state.currentProject, state.currentRuntimeTask, state.runtimeWork])
   const savedTaskModelSelection = resolveRuntimeTaskSummary(
     state.currentRuntimeTask
@@ -475,8 +477,10 @@ export function OwnedWorkbenchProvider({
       return null
     }
     return (
-      modelSelection.models.find(model => model.name === CODEX_OFFICIAL_UNAVAILABLE_MODEL_NAME) ??
-      null
+      modelSelection.models.find(
+        model =>
+          model.name === resolveRuntimeProviderExtension('officialModels').unavailableModelName
+      ) ?? null
     )
   }, [
     modelSelection.isConfiguredModelUnavailable,

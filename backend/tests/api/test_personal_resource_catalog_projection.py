@@ -23,6 +23,8 @@ from tests.api.test_workspace_collaboration_api import (
 )
 from tests.api.test_workspace_shared_agents import _native_team
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.mark.parametrize("size", [2, 86])
 async def test_light_catalog_does_not_read_execution_dependencies(

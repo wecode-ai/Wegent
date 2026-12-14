@@ -526,12 +526,12 @@ export class ModelConfigurationStore {
       // The owner supplies the model's defaults. An alternate connection owns its own key.
       const provider =
         connections.get(entry.provider.id) ?? runtimeConnectionMetadata(entry.provider)
-      const vision = entry.model.vision_model_config_id
-        ? this.modelsById.get('local-model:' + entry.model.vision_model_config_id)
-        : undefined
+      const visionId =
+        protocol === 'openai-chat-completions' ? undefined : entry.model.vision_model_config_id
+      const vision = visionId ? this.modelsById.get('local-model:' + visionId) : undefined
       const visionProvider =
         vision?.model.enabled !== false && vision ? await resolve(vision.provider) : undefined
-      if (entry.model.vision_model_config_id && !visionProvider) return null
+      if (visionId && !visionProvider) return null
       return {
         primary: { provider, model: entry.model },
         vision:

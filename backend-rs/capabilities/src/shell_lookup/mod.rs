@@ -10,7 +10,7 @@ use brz_mysql::{FromMysqlRow, MysqlResult, MysqlRow, MysqlService};
 use brz_redis::Redis;
 
 use crate::permissions::{EntityResolvers, active_namespace_names, user_groups_for_names};
-use wegent_backend_persistence::sql_support::{StatementArg, placeholders};
+use wegent_backend_persistence::sql_support::{StatementArg, quote_sql_literal};
 use wegent_resource_store::kind_rows::{
     KIND_COLUMNS, KindRow, named_kind_rows, named_kind_rows_statement, referenced_listing,
     referenced_listing_statement,
@@ -20,9 +20,9 @@ type ShellKey = (i64, String, String);
 type ResolvedShells = HashMap<ShellKey, Arc<KindRow>>;
 
 /// The public read keyed by the requested names rather than stored Shell names.
-pub fn shell_named_public_statement(name_count: usize) -> String {
+pub fn shell_named_public_statement(names: &[String]) -> String {
     named_kind_rows_statement(
-        name_count,
+        names,
         "kinds.kind = 'Shell' AND kinds.user_id = 0 AND kinds.namespace = 'default'",
     )
 }
@@ -52,12 +52,8 @@ pub async fn resolve_shells<R: Redis>(
         .into_iter()
         .collect();
     if !names.is_empty() {
-        let rows = named_kind_rows(
-            mysql,
-            &shell_named_public_statement(names.len()),
-            names.into_iter().map(StatementArg::Str).collect(),
-        )
-        .await?;
+        let rows =
+            named_kind_rows(mysql, &shell_named_public_statement(&names), Vec::new()).await?;
         for row in rows {
             let shell = Arc::new(row.kind);
             for key in refs.iter().filter(|key| key.1 == row.requested_name) {
@@ -147,18 +143,18 @@ async fn reference_namespace_targets(
     if names.is_empty() {
         return Ok(targets);
     }
-    let relation = vec!["SELECT ? AS name"; names.len()].join(" UNION ALL ");
+    let relation = names
+        .iter()
+        .map(|name| format!("SELECT {} AS name", quote_sql_literal(name)))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ");
     let statement = format!(
         "SELECT anon_1.name AS requested_namespace, namespace.id AS namespace_id \n\
          FROM ({relation}) AS anon_1 \n\
          INNER JOIN namespace ON namespace.name = anon_1.name \n\
          WHERE namespace.is_active IS true"
     );
-    let arguments: Vec<_> = names.into_iter().cloned().map(StatementArg::Str).collect();
-    for row in mysql
-        .fetch_all::<_, _, MysqlRow>(statement, arguments)
-        .await?
-    {
+    for row in mysql.fetch_all::<_, _, MysqlRow>(statement, ()).await? {
         targets
             .entry(row.get_at::<i64>(1)?.to_string())
             .or_default()
@@ -180,14 +176,16 @@ async fn resolve_references(
         .map(|key| key.0.to_string())
         .collect();
     let mut filters = Vec::new();
-    let mut arguments = Vec::new();
     let mut targets: HashMap<(&str, String), Vec<&ShellKey>> = HashMap::new();
     if !owners.is_empty() {
+        let ids = owners
+            .iter()
+            .map(|owner| quote_sql_literal(owner))
+            .collect::<Vec<_>>()
+            .join(", ");
         filters.push(format!(
-            "(resource_members.entity_type = 'user' AND resource_members.entity_id IN ({}))",
-            placeholders(owners.len())
+            "(resource_members.entity_type = 'user' AND resource_members.entity_id IN ({ids}))"
         ));
-        arguments.extend(owners.into_iter().map(StatementArg::Str));
         for key in refs.iter().filter(|key| key.2 == "default") {
             targets
                 .entry(("user", key.0.to_string()))
@@ -196,14 +194,17 @@ async fn resolve_references(
         }
     }
     if !namespaces.is_empty() {
+        let ids = namespaces
+            .keys()
+            .map(|id| quote_sql_literal(id))
+            .collect::<Vec<_>>()
+            .join(", ");
         filters.push(format!(
-            "(resource_members.entity_type = 'namespace' AND resource_members.entity_id IN ({}))",
-            placeholders(namespaces.len())
+            "(resource_members.entity_type = 'namespace' AND resource_members.entity_id IN ({ids}))"
         ));
-        arguments.extend(namespaces.keys().cloned().map(StatementArg::Str));
-        for (id, names) in namespaces {
+        for (id, names) in &namespaces {
             targets.insert(
-                ("namespace", id),
+                ("namespace", id.clone()),
                 refs.iter().filter(|key| names.contains(&key.2)).collect(),
             );
         }
@@ -212,7 +213,7 @@ async fn resolve_references(
         return Ok(());
     }
     let statement = referenced_listing_statement("Shell", &format!("({})", filters.join(" OR ")));
-    for row in referenced_listing(mysql, &statement, arguments).await? {
+    for row in referenced_listing(mysql, &statement, Vec::new()).await? {
         let Some(keys) = targets.get(&(row.entity_type.as_str(), row.entity_id)) else {
             continue;
         };

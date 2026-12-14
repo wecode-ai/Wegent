@@ -44,7 +44,9 @@ use crate::subscriptions_item::{
     internal_error, invalidate_kind_cache, now_utc, python_json_dumps, random_token_urlsafe,
     truthy, updated_at_bind, validate_execution_target, validate_trigger_config,
 };
-use crate::subscriptions_list::convert::{convert_to_subscription_in_db, pydantic_datetime};
+use crate::subscriptions_list::convert::{
+    SubscriptionItem, convert_to_subscription_in_db, pydantic_datetime,
+};
 use crate::subscriptions_list::workspaces::RepoFields;
 
 use super::KindRow;
@@ -102,6 +104,17 @@ pub(super) async fn create_subscription_with_status(
     create: &Create,
     status: StatusCode,
 ) -> Result<Response, FastApiError> {
+    let item = create_item(state, user_id, create).await?;
+    let body = serde_json::to_string(&item).map_err(|_| FastApiError::internal())?;
+    Ok(Response::owned_bytes(status, body).content_type("application/json"))
+}
+
+/// Run the shared transaction, cache invalidation and refresh for REST and MCP.
+pub(crate) async fn create_item(
+    state: &SubscriptionState,
+    user_id: i64,
+    create: &Create,
+) -> Result<SubscriptionItem, FastApiError> {
     // `_validate_trigger_config` runs before any dependency traffic.
     if let Err(message) = validate_trigger_config(&create.trigger_type, &create.trigger_config) {
         return Err(FastApiError::detail(StatusCode::BAD_REQUEST, message));
@@ -119,9 +132,7 @@ pub(super) async fn create_subscription_with_status(
         CreateOutcome::Created { id, workspace_id } => {
             let row = refreshed_row(state, id).await?;
             let cache = workspace_cache(state, workspace_id).await?;
-            let item = convert_to_subscription_in_db(&row, &cache);
-            let body = serde_json::to_string(&item).map_err(|_| FastApiError::internal())?;
-            Ok(Response::owned_bytes(status, body).content_type("application/json"))
+            Ok(convert_to_subscription_in_db(&row, &cache))
         }
         CreateOutcome::BadRequest(message) => {
             Err(FastApiError::detail(StatusCode::BAD_REQUEST, message))

@@ -8,12 +8,14 @@ import {
   assertProgressiveHi,
   assertCodeModeMatrixRequest,
   assertRequiredToolInventory,
+  MATRIX_GOAL_READER,
   MATRIX_REQUIRED_TOOLS,
   INITIAL_CONTEXT_TOKEN_LIMIT,
   MATRIX_UNUSED_SKILL_CANARY,
   countModelRequest,
   MATRIX_MCP_DESCRIPTION,
   MATRIX_SKILL_CANARY,
+  matrixSkillNames,
 } from '../e2e/desktop/modules/model-progressive-contract.mjs'
 import {
   assertCodeModeOutput,
@@ -132,7 +134,7 @@ for (const protocol of ['responses', 'chat', 'anthropic']) {
       MATRIX_MCP_DESCRIPTION,
       MATRIX_SKILL_CANARY,
       MATRIX_UNUSED_SKILL_CANARY,
-      '### `get_goal`',
+      `### \`${MATRIX_GOAL_READER}\``,
     ]) {
       test(`rejects a body leaked inside a converted description: ${marker}`, () => {
         const body = request(protocol)
@@ -224,7 +226,7 @@ test('required capabilities cannot disappear, duplicate or expand unrelated capa
     )
   ).toThrow()
   const missingSignature = requiredInventory.map(tool =>
-    tool.name === 'get_goal' ? { ...tool, description: 'Schema missing' } : tool
+    tool.name === MATRIX_GOAL_READER ? { ...tool, description: 'Schema missing' } : tool
   )
   expect(() => assertRequiredToolInventory(result(missingSignature))).toThrow('signature')
 })
@@ -374,10 +376,9 @@ test('protocol switching preserves enabled plugins, MCP and unrelated settings',
   }
 })
 
-test('reads enabled skill catalog names across protocol wrappers', async () => {
-  const { matrixSkillNames } = await import('../e2e/desktop/modules/model-matrix-audit.mjs')
+test('reads enabled skill catalog names with and without descriptions', () => {
   const catalog =
-    '- model-matrix: Fixture. (file: r0/SKILL.md)\n- plugin:skill: Other fixture. (file: r1/SKILL.md)'
+    '- model-matrix: (file: r0/model-matrix/SKILL.md)\n- plugin:skill: Other fixture. (file: r1/SKILL.md)\n- missing-path: Description only.'
   for (const body of [{ system: catalog }, { input: [{ content: [{ text: catalog }] }] }])
     expect(matrixSkillNames(body)).toEqual(['model-matrix', 'plugin:skill'])
 })

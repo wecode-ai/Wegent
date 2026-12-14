@@ -79,6 +79,8 @@ For a cloud model, open **Model settings → Edit model → JSON** in Wegent Web
 
 Codex prefers a configured Responses interface and Claude Code prefers Messages. Without a matching interface, the model uses its original interface through the existing protocol conversion.
 
+With Antigravity installed, choose it as the execution tool in a new conversation. The model picker lists enabled local and cloud models with a Chat Completions interface, including alternate interfaces on an existing model. Codex, Claude Code, and Antigravity use the same Wework model proxy port on the execution device.
+
 ## Confirming model catalog sync to a cloud device
 
 When selecting a local model that needs to be synced to a cloud device, review the device and model in the confirmation dialog, then sync or cancel. Multiple requests are confirmed individually in arrival order; confirming one does not approve later requests. While syncing, duplicate submission and cancellation are disabled. A failure remains visible so you can retry or cancel. Each subsequent request focuses Cancel; after the final response, focus returns to the original control.

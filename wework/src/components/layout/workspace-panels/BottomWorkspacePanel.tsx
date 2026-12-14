@@ -12,7 +12,7 @@ import type { WorkspaceTarget } from '@/types/workspace-files'
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { SquareTerminal, X } from 'lucide-react'
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useImperativeHandle, useMemo, useState, type Ref } from 'react'
 import { useResizableBottomPanel } from './useResizableWorkspacePanel'
 import type { WorkspacePanelMenuActions } from './workspace-panel-tools'
 import { WorkspaceAddMenu, type WorkspaceAddMenuItem } from './WorkspaceAddMenu'
@@ -29,7 +29,12 @@ interface BottomWorkspaceExtensionTab extends WeworkDshSlotEntry {
   label: string
 }
 
+export interface BottomWorkspacePanelHandle {
+  closeActiveTab(): void
+}
+
 interface BottomWorkspacePanelProps {
+  ref?: Ref<BottomWorkspacePanelHandle>
   open: boolean
   active?: boolean
   preserveContent?: boolean
@@ -51,6 +56,7 @@ function createTerminalTab(index: number): BottomWorkspacePanelTab {
 }
 
 export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
+  ref,
   open,
   active = true,
   preserveContent = false,
@@ -132,6 +138,17 @@ export const BottomWorkspacePanel = memo(function BottomWorkspacePanel({
       }
     },
     [activeTabId, onRequestClose, onTerminalTabsEmpty, tabs, terminalSequence]
+  )
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      closeActiveTab() {
+        if (activeTerminalTab) closeTab(activeTerminalTab.id)
+        else onRequestClose()
+      },
+    }),
+    [activeTerminalTab, closeTab, onRequestClose]
   )
 
   const updateTabTitle = useCallback((tabId: string, title: string) => {

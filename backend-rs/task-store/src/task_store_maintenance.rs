@@ -4,7 +4,8 @@ use async_trait::async_trait;
 use brz_mysql::{Mysql, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
 
-use crate::task_store::DefaultTaskStore;
+use crate::request_sql::RequestSql;
+use crate::task_store::{DefaultTaskStore, TaskStore};
 use crate::task_store_statements::{SUBTASK_COLUMNS, SUBTASKS_TABLE};
 
 #[derive(Clone, Debug)]
@@ -57,6 +58,16 @@ pub trait TaskStoreMaintenance: Send + Sync {
         archive: &str,
         at: NaiveDateTime,
     ) -> MysqlResult<bool>;
+
+    /// Persist the archive document on the caller's write transaction.
+    async fn update_archive_task_json_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        task_id: i64,
+        owner_id: i64,
+        json: &str,
+        updated_at: &str,
+    ) -> MysqlResult<()>;
 
     async fn mark_maintenance_executor_deleted(
         &self,
@@ -221,8 +232,15 @@ pub async fn save_archive<M: Mysql>(
     archive: &str,
     at: NaiveDateTime,
 ) -> MysqlResult<bool> {
+    // A missing status is initialized, but an explicit null or scalar is
+    // invalid and must not be silently replaced by an archive object.
     let sql = format!(
-        "UPDATE `{table}` SET json = JSON_SET(json, '$.status', JSON_SET(CASE WHEN JSON_TYPE(JSON_EXTRACT(json, '$.status')) = 'OBJECT' THEN JSON_EXTRACT(json, '$.status') ELSE JSON_OBJECT() END, '$.archive', CAST(? AS JSON))), updated_at = ? WHERE id = ? AND user_id = ?"
+        "UPDATE `{table}` SET json = JSON_SET(json, '$.status',
+            JSON_SET(COALESCE(JSON_EXTRACT(json, '$.status'), JSON_OBJECT()),
+                     '$.archive', CAST(? AS JSON))), updated_at = ?
+         WHERE id = ? AND user_id = ? AND JSON_TYPE(json) = 'OBJECT'
+           AND (JSON_EXTRACT(json, '$.status') IS NULL
+                OR JSON_TYPE(JSON_EXTRACT(json, '$.status')) = 'OBJECT')"
     );
     Ok(mysql
         .execute(sql, (archive, at, task_id, owner_id))
@@ -289,6 +307,19 @@ impl<M: Mysql> TaskStoreMaintenance for DefaultTaskStore<M> {
         .await
     }
 
+    async fn update_archive_task_json_on(
+        &self,
+        sql: &mut dyn RequestSql,
+        task_id: i64,
+        owner_id: i64,
+        json: &str,
+        updated_at: &str,
+    ) -> MysqlResult<()> {
+        self.update_task_json_on(sql, task_id, owner_id, json, updated_at)
+            .await?;
+        Ok(())
+    }
+
     async fn mark_maintenance_executor_deleted(
         &self,
         task_id: i64,
@@ -302,6 +333,80 @@ impl<M: Mysql> TaskStoreMaintenance for DefaultTaskStore<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires disposable loopback MySQL 8"]
+    async fn archive_preserves_concurrent_changes_and_rejects_invalid_status() {
+        use brz_mysql::MysqlService;
+        use serde_json::{Value, json};
+        use wegent_backend_test_support::unique_database_name;
+
+        let address: std::net::SocketAddr = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
+            .expect("set WEGENT_TEST_MYSQL_ADDRESS to the disposable MySQL fixture")
+            .parse()
+            .unwrap();
+        assert!(address.ip().is_loopback());
+        let mysql =
+            MysqlService::connect(&format!("mysql://root@{address}/mysql?ssl-mode=disabled"))
+                .await
+                .unwrap();
+        let database = unique_database_name("archive");
+        mysql
+            .execute(format!("CREATE DATABASE `{database}`"), ())
+            .await
+            .unwrap();
+        let db = MysqlService::connect(&format!(
+            "mysql://root@{address}/{database}?ssl-mode=disabled"
+        ))
+        .await
+        .unwrap();
+        db.execute("CREATE TABLE tasks (id BIGINT PRIMARY KEY, user_id BIGINT, json JSON, updated_at DATETIME(6))", ()).await.unwrap();
+        db.execute("INSERT INTO tasks VALUES (7, 9, JSON_OBJECT(), NOW())", ())
+            .await
+            .unwrap();
+
+        let archive = json!({"storageKey": "archive.tar.gz", "sizeBytes": 6816});
+        let latest = json!({"spec":{"title":"changed during upload"}, "status":{"status":"CANCELLED","archive":{"old":true}}});
+        for (document, valid) in [
+            (latest, true),
+            (json!({"kind":"Task"}), true),
+            (json!({"status":null}), false),
+            (json!({"status":"x"}), false),
+            (json!({"status":1}), false),
+            (json!([]), false),
+        ] {
+            db.execute(
+                "UPDATE tasks SET json = CAST(? AS JSON) WHERE id = 7",
+                (document.to_string(),),
+            )
+            .await
+            .unwrap();
+            let saved = save_archive(
+                &db,
+                "tasks",
+                7,
+                9,
+                &archive.to_string(),
+                chrono::Utc::now().naive_utc(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(saved, valid, "{document}");
+            let actual: String = db
+                .fetch_one("SELECT CAST(json AS CHAR) FROM tasks WHERE id = 7", ())
+                .await
+                .unwrap();
+            let mut expected = document;
+            if valid {
+                expected["status"]["archive"] = archive.clone();
+            }
+            assert_eq!(serde_json::from_str::<Value>(&actual).unwrap(), expected);
+        }
+        mysql
+            .execute(format!("DROP DATABASE `{database}`"), ())
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn primary_scan_does_not_filter_out_running_or_unassigned_rows_before_cursor_advances() {

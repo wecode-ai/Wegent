@@ -19,8 +19,11 @@ use std::sync::Arc;
 pub struct AppState {
     /// Startup-owned, account-coalesced cold-history follow-up admission.
     pub builtin_history: wegent_plugin_runtime::BuiltinHistoryQueue,
+    pub(crate) recovery_mode: crate::internal_callback::recovery::RecoveryMode,
     /// Weak access for response streams that outlive their request borrow.
     pub(crate) completion_app: std::sync::OnceLock<std::sync::Weak<AppState>>,
+    pub(crate) issue_page_cache: wegent_project_coordination::loop_item_pages::IssuePageCache,
+    pub(crate) issue_creation_notices: crate::cloud_projects::issue_creation::delivery::Queue,
     /// Explicit Rust task ownership; initialized after deployment-specific injection.
     pub background_jobs: crate::background_jobs::BackgroundJobsClient,
     pub video_extensions: Arc<dyn crate::background_jobs::video::VideoExtensions>,
@@ -64,7 +67,12 @@ pub struct AppState {
     pub jwt_secret_keys: Vec<std::sync::Arc<str>>,
     pub jwt_algorithm: String,
     pub mysql: brz_mysql::MysqlService,
+    pub(crate) admin_password_setup_required_at_startup: Option<bool>,
     pub redis: Option<brz_redis::RedisService>,
+    /// The Socket.IO Redis adapter's own client (`sio.emit`). The source's
+    /// adapter keeps a connection separate from the application client, so an
+    /// adapter publish must not share a session with plugin-write leases.
+    pub socketio_redis: Option<brz_redis::RedisService>,
     /// `session_manager.subscribe_callback_channel`
     /// (`app/services/chat/storage/session.py:613-660`): the provider that
     /// opens the dedicated Redis Pub/Sub subscription the HTTP+Callback
@@ -178,6 +186,7 @@ impl AppState {
             builtin_history: self.builtin_history.clone(),
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
+            socketio_redis: self.socketio_redis.clone(),
             auth: self.auth.clone(),
             attachment_http: self.attachment_http.clone(),
             entity_resolvers: self.entity_resolvers.clone(),
@@ -189,6 +198,7 @@ impl AppState {
         wegent_devices::DevicesState {
             mysql: self.mysql.clone(),
             redis: self.redis.clone(),
+            socketio_redis: self.socketio_redis.clone(),
             task_store: Arc::clone(&self.task_store),
             cloud_runtime_features: Arc::clone(&self.cloud_runtime_features),
             executor_version: self.executor_version.clone(),
@@ -201,6 +211,7 @@ impl AppState {
         Arc::new(wegent_identity::AuthServices {
             auth: self.auth.clone(),
             mysql: self.mysql.clone(),
+            admin_password_setup_required_at_startup: self.admin_password_setup_required_at_startup,
             jwt_secret_keys: self.jwt_secret_keys.clone(),
             jwt_algorithm: self.jwt_algorithm.clone(),
             internal_chat: self.internal_chat.clone(),

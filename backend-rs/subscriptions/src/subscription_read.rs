@@ -9,15 +9,12 @@
 //! `Subscription` `kinds` row (`SubscriptionService.get_subscription`:
 //! `db.query(Kind).filter(id, user_id, kind='Subscription', is_active=true)
 //! .first()`) and renders it through `serialize_subscription(...,
-//! include_details=True)`. That row load is the call's single dependency: the
+//! include_details=True)`. The
 //! conversion reads the stored CRD plus `_internal`, and
 //! `resolve_workspace_repo_fields` only touches a Workspace when the row
 //! references one.
 //!
-//! `preview_subscription`, `create_subscription`, and `list_subscriptions`
-//! remain unmigrated, so the transport keeps answering them with the
-//! protocol's `Unknown tool` error instead of inventing a result.
-
+mod arguments;
 use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
@@ -28,15 +25,15 @@ use crate::subscriptions_item::FIND_SUBSCRIPTION_QUERY;
 use crate::subscriptions_list::KindRow;
 use crate::subscriptions_list::convert::convert_to_subscription_in_db;
 use crate::subscriptions_list::workspaces::RepoFields;
-use crate::task_token;
+
 use crate::tools;
 use wegent_python_compat::py_json::python_dumps_utf8;
+use wegent_task_store::subscription_workspaces::extract_repo_fields;
 
 /// `get_subscription`'s `HTTPException(404)` branch, rendered by the tool body.
 const NOT_FOUND_ERROR: &str =
     "Subscription not found, deleted, or not accessible to the current user";
 
-/// The tool whose body this batch migrates.
 const GET_SUBSCRIPTION_TOOL: &str = "get_subscription";
 
 /// `serialize_subscription(..., include_details=True)` key order: the
@@ -90,12 +87,10 @@ const ORDERED_KEYS: &[&str] = &[
     "source_owner_username",
 ];
 
-/// `Server.call_tool` for the subscription server: `get_subscription` runs the
-/// migrated tool body, every other tool keeps the protocol's `Unknown tool`
-/// error.
+/// Validate the shared MCP context before any subscription access.
 pub(crate) async fn call(
     state: &SubscriptionState,
-    authorization: Option<&str>,
+    token: Option<&Value>,
     id: &Value,
     params: Option<&Value>,
 ) -> String {
@@ -105,19 +100,29 @@ pub(crate) async fn call(
     let Some(name) = request.get("name").and_then(Value::as_str) else {
         return protocol::error_body(id, protocol::INVALID_PARAMS, "Invalid arguments");
     };
-    if name != GET_SUBSCRIPTION_TOOL {
-        return protocol::error_body(
+    let failure = |text: String| {
+        protocol::success_body(
             id,
-            protocol::INVALID_PARAMS,
-            &format!("Unknown tool: {name}"),
-        );
-    }
+            &json!({"content":[{"type":"text","text":text}],"isError":true}),
+        )
+    };
+    let Some(tool) = crate::subscription::SUBSCRIPTION_TOOLS
+        .iter()
+        .find(|tool| tool.name == name)
+    else {
+        return failure(format!("Unknown tool: {name}"));
+    };
     let empty = Map::new();
     let arguments = request
         .get("arguments")
         .and_then(Value::as_object)
         .unwrap_or(&empty);
-    match get_subscription(state, authorization, arguments).await {
+    let checked = match arguments::validate(tool, arguments) {
+        Ok(values) => values,
+        Err(message) => return failure(message),
+    };
+    let result = invoke(state, token, name, &checked).await;
+    match result {
         Ok(text) => protocol::success_body(id, &tools::text_result(text)),
         // `tool_wrapper` serializes any escaped exception as this payload.
         Err(message) => {
@@ -126,7 +131,7 @@ pub(crate) async fn call(
                     "code": "MCP_TOOL_EXECUTION_FAILED",
                     "message": message,
                     "server": "subscription",
-                    "tool": GET_SUBSCRIPTION_TOOL,
+                    "tool": name,
                     "retryable": false,
                 }
             });
@@ -135,38 +140,134 @@ pub(crate) async fn call(
     }
 }
 
-/// `get_subscription`: load the row and render the tool's JSON string.
+async fn invoke(
+    state: &SubscriptionState,
+    token: Option<&Value>,
+    name: &str,
+    args: &Map<String, Value>,
+) -> Result<String, String> {
+    let denied = || python_dumps_utf8(&json!({"error":"Authentication required"}));
+    let Some(token) = token else {
+        return Ok(denied());
+    };
+    let (Some(user), Some(task), Some(subtask), Some(_)) = (
+        token["user_id"].as_i64(),
+        token["task_id"].as_i64(),
+        token["subtask_id"].as_i64(),
+        token["user_name"].as_str(),
+    ) else {
+        return Ok(denied());
+    };
+    if !crate::subscription_preview::personal(state, token, task, user)
+        .await
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(denied());
+    }
+    match name {
+        "preview_subscription" => {
+            crate::subscription_preview::call(state, args, token, task, subtask).await
+        }
+        "create_subscription" => crate::subscription_create::call(state, user, args).await,
+        "list_subscriptions" => list_subscriptions(state, user, args).await,
+        GET_SUBSCRIPTION_TOOL => get_subscription(state, user, args).await,
+        _ => Err(format!("Unknown tool: {name}")),
+    }
+}
+
+async fn list_subscriptions(
+    state: &SubscriptionState,
+    user: i64,
+    args: &Map<String, Value>,
+) -> Result<String, String> {
+    let integer = |key: &str, default| match args.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_i64()
+            .ok_or_else(|| format!("{key}: Input should be a valid integer")),
+    };
+    let offset = integer("offset", 0)?;
+    let limit = integer("limit", 20)?;
+    let invalid = |reason: &str| Ok(python_dumps_utf8(&json!({"success":false,"error":reason})));
+    if offset < 0 {
+        return invalid("offset must be greater than or equal to 0");
+    }
+    if !(1..=100).contains(&limit) {
+        return invalid("limit must be between 1 and 100");
+    }
+    let trigger = match args.get("trigger_type") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => match value.as_str() {
+            kind @ ("cron" | "interval" | "one_time" | "event") => Some(kind),
+            _ => return invalid(&format!("Invalid trigger_type: {value}")),
+        },
+        _ => return Err("trigger_type: Input should be a valid string".to_owned()),
+    };
+    let enabled = match args.get("enabled") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        _ => return Err("enabled: Input should be a valid boolean".to_owned()),
+    };
+    let page = match crate::subscriptions_list::list_owned(
+        state,
+        user,
+        offset,
+        limit as usize,
+        enabled,
+        trigger,
+    )
+    .await
+    {
+        Ok(page) => page,
+        Err(error) => {
+            tracing::error!(%error,"MCP subscription list failed");
+            return invalid("Failed to list subscriptions: Internal server error");
+        }
+    };
+    let items: Vec<_> = page
+        .items
+        .iter()
+        .map(|item| serialize_item(item, false))
+        .collect();
+    Ok(python_dumps_utf8(&json!({
+        "success":true, "total":page.total, "offset":offset, "limit":limit,
+        "returned":items.len(), "invalid_schedule_count":page.invalid_schedule_count, "items":items,
+    })))
+}
+
 async fn get_subscription(
     state: &SubscriptionState,
-    authorization: Option<&str>,
+    user: i64,
     arguments: &Map<String, Value>,
 ) -> Result<String, String> {
-    // `tool_wrapper`: an unauthenticated call returns this payload as an
-    // ordinary (non-error) tool result.
-    let Some(identity) = task_token::verify(&state.auth, authorization) else {
-        return Ok(python_dumps_utf8(
-            &json!({ "error": "Authentication required" }),
-        ));
-    };
     let Some(subscription_id) = arguments.get("subscription_id").and_then(Value::as_i64) else {
         return Err("subscription_id: Input should be a valid integer".to_string());
     };
 
-    let row = state
+    let failed = |error: brz_mysql::MysqlError| {
+        tracing::error!(%error,"MCP subscription detail lookup failed");
+        Ok(python_dumps_utf8(
+            &json!({"success":false,"error":"Failed to get subscription: Internal server error"}),
+        ))
+    };
+    let row = match state
         .mysql
-        .fetch_optional::<_, _, KindRow>(
-            FIND_SUBSCRIPTION_QUERY,
-            (subscription_id, identity.user_id),
-        )
+        .fetch_optional::<_, _, KindRow>(FIND_SUBSCRIPTION_QUERY, (subscription_id, user))
         .await
-        .map_err(|error| error.to_string())?;
+    {
+        Ok(row) => row,
+        Err(error) => return failed(error),
+    };
     let Some(row) = row else {
         return Ok(python_dumps_utf8(
             &json!({ "success": false, "error": NOT_FOUND_ERROR }),
         ));
     };
 
-    let subscription = serialize_subscription(state, &row).await;
+    let subscription = match serialize_subscription(state, &row).await {
+        Ok(subscription) => subscription,
+        Err(error) => return failed(error),
+    };
     Ok(python_dumps_utf8(&json!({
         "success": true,
         "subscription": subscription,
@@ -175,16 +276,54 @@ async fn get_subscription(
 
 /// `serialize_subscription(..., include_details=True)`: the client-safe
 /// payload in the source function's key order.
-async fn serialize_subscription(state: &SubscriptionState, row: &KindRow) -> Value {
-    let workspace_cache = load_workspace_cache(state, row).await;
-    serialize_row(row, &workspace_cache)
+async fn serialize_subscription(
+    state: &SubscriptionState,
+    row: &KindRow,
+) -> brz_mysql::MysqlResult<Value> {
+    let document = &row.json.0;
+    if let Some(id) = document["_internal"]["workspace_id"]
+        .as_i64()
+        .filter(|id| *id != 0)
+    {
+        let cache = state
+            .workspace_repository
+            .fetch_repo_fields(&state.mysql, &[id])
+            .await?;
+        return Ok(serialize_row(row, &cache));
+    }
+    let mut details = serialize_row(row, &HashMap::new());
+    // Older subscriptions refer to a workspace by owner, namespace and name.
+    // An explicit workspace id always takes precedence, even when deleted.
+    let reference = &document["spec"]["workspaceRef"];
+    if let Some(name) = reference["name"].as_str() {
+        let namespace = reference["namespace"].as_str().unwrap_or("default");
+        if let Some(workspace) = state
+            .task_store
+            .get_workspace_by_ref(i64::from(row.user_id), name, namespace)
+            .await?
+            && let Some(json) = workspace.get::<brz_mysql::Json<Value>>("json")?
+        {
+            let fields = extract_repo_fields(&json.0);
+            details["git_repo"] = json!(fields.git_repo);
+            details["git_domain"] = json!(fields.git_domain);
+            details["branch_name"] = json!(fields.branch_name);
+        }
+    }
+    Ok(details)
 }
 
 /// The pure rendering half of [`serialize_subscription`]: `_convert_to_
 /// subscription_in_db` plus the source's `serialize_subscription` overlay.
 fn serialize_row(row: &KindRow, workspace_cache: &HashMap<i64, RepoFields>) -> Value {
     let item = convert_to_subscription_in_db(row, workspace_cache);
-    let converted = serde_json::to_value(&item).expect("a converted subscription serializes");
+    serialize_item(&item, true)
+}
+
+fn serialize_item(
+    item: &crate::subscriptions_list::convert::SubscriptionItem,
+    details: bool,
+) -> Value {
+    let converted = serde_json::to_value(item).expect("a converted subscription serializes");
 
     // `trigger_summary` derives from the item's own `trigger_type` and
     // `trigger_config`.
@@ -196,10 +335,13 @@ fn serialize_row(row: &KindRow, workspace_cache: &HashMap<i64, RepoFields>) -> V
 
     let mut data = Map::new();
     for key in ORDERED_KEYS {
+        if !details && *key == "visibility" {
+            break;
+        }
         let value = match *key {
             "trigger_summary" => json!(describe_trigger(&trigger_type, &trigger_config)),
             "is_active" => json!(true),
-            "management_url" => json!(format!("/subscriptions/{}", row.id)),
+            "management_url" => json!(format!("/subscriptions/{}", item.id)),
             // `_serialize_refs`: an absent reference list renders `[]`.
             "knowledge_base_refs" | "skill_refs" => match converted.get(*key) {
                 Some(Value::Array(items)) if !items.is_empty() => Value::Array(items.clone()),
@@ -228,34 +370,8 @@ fn item_trigger_type(converted: &Value) -> String {
         .to_string()
 }
 
-/// `resolve_workspace_repo_fields` with no page cache: only a non-zero
-/// `_internal.workspace_id` resolves repository fields. The source also
-/// resolves a `spec.workspaceRef` through the task store; that lookup is not
-/// migrated here and renders the same empty fields the subscription list
-/// conversion uses for an unresolved reference.
-async fn load_workspace_cache(
-    state: &SubscriptionState,
-    row: &KindRow,
-) -> HashMap<i64, RepoFields> {
-    let workspace_id = row
-        .json
-        .0
-        .get("_internal")
-        .and_then(|internal| internal.get("workspace_id"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    if workspace_id == 0 {
-        return HashMap::new();
-    }
-    state
-        .workspace_repository
-        .fetch_repo_fields(&state.mysql, &[workspace_id])
-        .await
-        .unwrap_or_default()
-}
-
 /// `format_trigger_description`: the human-readable trigger description.
-fn describe_trigger(trigger_type: &str, config: &Value) -> String {
+pub(crate) fn describe_trigger(trigger_type: &str, config: &Value) -> String {
     let string_field = |key: &str| {
         config
             .get(key)

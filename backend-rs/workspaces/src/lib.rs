@@ -11,6 +11,8 @@ use wegent_http_compat as http_compat;
 use wegent_identity::auth::{self, AppAuthenticator};
 use wegent_identity::user_reader;
 
+mod runner_catalog;
+pub use runner_catalog::selection_environments;
 mod workspace_detail;
 mod workspace_members;
 mod workspace_rendering;
@@ -23,9 +25,29 @@ pub trait DevicePresence: Send + Sync {
     async fn online_info(&self, devices: &[(i32, String)]) -> Vec<Option<serde_json::Value>>;
 }
 
+/// Project-scoped execution-environment visibility for
+/// `GET /api/v1/resources/execution-environments?project_id=...`.
+///
+/// The source runs `require_cloud_project_role(Viewer)` and
+/// `project_environment_ids` on the request's database session, so the
+/// implementation receives that pinned transaction.
+#[async_trait::async_trait]
+pub trait ProjectEnvironments: Send + Sync {
+    /// `require_cloud_project_role(db, project_id, user_id)` followed by
+    /// `project_environment_ids(db, project_id)`; `Ok(None)` is the source
+    /// `404 "Cloud project not found"`.
+    async fn readable_project_environment_ids(
+        &self,
+        transaction: &mut brz_mysql::MysqlTransactionService,
+        user_id: i32,
+        project_id: &str,
+    ) -> Result<Option<std::collections::HashSet<i64>>, brz_mysql::MysqlError>;
+}
+
 pub struct WorkspaceState {
     pub mysql: brz_mysql::MysqlService,
     pub device_presence: Arc<dyn DevicePresence>,
+    pub project_environments: Arc<dyn ProjectEnvironments>,
 }
 
 brz_http_server::registry!(

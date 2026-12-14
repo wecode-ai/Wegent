@@ -1497,6 +1497,7 @@ pub(super) mod models;
 pub(crate) use models::reasoning_from_model_options;
 #[path = "wework_runtime.rs"]
 mod runtime;
+pub(crate) use runtime::touch_workspace_mapping;
 #[cfg(test)]
 #[path = "wework_tests.rs"]
 mod tests;

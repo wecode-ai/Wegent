@@ -1792,6 +1792,14 @@ impl RuntimeWorkStore {
                 .is_none_or(|reader| reader.addresses_are_public(addresses))
     }
 
+    pub(super) fn public_runtime_issue_status_address(&self, task_id: &str) -> bool {
+        !self.persistence_unavailable
+            && self
+                .runtime_event_ownership
+                .as_ref()
+                .is_none_or(|reader| reader.issue_status_address_is_public(task_id))
+    }
+
     fn with_catalog_index<T>(&self, read: impl FnOnce(&RuntimeWorkIndex) -> T) -> io::Result<T> {
         if self.persistence_unavailable {
             return Err(io::Error::other("Runtime work persistence is unavailable"));

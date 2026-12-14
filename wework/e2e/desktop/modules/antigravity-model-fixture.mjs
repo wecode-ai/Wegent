@@ -1,9 +1,18 @@
+import { serveBrowserFixture } from './desktop-tool-checks.mjs'
+import { join } from 'node:path'
+import { workspaceEdits, reportName } from './workspace-edit.mjs'
 import assert from 'node:assert/strict'
 import { readRequestBody } from './response-protocol.mjs'
 
 export const ANTIGRAVITY_MODEL = 'wework-antigravity'
 export const ANTIGRAVITY_SECOND_MODEL = 'wework-antigravity-secondary'
 export const ANTIGRAVITY_MODELS = [ANTIGRAVITY_MODEL, ANTIGRAVITY_SECOND_MODEL]
+export const CATALOG_MODELS = {
+  local: { name: 'agy-local-e2e', label: 'Antigravity local catalog E2E', alias: 'agy-local-chat' },
+  cloud: { name: 'agy-cloud-e2e', label: 'Antigravity cloud catalog E2E', alias: 'agy-cloud-chat' },
+}
+export const catalogModelPath = source => '/antigravity-model/catalog-' + source
+export const catalogModelKey = source => 'antigravity-fixture-' + source
 export const ANTIGRAVITY_UPSTREAM_PATH = '/antigravity-model/v1/chat/completions'
 
 function promptText(message) {
@@ -27,6 +36,16 @@ function shellCall(tools, command) {
       }),
     },
   }
+}
+
+function writeTool(response, body, id, name, args) {
+  const call = {
+    index: 0,
+    id,
+    type: 'function',
+    function: { name, arguments: JSON.stringify(args) },
+  }
+  writeCompletion(response, body, { tool_calls: [call] }, 'tool_calls')
 }
 
 function writeCompletion(response, body, delta, reason) {
@@ -60,34 +79,105 @@ function writeCompletion(response, body, delta, reason) {
   )
 }
 
-export function createAntigravityModelFixture() {
+export function createAntigravityModelFixture(workspacePath, mcpChecks) {
+  let desktopUrl
   const requests = []
   const models = new Set()
   const toolResults = new Set()
   return {
     requests,
+    set desktopUrl(url) {
+      desktopUrl = url
+    },
     receivedModel: (marker, model) => models.has(`${marker}:${model}`),
     receivedShellResult: marker => toolResults.has(marker),
     async handleHttp(request, response, url) {
-      if (request.method !== 'POST' || url.pathname !== ANTIGRAVITY_UPSTREAM_PATH) return false
+      if (serveBrowserFixture(request, response, url)) return true
+      if (request.method !== 'POST') return false
+      const source = Object.keys(CATALOG_MODELS).find(source => {
+        const suffix = source === 'cloud' ? '/chat/completions' : ''
+        return url.pathname === catalogModelPath(source) + suffix
+      })
+      if (!source && url.pathname !== ANTIGRAVITY_UPSTREAM_PATH) return false
       const body = await readRequestBody(request)
-      assert.ok(ANTIGRAVITY_MODELS.includes(body.model), 'Unexpected Antigravity upstream model ID')
+      if (source) {
+        assert.equal(body.model, CATALOG_MODELS[source].alias)
+        assert.ok(
+          request.headers.authorization === 'Bearer ' + catalogModelKey(source),
+          'Expected the configured Chat Completions credential'
+        )
+      } else {
+        assert.ok(
+          ANTIGRAVITY_MODELS.includes(body.model),
+          'Unexpected Antigravity upstream model ID'
+        )
+      }
       const messages = body.messages ?? []
       // Antigravity appends its own user-role instructions after a resumed prompt.
       const commandPattern =
         /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic)-[a-f0-9]+\.txt'/
       const markerPattern =
-        /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE)_[a-f0-9]+/
+        /ANTIGRAVITY_(?:RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE|CATALOG)_[a-f0-9]+/
       const userIndex = messages.findLastIndex(message => {
         if (message.role !== 'user') return false
         const text = promptText(message)
-        return markerPattern.test(text) || commandPattern.test(text)
+        return (
+          mcpChecks.some(check => text.includes(check.prompt)) ||
+          workspaceEdits.some(edit => text.includes(edit.prompt)) ||
+          markerPattern.test(text) ||
+          commandPattern.test(text)
+        )
       })
       const prompt = userIndex < 0 ? '' : promptText(messages[userIndex])
       const command = prompt.match(commandPattern)?.[0]
       const marker = prompt.match(markerPattern)?.[0]
       const toolResult = messages.slice(userIndex + 1).find(message => message.role === 'tool')
-      requests.push({ model: body.model, marker, command, toolResult: toolResult?.tool_call_id })
+      const check = mcpChecks.find(item => prompt.includes(item.prompt))
+      const edit = workspaceEdits.find(item => prompt.includes(item.prompt))
+      requests.push({
+        model: body.model,
+        marker,
+        command,
+        scenario: check?.id ?? edit?.scenario,
+        toolResult: toolResult?.tool_call_id,
+      })
+      if (check && body.tools?.length) {
+        if (toolResult) {
+          assert.equal(toolResult.tool_call_id, check.id)
+          check.verify(promptText(toolResult))
+          writeCompletion(response, body, { content: check.completion }, 'stop')
+        } else {
+          assert.ok(
+            body.tools.some(tool => tool.function?.name === 'call_mcp_tool'),
+            'Missing MCP client'
+          )
+          const args = {
+            ServerName: check.server,
+            ToolName: check.tool,
+            Arguments: check.args(desktopUrl),
+          }
+          writeTool(response, body, check.id, 'call_mcp_tool', args)
+        }
+        return true
+      }
+      if (edit && body.tools?.length) {
+        if (toolResult) {
+          assert.equal(toolResult.tool_call_id, edit.scenario)
+          writeCompletion(response, body, { content: edit.completion }, 'stop')
+        } else {
+          const name = edit.previous ? 'edit_file' : 'write_file'
+          assert.ok(
+            body.tools.some(tool => tool.function?.name === name),
+            name
+          )
+          const Path = join(workspacePath, reportName)
+          const args = edit.previous
+            ? { Path, Target: edit.previous, Replacement: edit.content }
+            : { Path, Content: edit.content }
+          writeTool(response, body, edit.scenario, name, args)
+        }
+        return true
+      }
       if (marker) {
         models.add(`${marker}:${body.model}`)
         if (toolResult?.tool_call_id === 'call_wework_shell') toolResults.add(marker)

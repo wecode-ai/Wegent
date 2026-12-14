@@ -135,9 +135,8 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
                 headers=MCP_HEADERS,
                 json={"jsonrpc": "2.0", "id": 31, "method": "tools/list"},
             )
+            assert api_response.status_code == 405
             if name == "subscription":
-                assert api_response.status_code == 200
-                assert api_response.json()["result"]["tools"] == tools
                 assert {tool["name"] for tool in tools} == {
                     "preview_subscription",
                     "create_subscription",
@@ -159,15 +158,13 @@ def test_mounted_wework_space_streamable_http_uses_parent_asgi_lifespan(
                     result = _rpc(
                         client,
                         request_id=32,
-                        path=f"/api{path}",
+                        path=path,
                         method="tools/call",
                         params={"name": tool["name"], "arguments": arguments},
                     )
                     assert json.loads(result["result"]["content"][0]["text"]) == {
                         "error": "Authentication required"
                     }
-            else:
-                assert api_response.status_code == 405
 
         listed = _rpc(
             client,

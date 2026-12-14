@@ -29,9 +29,14 @@ use std::time::Duration;
 use brz_redis::{Redis, RedisBytes, SetExpiration, SetOptions};
 use serde_json::{Map, Value, json};
 
-use super::dingtalk_card::{CardRef, CardStream};
+use super::dingtalk_card::{BuiltinCardRef, CardRef, CardStream};
+use super::dingtalk_card_inbox::{CARD_BINDING_TTL_SECONDS, binding_key};
 use wegent_backend_persistence::redis_lock::{RELEASE_SCRIPT, RELEASE_SHA};
 use wegent_execution_events::event::ExecutionEvent;
+
+pub(crate) mod display;
+use display::{allow_display, update_card};
+mod progress;
 
 /// `CHANNEL_TASK_CALLBACK_TTL`.
 const STATE_TTL_SECONDS: u64 = 3600;
@@ -54,6 +59,7 @@ struct CardKeys {
     display_lock: String,
     terminal: String,
     writer: String,
+    input_started: String,
 }
 
 impl CardKeys {
@@ -70,6 +76,7 @@ impl CardKeys {
             display_lock: format!("{answer}:display-lock"),
             terminal: format!("{answer}:terminal"),
             writer: format!("{answer}:terminal:writer"),
+            input_started: format!("{answer}:input_started"),
             answer,
             base,
         }
@@ -85,6 +92,9 @@ pub(crate) async fn emit_event<R: Redis, C: CardStream>(
     callback_info: &Value,
     event: &ExecutionEvent,
 ) -> bool {
+    if callback_info.get("text_only") == Some(&Value::Bool(true)) {
+        return false;
+    }
     let Some(card) = card_instance_id(callback_info) else {
         return false;
     };
@@ -98,27 +108,23 @@ pub(crate) async fn emit_event<R: Redis, C: CardStream>(
     let persisted = if finished {
         false
     } else {
-        match event.event_type.as_str() {
-            "chunk" => {
-                let display = flush_answer(redis, &keys, &event.content).await;
-                if let Some(display) = display.as_deref() {
-                    // `_write_card` runs while the writer lease is still held.
-                    let card_ref = CardRef {
-                        channel_id: channel_id(callback_info),
-                        out_track_id: card,
-                        content_key: content_key(callback_info),
-                    };
-                    if let Err(error) = transport.update(&card_ref, display).await {
-                        tracing::warn!(%error, "DingTalk card update failed");
-                    }
-                }
-                display.is_some()
+        let display = if event.event_type == "chunk" {
+            flush_answer(redis, &keys, &event.content).await
+        } else {
+            let mut state = read_state(redis, &keys.progress).await;
+            if state.apply(event)
+                && save_state(redis, &keys.progress, &state).await
+                && (event.event_type == "start" || allow_display(redis, &keys).await)
+            {
+                Some(state.render())
+            } else {
+                None
             }
-            "thinking" => save_progress(redis, &keys, "正在分析…", "progress").await,
-            // Tool/progress/status labels need their own compact projections;
-            // only the answer and reasoning updates above are ported.
-            _ => false,
+        };
+        if let Some(content) = display.as_deref() {
+            update_card(redis, transport, &keys, callback_info, card, content).await;
         }
+        display.is_some()
     };
     release_writer(redis, &keys.writer, &token).await;
     persisted
@@ -141,20 +147,47 @@ pub(crate) async fn finish<R: Redis, C: CardStream>(
     let Some(token) = acquire_writer(redis, &keys.writer).await else {
         return false;
     };
+    if callback_info.get("text_only") == Some(&Value::Bool(true)) {
+        let key = format!("channel:task_callback:dingtalk:{task_key}");
+        // A late terminal notification cannot remove a newer round's callback.
+        let script="local raw=redis.call('get',KEYS[1]); if not raw then return 0 end
+            local info=cjson.decode(raw); if type(info)=='string' then info=cjson.decode(info) end
+            if info.text_only and info.card_instance_id==ARGV[1] then return redis.call('del',KEYS[1]) end return 0";
+        let claimed = redis
+            .eval::<_, _, _, i64>(script, [key.as_str()], [card])
+            .await;
+        release_writer(redis, &keys.writer, &token).await;
+        if !matches!(claimed, Ok(1)) {
+            return false;
+        }
+        let content = final_content(result, status, error);
+        if let Err(error) = transport
+            .send_text(
+                channel_id(callback_info),
+                &callback_info["incoming_message_data"],
+                &content,
+            )
+            .await
+        {
+            tracing::warn!(%error,"DingTalk text reply failed");
+            return false;
+        }
+        return true;
+    }
     let _ = read_truthy(redis, &keys.terminal).await;
     let content = final_content(result, status, error);
     // `_save_final_answer`: SET the authoritative answer, then refresh its TTL.
     let _ = redis.set(keys.answer.as_str(), content.as_str()).await;
     let _ = redis.expire(keys.answer.as_str(), STATE_TTL_SECONDS).await;
-    let card_ref = CardRef {
-        channel_id: channel_id(callback_info),
-        out_track_id: card,
-        content_key: content_key(callback_info),
-    };
+    let card_ref = card_ref(redis, &keys, callback_info, card).await;
     await_finish_card(transport, &card_ref, &content, status == "FAILED").await;
     // `_finish_card` calls the adapter's `finish`/`fail`, whose
     // `mark_card_ready` reads the card binding before the terminal marker.
-    mark_card_ready(redis, channel_id(callback_info), card).await;
+    if card_ref.builtin.is_some() {
+        let _ = redis.del_many([keys.input_started.as_str()]).await;
+    } else {
+        mark_card_ready(redis, channel_id(callback_info), card).await;
+    }
     let _ = redis
         .set_with(
             keys.terminal.as_str(),
@@ -204,8 +237,7 @@ async fn await_finish_card<C: CardStream>(
 /// (`app/services/channels/dingtalk/card_binding.py`). A missing binding is a
 /// no-op; a present one is rewritten with `ready = true`.
 async fn mark_card_ready<R: Redis>(redis: &R, channel_id: i64, out_track_id: &str) {
-    const CARD_BINDING_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
-    let key = format!("dingtalk:chat_card:{channel_id}:{out_track_id}");
+    let key = binding_key(channel_id, out_track_id);
     let Ok(Some(raw)) = redis.get::<_, RedisBytes>(key.as_str()).await else {
         return;
     };
@@ -242,6 +274,35 @@ fn content_key(callback_info: &Value) -> &str {
         .unwrap_or("content")
 }
 
+async fn card_ref<'a, R: Redis>(
+    redis: &R,
+    keys: &CardKeys,
+    info: &'a Value,
+    track: &'a str,
+) -> CardRef<'a> {
+    let builtin = if info["builtin_card"] == true {
+        Some(BuiltinCardRef {
+            input_started: read_truthy(redis, &keys.input_started).await,
+            hosting_nick: info
+                .pointer("/incoming_message_data/hostingContext/nick")
+                .and_then(Value::as_str),
+        })
+    } else {
+        None
+    };
+    let content_key = if builtin.is_some() {
+        "msgContent"
+    } else {
+        content_key(info)
+    };
+    CardRef {
+        channel_id: channel_id(info),
+        out_track_id: track,
+        content_key,
+        builtin,
+    }
+}
+
 /// The saved channel id used by the card binding key.
 fn channel_id(callback_info: &Value) -> i64 {
     callback_info
@@ -275,16 +336,7 @@ async fn flush_answer<R: Redis>(redis: &R, keys: &CardKeys, content: &str) -> Op
         .ok()
         .flatten();
     // `_may_update_display`.
-    let allowed = redis
-        .set_with(
-            keys.display_lock.as_str(),
-            "1",
-            SetOptions::default()
-                .with_expiration(SetExpiration::Milliseconds(DISPLAY_LOCK_MILLISECONDS))
-                .if_absent(),
-        )
-        .await
-        .unwrap_or(false);
+    let allowed = allow_display(redis, keys).await;
     if !allowed {
         return None;
     }
@@ -293,16 +345,6 @@ async fn flush_answer<R: Redis>(redis: &R, keys: &CardKeys, content: &str) -> Op
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| content.to_string());
     Some(display)
-}
-
-/// `_update_progress` -> `_save_progress_state` for a non-answer update.
-async fn save_progress<R: Redis>(redis: &R, keys: &CardKeys, current: &str, mode: &str) -> bool {
-    let mut state = read_state(redis, &keys.progress).await;
-    state.mode = mode.to_string();
-    if current != state.current {
-        state.current = current.to_string();
-    }
-    save_state(redis, &keys.progress, &state).await
 }
 
 /// The compact progress document (`CompactProgressState.to_dict`).
@@ -726,6 +768,20 @@ mod tests {
         );
         event.content = "stream-ok".into();
         event
+    }
+
+    #[tokio::test]
+    async fn initial_dispatch_updates_progress_without_appending_answer() {
+        let redis = StreamRedis::default();
+        let card = RecordingCard::default();
+        assert!(display::show_initial(&redis, &card, "42", &card_info(), "已派发").await);
+        assert_eq!(card.calls(), vec!["update"]);
+        assert!(!redis.ops().iter().any(|op| op == "APPEND"));
+        assert_eq!(redis.ops().last().map(String::as_str), Some("EVALSHA"));
+        let written = redis.written.lock().unwrap();
+        let state: Value = serde_json::from_str(&written[1]).unwrap();
+        assert_eq!(state["mode"], "progress");
+        assert_eq!(state["current"], "已派发");
     }
 
     #[tokio::test]

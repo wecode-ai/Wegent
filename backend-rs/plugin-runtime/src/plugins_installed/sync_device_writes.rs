@@ -464,6 +464,7 @@ async fn persist_installation_sync_result(
                     Some(&lease),
                     lease.installation_ids(),
                     Some(devices),
+                    None,
                 )
                 .await?;
                 lease.verify_owned().await

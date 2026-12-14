@@ -2,6 +2,7 @@ import {
   createRuntimeTaskReminderSource,
   EMPTY_RUNTIME_TASK_REMINDERS,
   projectRuntimeTaskReminders,
+  type RuntimeTaskUnreadKeySource,
 } from './runtimeTaskReminderSource'
 import { createAppPreferencesStore } from '@/features/app-preferences/appPreferencesStore'
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
@@ -38,6 +39,7 @@ export interface RuntimeTaskReminderItem {
 }
 
 export interface RuntimeTaskReminderState {
+  unreadKeySource?: RuntimeTaskUnreadKeySource
   unreadMessageCounts?: ReadonlyMap<string, number>
   unreadTaskKeys: ReadonlySet<string>
   unreadCount: number
@@ -144,6 +146,7 @@ export function useRuntimeTaskReminders({
     lifecycleStore.getPendingInteractions
   )
   const items = useMemo(() => {
+    if (!interactions.size) return listedItems
     const visible = new Set(listedItems.map(item => item.key))
     const unlisted = [...interactions.values()].flatMap(snapshot => {
       if (visible.has(snapshot.key) || !snapshot.interactionStatus || !snapshot.task) return []
@@ -187,8 +190,8 @@ export function useRuntimeTaskReminders({
   const unreadTaskKeys = useSyncExternalStore(subscribe, source.getSnapshot)
   const hasRunningTasks = lifecycleSnapshot.runningTaskKeys.size > 0
   return useMemo(
-    () =>
-      projectRuntimeTaskReminders({
+    () => ({
+      ...projectRuntimeTaskReminders({
         unreadTaskKeys,
         unreadMessageCounts,
         hasRunningTasks,
@@ -196,6 +199,8 @@ export function useRuntimeTaskReminders({
         items,
         markRuntimeTaskRead: source.markRuntimeTaskRead,
       }),
+      unreadKeySource: source,
+    }),
     [unreadTaskKeys, unreadMessageCounts, hasRunningTasks, preferences, items, source]
   )
 }

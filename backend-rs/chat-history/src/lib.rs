@@ -19,7 +19,7 @@ mod chat_message_update;
 pub mod chat_repository;
 mod chat_subtask_record;
 
-pub use chat_history::{HistoryQuery, HistoryResponse, get_chat_history_value};
+pub use chat_history::{HistoryQuery, HistoryResponse, get_chat_history_value, prior_subtasks};
 
 pub struct ChatHistoryState {
     pub mysql: brz_mysql::MysqlService,

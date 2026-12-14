@@ -20,6 +20,7 @@ mod refresh;
 mod resource_delivery;
 mod session;
 pub(in crate::runtime_work::handler) mod store;
+mod timer;
 use self::store as event_store;
 
 pub(in crate::runtime_work::handler) const OWNER_INPUT: &str =
@@ -108,7 +109,10 @@ fn subscription_deadline(record: &Value) -> Option<i64> {
 }
 
 fn timeout_fact(id: &str, deadline: i64) -> (Value, String) {
-    let event = timeout_event(id, deadline);
+    deadline_fact(timeout_event(id, deadline))
+}
+
+fn deadline_fact(event: Value) -> (Value, String) {
     let key = format!(
         "{:x}",
         Sha256::digest(wegent_protocol::connection_events::canonical_json(&event))
@@ -418,16 +422,27 @@ impl RuntimeWorkRpcHandler {
         let scope = task_scope(&context.task_id);
         if operation == "list_connection_event_providers" {
             let provider = args["provider_id"].as_str();
-            let catalog = call_scoped(
+            if provider == Some(timer::ID) {
+                return Ok(json!({"items":[timer::provider()]}));
+            }
+            let mut catalog = call_scoped(
                 "catalog",
                 None,
                 json!({"providerId":provider}),
                 Some(&scope),
             )
             .await?;
+            if provider.is_none() {
+                if let Some(items) = catalog["items"].as_array_mut() {
+                    items.push(timer::provider());
+                }
+            }
             return connection_event_provider_catalog(catalog, provider);
         }
         if operation == "list_connection_event_resources" {
+            if args["provider_id"] == timer::ID {
+                return timer::resources(&args);
+            }
             let input = json!({"kind":args["kind"],"query":args["query"],"cursor":args["cursor"]});
             return call_scoped(
                 "listResources",
@@ -455,14 +470,15 @@ impl RuntimeWorkRpcHandler {
         }
         let gate = self.task_send_gate(&format!("connection-events:{task}"));
         let _guard = gate.lock().await;
-        let records = event_store::read(
-            &self.event_subscription_path(),
-            event_store::Scope::Task(task),
-            |state| Ok(state["operations"].as_object().unwrap().clone()),
-        )?;
         if operation == "list_connection_event_subscriptions" {
-            return Ok(
-                json!({"items":records.values().filter(|r| r["task_id"] == *task).map(public_subscription).collect::<Vec<_>>()}),
+            return event_store::read(
+                &self.event_subscription_path(),
+                event_store::Scope::Task(task),
+                |state| {
+                    Ok(
+                        json!({"items":state["operations"].as_object().unwrap().values().map(public_subscription).collect::<Vec<_>>()}),
+                    )
+                },
             );
         }
         let key = args["subscription_key"].as_str().unwrap();
@@ -495,6 +511,14 @@ impl RuntimeWorkRpcHandler {
             return Ok(json!({"subscription":public_subscription(&record)}));
         }
         let filter = conditions::resolve(&args)?;
+        let scope = if args["git_wait"] == "merge" {
+            event_store::Scope::Task(task)
+        } else {
+            event_store::Scope::Row("operations", &id)
+        };
+        let records = event_store::read(&self.event_subscription_path(), scope, |state| {
+            Ok(state["operations"].as_object().unwrap().clone())
+        })?;
         let subscription = self
             .arm_event_subscription(&link, &records, &args, key, filter)
             .await?;
@@ -703,10 +727,18 @@ impl RuntimeWorkRpcHandler {
             event_store::update(&path, scope, |state| {
                 let record = &mut state["operations"][id];
                 if local_timeout_due(record, now_ms()) {
-                    let (event, key) = timeout_fact(id, subscription_deadline(record).unwrap());
+                    let deadline = subscription_deadline(record).unwrap();
+                    let timer = record["source"]["providerId"] == timer::ID;
+                    let (event, key) = if timer {
+                        deadline_fact(
+                            json!({"eventType":"timer.elapsed","subscriptionId":id,"deadlineMs":deadline,"text":"The requested delay has elapsed."}),
+                        )
+                    } else {
+                        timeout_fact(id, deadline)
+                    };
                     record["events"] = json!([event]);
                     record["resource_event_keys"] = json!([key]);
-                    record["wake_reason"] = json!("timeout");
+                    record["wake_reason"] = json!(if timer { "timer" } else { "timeout" });
                     record["pending_wakeup"] = json!(true);
                     record["status"] = json!("pending");
                 }
@@ -828,7 +860,8 @@ impl RuntimeWorkRpcHandler {
             }
         }
         drop(guard);
-        if record["wake_reason"] != "timeout"
+        if record["source"]["providerId"] != timer::ID
+            && record["wake_reason"] != "timeout"
             && record["cloud_subscription"].is_null()
             && record["operation_id"].is_null()
             && matches!(record["status"].as_str(), Some("armed" | "pending"))
