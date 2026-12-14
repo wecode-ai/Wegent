@@ -41,6 +41,13 @@ const RESUME_WORK = 'Run the ordinary specialist follow-up.'
 const RESUME_DONE = 'The ordinary specialist follow-up finished.'
 const RESUME_REPORT = 'The ordinary specialist continuation has been reported.'
 
+function assertRemoteResult(text, taskId, conclusion) {
+  const outcome = JSON.parse(text.trimEnd().split('\n').at(-1))
+  assert.equal(outcome.taskId, taskId)
+  assert.equal(outcome.status, 'done')
+  assert.equal(outcome.conclusion, conclusion)
+}
+
 /** Exercise both native Executors under the same Issue and owner conversation. */
 export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRoleId }) {
   const branches = [
@@ -151,10 +158,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
 
       if (completedResult) {
         if (skipTrigger && latestUserText.includes(skipTrigger)) {
-          const outcome = JSON.parse(latestUserText.trimEnd().split('\n').at(-1))
-          assert.equal(outcome.taskId, skipTrigger)
-          assert.equal(outcome.status, 'done')
-          assert.equal(outcome.conclusion, SKIP_RESULT)
+          assertRemoteResult(latestUserText, skipTrigger, SKIP_RESULT)
           const list = 'optional-prepared-list'
           if (!has(list)) single('list_role_tasks', list, { scope: 'prepared' })
           else {
@@ -221,6 +225,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
               latestUserText.includes(expected),
               'The relayed result must contain the native specialist conclusion'
             )
+            assertRemoteResult(latestUserText, branch.taskId, expected)
           } else if (!has(read)) {
             single('read_task', read, { taskId: branch.taskId })
             return true
@@ -334,6 +339,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
               pendingExec?.output?.includes('SPECIALIST_EXEC_OK'),
               'The delegated specialist must actually execute a native shell tool'
             )
+            assert.match(pendingExec.output, /^(?:Process exited with code 0|Exit code: 0)\r?$/m)
             branch.devExecVerified = true
             say(branchText(DEV_RESULT, branch))
           } else {
@@ -402,6 +408,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
               const prepared = result(plans[i].id)
               assert.equal(prepared.accepted, true)
               assert.equal(prepared.taskId, branch.taskId)
+              assert.equal(prepared.preparedForTaskId, skipTrigger)
               assert.equal(prepared.status, 'waiting_for_dependencies')
               assert.equal(prepared.attempt, branch.attempt + 1)
             })

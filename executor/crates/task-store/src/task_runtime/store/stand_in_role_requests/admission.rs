@@ -408,6 +408,25 @@ fn replayed_followup(
 }
 
 impl LocalTaskStore {
+    /// A manual retry retains the activated plan and evidence but has its own attempt.
+    /// Older plans have no saved admission, so only an unretried current attempt is provable.
+    pub fn matches_prepared_activation(row: &Value, expected: u64) -> bool {
+        let plan = &row["preparedCoordination"];
+        let Some(current) = row["attempt"].as_u64() else {
+            return false;
+        };
+        if !plan["activatedReceipt"].is_string() {
+            return false;
+        }
+        match plan.get("admission") {
+            Some(admission) => {
+                admission["attempt"] == expected
+                    && (current == expected || (current > expected && row["retrying"] == true))
+            }
+            None => current == expected && row["retrying"] != true,
+        }
+    }
+
     /// Release an already admitted continuation. A result can only select its
     /// immutable plan; it cannot provide a new instruction or task authority.
     pub fn activate_prepared_role_task(
@@ -428,8 +447,7 @@ impl LocalTaskStore {
         let mut row: Value = serde_json::from_str(&raw.ok_or(TaskRuntimeError::TaskNotFound)?)
             .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
         let pending = row["pendingPreparedCoordination"].clone();
-        let replayed = row["preparedCoordination"]["activatedReceipt"].is_string()
-            && row["attempt"].as_u64() == Some(expected_attempt);
+        let replayed = Self::matches_prepared_activation(&row, expected_attempt);
         let plan = if replayed {
             row["preparedCoordination"].clone()
         } else {
@@ -457,9 +475,13 @@ impl LocalTaskStore {
         let rows = delegation_rows(&tx, user, root)?;
         check_cancellation(&rows, id, &row["intent"])?;
         if replayed {
+            let current = row["attempt"]
+                .as_u64()
+                .ok_or(TaskRuntimeError::VersionConflict)?;
             if plan["activatedReceipt"] != receipt
                 || row["dependencyEvidence"][0] != activation["evidence"]
                 || cancellation::stopped(&tx, user, id, expected_attempt)?
+                || (current != expected_attempt && cancellation::stopped(&tx, user, id, current)?)
             {
                 return Err(TaskRuntimeError::VersionConflict);
             }
@@ -494,8 +516,11 @@ impl LocalTaskStore {
             )?;
         }
         advance_followup(&tx, user, id, &mut row, &pending["intent"], json!({}))?;
+        let mut admission = coordination::admission(id, &row);
+        admission["preparedForTaskId"] = plan["triggerTaskId"].clone();
         row["preparedCoordination"] = plan;
         row["preparedCoordination"]["activatedReceipt"] = json!(receipt);
+        row["preparedCoordination"]["admission"] = admission;
         row["dependencyEvidence"] = json!([activation["evidence"]]);
         tx.execute(
             "UPDATE loop_items SET metadata=?2,updated_at=?3 WHERE id=?1",

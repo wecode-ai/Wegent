@@ -125,7 +125,7 @@ impl LocalTaskStore {
             ""
         };
         let details_column = if include_details {
-            format!(",CASE WHEN EXISTS(SELECT 1 FROM loop_items AS stop WHERE stop.id={} AND stop.resource_type='stand_in_role_turn') THEN json_set(metadata,'$.coordinationCancelled',json('true')) ELSE metadata END",cancellation::CANCELLATION_KEY)
+            format!(",{}", cancellation::metadata_with_stop())
         } else {
             String::new()
         };

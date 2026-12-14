@@ -137,11 +137,42 @@ impl LocalTaskStore {
         user: i64,
         ids: &[&str],
     ) -> Result<HashMap<String, Value>, TaskRuntimeError> {
+        self.role_requests_by_ids(user, ids, false)
+    }
+
+    pub fn prepared_role_targets(
+        &self,
+        user: i64,
+        targets: &[Value],
+    ) -> Result<HashMap<String, Value>, TaskRuntimeError> {
+        let ids: Vec<_> = targets
+            .iter()
+            .filter_map(|target| target["taskId"].as_str())
+            .collect();
+        self.role_requests_by_ids(user, &ids, true)
+    }
+
+    fn role_requests_by_ids(
+        &self,
+        user: i64,
+        ids: &[&str],
+        include_stops: bool,
+    ) -> Result<HashMap<String, Value>, TaskRuntimeError> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
         let connection = self.connection()?;
-        let mut statement = connection.prepare("SELECT item.id,item.metadata FROM json_each(?1) AS target CROSS JOIN loop_items AS item ON item.id=target.value WHERE target.type='text' AND item.resource_type='stand_in_role_request' AND json_extract(item.metadata,'$.userId')=?2")?;
+        let metadata = if include_stops {
+            cancellation::metadata_with_stop()
+        } else {
+            "metadata".to_owned()
+        };
+        let mut statement = connection.prepare(&format!(
+            "SELECT loop_items.id,{metadata} FROM json_each(?1) AS target
+             CROSS JOIN loop_items ON loop_items.id=target.value
+             WHERE target.type='text' AND resource_type='stand_in_role_request'
+               AND json_extract(metadata,'$.userId')=?2"
+        ))?;
         let rows = statement.query_map(params![json!(ids).to_string(), user], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;

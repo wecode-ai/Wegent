@@ -96,8 +96,7 @@ pub(in crate::runtime_work::handler) fn coordination_is_current(
 
 fn selectable_plan(record: &Value, expected_attempt: u64) -> Option<&Value> {
     let attempt = record["attempt"].as_u64().unwrap_or(0);
-    if attempt == expected_attempt && record["preparedCoordination"]["activatedReceipt"].is_string()
-    {
+    if LocalTaskStore::matches_prepared_activation(record, expected_attempt) {
         return Some(&record["preparedCoordination"]);
     }
     let pending = &record["pendingPreparedCoordination"];
@@ -429,7 +428,7 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         let verify_trigger = |record: &Value| {
-            let purpose = if record["attempt"].as_u64() == Some(expected_attempt)
+            let purpose = if LocalTaskStore::matches_prepared_activation(record, expected_attempt)
                 && caller_command.is_some()
                 && record["preparedCoordination"]["activatedReceipt"].as_str() == caller_command
             {
@@ -538,6 +537,11 @@ impl RuntimeWorkRpcHandler {
         if !replayed && intent["sourceRoute"].is_null() {
             self.local_role_dispatch_wakeup.notify_one();
         }
+        if let Some(admission) = row["preparedCoordination"].get("admission") {
+            let mut response = admission.clone();
+            response["alreadyAccepted"] = json!(replayed);
+            return Ok(response);
+        }
         Ok(self.role_submission_response(user, id, &row, replayed))
     }
 
@@ -563,8 +567,7 @@ impl RuntimeWorkRpcHandler {
             }
             let mut tasks = Vec::new();
             let targets = source["preparedTargets"].as_array().map(Vec::as_slice).unwrap_or_default();
-            let ids: Vec<_> = targets.iter().filter_map(|target|target["taskId"].as_str()).collect();
-            let records = store.stand_in_role_requests_by_ids(identity.user,&ids).map_err(reservation_error)?;
+            let records = store.prepared_role_targets(identity.user, targets).map_err(reservation_error)?;
             for target in targets {
                 let Some(id) = target["taskId"].as_str() else { continue };
                 let Some(record) = records.get(id) else { continue };
@@ -573,6 +576,7 @@ impl RuntimeWorkRpcHandler {
                 if ["scope", "triggerTaskId", "triggerRoot", "triggerAttempt"].iter()
                         .any(|key| plan[*key] != activation[*key])
                     || record["cancelRequested"] == true || record["cancelGroup"] == true
+                    || (record["coordinationCancelled"] == true && record["attempt"] == attempt)
                     || !self.role_grant_is_authorized(actor, &record["intent"])
                 {
                     continue;

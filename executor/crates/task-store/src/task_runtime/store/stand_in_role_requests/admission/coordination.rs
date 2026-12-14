@@ -3,6 +3,19 @@
 //! both the processing and turn gates. Recheck both records in this transaction.
 use super::*;
 
+pub(super) fn admission(id: &str, row: &Value) -> Value {
+    let intent = &row["intent"];
+    let status = if intent["dependsOn"].is_array() {
+        "waiting_for_dependencies"
+    } else if intent["sourceRoute"].is_null() {
+        "running"
+    } else {
+        "waiting_for_device"
+    };
+    json!({"accepted":true,"alreadyAccepted":false,"taskId":id,
+        "deviceId":intent["targetDevice"],"status":status,"attempt":row["attempt"]})
+}
+
 fn permits(grant: &Value, operation: &str) -> bool {
     grant["operations"]
         .as_array()
@@ -232,15 +245,7 @@ impl LocalTaskStore {
         }
         advance_followup(&tx, user, id, &mut row, &next, bounds)?;
         row["coordinatedResult"] = action.clone();
-        let status = if next["dependsOn"].is_array() {
-            "waiting_for_dependencies"
-        } else if next["sourceRoute"].is_null() {
-            "running"
-        } else {
-            "waiting_for_device"
-        };
-        let response = json!({"accepted":true,"alreadyAccepted":false,"taskId":id,
-            "deviceId":next["targetDevice"],"status":status,"attempt":row["attempt"]});
+        let response = admission(id, &row);
         tx.execute(
             "UPDATE loop_items SET metadata=?2,updated_at=?3 WHERE id=?1",
             params![id, row.to_string(), now()],

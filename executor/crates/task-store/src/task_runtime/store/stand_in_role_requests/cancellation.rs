@@ -4,7 +4,15 @@ use rusqlite::Transaction;
 
 // A branch stop can revoke a completed attempt without changing its outcome.
 // The primary key also lets paginated history check cancellation in one query.
-pub(super) const CANCELLATION_KEY: &str = "'stand-in-role-stop:' || json_extract(loop_items.metadata,'$.userId') || ':' || loop_items.id || ':' || coalesce(json_extract(loop_items.metadata,'$.attempt'),0)";
+const CANCELLATION_KEY: &str = "'stand-in-role-stop:' || json_extract(loop_items.metadata,'$.userId') || ':' || loop_items.id || ':' || coalesce(json_extract(loop_items.metadata,'$.attempt'),0)";
+
+pub(super) fn metadata_with_stop() -> String {
+    format!(
+        "CASE WHEN EXISTS(SELECT 1 FROM loop_items AS stop
+                   WHERE stop.id={CANCELLATION_KEY} AND stop.resource_type='stand_in_role_turn')
+              THEN json_set(metadata,'$.coordinationCancelled',json('true')) ELSE metadata END"
+    )
+}
 
 pub(super) fn stopped(
     tx: &rusqlite::Connection,

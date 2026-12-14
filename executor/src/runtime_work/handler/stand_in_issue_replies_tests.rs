@@ -131,6 +131,11 @@ async fn prepared_issue_activation_reconciles_two_waiting_requests_after_worker_
 }
 
 #[tokio::test]
+async fn stopping_a_completed_activation_removes_it_from_prepared_results() {
+    verify_waiting_activation(false, IssueActivation::Stopped).await;
+}
+
+#[tokio::test]
 async fn reassignment_while_activation_waits_preserves_completed_attempt() {
     verify_waiting_activation(true, IssueActivation::Prepared).await;
 }
@@ -159,13 +164,17 @@ async fn restarting_the_trigger_invalidates_only_its_old_result_not_the_target_r
 #[derive(Clone, Copy, PartialEq)]
 enum IssueActivation {
     Prepared,
+    Stopped,
     Legacy,
     Unbound,
     Revised,
 }
 
 async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) {
-    let dynamic = activation != IssueActivation::Prepared;
+    let dynamic = !matches!(
+        activation,
+        IssueActivation::Prepared | IssueActivation::Stopped
+    );
     let root = tempfile::tempdir().unwrap();
     let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
     settings["roles"][0]["enabled"] = json!(true);
@@ -226,7 +235,7 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
                 };
             trigger["issueDelegationGrant"]["coordination"] = binding("build");
         }
-        IssueActivation::Prepared => {}
+        IssueActivation::Prepared | IssueActivation::Stopped => {}
     }
     for (id, batch, intent, device) in [
         ("test", "test-root", &target, "mac"),
@@ -497,6 +506,41 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
     assert_eq!(second["attempt"], 1);
     let row = store.stand_in_role_request("test", 7).unwrap().unwrap();
     assert_eq!(row["attempt"], 1);
+    if activation == IssueActivation::Stopped {
+        handler.store.update_task("test", |link| {
+            link.status = "done".into();
+            link.completed_at = Some(2);
+        });
+        let prepared = json!({"scope": "prepared"});
+        let list = || {
+            handler.role_delegation_operation(
+                &identity,
+                "list_role_tasks",
+                &prepared,
+                Some(receipt),
+            )
+        };
+        let visible = list().await.unwrap();
+        assert_eq!(visible["tasks"][0]["taskId"], "test");
+        assert_eq!(visible["tasks"][0]["attempt"], 1);
+        assert!(store
+            .request_stand_in_role_cancellation_with_completion(
+                7,
+                "mac",
+                "issue-chat",
+                "test-root",
+                Some("test"),
+                Some(1),
+            )
+            .unwrap()
+            .is_empty());
+        assert!(store.issue_role_attempt_stopped(7, "test", 1).unwrap());
+        assert_eq!(
+            store.stand_in_role_request("test", 7).unwrap().unwrap(),
+            row
+        );
+        assert_eq!(list().await.unwrap()["tasks"], json!([]));
+    }
     if matches!(
         activation,
         IssueActivation::Legacy | IssueActivation::Prepared
@@ -574,6 +618,29 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
     assert_eq!(row["intent"]["message"], "Run tests after the build");
     assert_eq!(row["preparedCoordination"]["activatedReceipt"], receipt);
     assert!(row["pendingPreparedCoordination"].is_null());
+    if activation == IssueActivation::Prepared {
+        // A retry is a different execution of the already accepted instruction.
+        store
+            .record_stand_in_role_route_failure("test", 7, 1, "role_unavailable", false)
+            .unwrap();
+        assert!(store.retry_stand_in_role_request("test", 7, 1).unwrap());
+        let retry = store.stand_in_role_request("test", 7).unwrap().unwrap();
+        assert_eq!(retry["attempt"], 2);
+        let replay = handler
+            .role_delegation_operation(&identity, tool, &args, Some(receipt))
+            .await
+            .unwrap();
+        assert_eq!(replay, second);
+        let wrong = json!({"taskId":"test","attempt":2});
+        assert!(handler
+            .role_delegation_operation(&identity, tool, &wrong, Some(receipt))
+            .await
+            .is_err());
+        assert_eq!(
+            store.stand_in_role_request("test", 7).unwrap().unwrap(),
+            retry
+        );
+    }
 }
 
 #[tokio::test]
