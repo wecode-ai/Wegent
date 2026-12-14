@@ -26,6 +26,24 @@ import {
 
 const PREFIX = 'WEWORK_IM_QUESTION_'
 
+function pendingCodeModeWait(body, callId) {
+  let outputId = callId
+  for (let waitIndex = 1; ; waitIndex += 1) {
+    const output = toolOutputText(body, outputId)
+    if (output === null) return null
+    const cellId = output.match(/^Script running with cell ID (\S+)/)?.[1]
+    if (!cellId) return null
+    outputId = `${callId}-wait-${waitIndex}`
+    if (toolOutputText(body, outputId) === null) {
+      // Code Mode can yield a blocking request_user_input cell before its answer flushes.
+      return selectedToolCall(
+        outputId,
+        selectTool(body, 'wait', { cell_id: cellId, yield_time_ms: 30_000 })
+      )
+    }
+  }
+}
+
 // Protocol integration: only the model and external DingTalk API are simulated.
 export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
   let active = false
@@ -91,6 +109,12 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       if (!mode) return false
       const callId = `${PREFIX}${mode}_call`
       const answered = JSON.stringify(body.input).includes(`${PREFIX}${mode}_answer`)
+      const waitEvents = answered ? null : pendingCodeModeWait(body, callId)
+      if (waitEvents) {
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(createSse([responseCreated(callId), ...waitEvents, responseCompleted(callId)]))
+        return true
+      }
       if (mode === 'busy-async' && !answered && toolOutputText(body, callId) !== null) {
         assert.equal(
           finishBusyResponse,
