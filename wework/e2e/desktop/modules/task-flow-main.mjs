@@ -1767,8 +1767,14 @@ async function main() {
           )
         : null
       const child = owned?.launcher ?? spawn(appBinary, electronLaunchArguments, launchOptions)
-      const nativeInspector = usesNativeCloudInspector ? readInspectorEndpoint(child) : null
-      nativeInspector?.catch(() => undefined)
+      const listenForInspector = () => {
+        const endpoint = usesNativeCloudInspector ? readInspectorEndpoint(child) : null
+        endpoint?.catch(() => undefined)
+        return endpoint
+      }
+      // Direct children can announce immediately. The Windows launcher first
+      // compiles its wrapper and creates Electron suspended under its own deadline.
+      let nativeInspector = owned ? null : listenForInspector()
       const processState = { pid: child.pid, launchedAt: new Date().toISOString() }
       applicationProcessHistory.push(processState)
       child.once('error', error => {
@@ -1810,7 +1816,10 @@ async function main() {
           })
           child.once('exit', stopObserving)
         }
-        await owned?.resume()
+        if (owned) {
+          nativeInspector = listenForInspector()
+          await owned.resume()
+        }
         await scenarioStartup
         if (process.platform !== 'win32' && !desktopScenario?.usesReleasePackageRuntimeAssets) {
           application.captureShutdownSnapshot = createNativeShutdownCapture(application, resultDir)
