@@ -5,7 +5,7 @@
 
 from collections import defaultdict
 
-from sqlalchemy import String, case, cast, select, tuple_
+from sqlalchemy import String, case, cast, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
@@ -111,7 +111,7 @@ def list_agent_market(
             Kind.name,
             User.user_name,
             Kind.json["metadata"]["displayName"].label("display_name"),
-            spec["members"].label("members"),
+            (spec["members"] if project_id is None else literal(None)).label("members"),
             case((Kind.user_id == user_id, spec["quick_phrases"][0].as_string())).label(
                 "example"
             ),
@@ -130,11 +130,7 @@ def list_agent_market(
         .order_by(Kind.name, Kind.id)
     ).all()
     leaders = {row.id: _leader(row.user_id, row.members) for row in rows}
-    routing = (
-        _routing(db, {key for key in leaders.values() if key})
-        if project_id is None
-        else {}
-    )
+    routing = _routing(db, {key for key in leaders.values() if key})
     agents = []
     for row in rows:
         key = leaders[row.id]

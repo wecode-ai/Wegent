@@ -346,6 +346,7 @@ class CollaborationPermissionService:
                 ResourceMember.role,
             )
             .select_from(ProjectChatAgent)
+            .join(Kind, Kind.id == team_id)
             .outerjoin(
                 ResourceMember,
                 and_(
@@ -359,7 +360,9 @@ class CollaborationPermissionService:
                 ProjectChatAgent.cloud_project_id == project.id,
                 ProjectChatAgent.status == "active",
                 loop_datetime_is_unset(ProjectChatAgent.deleted_at),
-                team_id.is_not(None),
+                Kind.user_id == user_id,
+                Kind.kind == "Team",
+                Kind.is_active.is_(True),
             )
         )
         # The personal Issue API accepts only the caller's own Teams. An
