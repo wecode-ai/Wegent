@@ -1,4 +1,5 @@
 import { roleSelectsProject, standInRoleName, type StandInRole } from '@/api/personalStandIn'
+import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -7,15 +8,27 @@ import type { ComponentProps } from 'react'
 
 export function StandInNavigationButton({
   selected,
+  unreadCount = 0,
+  children,
   ...props
-}: ComponentProps<typeof ControlButton> & { selected: boolean }) {
+}: ComponentProps<typeof ControlButton> & { selected: boolean; unreadCount?: number }) {
   return (
     <ControlButton
       variant="unstyled"
       type="button"
       className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus md:min-h-8 ${selected ? 'bg-text-primary font-medium text-background' : 'text-text-secondary hover:bg-muted'}`}
       {...props}
-    />
+    >
+      {children}
+      {unreadCount > 0 && (
+        <StandInUnreadBadge
+          count={unreadCount}
+          selected={selected}
+          testId="stand-in-role-unread-count"
+        />
+      )}
+      {selected && <Check aria-hidden="true" className="h-3.5 w-3.5" />}
+    </ControlButton>
   )
 }
 
@@ -53,6 +66,7 @@ export function StandInNavigation({
 
 function StandInRoleSelector({
   roles,
+  unreadCount,
   projects,
   roleId,
   deviceId,
@@ -62,6 +76,7 @@ function StandInRoleSelector({
   onCreate,
 }: {
   roles: StandInRole[]
+  unreadCount(role?: StandInRole): number
   projects: CollaborationProject[]
   roleId?: string
   deviceId?: string
@@ -80,13 +95,13 @@ function StandInRoleSelector({
       <div className="flex w-max items-center gap-1" data-testid="stand-in-overview-status">
         <StandInNavigationButton
           selected={!roleId}
+          unreadCount={unreadCount()}
           data-testid="stand-in-primary-open"
           aria-current={!roleId ? 'page' : undefined}
           onClick={() => chooseRole()}
         >
           <UserRound aria-hidden="true" className="h-4 w-4" />
           {t('standIn.personal.default_role')}
-          {!roleId && <Check aria-hidden="true" className="h-3.5 w-3.5" />}
         </StandInNavigationButton>
         {roles.map((value, index) => {
           const selectedProjects = projects.filter(project =>
@@ -104,6 +119,7 @@ function StandInRoleSelector({
           return (
             <StandInNavigationButton
               selected={selected}
+              unreadCount={unreadCount(value)}
               key={`${value.migrationSource ?? value.executionDeviceId}:${value.id}`}
               data-testid={`stand-in-overview-role-${value.id}${roles.filter(role => role.id === value.id).length > 1 ? `-${value.executionDeviceId}` : ''}`}
               aria-current={selected ? 'page' : undefined}
@@ -121,7 +137,6 @@ function StandInRoleSelector({
                 {standInRoleName(value, index, t('standIn.personal.unnamed_assistant'))}
                 {retiredRoles.has(value.id) ? ` · ${t('standIn.account.device_only')}` : ''}
               </span>
-              {selected && <Check aria-hidden="true" className="h-3.5 w-3.5" />}
               <span className="sr-only">{scope}</span>
               <span className="sr-only">
                 {t(value.enabled ? 'standIn.auto_on' : 'standIn.auto_off')}

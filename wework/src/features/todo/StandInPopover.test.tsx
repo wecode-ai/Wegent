@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -21,6 +21,11 @@ import {
   RuntimeTaskLifecycleProvider,
   RuntimeTaskLifecycleStore,
 } from '@/features/workbench/runtimeTaskLifecycle'
+import {
+  collectRuntimeTaskReminderItems,
+  EMPTY_RUNTIME_TASK_REMINDERS,
+} from '@/features/workbench/runtimeTaskReminders'
+import { RuntimeTaskRemindersContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
@@ -719,6 +724,62 @@ describe('StandInPopover integration', () => {
       'true'
     )
   })
+})
+
+it('shows only the current chat count when a previous session and a device alias coexist', async () => {
+  const { props } = standInOverviewFixture([newStandInRole('cloud', 'reviewer')])
+  const identity = 'stand-in-chat-7-role-reviewer'
+  const current = `${identity}-session-${'a'.repeat(64)}`
+  const origin = { type: 'stand_in_identity', userId: 7, standInId: 'reviewer' }
+  const task = { taskId: identity, runtime: 'codex', workspacePath: '', title: 'Reviewer' }
+  const items = collectRuntimeTaskReminderItems({
+    projects: [],
+    totalTasks: 3,
+    chats: [
+      {
+        deviceId: 'local',
+        available: true,
+        workspacePath: '',
+        tasks: [{ ...task, runtimeHandle: { origin } }],
+      },
+      {
+        deviceId: 'cloud-runtime',
+        available: true,
+        workspacePath: '',
+        tasks: [
+          { ...task, runtimeHandle: { origin, standInIdentityHistorical: true } },
+          {
+            ...task,
+            taskId: current,
+            runtimeHandle: {
+              origin: { ...origin, runtimeTaskId: current, conversationIdentityTaskId: identity },
+            },
+          },
+        ],
+      },
+    ],
+  })
+  const unreadMessageCounts = new Map(items.map((item, index) => [item.key, index + 1]))
+  renderConnected(
+    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
+      <RuntimeTaskRemindersContext.Provider
+        value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items, unreadMessageCounts }}
+      >
+        <StandInOverviewPage
+          {...props}
+          devices={[
+            makeDevice('local', 'local'),
+            makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
+          ]}
+          initialDeviceId="local"
+          primaryDeviceId="local"
+        />
+      </RuntimeTaskRemindersContext.Provider>
+    </RuntimeTaskLifecycleProvider>
+  )
+  const reviewer = await screen.findByTestId('stand-in-overview-role-reviewer')
+  expect(within(reviewer).getByTestId('stand-in-role-unread-count')).toHaveTextContent(/^3$/)
+  expect(screen.getAllByTestId('stand-in-role-unread-count')).toHaveLength(1)
 })
 
 it('opens a settings link once across an Executor remount and accepts a new link', async () => {
