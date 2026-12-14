@@ -148,8 +148,20 @@ export function collectDescendantPids(
   processes: readonly SystemProcessInfo[],
   roots: readonly number[]
 ): Set<number> {
+  return descendantsByPid(new Map(processes.map(row => [row.pid, row])), roots)
+}
+
+function descendantsByPid(
+  byPid: ReadonlyMap<number, SystemProcessInfo>,
+  roots: readonly number[]
+): Set<number> {
   const childrenByParent = new Map<number, number[]>()
-  for (const processInfo of processes) {
+  for (const processInfo of byPid.values()) {
+    // Windows retains the original parent PID even after it has been reused.
+    const parentStart = byPid.get(processInfo.parentPid)?.startedAt
+    if (parentStart != null && processInfo.startedAt != null && processInfo.startedAt < parentStart) {
+      continue
+    }
     const children = childrenByParent.get(processInfo.parentPid) ?? []
     children.push(processInfo.pid)
     childrenByParent.set(processInfo.parentPid, children)
@@ -261,14 +273,13 @@ export function buildProcessSnapshot(input: BuildProcessSnapshotInput): ProcessS
 
   if (systemRows.length > 0) {
     const parentByPid = new Map(systemRows.map(row => [row.pid, row.parentPid]))
-    const roots = [input.applicationPid, ...injectedRoots]
-    const descendants = collectDescendantPids(systemRows, roots)
+    const roots = [input.applicationPid, ...injectedRoots, ...reparented.keys()]
+    const descendants = descendantsByPid(systemByPid, roots)
     // Children reparented by an exit stay in the tree with their whole subtree
     // and keep the exited parent's owner while the parent lingers.
     const knownOwners = new Map(injectedOwners)
     for (const [child, parent] of reparented) {
       descendants.add(child)
-      for (const pid of collectDescendantPids(systemRows, [child])) descendants.add(pid)
       const parentRecord = exitedByPid.get(parent)
       // A child with its own host owner keeps it; only orphans inherit.
       if (isHostKind(parentRecord) && !knownOwners.has(child)) {
