@@ -226,6 +226,21 @@ impl RuntimeWorkRpcHandler {
                         },
                         _ = lease.revoked() => provider_revoked(),
                     };
+                    if !managed
+                        && portable_provider.0 == super::acp_providers::ANTIGRAVITY_ID
+                        && matches!(
+                            &outcome,
+                            ExecutionOutcome::Failed { message }
+                                if message == super::providers::antigravity::SIGN_IN_REQUIRED_MESSAGE
+                        )
+                    {
+                        let handler = handler.clone();
+                        let expected_revision = portable_provider.1.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            handler.mark_antigravity_sign_in_required(&expected_revision);
+                        })
+                        .await;
+                    }
                     let outcome = match outcome {
                         ExecutionOutcome::Failed { message }
                             if message == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN =>

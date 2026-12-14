@@ -24,8 +24,16 @@ impl RuntimeWorkRpcHandler {
                 "Antigravity account verification is already running",
             )
         })?;
-        let generation = provider_generation(ANTIGRAVITY_ID)?;
-        let provider = self.resolve_acp_provider(ANTIGRAVITY_ID)?;
+        let handler = self.clone();
+        let (generation, provider) =
+            tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
+                Ok((
+                    provider_generation(ANTIGRAVITY_ID)?,
+                    handler.resolve_acp_provider(ANTIGRAVITY_ID)?,
+                ))
+            })
+            .await
+            .map_err(store_error)??;
         let directory = tempfile::tempdir().map_err(verification_io_error)?;
         let log_path = directory.path().join("acp.log");
         let mut options = OpenOptions::new();
@@ -73,26 +81,31 @@ impl RuntimeWorkRpcHandler {
             .map_err(verification_io_error)?;
         let signed_in = session.is_some();
         drop(session);
-        if self.resolve_acp_provider(ANTIGRAVITY_ID)?.revision() != provider.revision()
-            || provider_generation(ANTIGRAVITY_ID)? != generation
-        {
-            return Err(AppIpcError::new(
-                "configuration_changed",
-                "Antigravity configuration changed during verification",
-            ));
-        }
-        if let Some(url) = challenge {
-            return Ok(json!({"status":"verification_required","verificationUrl":url}));
-        }
-        if !signed_in {
-            self.persist_acp_provider(
-                &provider,
-                &Discovery::authentication_required(),
-                generation.as_deref(),
-            )?;
-            return Ok(json!({"status":"sign_in_required"}));
-        }
-        Ok(json!({"status":"no_verification_requested"}))
+        let handler = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<Value, AppIpcError> {
+            if handler.resolve_acp_provider(ANTIGRAVITY_ID)?.revision() != provider.revision()
+                || provider_generation(ANTIGRAVITY_ID)? != generation
+            {
+                return Err(AppIpcError::new(
+                    "configuration_changed",
+                    "Antigravity configuration changed during verification",
+                ));
+            }
+            if let Some(url) = challenge {
+                return Ok(json!({"status":"verification_required","verificationUrl":url}));
+            }
+            if !signed_in {
+                handler.persist_acp_provider(
+                    &provider,
+                    &Discovery::authentication_required(),
+                    generation.as_deref(),
+                )?;
+                return Ok(json!({"status":"sign_in_required"}));
+            }
+            Ok(json!({"status":"no_verification_requested"}))
+        })
+        .await
+        .map_err(store_error)?
     }
 }
 
@@ -181,8 +194,14 @@ mod tests {
             std::fs::write(
                 &cli,
                 r#"#!/bin/sh
+if [ "${1:-}" = "acp" ]; then
+    [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 41
+    [ -n "$GEMINI_HOME" ] || exit 42
+    [ -z "${AGY_ACP_FORCE_FILE_STORAGE+x}" ] || exit 43
+    [ -z "${SSH_CONNECTION+x}" ] || exit 44
+fi
 read -r request
-printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}'
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}}'
 read -r request
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}'
 "#,
@@ -251,6 +270,89 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authent
             assert_eq!(after[0]["error"], "authentication_required");
             assert_eq!(models.len(), 1);
             assert_eq!(models[0]["provider"], "acp-opencode");
+
+            let generation = provider_generation(ANTIGRAVITY_ID).unwrap();
+            handler
+                .persist_acp_provider(&provider, &initial, generation.as_deref())
+                .unwrap();
+            assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
+            let lease = handler
+                .live_acp_sessions
+                .acquire(ANTIGRAVITY_ID, &provider.revision());
+            handler.mark_antigravity_sign_in_required("stale-revision");
+            assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
+            handler.mark_antigravity_sign_in_required(&provider.revision());
+            assert!(!*lease.revocation().borrow());
+            let after_first_mark = provider_generation(ANTIGRAVITY_ID).unwrap();
+            handler.mark_antigravity_sign_in_required(&provider.revision());
+            assert_eq!(
+                provider_generation(ANTIGRAVITY_ID).unwrap(),
+                after_first_mark,
+                "repeating sign-in expiration must not rewrite an already-marked snapshot"
+            );
+
+            handler
+                .persist_acp_provider(&provider, &initial, after_first_mark.as_deref())
+                .unwrap();
+            assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
+            let (events, mut receiver) = tokio::sync::broadcast::channel(16);
+            let mut turn_handler =
+                RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
+                    "mac", "unused", events, None, None,
+                );
+            turn_handler.store = crate::runtime_work::store::RuntimeWorkStore::new(
+                directory.path().join("tasks.json"),
+            );
+            let mut link = crate::runtime_work::response::RuntimeTaskLink::new_pending_with_runtime(
+                "antigravity-turn".into(),
+                directory.path().display().to_string(),
+                "Antigravity".into(),
+                "acp",
+            );
+            link.runtime_handle = json!({
+                "providerInstanceId": ANTIGRAVITY_ID,
+                "providerRevision": provider.revision(),
+            });
+            turn_handler.store.upsert_task(link);
+            let shell = turn_handler
+                .prepare_acp_shell(
+                    crate::runtime_work::handler::SpawnTurnRequest::new(
+                        "antigravity-turn".into(),
+                        "acp".into(),
+                        crate::protocol::ExecutionRequest {
+                            task_id: "antigravity-turn".into(),
+                            subtask_id: "subtask-1".into(),
+                            prompt: json!("hello"),
+                            ..Default::default()
+                        },
+                    ),
+                    None,
+                    false,
+                    false,
+                )
+                .unwrap();
+            turn_handler.register_shell_turn(shell)();
+            let error_message = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let event = receiver.recv().await.unwrap();
+                    if event["event"] == "error" {
+                        break event["payload"]["data"]["message"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                    }
+                }
+            })
+            .await
+            .expect("expired Antigravity turn must emit terminal error event");
+            assert_eq!(
+                error_message,
+                crate::runtime_work::handler::providers::antigravity::SIGN_IN_REQUIRED_MESSAGE
+            );
+            let (after_turn, models) = read_catalog(false, true).unwrap();
+            assert_eq!(after_turn[0]["available"], false);
+            assert_eq!(after_turn[0]["error"], "authentication_required");
+            assert_eq!(models.len(), 1);
             let retained = handler.resolve_acp_provider(ANTIGRAVITY_ID).unwrap();
             assert_eq!(retained.profile_directory, provider.profile_directory);
             assert_eq!(retained.revision(), provider.revision());

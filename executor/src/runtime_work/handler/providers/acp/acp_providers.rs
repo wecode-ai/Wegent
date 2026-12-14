@@ -237,52 +237,70 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn write_acp_provider(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let input = serde_json::from_value::<SaveProvider>(payload)
+        let mut input = serde_json::from_value::<SaveProvider>(payload)
             .map_err(|_| invalid_provider("Invalid ACP provider configuration"))?;
-        let mut provider = provider_to_save(&input)?;
-        let generation = provider_generation(&provider.id)?;
-        if provider.kind == OPENCODE_KIND {
-            let Some(executable) =
-                crate::local::harnesses::resolve_installed_harness(OPENCODE_KIND)
-            else {
-                return Ok(unconfigured_provider(
-                    &provider,
-                    "executable_not_found",
-                    true,
-                ));
-            };
-            provider.executable = executable.to_string_lossy().into_owned();
-        }
-        let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
-            let saved = self.resolve_acp_provider(ANTIGRAVITY_ID).ok();
-            provider.profile_directory = saved
-                .as_ref()
-                .and_then(|saved| saved.profile_directory.clone());
-            saved
-        } else {
-            None
-        };
-        if input.id.is_some() && provider.kind == "acp" && generation.is_none() {
-            return Err(AppIpcError::new(
-                "provider_unavailable",
-                "ACP provider is not configured",
+        let workspace_path = input.workspace_path.take();
+        let handler = self.clone();
+        let (provider, generation, saved_antigravity) =
+            tokio::task::spawn_blocking(move || -> Result<_, AppIpcError> {
+                let mut provider = provider_to_save(&input)?;
+                let generation = provider_generation(&provider.id)?;
+                if provider.kind == OPENCODE_KIND {
+                    let Some(executable) =
+                        crate::local::harnesses::resolve_installed_harness(OPENCODE_KIND)
+                    else {
+                        return Ok((provider, None, Err(())));
+                    };
+                    provider.executable = executable.to_string_lossy().into_owned();
+                }
+                let saved_antigravity = if provider.kind == ANTIGRAVITY_ID {
+                    let saved = handler.resolve_acp_provider(ANTIGRAVITY_ID).ok();
+                    provider.profile_directory = saved
+                        .as_ref()
+                        .and_then(|saved| saved.profile_directory.clone());
+                    saved
+                } else {
+                    None
+                };
+                if input.id.is_some() && provider.kind == "acp" && generation.is_none() {
+                    return Err(AppIpcError::new(
+                        "provider_unavailable",
+                        "ACP provider is not configured",
+                    ));
+                }
+                Ok((provider, generation, Ok(saved_antigravity)))
+            })
+            .await
+            .map_err(store_error)??;
+        let Ok(saved_antigravity) = saved_antigravity else {
+            return Ok(unconfigured_provider(
+                &provider,
+                "executable_not_found",
+                true,
             ));
-        }
-        let cwd = match input.workspace_path {
+        };
+        let cwd = match workspace_path {
             Some(path) if path.is_absolute() && path.is_dir() => path,
             Some(_) => return Err(invalid_provider("ACP workspace path is unavailable")),
             None => crate::config::paths::executor_home().join("runtime-work/acp-discovery"),
         };
         tokio::fs::create_dir_all(&cwd).await.map_err(store_error)?;
         let discovery = discover(&provider.launch(cwd)).await;
-        if discovery.error.is_none() {
-            self.persist_acp_provider(&provider, &discovery, generation.as_deref())?;
-        } else if let Some(saved) = saved_antigravity
-            .filter(|saved| discovery.sign_in_required() && saved.revision() == provider.revision())
-        {
-            self.persist_acp_provider(&saved, &discovery, generation.as_deref())?;
-        }
-        Ok(provider.descriptor(&discovery, true))
+        let descriptor = provider.descriptor(&discovery, true);
+        let handler = self.clone();
+        tokio::task::spawn_blocking(move || -> Result<(), AppIpcError> {
+            if discovery.error.is_none() {
+                handler.persist_acp_provider(&provider, &discovery, generation.as_deref())?;
+            } else if let Some(saved) = saved_antigravity.filter(|saved| {
+                discovery.sign_in_required() && saved.revision() == provider.revision()
+            }) {
+                handler.persist_acp_provider(&saved, &discovery, generation.as_deref())?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(store_error)??;
+        Ok(descriptor)
     }
 
     pub(super) fn remove_acp_provider(&self, payload: Value) -> Result<Value, AppIpcError> {
@@ -310,12 +328,17 @@ impl RuntimeWorkRpcHandler {
         discovery: &Discovery,
         previous_generation: Option<&str>,
     ) -> Result<(), AppIpcError> {
+        let current_revision = provider.revision();
         if let Some(previous) = persist_provider(provider, discovery, previous_generation)? {
             let previous_revision = previous.revision();
-            if previous_revision != provider.revision() {
+            if previous_revision != current_revision {
                 self.live_acp_sessions
                     .invalidate(&provider.id, &previous_revision);
             }
+        }
+        if discovery.sign_in_required() {
+            self.live_acp_sessions
+                .clear_idle(&provider.id, &current_revision);
         }
         Ok(())
     }
@@ -324,6 +347,68 @@ impl RuntimeWorkRpcHandler {
         match self.resolve_acp_provider(ANTIGRAVITY_ID) {
             Err(error) if error.code == "provider_unavailable" => Ok(AcpProvider::antigravity()),
             result => result,
+        }
+    }
+
+    pub(in crate::runtime_work::handler) fn mark_antigravity_sign_in_required(
+        &self,
+        expected_revision: &str,
+    ) {
+        if !provider_db_path().try_exists().unwrap_or(false) {
+            return;
+        }
+        let Ok(mut db) = provider_db() else {
+            return;
+        };
+        let needs_update = |conn: &Connection| -> Option<AcpProvider> {
+            let (config, snapshot): (String, String) = conn
+                .query_row(
+                    "SELECT config, snapshot FROM providers WHERE id = ?1",
+                    [ANTIGRAVITY_ID],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .ok()??;
+            let provider: AcpProvider = serde_json::from_str(&config).ok()?;
+            if provider.revision() != expected_revision {
+                return None;
+            }
+            let existing: Discovery = serde_json::from_str(&snapshot).ok()?;
+            if existing.sign_in_required() && existing.models.is_empty() {
+                self.live_acp_sessions
+                    .clear_idle(ANTIGRAVITY_ID, expected_revision);
+                return None;
+            }
+            Some(provider)
+        };
+        if needs_update(&db).is_none() {
+            return;
+        }
+        let Ok(tx) = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) else {
+            return;
+        };
+        let Some(provider) = needs_update(&tx) else {
+            return;
+        };
+        let discovery = Discovery::authentication_required();
+        let (Ok(config), Ok(snapshot)) = (
+            serde_json::to_string(&provider),
+            serde_json::to_string(&discovery),
+        ) else {
+            return;
+        };
+        let generation = uuid::Uuid::new_v4().to_string();
+        if tx
+            .execute(
+                "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4 WHERE id = ?1",
+                params![ANTIGRAVITY_ID, config, snapshot, generation],
+            )
+            .is_ok()
+            && model_index::replace(&tx, &provider, &discovery).is_ok()
+            && tx.commit().is_ok()
+        {
+            self.live_acp_sessions
+                .clear_idle(ANTIGRAVITY_ID, expected_revision);
         }
     }
 

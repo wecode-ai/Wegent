@@ -40,11 +40,10 @@ pub(in crate::runtime_work::handler) fn launch(
         "--app-data-dir".into(),
         "antigravity-acp".into(),
     ]);
-    // Antigravity 1.5 uses its shared keyring outside SSH, even with the file-storage flag.
+    // Keep OAuth credentials inside the isolated profile directory instead of the host's shared OS keyring.
     launch.env.extend([
         ("GEMINI_HOME".into(), gemini_home),
-        ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
-        ("SSH_CONNECTION".into(), "127.0.0.1 0 127.0.0.1 0".into()),
+        ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into()),
         ("PYTHONUNBUFFERED".into(), "1".into()),
         ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
     ]);
@@ -70,11 +69,16 @@ pub(in crate::runtime_work::handler) fn turn_observer(
     }
 }
 
+pub(in crate::runtime_work::handler) const SIGN_IN_REQUIRED_MESSAGE: &str =
+    "Antigravity requires sign-in. Open Wework Settings → Coding tools → Antigravity → Edit to sign in again.";
+
 pub(in crate::runtime_work::handler) fn authentication_failure(
     error: &AcpError,
     enabled: bool,
 ) -> Option<ExecutionOutcome> {
-    (enabled && matches!(error, AcpError::AuthenticationRequired)).then(|| ExecutionOutcome::Failed {
-        message: "Antigravity requires sign-in. Open Wework Settings → Coding tools → Antigravity → Edit to sign in again.".into(),
+    (enabled && matches!(error, AcpError::AuthenticationRequired)).then(|| {
+        ExecutionOutcome::Failed {
+            message: SIGN_IN_REQUIRED_MESSAGE.into(),
+        }
     })
 }
