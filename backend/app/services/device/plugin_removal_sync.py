@@ -12,19 +12,24 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db_session
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
-from app.schemas.device import DeviceCapabilitySyncResult
+from app.schemas.device import DeviceCapabilitySyncResult, DeviceType
 from app.services.device.capability_sync_service import device_capability_sync_service
+from app.services.device.identity import device_kind_type
 from app.services.device.plugin_sync_io import limit_plugin_sync_io, run_plugin_sync_db
 from app.services.device.plugin_sync_protocol import supports_plugin_sync_v2
+from app.services.device.plugin_targets import is_builtin_cloud_install
 from app.services.device.runtime_route import (
     RuntimeRouteError,
-    runtime_device_route_id,
     runtime_route_resolver,
 )
-from app.services.plugin_device_identity import plugin_device_id
+from app.services.plugin_device_identity import (
+    canonical_plugin_device_id,
+    persisted_plugin_device_id,
+)
 from app.services.plugin_device_installation_service import (
     plugin_device_installation_service,
 )
+from app.services.plugin_device_snapshot import PluginDeviceSnapshot
 from app.services.plugin_kind_revision import kind_revision
 from app.services.plugin_write_coordination import (
     OPERATION_SECONDS,
@@ -65,14 +70,20 @@ def prepare_plugin_removal(db: Session, user_id: int, installed_id: int) -> None
         .filter_by(user_id=user_id, kind="Device", namespace="default", is_active=True)
         .all()
     )
+    snapshot = PluginDeviceSnapshot(devices)
     existing = {
-        plugin_device_id(db, user_id, row.device_id)
+        snapshot.resolve_persisted(user_id, row.device_id)
         for row in db.query(PluginDeviceInstallation)
         .filter_by(user_id=user_id, installed_kind_id=installed_id)
         .all()
     }
     for device in devices:
-        target = plugin_device_id(db, user_id, runtime_device_route_id(device))
+        if is_builtin_cloud_install(installed) and device_kind_type(device) not in {
+            DeviceType.CLOUD,
+            DeviceType.REMOTE,
+        }:
+            continue
+        target = canonical_plugin_device_id(device, device.name)
         if target and target not in existing:
             db.add(
                 PluginDeviceInstallation(
@@ -107,10 +118,15 @@ def pending_removal_devices(user_id: int, device_id: str | None) -> set[str]:
             )
             .all()
         )
-        target = plugin_device_id(db, user_id, device_id) if device_id else None
+        snapshot = PluginDeviceSnapshot.load(
+            db,
+            [(user_id, row.device_id) for row in rows]
+            + ([(user_id, device_id)] if device_id else []),
+        )
+        target = snapshot.resolve_persisted(user_id, device_id) if device_id else None
         now = datetime.now()
         devices = {
-            plugin_device_id(db, user_id, row.device_id)
+            snapshot.resolve_persisted(user_id, row.device_id)
             for row in rows
             if removal_retry_due(row, now)
         }
@@ -185,7 +201,7 @@ async def _sync_device(user_id: int, device_id: str) -> None:
 async def _sync_device_once(user_id: int, device_id: str) -> None:
     try:
         route = await runtime_route_resolver.resolve(
-            user_id=user_id, submitted_device_id=device_id
+            user_id=user_id, submitted_device_id=device_id, persisted=True
         )
         removals = await run_plugin_sync_db(_pending_removals, user_id, device_id)
         if not removals:
@@ -196,6 +212,8 @@ async def _sync_device_once(user_id: int, device_id: str) -> None:
                 device_id=device_id,
                 installed_plugin_ids=list(removals),
                 versioned=True,
+                device_type=route.device_type,
+                route=route,
             )
             revisions = removals
         else:
@@ -204,6 +222,8 @@ async def _sync_device_once(user_id: int, device_id: str) -> None:
                     user_id=user_id,
                     device_id=device_id,
                     versioned=False,
+                    device_type=route.device_type,
+                    route=route,
                     capture_plugin_revisions=partial(
                         _legacy_receipt_revisions, user_id=user_id, device_id=device_id
                     ),
@@ -247,7 +267,7 @@ async def _sync_device_once(user_id: int, device_id: str) -> None:
 
 def _pending_removals(user_id: int, device_id: str) -> dict[int, int]:
     with get_db_session() as db:
-        canonical_id = plugin_device_id(db, user_id, device_id)
+        canonical_id = persisted_plugin_device_id(db, user_id, device_id)
         now = datetime.now()
         return {
             row.installed_kind_id: kind_revision(installed)
@@ -270,7 +290,7 @@ def _legacy_receipt_revisions(
     db: Session, *, user_id: int, device_id: str
 ) -> dict[int, int]:
     """Fence recording against the specific full snapshot sent to a legacy device."""
-    canonical_id = plugin_device_id(db, user_id, device_id)
+    canonical_id = persisted_plugin_device_id(db, user_id, device_id)
     tracked = select(PluginDeviceInstallation.installed_kind_id).filter_by(
         user_id=user_id, device_id=canonical_id
     )

@@ -37,6 +37,7 @@ use crate::{
 use super::claude_code::has_task_skill_names;
 
 mod acp_skills;
+pub(crate) mod acp_tools;
 pub(crate) use acp_skills::stage_acp_bot_skills;
 mod claude_mcp;
 mod codex;

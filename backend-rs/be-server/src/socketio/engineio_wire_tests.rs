@@ -11,8 +11,7 @@
 //! and lives under `tests/support/`.
 #![cfg(test)]
 
-#[path = "../../tests/support/engineio_poll_client.rs"]
-mod engineio_poll_client;
+use crate::app_test_support::engineio_poll_client;
 
 use std::sync::Arc;
 use std::time::Duration;

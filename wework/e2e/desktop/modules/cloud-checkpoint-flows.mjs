@@ -843,7 +843,13 @@ async function verifyCloudCheckpoint({
   }
 
   if (checkpoint === 'plugin-auto-update') {
-    await verifyPluginUpgrade({ cloudEnvironment, control, codexHome, setPhase })
+    await verifyPluginUpgrade({
+      cloudEnvironment,
+      control,
+      codexHome,
+      pluginSyncObservation: desktopScenario.pluginSyncObservation,
+      setPhase,
+    })
     setPhase('cloud-plugin-auto-update-disable-codex-rpc')
     await cloudEnvironment.restartCloudExecutorWithoutCodexPluginRpc()
     setPhase('cloud-plugin-auto-update-fixtures')

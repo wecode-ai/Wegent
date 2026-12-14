@@ -114,6 +114,7 @@ export const ComposerTextarea = forwardRef<ComposerInputHandle, ComposerTextarea
           catalogEvents={catalog.catalogEvents}
           onListLocalApps={catalog.listApps ?? props.onListLocalApps}
           onListLocalSkills={catalog.listSkills ?? props.onListLocalSkills}
+          getExecutionMentionCatalog={catalog.getExecutionMentionCatalog}
           editorServices={editorServices}
           transferServices={desktopComposerTransferServices}
           compareApps={compareComposerPluginsByUsage}

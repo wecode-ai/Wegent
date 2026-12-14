@@ -21,6 +21,7 @@ fn unavailable_local_runner_model() -> AppIpcError {
 pub(super) struct LocalRunnerModels {
     models: Vec<Value>,
     by_id: BTreeMap<(String, String), (usize, uuid::Uuid)>,
+    acp_by_id: BTreeMap<String, usize>,
 }
 
 impl LocalRunnerModels {
@@ -42,21 +43,28 @@ impl RuntimeWorkRpcHandler {
             .as_array()
             .ok_or_else(|| AppIpcError::new("bad_request", "Local runner models are required"))?;
         let mut by_id = BTreeMap::new();
+        let mut acp_by_id = BTreeMap::new();
         for (position, model) in models.iter().enumerate() {
             let id = model["model_id"].as_str().unwrap_or_default();
             let provider = model["provider"].as_str().unwrap_or_default();
-            if model["runtime"] != "codex"
-                || !id.starts_with("local-model:")
+            if !id.starts_with("local-model:")
                 || !provider.starts_with("local-")
                 || model["local_model_id"] != id
                 || !model["modelConfig"].is_object()
                 || model["modelConfig"]["model_provider"] != provider
-                || by_id
-                    .insert(
-                        (id.to_owned(), provider.to_owned()),
-                        (position, uuid::Uuid::nil()),
-                    )
-                    .is_some()
+                || match model["runtime"].as_str() {
+                    Some("codex") => by_id
+                        .insert(
+                            (id.to_owned(), provider.to_owned()),
+                            (position, uuid::Uuid::nil()),
+                        )
+                        .is_some(),
+                    Some("acp") => {
+                        model["modelConfig"]["upstream_api_format"] != "openai-chat-completions"
+                            || acp_by_id.insert(id.to_owned(), position).is_some()
+                    }
+                    _ => true,
+                }
             {
                 return Err(AppIpcError::new(
                     "bad_request",
@@ -91,7 +99,11 @@ impl RuntimeWorkRpcHandler {
                 })
                 .map_or_else(uuid::Uuid::new_v4, |(_, generation)| *generation);
         }
-        *registry = LocalRunnerModels { models, by_id };
+        *registry = LocalRunnerModels {
+            models,
+            by_id,
+            acp_by_id,
+        };
         Ok(json!({"updated":true}))
     }
 
@@ -206,6 +218,14 @@ impl RuntimeWorkRpcHandler {
             }
             Err(_) => catalog.errors.push("acp_provider_store_unavailable"),
         }
+        // Shutdown may interrupt discovery after an earlier catalog was published.
+        // Preserve the persisted catalog instead of returning an incomplete snapshot.
+        if self.codex_app_server.executor_shutdown_requested() {
+            return Err(AppIpcError::new(
+                "executor_shutdown",
+                crate::agents::CODEX_APP_SERVER_EXECUTOR_SHUTDOWN,
+            ));
+        }
         Ok(json!({
             "models": catalog.models, "runtimes": catalog.runtimes,
             "errors": catalog.errors, "provider_instances": provider_instances,
@@ -275,6 +295,18 @@ impl RuntimeWorkRpcHandler {
         Ok(())
     }
 
+    pub(in crate::runtime_work::handler) fn antigravity_local_model(
+        &self,
+        id: &str,
+    ) -> Option<Value> {
+        let registry = self
+            .local_runner_models
+            .lock()
+            .expect("local runner models lock");
+        let position = *registry.acp_by_id.get(id)?;
+        Some(registry.models[position]["modelConfig"].clone())
+    }
+
     pub(super) fn resolve_local_model_reference(
         &self,
         request: &mut ExecutionRequest,
@@ -316,17 +348,23 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(());
         }
-        let resolved = self
-            .local_runner_models
-            .lock()
-            .expect("local runner models lock")
-            .config(identity, &config["model_provider"])
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "RUNNER_MODEL_UNAVAILABLE",
-                    "The selected local model is unavailable on this device",
-                )
-            })?;
+        let resolved = if config["wework_model_interface"] == "openai-chat-completions" {
+            identity
+                .as_str()
+                .and_then(|id| self.antigravity_local_model(id))
+                .filter(|resolved| resolved["model_provider"] == config["model_provider"])
+        } else {
+            self.local_runner_models
+                .lock()
+                .expect("local runner models lock")
+                .config(identity, &config["model_provider"])
+        }
+        .ok_or_else(|| {
+            AppIpcError::new(
+                "RUNNER_MODEL_UNAVAILABLE",
+                "The selected local model is unavailable on this device",
+            )
+        })?;
         request.model_config = with_request_model_options(&resolved, &request.model_config);
         Ok(())
     }
@@ -791,6 +829,62 @@ mod tests {
             assert_eq!(error.code, "claude_catalog_invalid");
             assert!(!error.message.contains(endpoint));
         }
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // Isolate the native model fixture and process state.
+    async fn runner_catalog_rejects_shutdown_during_model_discovery() {
+        let _lock = crate::test_env::lock();
+        let root = tempfile::tempdir().unwrap();
+        let _homes: Vec<_> = [
+            "WEGENT_EXECUTOR_HOME",
+            "CODEX_HOME",
+            "WEGENT_CODEX_HOME",
+            "WEGENT_WORKBENCH_HOME",
+            "WEGENT_CLAUDE_HOME",
+        ]
+        .into_iter()
+        .map(|key| crate::test_env::ScalarEnv::set(key, root.path().to_str().unwrap()))
+        .collect();
+        let mut handler = RuntimeWorkRpcHandler::new("cloud-device", "unused");
+        let native = root.path().join("native");
+        super::super::tests::native_history_test_support::install_native_model_discovery(
+            &mut handler,
+            &native,
+        );
+        handler.codex_app_server.detach_shutdown_state_for_test();
+        let initial = handler.runner_catalog().await.unwrap();
+        assert!(initial["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| { model["runtime"] == "codex" && model["is_default"] == true }));
+
+        let requests_path = native.join("requests.jsonl");
+        let config_reads = || {
+            fs::read_to_string(&requests_path)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|entry| entry["method"] == "config/read")
+                .count()
+        };
+        let before = config_reads();
+        fs::write(native.join("config_read.defer"), "").unwrap();
+        let (catalog, ()) = tokio::join!(handler.runner_catalog(), async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while config_reads() == before {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("catalog discovery must reach config/read before shutdown");
+            handler
+                .codex_app_server
+                .simulate_executor_shutdown_for_test()
+                .await;
+        });
+        assert_eq!(catalog.unwrap_err().code, "executor_shutdown");
     }
 
     #[tokio::test]

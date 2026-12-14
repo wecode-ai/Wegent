@@ -1,4 +1,4 @@
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { isPopoutWindowRuntime } from '@/appWindowIdentity'
 import { ensureLocalExecutorStarted } from '@/desktop/localExecutor'
 import { localSkillReference } from '@/lib/local-skill-reference'
@@ -12,7 +12,9 @@ export async function openFeedbackRepairChat(
   const localExecutor = await ensureLocalExecutorStarted()
   if (!localExecutor.deviceId || !localExecutor.running || !localExecutor.ready) return false
 
-  const skills = await createLocalCodexPluginApi().listSkills({ forceReload: true })
+  const skills = await resolveRuntimeProviderExtension('plugins')
+    .createLocalPluginApi()
+    .listSkills({ forceReload: true })
   const skill = skills.find(candidate => candidate.name === 'wework-runtime:repair-wework')
   if (!skill) return false
 

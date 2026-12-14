@@ -20,6 +20,7 @@ import {
 } from '@/features/workbench/runtimeConversationCache'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { appendAssistantExecutionMentionContext } from '@/lib/assistant-execution-mention-context'
 import { formatOperationError } from '@/lib/operation-error'
 import { persistAttachmentReferences } from '@/lib/attachments'
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
@@ -47,6 +48,7 @@ interface TemporaryChatSendContext extends Pick<
   active: boolean
   readOnly: boolean
   nativeConversation: boolean
+  isAssistantView?: boolean
   draft: TemporaryChatPanelProps['draft']
   historySource: TemporaryChatPanelProps['historySource']
   scopedHistory: { available: boolean }
@@ -110,6 +112,7 @@ export async function sendTemporaryChatMessage(
     active,
     readOnly,
     nativeConversation,
+    isAssistantView,
     draft,
     historySource,
     scopedHistory,
@@ -215,10 +218,13 @@ export async function sendTemporaryChatMessage(
           tokenBudget: null,
         })
       : undefined
-  const additionalContext = appendConversationMentionContext(
+  const referenceContext = appendConversationMentionContext(
     draftText,
     runtimeContext?.additionalContext
   )
+  const additionalContext = isAssistantView
+    ? appendAssistantExecutionMentionContext(draftText, referenceContext)
+    : referenceContext
   const submissionContext = {
     ...runtimeContext,
     ...(additionalContext ? { additionalContext } : {}),

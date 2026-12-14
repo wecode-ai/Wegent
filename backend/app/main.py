@@ -1003,7 +1003,7 @@ def create_socketio_asgi_app():
     Returns a combined app that routes Socket.IO traffic to Socket.IO server
     and everything else through registered distribution wrappers to FastAPI.
     """
-    from app.api.ws import register_chat_namespace
+    from app.api.ws.chat_namespace import register_chat_namespace
     from app.api.ws.device_namespace import register_device_namespace
     from app.api.ws.terminal_namespace import register_terminal_namespace
     from app.api.ws.wework_runtime_namespace import register_wework_runtime_namespace

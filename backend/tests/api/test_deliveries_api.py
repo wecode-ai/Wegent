@@ -2229,18 +2229,40 @@ def test_reading_issue_consumes_only_its_readers_notifications(
     original_read_at = rows[2].read_at
 
     # Reading the Issue directly must work without clicking an inbox entry.
-    for _ in range(2):
+    for expected_count in (2, 0):
         response = test_client.post(
             f"/api/v1/loop-items/{item.id}/read",
             headers=_auth(test_token),
             json={"activity_sequence": 0},
         )
         assert response.status_code == 200
+        assert response.json()["notifications_marked_read"] == expected_count
         for row in rows:
             test_db.refresh(row)
         assert [row.is_read for row in rows] == [True, True, True, False, False, False]
         assert all(row.read_at is not None for row in rows[:3])
         assert rows[2].read_at == original_read_at
+
+    later = WeworkNotification(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        kind="mention",
+        title="Later notification",
+        body="Read the Issue again",
+        payload={"itemId": item.id},
+        is_read=False,
+    )
+    test_db.add(later)
+    test_db.commit()
+    response = test_client.post(
+        f"/api/v1/loop-items/{item.id}/read",
+        headers=_auth(test_token),
+        json={"activity_sequence": 0},
+    )
+    assert response.status_code == 200
+    assert response.json()["notifications_marked_read"] == 1
+    test_db.refresh(later)
+    assert later.is_read is True
 
 
 def test_mark_loop_item_read_repairs_legacy_metadata_without_read_revisions(

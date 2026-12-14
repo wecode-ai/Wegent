@@ -749,8 +749,20 @@ function FileDiffSection({
           type="button"
           data-testid="file-changes-review-open-source-button"
           title={section.path}
-          onClick={() => onOpenSourceFile?.(section.path, firstChangedLine, firstChangedLine)}
-          className="min-w-0 flex-1 truncate rounded px-1 text-left hover:bg-muted hover:underline"
+          onClick={event => {
+            if (event.detail > 0) {
+              const selection = window.getSelection()
+              if (
+                selection?.toString() &&
+                ((selection.anchorNode && event.currentTarget.contains(selection.anchorNode)) ||
+                  (selection.focusNode && event.currentTarget.contains(selection.focusNode)))
+              ) {
+                return
+              }
+            }
+            onOpenSourceFile?.(section.path, firstChangedLine, firstChangedLine)
+          }}
+          className="min-w-0 flex-1 select-text truncate rounded px-1 text-left hover:bg-muted hover:underline"
         >
           {section.path}
         </ControlButton>

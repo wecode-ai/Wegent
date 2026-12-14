@@ -31,7 +31,7 @@ async def _changed_route(user_id: int, route: RuntimeRoute) -> RuntimeRoute:
         if not socket_id or socket_id == route.socket_id:
             continue
         current = await runtime_route_resolver.resolve(
-            user_id=user_id, submitted_device_id=route.logical_device_id
+            user_id=user_id, submitted_device_id=route.logical_device_id, persisted=True
         )
         if (
             current.runtime_device_id != route.runtime_device_id

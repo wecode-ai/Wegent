@@ -58,15 +58,28 @@ fn add_branch_commit(path: &Path, branch: &str, files: &[(&str, &str)]) {
     run_git(path, &["commit", "-m", &format!("commit on {branch}")]);
 }
 
-fn write_local_project(key: &str, name: &str, roots: &[&Path]) {
-    let roots = roots
+fn write_local_project(runtime_home: &Path, key: &str, name: &str, roots: &[&Path]) {
+    // Prepare the canonical project state before exposing this home to the process.
+    let state_dir = runtime_home.join("runtime-work");
+    fs::create_dir_all(&state_dir).unwrap();
+    let root_entries: Vec<Value> = roots
         .iter()
-        .map(|root| root.display().to_string())
-        .collect::<Vec<_>>();
-    crate::runtime_work::codex_global_state::upsert_codex_global_local_project(
-        key, name, &roots, None, None,
+        .map(|root| json!({"kind": "local", "path": root.display().to_string()}))
+        .collect();
+    let state = json!({
+        "local-projects": {
+            key: {"id": key, "name": name}
+        },
+        "project-writable-roots": {
+            key: root_entries
+        },
+        "project-order": [key]
+    });
+    fs::write(
+        state_dir.join("project-state.json"),
+        serde_json::to_vec(&state).unwrap(),
     )
-    .expect("test project must be atomically persisted");
+    .unwrap();
 }
 
 fn worktree_turn(
@@ -107,7 +120,6 @@ fn stand_in_workspace_multi_repo_resolution_and_security_boundaries() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let runtime_home = temp.path().join("executor");
-    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let repo_primary = temp.path().join("repo-primary");
     let repo_secondary = temp.path().join("repo-secondary");
     let docs_dir = temp.path().join("docs-folder");
@@ -117,10 +129,12 @@ fn stand_in_workspace_multi_repo_resolution_and_security_boundaries() {
     init_repo(&outside_repo, "main", &[("outside.txt", "outside\n")]);
     fs::create_dir_all(&docs_dir).unwrap();
     write_local_project(
+        &runtime_home,
         "example-project",
         "Example Project",
         &[&repo_primary, &repo_secondary, &docs_dir],
     );
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     // Omitting repositories in git_worktree mode defaults to the primary folder only
     // (avoiding eager unused worktrees for sibling repos).
@@ -727,12 +741,17 @@ fn role_workspace_summary_and_remote_intent_validation_contract() {
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let runtime_home = temp.path().join("executor");
-    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
     init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
-    write_local_project("dual-proj", "Dual Project", &[&repo_a, &repo_b]);
+    write_local_project(
+        &runtime_home,
+        "dual-proj",
+        "Dual Project",
+        &[&repo_a, &repo_b],
+    );
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     let index = CodexGlobalProjectIndex::load();
     let role = json!({
@@ -833,12 +852,17 @@ fn role_delegation_operation_lists_local_roots_and_rejects_repositories_on_conti
     let _guard = crate::test_env::lock();
     let temp = tempfile::tempdir().unwrap();
     let runtime_home = temp.path().join("executor");
-    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let repo_a = temp.path().join("repo-a");
     let repo_b = temp.path().join("repo-b");
     init_repo(&repo_a, "develop", &[("a.txt", "a\n")]);
     init_repo(&repo_b, "main", &[("b.txt", "b\n")]);
-    write_local_project("dual-proj", "Dual Project", &[&repo_a, &repo_b]);
+    write_local_project(
+        &runtime_home,
+        "dual-proj",
+        "Dual Project",
+        &[&repo_a, &repo_b],
+    );
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -953,13 +977,14 @@ fn stand_in_workspace_summary_filters_non_git_roots_and_allows_secondary_when_pr
     fs::create_dir_all(&docs_dir).unwrap();
 
     let runtime_home = temp.path().join("executor");
-    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
     let project_key = "proj-partial";
     write_local_project(
+        &runtime_home,
         project_key,
         "Partial Project",
         &[&missing_primary, &repo_b, &docs_dir],
     );
+    let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     let index = CodexGlobalProjectIndex::load();
     let project = index

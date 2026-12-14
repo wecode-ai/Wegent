@@ -64,6 +64,16 @@ it.each(['local', 'backend'] as const)(
     await replyToInteractionProject(h.item, 'Review this', 'reply-file', h.services, 'Failed', [
       attachment,
     ])
+    expect(h.subscribe).toHaveBeenCalledWith(
+      'project',
+      'issue',
+      0,
+      expect.any(Function),
+      undefined,
+      {
+        waitForSourceRootId: 'root',
+      }
+    )
     expect(importFiles).toHaveBeenCalledWith('issue', [
       expect.objectContaining({ filename: 'brief.txt' }),
     ])

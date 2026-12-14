@@ -288,19 +288,25 @@ export interface StandInLearningDimension {
   notApplicableCount: number
 }
 
+export interface StandInLearningResult {
+  status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
+  evaluatedAt: string
+  baselineScore: number | null
+  candidateScore: number | null
+}
+
 export interface StandInLearningReport {
+  history?: Array<StandInLearningResult & { id: string; iteration: number }>
   independentCases?: number
   iterations: number
-  latest: {
-    status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
-    evaluatedAt: string
-    currentScore: number | null
-    baselineScore: number | null
-    candidateScore: number | null
-    sampleCount: number | null
-    dimensions?: StandInLearningDimension[] | null
-    pendingProposalId?: string | null
-  } | null
+  latest:
+    | (StandInLearningResult & {
+        currentScore: number | null
+        sampleCount: number | null
+        dimensions?: StandInLearningDimension[] | null
+        pendingProposalId?: string | null
+      })
+    | null
   revision: StandInGhostRevision | null
 }
 
@@ -781,6 +787,7 @@ export interface StandInExecutorApi {
       label: string
       runtime: RunnerModel['runtime']
       available: boolean
+      managed_model_available?: boolean
     }[]
     runtimes?: RunnerModel['runtime'][]
     errors?: string[]

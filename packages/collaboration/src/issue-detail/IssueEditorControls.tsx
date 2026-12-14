@@ -1,12 +1,19 @@
-import { TextField as ControlInput } from '../controls/TextField'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
-import type { ComponentProps } from 'react'
+import { useState, type ComponentProps } from 'react'
 import type { TodoEditorProps } from './issueEditorSupport'
 import { Popover, PopoverTrigger, PopoverContent } from '../controls/Popover'
-import { Calendar, ChevronDown, File, Trash2 } from 'lucide-react'
+import { Tooltip } from '../controls/Tooltip'
+import { CalendarRange, ChevronDown, File, Trash2 } from 'lucide-react'
 import { IssueDetailAttachments, type IssueDetailAttachment } from './index'
 import { useCollaborationPortalTheme } from '../theme'
-import { cn, scheduleRangeLabel, avatarPalette, type AttachmentRow } from './issueEditorSupport'
+import { ScheduleDateRangePicker } from './ScheduleDateRangePicker'
+import {
+  cn,
+  scheduleRangeLabel,
+  avatarPalette,
+  avatarColorIndex,
+  type AttachmentRow,
+} from './issueEditorSupport'
 export function IssueTitleField({ className, ...props }: ComponentProps<typeof ControlTextarea>) {
   return (
     <ControlTextarea
@@ -23,6 +30,7 @@ export function IssueTitleField({ className, ...props }: ComponentProps<typeof C
 }
 
 export function ScheduleRangeControl({
+  issueKey,
   startDate,
   dueDate,
   inputType,
@@ -35,8 +43,10 @@ export function ScheduleRangeControl({
   dueTestId,
   onStartDateChange,
   onDueDateChange,
+  onScheduleRangeChange,
   translate,
 }: {
+  issueKey?: string
   startDate: string
   dueDate: string
   inputType: 'date' | 'datetime-local'
@@ -49,85 +59,81 @@ export function ScheduleRangeControl({
   dueTestId: string
   onStartDateChange?(value: string): void
   onDueDateChange(value: string): void
+  onScheduleRangeChange?(start: string, due: string): void
   translate: NonNullable<TodoEditorProps['translate']>
 }) {
   const portalTheme = useCollaborationPortalTheme()
+  const [open, setOpen] = useState(false)
   const notSetLabel = propertyChip
     ? translate('todo.schedule_range', '时间范围')
     : translate('todo.add_date', '添加时间')
   const label = scheduleRangeLabel(startDate, dueDate, notSetLabel)
+  const tooltipLabel =
+    !startDate && !dueDate ? translate('todo.set_schedule_range', '设置时间范围') : label
+
+  const trigger = (
+    <PopoverTrigger
+      render={
+        <button
+          type="button"
+          className={triggerClassName}
+          disabled={!editable}
+          data-testid={`${startTestId}-trigger`}
+          aria-label={translate('todo.schedule_range', '时间范围')}
+        />
+      }
+    >
+      <CalendarRange className="h-4 w-4 shrink-0 text-text-muted" />
+      {showLabel ? (
+        <span className="text-text-secondary">
+          {translate('todo.schedule_range', '时间范围')}
+        </span>
+      ) : null}
+      <span
+        className={cn(
+          propertyChip ? 'desktop-issue-property-label' : 'max-w-64 truncate text-text-primary',
+          !startDate && !dueDate && 'text-text-secondary',
+          invalid && 'text-destructive'
+        )}
+      >
+        {label}
+      </span>
+      {editable && !propertyChip ? (
+        <ChevronDown className="h-3 w-3 shrink-0 text-text-muted" />
+      ) : null}
+    </PopoverTrigger>
+  )
 
   return (
-    <Popover>
-      <PopoverTrigger
-        render={
-          <button
-            type="button"
-            className={triggerClassName}
-            disabled={!editable}
-            data-testid={`${startTestId}-trigger`}
-            aria-label={translate('todo.schedule_range', '时间范围')}
-          />
-        }
-      >
-        <Calendar className="h-4 w-4 shrink-0 text-text-muted" />
-        {showLabel ? (
-          <span className="text-text-secondary">
-            {translate('todo.schedule_range', '时间范围')}
-          </span>
-        ) : null}
-        <span
-          className={cn(
-            propertyChip ? 'desktop-issue-property-label' : 'max-w-64 truncate text-text-primary',
-            !startDate && !dueDate && 'text-text-secondary',
-            invalid && 'text-destructive'
-          )}
-        >
-          {label}
-        </span>
-        {editable && !propertyChip ? (
-          <ChevronDown className="h-3 w-3 shrink-0 text-text-muted" />
-        ) : null}
-      </PopoverTrigger>
+    <Popover open={open} onOpenChange={setOpen}>
+      {propertyChip && editable ? (
+        <Tooltip label={tooltipLabel} disabled={open} side="bottom">
+          {trigger}
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <PopoverContent
         {...portalTheme}
         sideOffset={4}
         collisionPadding={8}
         align="start"
-        className={`z-critical w-80 rounded-xl border border-border bg-popover p-3 shadow-xl outline-none ${portalTheme.className}`}
+        className={`z-critical w-[min(calc(100vw-1rem),21.5rem)] rounded-xl border border-border bg-popover p-3 shadow-xl outline-none md:w-72 ${portalTheme.className}`}
         style={portalTheme.style}
       >
-        <div className="grid gap-3">
-          {onStartDateChange ? (
-            <label className="grid gap-1.5 text-xs text-text-secondary">
-              {translate('todo.start_date', '开始时间')}
-              <ControlInput
-                data-testid={startTestId}
-                type={inputType}
-                value={startDate}
-                onClick={event => event.currentTarget.showPicker?.()}
-                onChange={event => onStartDateChange(event.target.value)}
-                className="h-11 rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:border-text-muted md:h-9"
-              />
-            </label>
-          ) : null}
-          <label className="grid gap-1.5 text-xs text-text-secondary">
-            {translate('todo.due_date', '结束时间')}
-            <ControlInput
-              data-testid={dueTestId}
-              type={inputType}
-              value={dueDate}
-              onClick={event => event.currentTarget.showPicker?.()}
-              onChange={event => onDueDateChange(event.target.value)}
-              className="h-11 rounded-lg border border-border bg-background px-3 text-sm text-text-primary outline-none focus:border-text-muted md:h-9"
-            />
-          </label>
-          {invalid ? (
-            <p className="text-xs text-destructive">
-              {translate('todo.schedule_range_invalid', '开始时间不能晚于结束时间')}
-            </p>
-          ) : null}
-        </div>
+        <ScheduleDateRangePicker
+          key={issueKey ?? 'schedule'}
+          startDate={startDate}
+          dueDate={dueDate}
+          inputType={inputType}
+          invalid={invalid}
+          startTestId={startTestId}
+          dueTestId={dueTestId}
+          onStartDateChange={onStartDateChange}
+          onDueDateChange={onDueDateChange}
+          onRangeChange={onScheduleRangeChange}
+          translate={translate}
+        />
       </PopoverContent>
     </Popover>
   )
@@ -143,14 +149,15 @@ export function AvatarMark({
 }) {
   return (
     <span
+      aria-hidden="true"
       className={cn(
-        'flex shrink-0 items-center justify-center rounded-full font-semibold text-background',
+        'flex shrink-0 items-center justify-center rounded-full font-semibold text-white',
         {
           xs: 'h-[18px] w-[18px] text-[10px] leading-none',
           sm: 'h-5 w-5 text-xs',
           md: 'h-6 w-6 text-xs',
         }[size],
-        avatarPalette[index % avatarPalette.length]
+        avatarPalette[avatarColorIndex(name, index) % avatarPalette.length]
       )}
     >
       {name.slice(0, 1).toUpperCase()}

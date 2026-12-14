@@ -38,6 +38,10 @@ type IssueRowOptions = {
   buttonTestId?: string
   active?: boolean
   assigneeName?: string | null
+  assigneeAvatar?: ReactNode
+  statusIcon?: ReactNode
+  meta?: ReactNode
+  hideInlineReference?: boolean
   ref?(row: HTMLTableRowElement | null): void
   titleTrailing?: ReactNode
   details?: ReactNode
@@ -634,16 +638,35 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                         {row?.details}
                       </td>
                       <td className="collaboration-issue-table-status">
-                        {statusName(issue.status)}
+                        {row?.statusIcon ? (
+                          <span className="collaboration-issue-table-status-cell">
+                            {row.statusIcon}
+                            <span className="min-w-0 truncate">{statusName(issue.status)}</span>
+                          </span>
+                        ) : (
+                          statusName(issue.status)
+                        )}
                       </td>
                       {priorityColumn && <td>{priorityColumn.values[issue.priority]}</td>}
                       <td className="collaboration-issue-table-assignee">
                         {assignee ? (
-                          <span data-testid={`cloud-todo-card-assignee-${issue.id}`}>
-                            {assignee}
-                          </span>
+                          row?.assigneeAvatar ? (
+                            <span className="collaboration-issue-table-assignee-cell">
+                              {row.assigneeAvatar}
+                              <span
+                                className="min-w-0 truncate"
+                                data-testid={`cloud-todo-card-assignee-${issue.id}`}
+                              >
+                                {assignee}
+                              </span>
+                            </span>
+                          ) : (
+                            <span data-testid={`cloud-todo-card-assignee-${issue.id}`}>
+                              {assignee}
+                            </span>
+                          )
                         ) : (
-                          '—'
+                          <span className="text-text-muted">—</span>
                         )}
                       </td>
                       <td className="collaboration-issue-table-secondary">
@@ -693,19 +716,28 @@ function ProjectIssueTableContent<Issue extends CollaborationIssue>({
                     title={issue.title}
                     issueId={issue.id}
                     reference={
-                      showIssueKey
+                      showIssueKey && !row?.hideInlineReference
                         ? projectKey
                           ? `${projectKey}-${issue.sequence_number}`
                           : `#${issue.sequence_number}`
                         : undefined
                     }
                   />
-                  {issue.created_at && (
-                    <time dateTime={issue.created_at} className="block text-xs text-text-secondary">
-                      {formatIssueTimestamp(issue.created_at)}
-                    </time>
+                  {row?.meta ? (
+                    <div className="collaboration-issue-table-meta">{row.meta}</div>
+                  ) : (
+                    <>
+                      {issue.created_at && (
+                        <time
+                          dateTime={issue.created_at}
+                          className="block text-xs text-text-secondary"
+                        >
+                          {formatIssueTimestamp(issue.created_at)}
+                        </time>
+                      )}
+                      {row?.titleTrailing}
+                    </>
                   )}
-                  {row?.titleTrailing}
                 </IssueOpenControl>
               )
             })}

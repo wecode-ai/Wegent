@@ -6,6 +6,7 @@ import {
 } from '@wegent/chat-core/runtime-user-input'
 import { expect, test } from 'vitest'
 import { hideAnsweredQuestionSummaries } from './answeredQuestionPresentation'
+import { splitProcessingBlocks } from './assistantMessagePresentation'
 
 function question(id: string, answered = true): RequestUserInputBlock {
   return {
@@ -23,6 +24,22 @@ function question(id: string, answered = true): RequestUserInputBlock {
     },
   }
 }
+
+test('keeps an answered question outside the collapsible tools that precede it', () => {
+  const tool: ProcessingBlock = {
+    id: 'command',
+    type: 'tool',
+    subtaskId: 'turn',
+    toolName: 'bash',
+    status: 'done',
+    createdAt: 1,
+  }
+  const answered = question('answered')
+  expect(splitProcessingBlocks([tool, answered])).toEqual([
+    { kind: 'tool', blocks: [tool] },
+    { kind: 'narrative', blocks: [answered] },
+  ])
+})
 
 function assistant(
   id: string,

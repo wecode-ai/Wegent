@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::runtime_work::codex_global_state::CodexGlobalProject;
 
 impl RuntimeWorkRpcHandler {
     pub(in crate::runtime_work::handler) async fn collect_links(
@@ -294,6 +295,77 @@ impl RuntimeWorkRpcHandler {
         (threads, complete)
     }
 
+    fn assigned_sidebar_project<'a>(
+        link: &RuntimeTaskLink,
+        project_index: &'a CodexGlobalProjectIndex,
+    ) -> Option<&'a CodexGlobalProject> {
+        link.thread_id
+            .as_deref()
+            .filter(|id| !project_index.is_projectless_thread(id))
+            .and_then(|id| project_index.sidebar_project_key_for_thread(id))
+            .and_then(|key| project_index.project_for_key(key))
+    }
+
+    fn direct_task_project<'a>(
+        link: &RuntimeTaskLink,
+        project_index: &'a CodexGlobalProjectIndex,
+    ) -> Option<&'a CodexGlobalProject> {
+        link.runtime_project_key
+            .as_deref()
+            .and_then(|key| project_index.project_for_key(key))
+            .or_else(|| {
+                project_index.project_for_thread(link.thread_id.as_deref(), &link.workspace_path)
+            })
+    }
+
+    pub(in crate::runtime_work::handler) fn task_search_response(
+        &self,
+        items: Vec<(&RuntimeTaskLink, Value)>,
+    ) -> Value {
+        if items.is_empty() {
+            return json!({"success": true, "items": []});
+        }
+        let project_index = CodexGlobalProjectIndex::load();
+        let mut group_paths = HashMap::new();
+        let mut source_path = None;
+        let items = items
+            .into_iter()
+            .map(|(link, mut item)| {
+                if !project_index.has_projects() {
+                    return item;
+                }
+                let thread_id = link.thread_id.as_deref();
+                let project = Self::assigned_sidebar_project(link, &project_index).or_else(|| {
+                    if link.workspace_kind() == "chat"
+                        || thread_id.is_some_and(|id| project_index.is_projectless_thread(id))
+                    {
+                        return None;
+                    }
+                    Self::direct_task_project(link, &project_index).or_else(|| {
+                        let group_path = group_paths
+                            .entry(link.workspace_path.as_str())
+                            .or_insert_with(|| {
+                                source_path
+                                    .get_or_insert_with(|| self.worktrees.source_path_resolver())(
+                                    &link.workspace_path,
+                                )
+                                .unwrap_or_else(|| workspace_group_path(&link.workspace_path))
+                            });
+                        project_index.project_for_thread(thread_id, group_path)
+                    })
+                });
+                if let Some(project) = project
+                    .filter(|project| project.remote_host_id.is_none() && !project.key.is_empty())
+                {
+                    item["projectKey"] = json!(project.key);
+                    item["projectName"] = json!(project.name);
+                }
+                item
+            })
+            .collect::<Vec<_>>();
+        json!({"success": true, "items": items})
+    }
+
     pub(in crate::runtime_work::handler) fn visible_links_for_projects(
         &self,
         links: Vec<RuntimeTaskLink>,
@@ -341,15 +413,10 @@ impl RuntimeWorkRpcHandler {
         let mut filtered_no_project = 0_usize;
 
         let mut group_paths = HashMap::new();
+        let mut source_path = None;
         for mut link in links {
             // Sidebar assignments override creation bindings without changing execution state.
-            let assigned_project = link
-                .thread_id
-                .as_deref()
-                .filter(|id| !project_index.is_projectless_thread(id))
-                .and_then(|id| project_index.sidebar_project_key_for_thread(id))
-                .and_then(|key| project_index.project_for_key(key));
-            if let Some(project) = assigned_project {
+            if let Some(project) = Self::assigned_sidebar_project(&link, project_index) {
                 let source_project = link
                     .runtime_project_key
                     .as_deref()
@@ -388,8 +455,7 @@ impl RuntimeWorkRpcHandler {
             let group_path = group_paths
                 .entry(link.workspace_path.clone())
                 .or_insert_with_key(|path| {
-                    self.worktrees
-                        .source_path_for(path)
+                    source_path.get_or_insert_with(|| self.worktrees.source_path_resolver())(path)
                         .unwrap_or_else(|| workspace_group_path(path))
                 })
                 .as_str();
@@ -414,12 +480,7 @@ impl RuntimeWorkRpcHandler {
                 continue;
             }
 
-            let explicit_project = link
-                .runtime_project_key
-                .as_deref()
-                .and_then(|project_key| project_index.project_for_key(project_key));
-            let direct_project = explicit_project
-                .or_else(|| project_index.project_for_thread(thread_id, &link.workspace_path));
+            let direct_project = Self::direct_task_project(&link, project_index);
             let group_project = if direct_project.is_none() {
                 project_index.project_for_thread(thread_id, group_path)
             } else {

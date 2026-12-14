@@ -425,6 +425,11 @@ class RuntimeProjectRef(BaseModel):
     name: str
     description: str = ""
     color: Optional[str] = None
+    owner_project_key: Optional[str] = Field(
+        default=None,
+        alias="ownerProjectKey",
+        exclude_if=lambda key: key is None,
+    )
 
 
 class RuntimeDeviceWorkspace(BaseModel):

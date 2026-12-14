@@ -21,6 +21,7 @@ import {
   CLOUD_MODEL_CONTEXT_WINDOW_OPTION,
   CLOUD_MODEL_MAX_OUTPUT_TOKENS_OPTION,
   CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION,
+  CLOUD_MODEL_INTERFACES_OPTION,
   CLOUD_MODEL_CODEX_CATALOG_MODEL_ID_OPTION,
   CLOUD_MODEL_VISION_SIDECAR_OPTION,
   CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION,
@@ -145,6 +146,8 @@ export function modelSelectionIdentityOptions(
     options.runnerModelRuntime = model.runtime.family;
   }
   Object.assign(options, providerModelIdentityOptions(model, selectedOptions));
+  const antigravityModel = getRawStringConfigValue(model.config, "weworkAntigravityModel");
+  if (antigravityModel) options.weworkAntigravityModel = antigravityModel;
   const codexProviderId = getRawStringConfigValue(
     model.config,
     "codexProviderId",
@@ -282,6 +285,10 @@ export function selectedModelExecutionFields(
       modelOptions[CLOUD_MODEL_RESOURCE_USER_ID_OPTION] = String(
         executionModel.resourceUserId,
       );
+    }
+    const interfaceProtocols = selectedModel.config?.interfaceProtocols;
+    if (Array.isArray(interfaceProtocols)) {
+      modelOptions[CLOUD_MODEL_INTERFACES_OPTION] = interfaceProtocols.join(",");
     }
     const upstreamApiFormat = getCloudModelUpstreamApiFormat(selectedModel);
     if (upstreamApiFormat) {

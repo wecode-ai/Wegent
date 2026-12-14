@@ -10,7 +10,7 @@
 //! `list_visible_apps` (enabled + role visibility), `user_response`
 //! (connection view), `_connected_apps`, and `list_tools` (MCP discovery per
 //! streamable-http app with `toolAllowlist` filtering).
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use brz_mysql::{Mysql, MysqlError, MysqlResult};
@@ -27,7 +27,6 @@ use super::models::{InstalledApp, InstalledResponse, ToolSummary, connected_no_a
 /// Runtime view of one connector app (`ConnectorApp` dataclass).
 #[derive(Debug, Clone)]
 pub struct ConnectorApp {
-    #[allow(dead_code)]
     pub(crate) id: i64,
     pub slug: String,
     pub name: String,
@@ -43,10 +42,6 @@ pub struct ConnectorApp {
     pub(crate) tool_allowlist: Vec<String>,
     /// `spec["providerHeadersEncrypted"]`; the administrator view decrypts it.
     pub(crate) provider_headers_encrypted: Option<String>,
-    /// `spec["oauthClientEncrypted"]`: the dynamically registered OAuth client
-    /// (`token_endpoint`, `client_id`, `resource`) an expired grant refreshes
-    /// against.
-    pub(crate) oauth_client_encrypted: Option<String>,
     pub(crate) forward_user_context_headers: bool,
     /// `list(spec.get("httpTools") or [])`; the administrator view echoes it.
     pub(crate) http_tools: Vec<OpaqueJson>,
@@ -103,10 +98,6 @@ struct AppSpec {
     #[serde(rename = "providerHeadersEncrypted")]
     #[json(presence, lenient)]
     provider_headers_encrypted: String,
-    /// `spec.get("oauthClientEncrypted")`: only a string is kept.
-    #[serde(rename = "oauthClientEncrypted")]
-    #[json(presence, lenient)]
-    oauth_client_encrypted: String,
     /// `bool(spec.get("forwardUserContextHeaders", False))`: only a JSON
     /// boolean is truthy here.
     #[serde(rename = "forwardUserContextHeaders")]
@@ -191,7 +182,6 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         },
         tool_allowlist: spec.tool_allowlist,
         provider_headers_encrypted: spec.provider_headers_encrypted.into_value(),
-        oauth_client_encrypted: spec.oauth_client_encrypted.into_value(),
         forward_user_context_headers: spec
             .forward_user_context_headers
             .into_value()
@@ -267,26 +257,61 @@ pub(crate) fn is_visible_for_role(app: &ConnectorApp, role: &str) -> bool {
         && (app.visibility == "all" || app.allowed_roles.iter().any(|allowed| allowed == role))
 }
 
-/// Whether the app is connected for the user (`_connected_apps`).
-///
-/// `auth_type == "none"` apps are always connected; every other app requires
-/// the caller's stored `ConnectorConnection` to have a `connected` view.
-pub(crate) async fn app_connected<M>(
+pub(super) async fn credential_row<M: Mysql>(
     mysql: &M,
     app: &ConnectorApp,
     user_id: i64,
-) -> MysqlResult<bool>
-where
-    M: Mysql,
-{
-    if app.auth_type == "none" {
-        return Ok(true);
+) -> MysqlResult<Option<KindRow>> {
+    if app.slug == "github" {
+        db::find_connector_connection(mysql, &app.slug, user_id).await
+    } else {
+        db::find_bound_app_connection(mysql, &app.slug, user_id, Some((app.id, &app.mcp_url))).await
     }
-    let row = db::find_connector_connection(mysql, &app.slug, user_id).await?;
-    let connection = row.as_ref().map(ConnectorConnection::from_row);
-    // `is_usable` keeps an expired grant visible while its refresh token can
-    // still renew it; discovery refreshes it before the upstream call.
-    Ok(connection::is_usable(connection.as_ref()))
+}
+
+/// Resolve usable grants for task construction in at most two queries.
+pub(crate) async fn available_app_ids<'a, M: Mysql>(
+    mysql: &M,
+    apps: impl Iterator<Item = &'a ConnectorApp>,
+    user_id: i64,
+) -> MysqlResult<HashSet<i64>> {
+    let mut available = HashSet::new();
+    let mut oauth_apps = HashMap::new();
+    for app in apps {
+        if app.auth_type == "none" {
+            available.insert(app.id);
+        } else {
+            oauth_apps.insert(app.slug.as_str(), app.id);
+        }
+    }
+    if oauth_apps.is_empty() {
+        return Ok(available);
+    }
+    let mut registrations = HashMap::new();
+    let rows = db::list_connector_connections(mysql, user_id, oauth_apps.keys().copied().collect())
+        .await?;
+    for row in rows {
+        let Some(app_id) = oauth_apps.remove(row.kinds_name.as_str()) else {
+            continue;
+        };
+        let grant = ConnectorConnection::from_row(&row);
+        if !connection::is_usable(Some(&grant)) {
+            continue;
+        }
+        if grant.slug == "github" {
+            available.insert(app_id);
+        } else if let Some(id) = grant.oauth_registration_id {
+            registrations.insert(app_id, id);
+        }
+    }
+    let owners =
+        db::oauth_registration_owners(mysql, registrations.values().copied().collect()).await?;
+    for owner in owners {
+        if registrations.get(&owner.app_id) == Some(&owner.registration_id) {
+            available.insert(owner.app_id);
+        }
+    }
+    Ok(available)
 }
 
 /// `_connected_apps`: the visible apps whose connection view is `connected`.
@@ -312,13 +337,12 @@ where
     M: Mysql,
     U: AppUser + Sync + ?Sized,
 {
-    let mut connected = Vec::new();
-    for app in visible_apps(apps, user) {
-        if app_connected(mysql, app, user.user_id()).await? {
-            connected.push(app);
-        }
-    }
-    Ok(connected)
+    let visible = visible_apps(apps, user);
+    let available = available_app_ids(mysql, visible.iter().copied(), user.user_id()).await?;
+    Ok(visible
+        .into_iter()
+        .filter(|app| available.contains(&app.id))
+        .collect())
 }
 
 /// One `_server_config` failure. `_upstream_tools` converts every one of
@@ -357,7 +381,8 @@ impl SessionError {
         match error {
             super::refresh::RefreshError::Database(error) => Self::Database(error),
             super::refresh::RefreshError::Crypto(_) => Self::Crypto,
-            super::refresh::RefreshError::Provider(message) => Self::Provider(message),
+            super::refresh::RefreshError::Provider(message)
+            | super::refresh::RefreshError::ProviderUncertain(message) => Self::Provider(message),
             _ => Self::AuthorizationRequired,
         }
     }
@@ -392,11 +417,14 @@ where
     let mut attempted_access = None;
     let mut headers = provider_headers(app)?;
     if app.auth_type != "none" {
-        let row = db::find_connector_connection(mysql, &app.slug, user.user_id())
+        let row = credential_row(mysql, app, user.user_id())
             .await
             .map_err(SessionError::Database)?;
         let mut connection = row.as_ref().map(ConnectorConnection::from_row);
-        if let Some(stored) = connection.as_ref() {
+        if let Some(stored) = connection
+            .as_ref()
+            .filter(|stored| connection::has_oauth_client(stored))
+        {
             if !stored.access_token_encrypted.is_empty()
                 && stored
                     .access_token()
@@ -653,16 +681,46 @@ where
     // "expired"; expired apps stay visible with their cached tool summaries
     // so users can see the integration exists and re-authorize it.
     let visible = visible_apps(apps, user);
-    let mut items = Vec::new();
+    let mut grants: HashMap<_, _> = db::list_connector_connections(
+        mysql,
+        user.user_id(),
+        visible
+            .iter()
+            .filter(|app| app.auth_type != "none")
+            .map(|app| app.slug.as_str())
+            .collect(),
+    )
+    .await?
+    .into_iter()
+    .map(|row| (row.kinds_name.clone(), ConnectorConnection::from_row(&row)))
+    .collect();
+    let mut stored_apps = Vec::with_capacity(visible.len());
+    let mut registration_ids = Vec::new();
     for app in visible {
-        let stored = if app.auth_type == "none" {
-            None
-        } else {
-            db::find_connector_connection(mysql, &app.slug, user.user_id())
-                .await?
-                .as_ref()
-                .map(ConnectorConnection::from_row)
-        };
+        let stored = grants.remove(&app.slug);
+        let validate_registration = app.auth_type == "oauth2" && app.slug != "github";
+        if validate_registration {
+            registration_ids.extend(
+                stored
+                    .as_ref()
+                    .and_then(|grant| grant.oauth_registration_id),
+            );
+        }
+        stored_apps.push((app, stored, validate_registration));
+    }
+    let owners: HashMap<_, _> = db::oauth_registration_owners(mysql, registration_ids)
+        .await?
+        .into_iter()
+        .map(|owner| (owner.registration_id, owner.app_id))
+        .collect();
+    let mut items = Vec::with_capacity(stored_apps.len());
+    for (app, mut stored, validate_registration) in stored_apps {
+        if validate_registration && let Some(grant) = stored.as_mut() {
+            // Project the invalid binding as expired without changing the saved grant.
+            grant.oauth_registration_id = grant
+                .oauth_registration_id
+                .filter(|id| owners.get(id) == Some(&app.id));
+        }
         let live_tools = tools_by_app.get(app.slug.as_str()).map(Vec::as_slice);
         if let Some(item) = installed_app_projection(app, stored.as_ref(), live_tools, compact) {
             items.push(item);
@@ -691,11 +749,15 @@ fn installed_app_projection(
     if !(connected || connection.status == "expired") {
         return None;
     }
-    let mut app_tools = live_tools.map(<[_]>::to_vec).unwrap_or_else(|| {
-        stored
-            .map(|stored| stored.tool_summaries.clone())
-            .unwrap_or_default()
-    });
+    let mut app_tools = if stored.is_some_and(|grant| !connection::has_oauth_client(grant)) {
+        Vec::new()
+    } else {
+        live_tools.map(<[_]>::to_vec).unwrap_or_else(|| {
+            stored
+                .map(|stored| stored.tool_summaries.clone())
+                .unwrap_or_default()
+        })
+    };
     app_tools.retain_mut(|tool| {
         let Some(raw_name) = tool
             .raw_tool_name

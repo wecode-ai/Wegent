@@ -143,19 +143,35 @@ pub(in crate::agents) fn is_managed_server(name: &str) -> bool {
     )
 }
 
+pub(super) fn bind_transport_context(
+    servers: &mut BTreeMap<String, Value>,
+    request: &ExecutionRequest,
+    include: impl Fn(&str, &Value) -> bool,
+) -> BTreeMap<String, String> {
+    retain_available_servers(
+        servers,
+        request,
+        "transport_configuration",
+        |name, server| {
+            if is_managed_server(name) || !include(name, server) {
+                return Ok(false);
+            }
+            remove_inactive_transport_fields(server)?;
+            Ok(true)
+        },
+    );
+    let mut environment = BTreeMap::new();
+    bind_available_context(servers, request, &mut environment);
+    environment
+}
+
 /// Share binding across every Home and send resolved values only through stdin.
 fn prepare_runtime(
     servers: &mut BTreeMap<String, Value>,
     request: &ExecutionRequest,
     thread_config: &mut Map<String, Value>,
 ) -> Result<(), String> {
-    remove_managed_servers(servers);
-    retain_available_servers(servers, request, "transport_configuration", |_, server| {
-        remove_inactive_transport_fields(server)?;
-        Ok(true)
-    });
-    let mut environment = BTreeMap::new();
-    bind_available_context(servers, request, &mut environment);
+    let environment = bind_transport_context(servers, request, |_, _| true);
     let mut runtime = Map::new();
     retain_available_servers(
         servers,

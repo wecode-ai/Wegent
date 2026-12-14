@@ -1,3 +1,4 @@
+import { getRuntimeProvider } from '@/providers'
 import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
@@ -35,6 +36,7 @@ import {
 } from '@wegent/chat-core/composer-plugin-trial'
 import { runtimePaneQueue } from './runtimePaneQueues'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
+import { useAssistantExecutionMentionCatalog } from '@/components/chat/composer/assistantExecutionMentions'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
 import {
   findWorkbenchDevice,
@@ -226,7 +228,7 @@ export function TemporaryChatPanel({
     findWorkbenchDevice(state.devices, requestedCatalogDeviceId)?.device_id ??
     resolveLocalWorkbenchDeviceId(state.devices, requestedCatalogDeviceId) ??
     requestedCatalogDeviceId
-  const composerCatalog = useRuntimeComposerCatalog(
+  const runtimeComposerCatalog = useRuntimeComposerCatalog(
     catalogDeviceId
       ? address
         ? { ...address, deviceId: catalogDeviceId }
@@ -239,6 +241,17 @@ export function TemporaryChatPanel({
       : null,
     services,
     catalogTranslate
+  )
+  const getExecutionMentionCatalog = useAssistantExecutionMentionCatalog(
+    state.devices,
+    state.runtimeWork?.projects
+  )
+  const composerCatalog = useMemo(
+    () =>
+      isAssistantView
+        ? { ...runtimeComposerCatalog, getExecutionMentionCatalog }
+        : runtimeComposerCatalog,
+    [getExecutionMentionCatalog, isAssistantView, runtimeComposerCatalog]
   )
   const contextUsageStore = useMemo(
     () => createRuntimeContextUsageStore(),
@@ -684,10 +697,12 @@ export function TemporaryChatPanel({
     allowExecutionToolSwitch &&
     explicitNewSession &&
     address &&
-    (selectedRuntime !== boundRuntime ||
-      (selectedRuntime === 'acp' &&
-        selectedModelFields.modelOptions?.providerInstanceId !==
-          activeModelSelection?.options?.providerInstanceId))
+    getRuntimeProvider(selectedRuntime).modelPolicy.requiresConversationReplacement({
+      boundRuntime,
+      selectedRuntime,
+      selectedModelOptions: selectedModelFields.modelOptions,
+      activeModelSelection,
+    })
       ? { ...address, threadId: activeThreadId }
       : undefined
   const pendingRequest =
@@ -799,6 +814,7 @@ export function TemporaryChatPanel({
         active,
         readOnly,
         nativeConversation,
+        isAssistantView,
         draft,
         historySource,
         scopedHistory,

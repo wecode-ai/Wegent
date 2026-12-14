@@ -130,7 +130,14 @@ pub(super) fn restore_stand_in_gateway_credential(
     else {
         return;
     };
-    if selection["modelName"] != config["model_id"] {
+    let antigravity = options["providerInstanceId"] == "antigravity"
+        && config["upstream_api_format"] == "openai-chat-completions";
+    let name = if antigravity {
+        &options["weworkAntigravityModel"]
+    } else {
+        &selection["modelName"]
+    };
+    if *name != config["model_id"] {
         return;
     }
     let claude = is_claude_cloud_request(request);
@@ -139,7 +146,14 @@ pub(super) fn restore_stand_in_gateway_credential(
         // and forward through the local harness proxy using the saved transport proxy.
         return;
     }
-    let headers = cloud_gateway_headers(model_type, namespace, resource_owner.to_string(), claude);
+    let mut headers =
+        cloud_gateway_headers(model_type, namespace, resource_owner.to_string(), claude);
+    if antigravity {
+        headers["X-Wegent-Upstream-Header-wecode-executor"] = json!("antigravity");
+    }
+    if let Some(interface) = config["wework_model_interface"].as_str() {
+        headers["X-Wegent-Model-Interface"] = json!(interface);
+    }
     if rebind_gateway {
         // A saved result profile can carry the backend compiler's gateway address.
         // Rebind it to the task's verified backend before installing its bearer.
@@ -501,7 +515,19 @@ fn cloud_model_gateway_config(
     token: &str,
     executor: &str,
 ) -> Result<Value, AppIpcError> {
-    let protocol = cloud_protocol(model)
+    let preferred = if matches!(executor, "claude" | "claudecode" | "claude_code") {
+        "anthropic-messages"
+    } else if executor == "antigravity" {
+        "openai-chat-completions"
+    } else {
+        "openai-responses"
+    };
+    let interface = model["config"]["interfaceProtocols"]
+        .as_array()
+        .is_some_and(|protocols| protocols.iter().any(|protocol| protocol == preferred))
+        .then_some(preferred);
+    let protocol = interface
+        .or_else(|| cloud_protocol(model))
         .ok_or_else(|| cloud_error("The cloud model protocol is unavailable"))?;
     let base_url = crate::agents::runtime_capabilities::api_url(
         backend_url,
@@ -518,6 +544,10 @@ fn cloud_model_gateway_config(
     let mut config = json!({"model":"openai", "model_id":reference["name"], "wework_model_kind":"cloud",
         "api_format":"responses", "protocol":"openai-responses", "upstream_api_format":protocol,
         "base_url":base_url, "api_key":token, "default_headers":headers});
+    if let Some(interface) = interface {
+        config["wework_model_interface"] = json!(interface);
+        config["default_headers"]["X-Wegent-Model-Interface"] = json!(interface);
+    }
     if let Some(window) = model
         .get("contextWindow")
         .and_then(Value::as_u64)
@@ -549,15 +579,14 @@ fn materialize_cloud_payload(
         let identity = &payload["runnerRouting"]["model"];
         let reference = &identity["cloud_model"];
         let model = authorized_cloud_model(reference, models)?;
-        let claude = identity["runtime"] == "claude_code";
-        let mut config = cloud_model_gateway_config(
-            reference,
-            model,
-            backend_url,
-            token,
-            if claude { "claude" } else { "codex" },
-        )?;
-        if !claude {
+        let executor = match identity["runtime"].as_str() {
+            Some("claude_code") => "claude",
+            Some("acp") => "antigravity",
+            _ => "codex",
+        };
+        let mut config =
+            cloud_model_gateway_config(reference, model, backend_url, token, executor)?;
+        if executor == "codex" {
             config.as_object_mut().expect("config is an object").extend(
                 json!({
                     "codex_catalog_model_id":cloud_catalog_model_id(model),
@@ -614,6 +643,7 @@ mod tests {
         let mut request = ExecutionRequest {
             model_config: json!({
                 "wework_model_kind":"cloud", "model_id":"model-a",
+                "wework_model_interface":"openai-responses",
                 "base_url":format!("https://connected.example{GATEWAY_PATH}"),
                 "api_key":"previous-session", "default_headers":{"Authorization":"private"},
                 "proxy":{"url":"http://127.0.0.1:7890"}, "proxy_url":"http://127.0.0.1:7890",
@@ -640,6 +670,10 @@ mod tests {
         request = execution_request(&profile).unwrap();
         assert!(request.model_config["api_key"].is_null());
         assert!(request.model_config["default_headers"].is_null());
+        assert_eq!(
+            request.model_config["wework_model_interface"],
+            "openai-responses"
+        );
         // Persistence preserves transport proxy settings so non-direct snapshot
         // restorations (such as Claude cloud requests) retain custom/PAC proxies.
         assert_eq!(
@@ -829,10 +863,9 @@ mod tests {
 
         restore_stand_in_gateway_credential(&mut request, &connection);
         assert_eq!(request.model_config["api_key"], "active-session");
-        assert_eq!(
-            request.model_config["default_headers"],
-            cloud_gateway_headers("group", "team", "23".into(), false)
-        );
+        let mut expected = cloud_gateway_headers("group", "team", "23".into(), false);
+        expected["X-Wegent-Model-Interface"] = json!("openai-responses");
+        assert_eq!(request.model_config["default_headers"], expected);
     }
 
     #[tokio::test]

@@ -666,6 +666,247 @@ describe('createProjectChatClient', () => {
     expect(socket.emit).toHaveBeenCalledTimes(3)
   })
 
+  it.each([
+    ['available', false],
+    ['restricted', false],
+    ['available', true],
+  ] as const)(
+    'resolves a running room update when its initial page arrives late (%s, one-shot %s)',
+    async (traceState, waitForSource) => {
+      const live: ProjectChatMessage = {
+        ...message,
+        taskId: 'issue-1',
+        sender: { type: 'agent', id: '12', name: 'Agent' },
+        type: 'agent_chunk',
+        status: 'streaming',
+        traceRef: 'source',
+        traceState: 'restricted',
+        runtimeAddress: null,
+        content: '',
+        metadata: { contentMode: 'snapshot' },
+        updatedAt: '2026-08-04T00:00:00Z',
+      }
+      const page: ProjectChatMessage = {
+        ...live,
+        updatedAt: message.updatedAt,
+        traceState: 'available',
+        runtimeAddress: { deviceId: 'owned-device', taskId: 'native-task' },
+        metadata: { workflow_task_title: 'Old title' },
+      }
+      const response = (row: ProjectChatMessage) => ({
+        ok: true,
+        result: { messages: [row], latestSequence: 7, currentUserId: '1' },
+      })
+      const onMessage = vi.fn()
+      const onChunk = vi.fn()
+      const onVerifiedMessage = vi.fn()
+      let settled = false
+      const client = createProjectChatClient({
+        socketBaseUrl: 'https://cloud.example.com',
+        socketPath: '/socket.io',
+        getToken: () => 'token',
+      })
+      const subscription = client.subscribe('project-1', 'issue-1', 0, onMessage, onChunk, {
+        onVerifiedMessage,
+        ...(waitForSource ? { waitForSourceRootId: live.messageId } : {}),
+      }).then(result => {
+        settled = true
+        return result
+      })
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
+      const chunk = socket.on.mock.calls.find(
+        ([event]) => event === 'wework:project_chat:agent:chunk'
+      )![1]
+      chunk(live)
+      expect(onChunk).toHaveBeenCalledWith(live)
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(2))
+      socket.emit.mock.calls[0][2](response(page))
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(3))
+      if (waitForSource) expect(settled).toBe(false)
+      else {
+        const { snapshot } = await subscription
+        expect(snapshot.messages).toEqual([live])
+        expect(snapshot.supersededMessageIds).toEqual([live.messageId])
+      }
+      // The old exact read may arrive after the page, but only the current one
+      // may resolve the latest room update.
+      socket.emit.mock.calls[1][2](response(page))
+      const resolved: ProjectChatMessage = {
+        ...live,
+        traceState,
+        runtimeAddress: traceState === 'available' ? page.runtimeAddress : null,
+        metadata: traceState === 'available' ? { workflow_task_title: 'Reviewer task' } : {},
+      }
+      socket.emit.mock.calls[2][2](response(resolved))
+      const verified = { ...resolved, metadata: { ...live.metadata, ...resolved.metadata } }
+      await vi.waitFor(() => expect(onVerifiedMessage.mock.calls).toEqual([[verified, 'source']]))
+      expect(onMessage).not.toHaveBeenCalled()
+      const subscribed = await subscription
+      if (waitForSource) expect(subscribed.snapshot.messages).toEqual([verified])
+      subscribed.unsubscribe()
+    }
+  )
+
+  it.each(['obsolete-first', 'current-first'] as const)(
+    'one-shot waits for the current thread source when the read is replaced (%s)',
+    async order => {
+      const live: ProjectChatMessage = {
+        ...message,
+        taskId: 'issue-1',
+        sender: { type: 'agent', id: '12', name: 'Agent' },
+        status: 'streaming',
+        traceRef: 'source',
+        traceState: 'restricted',
+        runtimeAddress: null,
+        content: '',
+        updatedAt: '2026-08-04T00:00:00Z',
+      }
+      const response = (row: ProjectChatMessage) => ({
+        ok: true,
+        result: { messages: [row], latestSequence: 7, currentUserId: '1' },
+      })
+      const client = createProjectChatClient({
+        socketBaseUrl: 'https://cloud.example.com',
+        socketPath: '/socket.io',
+        getToken: () => 'token',
+      })
+      let settled = false
+      const subscription = client.subscribe('project-1', 'issue-1', 0, vi.fn(), undefined, {
+        waitForSourceRootId: live.messageId,
+      }).then(result => {
+        settled = true
+        return result
+      })
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
+      const receive = socket.on.mock.calls.find(
+        ([event]) => event === 'wework:project_chat:message:created',
+      )![1]
+      receive(live)
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(2))
+      socket.emit.mock.calls[0][2](response({ ...live, updatedAt: message.updatedAt }))
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(3))
+      const newer = { ...live, updatedAt: '2026-08-05T00:00:00Z' }
+      receive(newer)
+      // A different thread must not extend this action's wait.
+      receive({ ...newer, messageId: 'other', rootMessageId: 'other-root' })
+      // The action only consumes rows from the returned page.
+      receive({ ...newer, messageId: 'new-reply', rootMessageId: live.messageId })
+      await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(6))
+      const verified: ProjectChatMessage = {
+        ...newer,
+        traceState: 'available',
+        runtimeAddress: { deviceId: 'owned-device', taskId: 'current-task' },
+        metadata: { workflow_task_title: 'Current title' },
+      }
+      if (order === 'obsolete-first') {
+        socket.emit.mock.calls[2][2](response(live))
+        await Promise.resolve()
+        expect(settled).toBe(false)
+      }
+      socket.emit.mock.calls[3][2](response(verified))
+      const result = await subscription
+      expect(result.snapshot.messages).toEqual([verified])
+      result.unsubscribe()
+      socket.emit.mock.calls[1][2](response(live))
+      if (order === 'current-first') socket.emit.mock.calls[2][2](response(live))
+      socket.emit.mock.calls[4][2](response({ ...newer, messageId: 'other' }))
+      socket.emit.mock.calls[5][2](response({ ...newer, messageId: 'new-reply' }))
+    },
+  )
+
+  it('returns the authoritative page without waiting for the obsolete exact read', async () => {
+    const live: ProjectChatMessage = {
+      ...message,
+      taskId: 'issue-1',
+      sender: { type: 'agent', id: '12', name: 'Agent' },
+      status: 'streaming',
+      traceRef: 'source',
+      traceState: 'restricted',
+      runtimeAddress: null,
+      updatedAt: '2026-08-04T00:00:00Z',
+    }
+    const current: ProjectChatMessage = {
+      ...live,
+      traceState: 'available',
+      runtimeAddress: { deviceId: 'owned-device', taskId: 'current-task' },
+      updatedAt: '2026-08-05T00:00:00Z',
+    }
+    const response = (row: ProjectChatMessage) => ({
+      ok: true,
+      result: { messages: [row], latestSequence: 7, currentUserId: '1' },
+    })
+    const client = createProjectChatClient({
+      socketBaseUrl: 'https://cloud.example.com',
+      socketPath: '/socket.io',
+      getToken: () => 'token',
+    })
+    const subscription = client.subscribe('project-1', 'issue-1', 0, vi.fn(), undefined, {
+      waitForSourceRootId: live.messageId,
+    })
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(1))
+    const receive = socket.on.mock.calls.find(
+      ([event]) => event === 'wework:project_chat:message:created',
+    )![1]
+    receive(live)
+    await vi.waitFor(() => expect(socket.emit).toHaveBeenCalledTimes(2))
+    socket.emit.mock.calls[0][2](response(current))
+    const result = await subscription
+    expect(result.snapshot.messages).toEqual([current])
+    result.unsubscribe()
+    socket.emit.mock.calls[1][2](response(live))
+  })
+
+  it('bounds a one-shot wait across replacement reads by the original deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      const live: ProjectChatMessage = {
+        ...message,
+        taskId: 'issue-1',
+        sender: { type: 'agent', id: '12', name: 'Agent' },
+        status: 'streaming',
+        traceRef: 'source',
+        traceState: 'restricted',
+        runtimeAddress: null,
+        content: '',
+        updatedAt: '2026-08-04T00:00:00Z',
+      }
+      const client = createProjectChatClient({
+        socketBaseUrl: 'https://cloud.example.com',
+        socketPath: '/socket.io',
+        getToken: () => 'token',
+      })
+      const result = client
+        .subscribe('project-1', 'issue-1', 0, vi.fn(), undefined, {
+          waitForSourceRootId: live.messageId,
+        })
+        .catch(error => error)
+      await vi.advanceTimersByTimeAsync(0)
+      const receive = socket.on.mock.calls.find(
+        ([event]) => event === 'wework:project_chat:message:created',
+      )![1]
+      receive(live)
+      await vi.advanceTimersByTimeAsync(0)
+      socket.emit.mock.calls[0][2]({
+        ok: true,
+        result: { messages: [live], latestSequence: 7, currentUserId: '1' },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      await vi.advanceTimersByTimeAsync(10_000)
+      receive({ ...live, updatedAt: '2026-08-05T00:00:00Z' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(socket.emit).toHaveBeenCalledTimes(4)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(await result).toMatchObject({ message: 'Project chat thread source timed out' })
+      expect(socket.off).toHaveBeenCalledWith(
+        'wework:project_chat:message:created',
+        expect.any(Function),
+      )
+      await vi.advanceTimersByTimeAsync(15_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each(['available', 'restricted', 'denied', 'failed'] as const)(
     'reauthorizes a live completion after an older page for access %s',
     async (access) => {

@@ -1,29 +1,8 @@
+import { findElectronTrayUsageService, type ElectronTrayUsageDisplay } from '../providers/index.js'
 import type { PreferencesStore } from './preferences-store.js'
 import type { TrayNativeStatus } from './tray-manager.js'
 
 const REFRESH_INTERVAL_MS = 60_000
-const FIVE_HOUR_MINUTES = 5 * 60
-const SEVEN_DAY_MINUTES = 7 * 24 * 60
-
-interface CodexRateLimitWindow {
-  usedPercent?: unknown
-  windowDurationMins?: unknown
-}
-
-interface CodexRateLimitSnapshot {
-  primary?: CodexRateLimitWindow | null
-  secondary?: CodexRateLimitWindow | null
-}
-
-interface CodexRateLimitsResponse {
-  rateLimits?: CodexRateLimitSnapshot | null
-  rateLimitsByLimitId?: Record<string, CodexRateLimitSnapshot | undefined> | null
-}
-
-interface CodexHomeStatus {
-  shouldPromptMigration?: unknown
-  accountUsageReady?: boolean
-}
 
 interface RuntimeRunningCountResponse {
   runningCount?: unknown
@@ -58,7 +37,7 @@ export class TrayNativeStatusController {
   private interval: NodeJS.Timeout | null = null
   private refreshPromise: Promise<void> | null = null
   private pendingRefresh: RefreshScope | null = null
-  private codexQuota: CodexRateLimitsResponse | null = null
+  private providerQuota: unknown = null
   private wegentQuota: BackendQuotaResponse | null = null
 
   constructor(private readonly dependencies: TrayNativeStatusDependencies) {}
@@ -120,22 +99,25 @@ export class TrayNativeStatusController {
     )
       ? preferences.localCodexSubscriptionEnabled === true
       : true
-    const showCodexQuota =
+    const showProviderQuota =
       preferences.trayUsageEnabled !== false &&
       codexSubscriptionEnabled &&
       this.dependencies.codexSubscriptionActiveAtStartup
     const showWegentQuota = preferences.trayWegentUsageEnabled !== false
-    const [running, codex, wegent] = await Promise.all([
+    const trayUsageService = findElectronTrayUsageService()
+    const [running, providerQuota, wegent] = await Promise.all([
       showRunningStatus
         ? this.read<RuntimeRunningCountResponse>('runtime.tasks.running_count')
         : null,
-      scope === 'all' ? this.readCodexRateLimits(showCodexQuota) : null,
+      scope === 'all' && showProviderQuota && trayUsageService
+        ? trayUsageService.readUsage((method, params) => this.read(method, params))
+        : null,
       scope === 'all' && showWegentQuota
         ? this.read<BackendQuotaResponse>('executor.backend.quota')
         : null,
     ])
     if (scope === 'all') {
-      this.codexQuota = codex
+      this.providerQuota = providerQuota
       this.wegentQuota = wegent
     }
     const runningCount =
@@ -144,7 +126,10 @@ export class TrayNativeStatusController {
       running.runningCount > 0
         ? running.runningCount
         : 0
-    const codexDisplay = showCodexQuota ? formatCodexUsage(this.codexQuota, language) : null
+    const providerDisplay =
+      showProviderQuota && trayUsageService
+        ? trayUsageService.formatUsage(this.providerQuota, language)
+        : null
     const wegentDisplay = showWegentQuota ? formatBackendQuota(this.wegentQuota, language) : null
     const tooltip = [
       runningCount > 0
@@ -152,25 +137,17 @@ export class TrayNativeStatusController {
           ? `${runningCount} task${runningCount === 1 ? '' : 's'} running`
           : `${runningCount} 个任务运行中`
         : null,
-      codexDisplay?.tooltip ?? null,
+      providerDisplay?.tooltip ?? null,
       wegentDisplay?.tooltip ?? null,
     ]
       .filter((value): value is string => Boolean(value))
       .join('\n')
     this.dependencies.apply({
-      usageTitle: buildUsageTitle(codexDisplay?.title ?? null, wegentDisplay?.title ?? null),
+      usageTitle: buildUsageTitle(providerDisplay, wegentDisplay?.title ?? null),
       usageTooltip: tooltip || null,
       runningCount,
       showRunningStatus,
     })
-  }
-
-  private async readCodexRateLimits(enabled: boolean): Promise<CodexRateLimitsResponse | null> {
-    if (!enabled) return null
-    const home = await this.read<CodexHomeStatus>('executor.codex_home.status')
-    if (!home || home.shouldPromptMigration === true || home.accountUsageReady === false)
-      return null
-    return this.read<CodexRateLimitsResponse>('runtime.codex.rate_limits.read')
   }
 
   private async read<Result>(
@@ -190,35 +167,6 @@ export class TrayNativeStatusController {
 
 function normalizedLanguage(value: unknown): 'en' | 'zh-CN' {
   return typeof value === 'string' && value.toLowerCase().startsWith('en') ? 'en' : 'zh-CN'
-}
-
-function remainingPercent(window: CodexRateLimitWindow | null | undefined): number | null {
-  if (typeof window?.usedPercent !== 'number' || !Number.isFinite(window.usedPercent)) return null
-  return Math.min(100, Math.max(0, Math.round(100 - window.usedPercent)))
-}
-
-function formatCodexUsage(
-  response: CodexRateLimitsResponse | null,
-  language: 'en' | 'zh-CN'
-): { title: string; tooltip: string } | null {
-  const snapshot = response?.rateLimitsByLimitId?.codex ?? response?.rateLimits
-  const windows = [snapshot?.primary, snapshot?.secondary]
-  const fiveHour = remainingPercent(
-    windows.find(window => window?.windowDurationMins === FIVE_HOUR_MINUTES)
-  )
-  const sevenDay = remainingPercent(
-    windows.find(window => window?.windowDurationMins === SEVEN_DAY_MINUTES)
-  )
-  if (fiveHour === null && sevenDay === null) return null
-  const fiveHourText = fiveHour === null ? '--' : `${fiveHour}%`
-  const sevenDayText = sevenDay === null ? '--' : `${sevenDay}%`
-  return {
-    title: `5h ${fiveHourText}\n7d ${sevenDayText}`,
-    tooltip:
-      language === 'en'
-        ? `Codex quota\n5-hour quota ${fiveHourText}\n7-day quota ${sevenDayText}`
-        : `Codex 额度\n5小时额度 ${fiveHourText}\n7天额度 ${sevenDayText}`,
-  }
 }
 
 function quotaSource(value: unknown): string {
@@ -250,16 +198,11 @@ function formatBackendQuota(
   }
 }
 
-function compactCodexTitle(title: string): string {
-  const percentages = title
-    .match(/\d+%/g)
-    ?.map(value => Number(value.slice(0, -1)))
-    .filter(Number.isFinite)
-  return `Codex  ${percentages?.length ? `${Math.min(...percentages)}%` : '--'}`
-}
-
-function buildUsageTitle(codex: string | null, wegent: string | null): string | null {
-  if (!codex) return wegent
-  if (!wegent) return codex
-  return `${compactCodexTitle(codex)}\n${wegent}`
+function buildUsageTitle(
+  provider: ElectronTrayUsageDisplay | null,
+  wegent: string | null
+): string | null {
+  if (!provider) return wegent
+  if (!wegent) return provider.title
+  return `${provider.compactTitle}\n${wegent}`
 }

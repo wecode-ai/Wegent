@@ -5,6 +5,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::plugins_installed::plugin_sync_protocol;
 use brz_mysql::MysqlError;
 use serde_json::json;
 
@@ -302,6 +303,113 @@ fn failure_state_uses_the_item_error_code() {
     );
 }
 
+#[tokio::test]
+async fn first_install_receipts_record_only_successfully_acknowledged_releases() {
+    use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
+
+    let fixture = MysqlRows::start_results(|sql| {
+        let column = vec![("id", Cell::I64(9))];
+        if sql.contains("FROM plugins WHERE") {
+            return (column.clone(), vec![column]);
+        }
+        assert!(sql.contains("FROM plugin_device_installations"));
+        (column, vec![])
+    })
+    .await;
+    let installed = InstalledKindRow {
+        id: 2,
+        user_id: 7,
+        kind: "InstalledPlugin".into(),
+        name: "first-install".into(),
+        namespace: "default".into(),
+        json: brz_mysql::Json(brz_json::OpaqueJson::from_serializable(json!({
+            "spec":{"pluginId":9,"releaseId":42}
+        }))),
+        is_active: true,
+        created_at: NaiveDateTime::default(),
+        updated_at: NaiveDateTime::default(),
+    };
+    let snapshot = json!({
+        "scope":"plugins",
+        "plugin_sync":{"version":2,"generation":5,"complete":true},
+        "plugins":[{
+            "installed_plugin_id":2,"version":"0.1.0","checksum":"sha256:package",
+            "release_id":42,"personal_source_owner":true
+        }]
+    });
+    for (status, expected_state, actual_release_id) in [
+        (Some("synced"), "installed", 42),
+        (Some("failed"), "failed", 0),
+        (Some("source_preserved"), "source", 0),
+        (None, "pending", 0),
+    ] {
+        let plugins = status
+            .map(|status| {
+                vec![json!({
+                    "id":2,"status":status,"generation":5,"operation":"upsert",
+                    "version":"0.1.0","checksum":"sha256:package",
+                    "source":{"installed":true,"enabled":false,"version":"draft"}
+                })]
+            })
+            .unwrap_or_default();
+        let ack = json!({
+            "success":status != Some("failed"),"scope":"plugins",
+            "plugin_sync":snapshot["plugin_sync"],"plugins":plugins
+        });
+        if status.is_some() {
+            assert_eq!(
+                plugin_sync_protocol::validate_plugin_ack(&snapshot, &ack),
+                None
+            );
+        }
+        let mut result = SyncResult::from_ack("device", &ack);
+        result.desired_plugin_snapshot = Some(snapshot.clone());
+        let mut flush = PendingFlush::default();
+        record_desired_install(
+            &mut &fixture.mysql,
+            7,
+            "device",
+            &installed,
+            &result,
+            result.plugins.first().cloned(),
+            &mut flush,
+        )
+        .await
+        .unwrap();
+        let [PendingWrite::Insert(insert)] = flush.writes.as_slice() else {
+            panic!("Expected one first-install receipt for {status:?}");
+        };
+        assert_eq!(insert.state, expected_state, "{status:?}");
+        assert_eq!(insert.release_id, 42, "{status:?}");
+        assert_eq!(insert.actual_release_id, actual_release_id, "{status:?}");
+    }
+
+    let legacy = SyncResult::from_ack(
+        "device",
+        &json!({"success":true,"plugins":[{"id":2,"status":"synced","version":"0.0.17","checksum":"sha256:older"}]}),
+    );
+    let mut flush = PendingFlush::default();
+    record_desired_install(
+        &mut &fixture.mysql,
+        7,
+        "device",
+        &installed,
+        &legacy,
+        legacy.plugins.first().cloned(),
+        &mut flush,
+    )
+    .await
+    .unwrap();
+    let [PendingWrite::Insert(insert)] = flush.writes.as_slice() else {
+        panic!("Expected one snapshot-free legacy receipt");
+    };
+    assert_eq!(insert.release_id, 42);
+    assert_eq!(
+        insert.actual_release_id, 0,
+        "a generic ACK cannot claim the current release"
+    );
+}
+
 /// Source `current_legacy_plugin_ids` fences a legacy acknowledgement with the
 /// exact payload dispatched before the RPC: it re-loads that payload by the
 /// dispatched installed ids. A legacy record therefore emits one
@@ -573,6 +681,7 @@ async fn a_versioned_record_checks_the_lease_at_each_source_boundary() {
         "plugin_sync": {"version": 2, "generation": 163, "complete": true},
     });
     let result = SyncResult {
+        device_binding: None,
         scope: Value::Null,
         plugin_sync: Some(json!({"version": 2, "generation": 163, "complete": true})),
         desired_plugin_snapshot: Some(snapshot),

@@ -1,10 +1,13 @@
 import {
-  modelInterfaceRunnerModels,
+  modelInterfaceProviderId,
+  modelInterfaceRunnerConfig,
+  resolveModelInterface,
   hasNativeModelReference,
   isNativeModelRuntimeMethod,
   modelHarnessUpstream,
 } from './model-interface-runtime.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
+import type { ModelApiFormat } from './model-configuration-contract.js'
 import {
   ModelRuntimeTrace,
   type RecordModelRuntimeDiagnostic,
@@ -15,7 +18,14 @@ export interface ModelRuntimeTransport {
   dispose(): void
 }
 
-type NativeModels = Map<string, ReturnType<typeof modelInterfaceRunnerModels>[number]>
+type NativeModelRequests = Map<string, ReturnType<ModelConfigurationStore['runtimeModel']>>
+
+function modelProtocol(value: Record<string, unknown>, inherited: ModelApiFormat): ModelApiFormat {
+  const runtime = value.runtime ?? (value.address as { runtime?: string } | undefined)?.runtime
+  if (runtime === 'claude_code') return 'anthropic-messages'
+  if (runtime === 'codex') return 'openai-responses'
+  return inherited
+}
 
 /** Materialize secrets only inside the host, immediately before an existing runtime RPC. */
 export class ModelRuntimeRequest {
@@ -43,13 +53,10 @@ export class ModelRuntimeRequest {
       const transport = await trace.run('transport-selection', () =>
         input.target ? this.remote(input) : this.local
       )
-      const snapshot = await trace.run('store', () => this.store.runtime())
-      const models: NativeModels = new Map()
-      for (const model of modelInterfaceRunnerModels(snapshot.models)) {
-        if (!models.has(model.local_model_id)) models.set(model.local_model_id, model)
-      }
+      const protocol =
+        method === 'runtime.harness_proxy.register' ? 'anthropic-messages' : 'openai-responses'
       const prepared = (await trace.run('materialize', () =>
-        this.materialize(params, models, !input.target, trace)
+        this.materialize(params, new Map(), protocol, !input.target, trace)
       )) as Record<string, unknown>
       const secrets = credentialValues(prepared)
       try {
@@ -65,24 +72,43 @@ export class ModelRuntimeRequest {
 
   private async materialize(
     value: unknown,
-    models: NativeModels,
+    models: NativeModelRequests,
+    protocol: ModelApiFormat,
     local: boolean,
     trace: ModelRuntimeTrace,
     key = ''
   ): Promise<unknown> {
     if (!value || typeof value !== 'object') return value
     if (Array.isArray(value))
-      return Promise.all(value.map(item => this.materialize(item, models, local, trace)))
+      return Promise.all(value.map(item => this.materialize(item, models, protocol, local, trace)))
     const record = value as Record<string, unknown>
     if (record.wework_model_kind === 'model-interface') {
-      const config = await this.resolveModel(record, models, local, trace)
+      const requestedProtocol =
+        protocol === 'openai-chat-completions' ||
+        record.wework_model_interface === 'openai-chat-completions'
+          ? 'openai-chat-completions'
+          : protocol
+      // The local Executor already owns the runtime-specific registration. Resolve
+      // credentials here only when this reference is sent to a different device.
+      if (local && key === 'model_config' && requestedProtocol === 'openai-chat-completions') {
+        return {
+          wework_model_kind: record.wework_model_kind,
+          wework_local_model_id: record.wework_local_model_id,
+          model_provider: record.model_provider,
+          wework_model_interface: requestedProtocol,
+          reasoning: record.reasoning,
+          service_tier: record.service_tier,
+        }
+      }
+      const config = await this.resolveModel(record, models, requestedProtocol, local, trace)
       return key === 'upstream' ? modelHarnessUpstream(config) : config
     }
+    const nextProtocol = modelProtocol(record, protocol)
     return Object.fromEntries(
       await Promise.all(
         Object.entries(record).map(async ([name, item]) => [
           name,
-          await this.materialize(item, models, local, trace, name),
+          await this.materialize(item, models, nextProtocol, local, trace, name),
         ])
       )
     )
@@ -90,15 +116,39 @@ export class ModelRuntimeRequest {
 
   private async resolveModel(
     reference: Record<string, unknown>,
-    models: NativeModels,
+    models: NativeModelRequests,
+    protocol: ModelApiFormat,
     local: boolean,
     trace: ModelRuntimeTrace
   ): Promise<Record<string, unknown>> {
     const id = reference.wework_local_model_id
-    const model = typeof id === 'string' ? models.get(id) : undefined
-    if (!model || model.provider !== reference.model_provider)
+    if (typeof id !== 'string') throw new Error('A native model ID is required')
+    const cacheKey = JSON.stringify([id, protocol])
+    let entry = models.get(cacheKey)
+    if (!entry) {
+      entry = trace.run('store', () => this.store.runtimeModel(id, protocol))
+      models.set(cacheKey, entry)
+    }
+    const resolved = await entry
+    if (
+      !resolved ||
+      modelInterfaceProviderId(resolved.primary.model.id) !== reference.model_provider
+    )
       throw new Error('The selected native model is unavailable; select it again')
-    const config = { ...model.modelConfig }
+    const alternate = resolveModelInterface(resolved.primary, protocol, resolved.connections)
+    if (
+      protocol === 'openai-chat-completions' &&
+      !alternate &&
+      (resolved.primary.model.api_format ?? resolved.primary.provider.api_format) !== protocol
+    ) {
+      throw new Error('The selected Antigravity model has no Chat Completions interface')
+    }
+    const config = modelInterfaceRunnerConfig(
+      resolved.primary,
+      resolved.vision,
+      alternate ?? undefined
+    )
+    if (protocol === 'openai-chat-completions') config.wework_model_interface = protocol
     for (const option of ['reasoning', 'service_tier'])
       if (reference[option] != null) config[option] = reference[option]
     if (local) {
