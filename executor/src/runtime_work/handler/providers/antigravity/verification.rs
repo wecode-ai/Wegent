@@ -284,18 +284,28 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authent
             assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
             handler.mark_antigravity_sign_in_required(&provider.revision(), "stale-generation");
             assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
+            let revision_before_mark = acp_providers::provider_model_revision().unwrap();
             handler.mark_antigravity_sign_in_required(&provider.revision(), &current_generation);
             assert!(!*lease.revocation().borrow());
-            let after_first_mark = provider_generation(ANTIGRAVITY_ID).unwrap().unwrap();
-            handler.mark_antigravity_sign_in_required(&provider.revision(), &after_first_mark);
             assert_eq!(
                 provider_generation(ANTIGRAVITY_ID).unwrap().as_deref(),
-                Some(after_first_mark.as_str()),
+                Some(current_generation.as_str()),
+                "marking sign-in expiration must preserve generation for concurrent sign-ins"
+            );
+            let revision_after_mark = acp_providers::provider_model_revision().unwrap();
+            assert_ne!(
+                revision_after_mark, revision_before_mark,
+                "first sign-in expiration must advance provider_model_revision"
+            );
+            handler.mark_antigravity_sign_in_required(&provider.revision(), &current_generation);
+            assert_eq!(
+                acp_providers::provider_model_revision().unwrap(),
+                revision_after_mark,
                 "repeating sign-in expiration must not rewrite an already-marked snapshot"
             );
 
             handler
-                .persist_acp_provider(&provider, &initial, Some(after_first_mark.as_str()))
+                .persist_acp_provider(&provider, &initial, Some(current_generation.as_str()))
                 .unwrap();
             assert_eq!(read_catalog(false, true).unwrap().1.len(), 2);
             let (events, mut receiver) = tokio::sync::broadcast::channel(16);
@@ -359,6 +369,152 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authent
             let retained = handler.resolve_acp_provider(ANTIGRAVITY_ID).unwrap();
             assert_eq!(retained.profile_directory, provider.profile_directory);
             assert_eq!(retained.revision(), provider.revision());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_sign_in_succeeds_after_expired_turn_marks_auth_required() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::test_env::run_with_executor_home(async {
+            let directory = tempfile::tempdir().unwrap();
+            let cli = directory.path().join("agy");
+            std::fs::write(
+                &cli,
+                r#"#!/bin/sh
+if [ "${1:-}" = "acp" ]; then
+    [ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = "1" ] || exit 41
+    [ -n "$GEMINI_HOME" ] || exit 42
+fi
+for arg in "$@"; do
+    if [ "$arg" = "--login" ]; then
+        printf '%s\n' 'https://accounts.google.com/o/oauth2/auth?state=concurrent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'
+        read -r submitted_code
+        [ "$submitted_code" = "4/concurrent-code" ] || exit 51
+        printf '%s\n' 'authorized' > "$GEMINI_HOME/token.marker"
+        exit 0
+    fi
+done
+read -r request
+printf '%s\n' '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}}'
+read -r request
+if [ -f "$GEMINI_HOME/token.marker" ]; then
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fresh","models":{"currentModelId":"fresh-model","availableModels":[{"modelId":"fresh-model","name":"Fresh Model"}]}}}'
+else
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Authentication required"}}'
+fi
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+            let handler = RuntimeWorkRpcHandler::new("mac", "unused");
+            let mut old_provider = AcpProvider::antigravity();
+            old_provider.executable = cli.to_string_lossy().into_owned();
+            old_provider.profile_directory = Some("expired-profile".into());
+            let initial = Discovery {
+                models: discovered_models(&[]),
+                ..Discovery::default()
+            };
+            handler
+                .persist_acp_provider(&old_provider, &initial, None)
+                .unwrap();
+            let old_generation = provider_generation(ANTIGRAVITY_ID).unwrap().unwrap();
+            let old_revision = old_provider.revision();
+
+            let started = handler
+                .provider_account_rpc(
+                    "runtime.runner.acp_provider.auth.start",
+                    json!({"executable": old_provider.executable}),
+                )
+                .await
+                .unwrap();
+            let flow_id = started["flowId"].as_str().unwrap().to_owned();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let status = handler
+                        .provider_account_rpc(
+                            "runtime.runner.acp_provider.auth.status",
+                            json!({"flowId": flow_id}),
+                        )
+                        .await
+                        .unwrap();
+                    if status["status"] == "awaiting_code" {
+                        break;
+                    }
+                    assert_ne!(
+                        status["status"], "failed",
+                        "unexpected login failure: {status}"
+                    );
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("sign-in flow must reach awaiting_code");
+
+            // Simulate an in-flight turn from the old session failing with Authentication required
+            // while the user is completing the new sign-in.
+            handler.mark_antigravity_sign_in_required(&old_revision, &old_generation);
+            let (during_login, models_during_login) = read_catalog(false, true).unwrap();
+            assert_eq!(during_login[0]["available"], false);
+            assert_eq!(during_login[0]["error"], "authentication_required");
+            assert!(models_during_login.is_empty());
+
+            handler
+                .provider_account_rpc(
+                    "runtime.runner.acp_provider.auth.complete",
+                    json!({"flowId": flow_id, "code": "4/concurrent-code"}),
+                )
+                .await
+                .unwrap();
+            let final_status = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let status = handler
+                        .provider_account_rpc(
+                            "runtime.runner.acp_provider.auth.status",
+                            json!({"flowId": flow_id}),
+                        )
+                        .await
+                        .unwrap();
+                    if status["status"] == "signed_in" || status["status"] == "failed" {
+                        break status;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("sign-in flow must finish after code submission");
+            assert_eq!(
+                final_status["status"], "signed_in",
+                "in-progress sign-in must not fail with configuration_changed: {final_status}"
+            );
+
+            let saved = handler.resolve_acp_provider(ANTIGRAVITY_ID).unwrap();
+            let new_profile = saved
+                .profile_directory
+                .as_deref()
+                .expect("new sign-in must persist its isolated profile directory");
+            assert_ne!(new_profile, "expired-profile");
+            assert!(
+                acp_providers::antigravity_profile_root()
+                    .join(new_profile)
+                    .join("token.marker")
+                    .is_file(),
+                "newly authorized profile directory must be kept on disk"
+            );
+            let new_generation = provider_generation(ANTIGRAVITY_ID).unwrap().unwrap();
+            assert_ne!(new_generation, old_generation);
+            let (after_login, models_after_login) = read_catalog(false, true).unwrap();
+            assert_eq!(after_login[0]["available"], true);
+            assert_eq!(models_after_login.len(), 1);
+            assert_eq!(models_after_login[0]["model_id"], "fresh-model");
+
+            // A late turn failure from the old session must not overwrite the new sign-in.
+            handler.mark_antigravity_sign_in_required(&old_revision, &old_generation);
+            let (after_late_mark, models_after_late_mark) = read_catalog(false, true).unwrap();
+            assert_eq!(after_late_mark[0]["available"], true);
+            assert_eq!(models_after_late_mark.len(), 1);
+            assert_eq!(models_after_late_mark[0]["model_id"], "fresh-model");
         });
     }
 

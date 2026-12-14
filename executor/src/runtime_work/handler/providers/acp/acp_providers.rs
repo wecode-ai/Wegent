@@ -395,17 +395,17 @@ impl RuntimeWorkRpcHandler {
             return;
         };
         let discovery = Discovery::authentication_required();
-        let (Ok(config), Ok(snapshot)) = (
-            serde_json::to_string(&provider),
-            serde_json::to_string(&discovery),
-        ) else {
+        let Ok(snapshot) = serde_json::to_string(&discovery) else {
             return;
         };
-        let generation = uuid::Uuid::new_v4().to_string();
+        // Keep `generation` unchanged because only the discovery snapshot changed, not
+        // `config`. An in-progress Antigravity sign-in that captured `expected_generation`
+        // can still persist its newly authorized profile without hitting a conflict, while
+        // any completed sign-in or config save rotates `generation` and rejects stale turns.
         if matches!(
             tx.execute(
-                "UPDATE providers SET config = ?2, snapshot = ?3, generation = ?4 WHERE id = ?1 AND generation = ?5",
-                params![ANTIGRAVITY_ID, config, snapshot, generation, expected_generation],
+                "UPDATE providers SET snapshot = ?2 WHERE id = ?1 AND generation = ?3",
+                params![ANTIGRAVITY_ID, snapshot, expected_generation],
             ),
             Ok(1)
         ) && model_index::replace(&tx, &provider, &discovery).is_ok()
@@ -627,6 +627,17 @@ pub(super) fn provider_generation(id: &str) -> Result<Option<String>, AppIpcErro
             |row| row.get(0),
         )
         .optional()
+        .map_err(store_error)
+}
+
+#[cfg(test)]
+pub(super) fn provider_model_revision() -> Result<String, AppIpcError> {
+    provider_db()?
+        .query_row(
+            "SELECT revision FROM provider_model_revision WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
         .map_err(store_error)
 }
 
