@@ -97,7 +97,7 @@ fn legacy_package_root(store: &Path, path: &Path) -> Result<PathBuf, ManagedPlug
     Ok(root)
 }
 
-fn plugin_digest(entry: &Value) -> Option<String> {
+pub(crate) fn plugin_digest(entry: &Value) -> Option<String> {
     let checksum = entry["checksum"].as_str()?;
     let digest = checksum.strip_prefix("sha256:").unwrap_or(checksum);
     (digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))

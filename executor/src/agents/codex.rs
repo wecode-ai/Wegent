@@ -36,7 +36,7 @@ use crate::{
     protocol::{ExecutionRequest, CODEX_FILES_MENTIONED_HEADER, CODEX_REQUEST_MARKER},
     runner::ExecutionOutcome,
     server::{
-        codex_model_catalog, executor_loopback_base_url,
+        codex_model_catalog,
         local_model_proxy::{self, LocalModelProxyUpstream, VisionSidecarUpstream},
     },
 };
@@ -66,7 +66,7 @@ const EXECUTOR_INTERNAL_ENV_KEYS: &[&str] = &[
     "WEWORK_CODEX_SUBSCRIPTION_ENABLED",
     "WEWORK_EXECUTOR_SIDECAR",
 ];
-const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str = "wework_computer";
+pub(super) const WEWORK_COMPUTER_USE_MCP_SERVER_NAME: &str = "wework_computer";
 const WEWORK_COMPUTER_USE_RUNTIME_FILE: &str = "runtime/computer-use-bridge.json";
 const CODEX_APPLY_PATCH_STREAMING_EVENTS_OVERRIDE: &str =
     "features.apply_patch_streaming_events=true";
@@ -82,7 +82,6 @@ const CODEX_DISABLE_MULTI_AGENT_OVERRIDE: &str = "features.multi_agent=false";
 const CODEX_DISABLE_MULTI_AGENT_V2_OVERRIDE: &str = "features.multi_agent_v2=false";
 const CODEX_ENABLE_MULTI_AGENT_V2_OVERRIDE: &str = "features.multi_agent_v2=true";
 const CODEX_DISABLE_AGENTS_OVERRIDE: &str = "agents.enabled=false";
-const DEFAULT_EXECUTOR_SERVER_PORT: u16 = 10001;
 const DEFAULT_VISION_SIDECAR_TIMEOUT_MS: u64 = 45_000;
 const DEFAULT_VISION_SIDECAR_MAX_DESCRIPTIONS: usize = 8;
 const CODEX_GLOBAL_NOTIFICATION_CAPACITY: usize = 2048;
@@ -396,7 +395,7 @@ pub(crate) use mcp_apps::CodexAppToolError;
 mod connection_mcp;
 
 #[path = "codex/mcp_config.rs"]
-mod mcp_config;
+pub(super) mod mcp_config;
 
 mod mcp_recovery;
 #[path = "codex/mcp_reload.rs"]
@@ -2429,7 +2428,17 @@ async fn start_persistent_codex_app_server(
     let mut launch_config = if private_turn.is_some() {
         request_launch_config.clone()
     } else {
-        persistent_codex_app_server_launch_config(request_launch_config)
+        let model_router = match codex_router_base_url() {
+            Ok(url) => Some(url),
+            Err(error) => {
+                log_executor_event(
+                    "Codex process model catalog unavailable",
+                    &[("error", error)],
+                );
+                None
+            }
+        };
+        persistent_codex_app_server_launch_config(request_launch_config, model_router.as_deref())
     };
     let requested_auth = if private_turn.is_some() {
         request_launch_config.auth_mode
@@ -2557,6 +2566,7 @@ async fn start_persistent_codex_app_server(
 
 fn persistent_codex_app_server_launch_config(
     request_launch_config: &CodexLaunchConfig,
+    model_router: Option<&str>,
 ) -> CodexLaunchConfig {
     let mut launch_config = CodexLaunchConfig {
         auth_mode: request_launch_config.auth_mode,
@@ -2565,9 +2575,15 @@ fn persistent_codex_app_server_launch_config(
     };
     // Account RPCs retain native auth while model discovery uses the local
     // merged catalog. Threads replace this whole table with their own profile.
-    launch_config
-        .config_overrides
-        .extend(native_provider::process_overrides());
+    if let Some(model_router) = model_router {
+        launch_config
+            .config_overrides
+            .extend(native_provider::process_overrides(model_router));
+    } else {
+        launch_config
+            .config_overrides
+            .push("features.api_key_model_discovery=false".to_owned());
+    }
     launch_config
         .config_overrides
         .push("features.goals=true".to_owned());
@@ -2586,17 +2602,6 @@ fn codex_tool_orchestration_overrides() -> Vec<String> {
         "features.code_mode_only=true".to_owned(),
         "features.code_mode_only_strict_3p_tools=true".to_owned(),
     ]
-}
-
-fn codex_router_provider_overrides() -> Vec<String> {
-    let (auth_command, auth_args) = codex_router_auth_command();
-    native_provider::api_overrides(codex_router_base_url(), auth_command, auth_args)
-}
-
-fn codex_router_base_url() -> String {
-    let local_base_url = executor_loopback_base_url()
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", executor_server_port()));
-    format!("{local_base_url}/v1/codex-router")
 }
 
 #[cfg(unix)]
@@ -5387,6 +5392,19 @@ fn cleanup_generated_files_on_error<T>(
     result
 }
 
+#[cfg(test)]
+const TEST_CODEX_ROUTER_URL: &str = "http://127.0.0.1:1/v1/codex-router";
+
+fn codex_router_base_url() -> Result<String, String> {
+    #[cfg(test)]
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Ok(TEST_CODEX_ROUTER_URL.to_owned());
+    }
+    local_model_proxy::shared_model_proxy_url()
+        .map(|origin| format!("{origin}/v1/codex-router"))
+        .map_err(|error| format!("Could not open the local model proxy: {error}"))
+}
+
 fn configure_codex_router(
     launch_config: &mut CodexLaunchConfig,
     task_id: &str,
@@ -5395,7 +5413,8 @@ fn configure_codex_router(
     vision_sidecar: Option<VisionSidecarUpstream>,
     official_websocket: bool,
     gateway_credentials: Option<local_model_proxy::GatewayCredentials>,
-) {
+) -> Result<(), String> {
+    let router_url = codex_router_base_url()?;
     let official_chatgpt = upstream.is_official_chatgpt_codex();
     log_executor_event(
         "codex local model router configuring",
@@ -5427,7 +5446,9 @@ fn configure_codex_router(
         local_token,
         official_chatgpt,
         official_websocket,
+        router_url,
     );
+    Ok(())
 }
 
 fn configure_codex_router_registration(
@@ -5435,6 +5456,7 @@ fn configure_codex_router_registration(
     local_token: String,
     official_chatgpt: bool,
     official_websocket: bool,
+    router_url: String,
 ) {
     let provider = codex_model_catalog::PROVIDER_ID;
     launch_config.local_proxy_registration = Some(Arc::new(LocalProxyRegistration(local_token)));
@@ -5449,16 +5471,21 @@ fn configure_codex_router_registration(
         launch_config
             .config_overrides
             .extend(native_provider::official_proxy_overrides(
-                format!("{}/{token}", codex_router_base_url()),
+                format!("{router_url}/{token}"),
                 official_websocket,
             ));
     } else {
         launch_config
             .config_overrides
             .push("forced_login_method=api".to_owned());
+        let (auth_command, auth_args) = codex_router_auth_command();
         launch_config
             .config_overrides
-            .extend(codex_router_provider_overrides());
+            .extend(native_provider::api_overrides(
+                router_url,
+                auth_command,
+                auth_args,
+            ));
     }
 }
 
@@ -5915,13 +5942,6 @@ fn configured_codex_provider(
         max_output_tokens: None,
         model_context_window: None,
     })
-}
-
-fn executor_server_port() -> u16 {
-    env::var("PORT")
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(DEFAULT_EXECUTOR_SERVER_PORT)
 }
 
 fn thread_config(
@@ -6425,6 +6445,17 @@ fn configure_global_mcps(
     request: &ExecutionRequest,
     thread_config: &mut Map<String, Value>,
 ) -> Result<bool, String> {
+    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
+    let (mut servers, registry_unavailable) = global_mcp_templates(request, &requested);
+    let configured_count = servers.len();
+    runtime_capabilities::configure_codex_mcp_servers(&mut servers, request, thread_config)?;
+    Ok(registry_unavailable || configured_count != servers.len())
+}
+
+pub(super) fn global_mcp_templates(
+    request: &ExecutionRequest,
+    requested: &BTreeMap<String, Value>,
+) -> (BTreeMap<String, Value>, bool) {
     let records = runtime_capabilities::load_global_mcp_records();
     let registry_unavailable = records.is_err();
     let mcps = records.unwrap_or_else(|_| {
@@ -6435,8 +6466,7 @@ fn configure_global_mcps(
         );
         BTreeMap::new()
     });
-    let requested = runtime_capabilities::collect_request_mcp_servers(request)?;
-    let mut servers = mcps
+    let servers = mcps
         .into_iter()
         // Requested definitions replace matching globals even when unavailable.
         .filter(|(name, _)| !requested.contains_key(name))
@@ -6447,9 +6477,7 @@ fn configure_global_mcps(
                 .map(|server| (name, Value::Object(server.clone())))
         })
         .collect::<BTreeMap<_, _>>();
-    let configured_count = servers.len();
-    runtime_capabilities::configure_codex_mcp_servers(&mut servers, request, thread_config)?;
-    Ok(registry_unavailable || configured_count != servers.len())
+    (servers, registry_unavailable)
 }
 
 fn cdp_browser_mcp_config_overrides(
@@ -6569,13 +6597,18 @@ fn codex_base_process_environment() -> BTreeMap<String, String> {
     environment
 }
 
-fn computer_use_mcp_config_overrides(task_id: &str) -> Vec<String> {
+pub(super) fn computer_use_server() -> Option<(PathBuf, PathBuf)> {
     let path = executor_home().join(WEWORK_COMPUTER_USE_RUNTIME_FILE);
-    if crate::computer_use_mcp::read_bridge_record(&path).is_err() {
-        return Vec::new();
-    }
+    crate::computer_use_mcp::read_bridge_record(&path).ok()?;
     let command =
         env::current_exe().unwrap_or_else(|_| executor_home().join("bin/wegent-executor"));
+    Some((command, path))
+}
+
+fn computer_use_mcp_config_overrides(task_id: &str) -> Vec<String> {
+    let Some((command, path)) = computer_use_server() else {
+        return Vec::new();
+    };
     vec![
         format!(
             "{}=false",
@@ -6758,7 +6791,7 @@ fn append_managed_mcp_config(
     }
 }
 
-fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
+pub(super) fn embedded_browser_label(request: &ExecutionRequest) -> Option<String> {
     let task_id = super::task_identity::effective_local_task_id(request);
     if task_id.is_empty() {
         return None;
@@ -6957,7 +6990,7 @@ pub(crate) async fn codex_guidance_input(request: &ExecutionRequest) -> Result<V
     Ok(input)
 }
 
-async fn ensure_codex_mcp_endpoints() -> Result<(), String> {
+pub(super) async fn ensure_codex_mcp_endpoints() -> Result<(), String> {
     if crate::browser_mcp::bridge_is_available()
         && crate::browser_mcp::http::ensure_browser_mcp_http_endpoint()
             .await
@@ -7451,7 +7484,7 @@ pub(crate) fn codex_runtime_approval_policy(request: &ExecutionRequest) -> Value
     }
 }
 
-fn codex_has_full_access(request: &ExecutionRequest) -> bool {
+pub(crate) fn codex_has_full_access(request: &ExecutionRequest) -> bool {
     codex_runtime_permission_profile(request) == CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE
 }
 

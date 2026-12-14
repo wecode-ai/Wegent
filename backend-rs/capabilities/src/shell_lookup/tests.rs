@@ -121,7 +121,7 @@ async fn many_owners_share_one_public_lookup_in_three_queries() {
             queries[0].matches("SELECT ? AS owner_id").count(),
             count as usize
         );
-        assert_eq!(queries[2].matches("SELECT ? AS name").count(), 1);
+        assert_eq!(queries[2].matches("SELECT 'CODE-GO' AS name").count(), 1);
     }
 }
 
@@ -142,7 +142,7 @@ async fn private_and_user_references_do_not_cross_owner_boundaries() {
         assert!(is_reference(sql));
         assert_reference_policy(sql);
         // Only the unresolved owner's user target is queried.
-        assert!(sql.contains("resource_members.entity_id IN (?)"));
+        assert!(sql.contains("resource_members.entity_id IN ('13')"));
         result(
             referenced("user", "13", shell(3, 99, "source")),
             vec![
@@ -207,7 +207,7 @@ async fn namespace_references_share_scope_but_match_source_names_exactly() {
             );
         }
         if is_namespace_target(sql) {
-            assert_eq!(sql.matches("SELECT ? AS name").count(), 1);
+            assert_eq!(sql.matches("SELECT 'target' AS name").count(), 1);
             let row = vec![
                 ("requested_namespace", text("target")),
                 ("namespace_id", Value::I64(20)),
@@ -216,7 +216,7 @@ async fn namespace_references_share_scope_but_match_source_names_exactly() {
         }
         if is_reference(sql) {
             assert_reference_policy(sql);
-            assert!(sql.contains("resource_members.entity_id IN (?)"));
+            assert!(sql.contains("resource_members.entity_id IN ('20')"));
             return result(
                 referenced("namespace", "20", shell(2, 99, "source")),
                 vec![

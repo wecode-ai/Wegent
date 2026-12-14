@@ -424,13 +424,17 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
     originalTitle,
     'Escape saved the discarded rename draft'
   )
+  // Cloud CI run 48948500738 recorded the rename RPC completing 18 seconds after Enter,
+  // before the work-list refresh. Allow both acknowledgments before reopening the dialog.
+  const renameSaveTimeoutMs = Math.max(DEFAULT_STEP_TIMEOUT_MS, 30_000)
   const changedTitle = `${originalTitle} keyboard check`
   await control.command('fill', renameInput, { value: changedTitle })
   await control.command('nativePress', renameInput, { key: 'Enter' })
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes(`rename-runtime-local-task-input-${taskId}`),
-    'Enter did not save and close the rename dialog'
+    'Enter did not save and close the rename dialog',
+    renameSaveTimeoutMs
   )
   await reopenRename()
   assert.equal(
@@ -443,7 +447,8 @@ async function verifyConversationRenameSpaceDoesNotDrag(control, taskRowTestId) 
   await waitForSnapshot(
     control,
     snapshot => !snapshot.testIds.includes(`rename-runtime-local-task-input-${taskId}`),
-    'Could not restore the original title'
+    'Could not restore the original title',
+    renameSaveTimeoutMs
   )
 
   for (let attempt = 0; attempt < 3; attempt += 1) {

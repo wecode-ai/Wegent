@@ -563,7 +563,10 @@ impl RuntimeWorkRpcHandler {
         observed_at_ms: i64,
         revision: Option<&[u8]>,
     ) -> bool {
-        if !self.store.public_runtime_addresses(&[Some(local_task_id)]) {
+        if !self
+            .store
+            .public_runtime_issue_status_address(local_task_id)
+        {
             return false;
         }
         let result = store.project_bound_task_status_if_current(

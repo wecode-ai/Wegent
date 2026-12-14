@@ -550,8 +550,8 @@ def test_group_owner_save_preserves_private_components(
         test_db.commit()
     ref = {"skill_id": skill.id, "namespace": "default", "is_public": False}
     with patch(
-        "app.services.adapters.bot_kinds.KnowledgeService.can_directly_access_knowledge_base",
-        return_value=False,
+        "app.services.knowledge.knowledge_access_policy.default_knowledge_base_binding_error",
+        return_value="Default knowledge bases are not directly accessible",
     ):
         result = bot_kinds_service.update_with_user(
             test_db,
@@ -656,8 +656,8 @@ def test_group_editor_must_authorize_new_knowledge_base(
 ):
     _, team, bot, _, _ = group_agent
     with patch(
-        "app.services.adapters.bot_kinds.KnowledgeService.can_directly_access_knowledge_base",
-        return_value=False,
+        "app.services.knowledge.knowledge_access_policy.default_knowledge_base_binding_error",
+        return_value="Default knowledge bases are not directly accessible",
     ) as access:
         with pytest.raises(HTTPException) as exc_info:
             bot_kinds_service.update_with_user(
@@ -676,7 +676,7 @@ def test_group_editor_must_authorize_new_knowledge_base(
     assert (
         exc_info.value.detail == "Default knowledge bases are not directly accessible"
     )
-    access.assert_called_once_with(test_db, 102, test_user.id)
+    access.assert_called_once_with(test_db, [102], test_user.id, bot.namespace)
 
 
 def test_group_editor_custom_model_is_stored_in_bot_owner_scope(

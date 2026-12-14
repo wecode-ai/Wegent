@@ -1,4 +1,5 @@
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
+import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { memo, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
@@ -209,7 +210,7 @@ function DesktopWorkbenchConversationSurface({
     selectedToolId,
     conversationTools,
     chooseConversationTool,
-    canUseNativeClaude,
+    nativeFallbackRuntimes,
     setToolMenuOpen,
     requiresConversationToolSelection,
     selectedConversationToolUnavailable,
@@ -227,7 +228,7 @@ function DesktopWorkbenchConversationSurface({
     isCreatingWorktree,
     hasMainBackground,
     activeDevice,
-    currentRuntimeUsesCodex,
+    currentRuntimeProvider,
     canEditLastUserMessage,
     composerSupportsGoal,
     showConversationDeviceBanner,
@@ -258,30 +259,30 @@ function DesktopWorkbenchConversationSurface({
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
+  const activeNewChatProvider = findRuntimeProvider(activeNewChatRuntime)
   const sequenceTask =
     currentRuntimeTask &&
     !currentRuntimeTask.projectSession &&
     !currentRuntimeTask.runtimeHandle?.origin &&
     !runtimeTaskSummary?.parent &&
-    (currentRuntimeUsesCodex ||
-      currentRuntimeTask.runtime === 'claude_code' ||
-      currentRuntimeTask.runtime === 'acp')
+    currentRuntimeProvider.conversationPolicy.messageSequence.supported
       ? currentRuntimeTask
       : null
   const messageSequenceTarget = useDesktopPaneMessageSequence({
     scope: paneSession.scopeKey,
     draftOwner: paneSession.draftStore,
     task: sequenceTask,
-    normalOnly: (currentRuntimeTask?.runtime ?? activeNewChatRuntime) === 'acp',
+    normalOnly: Boolean(
+      (currentRuntimeTask ? currentRuntimeProvider : activeNewChatProvider)?.conversationPolicy
+        .messageSequence.normalOnly
+    ),
     optimistic: runtimeTaskSummary?.optimistic === true,
     deviceId: activeDeviceId,
     devices,
     services,
     create:
       !currentRuntimeTask &&
-      (activeNewChatRuntime === 'codex' ||
-        activeNewChatRuntime === 'claude_code' ||
-        activeNewChatRuntime === 'acp')
+      Boolean(activeNewChatProvider?.conversationPolicy.messageSequence.supported)
         ? async (batch, prepare, bind, modelSnapshot) => {
             const first = batch.steps[0]
             let address: RuntimeTaskAddress | undefined
@@ -309,7 +310,11 @@ function DesktopWorkbenchConversationSurface({
         : undefined,
   })
   const showSequenceDuringApproval =
-    sequenceTask?.runtime === 'acp' &&
+    Boolean(
+      sequenceTask &&
+      resolveRuntimeProvider(sequenceTask.runtime).conversationPolicy.messageSequence
+        .showDuringApproval
+    ) &&
     Boolean(messageSequenceTarget?.queue?.snapshot.steps.length) &&
     (pendingRequestUserInput?.interactionKind === 'approval' ||
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
@@ -321,7 +326,7 @@ function DesktopWorkbenchConversationSurface({
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
       selectedToolId={selectedToolId}
-      canUseNativeClaude={canUseNativeClaude}
+      nativeFallbackRuntimes={nativeFallbackRuntimes}
       onConversationToolChange={chooseConversationTool}
       onOpenChange={setToolMenuOpen}
     />
@@ -338,7 +343,7 @@ function DesktopWorkbenchConversationSurface({
       canLaunchParallelTasks &&
       !hasTask &&
       !paneSession.goalDraftActive &&
-      activeNewChatRuntime === 'codex',
+      supportsRuntimeCapability(activeNewChatRuntime, 'supportsParallelLaunch'),
     projectChat: paneModelChat,
     submit: submitWorkbenchInput,
     setError: paneSession.setError,
@@ -499,13 +504,18 @@ function DesktopWorkbenchConversationSurface({
                 onReleaseSearchPage={paneSession.releaseSearchPage}
                 loadingMoreBefore={paneSession.transcriptLoadingMoreBefore}
                 turnNavigation={
-                  currentRuntimeTask?.runtime === 'claude_code' &&
-                  paneSession.turnNavigation.length === 0
+                  supportsRuntimeCapability(
+                    currentRuntimeTask?.runtime,
+                    'supportsLazyTurnNavigation'
+                  ) && paneSession.turnNavigation.length === 0
                     ? undefined
                     : paneSession.turnNavigation
                 }
                 onRequestTurnNavigation={
-                  currentRuntimeTask?.runtime === 'claude_code' &&
+                  supportsRuntimeCapability(
+                    currentRuntimeTask?.runtime,
+                    'supportsLazyTurnNavigation'
+                  ) &&
                   paneSession.transcriptHasMoreBefore &&
                   paneSession.turnNavigation.length === 0
                     ? paneSession.loadTurnNavigation
@@ -807,8 +817,8 @@ function DesktopWorkbenchConversationSurface({
                                     isStreaming={paneIsBusy}
                                     onPause={pauseCurrentResponse}
                                     onCompactContext={
-                                      currentRuntimeUsesCodex ||
-                                      currentRuntimeTask?.runtime === 'claude_code'
+                                      currentRuntimeProvider.conversationPolicy.compactMode !==
+                                      'unsupported'
                                         ? compactCurrentContext
                                         : undefined
                                     }
@@ -852,7 +862,7 @@ function DesktopWorkbenchConversationSurface({
                                     }
                                     onClearQueue={paneSession.clearQueuedMessages}
                                     onSendQueuedAsGuidance={
-                                      currentRuntimeUsesCodex
+                                      currentRuntimeProvider.capabilities.supportsQueuedGuidance
                                         ? paneSession.sendQueuedAsGuidance
                                         : undefined
                                     }
@@ -1035,7 +1045,8 @@ function DesktopWorkbenchConversationSurface({
                       isStreaming={paneIsBusy}
                       onPause={pauseCurrentResponse}
                       onCompactContext={
-                        activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code'
+                        activeNewChatProvider &&
+                        activeNewChatProvider.conversationPolicy.compactMode !== 'unsupported'
                           ? compactCurrentContext
                           : undefined
                       }
@@ -1071,7 +1082,7 @@ function DesktopWorkbenchConversationSurface({
                       onResumeQueueWithInput={paneSession.resumeQueuedMessagesWithInput}
                       onClearQueue={paneSession.clearQueuedMessages}
                       onSendQueuedAsGuidance={
-                        activeNewChatRuntime === 'codex'
+                        supportsRuntimeCapability(activeNewChatRuntime, 'supportsQueuedGuidance')
                           ? paneSession.sendQueuedAsGuidance
                           : undefined
                       }

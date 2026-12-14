@@ -11,6 +11,7 @@ import {
   verifyIndependentPluginMutations,
 } from './plugin-write-coordination.mjs'
 import { pluginApi, until } from './plugin-regression-fixture.mjs'
+import { verifyPluginAuthSourceRecovery } from './plugin-auth-source-recovery.mjs'
 import {
   assertBackgroundPluginAuthPaused,
   describePluginAuthRecovery,
@@ -26,6 +27,7 @@ export async function verifyPluginAuthCoordination({
   control,
   slug,
   homePath,
+  executorHome,
   installedId,
   expectedDeviceId,
   expectedDeviceBinding,
@@ -34,6 +36,8 @@ export async function verifyPluginAuthCoordination({
   reconcileMarker,
   resultDir,
   timeoutMs,
+  secret,
+  invokeCloud,
 }) {
   const evidence = []
   const auth = async (action, sessionId) =>
@@ -284,11 +288,6 @@ export async function verifyPluginAuthCoordination({
   await writeFile(gate, 'hold synthetic export')
   try {
     const session = await auth('start')
-    await until(
-      () => auth('poll', session.sessionId),
-      value => value.status === 'ok',
-      'Login did not create the enrollment intent'
-    )
     await signalAutomaticRetry()
     await until(
       () =>
@@ -298,6 +297,11 @@ export async function verifyPluginAuthCoordination({
         }),
       Boolean,
       'The real adapter did not reach its credential export fence'
+    )
+    assert.equal(
+      (await auth('poll', session.sessionId)).status,
+      'verifying',
+      'Usable local credentials must not report cloud login success before registration'
     )
     const before = await readFile(reconcileMarker, 'utf8')
     await logout()
@@ -315,6 +319,20 @@ export async function verifyPluginAuthCoordination({
     await rm(gate, { force: true })
   }
   await login()
+  await verifyPluginAuthSourceRecovery({
+    cloud,
+    control,
+    slug,
+    homePath,
+    executorHome,
+    installedId,
+    sourceAuth: join(homePath, 'account-auth-synthetic.json'),
+    resultDir,
+    secret,
+    invokeCloud,
+    connectionFor,
+    signalAutomaticRetry,
+  })
   await logout()
   await writeFile(
     join(resultDir, 'plugin-auth-coordination.json'),

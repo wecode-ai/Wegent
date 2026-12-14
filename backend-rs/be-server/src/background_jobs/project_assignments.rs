@@ -564,7 +564,7 @@ pub(crate) async fn record_manual_human(
     Ok(assignment)
 }
 
-pub(super) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
+pub(crate) fn history(metadata: &mut Value, user: i64, kind: &str, id: &str, name: &str) {
     let mut history = metadata["assignment_history"]
         .as_array()
         .cloned()

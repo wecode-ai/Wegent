@@ -3,6 +3,7 @@ import {
   requiresCloudModelCatalog,
   resolveRunnerSelection,
 } from '@wegent/collaboration'
+import { isKnownRuntimeProviderId } from '@/providers'
 import { requestRunnerSelection } from '@/lib/runner-selection'
 import {
   mapAutomationExecutionCatalog,
@@ -983,7 +984,7 @@ function toLocalAgentCreateInput(
   if (typeof input.name !== 'string' || !input.name.trim()) {
     throw new Error('Local Agent name is required')
   }
-  if (input.runtime !== 'codex' && input.runtime !== 'claude_code' && input.runtime !== 'acp') {
+  if (!isKnownRuntimeProviderId(input.runtime)) {
     throw new Error('Local Agent runtime is invalid')
   }
   return {

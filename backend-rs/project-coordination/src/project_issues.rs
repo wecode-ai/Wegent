@@ -146,6 +146,23 @@ fn initial_metadata(
     metadata
 }
 
+/// Apply the project schema defaults before creating a new Issue snapshot.
+/// Explicit instances also need node defaults, even in the absence of stage mode.
+pub fn instantiate_workflow(definition: &Value) -> Value {
+    let input = brz_json::OpaqueJson::from(definition.clone());
+    let defaults =
+        crate::cloud_projects::workflow_definition::workflow_definition_value(Some(&input));
+    let mut normalized = json!(defaults);
+    if definition.get("stage_mode").is_none()
+        && normalized["nodes"]
+            .as_array()
+            .is_some_and(|nodes| !nodes.is_empty())
+    {
+        normalized["stage_mode"] = json!("dag");
+    }
+    instantiate(&normalized)
+}
+
 fn instantiate(definition: &Value) -> Value {
     let mut nodes = if definition["stage_mode"] == "dag" {
         definition["nodes"].as_array().cloned().unwrap_or_default()

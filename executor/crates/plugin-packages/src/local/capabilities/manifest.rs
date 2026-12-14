@@ -19,7 +19,17 @@ struct ManifestSnapshot {
     indexed: Arc<ManagedCapabilitySnapshot>,
 }
 
+#[derive(Eq, Hash, PartialEq)]
+enum PluginLocation {
+    Digest(String),
+    Store(PathBuf),
+    Runtime(PathBuf),
+    Author(String),
+}
+
 pub struct ManagedCapabilitySnapshot {
+    capabilities: PathBuf,
+    locations: OnceLock<HashMap<PluginLocation, Vec<String>>>,
     manifest: Arc<Value>,
     installed: HashMap<u64, Option<String>>,
 }
@@ -39,7 +49,80 @@ impl ManagedCapabilitySnapshot {
         Ok(self.manifest["plugins"].get(key))
     }
 
-    fn new(manifest: Value) -> Self {
+    /// Narrow the search only. The caller must still verify the live package,
+    /// registered runtime, author ownership, and uniqueness of the installation.
+    pub fn plugin_candidates(
+        &self,
+        root: &Path,
+        codex_plugins: &Path,
+        name: Option<&str>,
+    ) -> impl Iterator<Item = &Value> {
+        let locations = self.locations.get_or_init(|| self.index_locations());
+        let relative = |base: &Path| {
+            let canonical = base.canonicalize().ok()?;
+            root.strip_prefix(canonical).ok().map(Path::to_owned)
+        };
+        let store = relative(&self.capabilities);
+        let keys = [
+            root.file_name()
+                .and_then(|s| s.to_str())
+                .map(|s| PluginLocation::Digest(s.to_owned())),
+            store.map(PluginLocation::Store),
+            relative(codex_plugins).map(PluginLocation::Runtime),
+            name.and_then(author_source::personal_manifest_slug)
+                .map(PluginLocation::Author),
+        ];
+        let mut seen = BTreeSet::new();
+        keys.into_iter()
+            .flatten()
+            .filter_map(|key| locations.get(&key))
+            .flatten()
+            .filter(move |key| seen.insert(key.as_str()))
+            .map(|key| &self.manifest["plugins"][key])
+    }
+
+    fn index_locations(&self) -> HashMap<PluginLocation, Vec<String>> {
+        let mut locations = HashMap::<PluginLocation, Vec<String>>::new();
+        if let Some(plugins) = self.manifest["plugins"].as_object() {
+            for (key, plugin) in plugins {
+                let mut add = |route| locations.entry(route).or_default().push(key.clone());
+                // A legacy store path takes precedence over the checksum, even after relocation.
+                let recorded = plugin["store_path"]
+                    .as_str()
+                    .map(|path| self.capabilities.join(path));
+                let legacy = recorded
+                    .as_ref()
+                    .and_then(|path| path.strip_prefix(&self.capabilities).ok())
+                    .filter(|path| {
+                        path.starts_with("store/plugins") && *path != Path::new("store/plugins")
+                    });
+                if let Some(relative) = legacy {
+                    add(PluginLocation::Store(relative.to_owned()));
+                } else if let Some(digest) = crate::local::plugin_catalog::plugin_digest(plugin) {
+                    add(PluginLocation::Digest(digest));
+                }
+                if plugin["runtime"]["codex_link"].is_string() {
+                    if let (Some(market), Some(name), Some(version)) = (
+                        plugin["marketplace"].as_str(),
+                        plugin["name"].as_str(),
+                        plugin["version"].as_str(),
+                    ) {
+                        add(PluginLocation::Runtime(
+                            Path::new("cache").join(market).join(name).join(version),
+                        ));
+                    }
+                }
+                if plugin["materialization"] == "author_source" {
+                    if let Some(name) = plugin["name"].as_str() {
+                        add(PluginLocation::Author(name.to_owned()));
+                    }
+                }
+            }
+        }
+        locations
+    }
+
+    fn new(manifest: Value, capabilities: &Path) -> Self {
         let mut installed = HashMap::new();
         if let Some(plugins) = manifest["plugins"].as_object() {
             for (key, plugin) in plugins {
@@ -53,6 +136,8 @@ impl ManagedCapabilitySnapshot {
         }
         Self {
             manifest: Arc::new(manifest),
+            capabilities: capabilities.to_owned(),
+            locations: OnceLock::new(),
             installed,
         }
     }
@@ -65,10 +150,8 @@ impl ManifestSnapshotCache {
         migrate: bool,
     ) -> Result<Arc<ManagedCapabilitySnapshot>, CapabilitySyncError> {
         // Only a missing current manifest needs the legacy migration lock.
-        let mut cached = self.0.lock().unwrap_or_else(|error| error.into_inner());
         let mut file = match open_snapshot(path) {
             Err(error) if migrate && error.kind() == io::ErrorKind::NotFound => {
-                *cached = None;
                 manifest_migration::initialize(path)?;
                 open_snapshot(path)?
             }
@@ -76,14 +159,14 @@ impl ManifestSnapshotCache {
         };
         let observed_at = SystemTime::now();
         let stamp = FileStamp::read(&file)?;
-        if let Some(snapshot) = cached.as_ref() {
+        if let Some(snapshot) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             if snapshot.path == path && stamp.as_ref() == Some(&snapshot.stamp) {
                 return Ok(Arc::clone(&snapshot.indexed));
             }
         }
 
-        *cached = None;
-        let indexed = read_snapshot(&mut file)?;
+        // Slow disk access and cold index construction must not hold the shared cache lock.
+        let indexed = read_snapshot(&mut file, path)?;
         if stamp != FileStamp::read(&file)? {
             return Err(snapshot_changed().into());
         }
@@ -92,11 +175,19 @@ impl ManifestSnapshotCache {
                 return Err(snapshot_changed().into());
             }
             if stamp.cacheable_at(observed_at) {
-                *cached = Some(ManifestSnapshot {
+                let mut cached = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(current) = cached.as_ref() {
+                    if current.path == path && current.stamp == stamp {
+                        return Ok(Arc::clone(&current.indexed));
+                    }
+                }
+                let previous = cached.replace(ManifestSnapshot {
                     path: path.to_owned(),
                     stamp,
                     indexed: Arc::clone(&indexed),
                 });
+                drop(cached);
+                drop(previous);
             }
         }
         Ok(indexed)
@@ -176,6 +267,7 @@ fn independent_file(_file: &fs::File, metadata: &fs::Metadata) -> io::Result<boo
 
 fn read_snapshot(
     file: &mut fs::File,
+    path: &Path,
 ) -> Result<Arc<ManagedCapabilitySnapshot>, CapabilitySyncError> {
     let mut bytes = Vec::new();
     file.take(MAX_SNAPSHOT_BYTES + 1).read_to_end(&mut bytes)?;
@@ -185,7 +277,10 @@ fn read_snapshot(
         ));
     }
     let manifest = serde_json::from_slice(&bytes)?;
-    Ok(Arc::new(ManagedCapabilitySnapshot::new(manifest)))
+    Ok(Arc::new(ManagedCapabilitySnapshot::new(
+        manifest,
+        path.parent().ok_or_else(invalid_snapshot)?,
+    )))
 }
 
 fn manifest_snapshot_cache() -> &'static ManifestSnapshotCache {
@@ -265,6 +360,43 @@ pub(super) fn write_plugin_manifest_atomic(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cold_and_shared_snapshots_only_route_the_requested_package() {
+        let home = tempfile::tempdir().unwrap();
+        let base = home.path().canonicalize().unwrap();
+        let path = base.join("manifest.json");
+        let digest = "b".repeat(64);
+        let mut plugins = json!({"mail":{"installed_plugin_id":42,"checksum":digest}});
+        for n in 0..256 {
+            plugins[format!("other-{n}")] = json!({
+                "installed_plugin_id":100+n,"checksum":digest,
+                "store_path":format!("store/plugins/other-{n}"),
+            });
+        }
+        write_plugin_manifest_atomic(&path, &json!({"plugins":plugins})).unwrap();
+        let cache = ManifestSnapshotCache::default();
+        let snapshot = cache.load(&path, false).unwrap();
+        let shared = base.join("shared").join(&digest);
+        let candidates = |snapshot: &ManagedCapabilitySnapshot, root: &Path| {
+            snapshot
+                .plugin_candidates(root, &base.join("codex/plugins"), None)
+                .map(|entry| entry["installed_plugin_id"].as_u64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert!(snapshot.installed_plugin(42).unwrap().is_some());
+        assert!(snapshot.locations.get().is_none());
+        assert_eq!(candidates(&snapshot, &shared), vec![42]);
+        assert_eq!(
+            candidates(&snapshot, &base.join("store/plugins/other-7")),
+            vec![107]
+        );
+        let next = json!({"plugins":{"replacement":{"installed_plugin_id":43,"checksum":digest}}});
+        write_plugin_manifest_atomic(&path, &next).unwrap();
+        let replacement = cache.load(&path, false).unwrap();
+        assert_eq!(candidates(&replacement, &shared), vec![43]);
+        assert_eq!(candidates(&snapshot, &shared), vec![42]);
+    }
 
     #[test]
     fn snapshot_readers_share_an_unchanged_file_and_read_replacements_immediately() {

@@ -15,6 +15,8 @@ from app.services.loop_items.external_provider import external_loop_item_provide
 from app.services.loop_items.service import loop_item_service
 from tests.services.test_loop_item_assignment import _make_project
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def add_items(
     db: Session,

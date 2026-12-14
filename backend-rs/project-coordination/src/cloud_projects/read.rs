@@ -8,7 +8,7 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use serde_json::json;
 
 use super::{
-    ProjectListRow, WorkspaceContext, collaboration_access, members,
+    AccessSession, ProjectListRow, WorkspaceContext, collaboration_access, members,
     project_access_point_statement, project_permission_statement,
 };
 use crate::ProjectState;
@@ -139,6 +139,7 @@ pub async fn project_access_details<M: Mysql>(
     mysql: &M,
     project_id: i64,
     user_id: i32,
+    session: AccessSession,
 ) -> Result<Option<ProjectAccessRow>, brz_mysql::MysqlError> {
     // The source inlines the user and project ids into the statement, so it
     // carries no bind parameters.
@@ -152,7 +153,8 @@ pub async fn project_access_details<M: Mysql>(
     let workspace_id: Option<i64> = row.get("anon_1")?;
     let project = ProjectListRow::from_mysql_row(row)?;
     // `check` resolves permission provenance after the role query.
-    members::record_project_sources(mysql, project_id, user_id, workspace_id, user_id).await?;
+    members::record_project_sources(mysql, project_id, user_id, workspace_id, user_id, session)
+        .await?;
     Ok(Some(ProjectAccessRow { project, priority }))
 }
 
@@ -162,9 +164,11 @@ pub async fn project_access<M: Mysql>(
     project_id: i64,
     user_id: i32,
 ) -> Result<Option<(ProjectListRow, i64)>, brz_mysql::MysqlError> {
-    Ok(project_access_details(mysql, project_id, user_id)
-        .await?
-        .map(|access| (access.project, access.priority)))
+    Ok(
+        project_access_details(mysql, project_id, user_id, AccessSession::Request)
+            .await?
+            .map(|access| (access.project, access.priority)),
+    )
 }
 
 /// Resolve role priority and preserve the existing permission-source reads.
@@ -184,8 +188,15 @@ pub async fn project_access_priority<M: Mysql>(
     let Some(access) = access else {
         return Ok(None);
     };
-    members::record_project_sources(mysql, project_id, user_id, access.workspace_id, user_id)
-        .await?;
+    members::record_project_sources(
+        mysql,
+        project_id,
+        user_id,
+        access.workspace_id,
+        user_id,
+        AccessSession::Request,
+    )
+    .await?;
     Ok(Some(access.priority))
 }
 

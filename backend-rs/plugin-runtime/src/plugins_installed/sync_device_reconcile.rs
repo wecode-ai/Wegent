@@ -18,7 +18,7 @@ use crate::plugins_installed::desired_capabilities::{BuildError, build_desired_p
 use crate::plugins_installed::online_route::supports_plugin_delta;
 use crate::plugins_installed::plugin_sync_protocol::{
     BoundPluginSnapshot, WRITE_BUDGET, load_versioned_plugins_payload, lock_plugin_sync_state,
-    retry_plugin_receipt, touch_desired_state, write_sync_state_document,
+    retry_plugin_receipt, retry_reconciliation_receipt, touch_desired_state,
 };
 use crate::plugins_installed::record_sync_result::SyncItem;
 use crate::plugins_installed::write_coordination;
@@ -257,11 +257,10 @@ async fn record_reconciliation_result(
     payload: Value,
     result: SyncResult,
 ) -> Result<(Option<Value>, SyncResult), FastApiError> {
-    let deadline = tokio::time::Instant::now() + WRITE_BUDGET;
     let state = state.clone();
     let binding = binding.clone();
     write_coordination::complete_plugin_write(async move {
-        let latest = retry_plugin_receipt(deadline, || {
+        let latest = retry_reconciliation_receipt(|| {
             persist_reconciliation_result(&state, user_id, &binding, &payload, &result)
         })
         .await?;
@@ -270,7 +269,7 @@ async fn record_reconciliation_result(
     .await
     .map_err(|error| {
         tracing::error!(%error, user_id, "reconcile result recording failed");
-        if write_coordination::is_plugin_write_error(&error) {
+        if write_coordination::is_lease_http_error(&error) {
             return write_coordination::http_error(error);
         }
         FastApiError::unhandled()
@@ -309,6 +308,7 @@ async fn persist_reconciliation_result(
                 .await
                 {
                     Ok(latest) => latest,
+                    Err(BuildError::Mysql(error)) => return Err(error),
                     Err(error) => {
                         log_build_error(user_id, &error);
                         return Err(write_coordination::coordination_error(
@@ -324,25 +324,18 @@ async fn persist_reconciliation_result(
                 if outdated {
                     return Ok(Some(latest));
                 }
-                lease
-                    .commit_plugin_revisions(&mut *session, revisions)
-                    .await?;
-                write_sync_state_document(
-                    &mut session,
-                    sync_state.id,
-                    user_id,
-                    &crate::json_compat::python_json_value(&sync_state.json),
-                    true,
-                )
-                .await?;
                 record_device_sync_result_for_installs(
                     &mut session,
                     user_id,
                     result,
                     Some(&lease),
                     lease.installation_ids(),
+                    Some(&sync_state),
                 )
                 .await?;
+                lease
+                    .commit_plugin_revisions(&mut *session, revisions)
+                    .await?;
                 Ok(None)
             },
         )
@@ -370,7 +363,7 @@ async fn desired_plugins(
     .await
     .map_err(|error| {
         tracing::error!(%error, user_id, "reconcile catalog refresh failed");
-        if write_coordination::is_plugin_write_error(&error) {
+        if write_coordination::is_lease_http_error(&error) {
             return write_coordination::http_error(error);
         }
         FastApiError::unhandled()

@@ -1,7 +1,7 @@
 import JSZip from 'jszip'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import type { RuntimeLocalPluginApi as LocalCodexPluginApi } from '@/providers'
 import { ApiError, type HttpClient } from '@/api/http'
 import { createPluginApi } from '@/api/plugins'
 import type { PluginMarketplaceItem } from '@/types/api'
@@ -666,7 +666,7 @@ test.each([
           if (duringAuthorization) await authorization.promise
           if (authFails) throw new Error('Authorization cancelled')
         },
-        ensureLocalConnectorsAfterInstall: async () => {},
+        ensureLocalConnectorsAfterInstall: async () => true,
         rollbackInstalledPluginAfterAuthFailure: rollbackAfterAuthFailure,
         reconciliationBlocksActions: false,
         syncPersonalPluginInBackground: schedule,

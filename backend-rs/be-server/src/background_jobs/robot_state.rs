@@ -45,6 +45,44 @@ pub(crate) async fn cancel(
         .await?)
 }
 
+use std::sync::Arc;
+use wegent_project_coordination::loop_item_executions::{
+    CancellationPublication, ExecutionCancellations,
+};
+
+pub(crate) struct ProjectCancellations(pub(crate) Arc<AppState>);
+
+#[async_trait::async_trait]
+impl ExecutionCancellations for ProjectCancellations {
+    async fn terminal_on(
+        &self,
+        tx: &mut brz_mysql::MysqlTransactionService,
+        row: &Execution,
+        note: &str,
+    ) -> brz_mysql::MysqlResult<CancellationPublication> {
+        let app = Arc::clone(&self.0);
+        let at = row
+            .completed_at
+            .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
+                reason: "Cancelled execution missing completion time".into(),
+            })?;
+        let messages =
+            projection::terminal_on(tx, &app, row, "cancelled", note, note, at, true).await?;
+        Ok(Box::pin(async move {
+            projection::publish(&app, messages).await.map_err(|error| {
+                tracing::error!(%error, "execution cancellation publication failed");
+                brz_mysql::MysqlError::InvalidQuery {
+                    reason: "Execution cancellation publication failed".into(),
+                }
+            })
+        }))
+    }
+
+    async fn publish_runtime(&self, rows: &[Execution]) {
+        super::wake::cancels(&self.0, rows).await;
+    }
+}
+
 /// Preserve a queued execution when its immutable calendar cannot classify today.
 pub(crate) async fn defer_workday(state: &AppState, row: &Execution, error: &str) -> Result<()> {
     if row.error_message == error {

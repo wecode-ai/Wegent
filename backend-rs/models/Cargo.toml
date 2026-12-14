@@ -13,6 +13,7 @@ wegent-http-compat = { workspace = true }
 wegent-identity = { workspace = true }
 wegent-access = { workspace = true }
 wegent-resource-store = { workspace = true }
+wegent-backend-users = { workspace = true }
 anyhow = { workspace = true }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }

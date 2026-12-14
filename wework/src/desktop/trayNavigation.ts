@@ -19,6 +19,7 @@ let latestUsageTitle: string | null = null
 let latestUsageTooltip: string | null = null
 let latestNotificationUnreadCount = 0
 let lastRequestedState: ReturnType<typeof getTrayMenuState> | null = null
+let trayStateInFlight = false
 
 function getTrayLanguage(language?: string): string {
   return language?.toLowerCase().startsWith('en') ? 'en' : 'zh-CN'
@@ -54,6 +55,13 @@ export function syncTrayMenuState(
   const state = getTrayMenuState(language)
   if (dequal(lastRequestedState, state)) return
   lastRequestedState = state
+  flushTrayMenuState()
+}
+
+function flushTrayMenuState() {
+  if (trayStateInFlight || !lastRequestedState) return
+  const state = lastRequestedState
+  trayStateInFlight = true
   const trace = (phase: 'requested' | 'applied') => {
     if (import.meta.env.VITE_WEWORK_E2E === 'true') {
       console.info(
@@ -71,10 +79,17 @@ export function syncTrayMenuState(
   void invokeDesktopHost('tray.setState', {
     state,
   })
-    .then(() => trace('applied'))
+    .then(() => {
+      trace('applied')
+      if (dequal(lastRequestedState, state)) lastRequestedState = state
+    })
     .catch(error => {
       if (lastRequestedState === state) lastRequestedState = null
       console.error('[Wework] Failed to sync tray menu state', error)
+    })
+    .finally(() => {
+      trayStateInFlight = false
+      if (lastRequestedState !== state) flushTrayMenuState()
     })
 }
 

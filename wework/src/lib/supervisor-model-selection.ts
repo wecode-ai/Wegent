@@ -3,6 +3,7 @@ import {
   findLocalModelConfigByModelName,
   LOCAL_MODEL_NAME_PREFIX,
 } from '@/features/model-settings/localModelSettings'
+import { getRuntimeProviderForModel } from '@/providers'
 import type { ModelSelectionConfig, UnifiedModel } from '@/types/api'
 
 export function supportsSupervisorModelApi(format: unknown): boolean {
@@ -43,11 +44,5 @@ export function isSelectableSupervisorModel(model: UnifiedModel): boolean {
       model.resourceUserId >= 0
     )
   }
-  if (model.runtime?.family === 'acp' || model.runtime?.family === 'claude_code') return false
-  const kind = model.config?.weworkModelKind
-  return (
-    kind === 'codex-official' ||
-    kind === 'codex-provider' ||
-    (kind === 'model-interface' && supportsSupervisorModelApi(model.config?.upstreamApiFormat))
-  )
+  return Boolean(getRuntimeProviderForModel(model)?.modelPolicy.supportsSupervisorModel(model))
 }

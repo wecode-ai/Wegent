@@ -305,9 +305,8 @@ where
     let Some(lease) = lease else {
         return Err(coordination_error("plugin_write_busy"));
     };
-    let outcome = tokio::time::timeout_at(
-        lease.deadline,
-        mysql.with_transaction(async |tx| {
+    let outcome = lease
+        .within_budget(mysql.with_transaction(async |tx| {
             let revisions = lease.read_plugin_revisions(tx).await?;
             let current = list_installed_kinds(tx, user_id, Some(&selected)).await?;
             let mut response = apply_auto_update_batch(tx, &catalog, &current, user_id).await?;
@@ -318,10 +317,9 @@ where
             lease.commit_plugin_revisions(tx, revisions).await?;
             response.remaining_count = total.saturating_sub(response.updated.len());
             Ok(response)
-        }),
-    )
-    .await
-    .unwrap_or_else(|_| Err(coordination_error("plugin_write_lease_lost")));
+        }))
+        .await
+        .unwrap_or_else(|_| Err(coordination_error("plugin_write_lease_lost")));
     if matches!(
         &outcome,
         Ok(_) | Err(brz_mysql::MysqlError::InvalidQuery { .. })
@@ -787,6 +785,51 @@ pub(super) fn apply_manifest_account_auth(components: &mut Value, manifest: &Val
         }
     }
     changed
+}
+
+/// `_component_states`: `{prefix:name: true}` over the scan report's component
+/// lists.
+pub(super) fn component_states(components: &Value) -> Value {
+    let mut states = serde_json::Map::new();
+    for (key, prefix) in [
+        ("skills", "skill"),
+        ("commands", "command"),
+        ("agents", "agent"),
+        ("hooks", "hook"),
+        ("mcps", "mcp"),
+        ("lsps", "lsp"),
+        ("monitors", "monitor"),
+        ("bins", "bin"),
+    ] {
+        let Some(items) = components.get(key).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in items {
+            if let Some(name) = item.get("name").and_then(Value::as_str)
+                && !name.is_empty()
+            {
+                states.insert(format!("{prefix}:{name}"), Value::Bool(true));
+            }
+        }
+    }
+    Value::Object(states)
+}
+
+/// `plugin_release_components.components_with_manifest_account_auth`.
+///
+/// Historical scan reports omitted accountAuth. The immutable target manifest
+/// is authoritative, including when a release removes an auth declaration.
+pub(super) fn components_with_manifest_account_auth(
+    scan_report: &Value,
+    manifest: &Value,
+) -> Value {
+    let mut components = scan_report
+        .get("components")
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+    apply_manifest_account_auth(&mut components, manifest);
+    components
 }
 
 /// Build the advanced release document while preserving its runtime preferences.

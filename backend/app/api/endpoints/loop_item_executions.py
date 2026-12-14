@@ -90,6 +90,7 @@ from app.services.workspaces.storage import workspace_id_for_project
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
 def _require_project_agent(
@@ -324,7 +325,8 @@ def select_execution_runtime(
     return _execution_view(db, selected, viewer_user_id=current_user.id)
 
 
-@router.get(
+# @router.get('/{project_id}/executions')  # Public route handled by Rust.
+@reference_router.get(
     "/{project_id}/executions",
     response_model=LoopItemExecutionListResponse,
 )

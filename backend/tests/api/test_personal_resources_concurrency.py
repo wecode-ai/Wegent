@@ -51,6 +51,7 @@ def resource_app(test_db: Session, test_user: User) -> ResourceApp:
     app = FastAPI()
     app.include_router(workspaces.resources_router, prefix="/api/v1/resources")
     app.include_router(cloud_projects.router, prefix="/api/v1/cloud-projects")
+    app.include_router(cloud_projects.reference_router, prefix="/api/v1/cloud-projects")
 
     session_closed = threading.Event()
 

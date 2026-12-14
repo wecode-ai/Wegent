@@ -309,8 +309,15 @@ pub(crate) async fn get_issue(
     project: &ProjectRow,
     number: i64,
 ) -> Result<PageIssue, FastApiError> {
-    crate::loop_item_pages::get_issue(&state.attachment_http, &state.auth.jwt_key, project, number)
-        .await
+    crate::loop_item_pages::get_issue(
+        &state
+            .attachment_http
+            .with_context(&brz_http_server::Context::current()),
+        &state.auth.jwt_key,
+        project,
+        number,
+    )
+    .await
 }
 
 /// `issue_assignment_service.response_values(db, row)`.

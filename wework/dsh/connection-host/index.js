@@ -10,6 +10,7 @@ import {
   temporaryProviderPrefix,
 } from './scoped-packages.js'
 import { installedProviders } from './installed-providers.js'
+import { createInstalledPluginActivator } from './activate-installed-plugin.js'
 import { createAccountPackages } from './account-packages.js'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
@@ -192,6 +193,14 @@ export async function apply(ctx) {
         { signal }
       ),
   })
+  const activateInstalledPlugin = createInstalledPluginActivator({
+    ctx,
+    profileRoot: ctx.profileContext?.dir,
+    registry,
+    parseConnections,
+    publishHost,
+    createError: (code, message) => new ConnectionError(code, message),
+  })
   async function collect(providerId, input, signal) {
     if (!registry.entries.has(providerId)) {
       if (!account.has(providerId)) await refreshAccount(true)
@@ -205,6 +214,17 @@ export async function apply(ctx) {
       'weworkConnections',
       Object.freeze({ register: registry.register.bind(registry) })
     )
+    const runtimeRegistration =
+      typeof ctx.inject === 'function'
+        ? ctx.inject(['weworkPluginRuntime'], innerCtx => {
+            innerCtx.weworkPluginRuntime.register(innerCtx, {
+              id: name,
+              methods: {
+                activateInstalledPlugin: input => activateInstalledPlugin(input?.packageName),
+              },
+            })
+          })
+        : null
     const unregister = ctx.webServer.register({
       kind: 'exact',
       path: BASE_PATH,
@@ -506,6 +526,7 @@ export async function apply(ctx) {
     return () => {
       packagesForDesktop(undefined)
       stopped = true
+      void Promise.resolve(runtimeRegistration?.dispose?.()).catch(() => {})
       runtime.dispose()
       unregister()
       void remoteTemporary.dispose()

@@ -59,6 +59,16 @@ pub fn project_access_point_statement(user_id: i32, project_id: i64) -> String {
     )
 }
 
+/// Provider writes only need the board project, workspace and effective role.
+pub fn provider_access_statement(user_id: i32, project_id: i64) -> String {
+    permission_statement(
+        user_id,
+        project_id,
+        "loop_items.id AS loop_items_id, loop_items.public_id AS loop_items_public_id,  loop_items.project_key AS loop_items_project_key, loop_items.name AS loop_items_name,  loop_items.description AS loop_items_description, loop_items.created_by_user_id AS loop_items_created_by_user_id,  loop_items.status AS loop_items_status, loop_items.version AS loop_items_version,  loop_items.created_at AS loop_items_created_at, loop_items.updated_at AS loop_items_updated_at,  loop_items.metadata AS loop_items_metadata",
+        "access.workspace_id AS workspace_id, access.priority AS priority, access.loop_items_id, access.loop_items_public_id, access.loop_items_project_key, access.loop_items_name, access.loop_items_description, access.loop_items_created_by_user_id, access.loop_items_status, access.loop_items_version, access.loop_items_created_at, access.loop_items_updated_at, access.loop_items_metadata",
+    )
+}
+
 pub fn project_permission_statement(user_id: i32, project_id: i64) -> String {
     permission_statement(
         user_id,

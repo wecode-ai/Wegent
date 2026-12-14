@@ -52,11 +52,16 @@ struct LockOwnerRow {
 /// (`app/services/device/identity.py::RECORD_ROUTE_PREFIX`).
 const RECORD_ROUTE_PREFIX: &str = "app-record-";
 
-/// Active devices in the owner's default namespace.
+/// The three fields consumed by DeviceKindRow. Callers may append predicates.
 pub const KINDS_DEVICE_QUERY: &str = "SELECT kinds.id AS kinds_id, \
      kinds.name AS kinds_name, kinds.json AS kinds_json FROM kinds \
      WHERE kinds.user_id = ? AND kinds.kind = 'Device' \
      AND kinds.namespace = 'default' AND kinds.is_active = true";
+
+/// The same owner-scoped lookup with a literal integer owner.
+pub fn kinds_device_query(user_id: i64) -> String {
+    KINDS_DEVICE_QUERY.replacen('?', &user_id.to_string(), 1)
+}
 
 /// The device identity and Runtime configuration consumed by alias resolution.
 #[derive(Debug, Clone, FromMysqlRow)]
@@ -347,15 +352,17 @@ where
         return Ok(None);
     }
     if let Some(record_id) = record_id_from_route(submitted) {
-        // Source `query.filter_by(id=record_id).one_or_none()`; the SQLAlchemy
-        // filter appends `AND kinds.id = ?` to the base filter.
-        let sql = format!("{KINDS_DEVICE_QUERY} AND kinds.id = ?");
-        let row: Option<DeviceKindRow> = query.fetch_optional(sql, (user_id, record_id)).await?;
+        // Source `query.filter_by(id=record_id).one_or_none()`: SQLAlchemy
+        // appends `AND kinds.id = <id>` to the same `db.query(Kind)` filter,
+        // and pymysql inlines the owner id and record id in one text
+        // `COM_QUERY`, like the plain listing below.
+        let sql = format!("{} AND kinds.id = {record_id}", kinds_device_query(user_id));
+        let row: Option<DeviceKindRow> = query.fetch_optional(sql, ()).await?;
         return Ok(
             row.and_then(|d| (DeviceType::from_spec(&d.spec()) == DeviceType::App).then_some(d))
         );
     }
-    let all: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let all: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(resolve_device_alias(&all, submitted).cloned())
 }
 
@@ -385,7 +392,7 @@ pub async fn resolve_device_for_binding_on<Q: MysqlQuery>(
     if record_id_from_route(submitted).is_some() {
         return resolve_owned_device_alias_on(query, user_id, submitted).await;
     }
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(resolve_device_for_binding(&devices, submitted).cloned())
 }
 
@@ -420,7 +427,7 @@ pub async fn active_device_connection_on<Q: MysqlQuery>(
             device.is_some_and(|device| matches_device_connection(&device, route_id, instance))
         );
     }
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(devices
         .iter()
         .any(|device| matches_device_connection(device, route_id, instance)))
@@ -448,7 +455,7 @@ pub async fn owned_device_identity_ids<M>(
 where
     M: Mysql,
 {
-    let devices: Vec<DeviceKindRow> = mysql.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = mysql.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(unambiguous_device_identity_ids(&devices, device_id))
 }
 
@@ -564,7 +571,7 @@ fn runtime_device_id_with_spec(
     spec: &DeviceSpec,
     device_type: DeviceType,
 ) -> String {
-    if device_type == DeviceType::App {
+    if device_type != DeviceType::Cloud {
         return record_route_id_with_type(device, device_type);
     }
     spec.device_id
@@ -598,7 +605,7 @@ where
     Q: MysqlQuery,
 {
     let submitted = device_id.trim();
-    let devices: Vec<DeviceKindRow> = query.fetch_all(KINDS_DEVICE_QUERY, (user_id,)).await?;
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     let cloud_matches: Vec<&DeviceKindRow> = devices
         .iter()
         .filter(|device| {

@@ -116,6 +116,14 @@ fn list_and_point_filters_keep_their_recorded_contracts() {
 }
 
 #[test]
+fn point_form_shares_one_project_scoped_workspace_relation() {
+    let sql = point_sql();
+    assert_eq!(sql.matches("FROM resource_members WHERE resource_type = 'CloudProject' AND entity_type = 'workspace' AND status = 'approved' AND resource_id = 8308220868516891581 GROUP BY resource_id HAVING COUNT(DISTINCT entity_id) = 1").count(), 1);
+    assert!(sql.contains("parents.project_id = CAST(loop_items.id AS SIGNED)"));
+    assert!(sql.contains("kinds.id = parents.workspace_id"));
+}
+
+#[test]
 fn point_form_keeps_active_parent_and_grant_rules() {
     let sql = point_sql();
     assert!(sql.starts_with("SELECT access.workspace_id AS anon_1,"));

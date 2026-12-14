@@ -6,7 +6,7 @@ import {
   subscribeDshExecutorEvents,
 } from '@/api/dsh/executorTransport'
 import { createLocalAppServices } from '@/api/local/localServices'
-import { getLocalCodexOfficialModels } from '@/api/local/codexOfficialModels'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { saveLocalProxyUrl } from '@/features/model-settings/localProxySettings'
 import {
   ensureLocalExecutorAvailable,
@@ -217,7 +217,7 @@ describe('local Codex startup admission', () => {
     const requests = conversationMethods.map(method =>
       requestLocalExecutor(method, { taskId: 'task-1' })
     )
-    const catalogStartup = getLocalCodexOfficialModels()
+    const catalogStartup = resolveRuntimeProviderExtension('officialModels').getOfficialModels()
     await vi.waitFor(() =>
       expect(window.weworkElectronNetwork!.resolveProxy).toHaveBeenCalledOnce()
     )

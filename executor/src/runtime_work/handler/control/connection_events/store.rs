@@ -196,10 +196,19 @@ fn save(
                 .then(|| record["owner_key"].as_str())
                 .flatten()
         });
+    // Only armed timers can be excluded from dispatch until their deadline.
+    let expires = if section == "operations"
+        && record["status"] == "armed"
+        && record["source"]["providerId"] == timer::ID
+    {
+        subscription_deadline(record)
+    } else {
+        record["expires_at"].as_i64()
+    };
     transaction.execute("INSERT INTO records(section,id,value,task,source,status,expires,cloud,active,metadata,waiting,consuming,consumers,stop_pending,stop_attempt)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,0,?13,?14) ON CONFLICT(section,id) DO UPDATE SET
         value=excluded.value,task=excluded.task,source=excluded.source,status=excluded.status,expires=excluded.expires,cloud=excluded.cloud,active=excluded.active,metadata=excluded.metadata,waiting=excluded.waiting,consuming=excluded.consuming,stop_pending=excluded.stop_pending,stop_attempt=excluded.stop_attempt",
-        params![section,id,value,record["task_id"].as_str(),record["observation_id"].as_str(),record["status"].as_str(),record["expires_at"].as_i64(),cloud,active,metadata,waiting,consuming,record["cloud_stop_pending"] == true,record["last_stop_attempt"].as_i64().unwrap_or(0)]).map_err(storage)?;
+        params![section,id,value,record["task_id"].as_str(),record["observation_id"].as_str(),record["status"].as_str(),expires,cloud,active,metadata,waiting,consuming,record["cloud_stop_pending"] == true,record["last_stop_attempt"].as_i64().unwrap_or(0)]).map_err(storage)?;
     Ok(())
 }
 
@@ -222,7 +231,13 @@ fn load(connection: &Connection, scope: Scope<'_>) -> Result<Value, AppIpcError>
         Scope::SourceConsumers(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed'", vec![id]),
         Scope::Activation(source, id) => ("SELECT section,id,value FROM records WHERE section='observations' AND id=?1 UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND source=?1 AND status='armed' UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND id=?2 AND status IS NOT 'armed'", vec![source,id]),
         Scope::Cloud(id) => ("SELECT section,id,value FROM records WHERE section='operations' AND cloud=?1", vec![id]),
-        Scope::ActiveOperations => ("SELECT section,id,value FROM records WHERE section='operations' AND active=1 UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN (SELECT source FROM records WHERE section='operations' AND active=1)", vec![]),
+        Scope::ActiveOperations => (
+            "SELECT section,id,value FROM records WHERE section='operations' AND active=1 AND expires IS NULL
+             UNION ALL SELECT section,id,value FROM records WHERE section='operations' AND active=1 AND expires<=?1
+             UNION ALL SELECT section,id,metadata FROM records WHERE section='observations' AND id IN
+                (SELECT source FROM records WHERE section='operations' AND active=1 AND expires IS NULL)",
+            vec![&now],
+        ),
         Scope::InquiryPolling(true) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('submitting','receipting','waiting','archived','recovered') AND expires>?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires<=?1 UNION ALL SELECT section,id,value FROM records WHERE section='inquiries' AND active=1 AND expires IS NULL", vec![&now]),
         Scope::InquiryPolling(false) => ("SELECT section,id,value FROM records INDEXED BY records_status WHERE section='inquiries' AND active=1 AND status IN ('waiting','recovered')", vec![]),
         Scope::Observers => ("SELECT section,id,value FROM records WHERE section='observers' AND active=1 AND expires<=?1 ORDER BY expires LIMIT 100", vec![&now]),
@@ -270,7 +285,7 @@ pub(super) fn due_local_observations(
                    AND json_extract(value,'$.cloud_registration') IS NULL
                 UNION
                 SELECT source, task, NULL FROM records
-                 WHERE section='operations' AND active=1 AND status IN ('armed','pending')
+                 WHERE section='operations' AND active=1 AND expires IS NULL AND status IN ('armed','pending')
                    AND json_extract(value,'$.operation_id') IS NULL
                    AND json_extract(value,'$.cloud_subscription') IS NULL
                    AND json_extract(value,'$.cloud_registration') IS NULL

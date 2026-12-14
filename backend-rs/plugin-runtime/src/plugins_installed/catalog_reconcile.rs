@@ -46,13 +46,6 @@ use super::report::load_installation_scope;
 const LIST_INSTALLED_QUERY: &str = "SELECT {cols} FROM kinds WHERE kinds.user_id = ? AND \
      kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active IS true";
 
-/// `db.get(Plugin, id)` — the by-primary-key lookup the source uses for a
-/// stored catalog id.
-const PLUGIN_BY_ID_QUERY: &str = "SELECT {cols} FROM plugins WHERE plugins.id = ?";
-
-/// `db.get(PluginRelease, id)`.
-const RELEASE_BY_ID_QUERY: &str = "SELECT {cols} FROM plugin_releases WHERE plugin_releases.id = ?";
-
 /// `_can_access_plugin`'s own grant read when no grants are preloaded.
 const PLUGIN_GRANTS_QUERY: &str = "SELECT {cols} FROM resource_members WHERE \
      resource_members.resource_type IN ('Plugin', 'PLUGIN') AND resource_members.resource_id = ? \
@@ -100,9 +93,11 @@ async fn get_plugin<Q: MysqlQuery>(
             return Ok(Some((*row).clone()));
         }
     }
-    let row: Option<PluginRow> = mysql
-        .fetch_optional(PLUGIN_BY_ID_QUERY.replace("{cols}", PLUGIN_COLUMNS), (id,))
-        .await?;
+    let statement = format!(
+        "SELECT {} FROM plugins WHERE plugins.id = {id}",
+        PLUGIN_COLUMNS
+    );
+    let row: Option<PluginRow> = mysql.fetch_optional(statement, ()).await?;
     Ok(row)
 }
 
@@ -112,12 +107,11 @@ async fn get_release<Q: MysqlQuery>(
     mysql: &mut Q,
     id: i64,
 ) -> MysqlResult<Option<PluginReleaseRow>> {
-    let row: Option<PluginReleaseRow> = mysql
-        .fetch_optional(
-            RELEASE_BY_ID_QUERY.replace("{cols}", RELEASE_COLUMNS),
-            (id,),
-        )
-        .await?;
+    let statement = format!(
+        "SELECT {} FROM plugin_releases WHERE plugin_releases.id = {id}",
+        RELEASE_COLUMNS
+    );
+    let row: Option<PluginReleaseRow> = mysql.fetch_optional(statement, ()).await?;
     Ok(row)
 }
 
@@ -184,7 +178,7 @@ fn sql(template: &str, cols: &str) -> String {
 }
 
 /// `_can_access_plugin` when the caller passes no preloaded grants/context.
-async fn plugin_can_access<Q, R>(
+pub(super) async fn plugin_can_access<Q, R>(
     mysql: &mut Q,
     redis: Option<&R>,
     resolvers: &EntityResolvers<R>,
@@ -776,8 +770,8 @@ mod tests {
         assert_eq!(queries.len(), 2);
         assert!(queries.iter().all(|query| {
             query.sql.contains("FROM plugin_releases")
-                && query.sql.contains("plugin_releases.id = ?")
-                && query.first_integer == Some(38)
+                && query.sql.contains("plugin_releases.id = 38")
+                && query.args == 0
         }));
     }
 
