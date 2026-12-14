@@ -157,7 +157,11 @@ impl RuntimeWorkRpcHandler {
             )
             .await
             .map_err(|error| AppIpcError::new("codex_models_unavailable", error))?;
-        let provider = current_codex_model_provider_from_config(&config);
+        let provider = {
+            let home = crate::agents::wework_codex_home();
+            let _config_read = crate::agents::read_codex_config_file_gate(&home).await;
+            current_codex_model_provider_from_config(&config)
+        };
         let (available, error, mut models, native_default) = match self
             .request_model_discovery(&query_id, "model/list", model_list_params)
             .await
@@ -267,8 +271,10 @@ impl RuntimeWorkRpcHandler {
         }
         // Ordinary defaults retain native resolution without a model discovery request.
         // A failed probe also leaves the native config error on its original path.
-        let retired_default =
-            fs::read_to_string(crate::agents::wework_codex_home().join("config.toml"))
+        let (retired_default, inference_provider) = {
+            let home = crate::agents::wework_codex_home();
+            let _config_read = crate::agents::read_codex_config_file_gate(&home).await;
+            let retired = fs::read_to_string(home.join("config.toml"))
                 .ok()
                 .and_then(|content| content.parse::<toml_edit::DocumentMut>().ok())
                 .is_some_and(|config| {
@@ -278,7 +284,12 @@ impl RuntimeWorkRpcHandler {
                         .map(str::trim)
                         == Some(RETIRED_CHATGPT_MODEL_ID)
                 });
-        if !retired_default || crate::agents::configured_inference_model_provider() != "openai" {
+            (
+                retired,
+                crate::agents::configured_inference_model_provider(),
+            )
+        };
+        if !retired_default || inference_provider != "openai" {
             return Ok(false);
         }
         let _restart_guard = codex_app_server_restart_gate().write().await;

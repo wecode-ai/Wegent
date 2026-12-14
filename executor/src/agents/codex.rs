@@ -158,6 +158,8 @@ pub(super) use stand_in_approval::uses_source_reviewer as uses_assistant_tool_re
 mod child;
 mod exit_confirmation;
 pub use exit_confirmation::AgentShutdownError;
+#[path = "codex/config_file_gate.rs"]
+mod config_file_gate;
 #[path = "codex/plugin_skills.rs"]
 mod plugin_skills;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -165,6 +167,8 @@ mod plugin_skills;
 mod process_exit;
 mod startup;
 mod state_registry;
+pub(crate) use config_file_gate::read_codex_config_file_gate;
+use config_file_gate::{codex_config_file_gate, request_mutates_codex_config_file};
 #[cfg(test)]
 use state_registry::SharedCodexState;
 use state_registry::{CodexAppServerStates, SharedState};
@@ -807,6 +811,15 @@ impl CodexAppServerClient {
         admission: Option<&CodexScopedInputAdmission>,
     ) -> Result<Value, String> {
         let shutdown_requested = handle.notifications.shutdown_flag();
+        let _config_write = if request_mutates_codex_config_file(method) {
+            Some(
+                Arc::clone(&handle.notifications.config_file_gate)
+                    .write_owned()
+                    .await,
+            )
+        } else {
+            None
+        };
         let _read = auth_mode::request_is_read_only(method).then(|| PendingCodexRequest {
             request_id,
             handle: handle.clone(),
@@ -889,7 +902,27 @@ impl CodexAppServerClient {
 
     async fn request_existing(&self, method: &str, params: Value) -> Result<Value, String> {
         let timeout_seconds = codex_rpc_timeout_seconds();
-        let response_rx = self.start_existing_request(method, params).await?;
+        let (request_id, handle, response_rx) = self
+            .prepare_request_with_process(false, None, method, &params)
+            .await?;
+        let _config_write = if request_mutates_codex_config_file(method) {
+            Some(
+                Arc::clone(&handle.notifications.config_file_gate)
+                    .write_owned()
+                    .await,
+            )
+        } else {
+            None
+        };
+        let message = json!({
+            "method": method,
+            "id": request_id,
+            "params": params,
+        });
+        if let Err(error) = handle.write_message(message).await {
+            handle.remove_pending(request_id).await;
+            return Err(error);
+        }
         let shutdown_requested = self.state.shutdown_flag();
 
         with_rpc_timeout_or_shutdown(method, timeout_seconds, &shutdown_requested, async {
@@ -1982,6 +2015,7 @@ struct CodexNotificationHub {
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
     executor_shutdown_requested: Arc<AtomicBool>,
+    config_file_gate: Arc<tokio::sync::RwLock<()>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -2013,8 +2047,14 @@ impl CodexNotificationHub {
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
             executor_shutdown_requested,
+            config_file_gate: Arc::new(tokio::sync::RwLock::new(())),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    fn with_config_file_gate(mut self, config_file_gate: Arc<tokio::sync::RwLock<()>>) -> Self {
+        self.config_file_gate = config_file_gate;
+        self
     }
 
     fn shutdown_requested(&self) -> bool {
@@ -2506,7 +2546,8 @@ async fn start_persistent_codex_app_server(
                 runtime_notifications,
                 thread_activity_changed,
                 executor_shutdown_requested,
-            );
+            )
+            .with_config_file_gate(codex_config_file_gate(&home));
             let stdin = Arc::new(Mutex::new(stdin));
             let reader_task = tokio::spawn(read_persistent_codex_app_server_stdout(
                 stdout,
@@ -3013,8 +3054,12 @@ async fn drive_codex_turn(
         defer_interactive_forms,
     } = options;
     let prepared = prepare_codex_execution_request(request, cancellation.as_mut()).await?;
-    let mut launch_config =
-        build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?;
+    let config_home =
+        super::instance_home::request_home(&prepared.request).unwrap_or_else(wework_codex_home);
+    let mut launch_config = {
+        let _config_read = read_codex_config_file_gate(&config_home).await;
+        build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?
+    };
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);
     fields.push(("binary", client.binary.clone()));
     if let Some(cwd) = prepared.request.cwd() {

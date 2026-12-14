@@ -48,11 +48,16 @@ impl CodexAppServerClient {
         retain_registration: impl FnOnce(Option<ModelActionRegistration>) + Send,
     ) -> Result<String, String> {
         ensure_codex_mcp_endpoints().await?;
-        let launch = build_codex_launch_config_with_route_scope(
-            request,
-            &request.task_id,
-            gateway_credentials,
-        )?;
+        let config_home =
+            super::super::instance_home::request_home(request).unwrap_or_else(wework_codex_home);
+        let launch = {
+            let _config_read = read_codex_config_file_gate(&config_home).await;
+            build_codex_launch_config_with_route_scope(
+                request,
+                &request.task_id,
+                gateway_credentials,
+            )?
+        };
         let mut params = thread_resume_params(thread_id, request, &launch);
         params["excludeTurns"] = json!(true);
         if let Some(path) = thread_path {

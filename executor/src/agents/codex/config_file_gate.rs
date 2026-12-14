@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
+
+const PRUNE_GATE_REGISTRY_WATERMARK: usize = 64;
+
+fn gate_registry() -> &'static Mutex<HashMap<PathBuf, Weak<tokio::sync::RwLock<()>>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Weak<tokio::sync::RwLock<()>>>>> =
+        OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn normalized_codex_home_key(codex_home: &Path) -> PathBuf {
+    fs::canonicalize(codex_home).unwrap_or_else(|_| codex_home.to_path_buf())
+}
+
+/// Coordinates host-side `config.toml` reads with `codex app-server` RPCs that
+/// rewrite `CODEX_HOME/config.toml` in place using non-atomic truncation.
+pub(crate) fn codex_config_file_gate(codex_home: &Path) -> Arc<tokio::sync::RwLock<()>> {
+    let key = normalized_codex_home_key(codex_home);
+    let mut registry = gate_registry()
+        .lock()
+        .expect("Codex config file gate registry should not be poisoned");
+    if let Some(existing) = registry.get(&key).and_then(Weak::upgrade) {
+        return existing;
+    }
+    if registry.len() >= PRUNE_GATE_REGISTRY_WATERMARK {
+        registry.retain(|_, weak| weak.strong_count() > 0);
+    }
+    let gate = Arc::new(tokio::sync::RwLock::new(()));
+    registry.insert(key, Arc::downgrade(&gate));
+    gate
+}
+
+pub(crate) async fn read_codex_config_file_gate(
+    codex_home: &Path,
+) -> tokio::sync::OwnedRwLockReadGuard<()> {
+    codex_config_file_gate(codex_home).read_owned().await
+}
+
+pub(super) fn request_mutates_codex_config_file(method: &str) -> bool {
+    matches!(
+        method,
+        "config/batchWrite"
+            | "config/value/write"
+            | "marketplace/add"
+            | "marketplace/remove"
+            | "marketplace/upgrade"
+            | "plugin/install"
+            | "plugin/uninstall"
+            | "skills/config/write"
+    )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::*;
+    use super::*;
+
+    async fn client_with_shell_script(home: PathBuf, script: &str) -> CodexAppServerClient {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true);
+        configure_codex_app_server_process_group(&mut command);
+        let mut child: CodexAppServerChild =
+            command.spawn().expect("spawn fake codex shell").into();
+        let mut client =
+            CodexAppServerClient::isolated_for_test("config-file-gate-test", home.clone());
+        client.detach_shutdown_state_for_test();
+        let stdin = Arc::new(tokio::sync::Mutex::new(
+            child.stdin.take().expect("child stdin"),
+        ));
+        let stdout = child.stdout.take().expect("child stdout");
+        let mut state = client.state.lock().await;
+        state.auth_mode = CodexAuthMode::WeworkRouter;
+        state.process_environment = client.process_environment(&BTreeMap::new(), &BTreeMap::new());
+        state.next_id = 2;
+        let pending = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+        let notifications = CodexNotificationHub::for_runtime(
+            Arc::clone(&state.runtime_notifications),
+            Arc::clone(&state.thread_activity_changed),
+            Arc::clone(&state.executor_shutdown_requested),
+        )
+        .with_config_file_gate(codex_config_file_gate(&home));
+        state.process = Some(CodexAppServerProcess {
+            child,
+            stdin: Arc::clone(&stdin),
+            pending: Arc::clone(&pending),
+            notifications: notifications.clone(),
+            reader_task: tokio::spawn(read_persistent_codex_app_server_stdout(
+                CodexStdout::new(stdout, None),
+                CodexAppServerHandle {
+                    stdin,
+                    pending,
+                    notifications,
+                },
+            )),
+        });
+        drop(state);
+        client
+    }
+
+    #[tokio::test]
+    async fn config_mutating_app_server_rpc_blocks_concurrent_endpoint_config_reads() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let config_path = home.join("config.toml");
+        let expected_url = "http://127.0.0.1:43123/backend-api/codex";
+        fs::write(
+            &config_path,
+            format!("openai_base_url = \"{expected_url}\"\nmodel = \"gpt-6.2-sol\"\n"),
+        )
+        .expect("seed config.toml");
+
+        let truncated_marker = dir.path().join("truncated");
+        let release_marker = dir.path().join("release");
+        let script = format!(
+            "while IFS= read -r line; do\n\
+               case \"$line\" in\n\
+                 *'\"method\":\"config/batchWrite\"'*)\n\
+                   id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+                   : > '{}'\n\
+                   : > '{}'\n\
+                   while [ ! -f '{}' ]; do sleep 0.01; done\n\
+                   printf 'openai_base_url = \"%s\"\\nmodel = \"gpt-6.2-sol\"\\n' '{}' > '{}'\n\
+                   printf '{{\"id\":%s,\"result\":{{}}}}\\n' \"$id\"\n\
+                   ;;\n\
+               esac\n\
+             done\n",
+            config_path.display(),
+            truncated_marker.display(),
+            release_marker.display(),
+            expected_url,
+            config_path.display(),
+        );
+
+        let client = client_with_shell_script(home.clone(), &script).await;
+        let write_client = client.clone();
+        let write_task = tokio::spawn(async move {
+            write_client
+                .request(
+                    "config/batchWrite",
+                    json!({"edits": [], "reloadUserConfig": true}),
+                )
+                .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !truncated_marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fake app-server should truncate config.toml during batchWrite");
+        assert_eq!(
+            fs::metadata(&config_path)
+                .expect("truncated metadata")
+                .len(),
+            0,
+            "fixture must observe the in-flight 0-byte truncation window"
+        );
+
+        let reader_home = home.clone();
+        let read_task = tokio::spawn(async move {
+            let _read_guard = read_codex_config_file_gate(&reader_home).await;
+            native_provider::official_codex_base_url(&reader_home)
+        });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !read_task.is_finished(),
+            "endpoint configuration read must wait while config/batchWrite holds the gate"
+        );
+
+        fs::write(&release_marker, "ok").expect("release batchWrite");
+        write_task
+            .await
+            .expect("join write task")
+            .expect("batchWrite succeeds");
+        let resolved_official_url = read_task
+            .await
+            .expect("join read task")
+            .expect("read config succeeds");
+        assert_eq!(
+            resolved_official_url.as_deref(),
+            Some(expected_url),
+            "local mock openai_base_url must not fall back to official ChatGPT endpoint"
+        );
+        client.restart().await;
+    }
+}
