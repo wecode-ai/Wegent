@@ -41,6 +41,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
   let heldQuestionText = null
   const delivered = []
   const requested = new Set()
+  const pendingWaits = new Map()
   const fixture = async payload => {
     const output = await commandOutputAsync(
       'uv',
@@ -66,7 +67,8 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
-      if (JSON.stringify(body.input).includes(`${PREFIX}delivery-probe`)) {
+      const input = JSON.stringify(body.input)
+      if (input.includes(`${PREFIX}delivery-probe`)) {
         const id = `${PREFIX}delivery-probe`
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.end(
@@ -85,13 +87,32 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         response.end(createSse([responseCreated(id), ...interpreted, responseCompleted(id)]))
         return true
       }
+      const requestText = JSON.stringify(body)
       const mode = ['inferred-sync', 'inferred-async', 'busy-async', 'sync', 'async', 'im'].find(
-        value => JSON.stringify(body).includes(`${PREFIX}${value}`)
+        value => requestText.includes(`${PREFIX}${value}`)
       )
       if (!mode) return false
       const callId = `${PREFIX}${mode}_call`
-      const answered = JSON.stringify(body.input).includes(`${PREFIX}${mode}_answer`)
-      if (mode === 'busy-async' && !answered && toolOutputText(body, callId) !== null) {
+      const answered = input.includes(`${PREFIX}${mode}_answer`)
+      const result = toolOutputText(body, pendingWaits.get(mode) ?? callId)
+      // The IM answer can be persisted while Code Mode still reports a running cell.
+      // Drain that same call before deciding whether the original task was answered.
+      const cellId = result?.match(/^Script running with cell ID (\S+)/)?.[1]
+      if (!answered && cellId) {
+        const waitId = `wait-${randomUUID()}`
+        const wait = selectTool(body, 'wait', { cell_id: cellId, yield_time_ms: 1000 })
+        pendingWaits.set(mode, waitId)
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(
+          createSse([
+            responseCreated(waitId),
+            ...selectedToolCall(waitId, wait),
+            responseCompleted(waitId),
+          ])
+        )
+        return true
+      }
+      if (mode === 'busy-async' && !answered && result !== null) {
         assert.equal(
           finishBusyResponse,
           undefined,
@@ -109,7 +130,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       }
       const output = answered
         ? [assistantMessage(`${PREFIX}${mode}_complete`)]
-        : toolOutputText(body, callId) !== null
+        : result !== null
           ? [assistantMessage('等待用户回答。')]
           : selectedToolCall(
               callId,
@@ -135,7 +156,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
                   : { questions: [{ title: `${PREFIX}${mode}_question`, options: ['确认'] }] }
               )
             )
-      if (!answered && toolOutputText(body, callId) === null) {
+      if (!answered && result === null) {
         assert.equal(requested.has(mode), false, 'The model asked the same question twice')
         requested.add(mode)
       }
