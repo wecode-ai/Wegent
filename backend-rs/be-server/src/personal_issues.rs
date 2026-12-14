@@ -359,14 +359,46 @@ async fn valid_people<T: MysqlTransaction>(
     tx: &mut T,
     people: &[i32],
 ) -> brz_mysql::MysqlResult<bool> {
-    for user in people {
+    valid_people_except(tx, people, &[]).await
+}
+
+/// Both slices are sorted and unique. Never remove a validated ID from saved membership.
+async fn valid_people_except<T: MysqlTransaction>(
+    tx: &mut T,
+    people: &[i32],
+    checked: &[i32],
+) -> brz_mysql::MysqlResult<bool> {
+    if people.is_empty() || (people.len() == 1 && checked.binary_search(&people[0]).is_ok()) {
+        return Ok(true);
+    }
+    if let [user] = people {
         let row: Option<UserId> = tx
             .fetch_optional(
                 "SELECT id FROM users WHERE id=? AND is_active=true",
                 (*user,),
             )
             .await?;
-        if row.is_none_or(|row| row.id != *user) {
+        return Ok(row.is_some_and(|row| row.id == *user));
+    }
+    // Bound each primary-key lookup even for large groups. Only typed i32 IDs are rendered.
+    for batch in people.chunks(128) {
+        let ids: Vec<_> = batch
+            .iter()
+            .filter(|id| checked.binary_search(id).is_err())
+            .map(i32::to_string)
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let expected = ids.len() as i64;
+        let ids = ids.join(",");
+        let (active,): (i64,) = tx
+            .fetch_one(
+                format!("SELECT COUNT(*) FROM users WHERE id IN ({ids}) AND is_active=true"),
+                (),
+            )
+            .await?;
+        if active != expected {
             return Ok(false);
         }
     }
@@ -513,7 +545,7 @@ async fn create_issue_record(
                     });
                 }
             }
-            if !valid_people(tx, &body.participants).await? {
+            if !valid_people(tx, &metadata.participants).await? {
                 return Ok(Err(Admission::InvalidPeople));
             }
             let Some(resources) =
@@ -522,7 +554,9 @@ async fn create_issue_record(
                 return Ok(Err(Admission::InvalidPeople));
             };
             metadata.set_resource_participants(resources);
-            if !valid_people(tx, &metadata.participants).await? {
+            if metadata.participants.len() > metadata.direct_people().len()
+                && !valid_people_except(tx, &metadata.participants, metadata.direct_people()).await?
+            {
                 return Ok(Err(Admission::InvalidPeople));
             }
             let columns = wegent_project_coordination::project_store::InsertColumns::load(tx).await?;
@@ -764,11 +798,16 @@ async fn update_issue(
         };
         let result = admission(&row, user.0.id, &body);
         if result != Admission::Allowed { return Ok(result); }
-        if body.assignee_id != row.assignee_id && !valid_people(tx, body.assignee_id.as_slice()).await? { return Ok(Admission::InvalidPeople); }
+        let changed_assignee = body.assignee_id.filter(|_| body.assignee_id != row.assignee_id);
+        if !valid_people(tx, changed_assignee.as_slice()).await? {
+            return Ok(Admission::InvalidPeople);
+        }
         let mut metadata = body.metadata();
         let resources = if participants::references(&row.metadata.0.resource_participants) == body.resource_participants { row.metadata.0.resource_participants.clone() } else { let Some(resources) = participants::resolve(tx, user.0.id, &body.resource_participants).await? else { return Ok(Admission::InvalidPeople) }; resources };
         metadata.set_resource_participants(resources);
-        if !valid_people(tx, &metadata.participants).await? { return Ok(Admission::InvalidPeople); }
+        if !valid_people_except(tx, &metadata.participants, changed_assignee.as_slice()).await? {
+            return Ok(Admission::InvalidPeople);
+        }
         invitations::sync(tx, None, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
         metadata.status_history = row.metadata.0.status_history;
         if row.status != body.status {

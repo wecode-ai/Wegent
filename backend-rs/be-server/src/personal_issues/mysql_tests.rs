@@ -205,6 +205,27 @@ async fn assert_comment_timestamp(
 
 async fn verify(mysql: MysqlService) {
     seed(&mysql).await;
+    mysql
+        .with_transaction(async |tx| {
+            for people in [&[7][..], &[7, 8, 9]] {
+                let (_, before): (String, String) = tx
+                    .fetch_one("SHOW SESSION STATUS LIKE 'Com_select'", ())
+                    .await?;
+                assert!(valid_people(tx, people).await?);
+                let (_, after): (String, String) = tx
+                    .fetch_one("SHOW SESSION STATUS LIKE 'Com_select'", ())
+                    .await?;
+                assert_eq!(
+                    after.parse::<u64>().unwrap() - before.parse::<u64>().unwrap(),
+                    1
+                );
+            }
+            assert!(!valid_people(tx, &[7, 10]).await?);
+            assert!(!valid_people(tx, &[7, 999]).await?);
+            Ok(())
+        })
+        .await
+        .unwrap();
     let state = crate::app_test_support::app(mysql.clone());
     let private = create_issue(&state, user(7), input("Private by default", None, vec![]))
         .await
