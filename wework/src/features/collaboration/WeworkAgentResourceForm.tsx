@@ -198,13 +198,22 @@ function AgentResourceFormContent({
   )
   const setError = saveOperation.setError
 
-  const availableSkills = useMemo(() => skills.filter(skill => skill.visible !== false), [skills])
+  const catalogSkills = useMemo(() => skills.filter(skill => skill.visible !== false), [skills])
   const savedSkills = useMemo(
-    () => resolveAgentSkillBindings(detail?.skills ?? [], availableSkills),
-    [detail, availableSkills]
+    () => resolveAgentSkillBindings(detail?.skills ?? [], catalogSkills),
+    [detail, catalogSkills]
   )
   const [removedSkills, setRemovedSkills] = useState<Set<string>>(() => new Set())
-  const retainedSkills = savedSkills.retained.filter(skill => !removedSkills.has(skill.name))
+  const retainedSkills = useMemo(
+    () => savedSkills.retained.filter(skill => !removedSkills.has(skill.name)),
+    [savedSkills, removedSkills]
+  )
+  // Bot skill references are keyed by name, including references inferred from the prompt.
+  const availableSkills = useMemo(() => {
+    if (!retainedSkills.length) return catalogSkills
+    const boundNames = new Set(retainedSkills.map(skill => skill.name))
+    return catalogSkills.filter(skill => !boundNames.has(skill.name))
+  }, [catalogSkills, retainedSkills])
   const selectedSkillIds = skillSelection ?? savedSkills.selected
   const availablePlugins = useMemo(() => {
     const merged = new Map(plugins.map(plugin => [plugin.id, plugin]))

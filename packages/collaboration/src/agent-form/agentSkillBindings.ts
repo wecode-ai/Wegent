@@ -26,12 +26,16 @@ export function resolveAgentSkillBindings(
   }
   for (const binding of bindings) {
     const key = scopedName(binding)
-    // Older definitions don't carry an id. Only hydrate unambiguous references.
-    const match = binding.skillId ? byId.get(binding.skillId) : byName.get(key)
+    // Only the Bot owner's catalog can resolve a name saved without a reference.
+    const match = binding.legacyNameOnly
+      ? undefined
+      : binding.skillId
+        ? byId.get(binding.skillId)
+        : byName.get(key)
     if (
       match &&
       scopedName(match) === key &&
-      (binding.skillId || binding.legacyNameOnly || match.is_public === binding.isPublic)
+      (binding.skillId || match.is_public === binding.isPublic)
     ) {
       selected.push(match.id)
     } else {
