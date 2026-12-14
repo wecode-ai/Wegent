@@ -1,4 +1,5 @@
 import { useMemo, type ReactNode } from 'react'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import { useWorkbenchPaneEnvironment } from '@/components/layout/useWorkbenchPaneEnvironment'
 import { useWorkbenchProjectWorkControls } from '@/components/layout/useWorkbenchProjectWorkControls'
@@ -20,7 +21,10 @@ interface ConnectedIssueProjectWorkProps {
   onExecutionModeChange?: (mode: ProjectExecutionMode) => void
   onWorktreeBranchChange?: (branchName: string | null) => void
   inheritFromTask?: RuntimeTaskAddress | null
-  children: (projectWork: ProjectWorkControls) => ReactNode
+  children: (
+    projectWork: ProjectWorkControls,
+    workspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'>
+  ) => ReactNode
 }
 
 export function ConnectedIssueProjectWork({
@@ -119,7 +123,7 @@ export function ConnectedIssueProjectWork({
       worktreeBranch,
     ]
   )
-  const { projectWork } = useWorkbenchPaneEnvironment({
+  const { projectWork, workspaceTarget } = useWorkbenchPaneEnvironment({
     pane,
     projectWork: controlledProjectWork,
   })
@@ -132,5 +136,12 @@ export function ConnectedIssueProjectWork({
     [projectWork, showProjectSelector]
   )
 
-  return children(connectedProjectWork)
+  const workspace = useMemo(() => {
+    if (workspaceTarget)
+      return { deviceId: workspaceTarget.deviceId, workspacePath: workspaceTarget.path }
+    if (project) return undefined
+    const deviceId = getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId)
+    return deviceId ? { deviceId } : undefined
+  }, [workspaceTarget, project, state.devices, state.standaloneDeviceId])
+  return children(connectedProjectWork, workspace)
 }
