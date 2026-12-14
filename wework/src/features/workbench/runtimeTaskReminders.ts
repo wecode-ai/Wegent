@@ -146,6 +146,7 @@ export function useRuntimeTaskReminders({
     lifecycleStore.getPendingInteractions
   )
   const items = useMemo(() => {
+    if (!interactions.size) return listedItems
     const visible = new Set(listedItems.map(item => item.key))
     const unlisted = [...interactions.values()].flatMap(snapshot => {
       if (visible.has(snapshot.key) || !snapshot.interactionStatus || !snapshot.task) return []

@@ -1,9 +1,10 @@
 //! Device consent remains scoped to a project and its unique active parent.
 
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Json, MysqlResult};
 use serde_json::Value;
 use std::collections::HashSet;
-use wegent_device_identity::resolve_owned_device_alias;
+use wegent_backend_persistence::mysql_query::MysqlQuery;
+use wegent_device_identity::resolve_owned_device_alias_on;
 
 #[derive(FromMysqlRow)]
 struct Grant {
@@ -28,13 +29,54 @@ struct LegacyAgent {
     metadata: Option<Json<Value>>,
 }
 
-pub(super) async fn authorized_device_ids<M: Mysql>(
-    mysql: &M,
+/// `require_cloud_project_role(db, project_id, user_id)` (default `Viewer`)
+/// followed by `project_environment_ids(db, project_id)` on one session
+/// handle.
+///
+/// The caller reaches the project through the shared read-access query; a
+/// missing access row is the source `404 "Cloud project not found"` (`None`).
+/// `project_environment_ids` is the explicit workspace/project consent
+/// intersection plus the legacy owner-installed bindings that keep their
+/// original project consent.
+pub async fn readable_project_environment_ids<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i32,
+    project_id: &str,
+) -> MysqlResult<Option<HashSet<i64>>> {
+    let Ok(project_number) = project_id.parse::<i64>() else {
+        return Ok(None);
+    };
+    let Some(access) = super::collaboration_access::authorized_projects_on(
+        &mut *query,
+        user_id,
+        Some(project_number),
+        None,
+    )
+    .await?
+    .into_iter()
+    .next() else {
+        return Ok(None);
+    };
+    let Ok(workspace_id) = access.workspace.id.parse::<i64>() else {
+        return Ok(None);
+    };
+    let metadata = access
+        .project
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.0.value.as_ref());
+    authorized_device_ids(query, project_id, workspace_id, metadata)
+        .await
+        .map(Some)
+}
+
+pub async fn authorized_device_ids<Q: MysqlQuery>(
+    query: &mut Q,
     project_id: &str,
     workspace_id: i64,
     metadata: Option<&super::CloudMetadataInput>,
 ) -> MysqlResult<HashSet<i64>> {
-    let grants: Vec<Grant> = mysql
+    let grants: Vec<Grant> = query
         .fetch_all(
             include_str!("environment_grants.sql"),
             (workspace_id.to_string(), project_id.to_owned()),
@@ -49,7 +91,7 @@ pub(super) async fn authorized_device_ids<M: Mysql>(
         .iter()
         .filter_map(Value::as_i64)
         .collect();
-    let agents: Vec<LegacyAgent> = mysql
+    let agents: Vec<LegacyAgent> = query
         .fetch_all(
             include_str!("legacy_environment_agents.sql"),
             (project_id.to_owned(),),
@@ -70,7 +112,7 @@ pub(super) async fn authorized_device_ids<M: Mysql>(
         let Some(owner_id) = agent.created_by_user_id.filter(|id| *id != 0) else {
             continue;
         };
-        let Some(device) = resolve_owned_device_alias(mysql, i64::from(owner_id), alias).await?
+        let Some(device) = resolve_owned_device_alias_on(query, i64::from(owner_id), alias).await?
         else {
             continue;
         };

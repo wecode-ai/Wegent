@@ -74,9 +74,9 @@ mod tests {
 
     #[test]
     fn public_shell_reads_keep_the_requested_name_relation() {
-        let public = normalize(&shell_named_public_statement(1));
+        let public = normalize(&shell_named_public_statement(&["Chat".to_string()]));
         assert!(public.starts_with("SELECT anon_1.name AS anon_1_name, kinds.id AS kinds_id"));
-        assert!(public.contains("FROM (SELECT ? AS name) AS anon_1"));
+        assert!(public.contains("FROM (SELECT 'Chat' AS name) AS anon_1"));
         assert!(public.contains("INNER JOIN kinds ON kinds.name = anon_1.name"));
         assert!(public.contains(
             "AND kinds.kind = 'Shell' AND kinds.user_id = 0 AND kinds.namespace = 'default'"

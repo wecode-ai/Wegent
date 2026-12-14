@@ -361,7 +361,11 @@ export function AiChatModal({
     testId: string,
     options: { expanded?: boolean; key?: number; startFresh?: boolean } = {}
   ) => {
-    const composer = (projectWork?: Parameters<typeof TemporaryChatPanel>[0]['projectWork']) => (
+    const inherited = taskRequest?.workspaceSourceTask ?? inheritFromTask
+    const composer = (
+      projectWork?: Parameters<typeof TemporaryChatPanel>[0]['projectWork'],
+      workspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'>
+    ) => (
       <AutomaticIssueTaskComposer
         key={options.key}
         project={selectedLocalProject}
@@ -379,6 +383,11 @@ export function AiChatModal({
         resolveTaskInput={resolveTaskInput}
         panelProps={{
           source: null,
+          catalogWorkspace:
+            inherited ??
+            (taskRequest?.deviceId
+              ? { deviceId: taskRequest.deviceId, workspacePath: taskRequest.workspacePath }
+              : workspace),
           instanceId,
           testId,
           initialInput: initialTaskInput,
@@ -414,7 +423,7 @@ export function AiChatModal({
         onWorktreeBranchChange={branch => updateWorkspaceSelection({ worktreeBranch: branch })}
         inheritFromTask={inheritFromTask}
       >
-        {projectWork => composer(projectWork)}
+        {composer}
       </ConnectedIssueProjectWork>
     ) : (
       composer()

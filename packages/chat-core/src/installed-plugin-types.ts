@@ -89,6 +89,9 @@ export interface PluginLocalAuthDefinition {
   pollIntervalSeconds?: number
   timeoutSeconds?: number
   logoutOnUninstall?: boolean
+  managedRecovery?: {
+    sourceDirectoryEnvironment: string
+  }
 }
 
 export interface PluginLocalAuthArtifactDefinition {

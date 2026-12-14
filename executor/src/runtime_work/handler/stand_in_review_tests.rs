@@ -61,7 +61,7 @@ async fn implicit_primary_learning_report_is_empty_on_its_own_executor() {
         .unwrap();
     assert_eq!(
         report,
-        json!({"iterations":0,"latest":null,"revision":null})
+        json!({"iterations":0,"history":[],"latest":null,"revision":null})
     );
     assert!(store.configured_personal_stand_in(7, "mac").unwrap()["primary"].is_null());
 

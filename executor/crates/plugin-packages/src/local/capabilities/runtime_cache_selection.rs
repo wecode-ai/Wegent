@@ -5,6 +5,9 @@
 
 use super::materialization::tree_fingerprint_with_metadata;
 use super::*;
+
+#[path = "runtime_cache_retention.rs"]
+mod retention;
 use crate::local::plugin_cache::{
     native_cache_segment as native_version, preferred_native_version as preferred,
     select_native_version,
@@ -33,15 +36,27 @@ impl RetiredVersion {
     }
 
     fn content_path(&self) -> Result<PathBuf, CapabilitySyncError> {
-        let digest = sha256_digest(&serde_json::to_vec(&self.fingerprint)?);
-        let id = uuid::Uuid::parse_str(&digest[7..39]).expect("SHA-256 hexadecimal prefix");
-        let name = self.source.file_name().ok_or_else(|| {
-            CapabilitySyncError::invalid_payload("Native cache selection has no version directory")
-        })?;
-        Ok(self
-            .archive
-            .with_file_name(format!("{}@{id}", name.to_string_lossy())))
+        let name = self
+            .source
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| {
+                CapabilitySyncError::invalid_payload(
+                    "Native cache selection has no version directory",
+                )
+            })?;
+        content_path(&self.archive, name, &self.fingerprint)
     }
+}
+
+fn content_path(
+    archive: &Path,
+    version: &str,
+    fingerprint: &BTreeMap<PathBuf, String>,
+) -> Result<PathBuf, CapabilitySyncError> {
+    let digest = sha256_digest(&serde_json::to_vec(fingerprint)?);
+    let id = uuid::Uuid::parse_str(&digest[7..39]).expect("SHA-256 hexadecimal prefix");
+    Ok(archive.with_file_name(format!("{version}@{id}")))
 }
 
 #[derive(Deserialize, Serialize)]

@@ -52,6 +52,7 @@ fn control_context_idle_ttl() -> Duration {
 }
 
 mod contexts;
+pub(crate) use contexts::ParkedContexts;
 mod execution_stdio;
 mod hosted_commands;
 mod issue_execution;
@@ -94,7 +95,7 @@ impl RegisteredContext {
 }
 
 pub(crate) struct ControlMcpExecution {
-    contexts: std::sync::Arc<StdMutex<HashMap<String, RegisteredContext>>>,
+    contexts: std::sync::Arc<StdMutex<contexts::Registry>>,
     handle: String,
 }
 
@@ -107,12 +108,7 @@ impl std::fmt::Debug for ControlMcpExecution {
 impl Drop for ControlMcpExecution {
     fn drop(&mut self) {
         if let Ok(mut contexts) = self.contexts.lock() {
-            if let Some(registered) = contexts.get_mut(&self.handle) {
-                registered.active_executions -= 1;
-                if registered.active_executions == 0 {
-                    registered.expires_at = Instant::now() + control_context_idle_ttl();
-                }
-            }
+            contexts.release(&self.handle);
         }
     }
 }
@@ -138,6 +134,7 @@ pub(crate) fn retain_control_mcp_context(
             .map_err(|_| "Wework MCP context registry is poisoned".to_owned())?;
         let now = Instant::now();
         let registered = registry
+            .entries
             .get_mut(handle)
             .filter(|context| {
                 context.lifetime == ContextLifetime::Conversation && context.is_live(now)
@@ -162,7 +159,7 @@ struct SpaceMcpHttpState {
     runtime: TaskRuntime,
     token: String,
     sessions: std::sync::Arc<Mutex<HashMap<String, McpSession>>>,
-    contexts: std::sync::Arc<StdMutex<HashMap<String, RegisteredContext>>>,
+    contexts: std::sync::Arc<StdMutex<contexts::Registry>>,
     issue_executions: issue_execution::Registry,
     hosted_commands: hosted_commands::Registry,
     collaboration_dispatcher: std::sync::Arc<StdMutex<Option<CloudCollaborationRoundDispatcher>>>,
@@ -173,7 +170,7 @@ static SPACE_MCP_START_LOCK: Mutex<()> = Mutex::const_new(());
 
 struct RunningSpaceMcpEndpoint {
     endpoint: SpaceMcpEndpoint,
-    contexts: std::sync::Arc<StdMutex<HashMap<String, RegisteredContext>>>,
+    contexts: std::sync::Arc<StdMutex<contexts::Registry>>,
     issue_executions: issue_execution::Registry,
     hosted_commands: hosted_commands::Registry,
     shutdown_tx: Option<oneshot::Sender<()>>,
@@ -244,7 +241,7 @@ pub(crate) async fn ensure_space_mcp_http_endpoint() -> Result<SpaceMcpEndpoint,
         url: format!("http://{address}/mcp"),
         token: local_mcp_token().to_owned(),
     };
-    let contexts = std::sync::Arc::new(StdMutex::new(HashMap::new()));
+    let contexts = std::sync::Arc::new(StdMutex::new(contexts::Registry::default()));
     let issue_executions = issue_execution::Registry::default();
     let hosted_commands = hosted_commands::Registry::default();
     let state = SpaceMcpHttpState {
@@ -662,7 +659,7 @@ fn registered_context(
         .contexts
         .lock()
         .map_err(|_| "context_registry_unavailable")?;
-    let result = match contexts.get(&handle) {
+    let result = match contexts.entries.get(&handle) {
         None => Err("context_not_registered"),
         Some(registered) if !registered.is_live(now) => Err("context_expired"),
         Some(registered) if registered.context.surface() != expected_surface => {
@@ -670,7 +667,7 @@ fn registered_context(
         }
         Some(registered) => Ok(registered.context.clone()),
     };
-    contexts.retain(|_, registered| registered.is_live(now));
+    contexts.expire(now);
     result
 }
 
@@ -749,7 +746,7 @@ mod tests {
 
     #[test]
     fn identical_unbound_authority_reuses_and_renews_its_handle() {
-        let mut contexts = HashMap::new();
+        let mut contexts = contexts::Registry::default();
         let now = Instant::now();
         let context = SpaceMcpRequestContext::new(
             None,
@@ -764,13 +761,16 @@ mod tests {
         );
         let later = now + CONTEXT_HANDLE_TTL + Duration::from_secs(1);
         assert_eq!(register_context(&mut contexts, context, later), handle);
-        assert_eq!(contexts.len(), 1);
-        assert_eq!(contexts[&handle].expires_at, later + CONTEXT_HANDLE_TTL);
+        assert_eq!(contexts.entries.len(), 1);
+        assert_eq!(
+            contexts.entries[&handle].expires_at,
+            later + CONTEXT_HANDLE_TTL
+        );
     }
 
     #[test]
     fn unbound_handles_do_not_share_credentials_backends_or_surfaces() {
-        let mut contexts = HashMap::new();
+        let mut contexts = contexts::Registry::default();
         let now = Instant::now();
         let backend = Some("https://backend.example".to_owned());
         let token = Some("user-a".to_owned());
@@ -791,7 +791,7 @@ mod tests {
             register_context(&mut contexts, notifications.clone(), now),
             register_context(&mut contexts, notifications, now),
         );
-        assert_eq!(contexts.len(), 4);
+        assert_eq!(contexts.entries.len(), 4);
     }
 
     #[test]
@@ -802,13 +802,13 @@ mod tests {
         }))
         .unwrap();
         let context = SpaceMcpRequestContext::new(Some(grant), None, None);
-        let mut contexts = HashMap::new();
+        let mut contexts = contexts::Registry::default();
         let now = Instant::now();
         assert_ne!(
             register_context(&mut contexts, context.clone(), now),
             register_context(&mut contexts, context, now),
         );
-        assert_eq!(contexts.len(), 2);
+        assert_eq!(contexts.entries.len(), 2);
     }
 
     #[test]
@@ -823,38 +823,33 @@ mod tests {
     #[test]
     fn context_registry_expires_handles_and_preserves_surface_isolation() {
         let now = Instant::now();
-        let mut contexts = HashMap::from([
-            (
-                "expired".to_owned(),
-                RegisteredContext {
-                    context: SpaceMcpRequestContext::new(None, None, None),
-                    expires_at: now,
-                    lifetime: ContextLifetime::Execution,
-                    active_executions: 0,
-                },
-            ),
-            (
-                "notifications".to_owned(),
-                RegisteredContext {
-                    context: SpaceMcpRequestContext::notifications(None, None),
-                    expires_at: now + Duration::from_secs(1),
-                    lifetime: ContextLifetime::Execution,
-                    active_executions: 0,
-                },
-            ),
-        ]);
-        contexts.retain(|_, registered| registered.is_live(now));
-
-        assert!(!contexts.contains_key("expired"));
-        assert_eq!(
-            contexts
-                .get("notifications")
-                .map(|registered| registered.context.surface()),
-            Some(WeworkMcpSurface::Notifications)
+        let mut contexts = contexts::Registry::default();
+        let expired = register_context(
+            &mut contexts,
+            SpaceMcpRequestContext::new(None, None, None),
+            now,
         );
+        let notifications = register_context(
+            &mut contexts,
+            SpaceMcpRequestContext::notifications(None, None),
+            now + Duration::from_secs(1),
+        );
+        contexts.expire(now + CONTEXT_HANDLE_TTL);
+        assert!(!contexts.entries.contains_key(&expired));
+        assert_eq!(
+            contexts.entries[&notifications].context.surface(),
+            WeworkMcpSurface::Notifications
+        );
+        let fresh = register_context(
+            &mut contexts,
+            SpaceMcpRequestContext::new(None, None, None),
+            now + CONTEXT_HANDLE_TTL,
+        );
+        assert_ne!(fresh, expired);
         assert_ne!(
             contexts
-                .get("notifications")
+                .entries
+                .get(&notifications)
                 .map(|registered| registered.context.surface()),
             Some(WeworkMcpSurface::ProjectSpace)
         );
@@ -885,7 +880,7 @@ mod tests {
                 url: "http://127.0.0.1:1/mcp".to_owned(),
                 token: "test".to_owned(),
             },
-            contexts: std::sync::Arc::new(StdMutex::new(HashMap::new())),
+            contexts: std::sync::Arc::new(StdMutex::new(contexts::Registry::default())),
             issue_executions: issue_execution::Registry::default(),
             hosted_commands: hosted_commands::Registry::default(),
             shutdown_tx: Some(shutdown_tx),

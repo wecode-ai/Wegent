@@ -1,5 +1,6 @@
 import type { StandInShareApi } from './personalStandIn'
 import {
+  enableStandInConnectionDependencies,
   installStandInConnectionDependencies,
   type ConnectionDependencyPluginApi,
 } from './standInConnectionDependencies'
@@ -17,6 +18,7 @@ import type { RuntimeTaskSummary } from '@/types/api'
 import type { Automation } from '@/types/automation'
 import { createRuntimeTaskCommandsApi, type RuntimeTaskCommandsApi } from './runtimeTaskCommands'
 import { LOCAL_USER } from './local/localSession'
+import { resolveRuntimeProviderExtension } from '@/providers'
 
 export interface StandInOnboardingResult {
   settings?: PersonalStandInSettings | null
@@ -45,6 +47,7 @@ export function isStandInBindingOwner(targetUserId: number, userId: number): boo
 
 export interface ConnectionProviderDescriptor {
   id: string
+  packageName?: string
   displayName: string
   resourceKinds: string[]
   allResourceLabel?: string
@@ -73,6 +76,12 @@ export interface ConnectionProviderDescriptor {
     alias: string
     status: string
     source?: { marketplaceId: string; pluginId: string }
+    resolved?: {
+      marketplaceId?: string
+      pluginId?: string
+      name?: string
+      version?: string | null
+    } | null
     version?: string
   }>
 }
@@ -288,19 +297,25 @@ export interface StandInLearningDimension {
   notApplicableCount: number
 }
 
+export interface StandInLearningResult {
+  status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
+  evaluatedAt: string
+  baselineScore: number | null
+  candidateScore: number | null
+}
+
 export interface StandInLearningReport {
+  history?: Array<StandInLearningResult & { id: string; iteration: number }>
   independentCases?: number
   iterations: number
-  latest: {
-    status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
-    evaluatedAt: string
-    currentScore: number | null
-    baselineScore: number | null
-    candidateScore: number | null
-    sampleCount: number | null
-    dimensions?: StandInLearningDimension[] | null
-    pendingProposalId?: string | null
-  } | null
+  latest:
+    | (StandInLearningResult & {
+        currentScore: number | null
+        sampleCount: number | null
+        dimensions?: StandInLearningDimension[] | null
+        pendingProposalId?: string | null
+      })
+    | null
   revision: StandInGhostRevision | null
 }
 
@@ -572,6 +587,16 @@ export interface StandInExecutorApi {
     providerId: string,
     aliases: string[]
   ): Promise<unknown>
+  enableConnectionDependencies?(
+    deviceId: string,
+    providerId: string,
+    aliases: string[]
+  ): Promise<unknown>
+  enableConnectionPlugin?(
+    deviceId: string,
+    providerId: string,
+    packageName: string
+  ): Promise<unknown>
   organizeWork(
     userId: number,
     deviceId: string,
@@ -821,7 +846,14 @@ export interface StandInExecutorApi {
 
 export function createStandInExecutorApi(
   transport: Request,
-  dependencyPlugins?: ConnectionDependencyPluginApi
+  dependencyPlugins?: ConnectionDependencyPluginApi,
+  options?: {
+    enableConnectionPlugin?: (
+      deviceId: string,
+      providerId: string,
+      packageName: string
+    ) => Promise<unknown>
+  }
 ): StandInExecutorApi {
   const personalReads = new Map<string, Promise<PersonalStandInSettings>>()
   const request: Request = async (method, payload, deviceId) => {
@@ -943,6 +975,28 @@ export function createStandInExecutorApi(
             deviceId
           ),
       }),
+    enableConnectionDependencies: (deviceId, providerId, aliases) =>
+      enableStandInConnectionDependencies({
+        deviceId,
+        providerId,
+        aliases,
+        plugins: dependencyPlugins,
+        catalog: () =>
+          request(
+            'runtime.connections.catalog',
+            { providerId, catalogSource: 'device', checkAccounts: false },
+            deviceId
+          ),
+        enableNative: pluginId =>
+          resolveRuntimeProviderExtension('plugins').writeDevicePluginEnabled(
+            pluginId,
+            true,
+            (rpcMethod, rpcParams) => request(rpcMethod, rpcParams ?? {}, deviceId)
+          ),
+      }),
+    ...(options?.enableConnectionPlugin
+      ? { enableConnectionPlugin: options.enableConnectionPlugin }
+      : {}),
     memories: async (userId, deviceId) =>
       (
         await request<{ items: StandInMemory[] }>(
@@ -1262,11 +1316,13 @@ export function createStandInExecutorApi(
     },
     readTask: async (deviceId, taskId, options) => {
       try {
-        return await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
+        const result = await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
           'runtime.tasks.get',
           { taskId, ...options },
           deviceId
         )
+        // The selected transport route owns this read. Runtime-local IDs are not routable aliases.
+        return { ...result, deviceId }
       } catch (error) {
         // A missing first conversation is an empty lookup on both transports.
         if (

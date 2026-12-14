@@ -214,10 +214,6 @@ pub async fn connectors(mysql: &MysqlService) -> Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) async fn test_publish_builtin(
-    mysql: &MysqlService,
-    directory: PathBuf,
-    name: &'static str,
-) -> Result<()> {
-    plugins::publish(mysql, directory, name).await
+pub(crate) async fn test_sync_builtins(mysql: &MysqlService, directory: PathBuf) -> Result<()> {
+    plugins::sync_directory(mysql, directory).await
 }

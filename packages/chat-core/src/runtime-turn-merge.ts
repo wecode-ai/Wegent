@@ -26,6 +26,9 @@ export function mergeRuntimeConversationTurn(
   local: RuntimeConversationTurn,
   snapshot: RuntimeConversationTurn,
 ): RuntimeConversationTurn {
+  if (snapshot.orderOnly) return local;
+  if (local.orderOnly) return snapshot;
+
   // A user-only read can finish after turn/start. It cannot retract the native
   // identity or lifecycle already observed by the live stream.
   if (snapshot.id === null && local.id !== null) {
@@ -82,6 +85,7 @@ export function mergeRuntimeConversationTurn(
   return {
     ...local,
     ...snapshot,
+    source: snapshot.source ?? local.source,
     clientUserMessageId:
       snapshot.clientUserMessageId ?? local.clientUserMessageId,
     runtimeMessageIndex: earliestRuntimeMessageIndex(local, snapshot),
@@ -253,6 +257,15 @@ export function orderRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
   sources: RuntimeConversationTurn[][] = [turns],
 ): RuntimeConversationTurn[] {
+  // Native pages already in position order need no timestamp or gap reconstruction.
+  let previous = -Infinity
+  const ordered = turns.every(({ id, position }) => {
+    if (id === null || position === undefined || !Number.isSafeInteger(position) || position <= previous)
+      return false
+    previous = position
+    return true
+  })
+  if (ordered) return turns.slice()
   const pendingOptimisticTurns = turns.filter((turn) => turn.id === null);
   const indexedTurns = turns
     .filter((turn) => turn.id !== null)

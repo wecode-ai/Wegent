@@ -16,6 +16,8 @@ from tests.api import test_collaboration_permission_contract as permission_contr
 from tests.api.test_collaboration_permission_resources import make_execution
 from tests.service_results import service_result
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 invite = permission_contract.invite
 scope = permission_contract.scope
 

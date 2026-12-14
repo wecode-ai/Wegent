@@ -20,13 +20,14 @@
 //!    statuses unless `status` or `include_terminal` selects otherwise;
 //! 5. task display fields — the live external provider for `github`/`gitlab`
 //!    projects, otherwise the visible `resource_type='task'` rows;
-//! 6. `runner_catalog.annotate_queue` — the persisted runner-routing intent
-//!    of routed rows is projected on every row. The source additionally
-//!    resolves the eligible runner candidates of a routed `queued` row to
-//!    explain its wait; that resolution needs the runner-routing, device
-//!    catalog and cloud-model services, which the target does not implement
-//!    yet, so it is not repeated here.
-use std::collections::{BTreeSet, HashMap};
+//! 6. `runner_catalog.annotate_queue` — every queue row's execution entity is
+//!    reloaded with the full-entity `id` read and its persisted runner-routing
+//!    intent is projected on routed rows. A routed `queued` row additionally
+//!    resolves its candidate devices and the eligible-runner wait explanation
+//!    in [`super::runner_annotation`].
+use std::collections::HashMap;
+
+use wegent_python_compat::py_str_set_order::PyStrSetOrder;
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
@@ -40,9 +41,18 @@ use crate::board_snapshot::repository::{
 use crate::cloud_projects::{LOOP_ITEMS_COLUMNS, parse_project_id};
 use crate::http_compat::FastApiError;
 use crate::loop_item_pages::PageIssue;
-use crate::loop_item_pages::projection::issue_response;
+use crate::loop_item_pages::projection::{LoopItemResponse, issue_response_for_caller};
 use crate::loop_tasks::item_response::{isoformat, isoformat_model_unset};
 use crate::loop_tasks::loop_repository::{EXECUTION_COLUMNS, visible_item_filter_sql};
+
+use super::runner_annotation;
+
+mod annotation;
+mod selected_issue;
+pub(super) use annotation::QueueExecution;
+use annotation::annotate_queue;
+#[cfg(test)]
+use annotation::execution_get_statement;
 
 /// `list_queue`'s default `limit`.
 const QUEUE_LIMIT: usize = 200;
@@ -63,6 +73,7 @@ pub const ACTIVE_STATUSES: [&str; 6] = [
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct ExecutionListQuery {
+    loop_item_id: Option<String>,
     agent_id: Option<String>,
     assigner_user_id: Option<String>,
     status: Option<String>,
@@ -73,24 +84,11 @@ struct ExecutionListQuery {
 /// `status` falsy when empty and filters only a present `assigner_user_id`.
 #[derive(Debug, Default)]
 struct QueueFilters {
+    loop_item_id: Option<String>,
     agent_id: Option<String>,
     assigner_user_id: Option<i64>,
     status: Option<String>,
     include_terminal: bool,
-}
-
-/// FastAPI boolean query parsing (pydantic v2 accepted literals).
-fn parse_bool(value: &str) -> Result<bool, FastApiError> {
-    match value.to_ascii_lowercase().as_str() {
-        "true" | "1" | "yes" | "on" | "y" | "t" => Ok(true),
-        "false" | "0" | "no" | "off" | "n" | "f" => Ok(false),
-        _ => Err(FastApiError::validation(json!([{
-            "type": "bool_parsing",
-            "loc": ["query", "include_terminal"],
-            "msg": "Input should be a valid boolean, unable to interpret input",
-            "input": value,
-        }]))),
-    }
 }
 
 /// `Query(assigner_user_id: Optional[int])`. A present value that is not an
@@ -100,7 +98,7 @@ fn parse_assigner_user_id(raw: Option<&str>) -> Result<Option<i64>, FastApiError
         return Ok(None);
     };
     value.parse::<i64>().map(Some).map_err(|_| {
-        FastApiError::validation(json!([{
+        FastApiError::request_validation(json!([{
             "type": "int_parsing",
             "loc": ["query", "assigner_user_id"],
             "msg": "Input should be a valid integer, unable to parse string as an integer",
@@ -112,9 +110,11 @@ fn parse_assigner_user_id(raw: Option<&str>) -> Result<Option<i64>, FastApiError
 fn parse_filters(query: &ExecutionListQuery) -> Result<QueueFilters, FastApiError> {
     let include_terminal = match query.include_terminal.as_deref() {
         None => false,
-        Some(value) => parse_bool(value)?,
+        Some(value) => crate::query_bool("include_terminal", value)?,
     };
+    selected_issue::validate(query.loop_item_id.as_deref())?;
     Ok(QueueFilters {
+        loop_item_id: query.loop_item_id.clone(),
         agent_id: query.agent_id.clone().filter(|value| !value.is_empty()),
         assigner_user_id: parse_assigner_user_id(query.assigner_user_id.as_deref())?,
         status: query.status.clone().filter(|value| !value.is_empty()),
@@ -135,6 +135,12 @@ fn queue_statement(project_id: i64, filters: &QueueFilters) -> String {
         "SELECT {EXECUTION_COLUMNS} \nFROM loop_item_executions \n\
          WHERE loop_item_executions.cloud_project_id = '{project_id}'"
     );
+    if let Some(item) = &filters.loop_item_id {
+        sql.push_str(&format!(
+            " AND loop_item_executions.loop_item_id = {}",
+            wegent_backend_persistence::sql_support::quote_sql_literal(item)
+        ));
+    }
     if let Some(agent_id) = filters.agent_id.as_deref() {
         sql.push_str(&format!(
             " AND loop_item_executions.agent_id = {}",
@@ -170,7 +176,7 @@ fn queue_statement(project_id: i64, filters: &QueueFilters) -> String {
 /// full entity projection (`EXECUTION_COLUMNS`); only the response fields and
 /// the runtime intent are decoded.
 #[derive(Debug, FromMysqlRow)]
-struct ExecutionRow {
+pub(super) struct ExecutionRow {
     #[mysql(rename = "loop_item_executions_id")]
     id: i64,
     #[mysql(rename = "loop_item_executions_loop_item_id")]
@@ -257,19 +263,54 @@ struct ExecutionRow {
     updated_at: Option<NaiveDateTime>,
 }
 
+impl From<ExecutionRow> for crate::project_execution::Execution {
+    fn from(row: ExecutionRow) -> Self {
+        Self {
+            id: row.id,
+            loop_item_id: row.loop_item_id.unwrap_or_default(),
+            cloud_project_id: row.cloud_project_id.unwrap_or_default(),
+            executor_owner_user_id: row.executor_owner_user_id.unwrap_or_default(),
+            assigner_user_id: row.assigner_user_id.unwrap_or_default(),
+            agent_id: row.agent_id.unwrap_or_default(),
+            team_id: row.team_id.unwrap_or_default(),
+            automation_run_id: row.automation_run_id.unwrap_or_default(),
+            execution_environment: row.execution_environment.unwrap_or_default(),
+            execution_device_id: row.execution_device_id.unwrap_or_default(),
+            runtime_device_id: row.runtime_device_id.unwrap_or_default(),
+            runtime_task_id: row.runtime_task_id.unwrap_or_default(),
+            status: row.status.unwrap_or_default(),
+            observed_state: row.observed_state,
+            approval_status: row.approval_status.unwrap_or_default(),
+            execution_payload: row.execution_payload.unwrap_or_default(),
+            error_message: row.error_message.unwrap_or_default(),
+            execution_note: row.execution_note.unwrap_or_default(),
+            version: i64::from(row.version.unwrap_or_default()),
+            start_requested_at: row.start_requested_at,
+            completed_at: row.completed_at,
+        }
+    }
+}
+
 impl ExecutionRow {
-    /// `LoopItemExecution.execution_intent` then `runtime_selection`: the
-    /// stored `execution_payload` decoded as a JSON object; V1 rows stored the
-    /// selection dictionary directly, so a non-object `runtime_selection` key
-    /// leaves the whole intent as the selection.
-    fn runtime_selection(&self) -> Value {
-        let intent = self
-            .execution_payload
+    pub(super) fn get_statement(id: i64) -> String {
+        annotation::execution_get_statement(id)
+    }
+
+    /// The stored `execution_payload` decoded as a JSON object.
+    fn intent(&self) -> Value {
+        self.execution_payload
             .as_deref()
             .filter(|payload| !payload.is_empty())
             .and_then(|payload| serde_json::from_str::<Value>(payload).ok())
             .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
+            .unwrap_or_else(|| json!({}))
+    }
+
+    /// `LoopItemExecution.execution_intent` then `runtime_selection`: V1 rows
+    /// stored the selection dictionary directly, so a non-object
+    /// `runtime_selection` key leaves the whole intent as the selection.
+    fn runtime_selection(&self) -> Value {
+        let intent = self.intent();
         match intent.get("runtime_selection") {
             Some(selection) if selection.is_object() => selection.clone(),
             _ => intent,
@@ -323,9 +364,12 @@ fn executor_type(selection: &Value, agent_id: Option<&str>, team_id: Option<i64>
 }
 
 /// One `LoopItemExecutionView` row (`app.schemas.project_chat`), in the
-/// schema's declaration order. `workspace_id` is a `SnowflakeId`, so a present
-/// id serializes as its decimal string.
+/// schema's declaration order. The source model sets
+/// `alias_generator=_to_camel`, so every field serializes as its lower-camel
+/// alias. `workspace_id` is a `SnowflakeId`, so a present id serializes as its
+/// decimal string.
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ExecutionView {
     runner_routing: Option<Value>,
     id: i64,
@@ -509,16 +553,17 @@ async fn list_executions(
 ) -> Result<Value, FastApiError> {
     let project_number = parse_project_id(project_id)?;
     let filters = parse_filters(&query)?;
-    executions(state, project_number, current_user.id, &filters).await
+    executions(state, project_number, &current_user.0, &filters).await
 }
 
 /// Handler body for the execution queue read.
 async fn executions(
     state: &ProjectState,
     project_number: i64,
-    user_id: i32,
+    viewer: &wegent_identity::auth::UserRow,
     filters: &QueueFilters,
 ) -> Result<Value, FastApiError> {
+    let user_id = viewer.id;
     let repository = BoardSnapshotRepository::new(&state.mysql);
 
     // `require_cloud_project_role(db, project_id, user_id, Viewer)`: the point
@@ -559,20 +604,46 @@ async fn executions(
         .map(|row| ExecutionView::project(row, workspace_id, &agent_limits, user_id))
         .collect();
 
+    // `list_queue`'s private-agent visibility scan repeats the chat-agent
+    // entity read, then drops private-agent run details the viewer does not
+    // own. It runs before the task display annotation.
+    let private_owners = private_agent_owners(&state.mysql, &items)
+        .await
+        .map_err(internal)?;
+    redact_private_agents(&mut items, &private_owners, user_id);
+
     let project_row = &access.project;
-    if matches!(project_row.task_provider().as_str(), "github" | "gitlab") {
-        annotate_external_tasks(
-            state,
-            &mut items,
-            project_row,
-            project_number,
-            &access.role,
-            user_id,
-        )
-        .await?;
+    let issues = if matches!(project_row.task_provider().as_str(), "github" | "gitlab") {
+        if filters.loop_item_id.is_none() || !items.is_empty() {
+            annotate_external_tasks(
+                state,
+                &mut items,
+                project_number,
+                &access.role,
+                viewer,
+                filters.loop_item_id.as_deref(),
+            )
+            .await?;
+        }
+        HashMap::new()
     } else {
-        annotate_local_tasks(&state.mysql, &mut items, project_row, &access.role, user_id).await?;
-    }
+        annotate_local_tasks(&state.mysql, &mut items, project_row, &access.role, user_id).await?
+    };
+
+    // `runner_catalog.annotate_queue`: reload each surviving queue row's
+    // execution entity, project its persisted runner-routing intent, and
+    // resolve the eligible-runner wait explanation of routed queued rows.
+    annotate_queue(
+        &state.mysql,
+        state.device_presence.as_ref(),
+        state.redis.as_ref(),
+        state.cloud_models.as_ref(),
+        &mut items,
+        &issues,
+        viewer,
+    )
+    .await
+    .map_err(internal)?;
 
     let total = items.len();
     Ok(json!({ "items": items, "total": total }))
@@ -592,26 +663,28 @@ fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     FastApiError::unhandled()
 }
 
-/// `_agent_limits(db, agent_ids)`: `bot_max_concurrent_executions` for every
-/// configured agent of the page. The query is skipped for an empty set.
-async fn agent_limits<M: Mysql>(
+/// One configured `ProjectChatAgent` entity. `_agent_limits` and the private
+/// visibility scan issue the identical chat-agent SELECT, so both decode this
+/// shared row.
+#[derive(Debug, FromMysqlRow)]
+struct ChatAgentRow {
+    #[mysql(rename = "loop_items_id")]
+    id: String,
+    #[mysql(rename = "loop_items_metadata")]
+    metadata: Option<Json<Value>>,
+    #[mysql(rename = "loop_items_created_by_user_id")]
+    created_by_user_id: Option<i64>,
+}
+
+/// The `ProjectChatAgent` entity read shared by `_agent_limits` and the private
+/// visibility scan: the labeled `chat_agent` projection for the page's agent
+/// ids. The query is skipped for an empty set.
+async fn chat_agent_rows<M: Mysql>(
     mysql: &M,
-    rows: &[ExecutionRow],
-) -> MysqlResult<HashMap<String, i32>> {
-    let agent_ids: BTreeSet<&str> = rows
-        .iter()
-        .filter_map(|row| row.agent_id.as_deref())
-        .filter(|agent_id| !agent_id.is_empty())
-        .collect();
+    agent_ids: &[String],
+) -> MysqlResult<Vec<ChatAgentRow>> {
     if agent_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    #[derive(Debug, FromMysqlRow)]
-    struct AgentLimitRow {
-        #[mysql(rename = "loop_items_id")]
-        id: String,
-        #[mysql(rename = "loop_items_metadata")]
-        metadata: Option<Json<Value>>,
+        return Ok(Vec::new());
     }
     let ids = agent_ids
         .iter()
@@ -622,7 +695,17 @@ async fn agent_limits<M: Mysql>(
         "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
          WHERE loop_items.id IN ({ids}) AND loop_items.resource_type IN ('chat_agent')"
     );
-    let agents: Vec<AgentLimitRow> = mysql.fetch_all(sql, ()).await?;
+    mysql.fetch_all(sql, ()).await
+}
+
+/// `_agent_limits(db, agent_ids)`: `bot_max_concurrent_executions` for every
+/// configured agent of the page.
+async fn agent_limits<M: Mysql>(
+    mysql: &M,
+    rows: &[ExecutionRow],
+) -> MysqlResult<HashMap<String, i32>> {
+    let agent_ids = page_agent_ids(rows);
+    let agents = chat_agent_rows(mysql, &agent_ids).await?;
     Ok(agents
         .into_iter()
         .map(|agent| {
@@ -635,11 +718,82 @@ async fn agent_limits<M: Mysql>(
         .collect())
 }
 
-/// One `loop_items` task row consumed by the display annotation.
+/// `private_agent_owners`: the created-by user of every private agent on the
+/// page, so private run details can be redacted from non-owners.
+async fn private_agent_owners<M: Mysql>(
+    mysql: &M,
+    items: &[ExecutionView],
+) -> MysqlResult<HashMap<String, i64>> {
+    let mut agent_ids = PyStrSetOrder::new();
+    for item in items {
+        if let Some(agent_id) = item.agent_id.as_deref().filter(|id| !id.is_empty()) {
+            agent_ids.add(agent_id);
+        }
+    }
+    let agents = chat_agent_rows(mysql, &agent_ids.order()).await?;
+    Ok(agents
+        .into_iter()
+        .filter_map(|agent| {
+            let metadata = agent.metadata.as_ref().and_then(|json| json.0.as_object());
+            let visibility = metadata
+                .and_then(|metadata| metadata.get("visibility"))
+                .and_then(Value::as_str);
+            (visibility == Some("private"))
+                .then(|| (agent.id, agent.created_by_user_id.unwrap_or(0)))
+        })
+        .collect())
+}
+
+fn page_agent_ids(rows: &[ExecutionRow]) -> Vec<String> {
+    let mut agent_ids = PyStrSetOrder::new();
+    for row in rows {
+        if let Some(agent_id) = row.agent_id.as_deref().filter(|id| !id.is_empty()) {
+            agent_ids.add(agent_id);
+        }
+    }
+    agent_ids.order()
+}
+
+/// The source clears every private-agent run detail when the viewer neither
+/// owns the execution nor created the agent.
+fn redact_private_agents(
+    items: &mut [ExecutionView],
+    private_owners: &HashMap<String, i64>,
+    viewer_user_id: i32,
+) {
+    let viewer = i64::from(viewer_user_id);
+    for item in items.iter_mut() {
+        let Some(agent_id) = item.agent_id.as_deref() else {
+            continue;
+        };
+        let Some(owner) = private_owners.get(agent_id).copied() else {
+            continue;
+        };
+        if item.executor_owner_user_id == viewer || owner == viewer {
+            continue;
+        }
+        item.backend_task_id = None;
+        item.execution_device_id = None;
+        item.runtime_device_id = None;
+        item.runtime_task_id = None;
+        item.runtime_instance_id = None;
+        item.runtime_profile_id = None;
+        item.runtime_source = None;
+        item.waiting_runtime_reason = None;
+        item.error_message.clear();
+        item.execution_note.clear();
+        item.termination_reason.clear();
+    }
+}
+
+/// One `loop_items` task row consumed by the display annotation and by the
+/// `_require_issue` / `issue_binding` identity-map lookups.
 #[derive(Debug, FromMysqlRow)]
 struct TaskAnnotationRow {
     #[mysql(rename = "loop_items_id")]
     id: String,
+    #[mysql(rename = "loop_items_cloud_project_id")]
+    cloud_project_id: String,
     #[mysql(rename = "loop_items_name")]
     name: Option<String>,
     #[mysql(rename = "loop_items_title")]
@@ -648,6 +802,8 @@ struct TaskAnnotationRow {
     status: Option<String>,
     #[mysql(rename = "loop_items_priority")]
     priority: Option<String>,
+    #[mysql(rename = "loop_items_metadata")]
+    metadata: Option<Json<Value>>,
 }
 
 impl TaskAnnotationRow {
@@ -682,18 +838,19 @@ async fn task_annotation_rows<M: Mysql>(
     mysql.fetch_all(sql, ()).await
 }
 
-/// Fills the task display fields from the project's visible task rows and
-/// drops executions whose task is not visible to a non-maintainer.
+/// Fills the task display fields from the project's visible task rows, drops
+/// executions whose task is not visible to a non-maintainer, and returns the
+/// loaded issue rows as the request identity map the annotation chain reads.
 async fn annotate_local_tasks<M: Mysql>(
     mysql: &M,
     items: &mut Vec<ExecutionView>,
     project: &ProjectRow,
     role: &str,
     user_id: i32,
-) -> Result<(), FastApiError> {
+) -> Result<HashMap<String, runner_annotation::IssueMeta>, FastApiError> {
     let item_ids: Vec<String> = items.iter().map(|item| item.loop_item_id.clone()).collect();
     if item_ids.is_empty() {
-        return Ok(());
+        return Ok(HashMap::new());
     }
     let maintainer = has_permission(role, "Maintainer");
     let visibility =
@@ -716,7 +873,21 @@ async fn annotate_local_tasks<M: Mysql>(
             None => item.mark_task(String::new(), None, None),
         }
     }
-    Ok(())
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.id,
+                runner_annotation::IssueMeta {
+                    cloud_project_id: row.cloud_project_id,
+                    metadata: row
+                        .metadata
+                        .map(|metadata| metadata.0)
+                        .unwrap_or_else(|| json!({})),
+                },
+            )
+        })
+        .collect())
 }
 
 /// `external_loop_item_provider.list(db, project_id, user_id)`: re-run the
@@ -725,16 +896,16 @@ async fn annotate_local_tasks<M: Mysql>(
 async fn annotate_external_tasks(
     state: &ProjectState,
     items: &mut Vec<ExecutionView>,
-    project: &ProjectRow,
     project_number: i64,
     role: &str,
-    user_id: i32,
+    viewer: &wegent_identity::auth::UserRow,
+    item_id: Option<&str>,
 ) -> Result<(), FastApiError> {
     let repository = BoardSnapshotRepository::new(&state.mysql);
     // `external_loop_item_provider.list` calls `require_cloud_project_role`
     // again before listing issues.
     let access = repository
-        .require_cloud_project_role(project_number, user_id)
+        .require_cloud_project_role(project_number, viewer.id)
         .await
         .map_err(internal)?
         .ok_or_else(cloud_project_not_found)?;
@@ -742,43 +913,63 @@ async fn annotate_external_tasks(
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
 
-    let values = crate::board_snapshot::external_provider::list_issue_values(
-        &state.attachment_http,
-        &state.jwt_key,
-        project,
-    )
-    .await
-    .map_err(|error| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::BAD_GATEWAY,
-            format!(
-                "{}{error}",
-                crate::board_snapshot::external_provider::PROVIDER_REQUEST_FAILED_PREFIX
-            ),
+    let project = &access.project;
+    let values = if let Some(item) = item_id {
+        selected_issue::get(state, project, item).await?
+    } else {
+        crate::board_snapshot::external_provider::list_issue_values(
+            &state
+                .attachment_http
+                .with_context(&brz_http_server::Context::current()),
+            &state.jwt_key,
+            project,
         )
-    })?;
+        .await
+        .map_err(|error| {
+            FastApiError::detail(
+                brz_http_server::StatusCode::BAD_GATEWAY,
+                format!(
+                    "{}{error}",
+                    crate::board_snapshot::external_provider::PROVIDER_REQUEST_FAILED_PREFIX
+                ),
+            )
+        })?
+    };
 
     let maintainer = has_permission(role, "Maintainer");
-    let mut issues: HashMap<String, (String, String, String)> = HashMap::new();
+    let mut visible = Vec::with_capacity(values.len());
     for value in values {
         let Ok(issue) = serde_json::from_value::<PageIssue>(value) else {
             continue;
         };
-        let response = issue_response(&state.mysql, project, role, user_id, &issue)
-            .await
-            .map_err(internal)?;
-        let item = response.into_loop_items();
-        if item.can_view_detail {
-            issues.insert(
-                item.id.clone(),
-                (
-                    item.title.clone(),
-                    item.status.clone(),
-                    item.priority.clone(),
-                ),
-            );
+        let response = issue_response_for_caller(
+            &state.mysql,
+            project,
+            &access.role,
+            viewer.id,
+            &viewer.user_name,
+            &issue,
+        )
+        .await
+        .map_err(internal)?;
+        if response.can_view_detail() {
+            visible.push(response);
         }
     }
+    let visible = if item_id.is_none() {
+        LoopItemResponse::attach_badges(&state.mysql, visible)
+            .await
+            .map_err(internal)?
+    } else {
+        visible
+    };
+    let issues: HashMap<_, _> = visible
+        .into_iter()
+        .map(|response| {
+            let item = response.into_loop_items();
+            (item.id, (item.title, item.status, item.priority))
+        })
+        .collect();
     if !maintainer {
         items.retain(|item| issues.contains_key(&item.loop_item_id));
     }

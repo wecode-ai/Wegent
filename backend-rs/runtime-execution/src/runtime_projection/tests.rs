@@ -288,9 +288,11 @@ async fn a_projection_reuses_the_owner_scoped_execution_read() {
     assert!(statements[4].contains("FROM loop_item_executions"));
     assert!(statements[4].contains("executor_owner_user_id = ?"));
     assert!(!statements[4].to_uppercase().contains("LIMIT"));
+    // The owned-device listing inlines its owner id as one text `COM_QUERY`,
+    // so the plain listing carries no bound arguments.
     assert_eq!(
         queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-        vec![1, 3, 2, 1, 3]
+        vec![0, 3, 2, 0, 3]
     );
 }
 
@@ -646,10 +648,15 @@ async fn goal_thread_and_turn_events_only_read_the_chat_recovery_execution() {
             statements[2].contains("FROM loop_item_executions"),
             "{event}"
         );
+        // The device query inlines its numeric owner, while the execution query binds it.
+        assert!(
+            statements[1].contains("kinds.user_id = 3246 AND"),
+            "{event}"
+        );
         assert!(statements[2].contains("executor_owner_user_id = ?"));
         assert_eq!(
             queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-            vec![2, 1, 3],
+            vec![2, 0, 3],
             "{event}"
         );
     }
@@ -927,7 +934,7 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
     assert_eq!(
         statements[3].matches(" AS loop_item_executions_").count(),
         44,
-        "the Source projects 44 execution columns"
+        "the shared execution read projects 44 columns"
     );
     assert!(
         statements[3].contains("loop_item_executions.status = 'completed'"),

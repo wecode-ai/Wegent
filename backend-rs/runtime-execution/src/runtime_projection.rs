@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 
 use crate::ProjectionActivities;
 use crate::device_identity::{
-    DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, is_app_device, record_id_from_route,
-    unambiguous_device_identity_ids,
+    DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, is_app_device, kinds_device_query,
+    record_id_from_route, unambiguous_device_identity_ids,
 };
 use crate::project_chat_message::Message;
 use crate::sql_support::StatementArg;
@@ -379,7 +379,7 @@ pub async fn owned_identity_ids<T: MysqlTransaction>(
         ));
     }
     let devices: Vec<DeviceKindRow> = transaction
-        .fetch_all(KINDS_DEVICE_QUERY, (user_id,))
+        .fetch_all(&kinds_device_query(user_id), ())
         .await?;
     Ok(unambiguous_device_identity_ids(&devices, submitted))
 }
@@ -805,13 +805,15 @@ async fn project_runtime_event<T: MysqlTransaction>(
             let content = format!("{}{delta}", message.content);
             metadata.insert("run_status".into(), json!("running"));
             message.content = content.clone();
+            message.status = "streaming".to_owned();
             message.metadata = brz_mysql::Json(Value::Object(metadata));
             message.updated_at = crate::project_chat_message::database_timestamp(now);
             transaction
                 .execute(
-                    "UPDATE project_chat_messages SET content=?, metadata=?, updated_at=? WHERE id=?",
+                    "UPDATE project_chat_messages SET content=?, status=?, metadata=?, updated_at=? WHERE id=?",
                     (
                         message.content.as_str(),
+                        message.status.as_str(),
                         brz_mysql::Json(message.metadata.0.clone()),
                         message.updated_at,
                         message.id,

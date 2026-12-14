@@ -177,6 +177,9 @@ api_router.include_router(
     cloud_projects.router, prefix="/v1/projects", tags=["projects"]
 )
 api_router.include_router(
+    cloud_projects.reference_router, prefix="/v1/projects", tags=["projects"]
+)
+api_router.include_router(
     cloud_projects.legacy_router, prefix="/v1/projects", tags=["projects"]
 )
 api_router.include_router(

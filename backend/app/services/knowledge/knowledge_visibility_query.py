@@ -464,6 +464,45 @@ def apply_acl_deny_filter(
     return query
 
 
+def directly_openable_binding_ids(
+    db: Session,
+    ids: list[int],
+    context: DirectAccessPermissionContext,
+    restricted: set[str],
+) -> set[int]:
+    """Apply the native SQL policy with the stricter single-library opening rules."""
+    user_id = context.user.id
+    query = db.query(Kind).filter(
+        Kind.id.in_(ids),
+        Kind.kind == "KnowledgeBase",
+        Kind.is_active.is_(True),
+        or_(
+            Kind.user_id == user_id,
+            Kind.namespace.in_(context.accessible_groups | context.organization_names),
+            _shared_access_condition(db, context),
+        ),
+    )
+    if restricted:
+        query = query.filter(
+            or_(Kind.user_id == user_id, Kind.namespace.notin_(restricted))
+        )
+    # Only a missing key defaults to read. Explicit null and empty values fail closed.
+    path = "$.spec.directAccessRequirement"
+    present = (
+        func.json_contains_path(Kind.json, "one", path)
+        if db.get_bind().dialect.name == "mysql"
+        else func.json_type(Kind.json, path).isnot(None)
+    )
+    query = apply_direct_access_filter(db, query, user_id, context)
+    return {
+        kb_id
+        for kb_id, exists, value in query.with_entities(
+            Kind.id, present, knowledge_base_json_text(db, path)
+        ).all()
+        if not exists or value in ("read", "edit")
+    }
+
+
 def get_directly_accessible_knowledge_base_ids(
     db: Session,
     *,

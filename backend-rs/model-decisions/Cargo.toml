@@ -22,7 +22,6 @@ wegent-http-compat.workspace = true
 wegent-identity.workspace = true
 wegent-llm-proxy.workspace = true
 wegent-models.workspace = true
-wegent-network-policy.workspace = true
 wegent-python-compat.workspace = true
 wegent-resource-store.workspace = true
 

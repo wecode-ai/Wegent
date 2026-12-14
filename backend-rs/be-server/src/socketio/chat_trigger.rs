@@ -512,8 +512,7 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
         .await
         .map_err(dependency)?;
     }
-    let request_title = request.task_title.clone().unwrap_or_default();
-    let created_task = created_task(turn, &request, &request_title);
+    let created_task = created_task(&request, turn.is_group_chat, turn.project_id);
     seam::dispatch_chat_turn(
         state,
         &mut request,
@@ -526,25 +525,25 @@ async fn trigger_ai(state: &AppState, turn: &ChatTurn, user_id: i64) -> Result<(
 
 /// `WebSocketResultEmitter`'s constructor identity for the START branch's
 /// `task:created` frame: it emits only when every value is set.
-fn created_task(
-    turn: &ChatTurn,
+pub(crate) fn created_task(
     request: &crate::responses::create::dispatch::ExecutionRequest,
-    title: &str,
+    is_group_chat: bool,
+    project_id: i64,
 ) -> Option<CreatedTask> {
-    if request.user_id == 0
-        || request.team_id == 0
-        || request.team_name.is_empty()
-        || title.is_empty()
-    {
+    let title = request
+        .task_title
+        .as_ref()
+        .filter(|title| !title.is_empty())?;
+    if request.user_id == 0 || request.team_id == 0 || request.team_name.is_empty() {
         return None;
     }
     Some(CreatedTask {
         user_id: request.user_id,
         team_id: request.team_id,
         team_name: request.team_name.clone(),
-        title: title.to_string(),
-        is_group_chat: turn.is_group_chat,
-        project_id: turn.project_id,
+        title: title.clone(),
+        is_group_chat,
+        project_id,
     })
 }
 
@@ -667,44 +666,18 @@ mod tests {
 
     #[test]
     fn task_created_requires_the_source_gate() {
-        let turn = ChatTurn {
-            is_subscription: false,
-            task_id: 1,
-            user_subtask_id: 2,
-            assistant_subtask_id: 3,
-            user_message_id: 4,
-            assistant_message_id: 5,
-            team_id: 6,
-            bot_ids: vec![7],
-            new_session: false,
-            allow_new_session_fallback: false,
-            message: "hi".into(),
-            interactive_form_answer: None,
-            additional_skills: Vec::new(),
-            options: ChatTurnOptions::default(),
-            is_group_chat: false,
-            project_id: 0,
-            client_origin: "frontend".into(),
-            device_id: None,
-            task_json: json!({}),
-            created_git_repository: None,
-            executor_name: String::new(),
-            executor_namespace: String::new(),
-            assistant_created_at: None,
-            user_created_at: "2026-11-05T17:03:32".into(),
-            existing_history: Vec::new(),
-            existing_subtask_ids: Vec::new(),
-            has_conversation_references: false,
-        };
         let mut request = crate::responses::create::dispatch::ExecutionRequest {
             user_id: 6501,
             team_id: 110_467,
             team_name: "wegent-chat".into(),
+            task_title: Some("title".into()),
             ..Default::default()
         };
-        assert!(created_task(&turn, &request, "title").is_some());
-        assert!(created_task(&turn, &request, "").is_none());
+        assert!(created_task(&request, false, 0).is_some());
+        request.task_title = Some(String::new());
+        assert!(created_task(&request, false, 0).is_none());
+        request.task_title = Some("title".into());
         request.team_name = String::new();
-        assert!(created_task(&turn, &request, "title").is_none());
+        assert!(created_task(&request, false, 0).is_none());
     }
 }

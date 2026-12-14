@@ -116,15 +116,24 @@ async fn record_device_sync_result<Q>(
 where
     Q: MysqlQuery,
 {
-    record_device_sync_result_for_installs(session, user_id, result, guard, None).await
+    record_device_sync_result_for_installs(session, user_id, result, guard, None, None).await
 }
 
+/// Persist one device acknowledgement.
+///
+/// `snapshot_fence` is the complete reconcile transaction's account state read
+/// (source `record_reconciliation_result`'s `lock_plugin_sync_state`). Source
+/// ends that transaction by assigning the state document back
+/// (`state.json = deepcopy(state.json)`), so its single commit flush emits the
+/// strict revision CAS even when nothing changed; this flush is that owner.
+/// Every other caller passes `None` and only flushes a changed document.
 pub async fn record_device_sync_result_for_installs<Q>(
     session: &mut Q,
     user_id: i64,
     result: &SyncResult,
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     installed_ids: Option<&[i64]>,
+    snapshot_fence: Option<&super::plugin_sync_protocol::PluginSyncState>,
 ) -> MysqlResult<()>
 where
     Q: MysqlQuery,
@@ -136,6 +145,7 @@ where
         guard,
         installed_ids,
         None,
+        snapshot_fence,
     )
     .await
 }
@@ -147,20 +157,26 @@ pub(super) async fn record_device_sync_result_for_installs_with_devices<Q>(
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
     installed_ids: Option<&[i64]>,
     devices: Option<&DeviceIdentitySnapshot>,
+    snapshot_fence: Option<&super::plugin_sync_protocol::PluginSyncState>,
 ) -> MysqlResult<()>
 where
     Q: MysqlQuery,
 {
-    // Check ownership before alias mutations. The versioned branch reads its
-    // protocol state once, after resolving the canonical device identity.
-    if result
-        .desired_plugin_snapshot
-        .as_ref()
-        .is_some_and(|payload| payload.get("plugin_sync").is_some())
-        && let Some(guard) = guard
-    {
-        guard.check().await?;
-    }
+    // Keep the first read's identity and revision across alias reconciliation.
+    // A newer dispatch must not silently turn an in-flight ACK into a no-op.
+    let versioned = if let Some(payload) = &result.desired_plugin_snapshot {
+        let state = super::plugin_sync_protocol::lock_plugin_sync_state(session, user_id).await?;
+        if payload.get("plugin_sync").is_some() {
+            if let Some(guard) = guard {
+                guard.check().await?;
+            }
+            Some((payload, state.version()?))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     // `reconcile_plugin_device_rows` owns the first flush boundaries: the
     // superseded alias DELETE batch and the selected canonical `device_id`
     // assignment (dirty even when the value is unchanged).
@@ -184,9 +200,7 @@ where
             None => plugin_device_id_on(session, user_id, &result.device_id).await?,
         },
     };
-    if let Some(payload) = &result.desired_plugin_snapshot
-        && payload.get("plugin_sync").is_some()
-    {
+    if let Some((payload, initial_version)) = versioned {
         return record_versioned_result(
             session,
             user_id,
@@ -196,6 +210,8 @@ where
             guard,
             installed_ids,
             devices,
+            initial_version,
+            snapshot_fence,
         )
         .await;
     }
@@ -296,6 +312,14 @@ where
             &mut flush,
         )
         .await?;
+    }
+    // Source `record_reconciliation_result` assigns the state document back
+    // (`state.json = deepcopy(state.json)`) after the device recording, so a
+    // complete snapshot's single commit flush emits the strict revision CAS.
+    // This flush is the only state writer on the legacy acknowledgement path.
+    if let Some(state) = snapshot_fence {
+        flush.assign_state(state.id, user_id, &state.json, false);
+        flush.require_revision_fence();
     }
     // Source `before_flush`: one ownership check covers the session's single
     // dirty flush, before any of the collected DELETE/UPDATE/INSERT statements
@@ -420,7 +444,6 @@ where
     Q: MysqlQuery,
 {
     let rows = fetch_device_rows_for_device(session, user_id, device_id, installed_ids).await?;
-    let now = Local::now().naive_local();
     for row in rows {
         if retained_ids.contains(&row.installed_kind_id) {
             continue;
@@ -434,7 +457,7 @@ where
             .error
             .as_deref()
             .unwrap_or("Device rejected plugin removal");
-        flush.push_update(row.id, removed_failed_assignments(&row, error, now));
+        flush.push_update(row.id, removed_failed_assignments(&row, error));
     }
     Ok(())
 }
@@ -442,13 +465,10 @@ where
 /// The columns SQLAlchemy's dirty tracking flushes for a failed removed row.
 ///
 /// Assigning the same `state`/`error_code`/`error_message` to an
-/// already-failed row emits nothing for them; `attempt_count`, `last_sync_at`
-/// and `updated_at` always change.
-fn removed_failed_assignments(
-    row: &PluginDeviceInstallationRow,
-    error: &str,
-    now: NaiveDateTime,
-) -> Vec<String> {
+/// already-failed row emits nothing for them; `attempt_count` always changes.
+/// The Source stamps `last_sync_at` while processing the item and `updated_at`
+/// at flush; under the batched flush both are stamped in the flush loop.
+fn removed_failed_assignments(row: &PluginDeviceInstallationRow, error: &str) -> Vec<String> {
     let mut assigns = Vec::new();
     if row.state != "failed" {
         assigns.push("state='failed'".to_string());
@@ -460,8 +480,6 @@ fn removed_failed_assignments(
         assigns.push(format!("error_message='{}'", escape_sql(error)));
     }
     assigns.push(format!("attempt_count={}", row.attempt_count + 1));
-    assigns.push(format!("last_sync_at='{}'", format_datetime(now)));
-    assigns.push(format!("updated_at='{}'", format_datetime(now)));
     assigns
 }
 
@@ -510,6 +528,10 @@ struct PendingFlush {
     writes: Vec<PendingWrite>,
     /// The account protocol state document assignment (`state.json = ...`).
     state: Option<StateAssignment>,
+    /// The transaction must commit the account revision fence even when the
+    /// document and device rows are unchanged (a complete snapshot's strict
+    /// `require_snapshot_revision`).
+    revision_fence: bool,
 }
 
 /// One dirty `PluginSyncState.json` assignment.
@@ -541,15 +563,14 @@ impl PendingFlush {
         {
             guard.check().await?;
         }
-        if self.state.is_some() {
-            // Wait for device rows before taking the shared account-state
-            // write lock. The CAS still precedes every deferred device write.
-            self.lock_device_rows(session).await?;
-        }
         if let Some(state) = self.state.take() {
+            // Acquire dependent rows before the account CAS, so a blocked
+            // device cannot hold the shared row while peers commit.
+            self.lock_device_rows(session).await?;
             // Even an unchanged watermark must fence device writes against
-            // a newer dispatch committed after the ACK read its state.
-            let requires_cas = state.changed || !self.writes.is_empty();
+            // a newer dispatch committed after the ACK read its state, and a
+            // complete snapshot commits its revision fence unconditionally.
+            let requires_cas = state.changed || !self.writes.is_empty() || self.revision_fence;
             super::plugin_sync_protocol::write_sync_state_document(
                 session,
                 state.id,
@@ -577,15 +598,30 @@ impl PendingFlush {
                         .await?;
                 }
                 PendingWrite::Update { id, assigns } => {
+                    // The Source stamps `last_sync_at` while processing the item
+                    // and `updated_at` at flush; under the batched flush both
+                    // are stamped here, a few microseconds apart.
+                    let last_sync_at = format_datetime(Local::now().naive_local());
+                    let updated_at = format_datetime(Local::now().naive_local());
+                    let mut sets = assigns.join(", ");
+                    if !sets.is_empty() {
+                        sets.push_str(", ");
+                    }
+                    sets.push_str(&format!(
+                        "last_sync_at='{}', updated_at='{}'",
+                        last_sync_at, updated_at
+                    ));
                     let statement = format!(
                         "UPDATE plugin_device_installations SET {} WHERE \
                          plugin_device_installations.id = {}",
-                        assigns.join(", "),
-                        id
+                        sets, id
                     );
                     session.execute(statement, ()).await?;
                 }
                 PendingWrite::Insert(insert) => {
+                    // `last_sync_at` carries the item assignment; `updated_at`
+                    // is the model default evaluated at flush.
+                    let updated_at = Local::now().naive_local();
                     session
                         .execute(
                             INSERT_INSTALLATION_QUERY,
@@ -600,7 +636,7 @@ impl PendingFlush {
                                 insert.error_message.as_str(),
                                 insert.attempt_count,
                                 insert.now,
-                                insert.now,
+                                updated_at,
                             ),
                         )
                         .await?;
@@ -610,6 +646,16 @@ impl PendingFlush {
         Ok(())
     }
 
+    /// Source `record_reconciliation_result` assigns the state document back
+    /// (`state.json = deepcopy(state.json)`) after recording the device, so a
+    /// complete snapshot's single commit flush always emits the strict revision
+    /// CAS. Mark this transaction's flush as that single owner.
+    fn require_revision_fence(&mut self) {
+        self.revision_fence = true;
+    }
+
+    /// Lock dependent device rows before taking the shared account-state row
+    /// lock, in the same order for local and versioned acknowledgements.
     async fn lock_device_rows<Q: MysqlQuery>(&self, session: &mut Q) -> MysqlResult<()> {
         let mut ids = self
             .writes
@@ -833,7 +879,6 @@ async fn record_installation_result<Q: MysqlQuery>(
         String::new()
     };
     let error_message = error_message.unwrap_or_default();
-    let now = Local::now().naive_local();
     let mut assigns = Vec::new();
     if row.desired_release_id != release_id {
         assigns.push(format!("desired_release_id={release_id}"));
@@ -855,8 +900,9 @@ async fn record_installation_result<Q: MysqlQuery>(
     if row.attempt_count != attempt_count {
         assigns.push(format!("attempt_count={attempt_count}"));
     }
-    assigns.push(format!("last_sync_at='{}'", format_datetime(now)));
-    assigns.push(format!("updated_at='{}'", format_datetime(now)));
+    // The Source assigns `last_sync_at` while processing the item and lets
+    // `updated_at` be stamped at flush; under the batched flush both are
+    // stamped in the flush loop.
     flush.push_update(row.id, assigns);
     Ok(())
 }

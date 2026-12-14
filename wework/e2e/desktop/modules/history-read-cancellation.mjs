@@ -6,9 +6,88 @@ import { requestExecutor } from './executor-rpc.mjs'
 import { assertFindInputFocus } from './legacy-history-search.mjs'
 import { runtimeTransportGates } from './runtime-transport-gates.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR } from './shared.mjs'
+import { SCROLLER_SELECTOR } from './streaming-text-fixture.mjs'
 import { waitForRestoredTranscript, waitForTranscriptState } from './transcript-restoration.mjs'
 
 const CANCELLATION_TIMEOUT_MS = 3_000
+
+/** Let the real older page arrive only after the reader has stopped scrolling. */
+export async function verifyReleasedHistoryPosition(control, { address, resultDir, timeoutMs }) {
+  const gates = runtimeTransportGates(control)
+  const anchors = `${SCROLLER_SELECTOR} [data-scroll-anchor]`
+  const indicator = `${SCROLLER_SELECTOR} [data-testid="runtime-transcript-history-loading"]`
+  const { pane } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  const cursor = pane.transcript.beforeCursor
+  assert.ok(cursor, 'Reading stability requires an unloaded page')
+  const id = 'history-after-wheel-release'
+  await gates.arm({
+    id,
+    kind: 'response',
+    name: 'runtime.tasks.transcript',
+    where: [
+      { path: 'params.taskId', equals: address.taskId },
+      { path: 'params.beforeCursor', equals: cursor },
+    ],
+  })
+  let sampling = false
+  let sample
+  try {
+    for (const ratio of [0.25, 0.08, 0]) {
+      await control.command('scrollToRatioAsUser', SCROLLER_SELECTOR, { value: String(ratio) })
+    }
+    await gates.wait(id, undefined, timeoutMs)
+    await control.command('waitFor', `${indicator}[aria-hidden="false"]`, { timeoutMs })
+    const [viewport] = JSON.parse(await control.command('getElementMetrics', SCROLLER_SELECTOR))
+    const [spinner] = JSON.parse(await control.command('getElementMetrics', indicator))
+    assert.ok(
+      spinner.height > 0 && spinner.top >= viewport.top && spinner.bottom <= viewport.bottom,
+      'The history loading indicator is outside the reading viewport'
+    )
+    const paragraphs = JSON.parse(
+      await control.command('getElementMetrics', anchors, { value: 'includeText' })
+    )
+    const anchor = paragraphs.find(
+      row => row.text && row.top >= viewport.top && row.bottom <= viewport.top + viewport.height / 2
+    )
+    assert.ok(anchor, 'No visible paragraph at the released history position')
+    await control.command('startScrollStabilitySampling', anchors, {
+      value: JSON.stringify({
+        anchorText: anchor.text,
+        scrollerSelector: SCROLLER_SELECTOR,
+        durationMs: 2 * timeoutMs,
+      }),
+    })
+    sampling = true
+    await gates.release(id)
+    await waitForTranscriptState(
+      control,
+      ({ pane }) =>
+        pane?.currentRuntimeTask?.taskId === address.taskId &&
+        pane.transcript.beforeCursor !== cursor &&
+        pane.transcript.loadingMoreBefore === false,
+      'The released history page did not advance the cursor',
+      timeoutMs
+    )
+    await control.command('waitFor', anchors, { text: anchor.text, stableMs: 250, timeoutMs })
+    assert.equal(Number(await control.command('getElementCount', indicator)), 0)
+    assert.equal(JSON.parse(await control.command('getScrollStabilitySample', anchors)).done, false)
+  } finally {
+    await gates.reset()
+    if (sampling) {
+      sample = JSON.parse(await control.command('stopScrollStabilitySampling', anchors))
+      await writeFile(join(resultDir, 'history-after-wheel-release.json'), JSON.stringify(sample))
+    }
+  }
+  assert.equal(sample.missingFrames, 0, 'The released paragraph disappeared during pagination')
+  const first = sample.frames[0]
+  assert.ok(sample.frames.at(-1).scrollHeight > first.scrollHeight, 'History did not grow')
+  for (const frame of [...sample.frames, ...sample.scrollEvents]) {
+    assert.ok(
+      Math.abs(frame.anchorTop - first.anchorTop) <= 2,
+      `History moved after wheel release: ${JSON.stringify({ first, frame })}`
+    )
+  }
+}
 
 export function transcriptRequestState(log, requestId) {
   const lines = log

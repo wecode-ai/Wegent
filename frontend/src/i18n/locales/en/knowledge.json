@@ -154,8 +154,9 @@
       "all": "All Groups"
     },
     "table": {
+      "creator": "Creator",
       "name": "Name",
-      "group": "Space",
+      "group": "Ownership",
       "belongsTo": "Belongs To",
       "from": "From",
       "permission": "Permission",
@@ -987,6 +988,11 @@
       "reanalyzeFailed": "Re-analysis failed"
     },
     "navigation": {
+      "ownership": "Level",
+      "unknownOwnership": "Unknown level",
+      "personalOwnership": "Personal",
+      "companyOwnership": "Company",
+      "organizationLevel": "Organization",
       "created": "Created by me",
       "shared": "Shared with me",
       "company": "Company knowledge",
@@ -1011,7 +1017,7 @@
       "sortLabel": "Sort libraries",
       "sort": {
         "name": "Name",
-        "group": "Space",
+        "group": "Level",
         "permission": "Permission",
         "created": "Created time",
         "updated": "Updated time"
@@ -1029,10 +1035,9 @@
       "emptySharedHint": "Knowledge bases will appear here when someone shares them with you.",
       "emptyCompany": "No accessible company knowledge bases",
       "emptyCompanyHint": "Company knowledge bases you can access appear here.",
-      "libraryFilter": "Knowledge base filter",
-      "anyScope": "All spaces",
+      "libraryFilter": "Filter by level",
+      "anyScope": "All levels",
       "searchLibraryFilters": "Search space names or identifiers",
-      "noMatchingFilters": "No matching filters",
       "typeAndSort": "Type and sort",
       "companySpace": "Company space",
       "manageTeams": "Manage teams",

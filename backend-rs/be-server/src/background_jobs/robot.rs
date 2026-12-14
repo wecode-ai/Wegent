@@ -28,6 +28,7 @@ pub(crate) use projection::tests::verify_managed_activity;
 pub(crate) use activity::{
     finish as finish_runtime_activity, project_runtime_completion, start_runtime_activity,
 };
+pub(crate) use state::ProjectCancellations;
 pub(crate) use state::fail_preparation;
 pub(crate) use state::{cancel, defer_workday};
 

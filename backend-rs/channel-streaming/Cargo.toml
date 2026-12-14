@@ -7,19 +7,28 @@ license.workspace = true
 description = "Callback delivery and streaming state for DingTalk cards and Telegram replies"
 
 [dependencies]
+bcrypt.workspace = true
 anyhow.workspace = true
-brz-http = { workspace = true, features = ["json"] }
+brz-http = { workspace = true, features = ["gzip", "json"] }
+brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 brz-redis = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock"] }
+futures-util = { workspace = true, features = ["sink", "std"] }
 getrandom.workspace = true
+regex.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
 tracing.workspace = true
 wegent-backend-persistence.workspace = true
 wegent-execution-events.workspace = true
+wegent-identity.workspace = true
 wegent-python-compat.workspace = true
+yawc = { version = "=0.5.0", default-features = false, features = ["zlib"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }
+wegent-backend-test-support.workspace = true
+wegent-identity = { workspace = true, features = ["test-support"] }

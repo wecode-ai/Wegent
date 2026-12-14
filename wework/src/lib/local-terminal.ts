@@ -1,3 +1,4 @@
+import { findHarnessLabel, findHarnessLaunchPolicy } from '@/providers'
 import i18n from '@/i18n'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { requestDshTerminal, subscribeDshTerminalEvents } from '@/api/dsh/terminalTransport'
@@ -362,24 +363,26 @@ export async function startLocalHarness({
     ? readElectronHarnessSessions().find(session => session.session_id === resumeSessionId)
     : undefined
   const sessionId = persisted?.session_id ?? `local-harness-${Date.now()}-${crypto.randomUUID()}`
-  const nativeSessionId =
-    harnessId === 'claude_code' ? persisted?.native_session_id || crypto.randomUUID() : null
-  let launchArgs = [...payload.args]
-  if (persisted) {
-    if (harnessId === 'claude_code' && nativeSessionId) {
-      launchArgs.push('--resume', nativeSessionId)
-    } else {
+  const harnessLaunch = findHarnessLaunchPolicy(harnessId)
+  let nativeSessionId: string | null = null
+  let launchArgs: string[]
+  let acceptBypassPermissions = false
+  if (harnessLaunch?.buildTerminalSessionLaunch) {
+    const spec = harnessLaunch.buildTerminalSessionLaunch({
+      args: payload.args,
+      prompt: payload.prompt,
+      persisted: Boolean(persisted),
+      persistedNativeSessionId: persisted?.native_session_id,
+    })
+    launchArgs = spec.args
+    nativeSessionId = spec.nativeSessionId
+    acceptBypassPermissions = spec.acceptBypassPermissions
+  } else {
+    launchArgs = [...payload.args]
+    if (persisted) {
       launchArgs.push('--continue')
     }
-  } else if (harnessId === 'claude_code' && nativeSessionId) {
-    launchArgs.push('--session-id', nativeSessionId)
-  }
-  if (!persisted && payload.prompt.trim()) {
-    if (harnessId === 'opencode') {
-      launchArgs.push('--prompt', payload.prompt.trim())
-    } else if (harnessId === 'claude_code') {
-      launchArgs.push(payload.prompt.trim())
-    } else if (harnessId === 'kimi_code') {
+    if (!persisted && payload.prompt.trim()) {
       launchArgs.push('--prompt', payload.prompt.trim())
     }
   }
@@ -391,13 +394,7 @@ export async function startLocalHarness({
       cwd: payload.cwd,
       args: launchArgs,
       uses_wework_model: Boolean(payload.proxyToken),
-      accept_bypass_permissions:
-        harnessId === 'claude_code' &&
-        (launchArgs.includes('--dangerously-skip-permissions') ||
-          launchArgs.some(
-            (argument, index) =>
-              argument === '--permission-mode' && launchArgs[index + 1] === 'bypassPermissions'
-          )),
+      accept_bypass_permissions: acceptBypassPermissions,
     }
   )
   launchArgs = prepared.args
@@ -417,11 +414,8 @@ export async function startLocalHarness({
     title:
       persisted?.title ||
       payload.prompt.split(/\r?\n/, 1)[0]?.trim().slice(0, 80) ||
-      (harnessId === 'opencode'
-        ? 'OpenCode'
-        : harnessId === 'claude_code'
-          ? 'Claude Code'
-          : 'Kimi Code'),
+      findHarnessLabel(harnessId) ||
+      'Kimi Code',
     cwd: payload.cwd || '',
     created_at: persisted?.created_at ?? Date.now(),
     is_primary: persisted?.is_primary ?? isPrimary,

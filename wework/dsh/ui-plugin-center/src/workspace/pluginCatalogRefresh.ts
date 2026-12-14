@@ -1,6 +1,6 @@
 import { isElectronRuntime } from '@/lib/runtime-environment'
 
-import { listPersonalMarketplacePluginsFromDisk } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
 
@@ -19,7 +19,11 @@ type PersonalMarketplaceRefreshResult =
 
 export async function readPersonalMarketplaceForCloudRefresh(): Promise<PersonalMarketplaceRefreshResult> {
   try {
-    const items = isElectronRuntime() ? await listPersonalMarketplacePluginsFromDisk(true) : []
+    const items = isElectronRuntime()
+      ? await resolveRuntimeProviderExtension('plugins').listPersonalMarketplacePluginsFromDisk(
+          true
+        )
+      : []
     return { complete: true, items }
   } catch (error) {
     console.warn(

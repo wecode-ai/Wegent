@@ -51,6 +51,24 @@ pub(super) async fn owned_install<Q: MysqlQuery>(
     Ok(row.is_some())
 }
 
+/// Source `plugin_personal_source.owns_personal_plugin`: the per-install
+/// ownership read `_plugin_payload` runs before it reads the release row.
+///
+/// The source renders the integers inline and projects only `Plugin.id`, so the
+/// statement stays on the recorded `COM_QUERY` text path.
+pub(super) async fn owns_personal_plugin<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    plugin_id: i64,
+) -> MysqlResult<bool> {
+    let statement = format!(
+        "SELECT plugins.id AS plugins_id FROM plugins WHERE plugins.id = {plugin_id} AND \
+         plugins.owner_user_id = {user_id} AND plugins.visibility = 'personal' LIMIT 1"
+    );
+    let row: Option<(i64,)> = query.fetch_optional(statement, ()).await?;
+    Ok(row.is_some())
+}
+
 pub(super) async fn mark_owned_payloads<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,

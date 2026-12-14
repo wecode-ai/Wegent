@@ -373,7 +373,18 @@ export function createDesktopScenario(options) {
           45_000
         )
         await control.command('clearSystemNotifications', 'body')
-        await control.command('blurMainWindow', 'body')
+        // macOS can immediately reactivate the only visible window after BrowserWindow.blur().
+        if (process.platform === 'darwin') {
+          await control.command('minimizeMainWindow', 'body')
+          await until(
+            () => control.command('getWorkbenchWindowActivity', 'body'),
+            activity => activity === 'hidden',
+            'Minimize the main window before the background memory review',
+            5000
+          )
+        } else {
+          await control.command('blurMainWindow', 'body')
+        }
         await until(
           async () => JSON.parse(await control.command('getWindowFocusSnapshot', 'body')),
           snapshot => snapshot.tracker?.focused === false,
@@ -433,8 +444,7 @@ export function createDesktopScenario(options) {
           'Observe the native notification channel after the background review',
           options.uiTimeoutMs
         )
-        // The notification assertion needs native blur. Report and proposal clicks use renderer
-        // controls and only require a visible window.
+        if (process.platform === 'darwin') await control.command('restoreMainWindow', 'body')
         await verifyLearningReport(
           control,
           options.captureScreenshot,
@@ -543,7 +553,12 @@ export function createDesktopScenario(options) {
           { keepOpen: true }
         )
         await control.command('waitFor', testId('stand-in-history-review'), { visible: false })
+        const firstRound = testId('stand-in-learning-round-1')
+        await control.command('waitFor', firstRound, { text: '可在下方撤回' })
+        await control.command('scrollIntoView', firstRound)
+        await options.captureScreenshot(control, 'learning-report-04a-before-undo.png')
         await control.command('clickWhenEnabled', testId('stand-in-ghost-revision-undo'))
+        await control.command('waitFor', firstRound, { text: '已撤回本轮改进' })
         await control.command('waitFor', testId('stand-in-learning-report'), {
           text: '已撤回本轮改进',
         })
@@ -553,6 +568,7 @@ export function createDesktopScenario(options) {
           '0'
         )
         assert.equal(role(await profile()).prompt, ORIGINAL)
+        await control.command('scrollIntoView', firstRound)
         await options.captureScreenshot(control, 'learning-report-05-undone.png')
         // With another owner demonstration, learning must preserve previously validated behavior.
         model = createTrainingModel([NEW_CASE], regressionReply)
@@ -606,6 +622,18 @@ export function createDesktopScenario(options) {
           (await rpc('runtime.stand_in.learning.run', { userId: USER, roleId: ROLE })).status,
           'already_evaluated'
         )
+        await control.command('setMainWindowSize', 'body', {
+          value: JSON.stringify({ width: 1120, height: 900 }),
+        })
+        await control.command('clickWhenEnabled', testId('stand-in-learning-report-refresh'))
+        const secondRound = testId('stand-in-learning-round-2')
+        await control.command('waitFor', secondRound, {
+          text: '本轮未提出改进建议',
+          timeoutMs: 5000,
+        })
+        await control.command('waitFor', firstRound, { text: '已撤回本轮改进', timeoutMs: 5000 })
+        await control.command('scrollIntoView', secondRound)
+        await options.captureScreenshot(control, 'learning-report-06-history.png')
       } finally {
         if (arrangement)
           await rpc('runtime.automations.toggle', { automationId: arrangement.id, enabled: false })

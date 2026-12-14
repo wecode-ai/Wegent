@@ -200,6 +200,14 @@ pub(crate) async fn apply_assignment_on(
         &assignment.automation,
     )
     .await?;
+    record_coordination_on(tx, project, assignment).await
+}
+
+pub(crate) async fn record_coordination_on(
+    tx: &mut impl MysqlTransaction,
+    project: &Node,
+    assignment: &GroupAssignment,
+) -> brz_mysql::MysqlResult<()> {
     let issue = &assignment.issue;
     let dispatch = group_access::current_dispatch_id(&issue.metadata.0)
         .ok_or(brz_mysql::MysqlError::RowNotFound)?;
