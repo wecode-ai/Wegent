@@ -34,6 +34,7 @@ import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspace
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { resolveWorkbenchOwnership } from '@/features/workbench/workbenchOwnership'
 import { createDesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
+import type { DesktopPaneBrowserInput } from './desktopPaneBrowserService'
 import { useLocalHarnessCatalog } from './useLocalHarnessCatalog'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { createDesktopPaneWorkspaceStateForPane } from './desktopPaneWorkspaceState'
@@ -230,6 +231,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   const paneAccountConnection = useOptionalCloudConnection()
   const ownershipKey = resolveWorkbenchOwnership(paneAccountConnection, paneContext.state.user).key
   const panelObservation = panelSession.observe({
+    get isRightPanelTabAvailable() {
+      return paneLayout.isRightPanelTabAvailable
+    },
     get sidebar() {
       return {
         active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
@@ -258,7 +262,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     workspaceTabId: paneContext.workspaceTabId,
     ownershipKey,
     workspaceSource: props.workspaceSource,
-    get browser() {
+    get browser(): DesktopPaneBrowserInput {
       return {
         paneKey: paneContext.paneKey,
         active: paneContext.paneActive && paneContext.paneVisible && props.workbenchVisible,
@@ -273,9 +277,13 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
         services: paneContext.services,
         routeBrowserOpenRequest: browserActions.routeEmbeddedBrowserOpenRequest,
         openBrowserTab: browserActions.openBrowserTab,
-        toggleRightPanel: () => {
+        onBrowserPanelShortcut: (action, tab) => {
           if (!paneContext.paneActive) props.onFocusPane?.(paneContext.paneId, props.pane)
-          panelActions.toggleRightPanel()
+          if (action === 'close') {
+            panelActions.navigateRightWorkspace(() => void panelActions.closeRightPanelTab(tab))
+          } else {
+            panelActions.toggleRightPanel()
+          }
         },
         loadSmartPreview: browserActions.loadSmartAppDevelopmentPreview,
         onBrowserOpenRequestHandled: props.onBrowserOpenRequestHandled,
@@ -908,9 +916,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     smartAppDevelopmentPreviewRequestsRef:
       panelSession.resources.smartAppDevelopmentPreviewRequestsRef,
     temporaryChatInitialInputsRef: panelSession.resources.temporaryChatInitialInputsRef,
-    rightPanelView: panelSnapshot.rightPanelView,
-    rightPanelTabs: panelSnapshot.rightPanelTabs,
-    browserStates: panelSnapshot.browserStates,
+    removeRightPanelTab: panelSession.removeRightPanelTab,
     setRightPanelOpen: panelState.setRightPanelOpen,
     setRightPanelExpanded: panelState.setRightPanelExpanded,
     setRightPanelView: panelState.setRightPanelView,

@@ -113,7 +113,7 @@ describe('useWorkbenchDataRefresh', () => {
   })
 
   test('refreshes Goal and settlement snapshots by address without reloading the catalog', async () => {
-    const hook = setup()
+    const hook = setup(undefined, undefined, services, undefined, undefined, true)
     await waitFor(() => expect(hook.result.current.state.runtimeWorkLoad.phase).toBe('ready'))
     const task = { ...work.chats[0].tasks[0], running: true, optimistic: true }
     const getTask = vi.fn().mockResolvedValue(task)
@@ -131,6 +131,33 @@ describe('useWorkbenchDataRefresh', () => {
     expect(getTask).toHaveBeenCalledTimes(8)
     expect(getTask).toHaveBeenLastCalledWith(address)
     expect(hook.listRuntimeWork).not.toHaveBeenCalled()
+    act(() => {
+      hook.result.current.lifecycleStore.syncRuntimeTask(address, {
+        ...work.chats[0].tasks[0],
+        running: false,
+        executionState: {
+          revision: '2',
+          phase: 'idle',
+          turnId: null,
+          latestTurnId: 'finished',
+          outcome: 'succeeded',
+        },
+      })
+    })
+    getTask.mockClear()
+    expect(await hook.result.current.refreshRuntimeTask(address, 'finished')).toMatchObject({
+      running: false,
+      executionState: { latestTurnId: 'finished' },
+    })
+    expect(getTask).not.toHaveBeenCalled()
+    expect(await hook.result.current.refreshRuntimeTask(address, 'other')).toMatchObject({
+      running: true,
+    })
+    act(() => hook.result.current.updateLocalRuntimeTaskSupervisor(address, null))
+    getTask.mockResolvedValue({ ...task, running: false, supervisor: null })
+    expect(await hook.result.current.refreshRuntimeTask(address, 'finished')).toMatchObject({
+      supervisor: null,
+    })
     getTask.mockResolvedValue(null)
     expect(await hook.result.current.refreshRuntimeTask(address)).toBeNull()
     expect(hook.listRuntimeWork).not.toHaveBeenCalled()

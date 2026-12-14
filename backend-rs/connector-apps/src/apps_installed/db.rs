@@ -13,6 +13,7 @@ use std::collections::HashSet;
 
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
+use wegent_backend_persistence::task_routing::ByTaskId;
 use wegent_identity::sql_support::quote_sql_literal;
 
 /// One `users` row as selected by source authentication
@@ -268,6 +269,7 @@ pub async fn personal_connector_user<M: Mysql>(
         return find_user_by_id(mysql, user_id).await;
     }
     let row: Option<brz_mysql::MysqlRow> = mysql
+        .route(ByTaskId(task_id as u64))
         .fetch_optional(
             format!(
                 "SELECT JSON_EXTRACT(t.json, '$.metadata.labels') AS task_labels, {USER_COLUMNS} \

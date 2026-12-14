@@ -1238,13 +1238,30 @@ export function createWorkbenchDataRefreshSource(
     return { ...next, optimistic: false }
   }
 
-  const refreshRuntimeTask = async (address: RuntimeTaskAddress) => {
+  const refreshRuntimeTask = async (address: RuntimeTaskAddress, settledTurnId?: string) => {
     if (!isActive()) return null
     const isCurrent = captureOwner()
     const executorClient = transport.executorClient
     const backgroundApi = transport.cloudBackgroundApi
     try {
       const supervisorRequestRevision = supervisorSnapshots.capture()
+      // A native completion already carries the owning executor's snapshot.
+      // Goal refreshes and project sessions must use their own authority.
+      if (settledTurnId && !address.projectSession) {
+        const current = stateSource.lifecycleStore.getTask(address)
+        const task = current?.task
+        if (
+          current?.execution.phase === 'idle' &&
+          task?.executionState?.phase === 'idle' &&
+          task.executionState.latestTurnId === settledTurnId &&
+          !task.optimistic &&
+          !task.cachedProjection &&
+          // Supervisor events update inventory independently of the native turn.
+          !supervisorSnapshots.getNewerUpdate(address, 0)
+        ) {
+          return applyPointTaskOverrides(address, task, supervisorRequestRevision)
+        }
+      }
       const readTask = taskSnapshotReader(
         address,
         stateSource.lifecycleStore,
