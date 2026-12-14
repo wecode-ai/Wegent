@@ -226,9 +226,11 @@ def _prepare_indexing_runtime(
     document_id: Optional[int],
     kb_index_info: Optional[KnowledgeBaseIndexInfo],
     caller_user_id: int | None,
+    publication_generation: int | None,
 ) -> _IndexingPreparation:
     file_extension = None
     file_size = None
+    document = None
 
     if document_id is not None:
         from app.models.knowledge import KnowledgeDocument
@@ -253,6 +255,21 @@ def _prepare_indexing_runtime(
         if attachment:
             file_extension = attachment.file_extension
             file_size = attachment.file_size
+
+    if publication_generation is not None:
+        from app.services.knowledge.web_publication import candidate_for
+
+        candidate = (
+            candidate_for(document, publication_generation) if document else None
+        )
+        if (
+            not candidate
+            or candidate.get("draft")
+            or candidate.get("attachment_id") != attachment_id
+        ):
+            raise ValueError("Web index candidate was superseded")
+        file_extension = "md"
+        file_size = candidate["file_size"]
 
     skip_reason = get_rag_indexing_skip_reason(file_extension, file_size)
     if skip_reason:
@@ -342,6 +359,8 @@ def run_document_indexing(
     caller_user_id: int | None = None,
     generation: int = 0,
     trigger: str = "upload",
+    publication_generation: int | None = None,
+    submission_id: str | None = None,
 ) -> dict:
     """Prepare an authorized reference and submit the document to Runtime."""
     own_session = db is None
@@ -364,6 +383,7 @@ def run_document_indexing(
             splitter_config_dict=splitter_config_dict,
             kb_index_info=kb_index_info,
             caller_user_id=caller_user_id,
+            publication_generation=publication_generation,
         )
     finally:
         if own_session:
@@ -379,6 +399,8 @@ def run_document_indexing(
     spec = preparation.runtime_spec.model_copy(
         update={
             "generation": generation,
+            "index_generation": publication_generation,
+            "submission_id": submission_id,
             "trigger_summary": trigger_summary,
             "trigger": trigger,
         }

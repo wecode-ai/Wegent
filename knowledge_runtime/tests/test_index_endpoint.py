@@ -52,8 +52,9 @@ def _index_request() -> RemoteIndexRequest:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("submission_id", [None, "web-attempt"])
 async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
-    monkeypatch,
+    monkeypatch, submission_id
 ):
     started = asyncio.Event()
     heartbeat_sent = asyncio.Event()
@@ -62,6 +63,7 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
 
     async def execute(_executor, request, *, job):
         assert request.attempt.generation == 5
+        assert request.attempt.submission_id == submission_id
         started.set()
         await complete.wait()
         return {"chunks_data": {"total_count": 3}}
@@ -84,7 +86,9 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
     jobs.client = httpx.AsyncClient(
         base_url=jobs.client.base_url, transport=httpx.MockTransport(backend)
     )
-    body = _index_request().model_dump(mode="json")
+    request = _index_request()
+    request.attempt.submission_id = submission_id
+    body = request.model_dump(mode="json")
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://runtime"
@@ -104,14 +108,21 @@ async def test_index_endpoint_accepts_before_execution_and_rejects_overload(
     finally:
         complete.set()
         await jobs.close()
+    ownership = {"submission_id": submission_id} if submission_id else {}
     assert callbacks == [
-        {"event": "heartbeat", "generation": 5, "trigger_summary": False},
+        {
+            "event": "heartbeat",
+            "generation": 5,
+            "trigger_summary": False,
+            **ownership,
+        },
         {
             "event": "success",
             "generation": 5,
             "chunks": {"total_count": 3},
             "trigger_summary": True,
             "summary_actor_user_id": 42,
+            **ownership,
         },
     ]
 

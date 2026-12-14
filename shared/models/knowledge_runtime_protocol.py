@@ -131,6 +131,7 @@ class RemoteAuthorizedIndexResources(KnowledgeRuntimeProtocolModel):
 
 class RemoteIndexAttempt(KnowledgeRuntimeProtocolModel):
     generation: int = Field(ge=0)
+    submission_id: str | None = None
     trigger_summary: bool = True
     trigger: str = "upload"
 
@@ -150,6 +151,7 @@ class RemoteIndexRequest(KnowledgeRuntimeProtocolModel):
     source_file: str | None = None
     file_extension: str | None = None
     content_ref: ContentRef
+    index_generation: int | None = Field(default=None, gt=0)
     authorized_resources: RemoteAuthorizedRetrievalResources | None = None
     trace_context: dict[str, Any] | None = None
     extensions: dict[str, Any] | None = None
@@ -157,6 +159,7 @@ class RemoteIndexRequest(KnowledgeRuntimeProtocolModel):
 
 class RemoteIndexUpdate(KnowledgeRuntimeProtocolModel):
     generation: int = Field(ge=0)
+    submission_id: str | None = None
     event: Literal["heartbeat", "replace", "check", "success", "failure"]
     chunks: dict[str, Any] | None = None
     error: RemoteRagError | None = None

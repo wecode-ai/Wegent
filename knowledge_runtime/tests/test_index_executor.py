@@ -82,18 +82,25 @@ class TestIndexExecutor:
     """Tests for IndexExecutor."""
 
     @pytest.mark.asyncio
-    async def test_execute_success(self, index_request, mock_index_config) -> None:
-        """Test successful index execution."""
+    @pytest.mark.parametrize("generation", [None, 5])
+    async def test_execute_success(
+        self, index_request, mock_index_config, generation
+    ) -> None:
+        """Test successful execution and scope any cleanup to the index written."""
+        index_request.index_generation = generation
+        expected_ref = "100" if generation is None else "100@5"
+        job = MagicMock()
         mock_storage_backend = MagicMock()
         mock_embed_model = MagicMock()
         mock_document_service = MagicMock()
         mock_config_loader = MagicMock()
         mock_config_loader.resolve_index_config.return_value = mock_index_config
 
+        mock_document_service.delete_document = AsyncMock()
         mock_document_service.index_with_metadata = AsyncMock(
             return_value={
                 "chunk_count": 5,
-                "doc_ref": "100",
+                "doc_ref": expected_ref,
                 "knowledge_id": "1",
                 "source_file": "test.pdf",
                 "index_name": "wegent_kb_1",
@@ -126,11 +133,20 @@ class TestIndexExecutor:
                 return_value=mock_response
             )
 
-            result = await executor.execute(index_request, job=MagicMock())
+            result = await executor.execute(index_request, job=job)
+            await job.cleanup()
 
         assert result["chunk_count"] == 5
-        assert result["doc_ref"] == "100"
-        mock_document_service.index_with_metadata.assert_called_once()
+        assert result["doc_ref"] == expected_ref
+        assert (
+            mock_document_service.index_with_metadata.call_args.kwargs[
+                "metadata"
+            ].doc_ref
+            == expected_ref
+        )
+        mock_document_service.delete_document.assert_awaited_once_with(
+            knowledge_id="1", doc_ref=expected_ref, user_id=7
+        )
 
         # Verify RuntimeConfigLoader was called with correct args
         mock_config_loader.resolve_index_config.assert_called_once_with(
@@ -138,6 +154,7 @@ class TestIndexExecutor:
             user_id=42,
             document_id=100,
             authorized=index_request.authorized_resources,
+            **({"index_generation": generation} if generation is not None else {}),
         )
 
     @pytest.mark.asyncio

@@ -70,6 +70,11 @@ class IndexExecutor:
             user_id=request.user_id,
             document_id=request.document_id,
             authorized=request.authorized_resources,
+            **(
+                {"index_generation": request.index_generation}
+                if request.index_generation is not None
+                else {}
+            ),
         )
 
         # Fetch content from the content reference
@@ -99,10 +104,13 @@ class IndexExecutor:
 
         # Create document service
         document_service = DocumentService(storage_backend=storage_backend)
+        document_ref = str(request.document_id)
+        if request.index_generation is not None:
+            document_ref = f"{document_ref}@{request.index_generation}"
         job.cleanup = partial(
             document_service.delete_document,
             knowledge_id=str(request.knowledge_base_id),
-            doc_ref=str(request.document_id),
+            doc_ref=document_ref,
             user_id=config.index_owner_user_id,
         )
 
@@ -132,6 +140,7 @@ class IndexExecutor:
                 file_extension=file_extension,
                 user_id=config.index_owner_user_id,
                 document_id=request.document_id,
+                index_generation=request.index_generation,
                 splitter_config=config.splitter_config,
             ),
         )

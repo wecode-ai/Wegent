@@ -5,6 +5,7 @@
 """Backend-owned Redis leases for Runtime indexing attempts."""
 
 import logging
+from dataclasses import dataclass
 from uuid import uuid4
 
 from redis import Redis
@@ -33,6 +34,19 @@ def _client() -> Redis:
 def _key(document_id: int, generation: int, submission_id: str | None) -> str:
     prefix = f"wegent:knowledge:index-lease:{document_id}:{generation}"
     return f"{prefix}:{submission_id}" if submission_id else prefix
+
+
+@dataclass(frozen=True)
+class IndexAttemptLease:
+    document_id: int
+    generation: int
+    submission_id: str
+
+    def owned(self) -> bool:
+        value = _client().get(
+            _key(self.document_id, self.generation, self.submission_id)
+        )
+        return value in (self.submission_id, self.submission_id.encode())
 
 
 def start_index_lease(document_id: int, generation: int) -> str:

@@ -66,7 +66,12 @@ def _clear_index_replacement(document: KnowledgeDocument) -> None:
 
 
 def update_running_index(
-    db: Session, document_id: int, generation: int, event: str
+    db: Session,
+    document_id: int,
+    generation: int,
+    event: str,
+    *,
+    submission_id: str | None = None,
 ) -> str:
     """Check the active Runtime attempt and lock the row only for updates."""
     query = (
@@ -90,6 +95,22 @@ def update_running_index(
         or document.index_status != DocumentIndexStatus.INDEXING
     ):
         return "inactive_attempt"
+    from app.services.knowledge.web_publication import candidate_for
+
+    candidate = candidate_for(document, generation)
+    if candidate is not None and not candidate.get("draft"):
+        if (
+            submission_id is None
+            or (document.source_config or {}).get(INDEX_SUBMISSION_KEY) != submission_id
+        ):
+            return "inactive_attempt"
+        # Runtime writes the candidate's own physical reference. Keep the
+        # published version visible, and release any row lock before Redis I/O.
+        db.rollback()
+        return "active"
+    if submission_id is not None:
+        return "inactive_attempt"
+
     if event == "replace":
         if not _index_replacement_started(document, generation):
             config = dict(document.source_config or {})
@@ -104,9 +125,15 @@ def update_running_index(
 
 
 def read_index_heartbeat(
-    db: Session, document_id: int, generation: int
+    db: Session,
+    document_id: int,
+    generation: int,
+    *,
+    submission_id: str | None = None,
 ) -> tuple[str, str | None]:
     """Read the active submission without locking the document or loading its body."""
+    from app.services.knowledge.web_publication import CANDIDATE_KEY
+
     attempt = (
         db.query(
             KnowledgeDocument.index_status,
@@ -114,6 +141,12 @@ def read_index_heartbeat(
             KnowledgeDocument.source_config[INDEX_SUBMISSION_KEY]
             .as_string()
             .label("submission_id"),
+            KnowledgeDocument.source_config[CANDIDATE_KEY]["generation"]
+            .as_integer()
+            .label("publication_generation"),
+            KnowledgeDocument.source_config[CANDIDATE_KEY]["draft"]
+            .as_boolean()
+            .label("publication_draft"),
         )
         .filter_by(id=document_id)
         .first()
@@ -124,6 +157,13 @@ def read_index_heartbeat(
         attempt.index_status != DocumentIndexStatus.INDEXING
         or attempt.index_generation != generation
     ):
+        return "inactive_attempt", None
+    versioned = (
+        attempt.publication_generation == generation and not attempt.publication_draft
+    )
+    if versioned and (submission_id is None or submission_id != attempt.submission_id):
+        return "inactive_attempt", None
+    if not versioned and submission_id is not None:
         return "inactive_attempt", None
     return "active", attempt.submission_id
 
@@ -250,7 +290,7 @@ def _record_transition(
 @trace_sync(
     span_name="knowledge.prepare_document_index_enqueue",
     tracer_name="knowledge.state_machine",
-    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None, capture_refresh_snapshot=False: {
+    extract_attributes=lambda db, document_id, allow_if_success=False, replace_active=False, expected_generation=None, capture_refresh_snapshot=False, commit=True: {
         "knowledge.document_id": document_id,
         "knowledge.allow_if_success": allow_if_success,
         "knowledge.replace_active": replace_active,
@@ -264,6 +304,7 @@ def _prepare_document_index_enqueue(
     replace_active: bool = False,
     expected_generation: Optional[int] = None,
     capture_refresh_snapshot: bool = False,
+    commit: bool = True,
 ) -> IndexEnqueueDecision:
     """
     Implement the atomic transition into a new indexing generation.
@@ -302,6 +343,20 @@ def _prepare_document_index_enqueue(
             False, decision.generation, decision.reason, current_status
         )
 
+    # Web candidates have not changed the served body. A stale takeover must
+    # inherit its terminal index state, never the superseded "indexing" stage.
+    if document.source_type == "web" and current_status in ACTIVE_INDEX_STATUSES:
+        from app.services.knowledge.web_publication import abandon_candidate
+
+        if abandon_candidate(document, document.index_generation):
+            current_status = document.index_status
+        if current_status in ACTIVE_INDEX_STATUSES:
+            current_status = (
+                DocumentIndexStatus.SUCCESS
+                if (document.source_config or {}).get("published_generation")
+                else DocumentIndexStatus.FAILED
+            )
+
     superseded_attachment_ids = None
     previous_snapshot_status = current_status
     if _index_replacement_started(document, document.index_generation):
@@ -330,11 +385,14 @@ def _prepare_document_index_enqueue(
     document.index_generation = decision.generation
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.clear_processing_error_payload()
-    db.commit()
-    if superseded_attachment_ids:
-        _cleanup_external_refresh_attachments(
-            db, owner_user_id=document.user_id, attachment_ids=superseded_attachment_ids
-        )
+    if commit:
+        db.commit()
+        if superseded_attachment_ids:
+            _cleanup_external_refresh_attachments(
+                db,
+                owner_user_id=document.user_id,
+                attachment_ids=superseded_attachment_ids,
+            )
     _record_transition(
         "knowledge.index.enqueue.scheduled",
         document_id=document_id,
@@ -354,8 +412,9 @@ def prepare_document_index_enqueue(
     allow_if_success: bool = False,
     replace_active: bool = False,
     expected_generation: Optional[int] = None,
+    commit: bool = True,
 ) -> IndexEnqueueDecision:
-    """Prepare an ordinary document for a new indexing generation."""
+    """Prepare indexing, optionally leaving the row locked for the caller's commit."""
     return _prepare_document_index_enqueue(
         db,
         document_id,
@@ -363,6 +422,7 @@ def prepare_document_index_enqueue(
         replace_active=replace_active,
         expected_generation=expected_generation,
         capture_refresh_snapshot=False,
+        commit=commit,
     )
 
 
@@ -431,6 +491,7 @@ def mark_document_index_started(
     generation: int,
     *,
     submission_id: str | None = None,
+    publication_attachment_id: int | None = None,
 ) -> IndexExecutionDecision:
     """Transition a queued generation into indexing state."""
     document = (
@@ -443,6 +504,15 @@ def mark_document_index_started(
     current_status = (
         (document.index_status or DocumentIndexStatus.NOT_INDEXED) if document else None
     )
+    if document is not None and current_status == DocumentIndexStatus.INDEXING:
+        from app.services.knowledge.web_publication import candidate_for
+
+        if candidate_for(document, generation):
+            # An expired lease does not prove that the previous Runtime write
+            # stopped. Recover through a new generation, never concurrent writes
+            # into the same candidate. The existing stale scanner releases it.
+            db.rollback()
+            return IndexExecutionDecision(False, "already_in_progress")
     decision = decide_index_transition(
         _index_snapshot(document), event="start", generation=generation
     )
@@ -456,6 +526,17 @@ def mark_document_index_started(
             previous_status=current_status,
         )
         return IndexExecutionDecision(False, decision.reason)
+
+    from app.services.knowledge.web_publication import candidate_for
+
+    candidate = candidate_for(document, generation)
+    versioned = candidate is not None and not candidate.get("draft")
+    expected_attachment_id = candidate.get("attachment_id") if versioned else None
+    if publication_attachment_id != expected_attachment_id or (
+        versioned and (expected_attachment_id is None or not submission_id)
+    ):
+        db.rollback()
+        return IndexExecutionDecision(False, "stale_publication")
 
     if submission_id is not None:
         document.source_config = {
@@ -611,7 +692,13 @@ def mark_document_index_succeeded(
     _clear_index_replacement(document)
     document.index_status = DocumentIndexStatus(decision.next_status)
     document.is_active = True
-    document.status = DocumentStatus.ENABLED
+    document.status = (
+        DocumentStatus(
+            (document.source_config or {}).get("web_user_status") or "enabled"
+        )
+        if document.source_type == "web"
+        else DocumentStatus.ENABLED
+    )
     if chunk_storage_enabled:
         document.chunks = chunks
     else:
@@ -776,6 +863,28 @@ def mark_document_index_failed(
         generation=generation,
         stage=DocumentProcessingStage.SYSTEM,
     )
+    from app.services.knowledge.web_publication import abandon_candidate
+
+    if abandon_candidate(document, generation):
+        _persist_attempt_failure(document, generation, candidate)
+        event_kb_id = document.kind_id
+        db.commit()
+        from shared.event_reporting.catalogs.knowledge import emit_index_event
+
+        emit_index_event(
+            "knowledge.index.generation.terminal",
+            kb_id=event_kb_id,
+            document_id=document_id,
+            status="failure",
+            operation_id=generation,
+            data={
+                "generation": generation,
+                "preservation_reason": "web_publication_preserved",
+                "retry_scheduled": False,
+            },
+        )
+        return True
+
     replacement_started = _index_replacement_started(document, generation)
     if replacement_started:
         cleanup_attachment_ids = finalize_external_refresh_snapshot(

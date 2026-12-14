@@ -73,6 +73,7 @@ class IndexJob:
         self.check_running()
         update = RemoteIndexUpdate(
             generation=self.request.attempt.generation,
+            submission_id=self.request.attempt.submission_id,
             event="replace" if replace else "check",
         )
         deadline = time.monotonic() + CALLBACK_RETRY_SECONDS
@@ -80,7 +81,9 @@ class IndexJob:
         while True:
             try:
                 outcome = _callback_outcome(
-                    self.jobs.sync_client.post(self.path, json=update.model_dump())
+                    self.jobs.sync_client.post(
+                        self.path, json=update.model_dump(exclude_none=True)
+                    )
                 )
                 break
             except httpx.HTTPError as error:
@@ -112,9 +115,10 @@ class IndexJob:
             await asyncio.sleep(HEARTBEAT_SECONDS)
 
     async def send(self, update: RemoteIndexUpdate) -> str:
-        response = await self.jobs.client.post(
-            self.path, json=update.model_dump(exclude_none=True)
-        )
+        payload = update.model_dump(exclude_none=True)
+        if self.request.attempt.submission_id is not None:
+            payload["submission_id"] = self.request.attempt.submission_id
+        response = await self.jobs.client.post(self.path, json=payload)
         return _callback_outcome(response)
 
     async def finish(self, update: RemoteIndexUpdate) -> None:
