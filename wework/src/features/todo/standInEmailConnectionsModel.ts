@@ -31,6 +31,7 @@ interface EmailInput {
   api?: Pick<StandInExecutorApi, 'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'>
   deviceId?: string
   role: StandInRole
+  emailProfileIds?: ReadonlySet<string>
   local: boolean
   disabled: boolean
   onChange(role: StandInRole): void
@@ -177,12 +178,6 @@ async function loadInitialCatalog(
   for (const account of items) {
     listedIds.add(account.id)
     knownVersionById.set(account.id, 1)
-  }
-  for (const row of input.role.connections ?? []) {
-    if (row.providerId !== EMAIL_PROVIDER) continue
-    if (!hasMore || listedIds.has(row.profile)) {
-      checkedBoundVersionById.set(row.profile, 1)
-    }
   }
   return {
     pages: [items],
@@ -335,24 +330,41 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     }
   }
 
+  let cachedConnectionsSource: StandInRole['connections']
+  let cachedEmailProfileIds: ReadonlySet<string> = EMPTY_ID_SET
+
+  function getEmailProfileIds(): ReadonlySet<string> {
+    if (input.emailProfileIds) return input.emailProfileIds
+    const connections = input.role.connections
+    if (connections === cachedConnectionsSource) return cachedEmailProfileIds
+    cachedConnectionsSource = connections
+    if (!connections?.length) {
+      cachedEmailProfileIds = EMPTY_ID_SET
+      return cachedEmailProfileIds
+    }
+    const ids = new Set<string>()
+    for (const row of connections) {
+      if (row.providerId === EMAIL_PROVIDER) ids.add(row.profile)
+    }
+    cachedEmailProfileIds = ids
+    return cachedEmailProfileIds
+  }
+
   function scheduleInitialBoundVerification(base: EmailCatalogPage) {
     if (!base.hasMore || !input.api?.emailAccounts || !input.deviceId) return
     const batch: string[] = []
-    const seen = new Set<string>()
-    for (const row of input.role.connections ?? []) {
-      if (row.providerId !== EMAIL_PROVIDER) continue
-      const id = row.profile
+    let inspected = 0
+    for (const id of getEmailProfileIds()) {
+      if (inspected >= LOOKUP_BATCH_LIMIT) break
+      inspected++
       if (
-        seen.has(id) ||
         base.knownVersionById.has(id) ||
         base.checkedBoundVersionById.has(id) ||
         base.inFlightBoundIds.has(id)
       ) {
         continue
       }
-      seen.add(id)
       batch.push(id)
-      if (batch.length >= LOOKUP_BATCH_LIMIT) break
     }
     if (batch.length > 0) {
       void verifyBoundBatch(base, batch)
@@ -512,9 +524,8 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     publish()
   }
 
-  const rows = () => (input.role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER)
   const connect = (account: Pick<EmailAccount, 'id' | 'email'>) => {
-    if (!listeners.size || rows().some(row => row.profile === account.id)) return
+    if (!listeners.size || getEmailProfileIds().has(account.id)) return
     input.onChange({
       ...input.role,
       connections: [
@@ -688,7 +699,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
           username: form.username.trim() || form.email.trim(),
         })
         if (!listeners.size) return
-        const updated = Boolean(form.id || rows().some(row => row.profile === account.id))
+        const updated = Boolean(form.id || getEmailProfileIds().has(account.id))
         state = {
           ...state,
           ...resetExtraPages(),

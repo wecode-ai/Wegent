@@ -82,9 +82,38 @@ function StandInEmailConnectionsContent({
   ref,
 }: StandInEmailConnectionsProps) {
   const { t } = useTranslation('common')
+  const rows = useMemo(
+    () => (role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER),
+    [role.connections]
+  )
+  const rowsByProfile = useMemo(() => new Map(rows.map(row => [row.profile, row])), [rows])
+  const savedScopes = useMemo(
+    () =>
+      new Set(
+        savedConnections.filter(row => row.providerId === EMAIL_PROVIDER).map(row => row.profile)
+      ),
+    [savedConnections]
+  )
+  const accountScopes = useMemo(() => new Set(rows.map(row => row.profile)), [rows])
+  const removedInboxes = useMemo(
+    () =>
+      savedConnections.filter(
+        row => row.providerId === EMAIL_PROVIDER && !accountScopes.has(row.profile)
+      ),
+    [savedConnections, accountScopes]
+  )
   const input = useMemo(
-    () => ({ api, deviceId, role, local, disabled, onChange, onDirtyChange }),
-    [api, deviceId, role, local, disabled, onChange, onDirtyChange]
+    () => ({
+      api,
+      deviceId,
+      role,
+      emailProfileIds: accountScopes,
+      local,
+      disabled,
+      onChange,
+      onDirtyChange,
+    }),
+    [api, deviceId, role, accountScopes, local, disabled, onChange, onDirtyChange]
   )
   const [model] = useState(() => createEmailConnectionsModel(input))
   const subscribe = useCallback(
@@ -120,26 +149,6 @@ function StandInEmailConnectionsContent({
   const requestLeave = model.requestLeave
   const connect = model.connect
   const removeAccount = model.removeAccount
-  const rows = useMemo(
-    () => (role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER),
-    [role.connections]
-  )
-  const rowsByProfile = useMemo(() => new Map(rows.map(row => [row.profile, row])), [rows])
-  const savedScopes = useMemo(
-    () =>
-      new Set(
-        savedConnections.filter(row => row.providerId === EMAIL_PROVIDER).map(row => row.profile)
-      ),
-    [savedConnections]
-  )
-  const accountScopes = useMemo(() => new Set(rows.map(row => row.profile)), [rows])
-  const removedInboxes = useMemo(
-    () =>
-      savedConnections.filter(
-        row => row.providerId === EMAIL_PROVIDER && !accountScopes.has(row.profile)
-      ),
-    [savedConnections, accountScopes]
-  )
   const [selectingInbox, setSelectingInbox] = useState(false)
   const [inboxId, setInboxId] = useState<string | null>(null)
   const setScopeTitle = useConnectionScopeTitle()
