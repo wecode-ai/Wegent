@@ -377,8 +377,14 @@ export function createRuntimeWorkApi(client: HttpClient) {
       void options
       return client.post('/runtime-work/archived-conversations/list', data)
     },
-    archiveConversation(address: RuntimeTaskArchiveRequest): Promise<RuntimeTaskArchiveResponse> {
-      return client.post('/runtime-work/archived-conversations/archive', address)
+    async archiveConversation(
+      address: RuntimeTaskArchiveRequest
+    ): Promise<RuntimeTaskArchiveResponse> {
+      const receipt = await client.post<RuntimeTaskArchiveResponse>(
+        '/runtime-work/archived-conversations/archive',
+        address
+      )
+      return { ...receipt, source: 'cloud' }
     },
     archiveProjectConversations(
       data: RuntimeArchiveProjectConversationsRequest

@@ -1,4 +1,9 @@
-import type { RuntimeWorkSearchRequest, RuntimeWorkSearchResponse } from '@/types/api'
+import type { WorkbenchServices } from './workbenchServices'
+import type {
+  ArchivedConversationItem,
+  RuntimeWorkSearchRequest,
+  RuntimeWorkSearchResponse,
+} from '@/types/api'
 
 export const WORKBENCH_CLOUD_SEARCH_RESULTS_EVENT = 'wework:cloud-search-results'
 export const WORKBENCH_ARCHIVES_CHANGED_EVENT = 'wework:cloud-archives-changed'
@@ -26,4 +31,23 @@ export function notifyWorkbenchArchivesChanged(): void {
 export function notifyWorkbenchAutomationsChanged(): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new Event(WORKBENCH_AUTOMATIONS_CHANGED_EVENT))
+}
+
+type ArchiveApi = NonNullable<WorkbenchServices['runtimeWorkApi']>
+export interface RuntimeArchiveDelta {
+  owner: ArchiveApi['listArchivedConversations']
+  readItems: () => ArchivedConversationItem[]
+}
+
+// Settings loads in its own DSH bundle. Resolve rows only for the active owner.
+export function publishRuntimeArchives(
+  api: WorkbenchServices['runtimeWorkApi'],
+  readItems: () => ArchivedConversationItem[]
+) {
+  if (!api || typeof window === 'undefined') return
+  window.dispatchEvent(
+    new CustomEvent<RuntimeArchiveDelta>(WORKBENCH_ARCHIVES_CHANGED_EVENT, {
+      detail: { owner: api.listArchivedConversations, readItems },
+    })
+  )
 }

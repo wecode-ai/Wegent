@@ -27,17 +27,17 @@ async function verifyMountedArchiveRefresh(control, gates, existing, pending) {
     Number(await control.command('getElementCount', selector, { visible: true }))
   await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
   await control.command('waitFor', current, { visible: true })
+  await control.command('waitFor', testId('archived-loading'), { visible: false })
   assert.equal(await visibleCount(incoming), 0, 'The held archive appeared before completion')
 
-  // Hold the actual refresh response to check the existing row while the page is loading.
+  // Any unexpected full read stays blocked. The receipt must suffice to render the new row.
   const refresh = 'mounted-archive-refresh'
   await gates.arm({ id: refresh, kind: 'response', name: 'runtime.archived_conversations.list' })
   await gates.release(pending.taskId)
-  await gates.wait(refresh)
-  assert.equal(await visibleCount(current), 1, 'Refresh hid the previous archive')
-  await gates.release(refresh)
-  await control.command('waitFor', incoming, { visible: true })
-  assert.equal(await visibleCount(current), 1, 'Refresh replaced the previous archive')
+  assert.equal(await visibleCount(current), 1, 'Archiving hid the previous row')
+  await control.command('waitFor', incoming, { visible: true, timeoutMs: 10000 })
+  assert.equal(await visibleCount(current), 1, 'Archiving replaced the previous row')
+  assert.ok(!(await gates.read(refresh)), 'Archiving reloaded the full archive list')
   await control.command('navigate', 'body', { value: '/' })
   await control.command('waitFor', testId('new-chat-button'), { visible: true })
 }

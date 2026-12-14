@@ -32,7 +32,6 @@ export interface ArchivedProjectGroup {
 interface ArchivedProjectOption {
   key: string
   name: string
-  count: number
 }
 
 interface ArchivedConversationsFiltersProps {

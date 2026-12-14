@@ -14,6 +14,7 @@ import {
 
 interface ArchivedSnapshot {
   items: ArchivedConversationItem[]
+  baseItems?: ArchivedConversationItem[]
   loading: boolean
   failure: { cause: unknown } | null
   cloudStatus?: ArchiveReadResult['cloudStatus']
@@ -25,6 +26,8 @@ export function createArchivedConversationsResource(
 ) {
   const listeners = new Set<() => void>()
   const hidden = new Set<string>()
+  const additions = new Map<string, { item: ArchivedConversationItem; version: number }>()
+  const known = new Set<string>()
   let version = 0
   let runtimeItems: ArchivedConversationItem[] = [],
     harnessItems: ArchivedConversationItem[] = []
@@ -34,13 +37,30 @@ export function createArchivedConversationsResource(
     stopCleanup: (() => void) | undefined
   const publish = (patch: Partial<ArchivedSnapshot>) => {
     const next = { ...state, ...patch }
-    state = {
-      ...next,
-      items: next.items.filter(
-        item =>
-          !hidden.has(itemAddressKey(item)) && !hasArchivedBulkDeletedKey(itemAddressKey(item))
-      ),
+    known.clear()
+    const visible = (item: ArchivedConversationItem) => {
+      const key = itemAddressKey(item)
+      if (known.has(key) || hidden.has(key) || hasArchivedBulkDeletedKey(key)) return false
+      known.add(key)
+      return true
     }
+    const items = next.items.filter(visible)
+    for (const { item } of additions.values()) if (visible(item)) items.push(item)
+    state = { ...next, items, baseItems: items }
+    listeners.forEach(listener => listener())
+  }
+  const appendArchives = (items: ArchivedConversationItem[]) => {
+    const added = items.filter(item => {
+      const key = itemAddressKey(item)
+      if (known.has(key) || hasArchivedBulkDeletedKey(key)) return false
+      hidden.delete(key)
+      known.add(key)
+      additions.set(key, { item, version: version + 1 })
+      return true
+    })
+    if (!added.length) return
+    version += 1
+    state = { ...state, items: state.items.concat(added) }
     listeners.forEach(listener => listener())
   }
   let forceCloudRefresh = true
@@ -49,6 +69,7 @@ export function createArchivedConversationsResource(
   const readHarness = async () =>
     (await listArchivedLocalHarnessSessions()).map(localHarnessArchivedItem)
   const loadSnapshot = async (signal: AbortSignal): Promise<ArchivedSnapshot> => {
+    const startedVersion = version
     let failure: ArchivedSnapshot['failure'] = null
     let cloudStatus = state.cloudStatus
     const forceRefresh = forceCloudRefresh
@@ -60,6 +81,12 @@ export function createArchivedConversationsResource(
           if (signal.aborted) return
           runtimeItems = response.items
           cloudStatus = response.cloudStatus
+          // Keep receipts newer than this read and cloud rows awaiting a fresh response.
+          for (const [key, entry] of additions) {
+            if (entry.version <= startedVersion && (entry.item.source === 'local' || !cloudStatus))
+              additions.delete(key)
+          }
+          for (const item of runtimeItems) additions.delete(itemAddressKey(item))
         } catch (cause) {
           if (signal.aborted) return
           if (cloudStatus === 'loading') cloudStatus = undefined
@@ -105,7 +132,11 @@ export function createArchivedConversationsResource(
       listeners.add(listener)
       if (listeners.size === 1) {
         runtimeRefresh = createRuntimeWorkRefreshQueue(() => query.reload())
-        stopDeleted = subscribeArchivedBulkDeleteDeleted(() => publish({}))
+        stopDeleted = subscribeArchivedBulkDeleteDeleted(() => {
+          for (const key of additions.keys())
+            if (hasArchivedBulkDeletedKey(key)) additions.delete(key)
+          publish({})
+        })
         stopCleanup = subscribeArchivedCleanupError(error => {
           if (!error) return
           for (const key of hidden) if (hasArchivedCleanupFailedKey(key)) hidden.delete(key)
@@ -128,11 +159,16 @@ export function createArchivedConversationsResource(
       }
     },
     reload,
+    appendArchives,
+    forgetArchive(item: ArchivedConversationItem) {
+      additions.delete(itemAddressKey(item))
+    },
     refreshRuntime: () => runtimeRefresh?.refresh(),
     removeItem(item: ArchivedConversationItem) {
       if (!listeners.size) return
       version += 1
       hidden.add(itemAddressKey(item))
+      additions.delete(itemAddressKey(item))
       publish({})
     },
     async fetchForDeletion(sources: ReadonlySet<ArchivedConversationItem['source']>) {

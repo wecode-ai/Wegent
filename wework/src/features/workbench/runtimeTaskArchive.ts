@@ -1,5 +1,62 @@
 import { DSH_BACKGROUND_CONCURRENCY } from '@/api/dsh/backgroundRequests'
-import type { RuntimeTaskAddress, RuntimeTaskArchiveResponse } from '@/types/api'
+import type {
+  ArchivedConversationItem,
+  RuntimeTaskAddress,
+  RuntimeTaskArchiveResponse,
+} from '@/types/api'
+import type { WorkbenchState } from '@/types/workbench'
+import type { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
+import {
+  findRuntimeTask,
+  findRuntimeTaskWorkspace,
+  findRuntimeTaskProjectWork,
+} from './workbenchRuntimeHelpers'
+
+export function archivedReceiptItems(
+  archiveResults: RuntimeTaskArchiveAttempt[],
+  runtimeWork: WorkbenchState['runtimeWork'],
+  lifecycleStore: RuntimeTaskLifecycleStore
+): ArchivedConversationItem[] {
+  return archiveResults.flatMap(({ address, response }) => {
+    if (!response?.accepted || response.cleaned) return []
+    const task = findRuntimeTask(runtimeWork, address) ?? lifecycleStore.getTask(address)?.task
+    const workspace = findRuntimeTaskWorkspace(runtimeWork, address)
+    const project = findRuntimeTaskProjectWork(runtimeWork, address)?.project
+    const workspacePath =
+      response.workspacePath ||
+      task?.workspacePath ||
+      address.workspacePath ||
+      workspace?.workspacePath
+    if (!workspacePath) return []
+    const source = response.source ?? 'local'
+    const deviceId = address.deviceId
+    const taskId = response.taskId || address.taskId
+    const options = task?.modelSelection?.options
+    const modelProvider =
+      options?.weworkCloudModelNamespace ?? options?.codexProviderId ?? options?.runnerModelProvider
+    return [
+      {
+        id: source === 'local' ? taskId : `${deviceId}:${taskId}`,
+        taskId,
+        deviceId,
+        deviceName: workspace?.deviceName,
+        source,
+        workspacePath,
+        workspaceKind: task?.workspaceKind ?? address.workspaceKind,
+        title: task?.title || taskId,
+        projectId: source === 'cloud' ? project?.id : undefined,
+        projectName: project?.name,
+        projectKey: project?.key,
+        threadId: task?.threadId ?? address.threadId,
+        runtime: task?.runtime ?? address.runtime,
+        modelName: task?.modelSelection?.modelName,
+        modelProvider: typeof modelProvider === 'string' ? modelProvider : undefined,
+        createdAt: task?.createdAt,
+        updatedAt: Date.now(),
+      },
+    ]
+  })
+}
 
 export type RuntimeTaskArchiveAttempt =
   | {

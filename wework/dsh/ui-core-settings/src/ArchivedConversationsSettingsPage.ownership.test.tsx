@@ -2,7 +2,10 @@ import '@/i18n'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 import { createCloudArchiveCache } from '@/api/hybrid/cloudArchiveCache'
-import { notifyWorkbenchArchivesChanged } from '@/features/workbench/workbenchCloudDataEvents'
+import {
+  notifyWorkbenchArchivesChanged,
+  publishRuntimeArchives,
+} from '@/features/workbench/workbenchCloudDataEvents'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { archivedItem, archivedItemAt } from './archivedConversations.testFixtures'
 import { ArchivedConversationsSettingsPage } from './ArchivedConversationsSettingsPage'
@@ -59,6 +62,31 @@ test('keeps runtime records visible while another archive source is loading', as
   await act(async () => pending.resolve([]))
   await waitFor(() => expect(screen.getByTestId('archived-bulk-delete-button')).toBeEnabled())
   expect(screen.queryByTestId('archived-loading')).not.toBeInTheDocument()
+})
+
+test('inserts accepted rows once during an older read without refetching either archive source', async () => {
+  const current = source()
+  const pending = deferred<{ items: (typeof archivedItem)[] }>()
+  current.list.mockReturnValueOnce(pending.promise)
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await waitFor(() => expect(current.list).toHaveBeenCalledOnce())
+  const incoming = archivedItemAt(2, { updatedAt: '2026-07-01T00:00:00Z' })
+  act(() => publishRuntimeArchives(current.api, () => [incoming]))
+  expect(screen.getByText(incoming.title)).toBeInTheDocument()
+  await act(async () => pending.resolve({ items: [archivedItem] }))
+  const newest = archivedItemAt(3, { updatedAt: '2026-08-01T00:00:00Z' })
+  act(() => publishRuntimeArchives(current.api, () => [incoming, newest]))
+  expect(screen.getAllByTestId(/^archived-item-/).map(row => row.textContent)).toEqual([
+    expect.stringContaining(newest.title),
+    expect.stringContaining(incoming.title),
+    expect.stringContaining(archivedItem.title),
+  ])
+  expect(current.list).toHaveBeenCalledOnce()
+  expect(host.harness).toHaveBeenCalledOnce()
+  act(notifyWorkbenchArchivesChanged)
+  await waitFor(() => expect(screen.queryByText(incoming.title)).not.toBeInTheDocument())
+  expect(screen.queryByText(newest.title)).not.toBeInTheDocument()
+  expect(screen.getByText(archivedItem.title)).toBeInTheDocument()
 })
 
 test('keeps cloud and local rows through a failed refresh and retries without a notification loop', async () => {

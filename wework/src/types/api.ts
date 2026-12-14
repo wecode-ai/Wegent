@@ -626,6 +626,8 @@ export interface RuntimeTaskIMNotificationSubscriptionResponse {
 
 export interface RuntimeTaskArchiveResponse {
   accepted: boolean
+  cleaned?: boolean
+  source?: 'local' | 'cloud'
   taskId: string
   workspacePath?: string | null
   cleanupError?: string | null

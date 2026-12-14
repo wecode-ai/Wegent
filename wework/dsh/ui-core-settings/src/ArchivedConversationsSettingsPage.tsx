@@ -1,7 +1,10 @@
 import { createLocalAppServices } from '@/api/local/localServices'
 import { deleteReplyPredictions } from '../../ui-reply-predictions/src/replyPredictionService'
 import { unmarkRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCache'
-import { WORKBENCH_ARCHIVES_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
+import {
+  WORKBENCH_ARCHIVES_CHANGED_EVENT,
+  type RuntimeArchiveDelta,
+} from '@/features/workbench/workbenchCloudDataEvents'
 import type { RefreshWorkLists } from '@/features/workbench/workbenchContextTypes'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -19,6 +22,7 @@ import { Loader2, Trash2 } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { itemAddressKey, localHarnessSessionId } from './archivedConversationItems'
+import { archiveGroups, archiveProjects, itemProjectKey } from './archivedConversationView'
 import { createArchivedConversationsResource } from './archivedConversationsResource'
 import {
   ArchivedConversationGroups,
@@ -74,11 +78,6 @@ function createSettingsRuntimeWorkApi() {
   return api
 }
 
-function itemProjectKey(item: ArchivedConversationItem) {
-  if (item.projectId) return `project:${item.projectId}`
-  return item.projectName || item.projectKey || item.workspacePath
-}
-
 function chunkItems<T>(items: T[], size: number) {
   const chunks: T[][] = []
   for (let index = 0; index < items.length; index += size) {
@@ -97,53 +96,6 @@ function archivedConversationAddress(item: ArchivedConversationItem) {
   }
 }
 
-function projectDisplayName(item: ArchivedConversationItem, fallback: string) {
-  const explicitName = item.projectName?.trim()
-  if (explicitName) return explicitName
-  const normalizedPath = item.workspacePath.replace(/[\\/]+$/, '')
-  return normalizedPath.split(/[\\/]/).filter(Boolean).at(-1) || fallback
-}
-
-function groupItems(items: ArchivedConversationItem[], fallbackProjectName: string) {
-  const groups = new Map<string, { name: string; items: ArchivedConversationItem[] }>()
-  items.forEach(item => {
-    const key = itemProjectKey(item)
-    const existing = groups.get(key)
-    if (existing) {
-      existing.items.push(item)
-      return
-    }
-    groups.set(key, {
-      name: projectDisplayName(item, fallbackProjectName),
-      items: [item],
-    })
-  })
-  return [...groups.entries()].map(([key, group]) => ({ key, ...group }))
-}
-
-function matchesSearch(item: ArchivedConversationItem, query: string) {
-  const normalizedQuery = query.trim().toLowerCase()
-  if (!normalizedQuery) return true
-  return [
-    item.title,
-    item.projectName,
-    item.workspacePath,
-    item.taskId,
-    item.deviceAddress,
-    item.deviceId,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
-    .includes(normalizedQuery)
-}
-
-function archivedTimestamp(value?: string | number | null) {
-  if (!value) return 0
-  const timestamp = new Date(value).getTime()
-  return Number.isNaN(timestamp) ? 0 : timestamp
-}
-
 function cleanupErrorsFromResults(results: Record<string, unknown>[]) {
   return results
     .flatMap(result => {
@@ -155,23 +107,6 @@ function cleanupErrorsFromResults(results: Record<string, unknown>[]) {
     })
     .slice(0, 3)
     .join('; ')
-}
-
-function sortItems(items: ArchivedConversationItem[], sort: ArchivedSortFilter) {
-  const sorted = [...items]
-  if (sort === 'alphabetical') {
-    return sorted.sort((left, right) => left.title.localeCompare(right.title))
-  }
-  if (sort === 'created') {
-    return sorted.sort(
-      (left, right) => archivedTimestamp(right.createdAt) - archivedTimestamp(left.createdAt)
-    )
-  }
-  return sorted.sort(
-    (left, right) =>
-      archivedTimestamp(right.updatedAt || right.createdAt) -
-      archivedTimestamp(left.updatedAt || left.createdAt)
-  )
 }
 
 function DeleteArchivedConversationDialog({
@@ -338,58 +273,21 @@ function ArchivedConversationsSettingsContent({
   const [lastUnarchived, setLastUnarchived] = useState<ArchivedConversationItem | null>(null)
   const operation = useRef(false)
   const loadArchivedConversations = resource.reload
-  useDOMEvent('window', WORKBENCH_ARCHIVES_CHANGED_EVENT, () => void resource.refreshRuntime())
+  useDOMEvent('window', WORKBENCH_ARCHIVES_CHANGED_EVENT, event => {
+    const delta = (event as CustomEvent<RuntimeArchiveDelta>).detail
+    if (!delta) void resource.refreshRuntime()
+    else if (delta.owner === api.listArchivedConversations)
+      resource.appendArchives(delta.readItems())
+  })
 
-  const filteredItemsBeforeProject = useMemo(() => {
-    return items.filter(item => {
-      if (source !== 'all' && item.source !== source) return false
-      return matchesSearch(item, search)
-    })
-  }, [items, search, source])
-
-  const { projectGroups, cloudProjects } = useMemo(() => {
-    const groups = new Map<string, { key: string; name: string; count: number }>()
-    const cloudProjects = new Set<string>()
-    items.forEach(item => {
-      const key = itemProjectKey(item)
-      if (item.source === 'cloud') cloudProjects.add(key)
-      const existing = groups.get(key)
-      if (existing) {
-        existing.count += 1
-        return
-      }
-      groups.set(key, {
-        key,
-        name: projectDisplayName(item, t('workbench.archived_no_project', '无项目')),
-        count: 1,
-      })
-    })
-    const projectGroups = [...groups.values()].sort((left, right) =>
-      left.name.localeCompare(right.name)
-    )
-    return { projectGroups, cloudProjects }
-  }, [items, t])
-
-  const visibleItems = useMemo(() => {
-    const projectItems =
-      projectKey === 'all'
-        ? filteredItemsBeforeProject
-        : filteredItemsBeforeProject.filter(item => itemProjectKey(item) === projectKey)
-    return sortItems(projectItems, sort)
-  }, [filteredItemsBeforeProject, projectKey, sort])
-
-  const groupedItems = useMemo<ArchivedProjectGroup[]>(() => {
-    const fallbackProjectName = t('workbench.archived_no_project', '无项目')
-    if (projectKey === 'all') return groupItems(visibleItems, fallbackProjectName)
-    return [
-      {
-        key: projectKey,
-        name:
-          projectGroups.find(project => project.key === projectKey)?.name ?? fallbackProjectName,
-        items: visibleItems,
-      },
-    ]
-  }, [projectGroups, projectKey, t, visibleItems])
+  const fallback = t('workbench.archived_no_project', '无项目')
+  const getProjects = useMemo(() => archiveProjects(fallback), [fallback])
+  const getGroups = useMemo(
+    () => archiveGroups(source, search, projectKey, sort, fallback),
+    [source, search, projectKey, sort, fallback]
+  )
+  const { projectGroups, cloudProjects } = getProjects(items, snapshot.baseItems)
+  const groupedItems = getGroups(items, snapshot.baseItems)
   const hasArchivedItems = items.length > 0
   const bulkDeleteRunning = bulkDeleteProgress?.running === true
 
@@ -409,6 +307,7 @@ function ArchivedConversationsSettingsContent({
         const address = archivedConversationAddress(item)
         const receipt = await api.unarchiveConversation(address)
         if (!receipt.accepted) throw new Error(receipt.error ?? '')
+        resource.forgetArchive(item)
         unmarkRuntimeConversationArchived(address)
         if (!resource.isActive()) return
         await onRefreshWorkLists?.({ unarchivedTasks: [address] })
@@ -793,8 +692,8 @@ function ArchivedConversationsSettingsContent({
         />
       )}
 
-      {error && (visibleItems.length > 0 || loading) && errorIndicator}
-      {loading && visibleItems.length > 0 && loadingIndicator}
+      {error && (groupedItems.length > 0 || loading) && errorIndicator}
+      {loading && groupedItems.length > 0 && loadingIndicator}
       {(loadError || cloudError) && (
         <ControlButton
           variant="unstyled"
@@ -810,11 +709,11 @@ function ArchivedConversationsSettingsContent({
         </ControlButton>
       )}
       <div className="mt-3">
-        {loading && visibleItems.length === 0 ? (
+        {loading && groupedItems.length === 0 ? (
           loadingIndicator
-        ) : error && visibleItems.length === 0 ? (
+        ) : error && groupedItems.length === 0 ? (
           errorIndicator
-        ) : visibleItems.length === 0 ? (
+        ) : groupedItems.length === 0 ? (
           <div
             data-testid="archived-empty"
             className="rounded-xl border border-border bg-surface/40 px-5 py-6 text-sm text-text-primary"
