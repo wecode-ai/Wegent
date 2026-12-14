@@ -1,4 +1,3 @@
-import { rm } from 'node:fs/promises'
 import { basename } from 'node:path'
 import {
   assert,
@@ -15,7 +14,7 @@ import {
   WORKBENCH_READY_TIMEOUT_MS,
   writeFile,
 } from './shared.mjs'
-import { waitForControlValue } from './workspace-flows.mjs'
+import { reloadMainWindow, waitForControlValue } from './workspace-flows.mjs'
 import { waitForSnapshot } from './conversation-layout.mjs'
 
 export async function verifyCloudSidebarGitClone(control, workspacePath, homePath) {
@@ -293,8 +292,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
   cloud,
   executorHome,
   homePath,
-  restartDesktopApp,
-  electronUserDataDirectory
+  restartDesktopApp
 ) {
   assert.equal(new URL(cloud.backendUrl).hostname, '127.0.0.1')
   const samePathLocalName = 'Same Path Local Workspace'
@@ -308,7 +306,6 @@ export async function verifyDeletedCloudDeviceProjectPruning(
   const adminUnscopedLegacyName = 'Admin Unscoped Legacy Project'
   const adminUnscopedLegacyHostId = 'admin-unscoped-legacy-host'
   const adminUnscopedLegacyMirrorId = `wegent-remote:${adminUnscopedLegacyHostId}:%2Fsrv%2Fadmin-unscoped-legacy`
-  const cacheClearedProbeKey = 'wework.e2e.preSwitchCacheProbe'
   const user = await fetchJson(`${cloud.backendUrl}/api/users/me`, {
     headers: { Authorization: `Bearer ${cloud.authToken}` },
   })
@@ -609,8 +606,10 @@ export async function verifyDeletedCloudDeviceProjectPruning(
             await cloud.stopRustGateway()
             gatewayStopped = true
 
-            // Inject a pre-upgrade unscoped legacy mirror (no accountScope, no device cache)
-            // while Electron and the local Executor are stopped cleanly.
+            // Seed both pre-upgrade unscoped legacy mirrors (no accountScope, no device cache)
+            // during this single desktop restart: legacyMirrorId has a real soft-deleted Device
+            // row for user.id, while adminUnscopedLegacyMirrorId has no deletion record and must
+            // survive both user.id's prune and the cache-less switch to otherUser.
             await restartDesktopApp({
               afterStop: async () => {
                 const statePath = join(executorHome, 'runtime-work', 'project-state.json')
@@ -624,19 +623,33 @@ export async function verifyDeletedCloudDeviceProjectPruning(
                     label: legacyProjectName,
                     roots: ['/srv/legacy-pre-upgrade'],
                   },
+                  {
+                    id: adminUnscopedLegacyMirrorId,
+                    hostId: adminUnscopedLegacyHostId,
+                    remotePath: '/srv/admin-unscoped-legacy',
+                    label: adminUnscopedLegacyName,
+                    roots: ['/srv/admin-unscoped-legacy'],
+                  },
                 ]
                 state['project-order'] = [
                   legacyMirrorId,
-                  ...(state['project-order'] ?? []).filter(id => id !== legacyMirrorId),
+                  adminUnscopedLegacyMirrorId,
+                  ...(state['project-order'] ?? []).filter(
+                    id => id !== legacyMirrorId && id !== adminUnscopedLegacyMirrorId
+                  ),
                 ]
                 state['pinned-project-ids'] = [
                   legacyMirrorId,
-                  ...(state['pinned-project-ids'] ?? []).filter(id => id !== legacyMirrorId),
+                  adminUnscopedLegacyMirrorId,
+                  ...(state['pinned-project-ids'] ?? []).filter(
+                    id => id !== legacyMirrorId && id !== adminUnscopedLegacyMirrorId
+                  ),
                 ]
                 state['thread-project-assignments'] = {
                   ...(state['thread-project-assignments'] ?? {}),
                   'e2e-deleted-cloud-thread': { projectId: initialState.editedCloudMirror.id },
                   'e2e-deleted-legacy-thread': { projectId: legacyMirrorId },
+                  'e2e-admin-legacy-thread': { projectId: adminUnscopedLegacyMirrorId },
                 }
                 await writeFile(statePath, JSON.stringify(state, null, 2))
               },
@@ -830,60 +843,16 @@ export async function verifyDeletedCloudDeviceProjectPruning(
           })
 
           await runTimedStage('account-switch-isolation', async () => {
-            await control.command('setLocalStorageItem', 'body', {
-              value: JSON.stringify({ key: cacheClearedProbeKey, value: 'present' }),
+            // Switch to the brand-new second account (zero scoped device/work cache) and reload
+            // the renderer in-process to clear all in-memory state without a redundant full
+            // Electron/Executor/Codex cold restart.
+            await control.command('setCloudSessionToken', 'body', {
+              value: otherLogin.access_token,
             })
-            await restartDesktopApp({
-              appEnvironmentOverrides: { WEWORK_E2E_CLOUD_TOKEN: otherLogin.access_token },
-              afterStop: async () => {
-                // Wipe all persisted renderer localStorage and sessionStorage caches before first login
-                // as otherUser, and seed an unscoped legacy mirror belonging to the previous account.
-                assert.ok(
-                  electronUserDataDirectory,
-                  'Expected electronUserDataDirectory to clear renderer storage before account switch'
-                )
-                for (const entry of [
-                  'renderer-local-storage.json',
-                  'renderer-local-storage-origins.json',
-                  'Local Storage',
-                  'Session Storage',
-                ]) {
-                  await rm(join(electronUserDataDirectory, entry), {
-                    recursive: true,
-                    force: true,
-                  })
-                }
-                const statePath = join(executorHome, 'runtime-work', 'project-state.json')
-                const state = JSON.parse(await readFile(statePath, 'utf8'))
-                state['remote-projects'] = [
-                  ...(state['remote-projects'] ?? []),
-                  {
-                    id: adminUnscopedLegacyMirrorId,
-                    hostId: adminUnscopedLegacyHostId,
-                    remotePath: '/srv/admin-unscoped-legacy',
-                    label: adminUnscopedLegacyName,
-                    roots: ['/srv/admin-unscoped-legacy'],
-                  },
-                ]
-                state['project-order'] = [
-                  adminUnscopedLegacyMirrorId,
-                  ...(state['project-order'] ?? []).filter(
-                    id => id !== adminUnscopedLegacyMirrorId
-                  ),
-                ]
-                state['pinned-project-ids'] = [
-                  adminUnscopedLegacyMirrorId,
-                  ...(state['pinned-project-ids'] ?? []).filter(
-                    id => id !== adminUnscopedLegacyMirrorId
-                  ),
-                ]
-                state['thread-project-assignments'] = {
-                  ...(state['thread-project-assignments'] ?? {}),
-                  'e2e-admin-legacy-thread': { projectId: adminUnscopedLegacyMirrorId },
-                }
-                await writeFile(statePath, JSON.stringify(state, null, 2))
-              },
-            })
+            await reloadMainWindow(
+              control,
+              'The Wework WebView did not reconnect after switching to the second account'
+            )
             await waitForE2ECondition(
               async () => {
                 const raw = await control
@@ -896,13 +865,6 @@ export async function verifyDeletedCloudDeviceProjectPruning(
               },
               WORKBENCH_READY_TIMEOUT_MS,
               'Switched account did not load in wework.cloudConnection'
-            )
-            assert.equal(
-              await control.command('getLocalStorageItem', 'body', {
-                value: cacheClearedProbeKey,
-              }),
-              '',
-              'Renderer localStorage cache was not cleared before cross-account switch'
             )
             await control.command('navigate', 'body', { value: '/' })
             await waitForE2ECondition(
