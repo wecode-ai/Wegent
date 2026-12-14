@@ -947,15 +947,21 @@ fn reconciled_message(metadata: Value) -> Message {
 
 #[test]
 fn streaming_chunks_preserve_execution_identity_without_a_prior_client_snapshot() {
-    let row = completed_message(
-        json!({"kind":"task_ai_response","execution_id":42,"runtime_turn_id":"reply-turn","run_status":"running","runtime_event_seq":9}),
-        "streaming",
+    let mut row = completed_message(
+        json!({"kind":"task_ai_response","execution_id":42,"runtime_turn_id":"reply-turn","run_status":"starting","runtime_event_seq":9}),
+        "pending",
         "",
         "project-1",
         "issue-1",
     );
-    let view = projected_delta_view(&row, "Live progress");
-    assert_eq!(view["content"], "Live progress");
+    row.content.clear();
+    apply_delta(&mut row, "Live ");
+    assert_eq!(row.status, "streaming");
+    apply_delta(&mut row, "progress");
+    let view = projected_delta_view(&row, "progress");
+    assert_eq!(row.content, "Live progress");
+    assert_eq!(view["status"], "streaming");
+    assert_eq!(view["content"], "progress");
     assert_eq!(view["metadata"]["kind"], "task_ai_response");
     assert_eq!(view["metadata"]["execution_id"], 42);
     assert_eq!(view["metadata"]["runtime_turn_id"], "reply-turn");
