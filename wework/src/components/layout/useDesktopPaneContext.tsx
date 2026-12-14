@@ -1,3 +1,4 @@
+import { supportsRuntimeCapability } from '@/providers'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { createMcpAppConversationServices } from '@/features/mcp-apps/conversationServices'
 import {
@@ -408,8 +409,9 @@ export function useDesktopPaneContext({
   )
   const supervisor = runtimeTaskSummary?.supervisor ?? null
   const defaultEmbeddedBrowserLabel = getWorkbenchPaneBrowserLabel(pane)
-  const currentRuntimeTaskSupportsSupervisor = ['codex', 'claude_code', 'acp'].includes(
-    runtimeTaskSummary?.runtime?.toLowerCase() ?? ''
+  const currentRuntimeTaskSupportsSupervisor = supportsRuntimeCapability(
+    runtimeTaskSummary?.runtime,
+    'supportsSupervisor'
   )
   const runtimeWorkApi = services?.runtimeWorkApi
   const projectWork = useWorkbenchProjectWorkControls({

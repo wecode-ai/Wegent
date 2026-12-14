@@ -876,8 +876,9 @@ rendererHealth.on('change', () => {
   mainWindow?.webContents.send('runtime:changed')
 })
 
-function secureDshContents(contents: WebContents, dshUrl: string): void {
-  const allowedOrigin = new URL(dshUrl).origin
+function secureDshContents(contents: WebContents, dshUrl: string | (() => string)): void {
+  const currentDshUrl = typeof dshUrl === 'function' ? dshUrl : () => dshUrl
+  const allowedOrigin = () => new URL(currentDshUrl()).origin
   installContextMenu(contents, 'app')
   contents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('wework://')) {
@@ -885,7 +886,7 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
       return { action: 'deny' }
     }
     const target = new URL(url)
-    if (target.origin === allowedOrigin) return { action: 'allow' }
+    if (target.origin === allowedOrigin()) return { action: 'allow' }
     void shell.openExternal(url)
     return { action: 'deny' }
   })
@@ -895,14 +896,14 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
       queueScheme(url)
       return
     }
-    if (new URL(url).origin === allowedOrigin) return
+    if (new URL(url).origin === allowedOrigin()) return
     event.preventDefault()
     void shell.openExternal(url)
   })
   contents.on('will-attach-webview', (event, webPreferences, params) => {
     const isolatedSurface = isTrustedIsolatedSurfaceAttachment(
       params as Record<string, unknown>,
-      dshUrl,
+      currentDshUrl(),
       isolatedSurfacePolicies
     )
     const route = embeddedBrowserRouteFromParams(params as Record<string, unknown>)
@@ -969,7 +970,7 @@ function secureDshContents(contents: WebContents, dshUrl: string): void {
         guestId: guestContents.id,
         ownerId: contents.id,
       })
-      secureDshContents(guestContents, dshUrl)
+      secureDshContents(guestContents, currentDshUrl)
       return
     }
     if (
@@ -1133,7 +1134,7 @@ const loadPrimaryDshView = createSingleFlight(async (): Promise<void> => {
   const dshUrl = desktopRuntime.coreDshUrl()
   const contents = mainWindow.webContents
   if (!primaryDshSecurityInstalled) {
-    secureDshContents(contents, dshUrl)
+    secureDshContents(contents, () => desktopRuntime?.coreDshUrl() ?? dshUrl)
     registerDshWindowLabel(contents, 'main')
     primaryDshSecurityInstalled = true
   }
@@ -2126,7 +2127,8 @@ function installApplicationMenu(): void {
     },
     dispatch: (action: ApplicationMenuAction, window: BrowserWindow) => {
       if (
-        action === APPLICATION_MENU_ACTIONS.closeTab &&
+        (action === APPLICATION_MENU_ACTIONS.closeTab ||
+          action === APPLICATION_MENU_ACTIONS.closeCurrent) &&
         BrowserWindow.getFocusedWindow() === processExplorerWindow
       ) {
         processExplorerWindow?.close()
@@ -2828,6 +2830,16 @@ async function configureDesktopRuntime(): Promise<void> {
     () => (portableCredentialWrites ? null : portableAccountEpoch)
   )
   portableHistory = createPortableHistoryReader(weworkSync)
+  const readModelProxyConfig = async () => {
+    const entries = await rendererStorage!.read()
+    const raw = entries[LOCAL_PROXY_SETTINGS_STORAGE_KEY]
+    return storedLocalProxyConfig(raw ? JSON.parse(raw) : {})
+  }
+  const modelProxyResolver = (config: ReturnType<typeof storedLocalProxyConfig>) => {
+    if (config.mode === 'custom') return async () => normalizeLocalProxyUrl(config.proxyUrl) || null
+    if (config.mode === 'direct') return async () => null
+    return (url: string) => resolveSystemProxy(session.defaultSession, url)
+  }
   const modelRuntimeRequest = new ModelRuntimeRequest(
     modelConfiguration,
     {
@@ -2839,12 +2851,11 @@ async function configureDesktopRuntime(): Promise<void> {
     },
     input => cloudModelRuntime!.transport(input),
     async (targetUrl, trace) => {
-      const entries = await trace.run('proxy-settings', () => rendererStorage!.read())
-      const raw = entries[LOCAL_PROXY_SETTINGS_STORAGE_KEY]
-      const config = storedLocalProxyConfig(raw ? JSON.parse(raw) : {})
-      if (config.mode === 'custom') return normalizeLocalProxyUrl(config.proxyUrl) || null
-      if (config.mode === 'direct') return null
-      return trace.run('system-proxy', () => resolveSystemProxy(session.defaultSession, targetUrl))
+      const config = await trace.run('proxy-settings', readModelProxyConfig)
+      const resolve = modelProxyResolver(config)
+      return config.mode === 'system'
+        ? trace.run('system-proxy', () => resolve(targetUrl))
+        : resolve(targetUrl)
     },
     process.env.VITE_WEWORK_E2E === 'true'
       ? event => console.debug('[native-model-request] ' + JSON.stringify(event))
@@ -3068,6 +3079,7 @@ async function configureDesktopRuntime(): Promise<void> {
     confirmPluginInstall: request =>
       confirmCoreDshPluginInstall(request, mainWindow, nativeDialogLanguage),
     modelConfiguration,
+    prepareLocalModelProxy: async () => modelProxyResolver(await readModelProxyConfig()),
     environment: { ...environment, WEWORK_APP_VERSION: app.getVersion() },
     dataDirectory: app.getPath('userData'),
     logDirectory: app.getPath('logs'),

@@ -1,10 +1,8 @@
 import {
-  emptyCodexUsageDisplay,
-  formatCodexUsageResetTime,
-  getLocalCodexUsageDisplay,
-  type CodexUsageDisplay,
-  type CodexUsageWindowDisplay,
-} from '@/api/local/codexUsage'
+  resolveRuntimeProviderExtension,
+  type RuntimeUsageDisplay as CodexUsageDisplay,
+  type RuntimeUsageWindowDisplay as CodexUsageWindowDisplay,
+} from '@/providers'
 import { emptyWegentUsageDisplay, getWegentUsageDisplay } from '@/api/wegentUsage'
 import { KeyboardShortcut } from '@/components/common/KeyboardShortcut'
 import { useLocalCodexSubscriptionEnabled } from '@/features/app-preferences/useLocalCodexSubscriptionEnabled'
@@ -36,6 +34,12 @@ import {
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useMemo, useState, useSyncExternalStore } from 'react'
+
+const getUsageService = () => resolveRuntimeProviderExtension('usage')
+const emptyCodexUsageDisplay = () => getUsageService().getEmptyUsageDisplay()
+const formatCodexUsageResetTime = (resetsAt: number | null, now?: Date) =>
+  getUsageService().formatUsageResetTime(resetsAt, now)
+const getLocalCodexUsageDisplay = () => getUsageService().getUsageDisplay()
 
 interface DesktopSettingsMenuProps {
   user: UserProfile | null
@@ -306,10 +310,11 @@ export function DesktopSettingsMenu({
           ) : null}
           {!codexQuotaLoading && !codexQuotaError ? (
             <div className="space-y-1.5 text-xs leading-5 text-text-secondary">
-              {codexUsage.fiveHour.percent !== null ? (
-                <UsageWindowRow window={codexUsage.fiveHour} />
-              ) : null}
-              <UsageWindowRow window={codexUsage.sevenDay} />
+              {codexUsage.windows
+                .filter(window => !window.hideWhenNull || window.percent !== null)
+                .map(window => (
+                  <UsageWindowRow key={window.id} window={window} />
+                ))}
             </div>
           ) : null}
         </div>

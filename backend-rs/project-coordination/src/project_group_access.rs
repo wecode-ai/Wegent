@@ -131,7 +131,7 @@ pub async fn authorize(
     Ok(snapshot)
 }
 
-fn participants(group: &Value) -> Result<Vec<&Value>> {
+pub(crate) fn participants(group: &Value) -> Result<Vec<&Value>> {
     let mut values = vec![&group["leader"]];
     if let Some(members) = group["members"].as_array() {
         values.extend(members)

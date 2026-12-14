@@ -13,7 +13,7 @@
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 
 use super::repository::AgentRow;
-use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
+use crate::cloud_projects::{LOOP_ITEMS_COLUMNS, members::MEMBERSHIP_COLUMNS};
 
 /// Collaboration-permission primitives shared with `cloud_project_service`
 /// (`crate::cloud_projects::members`). Re-exported so the board-snapshot
@@ -30,8 +30,9 @@ pub async fn project_agent_grant<M: Mysql>(
     workspace_id: i64,
     agent_id: &str,
 ) -> MysqlResult<Option<MembershipRow>> {
+    let agent_id = agent_id.replace('\\', "\\\\").replace('\'', "''");
     let sql = format!(
-        "SELECT {RESOURCE_MEMBER_COLUMNS} \n\
+        "SELECT {MEMBERSHIP_COLUMNS} \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = 'Workspace' AND resource_members.resource_id = {workspace_id} AND resource_members.entity_type = 'project_agent' AND resource_members.entity_id = '{agent_id}' \n LIMIT 1"
     );
@@ -46,7 +47,7 @@ pub async fn team_grant<M: Mysql>(
     workspace_id: i64,
 ) -> MysqlResult<Option<MembershipRow>> {
     let sql = format!(
-        "SELECT {RESOURCE_MEMBER_COLUMNS} \n\
+        "SELECT {MEMBERSHIP_COLUMNS} \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = 'Team' AND resource_members.resource_id = {team_id} AND resource_members.entity_type = 'workspace' AND resource_members.entity_id = '{workspace_id}' \n LIMIT 1"
     );

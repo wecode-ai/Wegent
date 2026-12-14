@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next'
+import { findRuntimeProvider } from '@/providers'
 import type { WorkbenchServices } from './workbenchServices'
 import type { WorkbenchSessionState } from './workbenchSessionState'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
@@ -99,9 +100,10 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
         errorType
       )
       if (
-        outcome === 'succeeded' &&
-        address.runtime === 'claude_code' &&
-        turnId.startsWith('edit:')
+        findRuntimeProvider(address.runtime)?.conversationPolicy.shouldRefreshTranscriptAfterTurn(
+          turnId,
+          outcome
+        )
       ) {
         void owner.operations
           .stableLoadRuntimeTranscriptForPane(address, {
@@ -110,7 +112,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
           })
           .catch(error => console.warn('[Wework] Could not refresh edited conversation', error))
       }
-      void owner.operations.syncRuntimeTaskUntilExecutorSettles(address)
+      void owner.operations.syncRuntimeTaskUntilExecutorSettles(address, turnId)
       owner.operations.syncRuntimeGoalSnapshot(address)
     },
     onContextUsageUpdated: (...args) => {

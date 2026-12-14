@@ -133,7 +133,11 @@ export function createRendererPhaseTrace({
             : [{ window: summary[rendererPhaseWindowKeys[phase]], threadCpu: summary.threadCpu }]
         result = {
           ...summary,
-          gcMetadata: summarizeRendererGcMetadata(trace, pids),
+          gcMetadata: summarizeRendererGcMetadata(
+            trace,
+            pids,
+            phase === 'idle' ? summary.idleWindowUs : undefined
+          ),
           complete:
             windows.every(
               ({ window, threadCpu }) =>

@@ -137,8 +137,7 @@ impl<'a, M: Mysql> LoopItemRepository<'a, M> {
         self.mysql
             .fetch_all(
                 format!(
-                    "SELECT {} \nFROM users \nWHERE users.id IN ({placeholders})",
-                    crate::user_reader::users_projection(),
+                    "SELECT users.id AS users_id, users.user_name AS users_user_name \nFROM users \nWHERE users.id IN ({placeholders})"
                 ),
                 ids.to_vec(),
             )

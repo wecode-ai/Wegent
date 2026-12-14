@@ -13,6 +13,8 @@ from app.models.delivery import ProjectAutomationRule, ProjectAutomationRun
 from app.schemas.delivery import LoopItemCreate
 from tests.api.test_deliveries_api import delivery_project as delivery_project
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.mark.asyncio
 async def test_issue_lock_wait_does_not_block_other_request_cleanup(

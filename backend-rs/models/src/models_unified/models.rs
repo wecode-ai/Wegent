@@ -11,6 +11,7 @@ use serde_json::{Map as JsonMap, Value as Json};
 pub const MODEL_TYPE_USER: &str = "user";
 pub const MODEL_TYPE_GROUP: &str = "group";
 pub const MODEL_TYPE_PUBLIC: &str = "public";
+pub const MODEL_TYPE_RUNTIME: &str = "runtime";
 
 const ROLE_HIERARCHY: [(&str, u8); 5] = [
     ("Owner", 0),

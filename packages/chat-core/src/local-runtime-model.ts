@@ -230,7 +230,7 @@ export function resolveLocalRuntimeModelConfig({
         ? { max_output_tokens: maxOutputTokens }
         : {}),
     }
-    if (runtime === 'claude_code' || runtime === 'text') return gatewayConfig
+    if (runtime === 'claude_code' || runtime === 'text' || runtime === 'acp') return gatewayConfig
     const codexRequestMode = modelOptions?.[CLOUD_MODEL_CODEX_REQUEST_MODE_OPTION] ?? 'auto'
     if (
       !['auto', 'standard', 'passthrough'].includes(codexRequestMode) ||

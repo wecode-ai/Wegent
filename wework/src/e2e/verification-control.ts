@@ -6,6 +6,7 @@ import type {
   DesktopControlCommand,
   DesktopControlExtensionResult,
 } from '@/extensions/desktop-control-contract'
+import { isKnownRuntimeProviderId } from '@/providers'
 import { getLocalTerminalSnapshot } from '@/lib/local-terminal'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import {
@@ -403,7 +404,7 @@ export async function executeVerificationControlCommand(
     case 'ensureLocalModelCatalogReady': {
       const { ensureLocalModelCatalogReady } = await import('./local-model-catalog-readiness')
       await ensureLocalModelCatalogReady(
-        command.value === 'claude_code' ? 'claude_code' : undefined
+        isKnownRuntimeProviderId(command.value) ? command.value : undefined
       )
       return { handled: true, value: '' }
     }

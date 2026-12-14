@@ -12,7 +12,7 @@ use brz_json::JsonProjection;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde::Serialize;
 
-use super::{CloudMetadataInput, LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN};
+use super::{AccessSession, CloudMetadataInput, WORKSPACE_ID_COLUMN};
 
 /// The `resource_members` projection SQLAlchemy renders for the source
 /// `db.query(ResourceMember)` lookups (`resource_members_<column>` labels).
@@ -65,21 +65,24 @@ pub fn has_permission(user_role: &str, required_role: &str) -> bool {
     role_level(user_role) <= role_level(required_role)
 }
 
-/// `db.get(Kind, workspace_id)`: the bare entity projection (no labels, no
-/// `LIMIT`) the source's `Session.get` renders.
+/// `db.get(Kind, workspace_id)`: `Session.get` renders the same labeled
+/// `kinds_<column>` entity projection as `db.query(Kind)` (no `LIMIT`).
 #[derive(Debug, FromMysqlRow)]
 pub struct WorkspaceKindRow {
-    #[mysql(rename = "id")]
+    #[mysql(rename = "kinds_id")]
     pub id: i64,
-    #[mysql(rename = "user_id")]
+    #[mysql(rename = "kinds_user_id")]
     pub user_id: i32,
-    #[mysql(rename = "kind")]
+    #[mysql(rename = "kinds_kind")]
     pub kind: String,
-    #[mysql(rename = "namespace")]
+    #[mysql(rename = "kinds_namespace")]
     pub namespace: String,
-    #[mysql(rename = "is_active")]
+    #[mysql(rename = "kinds_is_active")]
     pub is_active: bool,
 }
+
+pub(crate) const MEMBERSHIP_COLUMNS: &str = "resource_members.status AS resource_members_status, \
+    resource_members.`role` AS resource_members_role";
 
 /// One approved `resource_members` grant; only `role` feeds the source's
 /// permission sources.
@@ -108,10 +111,8 @@ pub async fn workspace_kind_on(
         return Ok(None);
     };
     let sql = format!(
-        "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, kinds.json, \
-         kinds.is_active, kinds.created_at, kinds.updated_at \n\
-         FROM kinds \n\
-         WHERE kinds.id = {workspace_id}"
+        "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+                 kinds.kind AS kinds_kind, kinds.namespace AS kinds_namespace, kinds.is_active AS kinds_is_active \nFROM kinds \nWHERE kinds.id = {workspace_id}"
     );
     query.fetch_optional(sql, ()).await
 }
@@ -124,22 +125,37 @@ pub async fn approved_membership<M: Mysql>(
     resource_id: i64,
     user_id: i32,
 ) -> MysqlResult<Option<MembershipRow>> {
+    approved_membership_on(&mut &*mysql, resource_type, resource_id, user_id).await
+}
+
+/// `_membership` on a caller-supplied query handle (the request transaction).
+pub async fn approved_membership_on<Q>(
+    query: &mut Q,
+    resource_type: &str,
+    resource_id: i64,
+    user_id: i32,
+) -> MysqlResult<Option<MembershipRow>>
+where
+    Q: wegent_backend_persistence::mysql_query::MysqlQuery,
+{
     let sql = format!(
-        "SELECT {RESOURCE_MEMBER_COLUMNS} \n\
+        "SELECT {MEMBERSHIP_COLUMNS} \n\
          FROM resource_members \n\
          WHERE resource_members.resource_type = '{resource_type}' AND resource_members.resource_id = {resource_id} AND resource_members.entity_type = 'user' AND resource_members.entity_id = '{user_id}' AND resource_members.status = 'approved' AND resource_members.`role` IN {MEMBER_ROLES} \n LIMIT 1"
     );
-    mysql.fetch_optional(sql, ()).await
+    query.fetch_optional(sql, ()).await
 }
 
 /// `db.get(CloudProject, str(project_id))` entity row (the labeled
 /// `loop_items_<column>` projection plus the `workspace_id` column property
 /// and the project metadata).
-#[derive(Debug, FromMysqlRow)]
+#[derive(Clone, Debug, FromMysqlRow)]
 pub struct ProjectEntityRow {
     #[mysql(rename = "loop_items_id")]
     #[allow(dead_code, reason = "presence-only lookup")]
     pub id: String,
+    #[mysql(rename = "loop_items_name")]
+    pub name: Option<String>,
     #[mysql(rename = "anon_1")]
     pub workspace_id: Option<i64>,
     #[mysql(rename = "loop_items_metadata")]
@@ -149,21 +165,19 @@ pub struct ProjectEntityRow {
 /// `db.get(User, user_id)`'s activity outcome: `None` when the row is
 /// missing, otherwise `users.is_active != 0`.
 pub async fn user_entity_is_active<M: Mysql>(mysql: &M, user_id: i32) -> MysqlResult<Option<bool>> {
-    #[derive(Debug, FromMysqlRow)]
-    struct UserActivityRow {
-        #[mysql(rename = "id")]
-        #[allow(dead_code, reason = "presence-only lookup")]
-        id: i32,
-        #[mysql(rename = "is_active")]
-        is_active: i8,
-    }
-    let row: Option<UserActivityRow> = mysql
+    let row: Option<brz_mysql::MysqlRow> = mysql
         .fetch_optional(
-            crate::user_reader::USER_ENTITY_BY_ID_QUERY,
-            (i64::from(user_id),),
+            format!(
+                "SELECT users.is_active AS users_is_active FROM users WHERE users.id = {user_id}"
+            ),
+            (),
         )
         .await?;
-    Ok(row.map(|row| row.is_active != 0))
+    row.map(|row| {
+        row.get_required::<i8>("users_is_active")
+            .map(|active| active != 0)
+    })
+    .transpose()
 }
 
 /// `db.get(CloudProject, str(project_id))` inside
@@ -186,7 +200,8 @@ pub async fn project_entity_on(
     project_id: i64,
 ) -> MysqlResult<Option<ProjectEntityRow>> {
     let sql = format!(
-        "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
+        "SELECT {WORKSPACE_ID_COLUMN}, loop_items.id AS loop_items_id, \
+         loop_items.name AS loop_items_name, loop_items.metadata AS loop_items_metadata \nFROM loop_items \n\
          WHERE loop_items.id = '{project_id}' \n\
          AND loop_items.resource_type IN ('project')"
     );
@@ -203,12 +218,15 @@ pub async fn record_project_sources<M: Mysql>(
     user_id: i32,
     workspace_id: Option<i64>,
     authenticated_user_id: i32,
+    session: AccessSession,
 ) -> MysqlResult<()> {
-    // `workspace_role` starts with `db.get(User, user_id)`. The authenticated
-    // caller is already in the ORM identity map; every other subject issues
-    // the entity read, and a missing/inactive subject skips the workspace
-    // branch entirely.
-    let active = if user_id == authenticated_user_id {
+    // `workspace_role` starts with `db.get(User, user_id)`. In the request's
+    // own session the authenticated caller is already in the ORM identity
+    // map, so the lookup emits no statement; a fresh reauthorization session
+    // (the transcript path) does not hold it, so the labeled entity read is
+    // issued. Every other subject always issues the read. A missing/inactive
+    // subject skips the workspace branch entirely.
+    let active = if user_id == authenticated_user_id && session == AccessSession::Request {
         true
     } else {
         user_entity_is_active(mysql, user_id)
@@ -266,11 +284,14 @@ pub struct MemberResponse {
 
 #[path = "members/roster.rs"]
 mod roster;
+pub(crate) use roster::active_project_participant_ids;
+pub use roster::active_project_participant_ids_on;
 pub use roster::{list_project_members, list_project_members_on};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cloud_projects::AccessSession;
     use crate::sql_test_support::KindQueryCapture;
 
     /// Whitespace-insensitive SQL comparison: Replay matches the statement
@@ -328,8 +349,8 @@ mod tests {
         assert_eq!(
             queries[0].sql,
             normalize(
-                "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
-                 kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \n\
+                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+                 kinds.kind AS kinds_kind, kinds.namespace AS kinds_namespace, kinds.is_active AS kinds_is_active \n\
                  FROM kinds \n\
                  WHERE kinds.id = 353932",
             )
@@ -348,8 +369,8 @@ mod tests {
         assert_eq!(queries.len(), 1);
         let sql = normalize(&queries[0].sql);
         assert!(sql.starts_with(
-            "SELECT resource_members.id AS resource_members_id, \
-             resource_members.resource_type AS resource_members_resource_type"
+            "SELECT resource_members.status AS resource_members_status, \
+             resource_members.`role` AS resource_members_role FROM resource_members "
         ));
         assert!(sql.contains(
             "WHERE resource_members.resource_type = 'CloudProject' \
@@ -389,16 +410,61 @@ mod tests {
     #[tokio::test]
     async fn caller_sources_read_the_workspace_and_direct_grant() {
         let mysql = KindQueryCapture::default();
-        record_project_sources(&mysql, 4712514671486395195, 86, Some(353932), 86)
-            .await
-            .expect("caller source reads are captured");
+        record_project_sources(
+            &mysql,
+            4712514671486395195,
+            86,
+            Some(353932),
+            86,
+            AccessSession::Request,
+        )
+        .await
+        .expect("caller source reads are captured");
 
         let queries = mysql.queries();
         assert_eq!(queries.len(), 2);
-        assert!(normalize(&queries[0].sql).starts_with("SELECT kinds.id, kinds.user_id"));
+        assert!(
+            normalize(&queries[0].sql)
+                .starts_with("SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id")
+        );
         assert!(
             normalize(&queries[1].sql).contains("resource_members.resource_type = 'CloudProject'")
         );
+    }
+
+    #[tokio::test]
+    async fn missing_identity_map_entries_read_only_user_activity() {
+        for (session, authenticated_user_id) in
+            [(AccessSession::Fresh, 86), (AccessSession::Request, 87)]
+        {
+            let mysql = KindQueryCapture::default();
+            record_project_sources(
+                &mysql,
+                4712514671486395195,
+                86,
+                Some(353932),
+                authenticated_user_id,
+                session,
+            )
+            .await
+            .expect("permission source reads are captured");
+
+            let queries = mysql.queries();
+            assert_eq!(queries.len(), 2);
+            let users = normalize(&queries[0].sql);
+            assert_eq!(
+                users,
+                "SELECT users.is_active AS users_is_active FROM users WHERE users.id = 86"
+            );
+            assert_eq!(
+                queries[0].args, 0,
+                "the id is inlined for the text protocol"
+            );
+            assert!(
+                normalize(&queries[1].sql)
+                    .contains("resource_members.resource_type = 'CloudProject'")
+            );
+        }
     }
 
     #[test]

@@ -3,20 +3,23 @@
 
 import type { ReactNode } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { KbGroupInfo } from '@/types/knowledge'
 import type { KbDataItem } from './KnowledgeGroupListPage'
+import { getKbShareSourceText } from '@/features/knowledge/utils/share-source'
 import { getListedPermission } from '../navigation'
 import { KnowledgeBaseIcon } from './KnowledgeBaseIcon'
+import { KnowledgeOwnership } from './KnowledgeOwnership'
+import { KnowledgeCreatorName } from './KnowledgeCreatorName'
+import { KnowledgeBaseLink } from './KnowledgeBaseLink'
 
 export function KnowledgeMobileList({
   items,
+  showFromInfo,
   onSelect,
-  getSpace,
   renderActions,
 }: {
   items: KbDataItem[]
+  showFromInfo: boolean
   onSelect: (kb: KbDataItem) => void
-  getSpace?: (kb: KbDataItem) => KbGroupInfo
   renderActions: (kb: KbDataItem) => ReactNode
 }) {
   const { t } = useTranslation('knowledge')
@@ -29,21 +32,34 @@ export function KnowledgeMobileList({
           data-testid={`kb-row-${kb.id}`}
         >
           <div className="min-w-0 flex-1">
-            <button
-              type="button"
+            <KnowledgeBaseLink
+              kb={kb}
               className="flex min-h-11 w-full items-center gap-2 break-words text-left text-sm font-medium leading-5 [overflow-wrap:anywhere]"
-              data-testid={`open-kb-${kb.id}`}
-              onClick={() => onSelect(kb)}
+              onSelect={() => onSelect(kb)}
             >
               <KnowledgeBaseIcon kbType={kb.kb_type} className="h-4 w-4 shrink-0" />
               <span className="min-w-0">{kb.name}</span>
-            </button>
+            </KnowledgeBaseLink>
 
             <dl className="flex min-w-0 flex-1 flex-wrap gap-x-2 gap-y-1 break-words text-xs leading-4 text-text-secondary [overflow-wrap:anywhere]">
               <div className="min-w-0">
-                <dt className="sr-only">{t('document.navigation.space')}</dt>
-                <dd>{getSpace?.(kb).groupName ?? t('document.navigation.unknownSpace')}</dd>
+                <dt className="sr-only">{t('document.navigation.ownership')}</dt>
+                <dd>
+                  <KnowledgeOwnership kb={kb} />
+                </dd>
               </div>
+              <div className="min-w-0">
+                <dt className="sr-only">{t('document.table.creator')}</dt>
+                <dd>
+                  <KnowledgeCreatorName kb={kb} />
+                </dd>
+              </div>
+              {showFromInfo && 'group_type' in kb && (
+                <div className="flex min-w-0 basis-full gap-1">
+                  <dt className="shrink-0">{t('document.table.from')}</dt>
+                  <dd>{getKbShareSourceText(kb)}</dd>
+                </div>
+              )}
               {getListedPermission(kb) && (
                 <div>
                   <dt className="sr-only">{t('document.navigation.effectivePermission')}</dt>

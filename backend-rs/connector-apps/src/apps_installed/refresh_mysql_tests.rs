@@ -12,9 +12,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use brz_mysql::MysqlService;
+use brz_mysql::{MysqlResult, MysqlRouteKey, MysqlRouteOutput, MysqlRouting, MysqlService};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use wegent_backend_persistence::task_routing::ByTaskId;
 
 use super::connection::ConnectorConnection;
 use super::db::{self, UserRow};
@@ -96,7 +97,8 @@ async fn assert_legacy_connector_scope(mysql: MysqlService) {
         .unwrap();
     mysql.execute("INSERT INTO users VALUES (?, 'owner', '', NULL, NULL, 1, 'user', 'local', '{}', NOW(), NOW())", (USER_ID,)).await.unwrap();
     mysql.execute("CREATE TABLE managed_tasks (id BIGINT PRIMARY KEY, user_id BIGINT, kind VARCHAR(32), json JSON)", ()).await.unwrap();
-    let state = crate::ConnectorState {
+    let mut state = crate::ConnectorState {
+        redis: None,
         tasks_table: "managed_tasks",
         mysql,
         auth: crate::config::AuthConfig {
@@ -140,20 +142,83 @@ async fn assert_legacy_connector_scope(mysql: MysqlService) {
                 .await
                 .unwrap();
         }
-        let token = wegent_identity::wework_auth_tokens::create_token(
-            &state.auth.jwt_key,
-            &state.auth.algorithm,
-            json!({"type":"task_token","task_id":id,"subtask_id":id*10,"user_id":USER_ID,
-                           "user_name":"owner","exp":chrono::Utc::now().timestamp()+3600}),
-        )
-        .unwrap();
-        let user = crate::mcp_server::resolve_user(&state, Some(&format!("Bearer {token}"))).await;
-        assert_eq!(
-            user.map(|u| u.users_id),
-            allowed.then_some(USER_ID),
-            "Task {id}"
-        );
+        assert_personal_connector_scope(&state, id, allowed).await;
     }
+
+    state
+        .mysql
+        .execute("CREATE TABLE managed_tasks_shard LIKE managed_tasks", ())
+        .await
+        .unwrap();
+    for (id, source) in [(SHARDED_GROUP_TASK_ID, 11), (SHARDED_PERSONAL_TASK_ID, 14)] {
+        state
+            .mysql
+            .execute(
+                "INSERT INTO managed_tasks_shard (id, user_id, kind, json)
+                 SELECT ?, user_id, kind, json FROM managed_tasks WHERE id = ?",
+                (id, source),
+            )
+            .await
+            .unwrap();
+    }
+    // Keep a different scope in the base table to prove the shard was read.
+    state
+        .mysql
+        .execute(
+            "INSERT INTO managed_tasks (id, user_id, kind, json)
+             SELECT ?, user_id, kind, json FROM managed_tasks WHERE id = 11",
+            (SHARDED_PERSONAL_TASK_ID,),
+        )
+        .await
+        .unwrap();
+    state.tasks_table = "{{tasks}}";
+    state.mysql = state.mysql.with_route(ConnectorScopeRouting);
+    assert_personal_connector_scope(&state, 11, false).await;
+    assert_personal_connector_scope(&state, 14, true).await;
+    assert_personal_connector_scope(&state, SHARDED_GROUP_TASK_ID, false).await;
+    assert_personal_connector_scope(&state, SHARDED_PERSONAL_TASK_ID, true).await;
+}
+
+const SHARDED_GROUP_TASK_ID: i64 = 137_438_953_473;
+const SHARDED_PERSONAL_TASK_ID: i64 = 137_438_953_474;
+
+struct ConnectorScopeRouting;
+
+impl MysqlRouting for ConnectorScopeRouting {
+    fn resolve<'a>(
+        &'a self,
+        _template: &'a str,
+        key: &'a dyn MysqlRouteKey,
+    ) -> MysqlResult<impl MysqlRouteOutput + 'a> {
+        let routed = key.downcast_ref::<ByTaskId>().is_some_and(|route| {
+            [
+                SHARDED_GROUP_TASK_ID as u64,
+                SHARDED_PERSONAL_TASK_ID as u64,
+            ]
+            .contains(&route.0)
+        });
+        Ok(if routed {
+            "managed_tasks_shard"
+        } else {
+            "managed_tasks"
+        })
+    }
+}
+
+async fn assert_personal_connector_scope(state: &crate::ConnectorState, id: i64, allowed: bool) {
+    let token = wegent_identity::wework_auth_tokens::create_token(
+        &state.auth.jwt_key,
+        &state.auth.algorithm,
+        json!({"type":"task_token","task_id":id,"subtask_id":id*10,"user_id":USER_ID,
+               "user_name":"owner","exp":chrono::Utc::now().timestamp()+3600}),
+    )
+    .unwrap();
+    let user = crate::mcp_server::resolve_user(state, Some(&format!("Bearer {token}"))).await;
+    assert_eq!(
+        user.map(|user| user.users_id),
+        allowed.then_some(USER_ID),
+        "Task {id}"
+    );
 }
 
 async fn connect(address: &str) -> (MysqlService, MysqlService, String) {

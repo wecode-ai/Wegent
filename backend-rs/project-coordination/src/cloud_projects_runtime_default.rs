@@ -10,11 +10,8 @@
 //! current_user.id)`.
 //!
 //! Source pipeline:
-//! 1. `security.get_current_user` — JWT session decode plus the labeled
-//!    `users` lookup (the full twelve-column `users_<column>` projection);
-//! 2. `require_cloud_project_role(db, project_id, user_id, Viewer)` — the
-//!    shared `project_access_query` point form resolves the active project
-//!    row and the caller's effective role in one statement;
+//! 1. `security.get_current_user` — JWT session decode plus the user lookup;
+//! 2. `require_cloud_project_role(db, project_id, user_id, Viewer)` — resolve project access;
 //! 3. `runtime_profile_service._default_binding`: the active `loop_items`
 //!    `runtime_binding` row for the project and user, newest `updated_at`
 //!    first;
@@ -23,6 +20,7 @@
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Serialize;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::ProjectState;
 use crate::auth::SessionUser;
@@ -42,85 +40,29 @@ struct ProjectRuntimeDefaultView {
 }
 
 /// The active `loop_items` `runtime_binding` row for one project and user.
-///
-/// The projection re-declares the full labeled `LOOP_ITEMS_COLUMNS` so the
-/// prepared statement matches the recorded exchange for replay; only the
-/// `parent_id` column feeds the response.
+/// Only the `parent_id` column feeds the response.
 #[derive(Debug, FromMysqlRow)]
 struct RuntimeBindingRow {
     #[mysql(rename = "loop_items_parent_id")]
     parent_id: Option<String>,
 }
 
-/// The recorded `_default_binding` statement, matching the source SQLAlchemy
+/// The `_default_binding` filters match the source SQLAlchemy
 /// `db.query(RuntimeBinding)` filter list:
 /// `cloud_project_id`, `user_id`, `is_default`, `status`, unset `deleted_at`,
 /// ordered by `updated_at DESC`, `LIMIT 1`.
-const RUNTIME_BINDING_SQL: &str = "SELECT loop_items.id AS loop_items_id, \
-     loop_items.resource_type AS loop_items_resource_type, \
-     loop_items.project_space AS loop_items_project_space, \
-     loop_items.cloud_project_id AS loop_items_cloud_project_id, \
-     loop_items.parent_id AS loop_items_parent_id, \
-     loop_items.loop_item_id AS loop_items_loop_item_id, \
-     loop_items.delivery_id AS loop_items_delivery_id, \
-     loop_items.public_id AS loop_items_public_id, \
-     loop_items.project_key AS loop_items_project_key, \
-     loop_items.name AS loop_items_name, \
-     loop_items.title AS loop_items_title, \
-     loop_items.description AS loop_items_description, \
-     loop_items.storage_prefix AS loop_items_storage_prefix, \
-     loop_items.sequence_number AS loop_items_sequence_number, \
-     loop_items.next_item_number AS loop_items_next_item_number, \
-     loop_items.created_by_user_id AS loop_items_created_by_user_id, \
-     loop_items.updated_by_user_id AS loop_items_updated_by_user_id, \
-     loop_items.assignee_user_id AS loop_items_assignee_user_id, \
-     loop_items.user_id AS loop_items_user_id, \
-     loop_items.added_by_user_id AS loop_items_added_by_user_id, \
-     loop_items.source AS loop_items_source, \
-     loop_items.status AS loop_items_status, \
-     loop_items.priority AS loop_items_priority, \
-     loop_items.due_at AS loop_items_due_at, \
-     loop_items.sort_order AS loop_items_sort_order, \
-     loop_items.current_delivery_id AS loop_items_current_delivery_id, \
-     loop_items.local_project_id AS loop_items_local_project_id, \
-     loop_items.device_id AS loop_items_device_id, \
-     loop_items.is_default AS loop_items_is_default, \
-     loop_items.task_user_id AS loop_items_task_user_id, \
-     loop_items.assignee_agent_id AS loop_items_assignee_agent_id, \
-     loop_items.assignee_team_id AS loop_items_assignee_team_id, \
-     loop_items.task_id AS loop_items_task_id, \
-     loop_items.task_title AS loop_items_task_title, \
-     loop_items.backend_task_id AS loop_items_backend_task_id, \
-     loop_items.linked_by_user_id AS loop_items_linked_by_user_id, \
-     loop_items.linked_at AS loop_items_linked_at, \
-     loop_items.unlinked_at AS loop_items_unlinked_at, \
-     loop_items.path AS loop_items_path, \
-     loop_items.kind AS loop_items_kind, \
-     loop_items.display_name AS loop_items_display_name, \
-     loop_items.relative_path AS loop_items_relative_path, \
-     loop_items.object_key AS loop_items_object_key, \
-     loop_items.content_type AS loop_items_content_type, \
-     loop_items.size_bytes AS loop_items_size_bytes, \
-     loop_items.sha256 AS loop_items_sha256, \
-     loop_items.source_task_binding_id AS loop_items_source_task_binding_id, \
-     loop_items.source_task_snapshot AS loop_items_source_task_snapshot, \
-     loop_items.markdown_object_key AS loop_items_markdown_object_key, \
-     loop_items.chat_object_key AS loop_items_chat_object_key, \
-     loop_items.manifest_object_key AS loop_items_manifest_object_key, \
-     loop_items.metadata AS loop_items_metadata, \
-     loop_items.version AS loop_items_version, \
-     loop_items.created_at AS loop_items_created_at, \
-     loop_items.updated_at AS loop_items_updated_at, \
-     loop_items.completed_at AS loop_items_completed_at, \
-     loop_items.delivered_at AS loop_items_delivered_at, \
-     loop_items.deleted_at AS loop_items_deleted_at \n\
-     FROM loop_items \n\
-     WHERE loop_items.cloud_project_id = ? AND loop_items.user_id = ? \
-     AND loop_items.is_default = true AND loop_items.status = 'active' \
-     AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
-         ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-     AND loop_items.resource_type IN ('runtime_binding') \
-     ORDER BY loop_items.updated_at DESC \n LIMIT 1";
+fn runtime_binding_statement(project_id: &str, user_id: i32) -> String {
+    let project_id = quote_sql_literal(project_id);
+    format!(
+        "SELECT loop_items.parent_id AS loop_items_parent_id FROM loop_items \
+         WHERE loop_items.cloud_project_id = {project_id} AND loop_items.user_id = {user_id} \
+         AND loop_items.is_default = true AND loop_items.status = 'active' \
+         AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
+             ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
+         AND loop_items.resource_type IN ('runtime_binding') \
+         ORDER BY loop_items.updated_at DESC LIMIT 1"
+    )
+}
 
 /// `_default_binding(db, project_id, user_id)`: the active
 /// `runtime_binding` for the project and user, newest `updated_at` first.
@@ -130,7 +72,7 @@ async fn default_binding<M: Mysql>(
     user_id: i32,
 ) -> MysqlResult<Option<RuntimeBindingRow>> {
     mysql
-        .fetch_optional(RUNTIME_BINDING_SQL, (project_id, user_id))
+        .fetch_optional(runtime_binding_statement(project_id, user_id), ())
         .await
 }
 
@@ -151,9 +93,7 @@ async fn runtime_default(
     project_id: &str,
     user_id: i32,
 ) -> Result<ProjectRuntimeDefaultView, FastApiError> {
-    // `require_cloud_project_role(db, project_id, user_id, Viewer)` through
-    // the shared `project_access_query` point form: the active project row
-    // and the caller's effective role in one statement.
+    // `require_cloud_project_role(db, project_id, user_id, Viewer)`.
     let number: i64 = project_id
         .parse()
         .map_err(|_| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
@@ -165,9 +105,6 @@ async fn runtime_default(
     let access = access
         .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
 
-    // `has_permission(role, Viewer)`: the recorded case resolves the caller
-    // to a role at or above Viewer (Owner). A caller the point form cannot
-    // see at Viewer priority is an authorization failure.
     if !has_permission(&access.role, "Viewer") {
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
@@ -195,9 +132,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binding_sql_matches_recorded_shape() {
-        let sql = RUNTIME_BINDING_SQL;
-        assert!(sql.starts_with("SELECT loop_items.id AS loop_items_id, "));
+    fn binding_sql_reads_only_the_latest_profile_id() {
+        let sql = runtime_binding_statement("project-'quoted", 17);
+        assert!(sql.contains(
+            r"loop_items.cloud_project_id = 'project-\'quoted' AND loop_items.user_id = 17"
+        ));
+        assert!(
+            sql.starts_with("SELECT loop_items.parent_id AS loop_items_parent_id FROM loop_items")
+        );
         assert!(sql.contains("loop_items.resource_type IN ('runtime_binding')"));
         assert!(sql.contains("ORDER BY loop_items.updated_at DESC"));
         assert!(sql.ends_with(" LIMIT 1"));

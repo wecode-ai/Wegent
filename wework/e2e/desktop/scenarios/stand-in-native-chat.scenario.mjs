@@ -27,10 +27,15 @@ const RESULT = '原生子代理已经完成后台检查。'
 const NOTIFICATION_REQUEST = 'STAND_IN_NATIVE_NOTIFICATION_REQUEST'
 const NOTIFICATION_RESULT = '助理已完成后台核对。'
 const NOTIFICATION_RESULT_ID = 'native-chat-notification-result'
+const NOTIFICATION_RESPONSE_ID = 'native-chat-notification'
 const CHAT =
   '[data-workspace-tab-content][aria-hidden="false"] [data-testid="stand-in-conversation"]'
 const WAITING = `${CHAT} [data-testid="message-assistant-waiting"]`
 const PROGRESS = `${CHAT} [data-testid="assistant-progress"]`
+
+function progressEvents(id, text, outputIndex) {
+  return reasoningEvents(id, text).map(event => ({ ...event, output_index: outputIndex }))
+}
 
 async function assertAssistantBubble(control, selector) {
   const style = {
@@ -102,6 +107,8 @@ export function createNativeChatStory(options, sessions) {
           undefined,
           'The notification request uses one model turn'
         )
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.write(createSse([responseCreated(NOTIFICATION_RESPONSE_ID)]))
         notificationResponse = response
         return true
       }
@@ -161,12 +168,7 @@ export function createNativeChatStory(options, sessions) {
         // A held child alone is not a live signal. Emit progress after the acknowledgement.
         const progress =
           events[0]?.item.id === ACKNOWLEDGEMENT_ID
-            ? reasoningEvents('native-chat-progress', 'Reviewing the pending result.').map(
-                event => ({
-                  ...event,
-                  output_index: events.length,
-                })
-              )
+            ? progressEvents('native-chat-progress', 'Reviewing the pending result.', events.length)
             : []
         events.push(
           ...progress,
@@ -422,12 +424,19 @@ export function createNativeChatStory(options, sessions) {
           visible: true,
           timeoutMs: options.uiTimeoutMs,
         })
+        let outputIndex = 0
         try {
           for (const [preference, animationName] of [
             ['no-preference', 'pulse'],
             ['reduce', 'none'],
           ]) {
             await control.command('setReducedMotion', 'body', { value: preference })
+            // Give each check fresh activity on the same open model stream.
+            notificationResponse.write(
+              createSse(
+                progressEvents(`motion-${preference}`, 'Checking the result.', outputIndex++)
+              )
+            )
             await control.command('waitFor', thinking, {
               text: '正在思考',
               visible: true,
@@ -465,7 +474,13 @@ export function createNativeChatStory(options, sessions) {
         acknowledgement.item.phase = 'commentary'
         const result = assistantMessage(NOTIFICATION_RESULT)
         result.item.id = NOTIFICATION_RESULT_ID
-        reply(notificationResponse, [acknowledgement, result])
+        notificationResponse.end(
+          createSse([
+            { ...acknowledgement, output_index: outputIndex },
+            { ...result, output_index: outputIndex + 1 },
+            responseCompleted(NOTIFICATION_RESPONSE_ID),
+          ])
+        )
         const notifications = await storyUntil(
           async () =>
             JSON.parse(await control.command('getSystemNotifications', 'body')).filter(

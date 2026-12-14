@@ -4,10 +4,7 @@
 
 use std::sync::Arc;
 
-use wegent_backend_rs::{
-    Application, HybridConfig, build_app_state_with_clients, build_database_clients,
-    prepare_database, run_hybrid,
-};
+use wegent_backend_rs::{Application, HybridConfig, build_prepared_app_state, run_hybrid};
 
 fn main() -> Result<(), wegent_backend_rs::BoxError> {
     // Resolve `--env-file` / `WEGENT_BACKEND_RS_ENV_FILE` and export the dotenv
@@ -40,23 +37,15 @@ async fn run() -> Result<(), wegent_backend_rs::BoxError> {
         return database_command(&command).await;
     }
     let config = HybridConfig::from_env()?;
-    let (mysql, redis) = build_database_clients().await?;
-    let database = wegent_backend_rs::config::DatabaseConfig::from_env()?;
-    let migration_mysql = wegent_backend_rs::migrations::connect(&database.mysql_url())?;
-    let prepared = prepare_database(&migration_mysql, redis.as_ref()).await;
-    migration_mysql.close().await;
-    prepared?;
-    // Publication outlives migration preparation and must use the business
-    // pool retained by AppState, including Python-owned initialization.
-    let cloud_mysql = mysql.clone();
-    tokio::spawn(async move {
-        if let Err(error) = wegent_backend_rs::initialization::cloud_plugins(&cloud_mysql).await {
-            tracing::error!(%error, "cloud built-in publication failed; backend remains available");
-        }
-    });
-    let state = Arc::new(build_app_state_with_clients(mysql, redis).await?);
-    let application = Application::build(state).await?;
-    run_hybrid(config, application).await
+    let state = Arc::new(build_prepared_app_state().await?);
+    use wegent_backend_rs::dingtalk_chatbot_runtime::{DefaultStaffMapper, serve_with_dingtalk};
+    let application = Application::build(Arc::clone(&state)).await?;
+    serve_with_dingtalk(
+        state,
+        |_| Ok(DefaultStaffMapper),
+        run_hybrid(config, application),
+    )
+    .await
 }
 
 async fn database_command(command: &[String]) -> Result<(), wegent_backend_rs::BoxError> {

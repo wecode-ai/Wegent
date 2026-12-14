@@ -1,19 +1,23 @@
 use super::history::{device_removal_lock_contract, legacy_manual_history_contract};
 use super::*;
 
-/// Invoked by the existing auto_update_mysql_tests CI selection.
-pub(crate) async fn mysql_contract() {
+async fn fixture_redis() -> brz_redis::RedisService {
     use brz_redis::{RedisService, RedisServiceOptions};
     use std::time::Duration;
     let redis_address = std::env::var("WEGENT_TEST_REDIS_ADDRESS").expect("local Redis fixture");
     assert!(redis_address.starts_with("127.0.0.1:"));
-    let redis = RedisService::noshard_with_options(
+    RedisService::noshard_with_options(
         redis_address.clone(),
         [redis_address],
         RedisServiceOptions::default().with_timeout(Duration::from_secs(5)),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+/// Invoked by the existing auto_update_mysql_tests CI selection.
+pub(crate) async fn mysql_contract() {
+    let redis = fixture_redis().await;
     crate::plugins_installed::test_support::with_database(move |mysql| async move {
         let name = builtin_plugin_names().first().unwrap();
         mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (9001,7,'Device','cloud-fixture','default',?,true)",(json!({"spec":{"deviceType":"cloud","deviceId":"runtime-route"}}).to_string(),)).await.unwrap();
@@ -163,7 +167,7 @@ async fn target_lifecycle_contract(
         "app-record-8999",
         &json!({"success":true,"scope":"all","plugins":[{"id":builtin_id,"status":"ok"}]}),
     );
-    record_device_sync_result_for_installs(&mut &*mysql, 7, &ack, None, Some(&ids))
+    record_device_sync_result_for_installs(&mut &*mysql, 7, &ack, None, Some(&ids), None)
         .await
         .unwrap();
     let rows: Vec<i64> = mysql.fetch_all("SELECT installed_kind_id FROM plugin_device_installations WHERE user_id=7 AND device_id='app-record-8999' ORDER BY installed_kind_id",()).await.unwrap();
@@ -223,8 +227,7 @@ async fn registration_alias_snapshot(
     }
     mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.appDeviceId','cloud-fixture') WHERE id=8999",()).await.unwrap();
     let mut state = fixture_plugin_state(mysql, redis);
-    let (rpc, observed) = binding_contract_rpc(redis).await;
-    state.socketio_rpc = Some(rpc);
+    let observed = binding_contract_rpc(&mut state).await;
     for features in [json!({}), json!({"pluginSync":{"protocolVersion":2}})] {
         let versioned = features.get("pluginSync").is_some();
         let key = "device:online:7:runtime-route";
@@ -266,6 +269,7 @@ async fn registration_alias_snapshot(
             &explicit,
             None,
             Some(&[installed_id]),
+            None,
         )
         .await
         .unwrap();
@@ -287,6 +291,7 @@ async fn registration_alias_snapshot(
             &app,
             None,
             Some(&[installed_id]),
+            None,
         )
         .await
         .unwrap();
@@ -467,12 +472,12 @@ async fn assert_cloud_read_target(
 }
 
 async fn binding_contract_rpc(
-    redis: &brz_redis::RedisService,
-) -> (
-    std::sync::Arc<crate::socketio_rpc::SocketIoRpc>,
-    std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
-) {
+    state: &mut PluginState,
+) -> std::sync::Arc<std::sync::Mutex<Vec<Value>>> {
     use brz_redis::Redis;
+    // Exercise readiness and dispatch through the same dedicated publisher,
+    // separate from the application Redis connection used for plugin leases.
+    let redis = fixture_redis().await;
     let address = std::env::var("WEGENT_TEST_REDIS_ADDRESS").unwrap();
     let (host, port) = address.rsplit_once(':').unwrap();
     let rpc = crate::socketio_rpc::SocketIoRpc::start(&crate::config::RedisConfig {
@@ -516,7 +521,9 @@ async fn binding_contract_rpc(
             }
         }
     }).await.expect("the real Redis adapter subscription must become observable");
-    (rpc, observed)
+    state.socketio_rpc = Some(rpc);
+    state.socketio_redis = Some(redis);
+    observed
 }
 
 pub(super) fn fixture_plugin_state(
@@ -534,6 +541,7 @@ pub(super) fn fixture_plugin_state(
         attachment_http: brz_http::Client::new(),
         entity_resolvers: crate::permissions::EntityResolvers::public(mysql.clone()),
         socketio_rpc: None,
+        socketio_redis: None,
         builtin_history: Default::default(),
     }
 }
@@ -591,8 +599,7 @@ async fn registration_binding_change(
         calls: Default::default(),
     };
     let mut state = fixture_plugin_state(mysql, redis);
-    let (rpc, observed) = binding_contract_rpc(redis).await;
-    state.socketio_rpc = Some(rpc);
+    let observed = binding_contract_rpc(&mut state).await;
     for versioned in [false, true] {
         let features = if versioned {
             json!({"pluginSync":{"protocolVersion":2}})
@@ -704,6 +711,7 @@ async fn registration_binding_change(
         &result,
         None,
         Some(&[installed_id]),
+        None,
     )
     .await
     .unwrap();

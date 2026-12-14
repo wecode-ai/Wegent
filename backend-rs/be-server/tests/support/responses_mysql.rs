@@ -20,6 +20,7 @@ pub struct Fixture {
 
 impl Fixture {
     pub async fn new() -> Self {
+        // Sort-buffer regressions depend on session settings on a single connection.
         let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
             .expect("set WEGENT_TEST_MYSQL_ADDRESS to the disposable MySQL 8 fixture");
         let address: std::net::SocketAddr = address.parse().expect("numeric loopback address");
@@ -36,7 +37,6 @@ impl Fixture {
             .execute(format!("CREATE DATABASE {database}"), ())
             .await
             .unwrap();
-        // One connection keeps the session sort buffer deterministic for every read.
         let mysql = MysqlService::connect_lazy_with_options(
             &format!("mysql://root@{address}/{database}?ssl-mode=disabled"),
             MysqlServiceOptions::default()

@@ -1,3 +1,4 @@
+import { getDefaultRuntimeProvider } from '@/providers'
 import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import type { RuntimePaneTranscript } from '@/types/workbench'
 import type { RuntimeTaskLifecycleSnapshot } from './types'
@@ -8,7 +9,7 @@ export function emptyRuntimeTaskSummary(address: RuntimeTaskAddress): RuntimeTas
     threadId: address.threadId,
     workspacePath: address.workspacePath ?? '',
     title: address.taskId,
-    runtime: address.runtime ?? 'codex',
+    runtime: address.runtime ?? getDefaultRuntimeProvider().id,
     runtimeHandle: address.runtimeHandle,
   }
 }

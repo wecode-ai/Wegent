@@ -6,6 +6,10 @@ import { LocalEndpointEventByteStream } from './local-endpoint-event-stream.js'
 import { ExecutorSessionProjector } from './session-projector.js'
 import { ExecutorSessionProjectionStream } from './session-projection-stream.js'
 import { isCancellableRuntimeRead } from './read-cancellation.js'
+import {
+  supportsPersonalApprovalSync,
+  supportsPersonalMessageSync,
+} from './provider-capabilities.js'
 
 export const name = 'wework-executor-runtime'
 export const inject = ['webServer', 'sessions', 'weworkDesktop', 'weworkRequestSecurity']
@@ -442,7 +446,7 @@ export async function respondToPersonalApproval(params, cloudSync, execute) {
   const taskId = params.taskId ?? params.address?.taskId
   if (
     !cloudSync?.respondToPersonalApproval ||
-    !['acp', 'claude_code', 'claude'].includes(params.address?.runtime) ||
+    !supportsPersonalApprovalSync(params.address?.runtime) ||
     !isRecord(response) ||
     response.delivery === 'async' ||
     typeof taskId !== 'string' ||
@@ -468,7 +472,7 @@ export async function sendWithPersonalAccount(params, cloudSync, execute) {
     params.address?.runtime ?? params.address?.runtimeHandle?.runtime ?? params.runtime
   if (
     !cloudSync?.sendPersonalMessage ||
-    !['codex', 'acp', 'claude_code', 'claude'].includes(runtime) ||
+    !supportsPersonalMessageSync(runtime) ||
     !isRecord(params.executionRequest ?? params.execution_request) ||
     params.action ||
     params.ephemeral === true ||

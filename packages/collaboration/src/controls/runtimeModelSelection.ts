@@ -146,6 +146,8 @@ export function modelSelectionIdentityOptions(
     options.runnerModelRuntime = model.runtime.family;
   }
   Object.assign(options, providerModelIdentityOptions(model, selectedOptions));
+  const antigravityModel = getRawStringConfigValue(model.config, "weworkAntigravityModel");
+  if (antigravityModel) options.weworkAntigravityModel = antigravityModel;
   const codexProviderId = getRawStringConfigValue(
     model.config,
     "codexProviderId",

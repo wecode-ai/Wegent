@@ -76,30 +76,7 @@ impl brz_http_server::Authenticator<RuntimeAccount> for AppAuthenticator {
         &'a self,
         request: brz_http_server::AuthRequest<'a>,
     ) -> Result<RuntimeAccount, brz_http_server::AuthFailure> {
-        let authorization = request
-            .header("authorization")
-            .and_then(|value| std::str::from_utf8(value).ok());
-        let Some(key) = bearer_credential(authorization).filter(|key| key.starts_with("wg-"))
-        else {
-            return <Self as brz_http_server::Authenticator<SessionUser>>::authenticate(
-                self, request,
-            )
-            .await
-            .map(RuntimeAccount::from);
-        };
-        let user = crate::flexible_auth::verify_api_key(&self.state.mysql, key)
-            .await
-            .map_err(|error| {
-                tracing::error!(%error, "runtime API key lookup failed");
-                brz_http_server::AuthFailure::Internal
-            })?
-            .ok_or_else(|| {
-                brz_http_server::AuthFailure::invalid_credentials(INVALID_RUNTIME_API_KEY)
-            })?;
-        Ok(RuntimeAccount {
-            user,
-            via_device_key: true,
-        })
+        authenticate_runtime_account(self, request, true).await
     }
 
     fn api_log_id<'a>(
@@ -127,6 +104,97 @@ impl brz_http_server::Authenticator<RuntimeAccount> for AppAuthenticator {
         }
         <Self as brz_http_server::Authenticator<SessionUser>>::reject(self, request, failure, arena)
     }
+}
+
+/// An active account authenticated by a user session or a personal device API
+/// key resolved without the `last_used_at` bookkeeping write.
+///
+/// Mirrors `app.core.security.get_runtime_account`, which calls
+/// `verify_api_key(db, token, update_last_used_at=False)`: only the personal
+/// key read and its owner read run, with no UPDATE, commit, or reloads. Use it
+/// for routes whose source dependency is `get_runtime_account`.
+#[derive(Debug)]
+pub struct ReadOnlyRuntimeAccount(RuntimeAccount);
+
+impl ReadOnlyRuntimeAccount {
+    pub fn via_device_key(&self) -> bool {
+        self.0.via_device_key
+    }
+}
+
+impl Deref for ReadOnlyRuntimeAccount {
+    type Target = UserRow;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl brz_http_server::Authenticator<ReadOnlyRuntimeAccount> for AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<ReadOnlyRuntimeAccount, brz_http_server::AuthFailure> {
+        authenticate_runtime_account(self, request, false)
+            .await
+            .map(ReadOnlyRuntimeAccount)
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a ReadOnlyRuntimeAccount,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        Some(&principal.user_name)
+    }
+
+    fn reject(
+        &self,
+        request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        <Self as brz_http_server::Authenticator<RuntimeAccount>>::reject(
+            self, request, failure, arena,
+        )
+    }
+}
+
+/// Shared runtime-account authentication for principals that differ only in
+/// whether the personal-key lookup writes `last_used_at`.
+async fn authenticate_runtime_account(
+    authenticator: &AppAuthenticator,
+    request: brz_http_server::AuthRequest<'_>,
+    update_last_used_at: bool,
+) -> Result<RuntimeAccount, brz_http_server::AuthFailure> {
+    let authorization = request
+        .header("authorization")
+        .and_then(|value| std::str::from_utf8(value).ok());
+    let Some(key) = bearer_credential(authorization).filter(|key| key.starts_with("wg-")) else {
+        return <AppAuthenticator as brz_http_server::Authenticator<SessionUser>>::authenticate(
+            authenticator,
+            request,
+        )
+        .await
+        .map(RuntimeAccount::from);
+    };
+    let resolved = if update_last_used_at {
+        crate::flexible_auth::verify_api_key(&authenticator.state.mysql, key).await
+    } else {
+        crate::flexible_auth::verify_personal_api_key_read_only(&authenticator.state.mysql, key)
+            .await
+    };
+    let user = resolved
+        .map_err(|error| {
+            tracing::error!(%error, "runtime API key lookup failed");
+            brz_http_server::AuthFailure::Internal
+        })?
+        .ok_or_else(|| {
+            brz_http_server::AuthFailure::invalid_credentials(INVALID_RUNTIME_API_KEY)
+        })?;
+    Ok(RuntimeAccount {
+        user,
+        via_device_key: true,
+    })
 }
 
 /// Session principal for endpoints whose source `get_current_user` shares the

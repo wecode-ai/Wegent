@@ -140,7 +140,10 @@ const mocks = vi.hoisted(() => ({
   readCatalog: vi.fn(),
   readTask: vi.fn(),
   mainListApps: vi.fn(),
-  usageHandlers: [] as Array<{ onContextUsageUpdated?: (usage: RuntimeContextUsage) => void }>,
+  usageHandlers: [] as Array<{
+    onRuntimeWorkChanged?: (event: { taskId: string; transcriptChanged?: boolean }) => void
+    onContextUsageUpdated?: (usage: RuntimeContextUsage) => void
+  }>,
   resetAttachments: vi.fn(),
   busy: false,
   realComposer: false,
@@ -1648,6 +1651,30 @@ describe('TemporaryChatPanel', () => {
     })
   })
 
+  it('uses the Issue draft workspace for plugins before the first send', async () => {
+    const { AiChatModal } = await import('@/features/todo/AiChatModal')
+    const draft = (workspacePath: string) => (
+      <AiChatModal
+        embedded
+        open
+        onClose={() => {}}
+        localProjects={[]}
+        task={{ id: 'issue', title: 'Issue', description: '', status: 'open' }}
+        initialTaskRequest={{ schemaVersion: 2, deviceId: 'device-1', workspacePath, message: '' }}
+      />
+    )
+    const view = render(draft('/one'))
+    await waitFor(() => expect(mocks.catalogBindings.size).toBe(1))
+    for (const workspacePath of ['/one', '/two']) {
+      view.rerender(draft(workspacePath))
+      await mocks.catalogBindings.values().next().value!.listApps!()
+      expect(mocks.readCatalog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ deviceId: 'device-1', scope: 'workspace', workspacePath }),
+        true
+      )
+    }
+  })
+
   it('reads a cloud-bound local task catalog through its resolved IPC device', async () => {
     mocks.devices = [
       {
@@ -1806,6 +1833,52 @@ describe('TemporaryChatPanel', () => {
     ).toBeTruthy()
     rerender(<TemporaryChatPanel {...props} active={false} />)
     expect(screen.queryByTestId('pending-configuration')).not.toBeInTheDocument()
+  })
+
+  it('shows an external assistant notification without reloading the page', async () => {
+    let finishInitial!: (value: { messages: never[]; turns: never[] }) => void
+    mocks.loadRuntimeTranscriptForPane
+      .mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            finishInitial = resolve
+          })
+      )
+      .mockImplementationOnce(async () => {
+        mocks.conversationMessages = [
+          {
+            id: 'external-note',
+            role: 'assistant',
+            content: 'Meeting minutes arrived',
+            status: 'done',
+            createdAt: '',
+          },
+        ]
+        return { messages: mocks.conversationMessages, turns: [] }
+      })
+    render(
+      <TemporaryChatPanel
+        currentProject={null}
+        source={address}
+        initialAddress={address}
+        instanceId="live-notification"
+        sendEphemeral={false}
+      />
+    )
+    await waitFor(() => expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalledTimes(1))
+    act(() =>
+      mocks.usageHandlers.forEach(handler =>
+        handler.onRuntimeWorkChanged?.({ taskId: address.taskId, transcriptChanged: true })
+      )
+    )
+    act(() =>
+      mocks.usageHandlers.forEach(handler =>
+        handler.onRuntimeWorkChanged?.({ taskId: address.taskId, transcriptChanged: true })
+      )
+    )
+    await act(async () => finishInitial({ messages: [], turns: [] }))
+    expect(await screen.findByText('Meeting minutes arrived')).toBeInTheDocument()
+    expect(mocks.loadRuntimeTranscriptForPane).toHaveBeenCalledTimes(2)
   })
 
   it('loads earlier pages, keeps messages on failure and retries the same cursor', async () => {
@@ -4262,8 +4335,19 @@ describe('TemporaryChatPanel', () => {
     emit({ type: 'assistant_bound', subtaskId, clientUserMessageId: 'request' })
     expect(waiting()).toBeInTheDocument()
     expect(waiting()).toHaveTextContent(/正在思考|Thinking/)
-    act(() => vi.advanceTimersByTime(6000))
+    act(() => {
+      vi.advanceTimersByTime(1000)
+      // The first native transcript replaces the optimistic user item.
+      const [turn] = mocks.conversationTurns
+      mocks.conversationTurns = [{ ...turn, items: [{ ...turn.items[0], id: 'native-user' }] }]
+      for (const listener of mocks.conversationListeners) listener()
+    })
+    expect(waiting()).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(5000))
     expect(waiting()).toBeNull()
+    const reasoning = { type: 'assistant_chunk', subtaskId, reasoningChunk: 'Reviewing.' } as const
+    emit(reasoning, true)
+    expect(waiting()).toHaveTextContent(/正在思考|Thinking/)
     const tool = {
       id: 'lookup',
       subtaskId,
@@ -4294,6 +4378,10 @@ describe('TemporaryChatPanel', () => {
     expect(progress()).toBeNull()
     emit({ type: 'block_updated', subtaskId, blockId: 'lookup', updates: { status: 'done' } })
     expect(progress()).toBeNull()
+    // Reasoning resumes in its original item, behind the acknowledgement.
+    emit({ ...reasoning, reasoningChunk: ' Continuing.' }, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
+    expect(screen.getByText('Checking.')).toBeInTheDocument()
     emit({
       type: 'block_created',
       subtaskId,

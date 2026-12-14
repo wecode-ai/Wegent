@@ -446,7 +446,7 @@ export function StandInConversation({
         }
         onDraftRequestConsumed={onDraftRequestConsumed}
         initialAddress={address}
-        catalogWorkspaceDeviceId={deviceId}
+        catalogWorkspace={{ deviceId }}
         controlledAddress={address}
         onAddressChange={setAddress}
         sendEphemeral={false}

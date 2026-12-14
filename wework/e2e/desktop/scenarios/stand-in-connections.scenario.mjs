@@ -15,6 +15,8 @@ import { once } from 'node:events'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { fetchLocalRuntime } from '../modules/runtime-request.mjs'
+import { withTimeout } from '../modules/shared.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyStandInProjectConnectionNames } from '../modules/stand-in-project-connections.mjs'
 import { verifyStandInConnectionCatalog } from '../modules/stand-in-connection-catalog.mjs'
@@ -23,7 +25,8 @@ import { verifyStandInSessionSettings } from '../modules/stand-in-session-settin
 import { verifyStandInGroupMessageScope } from '../modules/stand-in-group-message-scope.mjs'
 import { createLocalCollaborationProject, reloadMainWindow } from '../modules/workspace-flows.mjs'
 
-const DINGTALK = '@wegent/dsh-connection-dingtalk/dingtalk'
+const DINGTALK_PACKAGE = '@wegent/dsh-connection-dingtalk'
+const DINGTALK = `${DINGTALK_PACKAGE}/dingtalk`
 const USER = 9001
 const SCENARIO_ROLE = 'dingtalk-connection-scenario'
 
@@ -79,6 +82,170 @@ export function createDesktopScenario(options) {
     } finally {
       pendingAuth?.end('{}')
       await gates.reset()
+    }
+  }
+  async function invokeDesktopHost(control, capability, params) {
+    const origin = await control.command('getLocationOrigin', 'body')
+    const response = await fetchLocalRuntime(control, `${origin}/wework/electron-host/v1/invoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ capability, params }),
+      timeoutMs: workbenchReadyTimeoutMs,
+    })
+    const result = await response.json()
+    assert.equal(result.ok, true, JSON.stringify(result.error))
+    return result.result
+  }
+  async function verifyInlineDependencyAndPluginEnable(control) {
+    // 1. Disabled managed DingTalk dependency -> inline enable without leaving Connections.
+    const localIdentity = JSON.parse(await control.command('getLocalExecutorStatus', 'body'))
+    const localDeviceId = localIdentity.deviceRouteId || localIdentity.deviceId
+    assert.ok(localDeviceId, 'Local executor identity must expose a deviceId')
+    const token = assistantOwnerToken ?? cloud.authToken
+    const pluginApi = async (path, method = 'GET', body) => {
+      const response = await fetch(`${cloud.backendUrl}/api${path}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(workbenchReadyTimeoutMs),
+      })
+      const text = await response.text()
+      assert.equal(response.ok, true, `${method} ${path} failed (${response.status}): ${text}`)
+      return text ? JSON.parse(text) : null
+    }
+    const installedList = await pluginApi(
+      `/plugins/installed?device_id=${encodeURIComponent(localDeviceId)}`
+    )
+    const installedDingTalk = installedList.items?.find(
+      item => item.spec?.source?.pluginKey === 'dingtalk'
+    )
+    const installedDingTalkId = Number(installedDingTalk?.metadata?.labels?.id)
+    assert.ok(
+      Number.isSafeInteger(installedDingTalkId) && installedDingTalkId > 0,
+      'Installed DingTalk dependency must exist before disabling it'
+    )
+    let dependencyDisabled = false
+    try {
+      await pluginApi(
+        `/plugins/installed/${installedDingTalkId}?device_id=${encodeURIComponent(localDeviceId)}`,
+        'PUT',
+        { enabled: false }
+      )
+      dependencyDisabled = true
+      await until(
+        () =>
+          requestExecutor(
+            control,
+            'runtime.connections.catalog',
+            { providerId: DINGTALK },
+            uiTimeoutMs
+          ),
+        catalog =>
+          catalog.items.find(item => item.id === DINGTALK)?.availability.status ===
+          'dependency_disabled',
+        'Disabling the DingTalk managed plugin must surface dependency_disabled',
+        workbenchReadyTimeoutMs
+      )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await openStandInSettings(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
+      await openConnectionTypePicker(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-add-dingtalk-connection"]')
+      const enableDeps = `[data-testid="stand-in-enable-dependencies-${DINGTALK}"]`
+      await control.command('waitFor', enableDeps, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', enableDeps)
+      await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]', {
+        visible: true,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      dependencyDisabled = false
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+    } finally {
+      if (dependencyDisabled) {
+        await pluginApi(
+          `/plugins/installed/${installedDingTalkId}?device_id=${encodeURIComponent(localDeviceId)}`,
+          'PUT',
+          { enabled: true }
+        ).catch(() => undefined)
+      }
+    }
+
+    // 2. Disabled local connection plugin -> inline hot-enable without reloading or losing drafts.
+    let pluginDisabled = false
+    try {
+      const readyCountBeforeDisable = control.readyCount
+      await invokeDesktopHost(control, 'runtime.setCoreDshPluginEnabled', {
+        name: DINGTALK_PACKAGE,
+        enabled: false,
+      })
+      pluginDisabled = true
+      await control.command('restartCoreDsh', 'body')
+      await withTimeout(
+        control.awaitReadyAfter(readyCountBeforeDisable),
+        workbenchReadyTimeoutMs,
+        'Disabling the DingTalk connection plugin did not reconnect the workbench'
+      )
+      await control.command('waitFor', '[data-testid="personal-stand-in-button"]', {
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      const disabledPluginCatalog = await requestExecutor(
+        control,
+        'runtime.connections.catalog',
+        { providerId: DINGTALK },
+        uiTimeoutMs
+      )
+      assert.equal(
+        disabledPluginCatalog.items.find(item => item.id === DINGTALK)?.availability.status,
+        'plugin_disabled',
+        'Disabling the local DingTalk connection plugin must surface plugin_disabled'
+      )
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-open"]')
+      await openStandInSettings(control)
+      const draftPreferences = '保留未保存草稿-启用本地连接插件'
+      await control.command('fill', '[data-testid="stand-in-preferences"]', {
+        value: draftPreferences,
+      })
+      const readyCountBeforeEnable = control.readyCount
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-connections-open"]')
+      await openConnectionTypePicker(control)
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-add-dingtalk-connection"]')
+      const enablePlugin = `[data-testid="stand-in-enable-plugin-${DINGTALK}"]`
+      await control.command('waitFor', enablePlugin, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', enablePlugin)
+      await control.command('waitFor', '[data-testid="stand-in-dingtalk-add-scope"]', {
+        visible: true,
+        timeoutMs: workbenchReadyTimeoutMs,
+      })
+      pluginDisabled = false
+      assert.equal(
+        control.readyCount,
+        readyCountBeforeEnable,
+        'Enabling a local connection plugin inline must not reload the desktop window'
+      )
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-connections-back"]')
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-back-to-settings"]')
+      await control.command('waitFor', '[data-testid="stand-in-preferences"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        await control.command('getValue', '[data-testid="stand-in-preferences"]'),
+        draftPreferences,
+        'Unsaved assistant settings draft must survive inline connection plugin enablement'
+      )
+      await control.command('fill', '[data-testid="stand-in-preferences"]', { value: '' })
+      await control.command('clickWhenEnabled', '[data-testid="stand-in-primary-profile-close"]')
+    } finally {
+      if (pluginDisabled) {
+        await invokeDesktopHost(control, 'runtime.setCoreDshPluginEnabled', {
+          name: DINGTALK_PACKAGE,
+          enabled: true,
+        }).catch(() => undefined)
+      }
     }
   }
   return {
@@ -155,6 +322,7 @@ export function createDesktopScenario(options) {
           'ready',
           'Codex restart lost the installed DingTalk dependency'
         )
+        await verifyInlineDependencyAndPluginEnable(control)
         await ensureExperimentalFeaturesEnabled(control)
         await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
         const projectName = '本次接收的项目'

@@ -230,7 +230,7 @@ Independent Rust probes covered stage binding and credential removal from the st
 
 ## Real Antigravity checkpoint
 
-This protocol integration checkpoint runs the real Antigravity CLI, Electron, bundled Executor, Backend, MySQL, and Redis. An isolated Antigravity profile sends gateway requests through a loopback HTTP proxy to the shared desktop runner’s mock model endpoint. GitHub Linux Core runs it in the ACP conversation shard without a Google account. Compatibility with real model providers remains unverified.
+This protocol integration checkpoint runs the real Antigravity CLI, Electron, bundled Executor, Backend, MySQL, and Redis. The checkpoint saves a local model in Wework settings and selects a cloud model from the account catalog. It verifies that Antigravity uses each model’s Chat Completions interface and resumes the original session after restart. Executor binds the native Antigravity gateway to the shared loopback model port, which also handles Responses and Messages. The shared desktop runner supplies the mock upstream. GitHub Linux Core runs it in the ACP conversation shard without a Google account. Compatibility with real model providers remains unverified.
 
 ```bash
 WEWORK_PACKAGE_WITHOUT_CODEX=1 pnpm --filter wework build:desktop

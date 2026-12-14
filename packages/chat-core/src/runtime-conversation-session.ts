@@ -114,9 +114,10 @@ export function createRuntimeConversationSession(
           if (!listening || owner !== generation) return;
           revision += 1;
           pendingReads.forEach((actions) => actions.push(action));
-          turns = reduceRuntimeConversationTurns(turns, action).filter(
-            (turn) => !turn.id || !supersededTurnIds.has(turn.id),
-          );
+          turns = reduceRuntimeConversationTurns(turns, action)
+          if (supersededTurnIds.size) {
+            turns = turns.filter(turn => !turn.id || !supersededTurnIds.has(turn.id))
+          }
           publishTurns();
         },
         onAssistantStart() {

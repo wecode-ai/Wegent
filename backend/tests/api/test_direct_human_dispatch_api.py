@@ -19,6 +19,8 @@ from app.models.wework_notification import WeworkNotification
 from app.services.issue_assignments import issue_assignment_service
 from tests.utils.collaboration import authorize_project
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}

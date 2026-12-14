@@ -1,7 +1,6 @@
-import {
-  listPersonalMarketplacePluginsFromDisk,
-  peekLocalCodexPluginsReadState,
-} from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
+
+const getPluginService = () => resolveRuntimeProviderExtension('plugins')
 import { getKnownLocalExecutorDeviceId } from '@/desktop/localExecutor'
 import { WEWORK_PERSONAL_MARKETPLACE_ID } from '@/features/plugins/builtinPlugins'
 import {
@@ -103,7 +102,7 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
   const deviceIdHint =
     ctx.input.knownExecutorDeviceId || cached?.deviceId || ctx.state.currentDeviceId || undefined
   const localReadParams = { mergeAllMarketplaces: true as const }
-  const localPeek = !isExplicitRefresh ? peekLocalCodexPluginsReadState(localReadParams) : null
+  const localPeek = !isExplicitRefresh ? getPluginService().peekReadState(localReadParams) : null
   const peekedLocalState =
     ctx.input.knownExecutorDeviceId && localPeek?.deviceId !== ctx.input.knownExecutorDeviceId
       ? null
@@ -637,12 +636,14 @@ export function loadPluginCatalog(ctx: PluginCatalogContext) {
       keepRefreshing: isExplicitRefresh,
     })
   }
-  const personalDiskPromise = listPersonalMarketplacePluginsFromDisk().catch(error => {
-    console.warn('[Wework] personal marketplace disk paint failed', error)
-    personalDiskReadFailed = true
-    reportReadFailure()
-    return null
-  })
+  const personalDiskPromise = getPluginService()
+    .listPersonalMarketplacePluginsFromDisk()
+    .catch(error => {
+      console.warn('[Wework] personal marketplace disk paint failed', error)
+      personalDiskReadFailed = true
+      reportReadFailure()
+      return null
+    })
   void personalDiskPromise
     .then(diskPersonalItems => {
       if (!inventoryReadIsCurrent()) return

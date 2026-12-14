@@ -1,3 +1,4 @@
+import { getRuntimeProvider } from '@/providers'
 import { track } from '@/telemetry/client'
 import { useCloudDeviceUpgradeReminder } from '@/features/cloud-devices/useWorkbenchCloudDeviceRestarts'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
@@ -129,7 +130,7 @@ interface ConversationSessionConfirmation {
 export function TemporaryChatPanel({
   currentProject,
   source,
-  catalogWorkspaceDeviceId,
+  catalogWorkspace = source,
   instanceId,
   testId = 'right-workspace-chat-panel',
   initialInput = '',
@@ -225,11 +226,14 @@ export function TemporaryChatPanel({
   const submissionKey = (requestKey: string | null) =>
     JSON.stringify([address && runtimeConversationKey(address), requestKey])
   const catalogTranslate = useCallback((key: string) => String(t(key)), [t])
-  const requestedCatalogDeviceId = address?.deviceId ?? catalogWorkspaceDeviceId ?? source?.deviceId
-  const catalogDeviceId =
-    findWorkbenchDevice(state.devices, requestedCatalogDeviceId)?.device_id ??
-    resolveLocalWorkbenchDeviceId(state.devices, requestedCatalogDeviceId) ??
-    requestedCatalogDeviceId
+  const requestedCatalogDeviceId = address?.deviceId ?? catalogWorkspace?.deviceId
+  const catalogDeviceId = useMemo(
+    () =>
+      findWorkbenchDevice(state.devices, requestedCatalogDeviceId)?.device_id ??
+      resolveLocalWorkbenchDeviceId(state.devices, requestedCatalogDeviceId) ??
+      requestedCatalogDeviceId,
+    [state.devices, requestedCatalogDeviceId]
+  )
   const runtimeComposerCatalog = useRuntimeComposerCatalog(
     catalogDeviceId
       ? address
@@ -237,7 +241,7 @@ export function TemporaryChatPanel({
         : {
             deviceId: catalogDeviceId,
             scope: 'workspace',
-            workspacePath: source?.workspacePath ?? null,
+            workspacePath: catalogWorkspace?.workspacePath ?? null,
             runtime: modelControls?.selectedModel?.runtime?.family ?? source?.runtime,
           }
       : null,
@@ -713,10 +717,12 @@ export function TemporaryChatPanel({
     allowExecutionToolSwitch &&
     explicitNewSession &&
     address &&
-    (selectedRuntime !== boundRuntime ||
-      (selectedRuntime === 'acp' &&
-        selectedModelFields.modelOptions?.providerInstanceId !==
-          activeModelSelection?.options?.providerInstanceId))
+    getRuntimeProvider(selectedRuntime).modelPolicy.requiresConversationReplacement({
+      boundRuntime,
+      selectedRuntime,
+      selectedModelOptions: selectedModelFields.modelOptions,
+      activeModelSelection,
+    })
       ? { ...address, threadId: activeThreadId }
       : undefined
   const pendingRequest =

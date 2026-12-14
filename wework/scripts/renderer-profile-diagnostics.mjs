@@ -148,7 +148,7 @@ export function threadCpuLowerBounds(events, window, possibleWindow = window) {
 }
 
 /** Export only bounded native GC metadata, never arbitrary trace arguments. */
-export function summarizeRendererGcMetadata(trace, rendererPids) {
+export function summarizeRendererGcMetadata(trace, rendererPids, window) {
   const pids = new Set(rendererPids)
   const reasons = new Set([
     'allocation failure',
@@ -173,6 +173,7 @@ export function summarizeRendererGcMetadata(trace, rendererPids) {
   for (const event of trace.traceEvents) {
     if (
       !pids.has(event.pid) ||
+      (window && (event.ts + (event.dur ?? 0) < window.start || event.ts > window.end)) ||
       !/^(?:MajorGC|MinorGC|V8\.GC)/.test(event.name) ||
       typeof event.cat !== 'string' ||
       !event.cat

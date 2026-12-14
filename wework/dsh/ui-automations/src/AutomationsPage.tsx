@@ -1,3 +1,4 @@
+import { getDefaultRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import type { AutomationPageProps } from './contract'
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
@@ -330,7 +331,7 @@ export function AutomationsPage({
           standInOwner: editing?.taskRequest?.standInOwner ?? standInOwner,
           standInCalendar: draft.calendarTemplate ? { template: draft.calendarTemplate } : {},
           deviceId: standInDeviceId ?? draft.deviceId,
-          runtime: 'codex',
+          runtime: getDefaultRuntimeProvider().id,
           message: draft.prompt.trim(),
           title: draft.name.trim(),
         },
@@ -365,7 +366,7 @@ export function AutomationsPage({
     if (!runtime) {
       throw new Error(t('todo.automation_model_required'))
     }
-    if (runtime === 'acp' && initialGoal) {
+    if (!supportsRuntimeCapability(runtime, 'supportsGoal') && initialGoal) {
       throw new Error(t('todo.automation_goal_provider_unavailable'))
     }
     const savedContinuation = editing ? continuationAddressFromAutomation(editing) : null

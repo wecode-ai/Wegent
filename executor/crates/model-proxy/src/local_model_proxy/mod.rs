@@ -58,7 +58,7 @@ pub use gateway_credentials::GatewayCredentials;
 pub use official_http::{official_http_route, OFFICIAL_HTTP_ROUTE};
 pub use request_policy::CodexRequestMode;
 pub use text_generation::{generate_text, TextGenerationError};
-pub use turn_listener::HarnessTurnListener;
+pub use turn_listener::{model_proxy_router, shared_model_proxy_url, HarnessTurnRoute};
 
 pub const API_KEY: &str = "wework-local-router";
 pub const ROUTE: &str = "/v1/codex-router/responses";
@@ -130,13 +130,6 @@ where
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
 }
 
-pub fn harness_messages_route<S>() -> MethodRouter<S>
-where
-    S: Clone + Send + Sync + 'static,
-{
-    post(handle_harness_messages).layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct LocalModelProxyUpstream {
     pub base_url: String,
@@ -182,7 +175,7 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .expect("local model proxy registry should not be poisoned");
     prune_registry(&mut registry);
     let token = registry
-        .tokens_by_scope
+        .harness_tokens_by_scope
         .get(route_scope)
         .filter(|token| {
             registry.routes.get(*token).is_none_or(|route| {
@@ -194,13 +187,14 @@ pub fn register_harness(route_scope: &str, mut upstream: LocalModelProxyUpstream
         .unwrap_or_else(|| {
             let token = generate_registration_token(&registry);
             registry
-                .tokens_by_scope
+                .harness_tokens_by_scope
                 .insert(route_scope.to_owned(), token.clone());
             token
         });
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: true,
             upstream,
             gateway_credentials: None,
             vision_sidecar: None,
@@ -468,6 +462,7 @@ pub struct VisionSidecarUpstream {
 
 #[derive(Debug, Clone)]
 struct RegisteredUpstream {
+    harness: bool,
     text_only: bool,
     require_text_only: bool,
     upstream: LocalModelProxyUpstream,
@@ -493,6 +488,7 @@ struct ModelRequestRouting {
 struct LocalModelProxyRegistry {
     routes: HashMap<String, RegisteredUpstream>,
     tokens_by_scope: HashMap<String, String>,
+    harness_tokens_by_scope: HashMap<String, String>,
 }
 
 const REGISTRY_IDLE_TTL: Duration = Duration::from_secs(60 * 60);
@@ -607,6 +603,7 @@ pub fn register_codex_route(
     registry.routes.insert(
         token.clone(),
         RegisteredUpstream {
+            harness: false,
             upstream,
             gateway_credentials,
             vision_sidecar,
@@ -833,8 +830,16 @@ pub fn unregister_harness(token: &str) {
     let mut registry = registry()
         .lock()
         .expect("local model proxy registry should not be poisoned");
-    let removed = registry.routes.remove(token).is_some();
-    registry.tokens_by_scope.retain(|_, value| value != token);
+    let removed = registry
+        .routes
+        .get(token)
+        .is_some_and(|entry| entry.harness);
+    if removed {
+        registry.routes.remove(token);
+        registry
+            .harness_tokens_by_scope
+            .retain(|_, value| value != token);
+    }
     log_executor_event(
         "harness model proxy unregistered",
         &[
@@ -953,6 +958,7 @@ use handlers::bound_thread_token;
 use handlers::handle_bound_thread;
 #[cfg(test)]
 use handlers::handle_for_token;
+#[cfg(test)]
 use handlers::handle_harness_messages;
 pub(super) use handlers::handle_token_route;
 #[cfg(any(test, feature = "test-support"))]

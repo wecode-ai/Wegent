@@ -18,14 +18,27 @@ use serde_json::{Map, Value};
 pub(crate) struct RuntimeTranscriptResponse {
     #[serde(rename = "taskId")]
     local_task_id: String,
+    #[serde(rename = "threadId")]
+    thread_id: Option<String>,
     #[serde(rename = "workspacePath")]
     workspace_path: String,
     runtime: String,
     title: Option<String>,
     messages: Vec<NormalizedRuntimeMessage>,
     turns: Vec<Value>,
+    #[serde(rename = "runtimeTurns")]
+    runtime_turns: Option<Vec<Value>>,
+    #[serde(rename = "supersededTurnIds")]
+    superseded_turn_ids: Vec<String>,
     running: Option<bool>,
     origin: Option<Value>,
+    #[serde(skip)]
+    personal_runtime_control: bool,
+    #[serde(
+        rename = "acceptedClientUserMessageIds",
+        skip_serializing_if = "Option::is_none"
+    )]
+    accepted_client_user_message_ids: Option<Vec<String>>,
     #[serde(rename = "historyUnavailable")]
     history_unavailable: bool,
     #[serde(rename = "turnNavigation")]
@@ -56,6 +69,13 @@ struct NormalizedRuntimeMessage {
     id: String,
     #[serde(rename = "clientUserMessageId")]
     client_user_message_id: Option<String>,
+    #[serde(rename = "runtimeGuidance")]
+    runtime_guidance: Option<bool>,
+    #[serde(
+        rename = "suppressedUserMessage",
+        skip_serializing_if = "Option::is_none"
+    )]
+    suppressed_user_message: Option<bool>,
     #[serde(rename = "turnId")]
     turn_id: Option<String>,
     role: String,
@@ -72,16 +92,70 @@ struct NormalizedRuntimeMessage {
     file_changes: Option<Value>,
 }
 
-/// `RuntimeMessageSource`.
-#[derive(Debug, Serialize)]
-struct RuntimeMessageSource {
-    source: String,
-    external_id: String,
-    channel_type: String,
-    channel_id: i64,
-    conversation_id: String,
-    sender_id: String,
-    message_id: Option<String>,
+#[derive(Debug, serde::Deserialize, Serialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+enum RuntimeMessageSource {
+    Im {
+        external_id: String,
+        channel_type: String,
+        channel_id: i64,
+        conversation_id: String,
+        sender_id: String,
+        message_id: Option<String>,
+    },
+    ConnectionEvent {
+        #[serde(
+            rename = "sourceName",
+            alias = "source_name",
+            skip_serializing_if = "Option::is_none"
+        )]
+        source_name: Option<String>,
+    },
+    ConnectionWork,
+    StandInActivity {
+        #[serde(
+            rename = "taskId",
+            alias = "task_id",
+            skip_serializing_if = "Option::is_none"
+        )]
+        task_id: Option<String>,
+    },
+}
+
+fn field<'a>(object: &'a Map<String, Value>, alias: &str, name: &str) -> Option<&'a Value> {
+    object.get(alias).or_else(|| object.get(name))
+}
+
+fn strings(value: &Value) -> Result<Vec<String>, ()> {
+    value
+        .as_array()
+        .ok_or(())?
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned).ok_or(()))
+        .collect()
+}
+
+/// Keep only the task identity and turns needed by an IM continuation.
+pub struct OwnedTranscript {
+    pub task_id: String,
+    pub workspace_path: String,
+    pub runtime: String,
+    pub origin: Option<Value>,
+    pub personal_runtime_control: bool,
+    pub turns: Vec<Value>,
+}
+
+impl From<RuntimeTranscriptResponse> for OwnedTranscript {
+    fn from(history: RuntimeTranscriptResponse) -> Self {
+        Self {
+            task_id: history.local_task_id,
+            workspace_path: history.workspace_path,
+            runtime: history.runtime,
+            origin: history.origin,
+            personal_runtime_control: history.personal_runtime_control,
+            turns: history.turns,
+        }
+    }
 }
 
 impl RuntimeTranscriptResponse {
@@ -89,7 +163,7 @@ impl RuntimeTranscriptResponse {
     pub(crate) fn from_value(value: &Value) -> Result<Self, ()> {
         let object = value.as_object().ok_or(())?;
         let runtime = required_string(object, "runtime")?;
-        if !matches!(runtime.as_str(), "codex" | "claude_code") {
+        if !matches!(runtime.as_str(), "codex" | "claude_code" | "acp") {
             return Err(());
         }
         let messages = match object.get("messages") {
@@ -109,14 +183,39 @@ impl RuntimeTranscriptResponse {
             .collect::<Result<Vec<_>, ()>>()?;
         let turn_navigation = optional_object_list(object.get("turnNavigation"))?;
         Ok(Self {
-            local_task_id: required_string(object, "taskId")?,
+            local_task_id: field(object, "taskId", "local_task_id")
+                .and_then(Value::as_str)
+                .ok_or(())?
+                .to_owned(),
+            thread_id: optional_string(field(object, "threadId", "thread_id"))?,
             workspace_path: required_string(object, "workspacePath")?,
             runtime,
             title: optional_string(object.get("title"))?,
             messages,
             turns,
+            runtime_turns: field(object, "runtimeTurns", "runtime_turns")
+                .filter(|v| !v.is_null())
+                .map(|v| optional_object_list(Some(v)))
+                .transpose()?,
+            superseded_turn_ids: field(object, "supersededTurnIds", "superseded_turn_ids")
+                .map(strings)
+                .transpose()?
+                .unwrap_or_default(),
+            accepted_client_user_message_ids: field(
+                object,
+                "acceptedClientUserMessageIds",
+                "accepted_client_user_message_ids",
+            )
+            .filter(|v| !v.is_null())
+            .map(strings)
+            .transpose()?,
             running: optional_bool(object.get("running"))?,
             origin: optional_object(object.get("origin"))?,
+            personal_runtime_control: field(
+                object,
+                "personalRuntimeControl",
+                "personal_runtime_control",
+            ) == Some(&Value::Bool(true)),
             history_unavailable: boolean_field(object, "historyUnavailable")?,
             turn_navigation,
             context_usage: optional_object(object.get("contextUsage"))?,
@@ -142,6 +241,12 @@ impl NormalizedRuntimeMessage {
         Ok(Self {
             id: required_string(object, "id")?,
             client_user_message_id: optional_string(object.get("clientUserMessageId"))?,
+            runtime_guidance: optional_bool(field(object, "runtimeGuidance", "runtime_guidance"))?,
+            suppressed_user_message: optional_bool(field(
+                object,
+                "suppressedUserMessage",
+                "suppressed_user_message",
+            ))?,
             turn_id: optional_string(object.get("turnId"))?,
             role,
             content: match object.get("content") {
@@ -154,30 +259,11 @@ impl NormalizedRuntimeMessage {
             created_at: optional_scalar(object.get("createdAt"))?,
             source: match object.get("source") {
                 None | Some(Value::Null) => None,
-                Some(source) => Some(RuntimeMessageSource::from_value(source)?),
+                Some(source) => Some(serde_json::from_value(source.clone()).map_err(|_| ())?),
             },
             attachments: optional_object_list(object.get("attachments"))?,
             blocks: optional_object_list(object.get("blocks"))?,
             file_changes: optional_object(object.get("fileChanges"))?,
-        })
-    }
-}
-
-impl RuntimeMessageSource {
-    fn from_value(value: &Value) -> Result<Self, ()> {
-        let object = value.as_object().ok_or(())?;
-        if object.get("source").and_then(Value::as_str) != Some("im") {
-            return Err(());
-        }
-        let channel_id = object.get("channel_id").and_then(Value::as_i64).ok_or(())?;
-        Ok(Self {
-            source: "im".to_string(),
-            external_id: required_string(object, "external_id")?,
-            channel_type: required_string(object, "channel_type")?,
-            channel_id,
-            conversation_id: required_string(object, "conversation_id")?,
-            sender_id: required_string(object, "sender_id")?,
-            message_id: optional_string(object.get("message_id"))?,
         })
     }
 }
@@ -318,6 +404,42 @@ mod tests {
         assert_eq!(serialized["messages"][0]["attachments"], json!([]));
         assert_eq!(serialized["hasMoreAfter"], true);
         assert!(serialized["messages"][0].get("runtimeStatus").is_none());
+    }
+
+    #[test]
+    fn response_retains_history_and_drops_private_control_fields() {
+        let value = json!({
+            "taskId":"task", "threadId":"thread", "workspacePath":"/work", "runtime":"acp",
+            "turns":[], "runtimeTurns":[{"id":"r"}], "supersededTurnIds":["old"],
+            "acceptedClientUserMessageIds":["m"],"personalRuntimeControl":true,
+            "messages":[
+                {"id":"m","role":"user","runtimeGuidance":true,"suppressedUserMessage":false,
+                    "source":{"source":"connection_event","source_name":"name","extra":"ignored"}},
+                {"id":"w","role":"assistant","source":{"source":"connection_work"}},
+                {"id":"a","role":"tool","source":{"source":"stand_in_activity","taskId":"task"}}
+            ]
+        });
+        let response = RuntimeTranscriptResponse::from_value(&value).unwrap();
+        assert!(response.personal_runtime_control);
+        let output = crate::json_contract_tests::serialized(response).unwrap();
+        for field in [
+            "threadId",
+            "runtimeTurns",
+            "supersededTurnIds",
+            "acceptedClientUserMessageIds",
+        ] {
+            assert_eq!(output[field], value[field]);
+        }
+        assert!(output.get("personalRuntimeControl").is_none());
+        let messages = &output["messages"];
+        assert_eq!(
+            messages[0]["source"],
+            json!({"source":"connection_event","sourceName":"name"})
+        );
+        assert_eq!(messages[0]["runtimeGuidance"], true);
+        assert_eq!(messages[0]["suppressedUserMessage"], false);
+        assert!(messages[1].get("suppressedUserMessage").is_none());
+        assert_eq!(messages[2]["source"]["taskId"], "task");
     }
 
     #[test]

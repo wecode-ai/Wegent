@@ -10,22 +10,12 @@
 //! current_user.id, assignee_type, assignee_id, execution_state)` resolves the
 //! project access role and returns the provider-aware `LoopItemResponse` list.
 //!
-//! Source pipeline (`app.services.project_board_snapshot.list_item_views`):
-//! 1. `cloud_project_service.get` — `require_cloud_project_role(Viewer)`, the
-//!    set-based `project_access_query` that resolves the active project row and
-//!    the caller's effective role in one statement;
-//! 2. external providers (`github`/`gitlab`): `external_loop_item_provider.list`
-//!    calls `require_cloud_project_role(Viewer)` again, lists the project's
-//!    issues from the provider API, filters by assignee label, and projects
-//!    each issue to a `LoopItemResponse`;
-//! 3. local projects: `loop_item_service.list` calls
-//!    `_require_internal_task_project` (`require_cloud_project_role(Viewer)`
-//!    plus a `409` when the provider is not `local`) and reads the active
-//!    `resource_type='task'` rows for the project;
-//! 4. `cloud_project_service.access` — `require_cloud_project_role(Viewer)`
-//!    once more, supplying the role each item is projected with.
+//! `cloud_project_service.access` resolves the role and loads the project
+//! entity. Local projects reuse the result for the task query and response
+//! projection. The external issue provider checks access again.
 use brz_http_server::StatusCode;
 use serde::Deserialize;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use super::response::LoopItemListResponse;
 use crate::ProjectState;
@@ -92,13 +82,21 @@ async fn loop_items(
 
     let repository = BoardSnapshotRepository::new(&state.mysql);
 
-    // `cloud_project_service.get`: `require_cloud_project_role(Viewer)`.
+    // `cloud_project_service.access` reads the role and then loads the
+    // project entity in the request's ORM session.
     let access = repository
         .require_cloud_project_role(project_number, current_user.id)
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(HttpError::cloud_project_not_found)?;
-    let project = access.project;
+    repository
+        .project_entity(project_number)
+        .await
+        .map_err(HttpError::internal)?;
+    if !has_permission(&access.role, "Viewer") {
+        return Err(HttpError::insufficient_permission().into());
+    }
+    let project = &access.project;
     let provider = project.task_provider();
 
     if matches!(provider.as_str(), "github" | "gitlab") {
@@ -109,11 +107,14 @@ async fn loop_items(
             .await
             .map_err(HttpError::internal)?
             .ok_or_else(HttpError::cloud_project_not_found)?;
+        let context = brz_http_server::Context::current();
+        let http = state.attachment_http.with_context(&context);
         let items = crate::loop_item_pages::list_external_items(
-            &state.external_issue_reads(),
-            &project,
+            &state.external_issue_reads(&http),
+            project,
             &list_access.role,
             current_user.id,
+            &current_user.user_name,
             params.assignee_type.as_deref(),
             params.assignee_id.as_deref(),
         )
@@ -121,18 +122,7 @@ async fn loop_items(
         return Ok(LoopItemListResponse { items });
     }
 
-    // `loop_item_service.list` -> `_require_internal_task_project`: the source
-    // calls `require_cloud_project_role(Viewer)` again; every resolved role
-    // satisfies `Viewer`, so the 403 cannot fire. A non-`local` provider raises
-    // `409`.
-    let list_access = repository
-        .require_cloud_project_role(project_number, current_user.id)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::cloud_project_not_found)?;
-    if !has_permission(&list_access.role, "Viewer") {
-        return Err(HttpError::insufficient_permission().into());
-    }
+    // `loop_item_service.list_for_access` checks the provider and reuses access.
     if provider != "local" {
         return Err(HttpError::new(
             StatusCode::CONFLICT,
@@ -142,22 +132,14 @@ async fn loop_items(
     }
 
     let rows = list_local_items(
-        state,
-        project_number,
+        &state.mysql,
+        &project.id,
         current_user.id,
-        &list_access.role,
+        &access.role,
         project.default_issue_security(),
         params,
     )
     .await?;
-
-    // `cloud_project_service.access`: `require_cloud_project_role(Viewer)` used
-    // to project each item.
-    let access = repository
-        .require_cloud_project_role(project_number, current_user.id)
-        .await
-        .map_err(HttpError::internal)?
-        .ok_or_else(HttpError::cloud_project_not_found)?;
 
     // `response_values_many`: the shared read context projects every item with
     // the resolved access.
@@ -183,17 +165,18 @@ async fn loop_items(
     Ok(LoopItemListResponse { items })
 }
 
-/// `loop_item_service.list`: the active `resource_type='task'` rows for the
+/// `loop_item_service.list_for_access`: the active `resource_type='task'` rows for the
 /// project, with the caller's visibility filter for non-maintainers and the
 /// assignee/execution filters.
 async fn list_local_items(
-    state: &ProjectState,
-    project_id: i64,
+    mysql: &impl brz_mysql::Mysql,
+    project_id: &str,
     user_id: i32,
     role: &str,
     default_security: &str,
     params: &LoopItemsQuery,
 ) -> Result<Vec<TaskItemFullRow>, HttpError> {
+    let project_id = quote_sql_literal(project_id);
     let mut sql = format!(
         "SELECT {} \nFROM loop_items \n\
          WHERE loop_items.cloud_project_id = {project_id} \
@@ -244,11 +227,7 @@ async fn list_local_items(
         " AND loop_items.resource_type IN ('task') \
          ORDER BY loop_items.sort_order, loop_items.updated_at DESC, loop_items.id",
     );
-    state
-        .mysql
-        .fetch_all(sql, ())
-        .await
-        .map_err(HttpError::internal)
+    mysql.fetch_all(sql, ()).await.map_err(HttpError::internal)
 }
 
 #[cfg(test)]
@@ -282,6 +261,30 @@ mod tests {
         assert!(params.assignee_type.is_none());
         assert!(params.assignee_id.is_none());
         assert!(params.execution_state.is_none());
+    }
+
+    #[tokio::test]
+    async fn local_item_query_uses_the_project_string_id() {
+        let mysql = crate::sql_test_support::KindQueryCapture::default();
+        list_local_items(
+            &mysql,
+            "1007",
+            27,
+            "Maintainer",
+            "open",
+            &LoopItemsQuery::default(),
+        )
+        .await
+        .expect("capture local item query");
+
+        let queries = mysql.queries();
+        assert_eq!(queries.len(), 1);
+        assert_eq!(queries[0].args, 0);
+        assert!(
+            queries[0]
+                .sql
+                .contains("WHERE loop_items.cloud_project_id = '1007'")
+        );
     }
 
     #[test]

@@ -40,6 +40,8 @@ from app.services.connector_oauth_registrations import save_registration
 from app.services.connector_runtime import ConnectorDiscovery, ConnectorRuntimeService
 from shared.utils.crypto import decrypt_sensitive_data, encrypt_sensitive_data
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def _admin_headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}

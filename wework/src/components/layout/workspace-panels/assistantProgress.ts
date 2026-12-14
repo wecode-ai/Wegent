@@ -45,7 +45,7 @@ interface ProgressSnapshot {
   activity: AssistantActivity
 }
 
-/** Only live changes to the active tail can renew the indicator. History has no action. */
+/** Only live activity in the active turn can renew the indicator. History has no action. */
 function liveActivity(
   previous: RuntimeConversationTurn | undefined,
   turn: RuntimeConversationTurn,
@@ -56,23 +56,32 @@ function liveActivity(
   if (turn.status !== 'streaming' && turn.status !== 'pending') return null
   const tail = turn.items.at(-1)
   if (tail?.type === 'block' && isRequestUserInputBlock(tail.block)) return null
-  const text = tail && assistantTextRepresentationContent(tail)
+  const before = previous?.items.at(-1)
+  const sameTurn = previous?.id === turn.id
+  const live = coalesced || (action && 'subtaskId' in action && action.subtaskId === turn.id)
+  if (!tail || tail.type === 'user_message') {
+    if (live && (action?.type === 'assistant_started' || action?.type === 'assistant_bound'))
+      return 'thinking'
+    // Hydration can replace the optimistic user item without starting a new turn.
+    return sameTurn && (!before || before.type === 'user_message') ? 'retain' : null
+  }
+  if (sameTurn && tail === before) {
+    // Later reasoning can update an earlier item behind an unchanged acknowledgement.
+    if (
+      (coalesced || (live && action?.type === 'assistant_chunk' && action.reasoningChunk)) &&
+      turn.streamingThinkingContent &&
+      turn.streamingThinkingContent !== previous.streamingThinkingContent
+    )
+      return 'thinking'
+    return 'retain'
+  }
+  const text = assistantTextRepresentationContent(tail)
   if (text !== undefined) {
     return current?.turnId === turn.id && !text.trimStart() ? 'retain' : null
   }
 
-  const before = previous?.items.at(-1)
-  const retained = previous?.id === turn.id && before?.id === tail?.id ? 'retain' : null
-  if (!coalesced && (!action || !('subtaskId' in action) || action.subtaskId !== turn.id))
-    return retained
-
-  if (!tail || tail.type === 'user_message') {
-    return action?.type === 'assistant_started' || action?.type === 'assistant_bound'
-      ? 'thinking'
-      : retained
-  }
-  // Streaming notifications combine deltas. An older block can change behind the latest reply.
-  if (tail === before) return retained
+  const retained = sameTurn && before?.id === tail.id ? 'retain' : null
+  if (!live) return retained
   if (
     !coalesced &&
     action?.type !== 'assistant_chunk' &&

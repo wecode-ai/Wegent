@@ -1,3 +1,4 @@
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type {
@@ -125,6 +126,7 @@ export function createTemporaryChatSession() {
   let observedGeneration = 0
   const listeners = new Set<() => void>()
   const stops: (() => void)[] = []
+  let transcriptInvalidated = false
   let historyGeneration = 0
   let loadingMore = false
   let createdAddressKey = ''
@@ -270,10 +272,26 @@ export function createTemporaryChatSession() {
       })
       syncCache()
     } catch (error) {
+      logRuntimeTaskCreateStage(
+        'pane-transcript-load-failed',
+        {
+          taskId: address.taskId,
+          deviceId: address.deviceId,
+          error: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : undefined,
+        },
+        'warn'
+      )
       if (currentScope(requested) && historyGeneration === version)
         set('historyError', { cause: error })
     } finally {
-      if (currentScope(requested) && historyGeneration === version) set('historyLoading', false)
+      if (currentScope(requested) && historyGeneration === version) {
+        set('historyLoading', false)
+        if (transcriptInvalidated) {
+          transcriptInvalidated = false
+          void loadHistory(true)
+        }
+      }
     }
   }
   async function loadMoreHistory() {
@@ -308,6 +326,7 @@ export function createTemporaryChatSession() {
     }
   }
   function stopData() {
+    transcriptInvalidated = false
     stops.splice(0).forEach(stop => stop())
     historyGeneration += 1
     loadingMore = false
@@ -330,6 +349,11 @@ export function createTemporaryChatSession() {
       )
       stops.push(
         requested.subscribeStream(requested.address, {
+          onRuntimeWorkChanged: event => {
+            if (!isCurrent() || !event.transcriptChanged) return
+            if (state.historyLoading) transcriptInvalidated = true
+            else void loadHistory(true)
+          },
           onContextUsageUpdated: usage => {
             if (isCurrent()) requested.contextUsageStore.receiveLive(usage)
           },

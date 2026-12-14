@@ -402,7 +402,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "socket.io-client": "^4.8.3"
+    "socket.io-client": "^4.8.3",
+    "sorted-btree": "2.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",
