@@ -278,6 +278,49 @@ impl<'a> DeviceCandidates<'a> {
     }
 }
 
+/// Match a set of historical logical aliases against one owner's active rows.
+/// Record routes require an App row and never fall back to a matching name.
+pub fn common_device_id(devices: &[DeviceKindRow], aliases: HashSet<String>) -> Option<i64> {
+    use std::collections::HashMap;
+    let mut logical = HashMap::new();
+    let mut record = None;
+    for alias in aliases {
+        if let Some(id) = record_id_from_route(&alias) {
+            if record.replace(id).is_some_and(|prior| prior != id) {
+                return None;
+            }
+        } else {
+            logical.insert(alias, DeviceCandidates::default());
+        }
+    }
+    let mut found_record = false;
+    for device in devices {
+        let spec = device.spec();
+        let kind = DeviceType::from_spec(&spec);
+        if record == Some(device.id) && kind == DeviceType::App {
+            found_record = true;
+        }
+        let mut ids = device_identity_ids_with_spec(device, &spec, kind);
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            if let Some(matches) = logical.get_mut(&id) {
+                matches.add(device, kind);
+            }
+        }
+    }
+    if record.is_some() && !found_record {
+        return None;
+    }
+    for matches in logical.into_values() {
+        let id = matches.preferred()?.id;
+        if record.replace(id).is_some_and(|prior| prior != id) {
+            return None;
+        }
+    }
+    record
+}
+
 fn resolve_device_target<'a>(
     devices: &'a [DeviceKindRow],
     device_id: &str,

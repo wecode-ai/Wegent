@@ -321,10 +321,12 @@ async fn routed(
         .await?;
     let devices: HashMap<_, _> = rows.into_iter().map(|d| (d.id, d)).collect();
     for (execution, ids) in queued {
+        let mut binding = None;
         for id in ids {
             if let Some(d) = devices.get(&id)
                 && !route_id(d).is_empty()
-                && eligible_runner(mysql, redis, cloud, &execution, d, None, None).await?
+                && eligible_runner(mysql, redis, cloud, &execution, d, &mut binding, None, None)
+                    .await?
             {
                 add_device(targets, d);
             }
