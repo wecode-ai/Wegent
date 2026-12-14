@@ -1,5 +1,4 @@
 import { useMemo, type ReactNode } from 'react'
-import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import type { ProjectWorkControls } from '@/components/chat/ChatInput'
 import { useWorkbenchPaneEnvironment } from '@/components/layout/useWorkbenchPaneEnvironment'
 import { useWorkbenchProjectWorkControls } from '@/components/layout/useWorkbenchProjectWorkControls'
@@ -136,12 +135,14 @@ export function ConnectedIssueProjectWork({
     [projectWork, showProjectSelector]
   )
 
-  const workspace = useMemo(() => {
-    if (workspaceTarget)
-      return { deviceId: workspaceTarget.deviceId, workspacePath: workspaceTarget.path }
-    if (project) return undefined
-    const deviceId = getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId)
-    return deviceId ? { deviceId } : undefined
-  }, [workspaceTarget, project, state.devices, state.standaloneDeviceId])
-  return children(connectedProjectWork, workspace)
+  if (!project) {
+    const deviceId = projectWork.currentStandaloneDeviceId
+    return children(connectedProjectWork, deviceId ? { deviceId } : undefined)
+  }
+  return children(
+    connectedProjectWork,
+    workspaceTarget
+      ? { deviceId: workspaceTarget.deviceId, workspacePath: workspaceTarget.path }
+      : undefined
+  )
 }
