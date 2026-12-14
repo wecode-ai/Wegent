@@ -51,11 +51,10 @@ fn user_message_presentation(payload: &Value) -> Option<Value> {
         .get("message")
         .or_else(|| payload.get("content"))
         .and_then(Value::as_str)
-        .map(str::trim)
         .unwrap_or_default();
     let created_at = timestamp_ms_field(payload, "createdAt").unwrap_or_else(now_ms);
     let attachments = normalized_attachments(payload.get("attachments"), created_at);
-    if content.is_empty() && attachments.is_empty() {
+    if content.trim().is_empty() && attachments.is_empty() {
         return None;
     }
     let references = local_presentation_reference_descriptors(content);
@@ -102,7 +101,7 @@ fn apply_guidance_correction_presentation(runtime_handle: &mut Value, payload: &
     else {
         return;
     };
-    let content = string_field(correction, "content").unwrap_or_default();
+    let content = raw_string_field(correction, "content").unwrap_or_default();
     let attachments = normalized_attachments(payload.get("attachments"), now_ms());
     let Some(presentations) = runtime_handle
         .get_mut("userMessagePresentations")
@@ -237,7 +236,7 @@ fn attach_user_message_presentations_for_page(
                     has_more_after,
                 ) =>
             {
-                let content = string_field(&presentation, "content").unwrap_or_default();
+                let content = raw_string_field(&presentation, "content").unwrap_or_default();
                 let created_at = timestamp_ms_field(&presentation, "createdAt");
                 let attachments = normalized_attachments(
                     presentation.get("attachments"),
@@ -301,16 +300,19 @@ fn attach_user_message_presentations_for_page(
             None => continue,
         };
         let message = &mut messages[message_index];
-        let content = string_field(message, "content").unwrap_or_default();
-        let presentation_content = string_field(&presentation, "content").unwrap_or_default();
+        let content = raw_string_field(message, "content").unwrap_or_default();
+        let presentation_content = raw_string_field(&presentation, "content").unwrap_or_default();
         let created_at = timestamp_ms_field(&presentation, "createdAt")
             .or_else(|| timestamp_ms_field(message, "createdAt"))
             .unwrap_or_default();
         let attachments = normalized_attachments(presentation.get("attachments"), created_at);
         // Provider input is an execution projection, not the user's presentation.
         // Restore native references even when the host routes a plugin to CLI text.
-        let restore_content = bool_field(&presentation, "restoreContent") == Some(true)
-            || user_presentation_restores_content(&presentation_content, !attachments.is_empty());
+        let restore_content = user_presentation_restores_content(
+            &presentation,
+            &presentation_content,
+            !attachments.is_empty(),
+        );
         let references = presentation
             .get("references")
             .and_then(Value::as_array)
@@ -341,8 +343,13 @@ fn attach_user_message_presentations_for_page(
     }
 }
 
-fn user_presentation_restores_content(content: &str, has_attachments: bool) -> bool {
-    has_attachments
+fn user_presentation_restores_content(
+    presentation: &Value,
+    content: &str,
+    has_attachments: bool,
+) -> bool {
+    bool_field(presentation, "restoreContent") == Some(true)
+        || has_attachments
         || local_presentation_reference_descriptors(content)
             .iter()
             .any(|reference| {

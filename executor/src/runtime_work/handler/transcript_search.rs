@@ -114,8 +114,12 @@ fn search_user_content_by_client_id(link: &RuntimeTaskLink) -> HashMap<String, S
         .filter_map(|presentation| {
             let id = string_field(presentation, "clientUserMessageId")
                 .or_else(|| string_field(presentation, "client_user_message_id"))?;
-            let content = string_field(presentation, "content").unwrap_or_default();
+            let content = raw_string_field(presentation, "content").unwrap_or_default();
+            if bool_field(presentation, "suppressUserMessage") == Some(true) {
+                return None;
+            }
             user_presentation_restores_content(
+                presentation,
                 &content,
                 !normalized_attachments(presentation.get("attachments"), 0).is_empty(),
             )
@@ -500,11 +504,15 @@ mod tests {
                 {"clientUserMessageId":"empty-user", "content":"",
                  "attachments":[{"filename":"notes.md"}]},
                 {"clientUserMessageId":"ordinary-user", "content":"original request"},
+                {"clientUserMessageId":"edited-user", "content":"    run()  \n", "restoreContent":true},
+                {"clientUserMessageId":"hidden-user", "content":"internal", "restoreContent":true, "suppressUserMessage":true},
             ]}),
             ..RuntimeTaskLink::default()
         };
         let content_by_id = search_user_content_by_client_id(&link);
-        assert_eq!(content_by_id.len(), 2);
+        assert_eq!(content_by_id.len(), 3);
+        assert_eq!(content_by_id["edited-user"], "    run()  \n");
+        assert!(!content_by_id.contains_key("hidden-user"));
         for (id, expected) in &content_by_id {
             let mut messages = vec![json!({
                 "id":"provider-user", "role":"user", "clientUserMessageId":id,
