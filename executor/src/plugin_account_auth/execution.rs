@@ -92,13 +92,25 @@ async fn execute_inner<T: super::PluginAuthTransport>(
     admit: &Admission<'_>,
 ) -> Result<String, AuthError> {
     let gateway = NativeAuthGateway::new(transport.for_plugin(request.installed_plugin_id, true));
-    let (package, credential) =
-        execution_credential(&gateway, executor_home, &request, expected_checksum).await?;
+    let (package, credential, generation) =
+        match execution_credential(&gateway, executor_home, &request, expected_checksum).await {
+            Ok(value) => value,
+            Err(error) => {
+                super::recovery::request_after_failure(
+                    transport,
+                    executor_home,
+                    &request,
+                    error,
+                    None,
+                );
+                return Err(error);
+            }
+        };
     verify_execution_package(&package, &request, expected_checksum)?;
     let root = resolve_managed_package(executor_home, &package)?;
     let adapter = NativeAdapter::load(&root, &package.connector_slug, &package.auth_definition)?;
     let interpreter = interpreter_for(&package.auth_definition)?;
-    let output = adapter
+    let result = adapter
         .run_checked(
             &interpreter,
             credential,
@@ -110,7 +122,22 @@ async fn execute_inner<T: super::PluginAuthTransport>(
                 admit,
             },
         )
-        .await?;
+        .await;
+    let output = match result {
+        Ok(output) => output,
+        Err(error) => {
+            if generation.is_some() {
+                super::recovery::request_after_failure(
+                    transport,
+                    executor_home,
+                    &request,
+                    error,
+                    generation.as_ref(),
+                );
+            }
+            return Err(error);
+        }
+    };
     wegent_runtime_logging::log_executor_event(
         "plugin account command completed",
         &[
@@ -155,8 +182,15 @@ async fn execution_credential<T: super::PluginAuthTransport>(
     home: &Path,
     request: &ExecutionRequest,
     expected_checksum: Option<&str>,
-) -> Result<(PreparedPackage, Credential), AuthError> {
-    match gateway.execution(request).await {
+) -> Result<
+    (
+        PreparedPackage,
+        Credential,
+        Option<super::gateway::ExecutionGeneration>,
+    ),
+    AuthError,
+> {
+    match gateway.execution_detailed(request).await {
         Err(AuthError("plugin_auth_refresh_required")) => {}
         result => return result,
     }
@@ -181,7 +215,7 @@ async fn execution_credential<T: super::PluginAuthTransport>(
             }
         };
         let result = adapter
-            .oauth_operation(
+            .oauth_operation_detailed(
                 &interpreter,
                 OAuthOperation::Refresh,
                 Some(lease.credential),
@@ -199,7 +233,18 @@ async fn execution_credential<T: super::PluginAuthTransport>(
                     )
                     .await?
             }
-            _ => {
+            Err(failure) => {
+                let attempted = failure.credential_effect != super::process::CredentialEffect::None;
+                gateway
+                    .finish_refresh(&lease.connection_id, &lease.operation_id, None, attempted)
+                    .await?;
+                return Err(if attempted {
+                    AuthError("plugin_auth_reconnect_required")
+                } else {
+                    failure.error
+                });
+            }
+            Ok(None) => {
                 gateway
                     .finish_refresh(&lease.connection_id, &lease.operation_id, None, true)
                     .await?;
@@ -207,7 +252,7 @@ async fn execution_credential<T: super::PluginAuthTransport>(
             }
         }
     }
-    gateway.execution(request).await
+    gateway.execution_detailed(request).await
 }
 
 fn verify_execution_package(

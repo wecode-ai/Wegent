@@ -4,6 +4,7 @@ import { useWorkbenchPaneEnvironment } from '@/components/layout/useWorkbenchPan
 import { useWorkbenchProjectWorkControls } from '@/components/layout/useWorkbenchProjectWorkControls'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { ProjectExecutionMode, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 
@@ -20,7 +21,10 @@ interface ConnectedIssueProjectWorkProps {
   onExecutionModeChange?: (mode: ProjectExecutionMode) => void
   onWorktreeBranchChange?: (branchName: string | null) => void
   inheritFromTask?: RuntimeTaskAddress | null
-  children: (projectWork: ProjectWorkControls) => ReactNode
+  children: (
+    projectWork: ProjectWorkControls,
+    workspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'>
+  ) => ReactNode
 }
 
 export function ConnectedIssueProjectWork({
@@ -119,7 +123,7 @@ export function ConnectedIssueProjectWork({
       worktreeBranch,
     ]
   )
-  const { projectWork } = useWorkbenchPaneEnvironment({
+  const { projectWork, workspaceTarget } = useWorkbenchPaneEnvironment({
     pane,
     projectWork: controlledProjectWork,
   })
@@ -132,5 +136,21 @@ export function ConnectedIssueProjectWork({
     [projectWork, showProjectSelector]
   )
 
-  return children(connectedProjectWork)
+  const standaloneDeviceId = useMemo(
+    () =>
+      project ? null : getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
+    [project, state.devices, state.standaloneDeviceId]
+  )
+  if (!project) {
+    return children(
+      connectedProjectWork,
+      standaloneDeviceId ? { deviceId: standaloneDeviceId } : undefined
+    )
+  }
+  return children(
+    connectedProjectWork,
+    workspaceTarget
+      ? { deviceId: workspaceTarget.deviceId, workspacePath: workspaceTarget.path }
+      : undefined
+  )
 }
