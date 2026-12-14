@@ -29,7 +29,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
-import { verifyOlderHistoryReadCancellation } from '../modules/history-read-cancellation.mjs'
+import {
+  verifyOlderHistoryReadCancellation,
+  verifyReleasedHistoryPosition,
+} from '../modules/history-read-cancellation.mjs'
 import { verifyRuntimeReceiptRecovery } from '../modules/runtime-receipt-recovery.mjs'
 import {
   LEGACY_PROMPT,
@@ -600,6 +603,11 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       await verifyNativeTerminalHistorySearch(control, nativeSearchAddress, uiTimeoutMs)
+      await verifyReleasedHistoryPosition(control, {
+        address: nativeSearchAddress,
+        resultDir,
+        timeoutMs: uiTimeoutMs,
+      })
       await restartDesktopApp({
         // The physical in-flight cancellation has been verified. All remaining
         // races use transport gates, so paging need not repeat the artificial delay.
