@@ -705,6 +705,32 @@ impl RuntimeWorkRpcHandler {
         result
     }
 
+    fn matching_role_accepted_assignment(
+        &self,
+        matching: &[&Value],
+        issue: &Value,
+        binding: &Value,
+    ) -> bool {
+        let Some(user) = issue["assignee_user_id"].as_i64() else {
+            return false;
+        };
+        let assignment = json!({
+            "projectId": matching[0]["projectId"],
+            "itemId": issue["id"],
+            "humanAssignmentId": binding["humanAssignmentId"],
+        });
+        self.store
+            .stand_in_assignment_task_summaries(user, &[assignment])
+            .iter()
+            .any(|task| {
+                let origin = &task.runtime_handle["origin"];
+                matching.iter().any(|role| {
+                    stand_in_origin_matches(role, issue, origin)
+                        && self.stand_in_assignment_is_handled(role, &task.local_task_id, binding)
+                })
+            })
+    }
+
     pub(super) async fn start_cloud_assignment_attempt(
         &self,
         configs: &[Value],
@@ -752,9 +778,18 @@ impl RuntimeWorkRpcHandler {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
-        if matching.iter().all(|role| {
-            self.stand_in_assignment_is_handled(role, &self.stand_in_task_id(role, issue), binding)
-        }) {
+        // A concurrent dispatch can finish while we wait for the issue gate.
+        // Check the actual owner before consulting per-role history and tombstones:
+        // eligibility at assignment time can differ from today's role priority.
+        if (matching.len() > 1 && self.matching_role_accepted_assignment(&matching, issue, binding))
+            || matching.iter().all(|role| {
+                self.stand_in_assignment_is_handled(
+                    role,
+                    &self.stand_in_task_id(role, issue),
+                    binding,
+                )
+            })
+        {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
             return Ok(());
         }
