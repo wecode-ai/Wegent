@@ -85,7 +85,7 @@ export function RuntimeInteractionsProvider({
       projectIssues,
       refresh,
       projectItemsSupported: projectIssues.supported,
-      pendingProjectCount: projectIssues.ready ? projectIssues.items.length : null,
+      pendingProjectCount: projectIssues.ready ? projectIssues.items.size : null,
     }),
     [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
   )

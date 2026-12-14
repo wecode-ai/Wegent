@@ -163,7 +163,7 @@ describe('cross-device human input', () => {
       ...rendered.taskSource.services,
       projectSpaceApis: { local: { listMyWork: async () => ({ items: issues }) } },
     } as TaskSource['services']
-    const update = (loopItemId: string, running: boolean) => {
+    const update = async (loopItemId: string, running: boolean, other?: 'task' | 'question') => {
       const origin = {
         type: 'board_task',
         projectStore: 'local',
@@ -176,26 +176,45 @@ describe('cross-device human input', () => {
         runtimeHandle: { origin },
         running,
       }
-      rendered.rerenderSource({
-        ...rendered.taskSource,
-        services,
-        items: [{ ...interactionTask, task }],
+      const items: TaskSource['items'] = [{ ...interactionTask, task }]
+      if (other) {
+        items.push({
+          ...remoteTask,
+          task: {
+            ...remoteTask.task,
+            runtimeHandle: { origin },
+            running: other === 'task',
+            interactionStatus: other === 'question' ? 'awaitingUserReply' : undefined,
+          },
+        })
+      }
+      await act(async () => {
+        rendered.rerenderSource({ ...rendered.taskSource, services, items })
       })
     }
-    const visible = () => context!.projectIssues!.items.map(row => row.item.id)
-    update('one', true)
+    const visible = () => Array.from(context!.projectIssues!.items.values(), row => row.item.id)
+    await update('one', true)
     await waitFor(() => expect(visible()).toEqual(['two']))
     const before = context
-    update('one', true)
+    await update('one', true)
     expect(context).toBe(before)
-    update('one', false)
+    await update('one', true, 'task')
+    await update('one', false, 'task')
+    expect(context!.projectIssues!.items).toBe(before!.projectIssues!.items)
+    await update('one', false)
     expect(visible()).toEqual(['one', 'two'])
-    update('two', true)
+    await update('two', true)
     expect(visible()).toEqual(['one'])
-    update('one', true)
+    await update('one', true)
     expect(visible()).toEqual(['two'])
-    update('two', false)
+    await update('two', false)
     expect(visible()).toEqual(['one', 'two'])
+    await update('two', true, 'question')
+    await waitFor(() => expect(context!.pending[0]?.project?.issueId).toBe('two'))
+    await update('two', false, 'question')
+    expect(visible()).toEqual(['one'])
+    await update('two', false)
+    await waitFor(() => expect(visible()).toEqual(['one', 'two']))
   })
 
   it('shows in-app reminders for local and remote questions absent from the sidebar', async () => {

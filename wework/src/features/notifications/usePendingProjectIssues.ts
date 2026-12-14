@@ -1,4 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
+import { EmptyBTree } from 'sorted-btree'
+import type BTree from 'sorted-btree'
+import { bulkLoad } from 'sorted-btree/extended/bulkLoad.js'
 import {
   issueAwaitsUser,
   issueWaitingSince,
@@ -7,6 +10,7 @@ import {
 import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { ISSUE_ASSIGNMENTS_CHANGED } from '@/features/todo/issueAssignmentEvents'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
+import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import { useNotificationTaskSource } from './NotificationTaskSourceContext'
 import {
@@ -28,26 +32,75 @@ export const projectItemId = ({ item, store }: PendingProjectIssue) =>
 export const projectDismissalId = (row: PendingProjectIssueWithAge) =>
   `${projectItemId(row)}:${row.waitingSince ?? 'untracked'}`
 
-// Task revisions are frequent. Only publish a new list when a candidate changes visibility.
-function createIssueFilter(rows: PendingProjectIssueWithAge[], keys: string[]) {
-  let visible = rows
-  return (questions: ReadonlySet<string>, running: ReadonlySet<string>) => {
-    if (!questions.size && !running.size) {
-      visible = rows
-      return visible
+// Each source delivers a full snapshot. Compare membership while reading it so
+// unrelated task revisions do not invalidate the issue index.
+function createIssueKeySelector<T>(keyFor: (item: T) => string | undefined) {
+  let previous: ReadonlySet<string> = new Set()
+  return (entries: readonly T[] | undefined) => {
+    const next = new Set<string>()
+    let added = false
+    for (const entry of entries ?? []) {
+      const key = keyFor(entry)
+      if (key === undefined) continue
+      next.add(key)
+      if (!previous.has(key)) added = true
     }
-    let next: PendingProjectIssueWithAge[] | undefined
-    let count = 0
-    for (let index = 0; index < rows.length; index++) {
-      if (questions.has(keys[index]) || running.has(keys[index])) continue
-      const row = rows[index]
-      if (!next && row !== visible[count]) next = visible.slice(0, count)
-      next?.push(row)
-      count++
+    if (added || previous.size !== next.size) previous = next
+    return previous
+  }
+}
+
+function useIssueKeys<T>(items: readonly T[] | undefined, keyFor: (item: T) => string | undefined) {
+  const select = useMemo(() => createIssueKeySelector(keyFor), [keyFor])
+  return useMemo(() => select(items), [items, select])
+}
+
+function questionKey({ project }: RuntimeInteractionsValue['pending'][number]) {
+  return project && issueKey(project.store, project.projectId, project.issueId)
+}
+
+function runningKey({ task }: RuntimeTaskReminderItem) {
+  const origin = task.runtimeHandle?.origin as Record<string, unknown> | undefined
+  if (!origin || typeof origin.loopItemId !== 'string' || !isRuntimeTaskExecutionRunning(task))
+    return undefined
+  return issueKey(
+    origin.projectStore === 'local' ? 'local' : 'backend',
+    String(origin.cloudProjectId),
+    origin.loopItemId
+  )
+}
+
+type IssueRows = BTree<number, PendingProjectIssueWithAge>
+type IssuePosition = { index: number; row: PendingProjectIssueWithAge }
+
+// Keep source order across removals and restorations. Published trees are immutable.
+function createIssueFilter(positions: ReadonlyMap<string, IssuePosition>, visible: IssueRows) {
+  let lastQuestions: ReadonlySet<string> = new Set()
+  let lastRunning: ReadonlySet<string> = new Set()
+  return (
+    questions: ReadonlySet<string>,
+    running: ReadonlySet<string>
+  ): Pick<IssueRows, 'size' | 'values'> => {
+    let next: IssueRows | undefined
+    function update(key: string) {
+      const position = positions.get(key)
+      if (!position) return
+      const show = !questions.has(key) && !running.has(key)
+      if (show === (next ?? visible).has(position.index)) return
+      next ??= visible.clone()
+      if (show) next.set(position.index, position.row)
+      else next.delete(position.index)
     }
-    if (count === rows.length) visible = rows
-    else if (next) visible = next
-    else if (count < visible.length) visible = visible.slice(0, count)
+    function reconcile(before: ReadonlySet<string>, after: ReadonlySet<string>) {
+      if (before === after) return
+      for (const key of before) if (!after.has(key)) update(key)
+      for (const key of after) if (!before.has(key)) update(key)
+    }
+    reconcile(lastQuestions, questions)
+    reconcile(lastRunning, running)
+    lastQuestions = questions
+    lastRunning = running
+    if (next) visible = next
     return visible
   }
 }
@@ -86,43 +139,27 @@ export function usePendingProjectIssues(
   const filterIssues = useMemo(() => {
     const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
     const rows: PendingProjectIssueWithAge[] = []
-    const keys: string[] = []
+    const order: number[] = []
+    const positions = new Map<string, IssuePosition>()
     for (const row of snapshot.items) {
       if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
         continue
       const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
       const id = projectDismissalId(candidate)
       if (dismissed.has(id) || isDismissed?.(id)) continue
+      const index = rows.length
+      const key = issueKey(row.store, row.item.cloud_project_id, row.item.id)
+      positions.set(key, { index, row: candidate })
+      order.push(index)
       rows.push(candidate)
-      keys.push(issueKey(row.store, row.item.cloud_project_id, row.item.id))
     }
-    return createIssueFilter(rows, keys)
+    return createIssueFilter(
+      positions,
+      bulkLoad(order, rows, EmptyBTree.maxNodeSize, (a, b) => a - b)
+    )
   }, [snapshot.items, isDismissed, history])
-  const questionIssues = useMemo(
-    () =>
-      new Set(
-        pending.flatMap(({ project }) =>
-          project ? [issueKey(project.store, project.projectId, project.issueId)] : []
-        )
-      ),
-    [pending]
-  )
-  const runningIssues = useMemo(() => {
-    const keys = new Set<string>()
-    for (const { task } of tasks ?? []) {
-      const origin = task.runtimeHandle?.origin as Record<string, unknown> | undefined
-      if (!origin || typeof origin.loopItemId !== 'string' || !isRuntimeTaskExecutionRunning(task))
-        continue
-      keys.add(
-        issueKey(
-          origin.projectStore === 'local' ? 'local' : 'backend',
-          String(origin.cloudProjectId),
-          origin.loopItemId
-        )
-      )
-    }
-    return keys
-  }, [tasks])
+  const questionIssues = useIssueKeys(pending, questionKey)
+  const runningIssues = useIssueKeys(tasks, runningKey)
   const items = useMemo(
     () => filterIssues(questionIssues, runningIssues),
     [filterIssues, questionIssues, runningIssues]
