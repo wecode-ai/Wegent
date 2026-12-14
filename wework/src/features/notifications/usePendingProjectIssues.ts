@@ -28,6 +28,30 @@ export const projectItemId = ({ item, store }: PendingProjectIssue) =>
 export const projectDismissalId = (row: PendingProjectIssueWithAge) =>
   `${projectItemId(row)}:${row.waitingSince ?? 'untracked'}`
 
+// Task revisions are frequent. Only publish a new list when a candidate changes visibility.
+function createIssueFilter(rows: PendingProjectIssueWithAge[], keys: string[]) {
+  let visible = rows
+  return (questions: ReadonlySet<string>, running: ReadonlySet<string>) => {
+    if (!questions.size && !running.size) {
+      visible = rows
+      return visible
+    }
+    let next: PendingProjectIssueWithAge[] | undefined
+    let count = 0
+    for (let index = 0; index < rows.length; index++) {
+      if (questions.has(keys[index]) || running.has(keys[index])) continue
+      const row = rows[index]
+      if (!next && row !== visible[count]) next = visible.slice(0, count)
+      next?.push(row)
+      count++
+    }
+    if (count === rows.length) visible = rows
+    else if (next) visible = next
+    else if (count < visible.length) visible = visible.slice(0, count)
+    return visible
+  }
+}
+
 /** The page and tab share this projection of current Issues and conversation requests. */
 export function usePendingProjectIssues(
   interactions: Pick<RuntimeInteractionsValue, 'pending' | 'isDismissed' | 'history'>
@@ -59,17 +83,20 @@ export function usePendingProjectIssues(
   })
   const tasks = source?.items
   const { pending, isDismissed, history } = interactions
-  const candidates = useMemo(() => {
+  const filterIssues = useMemo(() => {
     const dismissed = new Set(history.filter(entry => entry.dismissed).map(entry => entry.id))
     const rows: PendingProjectIssueWithAge[] = []
+    const keys: string[] = []
     for (const row of snapshot.items) {
       if (pendingIssueHumanRequests(row.item).length || !issueAwaitsUser(row.item, row.userId))
         continue
       const candidate = { ...row, waitingSince: issueWaitingSince(row.item, row.userId) }
       const id = projectDismissalId(candidate)
-      if (!dismissed.has(id) && !isDismissed?.(id)) rows.push(candidate)
+      if (dismissed.has(id) || isDismissed?.(id)) continue
+      rows.push(candidate)
+      keys.push(issueKey(row.store, row.item.cloud_project_id, row.item.id))
     }
-    return rows
+    return createIssueFilter(rows, keys)
   }, [snapshot.items, isDismissed, history])
   const questionIssues = useMemo(
     () =>
@@ -96,14 +123,10 @@ export function usePendingProjectIssues(
     }
     return keys
   }, [tasks])
-  const items = useMemo(() => {
-    if (!questionIssues.size && !runningIssues.size) return candidates
-    const filtered = candidates.filter(({ item, store }) => {
-      const key = issueKey(store, item.cloud_project_id, item.id)
-      return !questionIssues.has(key) && !runningIssues.has(key)
-    })
-    return filtered.length === candidates.length ? candidates : filtered
-  }, [candidates, questionIssues, runningIssues])
+  const items = useMemo(
+    () => filterIssues(questionIssues, runningIssues),
+    [filterIssues, questionIssues, runningIssues]
+  )
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||

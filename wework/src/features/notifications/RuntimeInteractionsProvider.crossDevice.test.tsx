@@ -149,6 +149,55 @@ describe('cross-device human input', () => {
     }
   })
 
+  it('keeps pending project issues stable until the visible rows change', async () => {
+    const rendered = view(interactionQuestion, interactionTask, true, undefined, false)
+    const issues = ['one', 'two'].map(id => ({
+      id,
+      title: id,
+      cloud_project_id: 'project',
+      assignee_user_id: 0,
+      status: 'inbox',
+      updated_at: '2026-12-14T12:00:00Z',
+    }))
+    const services = {
+      ...rendered.taskSource.services,
+      projectSpaceApis: { local: { listMyWork: async () => ({ items: issues }) } },
+    } as TaskSource['services']
+    const update = (loopItemId: string, running: boolean) => {
+      const origin = {
+        type: 'board_task',
+        projectStore: 'local',
+        cloudProjectId: 'project',
+        loopItemId,
+      }
+      const task = {
+        ...interactionTask.task,
+        interactionStatus: undefined,
+        runtimeHandle: { origin },
+        running,
+      }
+      rendered.rerenderSource({
+        ...rendered.taskSource,
+        services,
+        items: [{ ...interactionTask, task }],
+      })
+    }
+    const visible = () => context!.projectIssues!.items.map(row => row.item.id)
+    update('one', true)
+    await waitFor(() => expect(visible()).toEqual(['two']))
+    const before = context
+    update('one', true)
+    expect(context).toBe(before)
+    update('one', false)
+    expect(visible()).toEqual(['one', 'two'])
+    update('two', true)
+    expect(visible()).toEqual(['one'])
+    update('one', true)
+    expect(visible()).toEqual(['two'])
+    update('two', false)
+    expect(visible()).toEqual(['one', 'two'])
+  })
+
   it('shows in-app reminders for local and remote questions absent from the sidebar', async () => {
     await discoverQuestions(true)
     const questions = new Set<string>()
