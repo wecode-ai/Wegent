@@ -121,7 +121,7 @@ async def seed(request: dict[str, Any]) -> dict[str, Any]:
     return {"sessionKey": session.session_key}
 
 
-async def handle(request: dict[str, Any]) -> dict[str, Any]:
+async def handle_request(request: dict[str, Any]) -> dict[str, Any]:
     operation = request["operation"]
     if operation == "seed":
         result = await seed(request)
@@ -168,11 +168,18 @@ async def handle(request: dict[str, Any]) -> dict[str, Any]:
 
 
 async def run() -> None:
-    # Keep the Socket.IO listener on one live event loop between protocol inputs.
+    # Keep the Redis listener on one event loop while each message gets a new handler.
     try:
         while line := await asyncio.to_thread(sys.stdin.readline):
-            result = await handle(json.loads(line))
-            print("IM_REPLY " + json.dumps(result), flush=True)
+            request = json.loads(line)
+            sequence = request.pop("sequence")
+            try:
+                result = await handle_request(request)
+            except Exception as exc:
+                # Report the failure without echoing message contents. The owning
+                # checkpoint must still be able to restore its seeded state.
+                result = {"error": type(exc).__name__}
+            print(f"im-reply:{sequence}:{json.dumps(result)}", flush=True)
     finally:
         await cache_manager.aclose()
 

@@ -79,7 +79,7 @@ function writeCompletion(response, body, delta, reason) {
   )
 }
 
-export function createAntigravityModelFixture(workspacePath, mcpChecks) {
+export function createAntigravityModelFixture(workspacePath, toolChecks) {
   let desktopUrl
   const requests = []
   const models = new Set()
@@ -122,7 +122,7 @@ export function createAntigravityModelFixture(workspacePath, mcpChecks) {
         if (message.role !== 'user') return false
         const text = promptText(message)
         return (
-          mcpChecks.some(check => text.includes(check.prompt)) ||
+          toolChecks.some(check => text.includes(check.prompt)) ||
           workspaceEdits.some(edit => text.includes(edit.prompt)) ||
           markerPattern.test(text) ||
           commandPattern.test(text)
@@ -132,7 +132,7 @@ export function createAntigravityModelFixture(workspacePath, mcpChecks) {
       const command = prompt.match(commandPattern)?.[0]
       const marker = prompt.match(markerPattern)?.[0]
       const toolResult = messages.slice(userIndex + 1).find(message => message.role === 'tool')
-      const check = mcpChecks.find(item => prompt.includes(item.prompt))
+      const check = toolChecks.find(item => prompt.includes(item.prompt))
       const edit = workspaceEdits.find(item => prompt.includes(item.prompt))
       requests.push({
         model: body.model,
@@ -147,16 +147,21 @@ export function createAntigravityModelFixture(workspacePath, mcpChecks) {
           check.verify(promptText(toolResult))
           writeCompletion(response, body, { content: check.completion }, 'stop')
         } else {
+          const name = check.server ? 'call_mcp_tool' : check.tool
           assert.ok(
-            body.tools.some(tool => tool.function?.name === 'call_mcp_tool'),
-            'Missing MCP client'
+            body.tools.some(tool => tool.function?.name === name),
+            name
           )
-          const args = {
-            ServerName: check.server,
-            ToolName: check.tool,
-            Arguments: check.args(desktopUrl),
-          }
-          writeTool(response, body, check.id, 'call_mcp_tool', args)
+          const args = check.args(desktopUrl)
+          writeTool(
+            response,
+            body,
+            check.id,
+            name,
+            check.server
+              ? { ServerName: check.server, ToolName: check.tool, Arguments: args }
+              : args
+          )
         }
         return true
       }
