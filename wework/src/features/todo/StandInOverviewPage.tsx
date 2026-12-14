@@ -99,7 +99,7 @@ export function StandInOverviewPage({
   rightWorkspaceAction,
   primarySettingsActions,
   roleLifecycleActions,
-  directoryError,
+  directoryErrorForDevice,
   isKnownAssistantDevice,
   localDeviceId,
   entryRequestKey,
@@ -130,7 +130,7 @@ export function StandInOverviewPage({
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
   roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
-  directoryError?: string
+  directoryErrorForDevice?: (deviceId: string) => string | undefined
   isKnownAssistantDevice?: (id: string) => boolean
   localDeviceId?: string
   entryRequestKey?: number
@@ -626,6 +626,7 @@ export function StandInOverviewPage({
   const visibleOverviewError = detailsAnchor ? overviewError : undefined
   const visibleProposalError =
     state.saved && !team && !shared && !viewedProposalId ? proposalFailureMessage : undefined
+  const directoryError = deviceId ? directoryErrorForDevice?.(deviceId) : undefined
   const showDirectoryError =
     directoryError &&
     directoryError !== visibleProfileError &&
