@@ -574,6 +574,27 @@ async fn assert_first_assignment_reuses_columns(mysql: &MysqlService) {
                 before, after,
                 "first assignment must reuse the Issue column metadata"
             );
+            let repeat = assignments::record(
+                tx,
+                &issue,
+                "agent",
+                "42",
+                "First agent",
+                7,
+                true,
+                "manual",
+                &Value::Null,
+            )
+            .await?;
+            assert_eq!(repeat, (assignment.clone(), false));
+            let (_, repeated): (String, String) = tx
+                .fetch_one("SHOW SESSION STATUS LIKE 'Com_select'", ())
+                .await?;
+            assert_eq!(
+                repeated.parse::<u64>().unwrap() - after.parse::<u64>().unwrap(),
+                2,
+                "repeat uses one locked history read and one schema read"
+            );
             Ok(assignment)
         })
         .await

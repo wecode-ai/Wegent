@@ -13,7 +13,7 @@ use super::{
 };
 
 use crate::loop_tasks::{
-    assignment_index::refresh_active_index,
+    assignment_index::rebuild_active_index,
     assignments::uncancelled_events,
     loop_repository::{CommentRow, item_comments_query},
 };
@@ -363,9 +363,11 @@ pub(crate) async fn record(
     if let Some(existing) = existing
         && (existing.metadata.trigger.as_deref() != Some("default") || trigger == "default")
     {
-        refresh_active_index(tx, &issue.id).await?;
+        let required = wegent_project_coordination::loop_node_storage::required_columns(tx).await?;
+        rebuild_active_index(tx, &issue.id, &comments, &required).await?;
         return Ok((existing.comment.id.clone(), false));
     }
+    let columns = store::InsertColumns::load(tx).await?;
     if canonical == "human" {
         for previous in active {
             if !previous
@@ -377,20 +379,15 @@ pub(crate) async fn record(
             {
                 continue;
             }
-            cancel_assignment(tx, issue, owner, &previous).await?;
+            cancel_assignment(tx, &columns, issue, owner, &previous).await?;
         }
     }
-    let id = append_assignment(
-        tx,
-        issue,
-        owner,
-        (canonical, target, name),
-        notify,
-        trigger,
-        automation,
-    )
-    .await?;
-    refresh_active_index(tx, &issue.id).await?;
+    let metadata = assignment_metadata((canonical, target, name), notify, trigger, automation);
+    let id = columns
+        .insert(tx, "comment", assignment_comment(issue, owner, metadata))
+        .await?;
+    let updated = assignment_events_on(tx, issue).await?;
+    rebuild_active_index(tx, &issue.id, &updated, &columns.required_columns()).await?;
     Ok((id, true))
 }
 
@@ -400,23 +397,25 @@ pub(crate) async fn clear_human_assignment(
     owner: i64,
 ) -> brz_mysql::MysqlResult<()> {
     let comments = assignment_events_on(tx, issue).await?;
-    let mut changed = false;
-    for previous in uncancelled_events(&comments) {
-        if previous.metadata.target_type.as_deref() == Some("human")
+    let mut humans = uncancelled_events(&comments);
+    humans.retain(|previous| {
+        previous.metadata.target_type.as_deref() == Some("human")
             && previous
                 .metadata
                 .workflow_step
                 .as_deref()
                 .unwrap_or("")
                 .is_empty()
-        {
-            cancel_assignment(tx, issue, owner, &previous).await?;
-            changed = true;
-        }
+    });
+    if humans.is_empty() {
+        return Ok(());
     }
-    if changed {
-        refresh_active_index(tx, &issue.id).await?;
+    let columns = store::InsertColumns::load(tx).await?;
+    for previous in humans {
+        cancel_assignment(tx, &columns, issue, owner, &previous).await?;
     }
+    let updated = assignment_events_on(tx, issue).await?;
+    rebuild_active_index(tx, &issue.id, &updated, &columns.required_columns()).await?;
     Ok(())
 }
 
@@ -433,25 +432,17 @@ async fn assignment_events_on(
 
 async fn cancel_assignment(
     tx: &mut impl MysqlTransaction,
+    columns: &store::InsertColumns,
     issue: &Node,
     owner: i64,
     previous: &wegent_project_coordination::loop_tasks::assignment_events::ActiveEvent<'_>,
 ) -> brz_mysql::MysqlResult<()> {
-    insert_assignment(tx, issue, owner, json!({
+    columns.insert(tx, "comment", assignment_comment(issue, owner, json!({
         "event_type":"assignment", "action":"unassign", "assignment_event_id":previous.comment.id,
         "target_type":previous.metadata.target_type, "target_id":previous.metadata.target_id,
         "workflow_step":"", "notify":false, "trigger":"reassignment"
-    })).await?;
+    }))).await?;
     Ok(())
-}
-
-async fn insert_assignment(
-    tx: &mut impl MysqlTransaction,
-    issue: &Node,
-    owner: i64,
-    metadata: Value,
-) -> brz_mysql::MysqlResult<String> {
-    store::insert(tx, "comment", assignment_comment(issue, owner, metadata)).await
 }
 
 fn assignment_comment(issue: &Node, owner: i64, metadata: Value) -> Value {
@@ -459,24 +450,6 @@ fn assignment_comment(issue: &Node, owner: i64, metadata: Value) -> Value {
         "cloud_project_id":issue.cloud_project_id, "loop_item_id":issue.id,
         "created_by_user_id":owner, "updated_by_user_id":owner, "status":"active", "metadata":metadata
     })
-}
-
-async fn append_assignment(
-    tx: &mut impl MysqlTransaction,
-    issue: &Node,
-    owner: i64,
-    target: (&str, &str, &str),
-    notify: bool,
-    trigger: &str,
-    automation: &Value,
-) -> brz_mysql::MysqlResult<String> {
-    insert_assignment(
-        tx,
-        issue,
-        owner,
-        assignment_metadata(target, notify, trigger, automation),
-    )
-    .await
 }
 
 fn assignment_metadata(

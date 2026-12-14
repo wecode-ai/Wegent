@@ -1,6 +1,6 @@
 #[cfg(test)]
 pub(crate) use wegent_project_participation::assignment_index::index_id;
-pub(crate) use wegent_project_participation::assignment_index::refresh_active_index;
+pub(crate) use wegent_project_participation::assignment_index::rebuild_active_index;
 
 #[cfg(test)]
 use brz_mysql::MysqlService;

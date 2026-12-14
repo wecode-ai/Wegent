@@ -75,22 +75,29 @@ async fn initialize_index<T: MysqlTransaction>(
 }
 
 /// The caller holds the Issue lock; events and their index commit together.
-pub async fn refresh_active_index<T: MysqlTransaction>(
-    tx: &mut T,
-    item_id: &str,
-) -> MysqlResult<()> {
-    let marker = index_id("assignment-index", item_id);
+async fn refresh_active_index<T: MysqlTransaction>(tx: &mut T, item_id: &str) -> MysqlResult<()> {
     let comments: Vec<CommentRow> = tx
         .fetch_all(format!("{} FOR UPDATE", item_comments_query()), (item_id,))
         .await?;
     let required = loop_node_storage::required_columns(tx).await?;
-    let (marker_insert, assignment_insert) = index_insert_statements(&required);
+    rebuild_active_index(tx, item_id, &comments, &required).await
+}
+
+/// Use the locked Issue's current event stream and transaction-local schema.
+pub async fn rebuild_active_index(
+    tx: &mut impl MysqlTransaction,
+    item_id: &str,
+    comments: &[CommentRow],
+    required: &HashSet<String>,
+) -> MysqlResult<()> {
+    let marker = index_id("assignment-index", item_id);
+    let (marker_insert, assignment_insert) = index_insert_statements(required);
     tx.execute(
         "DELETE FROM loop_items WHERE parent_id = ? AND resource_type = 'assignment_index'",
         (item_id,),
     )
     .await?;
-    for (position, event) in active_events(&comments).into_iter().enumerate() {
+    for (position, event) in active_events(comments).into_iter().enumerate() {
         tx.execute(
             &assignment_insert,
             (
