@@ -9,6 +9,7 @@ import type {
 import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
 
 export const EMAIL_PROVIDER = '@wegent/dsh-connection-runtime/email'
+export const MAX_RENDERED_ACCOUNT_PAGES = 2
 export type EmailAccount = StandInEmailAccount
 export interface AccountIdLookup {
   has(id: string): boolean
@@ -39,7 +40,7 @@ interface EmailInput {
 const dirtyOwners = new WeakMap<NonNullable<EmailInput['onDirtyChange']>, object>()
 
 interface EmailCatalogPage {
-  items: EmailAccount[]
+  pages: EmailAccount[][]
   hasMore: boolean
   nextCursor?: string
   boundAccounts: EmailAccount[]
@@ -50,8 +51,9 @@ interface EmailCatalogPage {
 
 interface ExtraCatalogState {
   base: EmailCatalogPage
-  version: number
-  accounts: EmailAccount[]
+  pageCount: number
+  totalCount: number
+  windowStartPage: number
   hasMore: boolean
   nextCursor?: string
 }
@@ -59,7 +61,9 @@ interface ExtraCatalogState {
 interface CatalogProjection {
   manageable: boolean
   base: EmailCatalogPage | null
-  version: number
+  pageCount: number
+  totalCount: number
+  windowStartPage: number
   accounts: EmailAccount[]
   knownAccountIds: AccountIdLookup
   checkedBoundIds: ReadonlySet<string>
@@ -88,6 +92,22 @@ function createVersionedIdLookup(
       return seenVersion !== undefined && seenVersion <= maxVersion
     },
   }
+}
+
+function sliceBoundedWindow(
+  pages: readonly (readonly EmailAccount[])[],
+  startPage: number,
+  pageCount: number
+): EmailAccount[] {
+  const endPage = Math.min(pageCount, startPage + MAX_RENDERED_ACCOUNT_PAGES)
+  if (endPage <= startPage) return EMPTY_ACCOUNTS
+  if (endPage === startPage + 1) return pages[startPage] as EmailAccount[]
+  const windowed: EmailAccount[] = []
+  for (let pageIndex = startPage; pageIndex < endPage; pageIndex++) {
+    const chunk = pages[pageIndex]
+    for (let i = 0; i < chunk.length; i++) windowed.push(chunk[i])
+  }
+  return windowed
 }
 
 function isFormEqual(left: typeof initialEmailForm, right: typeof initialEmailForm): boolean {
@@ -158,7 +178,7 @@ async function loadInitialCatalog(
   const knownVersionById = new Map<string, number>()
   for (const account of items) {
     listedIds.add(account.id)
-    knownVersionById.set(account.id, 0)
+    knownVersionById.set(account.id, 1)
   }
   const checkedBoundIds = new Set<string>()
   for (const row of input.role.connections ?? []) {
@@ -166,7 +186,7 @@ async function loadInitialCatalog(
   }
   if (!hasMore || !checkedBoundIds.size) {
     return {
-      items,
+      pages: [items],
       hasMore,
       nextCursor: hasMore ? page.nextCursor : undefined,
       boundAccounts: [],
@@ -182,10 +202,10 @@ async function loadInitialCatalog(
   const boundAccounts = await lookupBoundAccounts(input, unverifiedBoundIds, signal)
   signal?.throwIfAborted()
   for (const account of boundAccounts) {
-    knownVersionById.set(account.id, 0)
+    knownVersionById.set(account.id, 1)
   }
   return {
-    items,
+    pages: [items],
     hasMore,
     nextCursor: page.nextCursor,
     boundAccounts,
@@ -237,7 +257,7 @@ function extractEmailError(cause: unknown): string {
   )
 }
 
-/** One owner keeps the email editor, verification result and native account catalog together. */
+/** One owner keeps the email editor, verification result and chunked account catalog together. */
 export function createEmailConnectionsModel(initial: EmailInput) {
   let input = initial
   const owner = {}
@@ -266,7 +286,9 @@ export function createEmailConnectionsModel(initial: EmailInput) {
   let projectionCache: CatalogProjection = {
     manageable: false,
     base: null,
-    version: 0,
+    pageCount: 0,
+    totalCount: 0,
+    windowStartPage: 0,
     accounts: EMPTY_ACCOUNTS,
     knownAccountIds: EMPTY_ID_SET,
     checkedBoundIds: EMPTY_ID_SET,
@@ -280,11 +302,18 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     activeExtra: ExtraCatalogState | null
   ): CatalogProjection {
     const effectiveBase = manageable ? base : null
-    const version = effectiveBase && activeExtra ? activeExtra.version : 0
+    const pageCount = effectiveBase ? (activeExtra ? activeExtra.pageCount : 1) : 0
+    const totalCount = effectiveBase
+      ? activeExtra
+        ? activeExtra.totalCount
+        : effectiveBase.pages[0].length
+      : 0
+    const windowStartPage = effectiveBase && activeExtra ? activeExtra.windowStartPage : 0
     if (
       projectionCache.manageable === manageable &&
       projectionCache.base === effectiveBase &&
-      projectionCache.version === version
+      projectionCache.pageCount === pageCount &&
+      projectionCache.windowStartPage === windowStartPage
     ) {
       return projectionCache
     }
@@ -292,7 +321,9 @@ export function createEmailConnectionsModel(initial: EmailInput) {
       projectionCache = {
         manageable,
         base: null,
-        version: 0,
+        pageCount: 0,
+        totalCount: 0,
+        windowStartPage: 0,
         accounts: EMPTY_ACCOUNTS,
         knownAccountIds: EMPTY_ID_SET,
         checkedBoundIds: EMPTY_ID_SET,
@@ -302,9 +333,11 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     projectionCache = {
       manageable,
       base: effectiveBase,
-      version,
-      accounts: activeExtra ? activeExtra.accounts : effectiveBase.items,
-      knownAccountIds: createVersionedIdLookup(effectiveBase.knownVersionById, version),
+      pageCount,
+      totalCount,
+      windowStartPage,
+      accounts: sliceBoundedWindow(effectiveBase.pages, windowStartPage, pageCount),
+      knownAccountIds: createVersionedIdLookup(effectiveBase.knownVersionById, pageCount),
       checkedBoundIds: effectiveBase.checkedBoundIds,
     }
     return projectionCache
@@ -324,6 +357,9 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     return {
       ...state,
       accounts: projection.accounts,
+      totalLoadedCount: projection.totalCount,
+      hasPreviousWindow: projection.windowStartPage > 0,
+      hasNextWindow: projection.windowStartPage + MAX_RENDERED_ACCOUNT_PAGES < projection.pageCount,
       knownAccountIds: projection.knownAccountIds,
       checkedBoundIds: projection.checkedBoundIds,
       hasMore,
@@ -416,6 +452,24 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     else publish()
   }
 
+  function shiftWindow(delta: -1 | 1) {
+    const base = accounts.getSnapshot().data ?? null
+    if (!listeners.size || !base || !canManageDevice(input)) return
+    const activeExtra = state.extra?.base === base ? state.extra : null
+    if (!activeExtra) return
+    const maxStart = Math.max(0, activeExtra.pageCount - MAX_RENDERED_ACCOUNT_PAGES)
+    const nextStart = Math.min(maxStart, Math.max(0, activeExtra.windowStartPage + delta))
+    if (nextStart === activeExtra.windowStartPage) return
+    state = {
+      ...state,
+      extra: {
+        ...activeExtra,
+        windowStartPage: nextStart,
+      },
+    }
+    publish()
+  }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: EmailInput) {
@@ -438,6 +492,8 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     set,
     connect,
     reload,
+    showPreviousWindow: () => shiftWindow(-1),
+    showNextWindow: () => shiftWindow(1),
     async loadMore() {
       const base = accounts.getSnapshot().data ?? null
       if (!listeners.size || !base || state.loadingMore || state.busy || !canManageDevice(input))
@@ -456,8 +512,9 @@ export function createEmailConnectionsModel(initial: EmailInput) {
           return
         }
         const latestExtra = state.extra?.base === base ? state.extra : null
-        const currentAccounts = latestExtra ? latestExtra.accounts : base.items
-        const nextVersion = (latestExtra?.version ?? 0) + 1
+        const currentPageCount = latestExtra ? latestExtra.pageCount : 1
+        const currentTotalCount = latestExtra ? latestExtra.totalCount : base.pages[0].length
+        const nextVersion = currentPageCount + 1
         const appended: EmailAccount[] = []
         for (const account of page.items ?? []) {
           if (!base.listedIds.has(account.id)) {
@@ -468,14 +525,26 @@ export function createEmailConnectionsModel(initial: EmailInput) {
             appended.push(account)
           }
         }
+        let nextPageCount = currentPageCount
+        let nextTotalCount = currentTotalCount
+        let nextWindowStartPage = latestExtra ? latestExtra.windowStartPage : 0
+        if (appended.length > 0) {
+          // Append the page chunk in O(1) without copying earlier pages, then advance
+          // the bounded rendering window to keep DOM work O(1) across deep pagination.
+          base.pages.push(appended)
+          nextPageCount = base.pages.length
+          nextTotalCount = currentTotalCount + appended.length
+          nextWindowStartPage = Math.max(0, nextPageCount - MAX_RENDERED_ACCOUNT_PAGES)
+        }
         const nextHasMore = Boolean(page.hasMore && page.nextCursor)
         state = {
           ...state,
           loadingMore: false,
           extra: {
             base,
-            version: appended.length > 0 ? nextVersion : (latestExtra?.version ?? 0),
-            accounts: appended.length > 0 ? [...currentAccounts, ...appended] : currentAccounts,
+            pageCount: nextPageCount,
+            totalCount: nextTotalCount,
+            windowStartPage: nextWindowStartPage,
             hasMore: nextHasMore,
             nextCursor: nextHasMore ? page.nextCursor : undefined,
           },

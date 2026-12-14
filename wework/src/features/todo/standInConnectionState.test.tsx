@@ -1057,6 +1057,13 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
     imap: { host: 'imap.example.com', port: 993, secure: true },
     smtp: { host: 'smtp.example.com', port: 465, secure: true },
   }
+  const page3Account = {
+    id: 'acc-3',
+    email: 'third@example.com',
+    username: 'third@example.com',
+    imap: { host: 'imap.example.com', port: 993, secure: true },
+    smtp: { host: 'smtp.example.com', port: 465, secure: true },
+  }
   const emailAccounts = vi.fn(
     async (_deviceId: string, options?: { cursor?: string; limit?: number; ids?: string[] }) => {
       if (options?.ids) {
@@ -1069,7 +1076,10 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
         return { items: [page1Account], hasMore: true, nextCursor: 'cursor-page-2' }
       }
       if (options.cursor === 'cursor-page-2') {
-        return { items: [page2Account], hasMore: false }
+        return { items: [page2Account], hasMore: true, nextCursor: 'cursor-page-3' }
+      }
+      if (options.cursor === 'cursor-page-3') {
+        return { items: [page3Account], hasMore: false }
       }
       return { items: [], hasMore: false }
     }
@@ -1136,21 +1146,52 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
     await model.loadMore()
     const afterLoadMore = model.getSnapshot()
     expect(afterLoadMore.accounts).toEqual([page1Account, page2Account])
-    expect(afterLoadMore.hasMore).toBe(false)
+    expect(afterLoadMore.totalLoadedCount).toBe(2)
+    expect(afterLoadMore.hasMore).toBe(true)
+    expect(afterLoadMore.hasPreviousWindow).toBe(false)
+    expect(afterLoadMore.hasNextWindow).toBe(false)
     expect(emailAccounts).toHaveBeenNthCalledWith(3, 'cloud-device', {
       cursor: 'cursor-page-2',
       limit: 50,
     })
 
-    // Subsequent keystrokes after pagination also preserve the merged catalog references.
+    // Loading a 3rd page appends a chunk without copying page 1 and keeps the rendered window bounded to 2 pages.
+    await model.loadMore()
+    const afterPage3 = model.getSnapshot()
+    expect(afterPage3.accounts).toEqual([page2Account, page3Account])
+    expect(afterPage3.totalLoadedCount).toBe(3)
+    expect(afterPage3.hasMore).toBe(false)
+    expect(afterPage3.hasPreviousWindow).toBe(true)
+    expect(afterPage3.hasNextWindow).toBe(false)
+    expect(afterPage3.knownAccountIds.has('acc-1')).toBe(true)
+    expect(afterPage3.knownAccountIds.has('acc-3')).toBe(true)
+    expect(emailAccounts).toHaveBeenNthCalledWith(4, 'cloud-device', {
+      cursor: 'cursor-page-3',
+      limit: 50,
+    })
+
+    // Navigating the bounded render window reuses loaded page chunks with zero extra API calls.
+    model.showPreviousWindow()
+    const shiftedBack = model.getSnapshot()
+    expect(shiftedBack.accounts).toEqual([page1Account, page2Account])
+    expect(shiftedBack.hasPreviousWindow).toBe(false)
+    expect(shiftedBack.hasNextWindow).toBe(true)
+    model.showNextWindow()
+    const shiftedForward = model.getSnapshot()
+    expect(shiftedForward.accounts).toEqual([page2Account, page3Account])
+    expect(shiftedForward.hasPreviousWindow).toBe(true)
+    expect(shiftedForward.hasNextWindow).toBe(false)
+    expect(emailAccounts).toHaveBeenCalledTimes(4)
+
+    // Subsequent keystrokes after pagination also preserve the bounded window references.
     model.set('form', current => ({
       ...current,
       imap: { ...current.imap, host: 'imap.example.com' },
     }))
     const afterPostPageEdit = model.getSnapshot()
-    expect(afterPostPageEdit.accounts).toBe(afterLoadMore.accounts)
-    expect(afterPostPageEdit.knownAccountIds).toBe(afterLoadMore.knownAccountIds)
-    expect(afterPostPageEdit.checkedBoundIds).toBe(afterLoadMore.checkedBoundIds)
+    expect(afterPostPageEdit.accounts).toBe(shiftedForward.accounts)
+    expect(afterPostPageEdit.knownAccountIds).toBe(shiftedForward.knownAccountIds)
+    expect(afterPostPageEdit.checkedBoundIds).toBe(shiftedForward.checkedBoundIds)
   } finally {
     unsubscribe()
   }

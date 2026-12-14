@@ -45,7 +45,7 @@ function validateSegment(value, label) {
   return value
 }
 
-async function writeAtomicFile(path, content, encoding) {
+async function writeAtomicFile(path, content, encoding, syncDir = syncDirectory) {
   const tempPath = `${path}.${randomUUID()}.tmp`
   let handle
   try {
@@ -55,7 +55,7 @@ async function writeAtomicFile(path, content, encoding) {
     await handle.close()
     handle = undefined
     await rename(tempPath, path)
-    await syncDirectory(dirname(path))
+    await syncDir(dirname(path))
   } catch (error) {
     if (handle) await handle.close().catch(() => {})
     await rm(tempPath, { force: true }).catch(() => {})
@@ -76,14 +76,12 @@ async function publishNewMasterKey(rootDir, keyPath) {
     // Hard-link publishes the fully synced key atomically and fails with EEXIST if another
     // writer won the race, preventing either a partial key or a silent overwrite.
     await link(tempPath, keyPath)
-    await syncDirectory(rootDir)
     return generated
   } catch (error) {
     if (handle) await handle.close().catch(() => {})
     if (error?.code === 'EEXIST') {
       const raced = await readFile(keyPath)
       if (raced.length !== MASTER_KEY_BYTES) throw mailError('email_storage_corrupt')
-      await syncDirectory(rootDir)
       return raced
     }
     throw mailError('email_storage_unavailable')
@@ -94,10 +92,14 @@ async function publishNewMasterKey(rootDir, keyPath) {
 
 /**
  * Shared device-local AES-256-GCM master key vault using atomic key publication,
- * directory fsync durability, and asynchronous WebCrypto operations off the event loop.
- * Refuses to regenerate a missing master key when ciphertext already exists on disk.
+ * directory fsync durability before any credential encryption, and asynchronous WebCrypto
+ * operations off the event loop. Refuses to regenerate a missing master key when ciphertext
+ * already exists on disk.
  */
-export function createMasterKeyVault(rootDir, { hasExistingCiphertext } = {}) {
+export function createMasterKeyVault(
+  rootDir,
+  { hasExistingCiphertext, syncDir = syncDirectory } = {}
+) {
   if (typeof rootDir !== 'string' || !rootDir.trim()) {
     throw mailError('email_storage_unavailable')
   }
@@ -105,6 +107,24 @@ export function createMasterKeyVault(rootDir, { hasExistingCiphertext } = {}) {
   if (!subtle) throw mailError('email_storage_unavailable')
 
   let masterKeyPromise
+  let durableDirSynced = false
+  let dirSyncPromise
+
+  function ensureDirSynced() {
+    if (durableDirSynced) return Promise.resolve()
+    if (!dirSyncPromise) {
+      dirSyncPromise = Promise.resolve()
+        .then(() => syncDir(rootDir))
+        .then(() => {
+          durableDirSynced = true
+        })
+        .catch(() => {
+          dirSyncPromise = undefined
+          throw mailError('email_storage_unavailable')
+        })
+    }
+    return dirSyncPromise
+  }
 
   async function loadMasterKey(allowCreate) {
     await mkdir(rootDir, { recursive: true, mode: 0o700 })
@@ -119,6 +139,9 @@ export function createMasterKeyVault(rootDir, { hasExistingCiphertext } = {}) {
       if ((await hasEncryptedFiles(rootDir)) || (await hasExistingCiphertext?.()))
         throw mailError('email_storage_corrupt')
       raw = await publishNewMasterKey(rootDir, keyPath)
+    }
+    if (allowCreate) {
+      await ensureDirSynced()
     }
     return subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt'])
   }
@@ -137,6 +160,9 @@ export function createMasterKeyVault(rootDir, { hasExistingCiphertext } = {}) {
     async seal(aad, plaintext) {
       if (typeof plaintext !== 'string') throw mailError('email_storage_invalid_value')
       const secret = await masterKey(true)
+      // Guarantee parent directory fsync succeeded even if an earlier attempt failed after
+      // linking .master.key or if open() cached the key before directory synchronization.
+      await ensureDirSynced()
       const iv = randomBytes(IV_BYTES)
       const sealed = Buffer.from(
         await subtle.encrypt(
@@ -195,8 +221,9 @@ export function createMasterKeyVault(rootDir, { hasExistingCiphertext } = {}) {
  * Device-local AES-256-GCM key-value storage for headless/remote connection runtimes
  * where Electron safeStorage is unavailable. Mirrors `weworkSecureStorage.scope(...)`.
  */
-export function createFileSecureStorage(rootDir, options) {
+export function createFileSecureStorage(rootDir, options = {}) {
   const vault = createMasterKeyVault(rootDir, options)
+  const syncDir = options.syncDir ?? syncDirectory
   return Object.freeze({
     scope(namespace) {
       validateSegment(namespace, 'namespace')
@@ -227,7 +254,7 @@ export function createFileSecureStorage(rootDir, options) {
           const { aad, path } = entryInfo(key)
           const payload = JSON.stringify(await vault.seal(aad, value))
           try {
-            await writeAtomicFile(path, payload, 'utf8')
+            await writeAtomicFile(path, payload, 'utf8', syncDir)
           } catch {
             throw mailError('email_storage_unavailable')
           }

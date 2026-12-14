@@ -17,7 +17,7 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Loader2, Plus } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, Plus } from 'lucide-react'
 import {
   useCallback,
   useImperativeHandle,
@@ -94,6 +94,9 @@ function StandInEmailConnectionsContent({
   const state = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
   const {
     accounts,
+    totalLoadedCount,
+    hasPreviousWindow,
+    hasNextWindow,
     knownAccountIds,
     checkedBoundIds,
     hasMore,
@@ -177,10 +180,10 @@ function StandInEmailConnectionsContent({
                   {t('standIn.email.local_device')}
                 </p>
               )}
-              {manageable && accounts.length === 1 && !hasMore && (
+              {manageable && totalLoadedCount === 1 && !hasMore && accounts[0] && (
                 <p className="text-sm">{accounts[0].email}</p>
               )}
-              {manageable && accounts.length > 0 && (
+              {manageable && totalLoadedCount > 0 && (
                 <CollapsibleRoot className="w-full space-y-2">
                   <CollapsibleTrigger
                     data-testid="stand-in-email-manage"
@@ -189,6 +192,19 @@ function StandInEmailConnectionsContent({
                     {t('standIn.email.manage')}
                   </CollapsibleTrigger>
                   <CollapsiblePanel>
+                    {hasPreviousWindow && (
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        disabled={disabled || busy}
+                        aria-label={t('common.back')}
+                        data-testid="stand-in-email-prev-window"
+                        className="inline-flex min-h-9 items-center text-text-secondary"
+                        onClick={() => model.showPreviousWindow()}
+                      >
+                        <ChevronUp className="size-4" aria-hidden="true" />
+                      </ControlButton>
+                    )}
                     {accounts.map(account => (
                       <div
                         key={account.id}
@@ -226,7 +242,19 @@ function StandInEmailConnectionsContent({
                         )}
                       </div>
                     ))}
-                    {hasMore && (
+                    {hasNextWindow ? (
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        disabled={disabled || busy}
+                        aria-label={t('standIn.load_more')}
+                        data-testid="stand-in-email-next-window"
+                        className="inline-flex min-h-9 items-center text-text-secondary"
+                        onClick={() => model.showNextWindow()}
+                      >
+                        <ChevronDown className="size-4" aria-hidden="true" />
+                      </ControlButton>
+                    ) : hasMore ? (
                       <ControlButton
                         variant="unstyled"
                         type="button"
@@ -237,13 +265,13 @@ function StandInEmailConnectionsContent({
                       >
                         {t('standIn.load_more')}
                       </ControlButton>
-                    )}
+                    ) : null}
                   </CollapsiblePanel>
                 </CollapsibleRoot>
               )}
               {manageable && (
                 <ControlButton
-                  variant={accounts.length === 0 ? 'primary' : 'outline'}
+                  variant={totalLoadedCount === 0 ? 'primary' : 'outline'}
                   size="sm"
                   type="button"
                   data-testid="stand-in-email-add"
@@ -258,7 +286,7 @@ function StandInEmailConnectionsContent({
                     })
                   }
                 >
-                  {accounts.length > 0 && <Plus className="size-3.5" aria-hidden="true" />}
+                  {totalLoadedCount > 0 && <Plus className="size-3.5" aria-hidden="true" />}
                   {t('standIn.email.add_account')}
                 </ControlButton>
               )}
@@ -483,12 +511,25 @@ function StandInEmailConnectionsContent({
           </>
         }
         scope={
-          !adding && (accounts.length > 0 || rows.length > 0 || removedInboxes.length > 0) ? (
+          !adding && (totalLoadedCount > 0 || rows.length > 0 || removedInboxes.length > 0) ? (
             selectingInbox ? (
               <>
                 <p className="text-sm text-text-secondary">
                   {t('standIn.workspace.connection_mail_scope_help')}
                 </p>
+                {hasPreviousWindow && (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    disabled={disabled || busy}
+                    aria-label={t('common.back')}
+                    data-testid="stand-in-email-prev-window-scopes"
+                    className="inline-flex min-h-9 items-center text-text-secondary"
+                    onClick={() => model.showPreviousWindow()}
+                  >
+                    <ChevronUp className="size-4" aria-hidden="true" />
+                  </ControlButton>
+                )}
                 {availableInboxes.length > 0 ? (
                   <ul className="divide-y divide-border">
                     {availableInboxes.map(account => (
@@ -505,12 +546,24 @@ function StandInEmailConnectionsContent({
                       />
                     ))}
                   </ul>
-                ) : !hasMore ? (
+                ) : !hasMore && !hasPreviousWindow && !hasNextWindow ? (
                   <p className="text-sm text-text-secondary">
                     {t('standIn.workspace.connection_no_available_inboxes')}
                   </p>
                 ) : null}
-                {hasMore && (
+                {hasNextWindow ? (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    disabled={disabled || busy}
+                    aria-label={t('standIn.load_more')}
+                    data-testid="stand-in-email-next-window-scopes"
+                    className="inline-flex min-h-9 items-center text-text-secondary"
+                    onClick={() => model.showNextWindow()}
+                  >
+                    <ChevronDown className="size-4" aria-hidden="true" />
+                  </ControlButton>
+                ) : hasMore ? (
                   <ControlButton
                     variant="unstyled"
                     type="button"
@@ -521,7 +574,7 @@ function StandInEmailConnectionsContent({
                   >
                     {t('standIn.load_more')}
                   </ControlButton>
-                )}
+                ) : null}
               </>
             ) : editedInbox ? null : (
               <ConnectionScopeList
@@ -530,7 +583,14 @@ function StandInEmailConnectionsContent({
                     ? undefined
                     : t('standIn.workspace.connection_not_configured')
                 }
-                disabled={disabled || busy || (availableInboxes.length === 0 && !hasMore)}
+                disabled={
+                  disabled ||
+                  busy ||
+                  (availableInboxes.length === 0 &&
+                    !hasMore &&
+                    !hasPreviousWindow &&
+                    !hasNextWindow)
+                }
                 testId="stand-in-email-add-scope"
                 onAdd={() => {
                   setSelectingInbox(true)

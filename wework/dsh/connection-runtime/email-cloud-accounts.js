@@ -152,7 +152,11 @@ function secretAad(id) {
  * deadline checks before COMMIT, O(log n) lookups, indexed Unicode substring search, and keyset
  * pagination without deep-page re-scanning.
  */
-export function createCloudEmailAccounts(rootDir, network = { imapSession, smtpTransport }) {
+export function createCloudEmailAccounts(
+  rootDir,
+  network = { imapSession, smtpTransport },
+  vaultOptions = {}
+) {
   if (typeof rootDir !== 'string' || !rootDir.trim()) {
     throw mailError('email_storage_unavailable')
   }
@@ -252,7 +256,10 @@ export function createCloudEmailAccounts(rootDir, network = { imapSession, smtpT
     return Boolean(ensureDatabase().hasAnyRow.get())
   }
 
-  const vault = createMasterKeyVault(rootDir, { hasExistingCiphertext: hasStoredAccounts })
+  const vault = createMasterKeyVault(rootDir, {
+    ...vaultOptions,
+    hasExistingCiphertext: hasStoredAccounts,
+  })
 
   function withAccountLock(id, action) {
     const previous = accountQueues.get(id) ?? Promise.resolve()
@@ -387,36 +394,43 @@ export function createCloudEmailAccounts(rootDir, network = { imapSession, smtpT
     const parsed = decodeSearchCursor(cursor, digest)
     const afterSeq = parsed?.seq ?? 0
     const needleCodePoints = Array.from(needle)
-    let rows
     if (needleCodePoints.length <= 3) {
-      rows = stmts.searchSingleGram.all(needle, afterSeq, pageLimit + 1)
-    } else {
-      const grams = selectQuerySearchGrams(needle)
-      rows = await leapfrogSearch({
-        grams,
-        startPos: afterSeq + 1,
-        limit: pageLimit + 1,
-        signal,
-        deadlineAt,
-        seek: (gram, minSeq) => {
-          const hit = stmts.seekGramSeq.get(gram, minSeq)
-          return hit ? Number(hit.account_seq) : undefined
-        },
-        verifyAt: seq => {
-          const row = stmts.getMetaBySeq.get(seq)
-          return row && row.email_search.includes(needle) ? row : null
-        },
-      })
+      const rows = stmts.searchSingleGram.all(needle, afterSeq, pageLimit + 1)
+      checkNotExpired(signal, deadlineAt)
+      const hasMore = rows.length > pageLimit
+      const pageRows = hasMore ? rows.slice(0, pageLimit) : rows
+      const nextCursor = hasMore
+        ? encodeCursor(['g', digest, Number(pageRows.at(-1).seq)])
+        : undefined
+      return {
+        items: pageRows.map(rowToMetadata),
+        hasMore,
+        ...(nextCursor ? { nextCursor } : {}),
+      }
     }
+    const grams = selectQuerySearchGrams(needle)
+    const searchResult = await leapfrogSearch({
+      grams,
+      startPos: afterSeq + 1,
+      limit: pageLimit,
+      signal,
+      deadlineAt,
+      seek: (gram, minSeq) => {
+        const hit = stmts.seekGramSeq.get(gram, minSeq)
+        return hit ? Number(hit.account_seq) : undefined
+      },
+      verifyAt: seq => {
+        const row = stmts.getMetaBySeq.get(seq)
+        return row && row.email_search.includes(needle) ? row : null
+      },
+    })
     checkNotExpired(signal, deadlineAt)
-    const hasMore = rows.length > pageLimit
-    const pageRows = hasMore ? rows.slice(0, pageLimit) : rows
-    const nextCursor = hasMore
-      ? encodeCursor(['g', digest, Number(pageRows.at(-1).seq)])
+    const nextCursor = searchResult.hasMore
+      ? encodeCursor(['g', digest, searchResult.nextPos])
       : undefined
     return {
-      items: pageRows.map(rowToMetadata),
-      hasMore,
+      items: searchResult.items.map(rowToMetadata),
+      hasMore: searchResult.hasMore,
       ...(nextCursor ? { nextCursor } : {}),
     }
   }

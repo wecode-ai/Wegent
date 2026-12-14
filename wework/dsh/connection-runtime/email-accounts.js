@@ -1,9 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { imapSession, smtpTransport, mailError } from './email-client.js'
+import { createOrderedBTree } from './email-ordered-btree.js'
 
 export const DEFAULT_ACCOUNT_PAGE_LIMIT = 50
 export const MAX_ACCOUNT_PAGE_LIMIT = 100
 export const MAX_STORED_EMAIL_LENGTH = 1024
+export const DEFAULT_MAX_SEARCH_CANDIDATES = 256
+export const DEFAULT_MAX_SEARCH_SEEKS = 4096
 const MAX_RAW_SEARCH_QUERY_LENGTH = 2048
 const ACCOUNT_ID_PATTERN = /^[a-zA-Z0-9._-]{1,64}$/
 const LEAPFROG_YIELD_SEEKS = 64
@@ -91,26 +94,38 @@ export function searchQueryDigest(needle) {
 }
 
 /**
- * Leapfrog intersection over sorted posting lists with O(log n) seeks per gram,
- * adaptive rarest-first pivot promotion, periodic event-loop yielding, and
- * resumption strictly after the previous page cursor with zero repeated scanning.
+ * Bounded leapfrog intersection over sorted posting lists with O(log n) seeks per gram,
+ * adaptive rarest-first pivot promotion, per-call candidate/seek caps, periodic event-loop
+ * yielding, and cursor resumption strictly after checked positions.
  */
 export async function leapfrogSearch({
   grams,
   startPos,
   limit,
+  maxCandidates = Math.max(limit * 8, DEFAULT_MAX_SEARCH_CANDIDATES),
+  maxSeeks = Math.max(grams.length * 4, maxCandidates * 16, DEFAULT_MAX_SEARCH_SEEKS),
   signal,
   deadlineAt,
   seek,
   verifyAt,
 }) {
   const matched = []
-  if (grams.length === 0) return matched
+  if (grams.length === 0 || limit <= 0) {
+    return { items: matched, hasMore: false, nextPos: undefined }
+  }
   const activeGrams = grams.slice()
   const gramCount = activeGrams.length
+  const candidateLimit = Math.max(1, maxCandidates)
+  const seekLimit = Math.max(gramCount + 1, maxSeeks)
   let candidate = startPos
+  let candidatesChecked = 0
+  let seeks = 0
   let seeksSinceYield = 0
   let sliceStartedAt = performance.now()
+  let lastMatchedPos
+  let lastConfirmedPos
+  let resumeBeforePos
+  let exhausted = false
 
   const maybeYield = async () => {
     seeksSinceYield++
@@ -126,18 +141,32 @@ export async function leapfrogSearch({
     }
   }
 
-  while (matched.length < limit) {
+  while (matched.length < limit + 1) {
     checkNotExpired(signal, deadlineAt)
+    if (candidatesChecked >= candidateLimit || seeks >= seekLimit) {
+      break
+    }
     await maybeYield()
+    seeks++
     let pos = seek(activeGrams[0], candidate)
-    if (pos === undefined) break
+    if (pos === undefined) {
+      exhausted = true
+      break
+    }
     let pivot = 1
     let confirmed = 1
     while (confirmed < gramCount) {
+      if (seeks >= seekLimit && (pos > startPos || lastConfirmedPos !== undefined)) {
+        resumeBeforePos = pos
+        pos = undefined
+        break
+      }
       await maybeYield()
+      seeks++
       const gram = activeGrams[pivot]
       const next = seek(gram, pos)
       if (next === undefined) {
+        exhausted = true
         pos = undefined
         break
       }
@@ -154,12 +183,31 @@ export async function leapfrogSearch({
         pivot = 1 % gramCount
       }
     }
-    if (pos === undefined) break
+    if (exhausted || resumeBeforePos !== undefined || pos === undefined) break
+    candidatesChecked++
+    lastConfirmedPos = pos
     const verified = verifyAt(pos)
-    if (verified !== null) matched.push(verified)
+    if (verified !== null) {
+      if (matched.length === limit) {
+        return { items: matched, hasMore: true, nextPos: lastMatchedPos }
+      }
+      matched.push(verified)
+      lastMatchedPos = pos
+    }
     candidate = pos + 1
   }
-  return matched
+
+  if (exhausted) {
+    return { items: matched, hasMore: false, nextPos: undefined }
+  }
+  const resumeAfterPos =
+    resumeBeforePos !== undefined
+      ? Math.max(startPos, resumeBeforePos - 1)
+      : (lastConfirmedPos ?? startPos)
+  if (seek(activeGrams[0], resumeAfterPos + 1) === undefined) {
+    return { items: matched, hasMore: false, nextPos: undefined }
+  }
+  return { items: matched, hasMore: true, nextPos: resumeAfterPos }
 }
 
 export function normalizePageLimit(limit) {
@@ -254,34 +302,8 @@ export function validateAccount(input) {
   }
 }
 
-function compareStrings(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0
-}
-
-function upperBoundById(sorted, cursorId) {
-  let low = 0
-  let high = sorted.length
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    if (sorted[mid].id <= cursorId) low = mid + 1
-    else high = mid
-  }
-  return low
-}
-
-function lowerBoundNumber(sorted, target) {
-  let low = 0
-  let high = sorted.length
-  while (low < high) {
-    const mid = (low + high) >>> 1
-    if (sorted[mid] < target) low = mid + 1
-    else high = mid
-  }
-  return low < sorted.length ? sorted[low] : undefined
-}
-
-function encodeDesktopSearchCursor(digest, id) {
-  return Buffer.from(JSON.stringify(['dg', digest, id]), 'utf8').toString('base64url')
+function encodeDesktopSearchCursor(digest, seq) {
+  return Buffer.from(JSON.stringify(['dg', digest, seq]), 'utf8').toString('base64url')
 }
 
 function decodeDesktopSearchCursor(cursor, expectedDigest) {
@@ -295,8 +317,8 @@ function decodeDesktopSearchCursor(cursor, expectedDigest) {
       parsed.length !== 3 ||
       parsed[0] !== 'dg' ||
       parsed[1] !== expectedDigest ||
-      typeof parsed[2] !== 'string' ||
-      !ACCOUNT_ID_PATTERN.test(parsed[2])
+      !Number.isSafeInteger(parsed[2]) ||
+      parsed[2] < 0
     )
       throw mailError('email_invalid_configuration')
     return parsed[2]
@@ -306,38 +328,94 @@ function decodeDesktopSearchCursor(cursor, expectedDigest) {
   }
 }
 
-function buildDesktopCache(accounts) {
-  const byId = new Map()
-  const byIdentity = new Map()
-  const sortedById = []
-  for (const [id, account] of Object.entries(accounts)) {
-    byId.set(id, account)
-    byIdentity.set(accountIdentityKey(account), account)
-    sortedById.push(publicAccount(account))
-  }
-  sortedById.sort((a, b) => compareStrings(a.id, b.id))
-  const searchKeys = new Array(sortedById.length)
-  const gramIndex = new Map()
-  for (let index = 0; index < sortedById.length; index++) {
-    const key = normalizeEmailSearchKey(sortedById[index].email)
-    searchKeys[index] = key
-    for (const gram of extractAccountSearchGrams(key)) {
-      let postings = gramIndex.get(gram)
-      if (!postings) {
-        postings = []
-        gramIndex.set(gram, postings)
-      }
-      postings.push(index)
+function addGramsForSeq(gramIndex, seq, searchKey) {
+  for (const gram of extractAccountSearchGrams(searchKey)) {
+    let postings = gramIndex.get(gram)
+    if (!postings) {
+      postings = createOrderedBTree()
+      gramIndex.set(gram, postings)
     }
+    postings.set(seq, true)
   }
-  return { raw: accounts, byId, byIdentity, sortedById, searchKeys, gramIndex }
+}
+
+function removeGramsForSeq(gramIndex, seq, searchKey) {
+  for (const gram of extractAccountSearchGrams(searchKey)) {
+    const postings = gramIndex.get(gram)
+    if (!postings) continue
+    postings.delete(seq)
+    if (postings.size === 0) gramIndex.delete(gram)
+  }
+}
+
+function upsertDesktopCacheEntry(cache, id, account) {
+  const pub = publicAccount(account)
+  const searchKey = normalizeEmailSearchKey(account.email)
+  const previous = cache.byId.get(id)
+  if (previous) {
+    const previousIdentity = accountIdentityKey(previous)
+    const nextIdentity = accountIdentityKey(account)
+    if (previousIdentity !== nextIdentity) {
+      cache.byIdentity.delete(previousIdentity)
+    }
+    const seq = cache.seqById.get(id)
+    const previousEntry = cache.bySeq.get(seq)
+    cache.byId.set(id, account)
+    cache.byIdentity.set(nextIdentity, account)
+    cache.sortedById.set(id, pub)
+    cache.bySeq.set(seq, { account: pub, searchKey })
+    if (previousEntry && previousEntry.searchKey !== searchKey) {
+      removeGramsForSeq(cache.gramIndex, seq, previousEntry.searchKey)
+      addGramsForSeq(cache.gramIndex, seq, searchKey)
+    }
+    return
+  }
+  const seq = ++cache.nextSeq
+  cache.byId.set(id, account)
+  cache.byIdentity.set(accountIdentityKey(account), account)
+  cache.seqById.set(id, seq)
+  cache.bySeq.set(seq, { account: pub, searchKey })
+  cache.sortedById.set(id, pub)
+  addGramsForSeq(cache.gramIndex, seq, searchKey)
+}
+
+function deleteDesktopCacheEntry(cache, id) {
+  const existing = cache.byId.get(id)
+  if (!existing) return
+  const seq = cache.seqById.get(id)
+  const entry = cache.bySeq.get(seq)
+  cache.byId.delete(id)
+  cache.byIdentity.delete(accountIdentityKey(existing))
+  cache.seqById.delete(id)
+  cache.bySeq.delete(seq)
+  cache.sortedById.delete(id)
+  if (entry) {
+    removeGramsForSeq(cache.gramIndex, seq, entry.searchKey)
+  }
+}
+
+function buildDesktopCache(accounts) {
+  const cache = {
+    raw: accounts,
+    nextSeq: 0,
+    byId: new Map(),
+    byIdentity: new Map(),
+    seqById: new Map(),
+    bySeq: new Map(),
+    sortedById: createOrderedBTree(),
+    gramIndex: new Map(),
+  }
+  for (const [id, account] of Object.entries(accounts)) {
+    upsertDesktopCacheEntry(cache, id, account)
+  }
+  return cache
 }
 
 /**
  * Desktop account store backed by Electron `weworkSecureStorage`.
  * Preserves the single `accounts` storage key so desktop rollbacks remain readable,
- * while maintaining an in-memory sorted and n-gram index so pagination and search
- * avoid re-reading, re-sorting, or scanning the entire store.
+ * while maintaining incremental B+tree sorted and n-gram indexes so single-account
+ * saves and deletes update in O(L log n) without rebuilding the entire index.
  */
 export function createEmailAccounts(storage, network = { imapSession, smtpTransport }) {
   let pending = Promise.resolve()
@@ -363,22 +441,31 @@ export function createEmailAccounts(storage, network = { imapSession, smtpTransp
     return loaded
   }
 
-  const mutate = (action, signal, deadlineAt) => {
+  const mutate = (planChange, signal, deadlineAt) => {
     const result = pending.then(async () => {
       checkNotExpired(signal, deadlineAt)
       const loaded = await ensureLoaded(signal)
       checkNotExpired(signal, deadlineAt)
-      const nextAccounts = { ...loaded.raw }
-      const value = await action(nextAccounts, loaded)
+      const change = await planChange(loaded)
       checkNotExpired(signal, deadlineAt)
+      if (!change) return undefined
+      if (change.kind === 'upsert') {
+        loaded.raw[change.id] = change.account
+      } else if (change.kind === 'delete') {
+        delete loaded.raw[change.id]
+      }
       try {
-        await storage.set('accounts', JSON.stringify(nextAccounts))
+        await storage.set('accounts', JSON.stringify(loaded.raw))
       } catch (error) {
         cache = null
         throw error
       }
-      cache = buildDesktopCache(nextAccounts)
-      return value
+      if (change.kind === 'upsert') {
+        upsertDesktopCacheEntry(loaded, change.id, change.account)
+      } else if (change.kind === 'delete') {
+        deleteDesktopCacheEntry(loaded, change.id)
+      }
+      return change.result
     })
     pending = result.catch(() => {})
     return result
@@ -409,7 +496,7 @@ export function createEmailAccounts(storage, network = { imapSession, smtpTransp
   const list = async signal => {
     signal?.throwIfAborted()
     const loaded = await ensureLoaded(signal)
-    return loaded.sortedById.slice()
+    return loaded.sortedById.values()
   }
 
   return {
@@ -445,41 +532,52 @@ export function createEmailAccounts(storage, network = { imapSession, smtpTransp
         ) {
           throw mailError('email_invalid_configuration')
         }
-        const startIndex = cursor ? upperBoundById(loaded.sortedById, cursor) : 0
-        const slice = loaded.sortedById.slice(startIndex, startIndex + pageLimit + 1)
+        const slice = loaded.sortedById.rangeAfter(cursor || undefined, pageLimit + 1)
         const hasMore = slice.length > pageLimit
         const items = hasMore ? slice.slice(0, pageLimit) : slice
         const nextCursor = hasMore ? items.at(-1).id : undefined
         return { items, hasMore, ...(nextCursor ? { nextCursor } : {}) }
       }
       const digest = searchQueryDigest(needle)
-      const cursorId = decodeDesktopSearchCursor(cursor, digest)
-      const startIndex = cursorId ? upperBoundById(loaded.sortedById, cursorId) : 0
+      const afterSeq = decodeDesktopSearchCursor(cursor, digest) ?? 0
+      const needleCodePoints = Array.from(needle)
+      if (needleCodePoints.length <= 3) {
+        const postings = loaded.gramIndex.get(needle)
+        if (!postings) return { items: [], hasMore: false }
+        const seqs = postings.keysAfter(afterSeq, pageLimit + 1)
+        const hasMore = seqs.length > pageLimit
+        const pageSeqs = hasMore ? seqs.slice(0, pageLimit) : seqs
+        const items = pageSeqs.map(seq => loaded.bySeq.get(seq).account)
+        const nextCursor = hasMore ? encodeDesktopSearchCursor(digest, pageSeqs.at(-1)) : undefined
+        return { items, hasMore, ...(nextCursor ? { nextCursor } : {}) }
+      }
       const grams = selectQuerySearchGrams(needle)
       for (const gram of grams) {
         if (!loaded.gramIndex.has(gram)) return { items: [], hasMore: false }
       }
       if (grams.length > 1) {
-        grams.sort((a, b) => loaded.gramIndex.get(a).length - loaded.gramIndex.get(b).length)
+        grams.sort((a, b) => loaded.gramIndex.get(a).size - loaded.gramIndex.get(b).size)
       }
-      const singleGram = grams.length === 1 && Array.from(needle).length <= 3
-      const matched = await leapfrogSearch({
+      const searchResult = await leapfrogSearch({
         grams,
-        startPos: startIndex,
-        limit: pageLimit + 1,
+        startPos: afterSeq + 1,
+        limit: pageLimit,
         signal,
         deadlineAt,
-        seek: (gram, minIndex) => {
-          const postings = loaded.gramIndex.get(gram)
-          return postings ? lowerBoundNumber(postings, minIndex) : undefined
+        seek: (gram, minSeq) => loaded.gramIndex.get(gram)?.lowerBoundKey(minSeq),
+        verifyAt: seq => {
+          const entry = loaded.bySeq.get(seq)
+          return entry && entry.searchKey.includes(needle) ? entry.account : null
         },
-        verifyAt: index =>
-          singleGram || loaded.searchKeys[index].includes(needle) ? loaded.sortedById[index] : null,
       })
-      const hasMore = matched.length > pageLimit
-      const items = hasMore ? matched.slice(0, pageLimit) : matched
-      const nextCursor = hasMore ? encodeDesktopSearchCursor(digest, items.at(-1).id) : undefined
-      return { items, hasMore, ...(nextCursor ? { nextCursor } : {}) }
+      const nextCursor = searchResult.hasMore
+        ? encodeDesktopSearchCursor(digest, searchResult.nextPos)
+        : undefined
+      return {
+        items: searchResult.items,
+        hasMore: searchResult.hasMore,
+        ...(nextCursor ? { nextCursor } : {}),
+      }
     },
     async save(input, signal, { deadlineAt } = {}) {
       checkNotExpired(signal, deadlineAt)
@@ -487,20 +585,25 @@ export function createEmailAccounts(storage, network = { imapSession, smtpTransp
       if (input.id) await get(input.id, signal)
       await verifyAccountCredentials(account, network, signal, deadlineAt)
       const id = await mutate(
-        (accounts, loaded) => {
-          if (input.id && !accounts[input.id]) throw mailError('email_account_missing')
+        loaded => {
+          const current = input.id ? loaded.byId.get(input.id) : undefined
+          if (input.id && !current) throw mailError('email_account_missing')
           if (
             input.id &&
-            (accounts[input.id].email !== account.email ||
-              accounts[input.id].username !== account.username ||
-              JSON.stringify(accounts[input.id].imap) !== JSON.stringify(account.imap))
+            (current.email !== account.email ||
+              current.username !== account.username ||
+              JSON.stringify(current.imap) !== JSON.stringify(account.imap))
           )
             throw mailError('email_account_identity_changed')
           const identityKey = accountIdentityKey(account)
           const existing = loaded.byIdentity.get(identityKey)
           const targetId = input.id ?? existing?.id ?? randomUUID()
-          accounts[targetId] = { ...account, id: targetId }
-          return targetId
+          return {
+            kind: 'upsert',
+            id: targetId,
+            account: { ...account, id: targetId },
+            result: targetId,
+          }
         },
         signal,
         deadlineAt
@@ -510,9 +613,7 @@ export function createEmailAccounts(storage, network = { imapSession, smtpTransp
     remove({ id }, signal, { deadlineAt } = {}) {
       checkNotExpired(signal, deadlineAt)
       return mutate(
-        accounts => {
-          delete accounts[id]
-        },
+        loaded => (loaded.byId.has(id) ? { kind: 'delete', id, result: undefined } : null),
         signal,
         deadlineAt
       )
