@@ -3,9 +3,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ChevronRight, Folder } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+  type RefObject,
+} from 'react'
 import { Button as ControlButton } from '../markdown/Button'
 import { registerBoardCursorPolicy } from '../project-board/boardCursorPolicy'
+
+export const ProjectWorkbenchContext = createContext<{
+  projectsLabel: string
+  openProjects(): void
+} | null>(null)
 
 export interface ProjectShellActionRefs {
   add: RefObject<HTMLButtonElement | null>
@@ -133,8 +147,10 @@ export function ProjectShell({
   })
   const [level, setLevel] = useState(0)
   const [navigationCompact, setNavigationCompact] = useState(false)
-  const [workbench, setWorkbench] = useState(false)
-  const separateNavigation = workbench || viewSwitcherPlacement === 'below-header'
+  const projectNavigation = useContext(ProjectWorkbenchContext)
+  const workbench = projectNavigation !== null
+  const placement = workbench ? 'below-header' : viewSwitcherPlacement
+  const separateNavigation = placement === 'below-header'
   const compactIdentity = !workbench && level >= 2
 
   useLayoutEffect(() => {
@@ -146,15 +162,9 @@ export function ProjectShell({
     const titleElement = titleRef.current
     if (!header || !titleElement) return
 
-    const inWorkbench = Boolean(
-      header.closest('[data-collaboration-workbench] .collaboration-app-project')
-    )
-    const placement = inWorkbench ? 'below-header' : viewSwitcherPlacement
-    setWorkbench(inWorkbench)
-
     const compute = () => {
       if (header.clientWidth <= 0) return
-      setNavigationCompact(header.clientWidth < (inWorkbench ? 640 : 720))
+      setNavigationCompact(header.clientWidth < (workbench ? 640 : 720))
       const style = getComputedStyle(header)
       const availableWidth =
         header.clientWidth -
@@ -243,10 +253,19 @@ export function ProjectShell({
           data-testid="cloud-project-header-title"
           className={`relative z-10 min-w-0 items-center ${!compactIdentity ? 'flex' : compactTitle ? 'order-last flex w-full basis-full' : 'hidden'}`}
         >
-          {workbench ? (
+          {projectNavigation ? (
             <span className="project-shell-path">
-              <Folder className="size-4" aria-hidden="true" />
-              {titleIcon}
+              <ControlButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="-ml-1.5 gap-1.5 px-1.5 font-normal text-text-secondary"
+                data-testid="project-shell-open-projects"
+                onClick={projectNavigation.openProjects}
+              >
+                <Folder aria-hidden="true" />
+                {projectNavigation.projectsLabel}
+              </ControlButton>
               <ChevronRight className="size-4" aria-hidden="true" />
             </span>
           ) : !compactIdentity || !compactTitle ? (

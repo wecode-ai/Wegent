@@ -39,7 +39,7 @@ In the collaboration workspace, click **Magnifying glass beside Collaboration at
 
 <a id="workspace-resource-controls"></a>
 
-The **Collaboration** sidebar offers three starting points. **My work** shows issues you need to handle or follow. **Projects** lists local and cloud projects. **Agents** lets you find, delegate to, and manage Agents. Projects are also accessible from their groups.
+The **Collaboration** sidebar offers three starting points. **My work** shows issues you need to handle or follow. **Projects** lists local and cloud projects. **Agents** lets you find, delegate to, and manage Agents. You can also open a project from its group. To return to the full list, select **Projects** next to the project name in the header.
 
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 

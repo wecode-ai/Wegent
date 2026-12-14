@@ -893,6 +893,7 @@ export function WeworkSharedProject({
                 return (
                   <div className="w-full" data-testid={collaborationTestIds.issue(issue.id)}>
                     <CloudTodoBoardCard
+                      className="project-workbench-card"
                       projectStore={project.project_store}
                       metadata={metadata}
                       childrenAction={childrenAction}

@@ -12,6 +12,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sdkSelectItems, sdkSelectValue } from '../test/selectControl'
+import { ProjectWorkbench } from '../platform/CollaborationPrimaryNavigation'
 import { groupedProjectViewMetadata } from '../workspace-header/projectViewNavigation'
 import {
   CollaborationProjectViewShell,
@@ -327,19 +328,35 @@ describe('grouped project shell', () => {
 
   it('keeps only accessible project views when the workbench changes size', async () => {
     const onViewChange = vi.fn()
-    container.dataset.collaborationWorkbench = ''
+    const navigate = vi.fn()
     const shell = (
-      <div className="collaboration-app-project">
+      <ProjectWorkbench
+        domain="local"
+        projectsLabel="项目"
+        host={{
+          navigate,
+          capabilities: {
+            automation: false,
+            dingtalkAitable: false,
+            projectNavigation: 'projects',
+            workspaceLocations: ['local', 'cloud'],
+          },
+        }}
+      >
         <CollaborationProjectViewShell
           {...props}
+          titleIcon={<span>44</span>}
           project={{ access_role: 'RestrictedAnalyst' }}
           viewMetadata={undefined}
           view="gantt"
           onViewChange={onViewChange}
         />
-      </div>
+      </ProjectWorkbench>
     )
     act(() => root.render(shell))
+    expect(container.querySelector('[data-testid="cloud-project-header-title"]')?.textContent).toBe(
+      '项目Project'
+    )
     const availableViews = ['board', 'table', 'calendar', 'gantt', 'milestones']
     expect(
       [...container.querySelectorAll<HTMLElement>('[role="tab"]')].map(tab => tab.dataset.testid)
@@ -354,5 +371,19 @@ describe('grouped project shell', () => {
     expect(onViewChange).not.toHaveBeenCalled()
     await sdkSelectValue(select, 'table')
     expect(onViewChange).toHaveBeenCalledWith('table')
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="project-shell-open-projects"]')!
+        .click()
+    )
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        rootView: 'projects',
+        collaborationDomain: 'local',
+        workspaceId: null,
+        projectId: null,
+        issueId: null,
+      })
+    )
   })
 })

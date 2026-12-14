@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useId, useMemo, useRef, useState } from 'react'
+import { useContext, useId, useMemo, useRef, useState } from 'react'
 import { Button as ControlButton } from '../markdown/Button'
 import { useEscapeKey } from '../markdown/useEscapeKey'
 import { useDOMEvent, useFocusRequest } from '../dom-events'
@@ -19,6 +19,7 @@ import {
   SquarePen,
 } from 'lucide-react'
 import { ActionMenu, type ActionMenuItem } from '../controls/ActionMenu'
+import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import {
   CollaborationPrimaryNavigation,
   CollaborationManagementNavigation,
@@ -146,7 +147,7 @@ export function CollaborationPlatformNavigation({
   )
   const projectFirst = host.capabilities.projectNavigation === 'projects'
   const localSupport = host.capabilities.workspaceLocations?.includes('local')
-  const workbench = projectFirst && localSupport === true
+  const workbench = useContext(ProjectWorkbenchContext) !== null
   const projectPins = projectFirst ? host.projectPins : undefined
   const pinnedHeading = workbench
     ? navigationMessages[locale].frequentProjects

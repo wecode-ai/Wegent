@@ -22,15 +22,6 @@
     color: rgb(var(--color-text-secondary));
   }
 
-  .project-shell-path > span {
-    width: auto;
-    height: auto;
-    font-size: var(--text-sm);
-    font-weight: var(--font-weight-ui, 445);
-    color: inherit;
-    background: transparent;
-  }
-
   .collaboration-project-heading {
     flex-direction: row;
     align-items: baseline;
@@ -154,26 +145,6 @@
     padding-inline: 6px 0;
   }
 
-  [data-issue-board-transfer-list] article {
-    border-radius: 10px;
-  }
-
-  [data-issue-board-transfer-list] article > button {
-    padding: 10px 10px 0;
-  }
-
-  [data-issue-board-transfer-list] article > button + div {
-    padding-inline: 10px;
-  }
-
-  [data-issue-board-transfer-list] article [data-testid^='cloud-todo-card-metadata-'] {
-    gap: var(--space-xs);
-  }
-
-  [data-issue-board-transfer-list] article:hover {
-    border-color: rgb(var(--color-focus) / 50%);
-  }
-
   .collaboration-project-content {
     padding: var(--project-gutter);
   }
@@ -246,5 +217,53 @@
     .project-shell-header {
       padding-inline: var(--project-gutter);
     }
+  }
+}
+
+/* The drag preview is a copy of the card mounted outside the board. */
+article.project-workbench-card {
+  container: project-card / inline-size;
+  border-radius: 10px;
+
+  &:hover {
+    border-color: rgb(var(--color-focus) / 50%);
+  }
+
+  > button {
+    padding: 10px 10px 0;
+  }
+
+  > button + div {
+    padding-inline: 10px;
+  }
+
+  .collaboration-issue-card-title:not(:first-child) {
+    padding-inline-end: 0;
+  }
+
+  .collaboration-issue-card-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-xs);
+  }
+
+  .collaboration-issue-card-meta time {
+    margin-inline-start: auto;
+  }
+}
+
+@container project-card (max-width: 148px) {
+  .collaboration-issue-card-title > .line-clamp-2 {
+    -webkit-line-clamp: 3;
+  }
+
+  .collaboration-issue-card-meta time > svg {
+    display: none;
+  }
+}
+
+@container project-card (max-width: 120px) {
+  .collaboration-issue-card-meta > span > svg {
+    display: none;
   }
 }

@@ -16,7 +16,8 @@ import {
   SquarePen,
   UsersRound,
 } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
+import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import { Button } from '../markdown/Button'
 import type { CollaborationLocale } from '../i18n'
 import { navigationMessages } from './navigationMessages'
@@ -50,6 +51,34 @@ export function rootLocation(
     projectView: 'board',
     issueId: null,
   }
+}
+
+export function ProjectWorkbench({
+  host: { capabilities, navigate },
+  domain,
+  projectsLabel,
+  children,
+}: {
+  host: Pick<CollaborationPlatformHostAdapter, 'capabilities' | 'navigate'>
+  domain: CollaborationDomain
+  projectsLabel: string
+  children: React.ReactNode
+}) {
+  const enabled =
+    capabilities.projectNavigation === 'projects' &&
+    capabilities.workspaceLocations?.includes('local')
+  const navigation = useMemo(
+    () =>
+      enabled
+        ? { projectsLabel, openProjects: () => navigate(rootLocation(domain, 'projects')) }
+        : null,
+    [enabled, projectsLabel, navigate, domain]
+  )
+  return (
+    <ProjectWorkbenchContext.Provider value={navigation}>
+      {children}
+    </ProjectWorkbenchContext.Provider>
+  )
 }
 
 function NavigationLink({

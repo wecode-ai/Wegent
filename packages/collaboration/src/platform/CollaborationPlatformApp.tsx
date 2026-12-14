@@ -34,6 +34,7 @@ import type { CollaborationOwnedAgent, CollaborationProject } from '../types'
 import type { CollaborationDomain, CollaborationWorkspaceView } from './types'
 import { navigateWithin } from './workspaceNavigation'
 import { CollaborationPlatformNavigation } from './CollaborationPlatformNavigation'
+import { ProjectWorkbench } from './CollaborationPrimaryNavigation'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
 import { isCurrentDeviceCollaborationAgent } from './useGroupConfiguration'
 import { workspaceIssueOperationState } from './workspaceOperations'
@@ -797,9 +798,7 @@ function CollaborationPlatformAppContent({
       }
       onRetryNavigation={commands.reload}
       canCreateWorkspace={canCreateCloudWorkspace}
-      onCreateWorkspace={() => {
-        creation.openWorkspaceDialog()
-      }}
+      onCreateWorkspace={creation.openWorkspaceDialog}
       onCreateProject={openWorkspaceProjectCreator}
       onCreateStandaloneProject={startStandaloneProjectCreation}
       onArchiveProject={setArchiveProject}
@@ -847,18 +846,20 @@ function CollaborationPlatformAppContent({
       data-testid="collaboration-platform-root"
       style={renderShell ? { height: '100%', minHeight: 0 } : undefined}
     >
-      {renderShell ? (
-        renderShell({
-          main,
-          sidebar,
-          mobileNavigation: { open: mobileNavigationOpen, setOpen: setMobileNavigationOpen },
-        })
-      ) : (
-        <>
-          {sidebar}
-          {main}
-        </>
-      )}
+      <ProjectWorkbench host={host} domain={collaborationDomain} projectsLabel={messages.projects}>
+        {renderShell ? (
+          renderShell({
+            main,
+            sidebar,
+            mobileNavigation: { open: mobileNavigationOpen, setOpen: setMobileNavigationOpen },
+          })
+        ) : (
+          <>
+            {sidebar}
+            {main}
+          </>
+        )}
+      </ProjectWorkbench>
       {workspaceDialogOpen ? (
         <WorkspaceCreateDialog
           messages={messages}
