@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { createDefaultPluginApi } from './workspace/marketplaceWorkspaceHelpers'
 import { PluginCreatorResultCard } from './PluginCreatorResultCard'
 import { PluginPublishDialog, type PluginPublishRequest } from './PluginPublishDialog'
@@ -56,6 +56,15 @@ function ConversationResultActions({
   const pluginApi = useMemo(
     () => createDefaultPluginApi(cloudConnection.apiBaseUrl, cloudConnection.token),
     [cloudConnection.apiBaseUrl, cloudConnection.token]
+  )
+
+  const searchUsers = useCallback(
+    async (query: string) => (await pluginApi.searchPluginShareUsers(query)).users,
+    [pluginApi]
+  )
+  const searchGroups = useCallback(
+    async (query: string) => (await pluginApi.searchPluginShareGroups(query)).items,
+    [pluginApi]
   )
 
   const published = result.status === 'published' || result.status === 'pending_review'
@@ -140,8 +149,8 @@ function ConversationResultActions({
             if (!publishing) setDialogOpen(false)
           }}
           onPublish={request => void submit(request)}
-          searchUsers={pluginApi.searchPluginShareUsers}
-          searchGroups={pluginApi.searchPluginShareGroups}
+          searchUsers={searchUsers}
+          searchGroups={searchGroups}
         />
       ) : null}
     </div>

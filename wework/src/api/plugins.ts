@@ -27,7 +27,18 @@ import { sha256Hex } from './fileHash'
 import { ApiError, type HttpClient } from './http'
 import { resolveApiUrl } from './resolveApiUrl'
 import { readInstalledPluginsForUninstall, uninstallCloudPlugin } from './pluginUninstall'
-import { createShareDirectory } from './shareDirectory'
+
+export interface PluginShareUserSearchItem {
+  id: number
+  user_name: string
+  email?: string | null
+}
+
+export interface PluginShareGroupSearchItem {
+  id: number
+  name: string
+  display_name?: string | null
+}
 
 function idempotencyOptions(key: string) {
   return { headers: { 'Idempotency-Key': key } }
@@ -91,7 +102,6 @@ async function uploadPublicationSnapshot(
 }
 
 export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
-  const directory = createShareDirectory(client)
   const deviceQuery = (deviceId?: string) => {
     const normalized = deviceId?.trim()
     return normalized ? `?device_id=${encodeURIComponent(normalized)}` : ''
@@ -237,8 +247,18 @@ export function createPluginApi(client: HttpClient, apiBaseUrl = '') {
     copyMarketplacePlugin(id: string | number): Promise<PluginCopyResponse> {
       return client.post(`/plugins/marketplace/${id}/copy`)
     },
-    searchPluginShareUsers: directory.searchUsers,
-    searchPluginShareGroups: directory.searchGroups,
+    searchPluginShareUsers(
+      query: string
+    ): Promise<{ users: PluginShareUserSearchItem[]; total: number }> {
+      return client.get(`/users/search?q=${encodeURIComponent(query)}&limit=20`)
+    },
+    searchPluginShareGroups(
+      query: string
+    ): Promise<{ items: PluginShareGroupSearchItem[]; total: number }> {
+      return client.get(
+        `/groups/search?q=${encodeURIComponent(query)}&limit=20&include_organization=true`
+      )
+    },
     listPublicationRequests(
       params: { sourcePluginId?: number; activeOnly?: boolean; page?: number; limit?: number } = {}
     ): Promise<PluginPublicationRequestListResponse> {

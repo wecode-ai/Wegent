@@ -1,4 +1,3 @@
-import { createShareDirectory, type ShareDirectory } from './shareDirectory'
 import { ApiError, createHttpClient } from './http'
 
 export type SitePublishStatus = 'unpublished' | 'publishing' | 'published' | 'failed' | 'scanning'
@@ -145,6 +144,18 @@ export interface SiteCollaborator {
   created_at: string
 }
 
+export interface SiteUserCandidate {
+  id: number
+  user_name: string
+  email?: string | null
+}
+
+export interface SiteAccessDepartment {
+  id: number
+  name: string
+  display_name?: string | null
+}
+
 export interface SiteAccessPolicy {
   id: string
   project_id: string
@@ -199,8 +210,8 @@ export interface SitesApi {
     subject: string,
     idempotencyKey: string
   ): Promise<SiteCollaborator>
-  searchUsers: ShareDirectory['searchUsers']
-  searchAccessDepartments: ShareDirectory['searchGroups']
+  searchUsers(query: string, signal?: AbortSignal): Promise<SiteUserCandidate[]>
+  searchAccessDepartments(query: string, signal?: AbortSignal): Promise<SiteAccessDepartment[]>
   removeCollaborator(siteid: string, subject: string): Promise<void>
   getSiteAccess(siteid: string): Promise<SiteAccessPolicy>
   updateSiteAccess(
@@ -222,7 +233,6 @@ export function createSitesApi(baseUrl: string, options: SitesApiOptions = {}): 
     redirectOnUnauthorized: options.redirectOnUnauthorized,
   })
 
-  const directory = createShareDirectory(client)
   return {
     getSiteAnalytics(siteid, range) {
       const params = new URLSearchParams({ start_date: range.start_date, end_date: range.end_date })
@@ -280,13 +290,31 @@ export function createSitesApi(baseUrl: string, options: SitesApiOptions = {}): 
         }
       )
     },
-    searchUsers: directory.searchUsers,
+    async searchUsers(query, signal) {
+      const response = await client.get<{ users: SiteUserCandidate[] }>(
+        `/users/search?q=${encodeURIComponent(query)}&limit=20`,
+        { signal }
+      )
+      return response.users
+    },
     removeCollaborator(siteid, subject) {
       return client.delete<void>(
         `/sites/${encodeURIComponent(siteid)}/collaborators/${encodeURIComponent(subject)}`
       )
     },
-    searchAccessDepartments: directory.searchGroups,
+    async searchAccessDepartments(query, signal) {
+      const params = new URLSearchParams({
+        q: query,
+        limit: '20',
+        include_organization: 'true',
+        include_member_counts: 'false',
+      })
+      const response = await client.get<{ items: SiteAccessDepartment[] }>(
+        '/groups/search?' + params,
+        { signal }
+      )
+      return response.items
+    },
     getSiteAccess(siteid) {
       return client.get(`/sites/${encodeURIComponent(siteid)}/access`)
     },

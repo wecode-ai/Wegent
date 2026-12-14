@@ -1,5 +1,4 @@
-import type { ShareUser } from '@/api/shareDirectory'
-import type { Site, SitesApi } from '@/api/sites'
+import type { Site, SiteUserCandidate, SitesApi } from '@/api/sites'
 import { useTranslation } from '@/hooks/useTranslation'
 import { createRequestId } from '@/lib/request-id'
 import {
@@ -40,7 +39,7 @@ function SiteCollaboratorsDialogContent({
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
   const { items, loading } = snapshot
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<ShareUser | null>(null)
+  const [selected, setSelected] = useState<SiteUserCandidate | null>(null)
   const [resultsOpen, setResultsOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [removing, setRemoving] = useState<string | null>(null)
@@ -59,7 +58,7 @@ function SiteCollaboratorsDialogContent({
   const searchQuery = query.trim()
   const searchResource = useMemo(
     () =>
-      createAsyncResource<ShareUser[]>(
+      createAsyncResource<SiteUserCandidate[]>(
         `sites/collaborator-users/${searchQuery}`,
         signal => api.searchUsers(searchQuery, signal),
         { delayMs: 250 }
@@ -88,7 +87,7 @@ function SiteCollaboratorsDialogContent({
     if (!adding.current && !deleting.current) onClose()
   }
 
-  const choose = (candidate: ShareUser) => {
+  const choose = (candidate: SiteUserCandidate) => {
     setSelected(candidate)
     setQuery(candidate.user_name)
     setResultsOpen(false)

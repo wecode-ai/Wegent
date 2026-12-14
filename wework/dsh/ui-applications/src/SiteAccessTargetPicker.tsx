@@ -2,8 +2,7 @@ import { Button } from '@wegent/collaboration/markdown/Button'
 import { X } from 'lucide-react'
 import { useId } from 'react'
 import type { SitesApi } from '@/api/sites'
-import { shareTargetLabel } from '@/components/plugins/useShareTargetSearch'
-import { ShareTargetSearch } from '@/components/plugins/ShareTargetSearch'
+import { SiteAccessSearch } from './SiteAccessSearch'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginAccessTarget } from '@/types/api'
 
@@ -29,32 +28,23 @@ export function SiteAccessTargetPicker({
   const { t } = useTranslation('sites')
   const empty = !subjects.length && !Object.keys(departments).length
   const hintId = useId()
-  const label = t(departmentSharing ? 'access_search_targets' : 'access_search_members')
   const tags = [
     ...subjects.map(subject => ({ type: 'user' as const, id: subject, name: subject })),
     ...Object.entries(departments).map(([id, name]) => ({
       type: 'namespace' as const,
       id,
-      name: shareTargetLabel('namespace', id, name),
+      name: name + ' · #' + id,
     })),
   ]
 
   return (
     <div className="mt-3">
-      <ShareTargetSearch
-        testId="site-access-search"
-        label={label}
+      <SiteAccessSearch
+        api={api}
+        departmentSharing={departmentSharing}
         descriptionId={empty ? hintId : undefined}
-        initiallyOpen={false}
         disabled={disabled}
-        searchUsers={api.searchUsers}
-        searchGroups={departmentSharing ? api.searchAccessDepartments : undefined}
         onSelect={onSelect}
-        optionTestId={target =>
-          target.entityType === 'user'
-            ? 'site-access-member-select-' + target.displayName
-            : 'site-access-search-department-' + target.entityId
-        }
       />
 
       {empty ? (

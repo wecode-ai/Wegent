@@ -48,6 +48,8 @@ def seed(marker: str) -> tuple[list[str], list[int], list[int]]:
                 f"{marker}-other",
             )
         ]
+        # An unrelated department shares the label but not the namespace path.
+        groups[3].display_name = groups[0].display_name
         db.add_all(groups)
         db.flush()
         departments = [group.id for group in groups]
@@ -95,11 +97,21 @@ def verify_search(
         client.get(
             "/api/groups/search",
             headers=owner,
-            params={"q": marker, "include_member_counts": "false"},
+            params={
+                "q": marker,
+                "limit": 20,
+                "include_organization": "true",
+                "include_member_counts": "false",
+            },
         )
     )
     assert {item["id"] for item in groups["items"]} == set(ids)
     assert all(item["member_count"] == 0 for item in groups["items"])
+    assert {
+        item["id"]: item["name"]
+        for item in groups["items"]
+        if item["display_name"] == marker
+    } == {ids[0]: marker, ids[3]: f"{marker}-other"}
 
 
 def verify_membership(

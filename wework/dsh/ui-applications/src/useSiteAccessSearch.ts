@@ -3,16 +3,11 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import type { ShareDirectory } from '@/api/shareDirectory'
+import type { SitesApi } from '@/api/sites'
 import type { PluginAccessTarget } from '@/types/api'
 import { useMemo, useSyncExternalStore } from 'react'
 
 type Search<T> = (query: string, signal: AbortSignal) => Promise<T[]>
-
-export interface ShareSearchProps {
-  searchUsers: ShareDirectory['searchUsers']
-  searchGroups?: ShareDirectory['searchGroups']
-}
 
 function useDirectoryResults<T>(query: string, search?: Search<T>) {
   const resource = useMemo(
@@ -37,13 +32,13 @@ function useDirectoryResults<T>(query: string, search?: Search<T>) {
   }
 }
 
-export function useShareTargetSearch(
-  query: string,
-  { searchUsers, searchGroups }: ShareSearchProps
-) {
+export function useSiteAccessSearch(query: string, api: SitesApi, departmentSharing: boolean) {
   const normalized = query.trim()
-  const users = useDirectoryResults(normalized, searchUsers)
-  const groups = useDirectoryResults(normalized, searchGroups)
+  const users = useDirectoryResults(normalized, api.searchUsers)
+  const groups = useDirectoryResults(
+    normalized,
+    departmentSharing ? api.searchAccessDepartments : undefined
+  )
   const targets = useMemo(() => {
     const results = new Map<string, { target: PluginAccessTarget; path?: string }>()
     for (const user of users.items ?? []) {
@@ -66,8 +61,4 @@ export function useShareTargetSearch(
     return results
   }, [users.items, groups.items])
   return { targets, users, groups }
-}
-
-export function shareTargetLabel(type: PluginAccessTarget['entityType'], id: string, name: string) {
-  return type === 'namespace' ? name + ' · #' + id : name
 }

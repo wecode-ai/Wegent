@@ -1,4 +1,4 @@
-import type { ShareDirectory } from '@/api/shareDirectory'
+import type { PluginShareGroupSearchItem, PluginShareUserSearchItem } from '@/api/plugins'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginAccessResponse, PluginAccessTarget } from '@/types/api'
 import { Checkbox } from '@wegent/collaboration/controls/Checkbox'
@@ -6,8 +6,7 @@ import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { X } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { shareTargetLabel } from '@/components/plugins/useShareTargetSearch'
-import { ShareTargetSearch } from '@/components/plugins/ShareTargetSearch'
+import { PluginShareTargetSearch } from '@/components/plugins/PluginShareTargetSearch'
 
 interface PluginShareDialogProps {
   pluginName: string
@@ -20,8 +19,8 @@ interface PluginShareDialogProps {
     targets: PluginAccessTarget[]
     allowCopy: boolean
   }) => void
-  searchUsers: ShareDirectory['searchUsers']
-  searchGroups: ShareDirectory['searchGroups']
+  searchUsers: (query: string) => Promise<PluginShareUserSearchItem[]>
+  searchGroups: (query: string) => Promise<PluginShareGroupSearchItem[]>
 }
 
 export function PluginShareDialog({
@@ -119,7 +118,7 @@ export function PluginShareDialog({
 
         {scope === 'restricted' && (
           <div className="mt-4">
-            <ShareTargetSearch
+            <PluginShareTargetSearch
               searchUsers={searchUsers}
               searchGroups={searchGroups}
               onSelect={addTarget}
@@ -131,11 +130,11 @@ export function PluginShareDialog({
                   key={`${target.entityType}-${target.entityId}`}
                   className="inline-flex h-8 items-center gap-1 rounded-lg bg-surface pl-2.5 pr-1 text-sm"
                 >
-                  {shareTargetLabel(target.entityType, target.entityId, target.displayName)}
+                  {target.displayName}
                   <ControlButton
                     variant="unstyled"
                     type="button"
-                    aria-label={`${t('common.remove', '移除')} ${shareTargetLabel(target.entityType, target.entityId, target.displayName)}`}
+                    aria-label={`${t('common.remove', '移除')} ${target.displayName}`}
                     className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted"
                     onClick={() =>
                       setTargets(current =>

@@ -1,4 +1,4 @@
-import type { ShareDirectory } from '@/api/shareDirectory'
+import type { PluginShareGroupSearchItem, PluginShareUserSearchItem } from '@/api/plugins'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -24,8 +24,7 @@ import {
   PluginPublicationRiskStep,
   type PluginPublicationRiskDeclaration,
 } from './PluginPublicationRiskStep'
-import { shareTargetLabel } from '@/components/plugins/useShareTargetSearch'
-import { ShareTargetSearch } from './ShareTargetSearch'
+import { PluginShareTargetSearch } from './PluginShareTargetSearch'
 export type { PluginPublicationRiskDeclaration } from './PluginPublicationRiskStep'
 
 export type PluginPublishRequest =
@@ -65,8 +64,8 @@ interface PluginPublishDialogProps {
   onViewPublication?: (requestId: number) => void
   onClose: () => void
   onPublish: (request: PluginPublishRequest) => void
-  searchUsers: ShareDirectory['searchUsers']
-  searchGroups: ShareDirectory['searchGroups']
+  searchUsers: (query: string) => Promise<PluginShareUserSearchItem[]>
+  searchGroups: (query: string) => Promise<PluginShareGroupSearchItem[]>
 }
 
 type Screen = 'intent' | 'restricted' | 'enterprise'
@@ -719,7 +718,7 @@ export function PluginPublishDialog({
           </RadioGroup>
         ) : (
           <div className="mt-5">
-            <ShareTargetSearch
+            <PluginShareTargetSearch
               searchUsers={searchUsers}
               searchGroups={searchGroups}
               onSelect={addTarget}
@@ -731,18 +730,14 @@ export function PluginPublishDialog({
                   key={target.entityType + '-' + target.entityId}
                   className="inline-flex h-8 items-center gap-1 rounded-lg bg-surface pl-2.5 pr-1 text-sm"
                 >
-                  {shareTargetLabel(target.entityType, target.entityId, target.displayName)}
+                  {target.displayName}
                   <ControlButton
                     variant="unstyled"
                     type="button"
                     data-testid={
                       'plugin-share-target-remove-' + target.entityType + '-' + target.entityId
                     }
-                    aria-label={
-                      t('common.remove', '移除') +
-                      ' ' +
-                      shareTargetLabel(target.entityType, target.entityId, target.displayName)
-                    }
+                    aria-label={t('common.remove', '移除') + ' ' + target.displayName}
                     className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-muted"
                     onClick={() =>
                       setTargets(current =>

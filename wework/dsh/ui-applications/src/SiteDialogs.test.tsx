@@ -100,6 +100,33 @@ test('traps access focus, refuses Escape during save and restores the opener', a
   opener.remove()
 })
 
+test('keeps site members selectable during a slow or failed department lookup and retries only departments', async () => {
+  const f = source()
+  const pending = deferred<void>()
+  f.getSiteAccess.mockResolvedValue({ ...policy, department_sharing: true })
+  f.searchAccessDepartments
+    .mockImplementationOnce(async () => {
+      await pending.promise
+      throw new Error('Offline')
+    })
+    .mockResolvedValueOnce([{ id: 7, name: 'new-member/team' }])
+  render(<SiteAccessDialog api={f.api} site={site} onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByTestId('site-access-audience-custom'))
+  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
+  fireEvent.change(await screen.findByTestId('site-access-search'), {
+    target: { value: 'new-member' },
+  })
+  expect(await screen.findByTestId('site-access-member-select-new-member')).toBeVisible()
+  await act(async () => pending.resolve())
+  const retry = await screen.findByTestId('site-access-search-retry')
+  expect(screen.getByTestId('site-access-member-select-new-member')).toBeVisible()
+  fireEvent.click(retry)
+  expect(await screen.findByTestId('site-access-search-department-7')).toBeVisible()
+  expect(f.searchUsers).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByTestId('site-access-member-select-new-member'))
+  expect(screen.getByTestId('site-access-member-remove-new-member')).toBeVisible()
+})
+
 test('keeps a selected department and member across scope switches and saves the current revision', async () => {
   const f = source()
   f.getSiteAccess.mockResolvedValue({ ...policy, department_sharing: true })
