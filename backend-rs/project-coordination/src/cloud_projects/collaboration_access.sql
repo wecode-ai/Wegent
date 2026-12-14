@@ -37,12 +37,11 @@ FROM (
         ) AS direct ON direct.resource_id = CAST(loop_items.id AS SIGNED)
         LEFT JOIN (
             SELECT resource_id,
-                   MIN(CASE `role` WHEN 'Owner' THEN 1 WHEN 'Maintainer' THEN 1
-                       WHEN 'Developer' THEN 2 WHEN 'Reporter' THEN 4 WHEN 'Viewer' THEN 4 END) AS priority
+                   CASE `role` WHEN 'Owner' THEN 1 WHEN 'Maintainer' THEN 1
+                       WHEN 'Developer' THEN 2 WHEN 'Reporter' THEN 4 WHEN 'Viewer' THEN 4 END AS priority
             FROM resource_members
             WHERE resource_type = 'Workspace' AND entity_type = 'user' AND entity_id = '{user_id}'
               AND status = 'approved' AND `role` IN ('Owner', 'Maintainer', 'Developer', 'Reporter', 'Viewer')
-            GROUP BY resource_id
         ) AS space_member ON space_member.resource_id = kinds.id
         LEFT JOIN resource_members AS public_grant
           ON public_grant.resource_type = 'CloudProject'
