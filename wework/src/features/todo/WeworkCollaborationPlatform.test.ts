@@ -2920,6 +2920,7 @@ describe('Wework collaboration workspace API', () => {
       id: 'LA-default',
       name: 'current-device-agent',
       displayName: '当前设备智能体',
+      executionPolicy: { mode: 'user_select' },
     }
     const detailServices = {
       ...createLocalDetailServices(),
@@ -2944,8 +2945,8 @@ describe('Wework collaboration workspace API', () => {
 
     await expect(api?.resources?.list()).resolves.toMatchObject({
       agents: [
-        { id: 'LA-local', location: 'local' },
-        { id: 'LA-default', location: 'local', deletable: false },
+        { id: 'LA-local', location: 'local', hasFixedDevice: true },
+        { id: 'LA-default', location: 'local', deletable: false, hasFixedDevice: false },
       ],
     })
   })

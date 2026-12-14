@@ -4398,6 +4398,7 @@ describe('CollaborationPlatformApp real component flow', () => {
             ...Array.from({ length: count - 1 }, (_, index) => ({
               kind: 'agent' as const,
               id: index === 0 ? leader.id : `agent-${index}`,
+              name: 'Newly created Agent',
               responsibility: '',
             })),
           ],
@@ -4420,6 +4421,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       const avatars = page.querySelector('.collaboration-resource-row-members')!
       expect(avatars.querySelectorAll(':scope > span')).toHaveLength(Math.min(count, 3))
       expect(avatars.querySelectorAll('svg')).toHaveLength(Math.min(count, 3))
+      expect(avatars.querySelector('[aria-label="Newly created Agent"]')).toBeTruthy()
       expect(avatars.querySelector('em')?.textContent ?? '').toBe(count > 3 ? '+1' : '')
       expect(page.querySelector('.collaboration-resource-row-leader')?.textContent).toBe(
         member.user_name

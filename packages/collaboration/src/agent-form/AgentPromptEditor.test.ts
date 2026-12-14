@@ -64,6 +64,26 @@ describe('resolveAgentPromptCapabilityReferences', () => {
     expect([...references.skillKeys]).toEqual(['default:review'])
   })
 
+  it('keeps prompt dependencies on inaccessible and name-only bindings without selecting a namesake', () => {
+    const saved = { name: 'review', namespace: 'default', skillId: 41, isPublic: false }
+    const legacy = { ...saved, name: 'notes', skillId: 0, legacyNameOnly: true as const }
+    const retained = new Map([
+      [saved.name, saved],
+      [legacy.name, legacy],
+    ])
+    const references = resolveAgentPromptCapabilityReferences(
+      '[$review](skill:///default/review/SKILL.md) [$notes](skill:///team/notes/SKILL.md)',
+      plugins,
+      skills,
+      retained
+    )
+    expect([...references.retainedSkillNames]).toEqual(['review', 'notes'])
+    expect(references.skillIds.size).toBe(0)
+    expect(
+      resolveAgentPromptCapabilityReferences('', plugins, skills, retained).retainedSkillNames.size
+    ).toBe(0)
+  })
+
   it('ignores plain text and unknown references', () => {
     const references = resolveAgentPromptCapabilityReferences(
       'Use Social Media Ops and [$Unknown](plugin://unknown@official).',

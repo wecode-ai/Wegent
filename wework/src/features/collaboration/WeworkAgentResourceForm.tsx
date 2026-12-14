@@ -209,11 +209,17 @@ function AgentResourceFormContent({
     [savedSkills, removedSkills]
   )
   // Bot skill references are keyed by name, including references inferred from the prompt.
-  const availableSkills = useMemo(() => {
-    if (!retainedSkills.length) return catalogSkills
-    const boundNames = new Set(retainedSkills.map(skill => skill.name))
-    return catalogSkills.filter(skill => !boundNames.has(skill.name))
-  }, [catalogSkills, retainedSkills])
+  const retainedByName = useMemo(
+    () => new Map(retainedSkills.map(skill => [skill.name, skill])),
+    [retainedSkills]
+  )
+  const availableSkills = useMemo(
+    () =>
+      retainedByName.size
+        ? catalogSkills.filter(skill => !retainedByName.has(skill.name))
+        : catalogSkills,
+    [catalogSkills, retainedByName]
+  )
   const selectedSkillIds = skillSelection ?? savedSkills.selected
   const availablePlugins = useMemo(() => {
     const merged = new Map(plugins.map(plugin => [plugin.id, plugin]))
@@ -221,11 +227,19 @@ function AgentResourceFormContent({
     return [...merged.values()]
   }, [detail, plugins])
   const promptCapabilities = useMemo(
-    () => resolveAgentPromptCapabilityReferences(systemPrompt, availablePlugins, availableSkills),
-    [availablePlugins, availableSkills, systemPrompt]
+    () =>
+      resolveAgentPromptCapabilityReferences(
+        systemPrompt,
+        availablePlugins,
+        availableSkills,
+        retainedByName
+      ),
+    [availablePlugins, availableSkills, retainedByName, systemPrompt]
   )
   const hasReferences = Boolean(
-    promptCapabilities.pluginIds.size || promptCapabilities.skillIds.size
+    promptCapabilities.pluginIds.size ||
+    promptCapabilities.skillIds.size ||
+    promptCapabilities.retainedSkillNames.size
   )
   const capabilityMode = hasReferences ? 'manual' : selectedCapabilityMode
   const deviceState = useCurrentAgentDevice(
@@ -444,7 +458,12 @@ function AgentResourceFormContent({
                         variant="ghost"
                         size="sm"
                         data-testid={`wework-agent-retained-skill-remove-${skill.name}`}
-                        disabled={saving}
+                        disabled={saving || promptCapabilities.retainedSkillNames.has(skill.name)}
+                        title={
+                          promptCapabilities.retainedSkillNames.has(skill.name)
+                            ? copy.referenceRequired
+                            : undefined
+                        }
                         onClick={() =>
                           setRemovedSkills(previous => new Set(previous).add(skill.name))
                         }

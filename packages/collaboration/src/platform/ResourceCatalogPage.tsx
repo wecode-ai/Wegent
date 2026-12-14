@@ -125,20 +125,21 @@ export function ResourceCatalogPage({
   onManageResource(kind: ResourceCatalogKind, resourceId?: string, source?: ResourceSource): void
 }) {
   const workspaceMembers = useWorkspaceMemberCatalog(api, workspaces, kind === 'teams')
-  const participantName = (member: CollaborationGroup['leader'], workspaceId: string) => {
-    if (member.kind === 'agent') {
-      const agent = agents.find(
-        candidate =>
-          candidate.id === member.id ||
-          String(candidate.team_id ?? '') === member.id ||
-          candidate.agent_id === member.id
-      )
-      return agent?.name ?? messages.agent
+  const agentNames = useMemo(() => {
+    const names = new Map<string, string>()
+    if (kind === 'teams') {
+      for (const agent of agents) {
+        for (const id of [agent.id, agent.team_id?.toString(), agent.agent_id]) {
+          if (id && !names.has(id)) names.set(id, agent.name)
+        }
+      }
     }
-    return (
-      workspaceMembers[workspaceId]?.find(person => String(person.user_id) === member.id)
-        ?.user_name ?? messages.human
-    )
+    return names
+  }, [agents, kind])
+  const participantName = (member: CollaborationGroup['leader'], workspaceId: string) => {
+    // An Agent created in this team editor is already named in the saved roster.
+    if (member.kind === 'agent') return agentNames.get(member.id) || member.name || messages.agent
+    return workspaceMembers[workspaceId]?.get(member.id) ?? messages.human
   }
   const [scope, setScope] = useState<ResourceScope>('all')
   const [query, setQuery] = useState('')
@@ -403,6 +404,7 @@ export function ResourceCatalogPage({
             ),
       detail: `${participants.length} ${messages.memberCount}`,
       access: messages.currentWorkspace,
+      workspaceId: group.workspace_id,
       leader: participantName(group.leader, group.workspace_id),
       leaderKind: group.leader.kind,
       participants,
@@ -423,6 +425,7 @@ export function ResourceCatalogPage({
     detail: `${environment.device_id != null ? `#${environment.device_id} · ` : ''}${environment.coding_tools.length} ${messages.toolCount}`,
     access:
       environment.owner_type === 'workspace' ? messages.currentWorkspace : messages.personalOwner,
+    workspaceId: '',
     leader: '',
     participants: [] as CollaborationGroup['members'],
     leaderKind: 'agent',
@@ -622,10 +625,7 @@ export function ResourceCatalogPage({
                   </span>
                   <span className="collaboration-resource-row-members">
                     {row.participants.slice(0, 3).map(member => {
-                      const label = participantName(
-                        member,
-                        groups.find(group => group.id === row.id)!.workspace_id
-                      )
+                      const label = participantName(member, row.workspaceId)
                       return (
                         <span key={`${member.kind}:${member.id}`} title={label} aria-label={label}>
                           {member.kind === 'human' ? (
