@@ -277,6 +277,11 @@ export interface RuntimeProviderPluginService {
     deviceId: string,
     request: ProjectPluginRequest
   ): ProjectDevicePluginApi
+  writeDevicePluginEnabled(
+    pluginId: string,
+    enabled: boolean,
+    request: ProjectPluginRequest
+  ): Promise<unknown>
   createHomeInitializationSource(skip: boolean): RuntimeHomeInitializationSource
   clearReadStateCache(): void
   peekReadState(params?: {

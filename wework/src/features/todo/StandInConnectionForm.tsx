@@ -11,7 +11,7 @@ export function StandInConnectionForm({
   compact = false,
   fillScope = true,
 }: {
-  account: ReactNode
+  account?: ReactNode
   accountDetails?: ReactNode
   scope: ReactNode
   trigger?: ReactNode
@@ -23,15 +23,19 @@ export function StandInConnectionForm({
   const { t } = useTranslation('common')
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4" data-testid="stand-in-connection-form">
-      <section
-        className={compact ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm' : 'space-y-2'}
-        data-testid="stand-in-connection-account"
-      >
-        <h4 className={compact ? 'text-text-secondary' : 'text-sm font-medium'}>
-          {t('standIn.workspace.connection_account')}
-        </h4>
-        {compact ? <div className="min-w-0 flex-1 break-words">{account}</div> : account}
-      </section>
+      {account != null && (
+        <section
+          className={
+            compact ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm' : 'space-y-2'
+          }
+          data-testid="stand-in-connection-account"
+        >
+          <h4 className={compact ? 'text-text-secondary' : 'text-sm font-medium'}>
+            {t('standIn.workspace.connection_account')}
+          </h4>
+          {compact ? <div className="min-w-0 flex-1 break-words">{account}</div> : account}
+        </section>
+      )}
       {accountDetails}
       <section
         className={`flex min-h-0 flex-col gap-2 ${fillScope ? 'flex-1' : ''}`}
