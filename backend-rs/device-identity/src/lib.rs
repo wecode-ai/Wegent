@@ -513,16 +513,19 @@ pub async fn verified_device_identity_ids<M: Mysql>(
     device_id: &str,
 ) -> MysqlResult<Option<Vec<String>>> {
     let submitted = device_id.trim();
-    // Reject invalid record routes via the primary key before loading aliases.
-    if submitted.is_empty()
-        || (record_id_from_route(submitted).is_some()
-            && resolve_owned_device_alias(mysql, user_id, submitted)
-                .await?
-                .is_none())
-    {
+    if submitted.is_empty() {
         return Ok(None);
     }
-    let devices: Vec<DeviceKindRow> = mysql.fetch_all(&kinds_device_query(user_id), ()).await?;
+    let mut sql = kinds_device_query(user_id);
+    if let Some(id) = record_id_from_route(submitted) {
+        // Keep the primary-key guard in the same snapshot as the alias set.
+        // The inner kinds table is independent of the outer alias candidates.
+        sql = format!(
+            "{sql} AND EXISTS ({sql} AND kinds.id = {id} \
+             AND BINARY JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.deviceType')) = 'app')"
+        );
+    }
+    let devices: Vec<DeviceKindRow> = mysql.fetch_all(sql, ()).await?;
     Ok(resolved_identity_ids(&devices, device_id))
 }
 

@@ -345,3 +345,34 @@ fn runtime_route_identity_reduces_the_source_members() {
     };
     assert!(identity_from_device(&unroutable).is_none());
 }
+
+#[tokio::test]
+async fn verified_receipt_aliases_use_one_read_and_reject_shared_addresses() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Column};
+    for count in [1, 12] {
+        let mysql = MysqlRows::start_results(move |_| {
+            let row = |id| {
+                vec![
+                    ("kinds_id", Column::I64(id)),
+                    ("kinds_name", Column::Text(format!("device-{id}"))),
+                    (
+                        "kinds_json",
+                        Column::Text(
+                            serde_json::json!({"spec":{"deviceType":"app","appDeviceId":"shared"}})
+                                .to_string(),
+                        ),
+                    ),
+                ]
+            };
+            (row(1), (1..=count).map(row).collect())
+        })
+        .await;
+        let aliases = verified_device_identity_ids(&mysql.mysql, 7, "app-record-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(aliases.iter().any(|id| id == "device-1"));
+        assert_eq!(aliases.iter().any(|id| id == "shared"), count == 1);
+        assert_eq!(mysql.queries().len(), 1);
+    }
+}
