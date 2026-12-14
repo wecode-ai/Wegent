@@ -170,11 +170,9 @@ async function verifyConcurrentCases(control, runtime) {
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL, ACTIVE_WORKBENCH_SELECTOR)
   for (const [index, action] of CONCURRENT_CASES.entries()) {
     const ordinaryFirst = action === 'ordinary_first'
-    const mcpEnteredAbort = new AbortController()
-    control.concurrentMcpSignal = mcpEnteredAbort.signal
-    let releaseOrdinary
-    control.concurrentOrdinaryReady = new Promise(resolve => {
-      releaseOrdinary = resolve
+    let releaseSecond
+    control.concurrentFirstVisible = new Promise(resolve => {
+      releaseSecond = resolve
     })
     let releaseMcp
     control.concurrentMcpReady = new Promise(resolve => {
@@ -188,23 +186,14 @@ async function verifyConcurrentCases(control, runtime) {
         concurrentPrompt(action),
         CONCURRENT_SCENARIO
       )
-      let taskId
-      if (ordinaryFirst) {
-        // Resolve the active task before starting the timed form. The model has
-        // yielded its MCP cell and is waiting to publish the ordinary question.
-        await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, index * 5 + 3)
-        taskId = await readActiveTaskId(control)
-        // The composer shows the newest pending card, so open the MCP form first.
-        await writeFile(`${evidencePath}.concurrent_${action}.ready`, 'ready')
-        await visible(control, mcpOption)
-        releaseOrdinary()
-        await visible(control, ordinaryOption)
-      } else {
-        await visible(control, ordinaryOption)
-        await writeFile(`${evidencePath}.concurrent_${action}.ready`, 'ready')
-        await visible(control, mcpOption)
-      }
-      taskId ??= await readActiveTaskId(control)
+      // Resolve the task before starting the timed MCP form.
+      if (ordinaryFirst) await control.awaitScenarioRequestCount(CONCURRENT_SCENARIO, index * 5 + 3)
+      else await visible(control, ordinaryOption)
+      const taskId = await readActiveTaskId(control)
+      await writeFile(`${evidencePath}.concurrent_${action}.ready`, 'ready')
+      if (ordinaryFirst) await visible(control, mcpOption)
+      releaseSecond()
+      await visible(control, ordinaryFirst ? ordinaryOption : mcpOption)
       // Read the restored state after reload so this step proves persistence
       // without spending the MCP form deadline on duplicate pre-reload checks.
       await reloadMainWindow(control, 'Reload failed while both native questions were pending')
@@ -316,9 +305,7 @@ async function verifyConcurrentCases(control, runtime) {
         `permission-concurrent-${action}-settled-reloaded.png`
       )
     } finally {
-      mcpEnteredAbort.abort()
-      control.concurrentMcpSignal = null
-      releaseOrdinary()
+      releaseSecond()
       releaseMcp()
       control.releaseScenarioResponse(CONCURRENT_SCENARIO)
     }
