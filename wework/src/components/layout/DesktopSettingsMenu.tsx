@@ -96,8 +96,6 @@ export function DesktopSettingsMenu({
     { enabled: Boolean(antigravityUsageService?.isUsageAvailable) }
   )
   const antigravityQuotaAvailable = Boolean(antigravityAvailabilitySnapshot.data)
-  const antigravityAvailabilityError =
-    antigravityAvailabilitySnapshot.status === 'error' && !antigravityQuotaAvailable
   const antigravityUsageResource = useMemo(
     () =>
       createAsyncResource(
@@ -394,20 +392,6 @@ export function DesktopSettingsMenu({
             <UsageDisplayContent usage={codexUsage} formatResetTime={formatCodexUsageResetTime} />
           ) : null}
         </div>
-      ) : null}
-      {antigravityAvailabilityError ? (
-        <SettingsMenuItem
-          testId="antigravity-usage-retry-button"
-          icon={<Gauge className="h-4 w-4 shrink-0 text-text-secondary" />}
-          label={t('workbench.antigravity_remaining_usage', 'Antigravity 剩余额度')}
-          description={t('workbench.quota_load_failed', '额度信息获取失败')}
-          onClick={() => void antigravityAvailabilityResource.reload()}
-          trailing={
-            <span className="shrink-0 text-xs text-text-secondary">
-              {t('common.retry', '重试')}
-            </span>
-          }
-        />
       ) : null}
       {antigravityQuotaAvailable ? (
         <SettingsMenuItem

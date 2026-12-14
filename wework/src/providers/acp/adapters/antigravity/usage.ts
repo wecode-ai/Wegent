@@ -193,10 +193,14 @@ export async function isAntigravityUsageAvailable(
   if (!desktopRuntime) {
     return false
   }
-  const result = await request<{ available?: boolean }>('runtime.runner.acp_provider.usage', {
-    checkOnly: true,
-  })
-  return result.available === true
+  try {
+    const result = await request<{ available?: boolean }>('runtime.runner.acp_provider.usage', {
+      checkOnly: true,
+    })
+    return result.available === true
+  } catch {
+    return false
+  }
 }
 
 export async function getAntigravityUsageDisplay(

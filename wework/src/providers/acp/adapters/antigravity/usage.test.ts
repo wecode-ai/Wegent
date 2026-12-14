@@ -63,7 +63,7 @@ describe('antigravity usage formatting and availability', () => {
     ])
   })
 
-  it('distinguishes unavailable accounts from availability check failures', async () => {
+  it('detects signed-in quota availability and hides on unavailable or failed checks', async () => {
     const unavailable = vi.fn().mockResolvedValue({ available: false })
     expect(await isAntigravityUsageAvailable(unavailable, true)).toBe(false)
     expect(unavailable).toHaveBeenCalledWith('runtime.runner.acp_provider.usage', {
@@ -75,6 +75,6 @@ describe('antigravity usage formatting and availability', () => {
     expect(await isAntigravityUsageAvailable(signedIn, false)).toBe(false)
 
     const failed = vi.fn().mockRejectedValue(new Error('executor unreachable'))
-    await expect(isAntigravityUsageAvailable(failed, true)).rejects.toThrow('executor unreachable')
+    expect(await isAntigravityUsageAvailable(failed, true)).toBe(false)
   })
 })
