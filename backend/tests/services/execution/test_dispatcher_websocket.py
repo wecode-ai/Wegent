@@ -32,7 +32,8 @@ from shared.models.execution import (
 @pytest.mark.parametrize(
     ("features", "task_finished", "reply", "expected"),
     [
-        (None, False, None, ProjectDeviceClose.CLOSED),
+        (None, True, None, ProjectDeviceClose.CLOSED),
+        (None, False, None, ProjectDeviceClose.QUEUED),
         ({}, True, None, ProjectDeviceClose.CLOSED),
         ({}, False, None, ProjectDeviceClose.QUEUED),
         (
@@ -198,7 +199,7 @@ async def test_project_device_close_uses_current_device_for_legacy_guard(
 
 
 @pytest.mark.parametrize("capable_candidate", [False, True])
-async def test_ambiguous_device_alias_only_blocks_when_a_capable_device_is_online(
+async def test_ambiguous_device_alias_defers_unfinished_work_without_closing(
     capable_candidate,
 ):
     candidates = (
@@ -218,6 +219,10 @@ async def test_ambiguous_device_alias_only_blocks_when_a_capable_device_is_onlin
         ),
         patch(
             "app.core.cache.cache_manager.set_or_raise", AsyncMock(return_value=True)
+        ),
+        patch(
+            "app.core.cache.cache_manager.delete_unless_json_field_changed",
+            AsyncMock(return_value=True),
         ),
         patch(
             "app.core.cache.cache_manager.mget_or_raise",
@@ -240,7 +245,7 @@ async def test_ambiguous_device_alias_only_blocks_when_a_capable_device_is_onlin
             task_finished=False,
         )
     assert result is (
-        ProjectDeviceClose.FAILED if capable_candidate else ProjectDeviceClose.CLOSED
+        ProjectDeviceClose.FAILED if capable_candidate else ProjectDeviceClose.QUEUED
     )
     lookup.assert_awaited_once()
     close.assert_not_awaited()

@@ -97,7 +97,7 @@ async def close_project_task_devices(
     task_finished: bool,
     current_device_id: str | None = None,
 ) -> ProjectDeviceClose:
-    """Close supported online sessions, leaving queued work to its owner."""
+    """Close supported online sessions and defer work that may still be running."""
     from app.core.cache import cache_manager
     from app.services.device.identity import DeviceIdentityConflictError
 
@@ -107,19 +107,17 @@ async def close_project_task_devices(
     ):
         raise ConnectionError("Device cleanup fence unavailable")
     sockets: dict[str, None] = {}
-    legacy_targets = {current_device_id} if current_device_id else device_ids
-    lookup_ids = device_ids if task_finished else device_ids | legacy_targets
+    unfinished_targets = {current_device_id} if current_device_id else device_ids
+    lookup_ids = device_ids if task_finished else device_ids | unfinished_targets
     for device_id in sorted(lookup_ids):
         try:
             info = await routes.online(user_id, device_id)
         except DeviceIdentityConflictError:
             return ProjectDeviceClose.FAILED
-        if not info:
-            continue
         if _supports_project_task_close(info):
             if device_id in device_ids:
                 sockets[info["socket_id"]] = None
-        elif not task_finished and device_id in legacy_targets:
+        elif not task_finished and device_id in unfinished_targets:
             await _release_project_close_fence(fence, token)
             return ProjectDeviceClose.QUEUED
 
