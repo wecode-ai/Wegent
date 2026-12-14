@@ -223,9 +223,15 @@ async fn external_comments(
             "Insufficient permission",
         ));
     }
-    let issue =
-        crate::loop_item_pages::get_issue(&state.attachment_http, &state.jwt_key, &project, number)
-            .await?;
+    let issue = crate::loop_item_pages::get_issue(
+        &state
+            .attachment_http
+            .with_context(&brz_http_server::Context::current()),
+        &state.jwt_key,
+        &project,
+        number,
+    )
+    .await?;
     let response = issue_response(&state.mysql, &project, &access.role, user_id, &issue)
         .await
         .map_err(internal)?;
@@ -269,9 +275,16 @@ async fn list_provider_comments(
                  &order_by=created_at&sort=asc"
             )
         };
-        let batch = provider::request_json(&state.attachment_http, &token, &task_provider, &url)
-            .await
-            .map_err(provider::RequestError::into_fastapi)?;
+        let batch = provider::request_json(
+            &state
+                .attachment_http
+                .with_context(&brz_http_server::Context::current()),
+            &token,
+            &task_provider,
+            &url,
+        )
+        .await
+        .map_err(provider::RequestError::into_fastapi)?;
         let batch = batch.as_array().ok_or_else(empty_value)?;
         if page > MAX_EXTERNAL_COMMENT_PAGES {
             if !batch.is_empty() {

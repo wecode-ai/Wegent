@@ -2127,7 +2127,8 @@ function installApplicationMenu(): void {
     },
     dispatch: (action: ApplicationMenuAction, window: BrowserWindow) => {
       if (
-        action === APPLICATION_MENU_ACTIONS.closeTab &&
+        (action === APPLICATION_MENU_ACTIONS.closeTab ||
+          action === APPLICATION_MENU_ACTIONS.closeCurrent) &&
         BrowserWindow.getFocusedWindow() === processExplorerWindow
       ) {
         processExplorerWindow?.close()

@@ -115,6 +115,49 @@ pub async fn build_context_messages<M: Mysql>(
         };
         rows.push(context_row(&row)?);
     }
+    render_context_messages(
+        mysql,
+        rows,
+        current_message,
+        current_user_id,
+        current_user_name,
+        is_group_chat,
+    )
+    .await
+}
+
+/// Build context from already loaded rows, including rows on ancestor task shards.
+pub async fn build_loaded_context_messages<M: Mysql>(
+    mysql: &M,
+    existing_subtasks: &[MysqlRow],
+    current_message: &str,
+    current_user_id: i64,
+    current_user_name: &str,
+    is_group_chat: bool,
+) -> MysqlResult<Vec<Value>> {
+    let rows = existing_subtasks
+        .iter()
+        .map(context_row)
+        .collect::<MysqlResult<_>>()?;
+    render_context_messages(
+        mysql,
+        rows,
+        current_message,
+        current_user_id,
+        current_user_name,
+        is_group_chat,
+    )
+    .await
+}
+
+async fn render_context_messages<M: Mysql>(
+    mysql: &M,
+    rows: Vec<ContextRow>,
+    current_message: &str,
+    current_user_id: i64,
+    current_user_name: &str,
+    is_group_chat: bool,
+) -> MysqlResult<Vec<Value>> {
     let mut messages = select_history(&rows, context_limit());
     if is_group_chat {
         resolve_sender_names(mysql, &mut messages).await?;

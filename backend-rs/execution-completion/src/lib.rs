@@ -20,6 +20,7 @@ pub mod delivery;
 pub mod lease_receipt;
 pub mod metrics;
 pub mod persist;
+pub mod pipeline_recovery;
 pub mod sql;
 mod text_value;
 

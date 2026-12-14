@@ -17,6 +17,8 @@ from tests.api.test_workspace_collaboration_api import (
 )
 from tests.api.test_workspace_shared_agents import _native_team
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.mark.parametrize(
     "catalog_query", ["", "?include_readiness=true", "?include_readiness=false"]

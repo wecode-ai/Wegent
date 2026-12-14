@@ -2,6 +2,7 @@ import { defaultAppPreferences, type AppPreferencesPatch } from '@/desktop/appPr
 import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { act, type ComponentProps } from 'react'
 import { createInstance } from 'i18next'
 import { I18nextProvider } from 'react-i18next'
@@ -654,11 +655,39 @@ describe('WorkspaceTabStrip', () => {
       .getAllByRole('tab', { name: '协作' })
       .find(tab => tab.getAttribute('aria-selected') === 'true')?.parentElement
     expect(openedTab).toBeDefined()
+    fireEvent.keyDown(window, { key: 'w', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'w', metaKey: true, repeat: true })
+    fireEvent.keyDown(window, { key: 'w', metaKey: true, isComposing: true })
+    expect(openedTab).toBeInTheDocument()
     fireEvent.keyDown(window, { key: 'w', metaKey: true })
     expect(screen.queryByTestId(openedTab!.dataset.testid!)).not.toBeInTheDocument()
 
     fireEvent.keyDown(window, { key: 't', metaKey: true, shiftKey: true })
     await waitFor(() => expect(screen.getByTestId(openedTab!.dataset.testid!)).toBeInTheDocument())
+  })
+
+  test('Windows handles Ctrl-W before a focused input can consume it and leaves other keys alone', () => {
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Windows NT 10.0' })
+    renderStrip()
+    const dismiss = vi.fn()
+    render(
+      <DialogSurface render={<div aria-label="Edit" />} onClose={dismiss}>
+        <textarea />
+      </DialogSurface>
+    )
+    const input = screen.getByRole('textbox')
+    input.focus()
+    const received: string[] = []
+    input.addEventListener('keydown', event => {
+      received.push(event.key)
+      event.stopPropagation()
+    })
+    fireEvent.keyDown(input, { key: 'a', ctrlKey: true })
+    fireEvent.keyDown(input, { key: 'w', ctrlKey: true, repeat: true })
+    expect(dismiss).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'w', ctrlKey: true })
+    expect(dismiss).toHaveBeenCalledOnce()
+    expect(received).toEqual(['a'])
   })
 
   test('opens a tab in a new window from its context menu', async () => {

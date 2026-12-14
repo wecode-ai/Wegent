@@ -89,7 +89,14 @@ pub(super) fn matches(config: &Value, event: &AutomationEvent, project_metadata:
         ) else {
             return false;
         };
-        if previous == current {
+        if previous == current
+            || config.get("statuses").is_some_and(|list| {
+                !list.is_null()
+                    && !list
+                        .as_array()
+                        .is_some_and(|values| values.contains(&event.payload["status"]))
+            })
+        {
             return false;
         }
         match config["transition"].as_str() {
@@ -115,39 +122,57 @@ pub(super) fn matches(config: &Value, event: &AutomationEvent, project_metadata:
     })
 }
 
-pub(super) async fn process(state: &Scheduler<'_>, event: &AutomationEvent) -> Result<Vec<Node>> {
+impl AutomationEvent {
+    pub fn matches_rule(&self, id: &str, metadata: &Value, project_metadata: &Value) -> bool {
+        let workflow = &self.payload["workflow"];
+        if workflow["advancement_policy"] == "ai" && workflow["ai_automation_rule_id"] == id
+            || self.event_type == "task.status_changed"
+                && self.payload["caused_by_automation_rule_id"] == id
+        {
+            return false;
+        }
+        let config = &metadata["event_config"];
+        let subscription = &config["subscription_id"];
+        metadata["trigger_type"] == "event"
+            && metadata["event_type"] == self.event_type
+            && (!wegent_python_compat::json_compat::python_truthy(subscription)
+                || wegent_python_compat::json_compat::python_str(subscription)
+                    == self.subscription_id)
+            && matches(config, self, project_metadata)
+    }
+}
+
+pub(super) async fn process(
+    state: &Scheduler<'_>,
+    event: &AutomationEvent,
+    selected: Option<&str>,
+) -> Result<Vec<Node>> {
     if !supported(&event.event_type) {
         return Ok(Vec::new());
     }
-    let Some(project) = store::get(state.mysql, "project", event.project_id.as_str()).await? else {
+    let Some(project) = store::get(state.mysql, "project", &event.project_id).await? else {
         return Ok(Vec::new());
     };
-    let deferred = if event.payload["workflow"]["advancement_policy"] == "ai" {
-        event.payload["workflow"]["ai_automation_rule_id"]
-            .as_str()
-            .unwrap_or("")
+    let sql = format!(
+        "SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_rule' AND cloud_project_id=? AND status='enabled' AND {LIVE}"
+    );
+    let mut rules: Vec<Node> = if let Some(id) = selected {
+        state
+            .mysql
+            .fetch_all(format!("{sql} AND id=?"), (event.project_id.as_str(), id))
+            .await?
     } else {
-        ""
+        state
+            .mysql
+            .fetch_all(sql, (event.project_id.as_str(),))
+            .await?
     };
-    let candidates:Vec<Node>=state.mysql.fetch_all(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_rule' AND cloud_project_id=? AND status='enabled' AND {LIVE}"),(event.project_id.as_str(),)).await?;
-    let mut rules: Vec<_> = candidates
-        .into_iter()
-        .filter(|rule| {
-            let metadata = &rule.metadata.0;
-            let subscription = metadata["event_config"]["subscription_id"]
-                .as_str()
-                .unwrap_or("");
-            rule.id != deferred
-                && metadata["trigger_type"] == "event"
-                && metadata["event_type"] == event.event_type
-                && (subscription.is_empty() || subscription == event.subscription_id)
-                && matches(&metadata["event_config"], event, &project.metadata.0)
-        })
-        .collect();
+    rules.retain(|rule| event.matches_rule(&rule.id, &rule.metadata.0, &project.metadata.0));
     if matches!(
         event.event_type.as_str(),
         "task.created" | "task.tag_added" | "task.status_changed"
-    ) && !rules.is_empty()
+    ) && selected.is_none()
+        && !rules.is_empty()
     {
         let issue = store::get(state.mysql, "task", &event.subject_id).await?;
         let bound = issue
@@ -169,7 +194,7 @@ pub(super) async fn process(state: &Scheduler<'_>, event: &AutomationEvent) -> R
             .to_owned();
         let admission=state.mysql.with_transaction(async |tx| {
             let existing:Option<Node>=tx.fetch_optional(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_run' AND public_id=? FOR UPDATE"),(public_id.as_str(),)).await?;
-            if let Some(existing)=existing {if !existing.unresolved(){return Ok((existing.id,false))}
+            if let Some(existing)=existing {if !existing.unresolved() && !(existing.status=="pending" && event.source=="wework"){return Ok((existing.id,false))}
                 tx.execute("UPDATE loop_items SET status='pending',description='',completed_at=?,version=version+1,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(UNSET,existing.id.as_str())).await?;
                 return Ok((existing.id,true))}
             // The unique public_id decides concurrent webhook/poll delivery.
@@ -181,7 +206,8 @@ pub(super) async fn process(state: &Scheduler<'_>, event: &AutomationEvent) -> R
             Err(error) if error.database_code() == Some(1062) => {
                 let existing:Node=state.mysql.fetch_one(format!("SELECT {COLUMNS} FROM loop_items WHERE resource_type='automation_run' AND public_id=?"),(public_id.as_str(),)).await?;
                 {
-                    let needs_dispatch = existing.unresolved();
+                    let needs_dispatch = existing.unresolved()
+                        || existing.status == "pending" && event.source == "wework";
                     (existing.id, needs_dispatch)
                 }
             }
@@ -218,6 +244,22 @@ pub(super) async fn process(state: &Scheduler<'_>, event: &AutomationEvent) -> R
                     }
                     Err(reason) => Some(Err(reason)),
                 },
+                "existing_issue"
+                    if matches!(
+                        event.event_type.as_str(),
+                        "task.created" | "task.tag_added" | "task.status_changed"
+                    ) =>
+                {
+                    // Internal task events carry the Issue snapshot from the creator.
+                    // External provider tasks may not have a local task row yet.
+                    Some(Ok((
+                        event.subject_id.clone(),
+                        event.payload["title"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )))
+                }
                 "existing_issue" => {
                     let issue = store::get(state.mysql, "task", &event.subject_id).await?;
                     match issue.filter(|issue| issue.cloud_project_id == event.project_id) {
@@ -244,7 +286,9 @@ pub(super) async fn process(state: &Scheduler<'_>, event: &AutomationEvent) -> R
                 match outcome {
                     Ok((task_id, title)) => {
                         metadata["execution_target"] = json!({"kind":target,"task_id":task_id});
-                        state.mysql.execute("UPDATE loop_items SET task_id=?,task_title=?,metadata=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(task_id.as_str(),title.as_str(),Json(metadata),run.id.as_str())).await?;
+                        // Dispatch updates and re-persists the in-memory run document.
+                        run.metadata = Json(metadata);
+                        state.mysql.execute("UPDATE loop_items SET task_id=?,task_title=?,metadata=?,updated_at=UTC_TIMESTAMP(6) WHERE id=?",(task_id.as_str(),title.as_str(),run.metadata.clone(),run.id.as_str())).await?;
                         run.task_id = task_id;
                         run.task_title = title;
                         dispatch::run(state, &rule, &run).await?;
@@ -345,6 +389,19 @@ mod tests {
             event_id: "e".into(),
             subscription_id: "h".into(),
         }
+    }
+    #[test]
+    fn issue_creation_matches_before_and_after_subscription_delivery() {
+        let mut created = event("task.created", json!({"priority":"high","tags":["urgent"]}));
+        created.subscription_id.clear();
+        let mut rule = json!({"event_type":"task.created","trigger_type":"event","event_config":{"tags":["urgent"],"priorities":["high"]}});
+        assert!(created.matches_rule("1", &rule, &Value::Null));
+        rule["event_config"]["subscription_id"] = json!("h");
+        assert!(!created.matches_rule("1", &rule, &Value::Null));
+        created.subscription_id = "h".into();
+        assert!(created.matches_rule("1", &rule, &Value::Null));
+        rule["event_config"]["repositories"] = json!(["repo"]);
+        assert!(!created.matches_rule("1", &rule, &Value::Null));
     }
     #[test]
     fn status_rules_follow_the_projects_processing_boundary() {

@@ -202,19 +202,13 @@ async fn video(
             .unwrap_or_else(|| "wegent_online".into());
         state
             .celery
-            .dispatch(
-                state
-                    .redis
-                    .as_ref()
-                    .context("Video polling requires Redis")?,
-                &wegent_celery::CeleryTask {
-                    task_name: super::POLL,
-                    queue: &queue,
-                    task_id: &task_id,
-                    kwargs,
-                    expires_at: None,
-                },
-            )
+            .dispatch(&wegent_celery::CeleryTask {
+                task_name: super::POLL,
+                queue: &queue,
+                task_id: &task_id,
+                kwargs,
+                expires_at: None,
+            })
             .await?;
     }
     Ok(())

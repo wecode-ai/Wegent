@@ -529,7 +529,7 @@ async def _application_lifespan(app: FastAPI):
         logger.info("Scheduled tasks are disabled; skipping device heartbeat monitor")
 
     # Initialize IM Channel Manager and start enabled channels
-    # This enables DingTalk, Feishu, WeChat bot integrations
+    # The Rust gateway starts DingTalk Stream independently.
     logger.info("Initializing IM Channel Manager...")
     from app.services.channels import get_channel_manager
 
