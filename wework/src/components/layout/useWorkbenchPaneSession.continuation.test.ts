@@ -781,6 +781,7 @@ function completedGuidanceTurn(guidance: Partial<WorkbenchMessage> = {}): Runtim
 }
 
 test('updates a guidance correction in place before transport and never appends a duplicate', async () => {
+  const correction = '    Revised guidance  \n'
   const { result } = await renderSession()
   act(() => reconcileRuntimeConversationSnapshot(address, [completedGuidanceTurn()]))
   const guidance = await waitFor(() => {
@@ -810,14 +811,14 @@ test('updates a guidance correction in place before transport and never appends 
 
   let sending!: Promise<boolean>
   act(() => {
-    sending = result.current.editLastUserMessage(guidance, 'Revised guidance')
+    sending = result.current.editLastUserMessage(guidance, correction)
   })
   await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce())
   expect(usersAtTransport).toHaveLength(1)
   expect(usersAtTransport[0]).toMatchObject({
     id: 'guidance-message',
     runtimeItemId: 'native-guidance-item',
-    content: 'Revised guidance',
+    content: correction,
   })
 
   const pendingGuidance = getRuntimeConversationMessages(address).filter(
@@ -826,14 +827,14 @@ test('updates a guidance correction in place before transport and never appends 
   expect(pendingGuidance).toHaveLength(1)
   expect(pendingGuidance[0]).toMatchObject({
     id: 'guidance-message',
-    content: 'Revised guidance',
+    content: correction,
     runtimeGuidance: true,
   })
-  expect(mocks.send.mock.calls[0][0].message).toContain('Revised guidance')
+  expect(mocks.send.mock.calls[0][0].message).toContain(correction)
   expect(mocks.send.mock.calls[0][0].clientUserMessageId).not.toBe('guidance-message')
   expect(mocks.send.mock.calls[0][0].guidanceCorrection).toEqual({
     clientGuidanceId: 'guidance-message',
-    content: 'Revised guidance',
+    content: correction,
   })
 
   await act(async () => {

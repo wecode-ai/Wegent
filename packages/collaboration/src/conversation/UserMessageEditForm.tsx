@@ -38,8 +38,7 @@ export function UserMessageEditForm({
   useFocusRequest(textareaRef)
 
   const submit = (value: string) => {
-    const content = value.trim()
-    if (!submitting && (allowEmpty || content)) void onSubmit?.(content)
+    if (!submitting && (allowEmpty || value.trim())) void onSubmit?.(value)
   }
 
   return (

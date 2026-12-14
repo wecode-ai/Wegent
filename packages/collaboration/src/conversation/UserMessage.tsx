@@ -311,7 +311,13 @@ export function UserMessage({
             editorServices={services.editor}
             transferServices={services.transfers}
             onOpenMentionPlugin={services.onOpenPlugin}
-            initialContent={displayContent}
+            initialContent={
+              displayContent
+                ? normalizeCodexUserMessageContent(
+                    projectRuntimeUserText(message.content, { preserveWhitespace: true }).content
+                  )
+                : ''
+            }
             correction={message.runtimeGuidance === true}
             allowEmpty={canEditEmptyGuidance}
             submitting={editSubmitting}
