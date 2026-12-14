@@ -115,6 +115,8 @@ In **Collaboration → New issue**, delegate an independent issue to an Agent or
 
 These choices apply to new tasks started from the current issue details and leave personal defaults unchanged. If the group leader changes before you send, check the new leader’s device and model and send again. Select again after closing the details or restoring a draft.
 
+If the Agent’s required model is missing from the device, select **Retry** in the delegation form or the new issue conversation to check the Agent’s settings and reload the relevant model list. If the model is still unavailable, check the model connection or contact the Agent’s maintainer.
+
 When you select a project workspace in a new conversation, the task runs on that workspace’s device and the model list updates to match. If the Agent requires a specific device, choose a workspace on that device. If an independent issue still has an earlier device selection, choose **Use the new fixed device** to continue.
 
 For a project, **Choose or add a device** changes project grants immediately. Grants remain in effect if you cancel the issue. Project permissions and fixed Agent policies are checked at execution.

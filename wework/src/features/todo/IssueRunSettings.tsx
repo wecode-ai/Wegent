@@ -71,7 +71,8 @@ function useIssueRun(
     version: 0,
     prompt: '',
     ...target.draft,
-    executionDeviceId: pending || error ? '' : (target.deviceId ?? ''),
+    // Keep the device catalog subscribed while rechecking a known policy.
+    executionDeviceId: (pending && !policy.data) || error ? '' : (target.deviceId ?? ''),
     ...(model && { model, modelOptions: undefined }),
   }
   return {
@@ -93,8 +94,44 @@ function useIssueRun(
   }
 }
 
+function useRunFeedback(
+  route: ReturnType<typeof useIssueRun>,
+  catalog: Pick<ConversationModelControls, 'loading' | 'unavailable' | 'error'> & {
+    retryCatalog(): void
+  },
+  reset: () => void
+) {
+  const { t } = useTranslation('common')
+  const missing = route.model && !catalog.loading && catalog.unavailable
+  const error = route.pending
+    ? null
+    : route.error || (missing ? t('independentIssues.fixedModelUnavailable') : catalog.error)
+  const retryCatalog = () => {
+    if (missing) void route.retry?.()
+    catalog.retryCatalog()
+  }
+  const retry = route.stale ? reset : route.error ? route.retry : retryCatalog
+  return {
+    error,
+    action:
+      error && retry ? (
+        <Button
+          data-testid={route.stale ? 'issue-run-reset' : 'issue-run-retry'}
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="self-start"
+          onClick={retry}
+        >
+          {route.stale ? t('independentIssues.useFixedDevice') : t('workbench.retry')}
+        </Button>
+      ) : null,
+  }
+}
+
 export interface IssueComposerControls {
   deviceId: string
+  composerHeader: ReactNode
   resolveDeviceId(): Promise<string | undefined>
   modelControls: ConversationModelControls
 }
@@ -110,54 +147,30 @@ export function IssueRunComposer({
 }) {
   const { services } = useWorkbench()
   const { t } = useTranslation('common')
-  const { settings, model, pending, error, retry, stale } = useIssueRun(
-    run.session,
-    run.resource,
-    run.draft,
-    undefined,
-    projectDevice
+  const route = useIssueRun(run.session, run.resource, run.draft, undefined, projectDevice)
+  const deviceId = route.pending ? '' : route.settings.executionDeviceId
+  const controls = useStandInConversationModel(
+    services,
+    route.settings,
+    Boolean(route.settings.executionDeviceId)
   )
-  const deviceId = settings.executionDeviceId
-  const controls = useStandInConversationModel(services, settings, Boolean(deviceId))
-  return (
-    <>
-      {error && <RunError error={error} retry={retry} reset={stale ? run.reset : undefined} />}
-      {children({
-        deviceId,
-        resolveDeviceId: async () => {
-          if (!deviceId) throw new Error(error || t('workbench.standalone_chat_device_unavailable'))
-          // A project launch already carries its exact workspace, including the device.
-          return projectDevice === undefined ? deviceId : undefined
-        },
-        modelControls: {
-          ...controls,
-          ...(model && { models: controls.selectedModel ? [controls.selectedModel] : [] }),
-          ...(error && { loading: false, unavailable: true, error }),
-          ...(pending && { loading: true }),
-        },
-      })}
-    </>
-  )
-}
-
-function RunError({ error, retry, reset }: { error: string; retry?(): void; reset?(): void }) {
-  const { t } = useTranslation('common')
-  return (
-    <div role="alert" className="w-full text-sm text-destructive">
-      {error}
-      {(reset || retry) && (
-        <Button
-          data-testid={reset ? 'issue-run-reset' : 'issue-run-retry'}
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={reset ?? retry}
-        >
-          {reset ? t('independentIssues.useFixedDevice') : t('workbench.retry')}
-        </Button>
-      )}
-    </div>
-  )
+  const { error, action } = useRunFeedback(route, controls, run.reset)
+  return children({
+    deviceId,
+    resolveDeviceId: async () => {
+      if (!deviceId) throw new Error(error || t('workbench.standalone_chat_device_unavailable'))
+      // A project launch already carries its exact workspace, including the device.
+      return projectDevice === undefined ? deviceId : undefined
+    },
+    composerHeader: action,
+    modelControls: {
+      ...controls,
+      error,
+      ...(route.model && { models: controls.selectedModel ? [controls.selectedModel] : [] }),
+      ...(route.error && { loading: false, unavailable: true }),
+      ...(route.pending && { loading: true }),
+    },
+  })
 }
 
 export function IssueRunSettings({
@@ -179,14 +192,14 @@ export function IssueRunSettings({
 }) {
   const { services } = useWorkbench()
   const { t } = useTranslation('common')
-  const { local, settings, devices, fixed, model, pending, deviceLocked, error, retry, stale } =
-    useIssueRun(session, resource, selectedIssueRun(draft, resource), fixedRouting)
+  const route = useIssueRun(session, resource, selectedIssueRun(draft, resource), fixedRouting)
+  const { local, settings, devices, fixed, model, pending, deviceLocked } = route
   const { executionDeviceId } = settings
   const models = useStandInModels(services, settings, Boolean(executionDeviceId))
+  const { error, action } = useRunFeedback(route, models, reset)
   return (
     <>
       {pending && <span role="status">{t('independentIssues.loading')}</span>}
-      {error && <RunError error={error} retry={retry} reset={stale ? reset : undefined} />}
       <div className="flex min-w-0 max-w-full items-center gap-1">
         <span className="shrink-0 text-text-secondary">{t('standIn.device')}</span>
         <StandInDeviceSelect
@@ -212,7 +225,7 @@ export function IssueRunSettings({
         <StandInModelPicker
           draft={settings}
           models={models}
-          disabled={busy || !executionDeviceId || Boolean(model)}
+          disabled={busy || pending || !executionDeviceId || Boolean(model)}
           buttonTestId="issue-run-model"
           menuClassName="z-critical"
           menuAlign="end"
@@ -220,9 +233,10 @@ export function IssueRunSettings({
           onChange={update => onChange({ resource, settings: update(settings) })}
         />
       </div>
-      {models.error && (
+      {error && (
         <div role="alert" className="w-full text-sm text-destructive">
-          {models.error}
+          {error}
+          {action}
         </div>
       )}
     </>

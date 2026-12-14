@@ -18,6 +18,7 @@ import { CollaborationTemplateContext } from '../templates/context'
 import { CollaborationTemplatePage } from '../templates/CollaborationTemplatePage'
 import { useDeviceCatalog } from './useDeviceCatalog'
 import { platformMessages } from './platformMessages'
+import { projectsLoading } from './platformNavigationCollections'
 import { CollaborationProjectsView } from './CollaborationProjectsView'
 import { InviteAgentToProject } from './InviteAgentToProject'
 import { PlatformAgentForm, type RootAgentForm } from './PlatformAgentForm'
@@ -516,7 +517,7 @@ function CollaborationPlatformAppContent({
             state.workspaces.some(workspace => workspace.location === 'local')
           )}
           navigationIncomplete={state.navigationIncomplete}
-          projectsLoading={state.projectsLoading}
+          projectsLoading={projectsLoading(state.projectLists)}
           onCreateProject={startProjectCreation}
           onOpenProject={openProject}
         />
@@ -935,6 +936,8 @@ function CollaborationPlatformAppContent({
           configuration={host.projectAgentConfiguration}
           agent={invitedAgent}
           projects={state.navigationProjects}
+          projectsStatus={state.projectLists[invitedAgent.location ?? 'cloud'] ?? 'ready'}
+          onRetry={() => commands.retryProjects(invitedAgent.location ?? 'cloud')}
           locale={locale}
           onClose={() => setInvitedAgent(null)}
           onInvited={project => {

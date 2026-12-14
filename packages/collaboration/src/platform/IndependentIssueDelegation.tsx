@@ -315,7 +315,10 @@ export function IndependentIssueDelegation({
   }
   const [more, setMore] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
-  const example = !draft.title.trim() && !invalid && !checking ? assignee?.example : undefined
+  const example =
+    !checking && !invalid && assignee?.example && assignee.example.length <= 255
+      ? assignee.example
+      : undefined
   const statuses = project?.board_config?.statuses
   const statusById = useMemo(
     () => new Map(statuses?.map(status => [status.id, status])),
@@ -385,18 +388,35 @@ export function IndependentIssueDelegation({
             </div>
           </header>
           {draftAction}
-          <Textarea
-            ref={input}
-            data-testid="independent-issue-title"
-            aria-label={messages.work}
-            placeholder={messages.prompt}
-            required
-            rows={4}
-            maxLength={255}
-            value={draft.title}
-            onChange={event => model.setField('title', event.target.value)}
-            className="block w-full min-h-32 resize-y rounded-xl px-4 py-4 text-base leading-relaxed shadow-sm md:min-h-[10rem] md:text-lg"
-          />
+          <div className="relative">
+            <Textarea
+              ref={input}
+              data-testid="independent-issue-title"
+              aria-label={messages.work}
+              placeholder={example ? messages.examplePrompt(example) : messages.prompt}
+              required
+              rows={4}
+              maxLength={255}
+              value={draft.title}
+              onChange={event => model.setField('title', event.target.value)}
+              className={`block w-full min-h-32 resize-y rounded-xl px-4 py-4 text-base leading-relaxed shadow-sm md:min-h-[10rem] md:text-lg${example ? ' pb-14 md:pb-12' : ''}`}
+            />
+            {example && !draft.title.trim() && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="absolute bottom-2 right-4 text-text-link hover:underline"
+                data-testid="independent-issue-use-example"
+                onClick={() => {
+                  model.setField('title', example)
+                  input.current?.focus()
+                }}
+              >
+                {messages.useExample}
+              </Button>
+            )}
+          </div>
           {personal && (
             <div className="mt-3 grid min-w-0 grid-cols-1 gap-4 [@container_(min-width:620px)]:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">
               <IssueParticipantPicker
@@ -417,20 +437,6 @@ export function IndependentIssueDelegation({
           )}
           <CollapsibleRoot open={more} onOpenChange={setMore}>
             <div className="my-2 flex min-w-0 flex-wrap items-center gap-2">
-              {example && example.length <= 255 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="independent-issue-use-example"
-                  onClick={() => {
-                    model.setField('title', example)
-                    input.current?.focus()
-                  }}
-                >
-                  {messages.useExample}
-                </Button>
-              )}
               {!personal && !checking && !invalid && (
                 <DelegationPicker context={context} label={messages.addPeople}>
                   <Plus aria-hidden="true" />

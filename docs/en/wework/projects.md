@@ -50,8 +50,8 @@ Groups collapse and expand independently. Only the project region scrolls. Perso
 ### Delegate an issue or invite an Agent to a project
 
 1. Open **Collaboration → Agents → Discover**. Choose a category or search by name, description, or maintainer. Select both device and model filters to find Agents with both settings fixed. Authorization and availability are checked at execution.
-2. For a single issue, select **Delegate** on a cloud Agent you own. Describe the outcome. The project, collaborators and due date are optional. You can choose a device and model for the new task on an independent issue. Start the task from issue details.
-3. For ongoing collaboration, select **Invite to project** and confirm the project and sharing scope. Authorized Agents join directly. Local Agents join local projects. Agents shared by a workspace are available only to projects in an authorized workspace.
+2. For a single issue, select **Delegate** on a cloud Agent you own. Describe the outcome. If **Use example** appears in the empty field, select it to insert the Agent’s first quick phrase and edit the text. The project, collaborators and due date are optional. You can choose a device and model for the new task on an independent issue. Start the task from issue details.
+3. For ongoing collaboration, select **Invite to project** and confirm the project and sharing scope. If the project list fails to load, select **Retry** in the dialog or choose a project that has already loaded. Authorized Agents join directly. Local Agents join local projects. Agents shared by a workspace are available only to projects in an authorized workspace.
 4. In **I maintain**, edit a cloud Agent’s description, category, instructions, skills, device, and model. Once shared, the Agent appears under **Shared with me** for members of that group. Personal accounts and credentials remain private.
 
 Open a project to switch between board, table, calendar, Gantt, and milestones. Open an issue for details. Project managers can manage members and Agents in **Settings**.

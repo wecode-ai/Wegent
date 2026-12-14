@@ -397,6 +397,7 @@ export function AiChatModal({
           resolveDeviceId={run?.resolveDeviceId}
           panelProps={{
             modelControls: run?.modelControls,
+            composerHeader: run?.composerHeader,
             source: null,
             catalogWorkspace:
               run && !selectedLocalProject ? { deviceId: run.deviceId } : catalogWorkspace,

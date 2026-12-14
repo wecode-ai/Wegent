@@ -170,6 +170,10 @@ function createStandInModelCatalog(
       loadNative()
       loadCloud(true)
     },
+    retry(missing?: CatalogSource) {
+      if (!snapshot.native.pending && (missing === 'native' || snapshot.native.error)) loadNative()
+      if (!snapshot.cloud.pending && (missing === 'cloud' || snapshot.cloud.error)) loadCloud(true)
+    },
     openPicker(revalidateCloud: boolean) {
       includeDefaultNative = true
       loadNative()
@@ -384,6 +388,11 @@ export function useStandInModels(
   }
   return {
     refresh,
+    retryCatalog: () => {
+      if (!active) return
+      const missing = identity && !selectedEntry
+      store.retry(missing ? (identity.source === 'cloud' ? 'cloud' : 'native') : undefined)
+    },
     cloudCatalog: {
       models: cloudValid ? cloudModels : undefined,
       loading: Boolean(

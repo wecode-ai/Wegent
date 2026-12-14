@@ -549,6 +549,8 @@ export interface WorkspaceProjectAgent extends CollaborationAgent {
 }
 
 export interface SharedWorkspaceProjectsApi {
+  /** Identifies local project reads even when the list is empty or unavailable. */
+  location?: "local" | "cloud";
   list(workspaceId?: string): Promise<CollaborationProject[]>;
   get(projectId: string): Promise<CollaborationProject>;
   create(input: WorkspaceProjectCreateInput): Promise<CollaborationProject>;

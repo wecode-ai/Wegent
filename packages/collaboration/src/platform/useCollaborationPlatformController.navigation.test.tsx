@@ -107,15 +107,28 @@ it('shows the market before navigation settles and keeps its cards on a failed r
     )
   vi.mocked(api.workspaces!.list).mockRejectedValue(new Error('offline'))
   await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
-  expect(currentState()).toMatchObject({ resources: cards, loading: false, error: null })
+  expect(currentState()).toMatchObject({
+    resources: cards,
+    loading: false,
+    error: null,
+    projectLists: { cloud: 'loading' },
+  })
   await act(async () => reject())
   expect(currentState()).toMatchObject({
     resources: cards,
+    projectLists: { cloud: 'error' },
     navigationIncomplete: true,
     error: null,
   })
+  vi.mocked(api.projects.list).mockResolvedValueOnce([])
   await act(async () => commands.reload())
-  expect(currentState()).toMatchObject({ resources: cards, loading: false, error: 'Failed' })
+  expect(currentState()).toMatchObject({
+    resources: cards,
+    loading: false,
+    error: 'Failed',
+    projectLists: { cloud: 'ready' },
+    navigationIncomplete: true,
+  })
 
   const local = { id: 'local', location: 'local' }
   const partial = { agents: [local], execution_environments: [], unavailableSource: 'cloud' }
@@ -131,6 +144,57 @@ it('shows the market before navigation settles and keeps its cards on a failed r
   list.mockResolvedValueOnce(cards)
   await act(async () => commands.reload())
   expect(currentState().resources).toEqual(cards)
+})
+
+it('retries only the failed project list while other navigation requests are pending', async () => {
+  const archived = {
+    ...project,
+    id: 'archived',
+    project_store: 'local' as const,
+    workspace_id: localWorkspace.id,
+  }
+  const local = apiFor({ ...localWorkspace, project_count: 1 }, [archived])
+  local.projects.location = 'local'
+  local.projects.archive = vi.fn().mockResolvedValue(undefined)
+  const cloud = apiFor(cloudWorkspace, [project])
+  const list = vi.fn().mockResolvedValue({ agents: [], execution_environments: [] })
+  local.resources = { list, devices: {} }
+  let finish!: () => void
+  vi.mocked(local.workspaces!.list).mockReturnValueOnce(
+    new Promise(resolve => {
+      finish = () => resolve([{ ...localWorkspace, project_count: 1 }])
+    })
+  )
+  vi.mocked(cloud.projects.list)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'))
+  await render([local, cloud], {
+    ...location,
+    rootView: 'agents',
+    projectId: null,
+    workspaceId: null,
+  })
+  expect(currentState()).toMatchObject({
+    projectLists: { local: 'ready', cloud: 'error' },
+    navigationIncomplete: true,
+  })
+
+  await act(async () => {
+    await Promise.all([commands.retryProjects('cloud'), commands.retryProjects('cloud')])
+    finish()
+  })
+  await act(async () => commands.archiveProject(archived))
+  expect(currentState().navigationProjects).toEqual([])
+  await act(async () => commands.retryProjects('cloud'))
+  expect(currentState().workspaces).toContainEqual(localWorkspace)
+  expect(currentState()).toMatchObject({
+    projectLists: { local: 'ready', cloud: 'ready' },
+    navigationIncomplete: false,
+    navigationProjects: [project],
+  })
+  expect(cloud.projects.list).toHaveBeenCalledTimes(3)
+  for (const request of [local.projects.list, local.workspaces!.list, cloud.workspaces!.list, list])
+    expect(request).toHaveBeenCalledTimes(1)
 })
 
 it('keeps a failed Agent directory visible when cold navigation completes later', async () => {

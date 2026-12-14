@@ -765,6 +765,7 @@ export function createLocalWorkspaceApi(
         },
     projects: {
       ...delivery.projects,
+      location: 'local',
       list: () => loadWorkspaceCatalog('navigation-projects', projects),
       get: async projectId => decorateProject(await delivery.projects.get(projectId)),
       create: async input => {

@@ -219,6 +219,7 @@
     "workspaceDeviceMismatch": "请选择智能体固定设备上的工作区。",
     "fixedDeviceChanged": "智能体的固定设备已变更。",
     "useFixedDevice": "使用新的固定设备",
+    "fixedModelUnavailable": "此设备无法使用智能体指定的模型。请检查模型连接或联系智能体维护者。",
     "fixedDeviceUnavailable": "智能体的固定设备不可用或已变更，请检查设备或智能体设置。",
     "create": "新建事项",
     "title": "事项标题",

@@ -14,13 +14,20 @@ import type {
 } from '../types'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { WorkspaceProjectIssuesSnapshot } from './workspaceOperations'
+export type ProjectListStatus = 'loading' | 'ready' | 'error'
+export type ProjectLists = Partial<Record<'local' | 'cloud', ProjectListStatus>>
+
+export function projectsLoading(lists: ProjectLists) {
+  return lists.local === 'loading' || lists.cloud === 'loading'
+}
+
 export interface CollaborationPlatformState {
   workspaces: CollaborationWorkspace[]
   workspace: CollaborationWorkspace | null
   workspaceNavigationContext: CollaborationWorkspaceNavigationContext | null
   navigationProjects: CollaborationProject[]
   navigationIncomplete: boolean
-  projectsLoading?: boolean
+  projectLists: ProjectLists
   projects: CollaborationProject[]
   projectIssues: Record<string, WorkspaceProjectIssuesSnapshot>
   myWork: WorkspaceMyWorkItem[]

@@ -4,13 +4,16 @@
 import { useMemo, useRef, useState } from 'react'
 import { SearchableSelect } from '../controls/SearchableSelect'
 import { requestFailureMessage } from '../controls/requestFailure'
-import type { CollaborationLocale } from '../i18n'
+import { createCollaborationTranslator, type CollaborationLocale } from '../i18n'
 import { Button } from '../markdown/Button'
 import { canAccessCollaborationProjectView } from '../permissions'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { createResourceAgentBindingInput } from '../project-agent-config/model'
 import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
 import type { CollaborationOwnedAgent, CollaborationProject } from '../types'
+import { personalIssueMessages } from './personalIssueMessages'
+import type { ProjectListStatus } from './platformNavigationCollections'
+import { PanelFeedback } from './usePanelData'
 
 const labels = {
   'zh-CN': {
@@ -48,6 +51,8 @@ export function InviteAgentToProject({
   agent,
   configuration,
   projects,
+  projectsStatus,
+  onRetry,
   locale,
   onClose,
   onInvited,
@@ -56,6 +61,8 @@ export function InviteAgentToProject({
   agent: CollaborationOwnedAgent
   configuration: ProjectAgentConfigurationHost
   projects: CollaborationProject[]
+  projectsStatus: ProjectListStatus
+  onRetry(): Promise<void>
   locale: CollaborationLocale
   onClose(): void
   onInvited(project: CollaborationProject): void
@@ -125,24 +132,36 @@ export function InviteAgentToProject({
     onClose,
     children: (
       <div className="space-y-4">
-        <SearchableSelect
-          modal
-          testId="agent-invite-project"
-          options={choices.options}
-          disabled={pending || !choices.options.length}
-          value={project?.id ?? null}
-          accessibleLabel={t.project}
-          searchPlaceholder={t.search}
-          emptyLabel={t.empty}
-          triggerContent={
-            project?.name ?? (!choices.options.length ? t.noProjects : local ? t.local : t.cloud)
-          }
-          className="w-full"
-          onChange={value => {
-            setError('')
-            setProjectId(value)
+        <PanelFeedback
+          testId="agent-invite-projects"
+          translate={createCollaborationTranslator(locale)}
+          errorMessage={personalIssueMessages[locale].issue_creation.projects_load_failed}
+          state={{
+            loading: projectsStatus === 'loading' && !choices.options.length,
+            error: projectsStatus === 'error' ? true : undefined,
+            refresh: onRetry,
           }}
         />
+        {(choices.options.length > 0 || projectsStatus === 'ready') && (
+          <SearchableSelect
+            modal
+            testId="agent-invite-project"
+            options={choices.options}
+            disabled={pending || !choices.options.length}
+            value={project?.id ?? null}
+            accessibleLabel={t.project}
+            searchPlaceholder={t.search}
+            emptyLabel={t.empty}
+            triggerContent={
+              project?.name ?? (!choices.options.length ? t.noProjects : local ? t.local : t.cloud)
+            }
+            className="w-full"
+            onChange={value => {
+              setError('')
+              setProjectId(value)
+            }}
+          />
+        )}
         {project &&
           !agent.shared &&
           !local &&

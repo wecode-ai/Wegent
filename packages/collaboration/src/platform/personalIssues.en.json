@@ -219,6 +219,7 @@
     "workspaceDeviceMismatch": "Select a workspace on the Agent’s fixed device.",
     "fixedDeviceChanged": "The Agent now requires a different device.",
     "useFixedDevice": "Use the new fixed device",
+    "fixedModelUnavailable": "The Agent’s required model is unavailable on this device. Check the model connection or contact the Agent’s maintainer.",
     "fixedDeviceUnavailable": "The Agent’s fixed device is unavailable or has changed. Check the device or Agent settings.",
     "create": "New issue",
     "title": "Title",

@@ -111,6 +111,39 @@ test.each(['claude_code', 'acp'] as const)(
   }
 )
 
+test('retrying a failed cloud read preserves the pending device model and its result', async () => {
+  const { services } = standInOverviewFixture().props
+  const model: RunnerModel = {
+    runtime: 'codex',
+    provider: 'openai',
+    model_id: 'configured',
+    local_model_id: 'configured',
+    label: 'Configured',
+    account_label: 'Example',
+    is_default: true,
+  }
+  let deliver!: () => void
+  const catalog = vi.fn(
+    () =>
+      new Promise<{ models: RunnerModel[] }>(resolve => {
+        deliver = () => resolve({ models: [model] })
+      })
+  )
+  services.standInApi!.catalog = catalog
+  services.modelApi.listModels = vi
+    .fn(async () => ({ data: [] }))
+    .mockRejectedValueOnce(new Error('offline'))
+  const draft = { enabled: true, prompt: '', version: 1, executionDeviceId: 'device', model }
+  const { result } = renderHook(() => useStandInModels(services, draft))
+  await waitFor(() => expect(result.current.errors.cloud).toBeTruthy())
+  act(() => result.current.retryCatalog())
+  await waitFor(() => expect(result.current.cloudCatalog.models).toEqual([]))
+  expect(catalog).toHaveBeenCalledOnce()
+  await act(async () => deliver())
+  expect(result.current.unavailable).toBe(false)
+  expect(result.current.selectedModel?.displayName).toBe('Configured')
+})
+
 function openPrimaryProfile(
   selfLearningEnabled?: boolean,
   cloudDefinitionRevision?: string,
