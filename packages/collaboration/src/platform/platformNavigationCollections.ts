@@ -36,6 +36,35 @@ export const emptyResources: CollaborationPlatformResources = {
   agents: [],
   execution_environments: [],
 }
+/** Keep each source's last successful response only while its market is open. */
+export function createAgentCatalog() {
+  const local = new Map<string, CollaborationOwnedAgent>()
+  const cloud = new Map<string, CollaborationOwnedAgent>()
+  const directory = (agent: CollaborationOwnedAgent) => (agent.location === 'local' ? local : cloud)
+  let snapshot: CollaborationPlatformResources | undefined
+  function publish(resources: CollaborationPlatformResources) {
+    snapshot = { ...resources, agents: [...local.values(), ...cloud.values()] }
+    return snapshot
+  }
+  return {
+    get snapshot() {
+      return snapshot
+    },
+    replace(resources: CollaborationPlatformResources) {
+      const unavailable = resources.unavailableSource
+      if (unavailable !== 'local') local.clear()
+      if (unavailable !== 'cloud') cloud.clear()
+      for (const agent of resources.agents) directory(agent).set(agent.id, agent)
+      if (unavailable) return publish(resources)
+      snapshot = resources
+      return snapshot
+    },
+    remove(agent: CollaborationOwnedAgent) {
+      if (snapshot && directory(agent).delete(agent.id)) publish(snapshot)
+    },
+  }
+}
+
 export function updateCurrentWorkspace(
   state: CollaborationPlatformState,
   update: (workspace: CollaborationWorkspace) => CollaborationWorkspace
@@ -66,7 +95,6 @@ export interface RootNavigationSnapshot {
   projects: CollaborationProject[]
   myWork: WorkspaceMyWorkItem[]
   collaborationGroups: CollaborationGroup[]
-  resources: CollaborationPlatformResources
 }
 export interface NavigationCollections {
   workspaces: CollaborationWorkspace[]
@@ -134,17 +162,6 @@ export function mergeRootNavigationSnapshots(
       snapshots.map(snapshot => snapshot.collaborationGroups),
       group => group.id
     ),
-    resources: {
-      unavailableSource: snapshots[0]?.resources.unavailableSource,
-      agents: mergeByKey(
-        snapshots.map(snapshot => snapshot.resources.agents),
-        agent => agent.id
-      ),
-      execution_environments: mergeByKey(
-        snapshots.map(snapshot => snapshot.resources.execution_environments),
-        environment => environment.id
-      ),
-    },
   }
 }
 export async function loadNavigationCollections(

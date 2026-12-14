@@ -1583,6 +1583,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     await click(byTestId('collaboration-primary-agents'))
     await click(byTestId(`collaboration-agents-delete-${agent.id}`))
     expect(byTestId('collaboration-delete-agent-dialog').textContent).toContain(agent.name)
+    vi.mocked(api.resources!.removeAgent!).mockResolvedValueOnce(undefined)
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [],
+      execution_environments: [],
+      unavailableSource: 'cloud',
+    })
     await click(byTestId('collaboration-delete-agent-confirm'))
 
     expect(api.resources?.removeAgent).toHaveBeenCalledWith(agent)
@@ -4495,6 +4501,12 @@ describe('CollaborationPlatformApp real component flow', () => {
   it('localizes the team leader column and never exposes unresolved participant ids', async () => {
     const unresolvedAgentId = 'LA-8e9651421d3c4d038f73339515c96f1a'
     const { api } = createApi()
+    let failDirectory!: () => void
+    vi.mocked(api.resources!.list).mockReturnValueOnce(
+      new Promise((_, reject) => {
+        failDirectory = () => reject(new Error('offline'))
+      })
+    )
     vi.mocked(api.workspaces!.listCollaborationGroups).mockResolvedValue([
       {
         ...collaborationGroup,
@@ -4531,6 +4543,23 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(leader?.textContent).toBe('智能体')
     expect(leader?.textContent).not.toContain(unresolvedAgentId)
     expect(leader?.querySelector('span')?.getAttribute('title')).toBe('智能体')
+
+    await act(async () => failDirectory())
+    expect(byTestId('collaboration-teams-settings-group-unresolved-agent')).toBeTruthy()
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [],
+      execution_environments: [],
+      unavailableSource: 'cloud',
+    })
+    await click(byTestId('collaboration-teams-agents-retry'))
+    expect(byTestId('collaboration-teams-settings-group-unresolved-agent')).toBeTruthy()
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [{ ...agent, id: unresolvedAgentId }],
+      execution_environments: [],
+    })
+    await click(byTestId('collaboration-teams-agents-retry'))
+    expect(container.querySelector('[data-testid="collaboration-teams-agents-error"]')).toBeNull()
+    expect(page.querySelector('.collaboration-resource-row-leader')?.textContent).toBe(agent.name)
   })
 
   it('lists project-owned teams with an explicit ownership column', async () => {

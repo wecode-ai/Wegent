@@ -49,6 +49,7 @@ export function usePanelData<T>(load: (() => Promise<T>) | undefined, enabled = 
 export function PanelFeedback({
   state,
   translate,
+  errorMessage,
   testId,
 }: {
   state: {
@@ -58,6 +59,7 @@ export function PanelFeedback({
     refresh(): Promise<void>
   }
   translate: CollaborationTranslate
+  errorMessage?: string
   testId: string
 }) {
   if (state.error !== undefined)
@@ -67,7 +69,9 @@ export function PanelFeedback({
         className="mb-4 flex items-center gap-3 text-sm text-destructive"
         data-testid={`${testId}-error`}
       >
-        <span>{translate('todo.load_collaboration_data_failed', '加载协作数据失败')}</span>
+        <span>
+          {errorMessage ?? translate('todo.load_collaboration_data_failed', '加载协作数据失败')}
+        </span>
         <ControlButton
           variant="unstyled"
           type="button"

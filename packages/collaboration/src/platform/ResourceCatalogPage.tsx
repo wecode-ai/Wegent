@@ -5,7 +5,8 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+import { PanelFeedback } from './usePanelData'
 import { AgentMarket } from './AgentMarket'
 import { marketPermissions } from './agentMarketModel'
 import { useWorkspaceMemberCatalog } from './useWorkspaceMemberCatalog'
@@ -64,6 +65,7 @@ export function ResourceCatalogPage({
   groups,
   environments,
   deviceCatalog,
+  teamAgents,
   translate,
   canCreateDevice,
   workspaces,
@@ -97,6 +99,7 @@ export function ResourceCatalogPage({
   groups: CollaborationGroup[]
   environments: CollaborationExecutionEnvironment[]
   deviceCatalog?: DeviceCatalogState
+  teamAgents?: ComponentProps<typeof PanelFeedback>['state']
   translate: CollaborationTranslate
   canCreateDevice: boolean
   workspaces: CollaborationWorkspace[]
@@ -556,6 +559,14 @@ export function ResourceCatalogPage({
         </label>
       </div>
 
+      {teamAgents && (
+        <PanelFeedback
+          state={teamAgents}
+          errorMessage={translate('todo.agent_picker_load_failed', '无法加载智能体')}
+          translate={translate}
+          testId="collaboration-teams-agents"
+        />
+      )}
       {deviceCatalog ? (
         <DeviceCatalogFeedback catalog={deviceCatalog} translate={translate} />
       ) : null}

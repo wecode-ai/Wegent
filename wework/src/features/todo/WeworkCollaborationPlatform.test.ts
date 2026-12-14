@@ -2752,6 +2752,21 @@ describe('Wework collaboration workspace API', () => {
     } as unknown as ProjectSpaceDetailServices
     const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)!
 
+    const combined = createWeworkPlatformApi(
+      {
+        workspaces: {},
+        resources: {
+          list: async () => ({ agents: [{ id: 'cloud' }], execution_environments: [] }),
+        },
+      } as unknown as SharedWorkspaceApi,
+      api
+    )
+    await expect(combined!.resources!.list({ market: true })).resolves.toMatchObject({
+      agents: [{ id: 'cloud' }],
+      unavailableSource: 'local',
+    })
+    expect(detailServices.localProjectChatAgentApi!.ensureDefault).not.toHaveBeenCalled()
+    diagnostic.mockClear()
     await expect(api.resources!.list()).resolves.toMatchObject({ agents: [] })
     expect(
       diagnostic.mock.calls.map(([prefix, record]) => [prefix, JSON.parse(String(record))])

@@ -116,6 +116,21 @@ it('shows the market before navigation settles and keeps its cards on a failed r
   })
   await act(async () => commands.reload())
   expect(currentState()).toMatchObject({ resources: cards, loading: false, error: 'Failed' })
+
+  const local = { id: 'local', location: 'local' }
+  const partial = { agents: [local], execution_environments: [], unavailableSource: 'cloud' }
+  list.mockResolvedValueOnce(partial)
+  await act(async () => commands.reload())
+  expect(currentState().resources).toEqual({ ...partial, agents: [local, ...cards.agents] })
+
+  const cloud = { id: 'replacement', location: 'cloud' }
+  list.mockResolvedValueOnce({ ...partial, agents: [cloud], unavailableSource: 'local' })
+  await act(async () => commands.reload())
+  expect(currentState().resources.agents).toEqual([local, cloud])
+
+  list.mockResolvedValueOnce(cards)
+  await act(async () => commands.reload())
+  expect(currentState().resources).toEqual(cards)
 })
 
 it('keeps a failed Agent directory visible when cold navigation completes later', async () => {

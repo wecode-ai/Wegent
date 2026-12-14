@@ -94,7 +94,7 @@ function CollaborationPlatformAppContent({
   const ownsPageRequests =
     isDevicePage || isStandInPage || isTemplatePage || isPersonalIssuesPage || isIssuePage
   const deviceCatalog = useDeviceCatalog(api, isDevicePage, refreshKey, host.currentUser)
-  const { state, commands } = useCollaborationPlatformController({
+  const { state, commands, teamAgents } = useCollaborationPlatformController({
     api,
     navigationApis,
     location: host.location,
@@ -547,7 +547,8 @@ function CollaborationPlatformAppContent({
           domain={collaborationDomain}
           cloudAccess={host.cloudAccess}
           kind={rootView}
-          agents={state.resources.agents}
+          agents={rootView === 'teams' ? (teamAgents.data?.agents ?? []) : state.resources.agents}
+          teamAgents={rootView === 'teams' ? teamAgents : undefined}
           unavailableSource={state.resources.unavailableSource}
           loadError={isMarketPage ? state.error : null}
           onRetry={commands.reload}
@@ -620,7 +621,7 @@ function CollaborationPlatformAppContent({
             }
             await api.resources.removeAgent(agent)
             if (!creation.isAccountCurrent()) return
-            await commands.reload()
+            await commands.refreshAfterAgentRemoval(agent)
           }}
           onDeleteTeam={async group => {
             if (group.owner_type === 'project') {

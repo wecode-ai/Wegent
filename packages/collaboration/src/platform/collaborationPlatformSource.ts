@@ -3,12 +3,18 @@
 
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import type { CollaborationGroup, CollaborationProject, CollaborationWorkspace } from '../types'
+import type {
+  CollaborationGroup,
+  CollaborationOwnedAgent,
+  CollaborationProject,
+  CollaborationWorkspace,
+} from '../types'
 import type { CollaborationPlatformLocation } from './types'
 import type { SetStateAction } from 'react'
 import { createCollaborationPlatformMutations } from './collaborationPlatformMutations'
 import {
   type CollaborationPlatformState,
+  createAgentCatalog,
   emptyResources,
   loadRootMyWork,
   type RootNavigationSnapshot,
@@ -87,7 +93,7 @@ export function createCollaborationPlatformSource(
   let observedKeys: readonly unknown[] | undefined
   let observedRefresh = initial.refreshKey
   let loadRevision = 0
-  let marketResources: CollaborationPlatformState['resources'] | undefined
+  let marketCatalog: ReturnType<typeof createAgentCatalog> | undefined
   const navigation: PlatformNavigationCache = {
     cache: { workspaces: [], projects: [] },
     status: 'unsettled',
@@ -130,7 +136,8 @@ export function createCollaborationPlatformSource(
         rootView === 'projects' ||
         rootView === 'devices' ||
         rootView.startsWith('issues-'))
-    if (!market) marketResources = undefined
+    if (!market) marketCatalog = undefined
+    const marketResources = marketCatalog?.snapshot
     if (market || cachedRoot) {
       setState(current => ({
         ...current,
@@ -151,9 +158,10 @@ export function createCollaborationPlatformSource(
       // current cards until this same account's next successful response.
       if (market) {
         void market.list({ market: true }).then(
-          resources => {
+          response => {
             if (!isCurrent()) return
-            marketResources = resources
+            marketCatalog ??= createAgentCatalog()
+            const resources = marketCatalog.replace(response)
             setState(current => ({ ...current, resources, loading: false }))
           },
           () => {
@@ -265,7 +273,6 @@ export function createCollaborationPlatformSource(
         projects: [],
         myWork: [],
         collaborationGroups: [],
-        resources: emptyResources,
       }))
       let successfulNavigationLoads = 0
       let pendingProjects = sources.length
@@ -305,7 +312,7 @@ export function createCollaborationPlatformSource(
           collaborationGroups: snapshot.collaborationGroups,
           executionEnvironments: [],
           projectsLoading: pendingProjects > 0,
-          ...(!market && { resources: snapshot.resources, loading: false, error: null }),
+          ...(!market && { resources: emptyResources, loading: false, error: null }),
         }))
       }
       const updateSnapshot = (index: number, update: Partial<RootNavigationSnapshot>) => {
@@ -333,16 +340,6 @@ export function createCollaborationPlatformSource(
             group => group.id
           ),
         })
-      }
-      // Navigation sources own independent storage, not resource identity.
-      if (api.resources && rootView === 'teams') {
-        void api.resources.list().then(
-          resources => updateSnapshot(0, { resources }),
-          () => {
-            if (isCurrent())
-              setState(current => ({ ...current, error: loadFailedMessage, loading: false }))
-          }
-        )
       }
       for (const [index, source] of sources.entries()) {
         if (rootView === 'inbox') {
@@ -721,7 +718,16 @@ export function createCollaborationPlatformSource(
     refreshPendingNavigation,
     reload: () => load(true),
   })
-  const commands = { reload: () => load(true), ...mutations, registerProject }
+  const commands = {
+    reload: () => load(true),
+    async refreshAfterAgentRemoval(agent: CollaborationOwnedAgent) {
+      if (!marketCatalog) return
+      marketCatalog.remove(agent)
+      await load()
+    },
+    ...mutations,
+    registerProject,
+  }
   return {
     getSnapshot: () => state,
     commands,
