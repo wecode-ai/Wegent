@@ -213,6 +213,63 @@ describe("native positions mixed with streamed turns", () => {
     expect(ids(changed)).toEqual(['latest', 'older'])
   })
 
+  it('indexes new assistant IDs without changing older snapshots on discard', () => {
+    const initial = hydrateRuntimeConversationTurns(
+      [],
+      [
+        { ...older, position: 5 },
+        { ...latest, position: 6, status: 'streaming', items: [{ ...latest.items[0] }] },
+      ],
+      []
+    )
+    let reads = 0
+    Object.defineProperty(initial[1].items[0], 'id', {
+      get() {
+        reads++
+        return 'latest-text'
+      },
+    })
+    const live = reduceRuntimeConversationTurns(initial, {
+      type: 'assistant_chunk',
+      subtaskId: 'latest',
+      reasoningChunk: 'plan',
+      blocks: [
+        {
+          type: 'tool',
+          id: 'command',
+          subtaskId: 'latest',
+          toolName: 'shell',
+          status: 'done',
+          createdAt: 1,
+        },
+      ],
+      itemId: 'output',
+      content: 'result',
+    })
+    // The two ID lookups may visit the old text once each. Indexing must not revisit it.
+    expect(reads).toBeLessThanOrEqual(2)
+    const removed = reduceRuntimeConversationTurns(live, {
+      type: 'assistant_items_discarded',
+      subtaskId: 'latest',
+      itemIds: ['command', 'output'],
+    })
+    const page = (turns: RuntimeConversationTurn[], id: string) => {
+      const canonical: RuntimeConversationTurn = {
+        id: 'canonical',
+        position: 1,
+        status: 'done',
+        items: [{ type: 'assistant_text', id, content: 'prior', createdAt: '' }],
+      }
+      return hydrateRuntimeConversationTurns(turns, [canonical], []).map(turn => turn.id)
+    }
+    for (const id of ['command', 'output']) {
+      expect(page(initial, id)).toEqual(['canonical', 'older', 'latest'])
+      expect(page(live, id)).toEqual(['canonical', 'older'])
+      expect(page(removed, id)).toEqual(['canonical', 'older', 'latest'])
+    }
+    expect(page(removed, 'runtime-reasoning:latest')).toEqual(['canonical', 'older'])
+  })
+
   const streamed = (id: string): RuntimeConversationTurn => ({
     id,
     status: "streaming",

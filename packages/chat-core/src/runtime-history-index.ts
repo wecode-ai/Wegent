@@ -22,14 +22,6 @@ function hasAssistantAlias(item: Item) {
   )
 }
 
-export function preservesBlockAlias(before: Item, after: Extract<Item, { type: 'block' }>) {
-  return (
-    before.type !== 'user_message' &&
-    before.id === after.id &&
-    hasAssistantAlias(before) === hasAssistantAlias(after)
-  )
-}
-
 function aliases(turn: Turn): Aliases {
   const cached = identities.get(turn)
   if (cached) return cached
@@ -57,19 +49,61 @@ export function runtimeConversationTurnAssistantItemIds(turn: Turn) {
   return aliases(turn).assistants
 }
 
-export function retainTurnAliases(before: Turn, after: Turn) {
+function retainTurnAliases(before: Turn, after: Turn) {
   const ids = identities.get(before)
   if (ids) identities.set(after, ids)
 }
 
-function sameIds(a: string[], b: string[]) {
-  return a.length === b.length && a.every((id, index) => id === b[index])
-}
+// An action may insert, reclassify and trim items in the same turn. Only the
+// final count difference belongs in the persistent index. Keep the ordered
+// alias arrays lazy until a full reconciliation actually needs them.
+export class TurnAliasChanges {
+  private deltas?: Map<string, number>
+  private userChanged = false
 
-function sameAliases(before: Turn, after: Turn) {
-  const a = aliases(before)
-  const b = aliases(after)
-  return a === b || (sameIds(a.users, b.users) && sameIds(a.assistants, b.assistants))
+  get unchanged() {
+    // A zero net count can still reorder IDs. Only share an untouched list.
+    return !this.userChanged && !this.deltas
+  }
+
+  private change(id: string, amount: number) {
+    const deltas = (this.deltas ??= new Map<string, number>())
+    const delta = (deltas.get(id) ?? 0) + amount
+    if (delta) deltas.set(id, delta)
+    else deltas.delete(id)
+  }
+
+  record(before: Item | undefined, after?: Item) {
+    if (before?.type === 'user_message' || after?.type === 'user_message') this.userChanged = true
+    const removed = before && hasAssistantAlias(before) ? before.id : undefined
+    const added = after && hasAssistantAlias(after) ? after.id : undefined
+    if (removed === added) return
+    if (removed !== undefined) this.change(removed, -1)
+    if (added !== undefined) this.change(added, 1)
+  }
+
+  private compare(before: string[], after: string[]) {
+    if (before === after) return
+    const length = Math.max(before.length, after.length)
+    for (let i = 0; i < length; i++) {
+      if (before[i] === after[i]) continue
+      if (i < before.length) this.change(before[i], -1)
+      if (i < after.length) this.change(after[i], 1)
+    }
+  }
+
+  static between(before: Turn, after: Turn, edits?: TurnAliasChanges) {
+    // User aliases are deduplicated across the client ID and user messages.
+    // Only whole snapshots and user edits need to compare the materialized IDs.
+    if (edits && !edits.userChanged && before.clientUserMessageId === after.clientUserMessageId)
+      return edits.deltas
+    const a = aliases(before)
+    const b = aliases(after)
+    const changes = new TurnAliasChanges()
+    changes.compare(a.users, b.users)
+    changes.compare(a.assistants, b.assistants)
+    return changes.deltas
+  }
 }
 
 // Build the base once during full hydration. Changed counts live in a
@@ -98,11 +132,15 @@ class Counts {
     else this.changes.set(id, count)
   }
 
-  update(turn: Turn, delta: number) {
+  addTurn(turn: Turn) {
     const ids = aliases(turn)
-    if (turn.id) this.change(turn.id, delta)
-    for (const id of ids.users) this.change(id, delta)
-    for (const id of ids.assistants) this.change(id, delta)
+    if (turn.id) this.change(turn.id, 1)
+    for (const id of ids.users) this.change(id, 1)
+    for (const id of ids.assistants) this.change(id, 1)
+  }
+
+  apply(deltas: ReadonlyMap<string, number>) {
+    for (const [id, delta] of deltas) this.change(id, delta)
   }
 }
 
@@ -121,7 +159,7 @@ function extendTail(turns: Turn[], suffix?: Counts) {
     const turn = turns[index]
     if (!positioned(turn) || turn.position <= previous || ids.count(turn.id)) return
     previous = turn.position
-    ids.update(turn, 1)
+    ids.addTurn(turn)
   }
   return ids
 }
@@ -136,10 +174,10 @@ function refreshTail(before: Turn[], after: Turn[]) {
     const turn = after[index]
     if (old === turn) return false
     if (turn.id !== old.id || turn.position !== old.position) return true
-    if (index && !sameAliases(old, turn)) {
+    const deltas = index ? TurnAliasChanges.between(old, turn) : undefined
+    if (deltas?.size) {
       if (next === ids) next = ids.fork()
-      next.update(old, -1)
-      next.update(turn, 1)
+      next.apply(deltas)
     }
     return false
   })
@@ -176,18 +214,27 @@ export function retainHistoryForPrepend(next: Turn[], prefix: Turn[], suffix: Co
   if (ids) tails.set(next, ids)
 }
 
-export function retainHistoryForReplacement(before: Turn[], after: Turn[], index: number) {
-  const ids = tails.get(before)
-  if (!ids) return
+export function retainHistoryForReplacement(
+  before: Turn[],
+  after: Turn[],
+  index: number,
+  edits?: TurnAliasChanges
+) {
   const old = before[index]
   const turn = after[index]
-  if (turn.position !== old.position || turn.id !== old.id) return
-  if (!index || sameAliases(old, turn)) {
+  // The first turn and unpositioned histories still cache aliases for hydration.
+  const unchanged =
+    old.clientUserMessageId === turn.clientUserMessageId &&
+    (old.items === turn.items || edits?.unchanged)
+  if (unchanged) retainTurnAliases(old, turn)
+  const ids = tails.get(before)
+  if (!ids || turn.position !== old.position || turn.id !== old.id) return
+  const deltas = index && !unchanged ? TurnAliasChanges.between(old, turn, edits) : undefined
+  if (!deltas?.size) {
     tails.set(after, ids)
     return
   }
   const next = ids.fork()
-  next.update(old, -1)
-  next.update(turn, 1)
+  next.apply(deltas)
   tails.set(after, next)
 }
