@@ -8,10 +8,8 @@
 //! request-scoped SQLAlchemy session: `get_transcript(..., for_update=True)`
 //! takes the row lock, the dirty flush updates the row, and `db.commit()` ends
 //! the transaction, while a `WeworkTranscriptError` leaves the session to
-//! `db.rollback()`. `brz-mysql` only accepts `FOR UPDATE` through
-//! `Mysql::with_transaction` (`read-query-check` rejects a pool-level locking
-//! read before it reaches MySQL), so the locking read and its write must stay
-//! on one transaction connection.
+//! `db.rollback()`. The locking read and its write stay on one transaction
+//! connection. In a Replay build, `brz-mysql` rejects a pool-level locking read.
 //!
 //! `Mysql::with_transaction` commits on `Ok` and rolls back on `Err`, so a lease
 //! rejection is carried out of the closure through

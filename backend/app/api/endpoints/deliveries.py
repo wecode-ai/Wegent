@@ -119,6 +119,7 @@ from app.services.project_change_request_bindings import (
 from app.services.project_incoming_hooks import project_incoming_hook_service
 
 router = APIRouter()
+reference_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -317,7 +318,8 @@ def unbind_runtime_task_cloud_context(
     loop_item_service.unbind_cloud_context(db, values, account.user.id)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemListResponse,
 )
@@ -340,7 +342,8 @@ def list_loop_items(
     return LoopItemListResponse(items=items)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/loop-item-pages')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/loop-item-pages",
     response_model=LoopItemPageResponse,
 )
@@ -378,7 +381,8 @@ def list_loop_item_page(
     )
 
 
-@router.post(
+# @router.post('/cloud-projects/{project_id}/loop-items')  # Public route handled by Rust.
+@reference_router.post(
     "/cloud-projects/{project_id}/loop-items",
     response_model=LoopItemResponse,
     status_code=status.HTTP_201_CREATED,
@@ -857,7 +861,8 @@ def archive_loop_item(
         background_tasks.add_task(emit_issue_assignments_changed, item.assignee_user_id)
 
 
-@router.get(
+# @router.get('/cloud-projects/{project_id}/archived-loop-items')  # Public route handled by Rust.
+@reference_router.get(
     "/cloud-projects/{project_id}/archived-loop-items",
     response_model=ArchivedLoopItemPageResponse,
 )

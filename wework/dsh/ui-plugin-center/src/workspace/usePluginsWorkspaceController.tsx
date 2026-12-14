@@ -556,7 +556,11 @@ export function usePluginsWorkspaceController({
   const healthMarketplace = selectedPluginSummary
     ? findOwnedMarketplacePlugin(selectedPluginSummary)
     : selectedMarketplacePlugin
-  const { source: connectorHealth, snapshot: connectorHealthSnapshot } = usePluginConnectorHealth({
+  const {
+    source: connectorHealth,
+    snapshot: connectorHealthSnapshot,
+    retry: retryConnectorHealth,
+  } = usePluginConnectorHealth({
     scope: [
       marketplaceCacheKeyValue,
       currentDeviceId,
@@ -879,6 +883,7 @@ export function usePluginsWorkspaceController({
     openPackablePublish,
     t,
     pluginDetailActionError,
+    retryConnectorHealth,
     withdrawingPublicationId,
     openPublishedEnterprisePlugin,
     openPublicationProgress,

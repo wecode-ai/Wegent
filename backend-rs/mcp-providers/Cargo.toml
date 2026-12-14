@@ -23,7 +23,6 @@ wegent-backend-persistence = { workspace = true }
 wegent-crypto = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-identity = { workspace = true }
-wegent-network-policy = { workspace = true }
 wegent-python-compat = { workspace = true }
 
 [dev-dependencies]

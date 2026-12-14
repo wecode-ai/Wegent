@@ -159,6 +159,37 @@ fn prepared_payload_keeps_override_and_unready_release_semantics() {
         actual, expected,
         "A ready release without an override keeps stored package metadata"
     );
+
+    // A release override renders the scanned components with the manifest as
+    // the accountAuth source of truth (source `_plugin_payload`).
+    release.manifest_json = brz_mysql::Json(brz_json::OpaqueJson::from_serializable(json!({
+        "connectors": [
+            {"slug": "kept", "accountAuth": {"protocolVersion": 1, "credentialType": "bearer",
+                                             "adapter": "scripts/account-auth.py"}},
+            {"slug": "dropped"}
+        ]
+    })));
+    release.scan_report_json = brz_mysql::Json(brz_json::OpaqueJson::from_serializable(json!({
+        "components": {"connectors": [
+            {"slug": "kept"},
+            {"slug": "dropped", "accountAuth": {"adapter": "scanned.py"}}
+        ]}
+    })));
+    let actual = plugin_payload::prepare(&installed, &document, Some(77), true)
+        .render(Some(&release))
+        .unwrap();
+    assert_eq!(
+        actual["components"]["connectors"][0]["accountAuth"],
+        json!({"protocolVersion": 1, "credentialType": "bearer",
+               "adapter": "scripts/account-auth.py"}),
+        "the manifest declares the connector auth"
+    );
+    assert!(
+        actual["components"]["connectors"][1]
+            .get("accountAuth")
+            .is_none(),
+        "a manifest without the declaration must not keep the scanned one"
+    );
 }
 
 #[tokio::test]

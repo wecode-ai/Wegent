@@ -88,7 +88,7 @@ impl AttachmentResponse {
 
 /// pydantic naive-datetime serialization: `YYYY-MM-DDTHH:MM:SS` plus
 /// fractional seconds when nonzero.
-fn datetime_value(value: Option<NaiveDateTime>) -> Option<String> {
+pub(crate) fn datetime_value(value: Option<NaiveDateTime>) -> Option<String> {
     value.map(|value| {
         let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
         if value.and_utc().timestamp_subsec_nanos() == 0 {

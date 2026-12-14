@@ -57,19 +57,22 @@ pub fn metadata_security_level(metadata: &ItemMetadata) -> Option<&'static str> 
     }
 }
 
-/// The execution overlay: the newest run's fields plus the approval view and
-/// the AI-state projection when a run exists.
+/// The newest run's fields and the presented AI state, which can come from
+/// cached item metadata when no execution exists.
 pub(super) async fn execution_overlay(
-    state: &LoopItemReads<'_>,
     repository: &LoopItemRepository<'_, brz_mysql::MysqlService>,
     item: &TaskItemFullRow,
     user_id: i32,
     assignee_agent: Option<&ChatAgentRow>,
+    context: Option<&SharedContext>,
     execution: Option<&ExecutionFullRow>,
     cached_ai_state: Option<Value>,
 ) -> Result<ExecutionOverlay, HttpError> {
     let Some(execution) = execution else {
-        return Ok(ExecutionOverlay::default());
+        return Ok(ExecutionOverlay {
+            ai_state: cached_ai_state,
+            ..ExecutionOverlay::default()
+        });
     };
     // `_can_approve_run`: `db.get(ProjectChatAgent, item.assignee_agent_id)`
     // is an identity-map hit for the already-loaded assignee agent row.
@@ -77,9 +80,9 @@ pub(super) async fn execution_overlay(
         && nonempty(item.assignee_agent_id.as_deref()).is_some()
         && assignee_agent.and_then(|agent| agent.created_by_user_id) == Some(user_id);
     let ai_state = execution_ai_state(
-        state,
         repository,
         assignee_agent,
+        context,
         execution,
         cached_ai_state,
     )
@@ -273,9 +276,9 @@ pub(super) fn parse_ai_state_datetime(value: &str) -> Option<NaiveDateTime> {
 /// `execution_ai_state`: project the authoritative execution attempt onto the
 /// task AI metadata. Returns `None` for a run awaiting approval.
 pub(super) async fn execution_ai_state(
-    _state: &LoopItemReads<'_>,
-    repository: &LoopItemRepository<'_, brz_mysql::MysqlService>,
+    repository: &LoopItemRepository<'_, impl brz_mysql::Mysql>,
     assignee_agent: Option<&ChatAgentRow>,
+    context: Option<&SharedContext>,
     execution: &ExecutionFullRow,
     existing: Option<Value>,
 ) -> Result<Option<Value>, HttpError> {
@@ -286,26 +289,27 @@ pub(super) async fn execution_ai_state(
         Some(Value::Object(map)) => map,
         _ => Map::new(),
     };
-    // `db.get(ProjectChatAgent, execution.agent_id)`: an identity-map hit for
-    // the assignee agent when the ids agree, else one extra SQL read.
-    let agent: Option<ChatAgentRow> = match nonempty(execution.agent_id.as_deref()) {
-        Some(agent_id) if assignee_agent.is_some_and(|agent| agent.matches_id(&agent_id)) => {
+    // The page context loads both assignee and execution resources before projection.
+    let agent = match (nonempty(execution.agent_id.as_deref()), context) {
+        (Some(agent_id), Some(context)) => context.agent(&agent_id).cloned(),
+        (Some(agent_id), None)
+            if assignee_agent.is_some_and(|agent| agent.matches_id(&agent_id)) =>
+        {
             assignee_agent.cloned()
         }
-        Some(agent_id) => repository
+        (Some(agent_id), None) => repository
             .chat_agent(&agent_id)
             .await
             .map_err(HttpError::internal)?,
-        None => None,
+        (None, _) => None,
     };
-    // `db.get(Kind, execution.team_id) if execution.team_id else None`: an
-    // unset team id is stored as 0, which is falsy, so no lookup runs.
-    let team_name = match execution.team_id.filter(|team_id| *team_id != 0) {
-        Some(team_id) => repository
+    let team_name = match (execution.team_id.filter(|team_id| *team_id != 0), context) {
+        (Some(team_id), Some(context)) => context.team(team_id).cloned(),
+        (Some(team_id), None) => repository
             .kind_name(team_id)
             .await
             .map_err(HttpError::internal)?,
-        None => None,
+        (None, _) => None,
     };
     // `execution.executor_type`: a `wegent_team` run names its team; every
     // other run names the agent (`agent.title or agent.name`).
@@ -330,13 +334,16 @@ pub(super) async fn execution_ai_state(
         json!(execution.team_id.filter(|team_id| *team_id != 0)),
     );
     state.insert("agent_name".to_string(), json!(agent_name));
+    // `"runtime_device_id": execution.runtime_device_id or None` and the same
+    // for `runtime_task_id` (`app/services/loop_item_executions/service.py:370-371`):
+    // an empty stored string renders as JSON null, not "".
     state.insert(
         "runtime_device_id".to_string(),
-        json!(execution.runtime_device_id),
+        json!(nonempty(execution.runtime_device_id.as_deref())),
     );
     state.insert(
         "runtime_task_id".to_string(),
-        json!(execution.runtime_task_id),
+        json!(nonempty(execution.runtime_task_id.as_deref())),
     );
     // `iso(value)` wraps every datetime in `_optional_datetime`, whose
     // `loop_datetime_value_is_unset` treats NULL and both MySQL unset

@@ -217,9 +217,9 @@ mod tests {
         let fixture = MysqlRows::start_results(move |sql| {
             if sql.contains("FROM api_keys") {
                 let row: Row = vec![
-                    ("user_id", SqlValue::I32(3128)),
-                    ("key_type", SqlValue::Text("personal".into())),
-                    ("expires_at", SqlValue::Null),
+                    ("api_keys_id", SqlValue::I32(7)),
+                    ("api_keys_user_id", SqlValue::I32(3128)),
+                    ("api_keys_expires_at", SqlValue::Null),
                 ];
                 let rows = if accept_in_db.load(Ordering::Acquire) {
                     vec![row.clone()]
@@ -250,6 +250,7 @@ mod tests {
 
         let auth = config();
         let state = Arc::new(ConnectorState {
+            redis: None,
             tasks_table: "tasks",
             mysql: fixture.mysql.clone(),
             auth: auth.clone(),
@@ -259,6 +260,7 @@ mod tests {
             jwt_algorithm: auth.algorithm.clone(),
             auth,
             mysql: fixture.mysql.clone(),
+            admin_password_setup_required_at_startup: None,
             internal_chat: crate::config::InternalChatConfig {
                 internal_service_token: None,
                 max_extracted_text_length: 0,

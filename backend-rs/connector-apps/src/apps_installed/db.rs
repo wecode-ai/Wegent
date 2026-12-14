@@ -9,9 +9,12 @@
 //! `app/services/connector_apps.py`, and `app/core/security.py` of the source
 //! service. The column lists and alias naming follow the source ORM so the
 //! statements sent to MySQL match the source query shapes.
+use std::collections::HashSet;
+
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 use wegent_backend_persistence::task_routing::ByTaskId;
+use wegent_identity::sql_support::quote_sql_literal;
 
 /// One `users` row as selected by source authentication
 /// (`app/core/security.py::get_current_user`).
@@ -64,25 +67,40 @@ pub struct KindRow {
     pub kinds_updated_at: NaiveDateTime,
 }
 
+pub(crate) const KIND_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+     kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+     kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+     kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+     kinds.updated_at AS kinds_updated_at";
+
 /// Load one user by username, mirroring `get_current_user`'s `first()` lookup.
 pub async fn find_user_by_name<M>(mysql: &M, user_name: &str) -> MysqlResult<Option<UserRow>>
 where
     M: Mysql,
 {
-    mysql
-        .fetch_optional(
-            "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-             users.password_hash AS users_password_hash, users.email AS users_email, \
-             users.git_info AS users_git_info, users.is_active AS users_is_active, \
-             users.`role` AS users_role, users.auth_source AS users_auth_source, \
-             users.preferences AS users_preferences, users.created_at AS users_created_at, \
-             users.updated_at AS users_updated_at \
-             FROM users \
-             WHERE users.user_name = ? \
-             LIMIT 1",
-            (user_name,),
-        )
-        .await
+    let (statement, args) = user_by_name_query(user_name);
+    mysql.fetch_optional(statement, args).await
+}
+
+pub(crate) fn user_by_name_query(user_name: &str) -> (String, Vec<&str>) {
+    // Match Source's text query for ordinary names. Keep binding for names
+    // that need escaping so the connection's SQL mode cannot change it.
+    if user_name
+        .bytes()
+        .any(|byte| matches!(byte, b'\'' | b'\\') || byte.is_ascii_control())
+    {
+        return (
+            format!("SELECT {USER_COLUMNS} FROM users WHERE users.user_name = ? LIMIT 1"),
+            vec![user_name],
+        );
+    }
+    (
+        format!(
+            "SELECT {USER_COLUMNS} FROM users WHERE users.user_name = {} LIMIT 1",
+            quote_sql_literal(user_name)
+        ),
+        Vec::new(),
+    )
 }
 
 /// Read a dynamic grant only while its binding belongs to the current app epoch.
@@ -117,36 +135,6 @@ pub(crate) async fn find_bound_app_connection<M: Mysql>(
                      = BINARY JSON_UNQUOTE(JSON_EXTRACT(app.json, '$.spec.mcpUrl')) \
                  AND {REGISTRATION_OWNER}) LIMIT 1"),
             (slug, user_id, app_id, resource),
-        )
-        .await
-}
-
-/// Active grants for one user, fetched together for execution availability.
-pub(crate) async fn list_connector_connections<M: Mysql>(
-    mysql: &M,
-    user_id: i64,
-    slugs: Vec<&str>,
-) -> MysqlResult<Vec<KindRow>> {
-    if slugs.is_empty() {
-        return Ok(Vec::new());
-    }
-    let placeholders = vec!["?"; slugs.len()].join(",");
-    let user_id = user_id.to_string();
-    let args: Vec<_> = std::iter::once(user_id.as_str()).chain(slugs).collect();
-    mysql
-        .fetch_all(
-            format!(
-                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-             kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-             kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-             kinds.updated_at AS kinds_updated_at \
-             FROM kinds \
-             WHERE kinds.user_id = CAST(? AS SIGNED) AND kinds.kind = 'ConnectorConnection' \
-             AND kinds.namespace = 'system' AND kinds.is_active = 1 \
-             AND kinds.name IN ({placeholders}) ORDER BY kinds.id"
-            ),
-            args,
         )
         .await
 }
@@ -217,6 +205,11 @@ pub(crate) async fn find_oauth_registration<M: Mysql>(
 /// dependency's
 /// `db.query(User).filter(User.id == user_id, User.user_name == claims["sub"])`
 /// lookup.
+///
+/// The source session renders both values inline, so the statement arrives as
+/// COM_QUERY with literals (`users.id = 5000`). Keep that protocol shape by
+/// inlining the values instead of passing bound arguments, which would force a
+/// prepared statement.
 pub async fn find_user_by_id_and_name<M>(
     mysql: &M,
     user_id: i64,
@@ -227,16 +220,19 @@ where
 {
     mysql
         .fetch_optional(
-            "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-             users.password_hash AS users_password_hash, users.email AS users_email, \
-             users.git_info AS users_git_info, users.is_active AS users_is_active, \
-             users.`role` AS users_role, users.auth_source AS users_auth_source, \
-             users.preferences AS users_preferences, users.created_at AS users_created_at, \
-             users.updated_at AS users_updated_at \
-             FROM users \
-             WHERE users.id = ? AND users.user_name = ? \
-             LIMIT 1",
-            (user_id, user_name),
+            &format!(
+                "SELECT users.id AS users_id, users.user_name AS users_user_name, \
+                 users.password_hash AS users_password_hash, users.email AS users_email, \
+                 users.git_info AS users_git_info, users.is_active AS users_is_active, \
+                 users.`role` AS users_role, users.auth_source AS users_auth_source, \
+                 users.preferences AS users_preferences, users.created_at AS users_created_at, \
+                 users.updated_at AS users_updated_at \
+                 FROM users \
+                 WHERE users.id = {user_id} AND users.user_name = {} \
+                 LIMIT 1",
+                quote_sql_literal(user_name)
+            ),
+            (),
         )
         .await
 }
@@ -249,13 +245,13 @@ where
 {
     mysql
         .fetch_optional(
-            format!("SELECT {USER_COLUMNS} FROM users WHERE users.id = ? LIMIT 1"),
+            format!("SELECT {USER_COLUMNS} FROM users WHERE users.id = ?"),
             (user_id,),
         )
         .await
 }
 
-const USER_COLUMNS: &str = "users.id AS users_id, users.user_name AS users_user_name, \
+pub(crate) const USER_COLUMNS: &str = "users.id AS users_id, users.user_name AS users_user_name, \
              users.password_hash AS users_password_hash, users.email AS users_email, \
              users.git_info AS users_git_info, users.is_active AS users_is_active, \
              users.`role` AS users_role, users.auth_source AS users_auth_source, \
@@ -349,6 +345,35 @@ pub(crate) async fn load_connector_app<M: Mysql>(
         .await
 }
 
+/// Load one active `ConnectorApp` kinds row by its catalog slug, mirroring
+/// `ConnectorAppService._find_row_by_slug` (`kind/namespace/name/user_id`).
+///
+/// The source session renders the slug inline, so the statement arrives as
+/// COM_QUERY with `kinds.name = '<slug>'`. Keep that protocol shape by inlining
+/// the value instead of passing a bound argument.
+pub async fn find_connector_app_by_slug<M>(mysql: &M, slug: &str) -> MysqlResult<Option<KindRow>>
+where
+    M: Mysql,
+{
+    mysql
+        .fetch_optional(
+            &format!(
+                "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+                 kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
+                 kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
+                 kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
+                 kinds.updated_at AS kinds_updated_at \
+                 FROM kinds \
+                 WHERE kinds.kind = 'ConnectorApp' AND kinds.namespace = 'system' \
+                 AND kinds.name = {} AND kinds.user_id = 0 AND kinds.is_active = 1 \
+                 LIMIT 1",
+                quote_sql_literal(slug)
+            ),
+            (),
+        )
+        .await
+}
+
 pub(crate) async fn connector_apps_at_endpoint(
     mysql: &impl Mysql,
     endpoint: &str,
@@ -375,9 +400,45 @@ pub(crate) async fn connector_apps_at_endpoint(
         .await
 }
 
+/// Load active grants for the requested catalog apps in one text query.
+pub(crate) async fn list_connector_connections<'a, M, I>(
+    mysql: &M,
+    user_id: i64,
+    slugs: I,
+) -> MysqlResult<Vec<KindRow>>
+where
+    M: Mysql,
+    I: IntoIterator<Item = &'a str> + Send,
+{
+    let mut seen = HashSet::new();
+    let names = slugs
+        .into_iter()
+        .filter(|slug| seen.insert(*slug))
+        .map(quote_sql_literal)
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    mysql
+        .fetch_all(
+            format!(
+                "SELECT {KIND_COLUMNS} FROM kinds \
+                 WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
+                 AND kinds.user_id = {user_id} AND kinds.name IN ({}) AND kinds.is_active = 1",
+                names.join(", ")
+            ),
+            (),
+        )
+        .await
+}
+
 /// Load one user's stored connector authorization, mirroring
 /// `ConnectorConnectionService.get`'s
 /// `Kind.kind/namespace/name/user_id/is_active` lookup.
+///
+/// The source session binds no parameters: SQLAlchemy renders the slug and
+/// user id inline, so the statement arrives as COM_QUERY. Keep it that way by
+/// inlining the request values instead of passing bound arguments.
 pub async fn find_connector_connection<M>(
     mysql: &M,
     slug: &str,
@@ -388,16 +449,57 @@ where
 {
     mysql
         .fetch_optional(
-            "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
-             kinds.kind AS kinds_kind, kinds.name AS kinds_name, \
-             kinds.namespace AS kinds_namespace, kinds.json AS kinds_json, \
-             kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
-             kinds.updated_at AS kinds_updated_at \
-             FROM kinds \
-             WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
-             AND kinds.name = ? AND kinds.user_id = ? AND kinds.is_active = 1 \
-             LIMIT 1",
-            (slug, user_id),
+            &format!(
+                "SELECT {KIND_COLUMNS} \
+                 FROM kinds \
+                 WHERE kinds.kind = 'ConnectorConnection' AND kinds.namespace = 'system' \
+                 AND kinds.name = {} AND kinds.user_id = {} AND kinds.is_active = 1 \
+                 LIMIT 1",
+                quote_sql_literal(slug),
+                user_id
+            ),
+            (),
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sql_test_support::KindQueryCapture;
+
+    /// The connector-runtime auth and catalog lookups render their request
+    /// values inline, so every statement keeps the source's COM_QUERY text
+    /// protocol instead of a prepared statement with bound arguments. The
+    /// recorded exchange shows `users.id = 5000` / `kinds.name = 'wegent-sites'`
+    /// as literals with no parameters.
+    #[tokio::test]
+    async fn connector_lookups_keep_the_text_protocol() {
+        let mysql = KindQueryCapture::default();
+        find_user_by_id_and_name(&mysql, 5000, "linhan6")
+            .await
+            .unwrap();
+        find_connector_app_by_slug(&mysql, "wegent-sites")
+            .await
+            .unwrap();
+        find_user_by_name(&mysql, "fixture-user").await.unwrap();
+        find_user_by_name(&mysql, "o'neil").await.unwrap();
+
+        let queries = mysql.queries();
+        assert_eq!(queries.len(), 4);
+
+        assert_eq!(queries[0].args, 0);
+        assert!(queries[0].sql.contains("users.id = 5000"));
+        assert!(queries[0].sql.contains("users.user_name = 'linhan6'"));
+
+        assert_eq!(queries[1].args, 0);
+        assert!(queries[1].sql.contains("kinds.name = 'wegent-sites'"));
+        assert!(queries[1].sql.contains("kinds.user_id = 0"));
+
+        assert_eq!(queries[2].args, 0);
+        assert!(queries[2].sql.contains("users.user_name = 'fixture-user'"));
+
+        assert_eq!(queries[3].args, 1);
+        assert!(queries[3].sql.contains("users.user_name = ?"));
+    }
 }

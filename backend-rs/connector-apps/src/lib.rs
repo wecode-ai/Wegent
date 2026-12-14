@@ -16,11 +16,13 @@ use wegent_python_compat::json_compat;
 use wegent_backend_test_support as sql_test_support;
 
 mod admin_connector_apps;
+mod apps_catalog;
 mod apps_installed;
 mod connector_runtime;
 mod execution_apps;
 pub mod external_authorization;
 mod mcp_server;
+mod oauth;
 
 tokio::task_local! {
     static REQUEST_ID: Option<String>;
@@ -104,17 +106,19 @@ pub struct ConnectorState {
     pub tasks_table: &'static str,
     pub mysql: brz_mysql::MysqlService,
     pub auth: config::AuthConfig,
+    pub redis: Option<brz_redis::RedisService>,
 }
 
 brz_http_server::registry!(
-    dependencies(state: Arc<ConnectorState>),
+    dependencies(mysql: brz_mysql::MysqlService, state: Arc<ConnectorState>),
     auth = auth::AppAuthenticator
 );
 
 pub fn routes(
     state: Arc<ConnectorState>,
 ) -> Result<brz_http_server::Router<auth::AppAuthenticator>, brz_http_server::RegistryError> {
-    brz_http_server::handlers!(state = state)
+    let mysql = state.mysql.clone();
+    brz_http_server::handlers!(mysql = mysql, state = state)
 }
 
 pub fn registered_routes() -> Vec<(&'static str, u16)> {

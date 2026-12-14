@@ -46,6 +46,8 @@ from app.services.loop_items.service import loop_item_service
 from app.services.project_automation_domain import ACTIVE_RUN_STATUSES
 from tests.service_results import service_result
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 class FakeProviderResponse:
     def __init__(self, payload: object, status_code: int = 200) -> None:

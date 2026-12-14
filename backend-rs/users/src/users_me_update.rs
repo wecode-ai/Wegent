@@ -20,6 +20,7 @@ mod request;
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json};
 use serde_json::Value;
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::auth::{SessionUser, UserRow};
 use crate::http_compat::FastApiError;
@@ -63,8 +64,9 @@ async fn update_current_user(
     ))
 }
 
-/// One changed `users` column in table order, with the value bound as a
-/// string (SQLAlchemy's own rendering for the `String`/`JSON` columns here).
+/// One changed `users` column in table order, holding the value the source
+/// driver inlines as a single-quoted SQL literal (SQLAlchemy's own rendering for
+/// the `String`/`JSON` columns here).
 struct Change {
     column: &'static str,
     value: String,
@@ -272,14 +274,22 @@ async fn invalidate_user_cache(state: &AppState, id: i32, cache_name: &str) -> R
 }
 
 /// `db.get(User, id)`: the refreshed response row with the unlabeled column
-/// projection.
+/// projection, as one text `COM_QUERY` with the primary key inlined.
 async fn read_user(state: &AppState, id: i32) -> Result<UserEntityRow, String> {
     let row: Option<UserEntityRow> = state
         .mysql
-        .fetch_optional(USER_ENTITY_BY_ID_QUERY, (id,))
+        .fetch_optional(user_by_id_text_query(id), ())
         .await
         .map_err(|error| error.to_string())?;
     row.ok_or_else(|| "User not found".to_string())
+}
+
+/// The source's PyMySQL driver renders `db.refresh(user)` as a single text
+/// `COM_QUERY` with the id inlined; [`USER_ENTITY_BY_ID_QUERY`] stays prepared
+/// for callers outside this recorded exchange. The projection and predicate are
+/// unchanged, only the bound `?` becomes the literal id.
+fn user_by_id_text_query(id: i32) -> String {
+    USER_ENTITY_BY_ID_QUERY.replacen('?', &id.to_string(), 1)
 }
 
 /// `patched_update_current_user` step 3's second write: `UPDATE users SET
@@ -314,29 +324,37 @@ async fn hash_credential(credential: String) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
-/// The ORM `UPDATE users SET … , updated_at=now() WHERE users.id = ?` with only
-/// the changed columns, in table order.
+/// The ORM `UPDATE users SET … , updated_at=now() WHERE users.id = …` with only
+/// the changed columns, in table order, as one text `COM_QUERY` with the values
+/// inlined the way the source's PyMySQL driver renders them.
 async fn execute_update(
     mysql: &brz_mysql::MysqlService,
     id: i32,
     changes: &[Change],
 ) -> Result<(), String> {
+    mysql
+        .execute(update_statement(id, changes).as_str(), ())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// The source driver's single text `COM_QUERY` for one ORM flush: each changed
+/// value is escaped into a single-quoted literal and the id and `now()` stay
+/// inline, so no `COM_STMT_PREPARE` precedes the recorded statement.
+fn update_statement(id: i32, changes: &[Change]) -> String {
     let mut sql = String::from("UPDATE users SET ");
     for (index, change) in changes.iter().enumerate() {
         if index > 0 {
             sql.push_str(", ");
         }
         sql.push_str(change.column);
-        sql.push_str("=?");
+        sql.push('=');
+        sql.push_str(&quote_sql_literal(&change.value));
     }
     sql.push_str(", updated_at=now() WHERE users.id = ");
     sql.push_str(&id.to_string());
-    let params: Vec<String> = changes.iter().map(|change| change.value.clone()).collect();
-    mysql
-        .execute(sql.as_str(), params)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(())
+    sql
 }
 
 /// `if obj_in.preferences is not None:` merge block. Returns the serialized
@@ -555,5 +573,53 @@ mod tests {
         assert!(parse_stored_preferences("").unwrap().is_empty());
         assert!(parse_stored_preferences("null").is_err());
         assert!(parse_stored_preferences("not json").is_err());
+    }
+
+    /// The recorded flush is one text `COM_QUERY`: values are inlined as
+    /// single-quoted literals, `updated_at=now()` stays inline, and no `?`
+    /// remains (a placeholder would make the driver emit `COM_STMT_PREPARE`).
+    #[test]
+    fn update_statement_matches_the_recorded_text_shape() {
+        let changes = [Change {
+            column: "preferences",
+            value: r#"{"options": {"reasoning": "low"}}"#.to_string(),
+        }];
+        let sql = update_statement(251, &changes);
+        assert_eq!(
+            sql,
+            "UPDATE users SET preferences='{\"options\": {\"reasoning\": \"low\"}}', \
+             updated_at=now() WHERE users.id = 251"
+        );
+        assert!(!sql.contains('?'), "text protocol statement has no binds");
+    }
+
+    /// The inlined JSON keeps CPython's `", "`/`": "` separators and `\uXXXX`
+    /// escaping; the driver escapes the backslash and any apostrophe inside the
+    /// single-quoted literal.
+    #[test]
+    fn update_statement_escapes_the_inlined_json_like_pymysql() {
+        let value = python_json_value(&json!({"name": "王's"}));
+        let changes = [Change {
+            column: "git_info",
+            value,
+        }];
+        let sql = update_statement(7, &changes);
+        assert_eq!(
+            sql,
+            r#"UPDATE users SET git_info='{"name": "\\u738b\'s"}', updated_at=now() WHERE users.id = 7"#
+        );
+    }
+
+    /// The refresh read keeps its full projection and inlines the primary key as
+    /// one text statement.
+    #[test]
+    fn refresh_read_is_one_text_statement_with_the_id_inlined() {
+        let sql = user_by_id_text_query(251);
+        assert!(
+            sql.starts_with("SELECT users.id, users.user_name,"),
+            "{sql}"
+        );
+        assert!(sql.ends_with("FROM users WHERE users.id = 251"), "{sql}");
+        assert!(!sql.contains('?'), "{sql}");
     }
 }
