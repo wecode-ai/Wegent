@@ -708,7 +708,7 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn json_rpc_response(value: Value, session_id: &str) -> Response {
+fn json_rpc_response(value: super::mcp::McpResponse, session_id: &str) -> Response {
     let mut response = Json(value).into_response();
     response
         .headers_mut()
@@ -948,26 +948,37 @@ mod tests {
             .unwrap()
             .to_owned();
 
-        let tools = client
-            .post(&endpoint.url)
-            .bearer_auth(&endpoint.token)
-            .header(MCP_SESSION_ID_HEADER, session_id)
-            .json(&json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/list",
-                "params": {}
-            }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(tools.status(), StatusCode::OK);
-        let tools = tools.json::<Value>().await.unwrap();
-        assert!(tools["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|tool| tool["name"] == "read_item_attachment"));
+        let mut previous = None;
+        for id in [json!(3), json!("next-list")] {
+            let response = client
+                .post(&endpoint.url)
+                .bearer_auth(&endpoint.token)
+                .header(MCP_SESSION_ID_HEADER, &session_id)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/list",
+                    "params": {}
+                }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[MCP_SESSION_ID_HEADER], session_id);
+            let mut response = response.json::<Value>().await.unwrap();
+            assert_eq!(response["id"], id);
+            assert_eq!(response["jsonrpc"], "2.0");
+            let tools = &response["result"]["tools"];
+            assert!(tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tool| tool["name"] == "read_item_attachment"));
+            if let Some(first) = &previous {
+                assert_eq!(tools, first);
+            }
+            previous = Some(response["result"]["tools"].take());
+        }
     }
 
     #[tokio::test]

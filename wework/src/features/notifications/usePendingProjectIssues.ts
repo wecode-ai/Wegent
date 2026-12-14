@@ -1,4 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react'
+import { dequal } from 'dequal'
 import {
   issueAwaitsUser,
   issueWaitingSince,
@@ -27,6 +28,26 @@ export const projectItemId = ({ item, store }: PendingProjectIssue) =>
 
 export const projectDismissalId = (row: PendingProjectIssueWithAge) =>
   `${projectItemId(row)}:${row.waitingSince ?? 'untracked'}`
+
+function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
+  const keys = candidates.map(({ item, store }) => issueKey(store, item.cloud_project_id, item.id))
+  const index = new Set(keys)
+  let hidden = new Set<string>()
+  let visible = candidates
+  return (questions: ReadonlySet<string>, running: ReadonlySet<string>) => {
+    if (!index.size || (!questions.size && !running.size)) return candidates
+    // Lifecycle updates also arrive for tasks that do not change the queue.
+    // Only refilter when a candidate actually enters or leaves the hidden set.
+    const next = new Set<string>()
+    for (const source of [questions, running]) {
+      for (const key of source) if (index.has(key)) next.add(key)
+    }
+    if (dequal(hidden, next)) return visible
+    hidden = next
+    visible = hidden.size ? candidates.filter((_, i) => !hidden.has(keys[i])) : candidates
+    return visible
+  }
+}
 
 /** The page and tab share this projection of current Issues and conversation requests. */
 export function usePendingProjectIssues(
@@ -96,14 +117,11 @@ export function usePendingProjectIssues(
     }
     return keys
   }, [tasks])
-  const items = useMemo(() => {
-    if (!questionIssues.size && !runningIssues.size) return candidates
-    const filtered = candidates.filter(({ item, store }) => {
-      const key = issueKey(store, item.cloud_project_id, item.id)
-      return !questionIssues.has(key) && !runningIssues.has(key)
-    })
-    return filtered.length === candidates.length ? candidates : filtered
-  }, [candidates, questionIssues, runningIssues])
+  const filterIssues = useMemo(() => createIssueFilter(candidates), [candidates])
+  const items = useMemo(
+    () => filterIssues(questionIssues, runningIssues),
+    [filterIssues, questionIssues, runningIssues]
+  )
   const loading = snapshot.loading.local || snapshot.loading.backend
   const ready =
     (Boolean(local) && snapshot.ready.local) ||

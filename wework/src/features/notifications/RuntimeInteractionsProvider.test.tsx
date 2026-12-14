@@ -2,6 +2,7 @@
 import { context, harness, view } from './runtimeInteractionsProvider.fixtures'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
 import { RuntimeInteractionsProvider } from './RuntimeInteractionsProvider'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
@@ -19,6 +20,56 @@ import {
   interactionTranscript,
 } from './runtimeInteractions.fixtures'
 describe('unified human response', () => {
+  it('only republishes filtered Issues when the visible work changes', async () => {
+    const { taskSource, rerenderSource } = view(undefined, undefined, true, undefined, false)
+    const services = {
+      projectSpaceApis: {
+        local: {
+          listMyWork: async () => ({
+            items: ['one', 'two'].map(id => ({
+              id,
+              title: id,
+              project_name: 'Project',
+              cloud_project_id: 'project',
+              assignee_user_id: 0,
+              status: 'inbox',
+              updated_at: '2026-10-30T00:00:00Z',
+            })),
+          }),
+        },
+      },
+    } as unknown as WorkbenchServices
+    const update = (...runningIds: string[]) => {
+      const items = ['one', 'two', 'other'].map(taskId => {
+        const origin = { projectStore: 'local', cloudProjectId: 'project', loopItemId: taskId }
+        return {
+          ...interactionTask,
+          key: `device\0${taskId}`,
+          address: { ...interactionTask.address, taskId },
+          task: {
+            ...interactionTask.task,
+            taskId,
+            interactionStatus: null,
+            runtimeHandle: { origin },
+            running: runningIds.includes(taskId),
+          },
+        }
+      })
+      rerenderSource({ ...taskSource, services, items })
+    }
+    update('one')
+    await waitFor(() => expect(context?.pendingProjectCount).toBe(1))
+    const visible = context?.projectIssues
+    expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('two')
+    update('one', 'other')
+    expect(context?.projectIssues).toBe(visible)
+    update('two')
+    expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('one')
+    update()
+    expect(context?.pendingProjectCount).toBe(2)
+    expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
+  })
+
   it('keeps the shared inbox snapshot stable across empty polls', async () => {
     const source = createIssueHumanInteractionSource(
       {
