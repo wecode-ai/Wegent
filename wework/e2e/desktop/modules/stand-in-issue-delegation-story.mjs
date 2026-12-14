@@ -41,13 +41,13 @@ const RESUME_DONE = 'The ordinary specialist follow-up finished.'
 const RESUME_REPORT = 'The ordinary specialist continuation has been reported.'
 
 /** Exercise both native Executors under the same Issue and owner conversation. */
-export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
+export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRoleId }) {
   const branches = [
     { key: 'local', roleId: localRoleId, coordinationRuns: 0 },
     { key: 'remote', roleId: remoteRoleId, coordinationRuns: 0 },
   ]
   const [local, remote] = branches
-  const integration = createIssueRepositoryStory(local)
+  const integration = createIssueRepositoryStory(local, testRoleId)
   const branchText = (text, branch) => `${text} (${branch.key})`
   const all = predicate => branches.every(predicate)
   const devPrompt = branch =>
@@ -59,6 +59,19 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
 
   return {
     prepareRepositories: integration.prepare,
+    localSpecialists(device, workspace) {
+      return [
+        [localRoleId, '开发助理', 'Handle implementation and verification tasks.'],
+        [testRoleId, '测试助理', 'Verify the site with the actual response.'],
+      ].map(([id, name, prompt]) => ({
+        ...standInRoleFixture(device, id),
+        workspace,
+        name,
+        prompt,
+        enabled: true,
+        taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
+      }))
+    },
     handleModel({ body, response, reply, input, userMessages, latestUserText }) {
       if (!active) return false
       const has = id => requestContainsToolOutput(body, id)
@@ -116,7 +129,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         latestUserText.includes('Wework delegated task result:') ||
         latestUserText.includes('A specialist task on another device has finished.')
 
-      if (stage === 'integration') {
+      if (stage === 'integration' || stage === 'handoff') {
         return integration.handleModel({
           body,
           response,
@@ -518,6 +531,7 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
       localDevice,
       remoteDevice,
       resultDir,
+      executorHome,
       appDevice,
       request,
       until,
@@ -782,6 +796,10 @@ export function createIssueDelegationStory({ localRoleId, remoteRoleId }) {
         assert.equal(row.status, 'done')
       }
       await integration.verify({
+        executorHome,
+        request,
+        mention,
+        uiTimeoutMs,
         sendOwner,
         waitForReport,
         until,

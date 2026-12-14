@@ -10,10 +10,9 @@ fn permits(grant: &Value, operation: &str) -> bool {
 }
 
 impl LocalTaskStore {
-    /// The parent's indexed history already contains the task ID and creation time.
-    /// A missing membership predates coordination. An explicit null denotes a
-    /// newer task that was never authorized for cross-batch work.
-    pub fn issue_role_member(
+    /// Reject invalid targets before asking the cloud for current assignment
+    /// history. This check alone cannot authorize a new continuation.
+    pub(in super::super) fn issue_role_candidate(
         id: &str,
         row: &Value,
         authority: &Value,
@@ -59,21 +58,55 @@ impl LocalTaskStore {
         {
             return false;
         }
-        match grant.get("coordination") {
-            Some(binding) => {
-                binding["taskId"] == id && binding["scope"] == *scope && permits(binding, operation)
-            }
-            None => {
-                let parse = chrono::DateTime::parse_from_rfc3339;
-                parse(created_at)
-                    .ok()
-                    .zip(
-                        authority["historyThrough"]
-                            .as_str()
-                            .and_then(|time| parse(time).ok()),
-                    )
-                    .is_some_and(|(created, through)| created <= through)
-            }
+        let membership = grant.get("coordination");
+        if let Some(binding) = membership.filter(|value| !value.is_null()) {
+            return binding["taskId"] == id
+                && binding["scope"] == *scope
+                && permits(binding, operation);
+        }
+
+        let parse = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+        let (Some(created), Some(through)) = (
+            parse(created_at),
+            authority["historyThrough"].as_str().and_then(parse),
+        ) else {
+            return false;
+        };
+        created <= through
+    }
+
+    /// An explicitly unbound task needs both a later trusted dispatch and
+    /// evidence that the current assignment already covered it at creation.
+    pub fn issue_role_member(
+        id: &str,
+        row: &Value,
+        authority: &Value,
+        operation: &str,
+        created_at: &str,
+    ) -> bool {
+        if !Self::issue_role_candidate(id, row, authority, operation, created_at) {
+            return false;
+        }
+        let membership = row["intent"]["issueDelegationGrant"].get("coordination");
+        if membership.is_some_and(|binding| !binding.is_null()) {
+            return true;
+        }
+        let parse = |time: &str| chrono::DateTime::parse_from_rfc3339(time).ok();
+        match authority.get("historyFrom") {
+            // Cloud assignment history also represents UTC without an offset.
+            Some(start) => start
+                .as_str()
+                .and_then(|value| {
+                    parse(value).or_else(|| {
+                        value
+                            .parse::<chrono::NaiveDateTime>()
+                            .ok()
+                            .map(|time| time.and_utc().fixed_offset())
+                    })
+                })
+                .zip(parse(created_at))
+                .is_some_and(|(from, created)| from <= created),
+            None => membership.is_none(),
         }
     }
 
@@ -96,8 +129,7 @@ impl LocalTaskStore {
             .as_str()
             .filter(|id| !id.is_empty())
             .ok_or_else(invalid)?;
-        if root == source_root
-            || id == trigger
+        if id == trigger
             || authority["scope"] != action["scope"]
             || authority["scope"]["userId"] != user
         {
@@ -107,25 +139,34 @@ impl LocalTaskStore {
         let mut connection = self.connection()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let rows = delegation_rows(&tx, user, root)?;
-        let sources = delegation_rows(&tx, user, source_root)?;
+        let other_root = (root != source_root)
+            .then(|| delegation_rows(&tx, user, source_root))
+            .transpose()?;
+        let sources = other_root.as_ref().unwrap_or(&rows);
         let mut row = rows.get(id).cloned().ok_or_else(invalid)?;
         let source = sources.get(trigger).ok_or_else(invalid)?;
+        // A cross-batch handoff may return to a sibling of the resumed task.
+        // Ordinary same-batch callbacks retain their original continuation path.
+        if root == source_root
+            && (source["coordinatedResult"]["scope"] != authority["scope"]
+                || !source["coordinatedResult"]["receipt"].is_string())
+        {
+            return Err(invalid());
+        }
         let saved = &row["intent"];
         check_cancellation(&rows, id, saved)?;
-        check_cancellation(&sources, trigger, &source["intent"])?;
+        check_cancellation(sources, trigger, &source["intent"])?;
         for (task, record, operation) in [(trigger, source, "status"), (id, &row, "continue")] {
-            let created: String = if record["intent"]["issueDelegationGrant"]
-                .get("coordination")
-                .is_none()
-            {
-                tx.query_row(
-                    "SELECT created_at FROM loop_items WHERE id=?1",
-                    [task],
-                    |row| row.get(0),
-                )?
-            } else {
-                String::new()
-            };
+            let created: String =
+                if record["intent"]["issueDelegationGrant"]["coordination"].is_null() {
+                    tx.query_row(
+                        "SELECT created_at FROM loop_items WHERE id=?1",
+                        [task],
+                        |row| row.get(0),
+                    )?
+                } else {
+                    String::new()
+                };
             if cancellation::stopped(
                 &tx,
                 user,
@@ -137,7 +178,7 @@ impl LocalTaskStore {
             }
         }
         let grant = &intent["issueDelegationGrant"];
-        if saved["issueDelegationGrant"].get("coordination").is_some() {
+        if !saved["issueDelegationGrant"]["coordination"].is_null() {
             if saved["issueDelegationGrant"] != *grant {
                 return Err(invalid());
             }
@@ -147,9 +188,13 @@ impl LocalTaskStore {
         {
             return Err(invalid());
         }
+        let current = source["attempt"].as_u64().unwrap_or_default();
+        let trigger_attempt = action["triggerAttempt"].as_u64().ok_or_else(invalid)?;
+        if trigger_attempt < current {
+            return Err(TaskRuntimeError::StandInRoleResultStale);
+        }
         if !same_followup_target(saved, intent)
-            || source["attempt"].as_u64().unwrap_or_default()
-                != action["triggerAttempt"].as_u64().ok_or_else(invalid)?
+            || trigger_attempt != current
             || source["terminalError"].is_string()
             || (!source["intent"]["sourceRoute"].is_null()
                 && source["resultReceipt"] != receipt
@@ -246,6 +291,14 @@ mod tests {
         assert!(!check(&row, ""));
         row["intent"]["issueDelegationGrant"]["coordination"] = Value::Null;
         assert!(!check(&row, "2026-01-01T00:00:00Z"));
+        let mut renewed = authority.clone();
+        renewed["historyFrom"] = json!("2026-12-01T10:00:00");
+        let eligible =
+            |at| LocalTaskStore::issue_role_member("main", &row, &renewed, "continue", at);
+        assert!(!eligible("2026-12-01T09:59:59Z"));
+        assert!(eligible("2026-12-01T19:00:00+08:00"));
+        assert!(!eligible("2026-12-01T12:00:00.001Z"));
+        assert!(!eligible("invalid"));
         row["intent"]["issueDelegationGrant"]
             .as_object_mut()
             .unwrap()
@@ -331,6 +384,24 @@ mod tests {
         store
             .record_stand_in_role_task_address("site", 7, 1, "desktop")
             .unwrap();
+        let mut qa = assignment("qa");
+        qa["roleDelegation"]["root"] = json!("site");
+        qa["issueDelegationGrant"]["root"] = json!("site");
+        store
+            .reserve_stand_in_role_request("qa", 7, "site", &qa, 16)
+            .unwrap();
+        let route = |attempt| {
+            store
+                .issue_role_result_target("qa", 7, "site", Some("site"), Some(attempt), &authority)
+                .unwrap()
+                .map(|(_, _, coordinated)| coordinated)
+        };
+        assert_eq!(route(1), Some(true));
+        let revoked = json!({"scope":scope(),"operations":["status"]});
+        assert!(store
+            .issue_role_result_target("qa", 7, "site", Some("site"), Some(1), &revoked)
+            .unwrap()
+            .is_none());
         let mut ordinary = site.clone();
         ordinary["followupRequestId"] = json!("trusted-ordinary");
         store
@@ -339,6 +410,8 @@ mod tests {
         store
             .record_stand_in_role_task_address("site", 7, 2, "desktop")
             .unwrap();
+        assert_eq!(route(1), None, "Late result cannot use the ordinary route");
+        assert_eq!(route(2), Some(false));
         assert_eq!(submit(&store, &site, &action, Some(2)).unwrap(), replay);
         admin["followupRequestId"] = json!("correction");
         store
@@ -350,9 +423,15 @@ mod tests {
         store
             .record_remote_stand_in_role_result("admin", 7, 1, "done", Some("second"))
             .unwrap();
-        assert!(submit(&store, &site, &action, Some(2)).is_err());
+        assert!(matches!(
+            submit(&store, &site, &action, Some(2)),
+            Err(TaskRuntimeError::StandInRoleResultStale)
+        ));
         action["triggerAttempt"] = json!(1);
-        assert!(submit(&store, &site, &action, Some(2)).is_err());
+        assert!(matches!(
+            submit(&store, &site, &action, Some(2)),
+            Err(TaskRuntimeError::VersionConflict)
+        ));
         action["receipt"] = json!("second");
         assert!(submit(&store, &site, &action, Some(1)).is_err());
         assert_eq!(

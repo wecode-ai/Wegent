@@ -67,6 +67,21 @@ pub(super) fn trusted_task_grant(
     Some(grant)
 }
 
+/// Only a live, verified assignment can place an unbound task inside the
+/// parent's existing history window. Never move the dispatch cutoff on a result.
+pub(super) fn history_authority(actor: &RuntimeTaskLink, issue: &Value) -> Value {
+    let mut grant = actor.runtime_handle[ISSUE_GRANT].clone();
+    let start = issue["assignment_history"]
+        .as_array()
+        .or_else(|| issue["metadata"]["assignment_history"].as_array())
+        .and_then(|history| history.last())
+        .and_then(|last| last["at"].as_str());
+    if let Some(start) = start.filter(|_| grant["command"].is_string()) {
+        grant["historyFrom"] = Value::String(start.to_owned());
+    }
+    grant
+}
+
 pub(super) fn result_task_grant(
     actor: &RuntimeTaskLink,
     id: &str,
@@ -77,7 +92,10 @@ pub(super) fn result_task_grant(
         return Err(denied());
     }
     // A result cannot replace an existing membership or add operations.
-    if let Some(existing) = intent[ISSUE_GRANT].get("coordination") {
+    if let Some(existing) = intent[ISSUE_GRANT]
+        .get("coordination")
+        .filter(|value| !value.is_null())
+    {
         return (existing["scope"] == scope && existing["taskId"] == id)
             .then(|| existing.clone())
             .ok_or_else(denied);

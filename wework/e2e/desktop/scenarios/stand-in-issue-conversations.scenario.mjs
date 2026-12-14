@@ -50,7 +50,9 @@ const ASSIGNMENT_RESULT = '已完成本次指派。'
 const ROLE = 'issue-room-reviewer'
 const ROLE_NAME = '项目检查助理'
 const DEV_ROLE = 'issue-room-dev'
+const TEST_ROLE = 'issue-room-test'
 const REMOTE_DEV_ROLE = 'issue-room-remote-dev'
+const LOCAL_ROLES = [ROLE, DEV_ROLE, TEST_ROLE]
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 
 /** Real comments, inbox, Runtime and native subagents; only the model is scripted. */
@@ -59,6 +61,7 @@ export function createDesktopScenario({
   modelResponseTimeoutMs,
   captureScreenshot,
   resultDir,
+  executorHome,
   workspacePath,
 }) {
   let cloud, user, project, settings, environment, heldChild
@@ -79,6 +82,7 @@ export function createDesktopScenario({
   let taskId
   const delegation = createIssueDelegationStory({
     localRoleId: DEV_ROLE,
+    testRoleId: TEST_ROLE,
     remoteRoleId: REMOTE_DEV_ROLE,
   })
   const waitOutputs = []
@@ -380,20 +384,13 @@ export function createDesktopScenario({
                 policy: { automatic: true, askBeforeAct: true, immediate: true },
               },
             },
-            {
-              ...standInRoleFixture(initial.executionDeviceId, DEV_ROLE),
-              workspace: developmentWorkspace,
-              name: '开发助理',
-              enabled: true,
-              taskPermissions: { permissionMode: 'full-access', commandApproval: 'ai' },
-              prompt: 'Handle implementation and verification tasks.',
-            },
+            ...delegation.localSpecialists(initial.executionDeviceId, developmentWorkspace),
           ],
         },
       })
       await updateIssueAssistantDefinitions(
         request,
-        settings.roles.filter(role => role.id === ROLE || role.id === DEV_ROLE)
+        settings.roles.filter(role => LOCAL_ROLES.includes(role.id))
       )
       cloudRolesSaved = true
       const issue = await create(`${MARKER}：同一事项持续协作`)
@@ -814,6 +811,7 @@ export function createDesktopScenario({
 
       await delegation.verifyOnDevice({
         environment,
+        executorHome,
         resultDir,
         device: otherDevice,
         localDevice: settings.executionDeviceId,
@@ -951,7 +949,7 @@ export function createDesktopScenario({
         userId: user.id,
         settings: {
           ...settings,
-          roles: settings.roles.filter(role => role.id !== ROLE && role.id !== DEV_ROLE),
+          roles: settings.roles.filter(role => !LOCAL_ROLES.includes(role.id)),
         },
       })
     },
@@ -975,7 +973,7 @@ export function createDesktopScenario({
         }
       } finally {
         if (cloudRolesSaved)
-          await updateIssueAssistantDefinitions(request, [], [ROLE, DEV_ROLE, REMOTE_DEV_ROLE])
+          await updateIssueAssistantDefinitions(request, [], [...LOCAL_ROLES, REMOTE_DEV_ROLE])
       }
     },
     diagnostics() {

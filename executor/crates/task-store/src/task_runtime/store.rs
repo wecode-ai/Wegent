@@ -167,6 +167,8 @@ pub enum TaskRuntimeError {
     VersionConflict,
     #[error("Continuation requires a successful specialist turn and delivery of its result to the parent conversation")]
     StandInRoleTurnIncomplete,
+    #[error("The task that produced this result has advanced to a new attempt. Wait for its latest result before continuing other tasks. Changing requestId cannot refresh this result.")]
+    StandInRoleResultStale,
     #[error("An in-flight stand-in work has unreadable messages")]
     StandInIncompleteDispatch,
     #[error("This request reached its specialist task limit")]

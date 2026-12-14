@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { accountCommandResult } from './account-auth-command.mjs'
 import { shellCommandPollResponse, shellCommandResponse } from './shell-command-response.mjs'
 import { prepareMultiRepoFixtures } from './stand-in-role-multi-repo.mjs'
+import { createIssueHandoff } from './stand-in-issue-handoff.mjs'
 
 const run = promisify(execFile)
 const REQUEST =
@@ -76,13 +77,21 @@ function specialistStep(text) {
 }
 
 // The model sees each real tool output. Only a result can select the next turn.
-export function createIssueRepositoryStory(site) {
+export function createIssueRepositoryStory(site, testRoleId) {
   let repos, projectKey, adminId, pendingAdmin, adminReady
   const executions = []
   const admissions = []
 
-  function worker({ body, response, reply, say, latestUserText }) {
-    const step = specialistStep(latestUserText)
+  const handoff = createIssueHandoff({
+    site,
+    testRoleId,
+    command,
+    siteCommand,
+    adminStep: () => specialistStep(ADMIN),
+    worker,
+  })
+
+  function worker({ body, response, reply, say }, step, runs) {
     if (!step) return false
     const result = accountCommandResult(body.input, step.id)
     if (!result)
@@ -90,8 +99,8 @@ export function createIssueRepositoryStory(site) {
     else if (result.sessionId)
       reply(response, shellCommandPollResponse(body, result.pollId, result.sessionId))
     else {
-      assert.ok(!executions.includes(step.id), `Specialist ran twice: ${step.id}`)
-      executions.push(step.id)
+      assert.ok(!runs.includes(step.id), `Specialist ran twice: ${step.id}`)
+      runs.push(step.id)
       const outcome = step.conclusion(result.output)
       if (step.id === 'admin-develop') {
         pendingAdmin = response
@@ -193,12 +202,13 @@ export function createIssueRepositoryStory(site) {
       return [{ path: repos.primaryRepo, branch: 'develop' }]
     },
     handleModel(context) {
+      if (handoff.handleModel(context)) return true
       const { completedResult, latestUserText, has, result, single, say } = context
       if (completedResult) {
         onResult(context)
         return true
       }
-      if (worker(context)) return true
+      if (worker(context, specialistStep(latestUserText), executions)) return true
       if (!latestUserText.includes(REQUEST)) return false
       const id = 'start-admin-batch'
       if (!has(id))
@@ -219,17 +229,18 @@ export function createIssueRepositoryStory(site) {
       return true
     },
 
-    async verify({
-      sendOwner,
-      waitForReport,
-      until,
-      readBranches,
-      rpc,
-      resultDir,
-      project,
-      issue,
-      parent,
-    }) {
+    async verify(options) {
+      const {
+        sendOwner,
+        waitForReport,
+        until,
+        readBranches,
+        rpc,
+        resultDir,
+        project,
+        issue,
+        parent,
+      } = options
       const getTask = async taskId => (await rpc('runtime.tasks.get', { taskId })).task
       const coordinator = await getTask(parent)
       assert.equal(await realpath(coordinator.workspacePath), repos.primaryRepo)
@@ -336,6 +347,7 @@ export function createIssueRepositoryStory(site) {
           2
         )
       )
+      await handoff.verify({ ...options, repositories: repos })
     },
     cleanup() {
       pendingAdmin?.destroy()

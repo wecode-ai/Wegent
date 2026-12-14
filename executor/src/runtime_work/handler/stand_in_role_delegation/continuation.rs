@@ -90,7 +90,7 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         caller_command: Option<&str>,
         requires_owner_message: bool,
-        operation: impl FnOnce() -> Result<T, TaskRuntimeError>,
+        operation: impl FnOnce() -> Result<T, AppIpcError>,
     ) -> Result<T, AppIpcError> {
         let owner = supports_role_delegation(&actor.runtime_handle["origin"]);
         let scoped = supports_issue_role_delegation(&actor.runtime_handle["origin"])
@@ -114,7 +114,7 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         caller_command: Option<&str>,
         requires_owner_message: bool,
-        operation: impl FnOnce() -> Result<T, TaskRuntimeError>,
+        operation: impl FnOnce() -> Result<T, AppIpcError>,
     ) -> Result<T, AppIpcError> {
         let owner = supports_role_delegation(&actor.runtime_handle["origin"]);
         let scoped = supports_issue_role_delegation(&actor.runtime_handle["origin"])
@@ -139,7 +139,7 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        operation().map_err(reservation_error)
+        operation()
     }
 
     pub(in crate::runtime_work::handler) async fn continue_assistant_task<'lock>(
@@ -196,7 +196,7 @@ impl RuntimeWorkRpcHandler {
                 &role,
                 input,
                 caller_command,
-                Some(saved),
+                Some(saved.into()),
                 RoleContinuationAdmission {
                     store: &store,
                     processing,
@@ -244,7 +244,7 @@ impl RuntimeWorkRpcHandler {
             "message":message, "requestBrief":message,
         });
         let result = super::super::dispatch::boxed_rpc(|| {
-            self.continue_role_task(&source, &role, input, None, Some(saved), admission)
+            self.continue_role_task(&source, &role, input, None, Some(saved.into()), admission)
         })
         .await?;
         Ok(Self::assistant_task_receipt(result, id))
@@ -267,7 +267,7 @@ impl RuntimeWorkRpcHandler {
         role: &Value,
         mut input: Value,
         caller_command: Option<&str>,
-        saved: Option<Value>,
+        saved: Option<dynamic::ContinuationTarget>,
         admission: RoleContinuationAdmission<'_, '_, '_>,
     ) -> Result<Value, AppIpcError> {
         let RoleContinuationAdmission {
@@ -283,12 +283,16 @@ impl RuntimeWorkRpcHandler {
         let mut branch = input["roleDelegation"].take();
         let request_root = branch["root"].as_str().ok_or_else(denied)?.to_owned();
         let id = super::super::stand_in_tasks::required(&input, "taskId")?;
-        let saved = match saved {
+        let dynamic::ContinuationTarget {
+            record: saved,
+            coordinated_creation,
+        } = match saved {
             Some(row) => row,
             None => store
                 .stand_in_role_request(id, user)
                 .map_err(settings_error)?
-                .ok_or_else(denied)?,
+                .ok_or_else(denied)?
+                .into(),
         };
         let mut intent = saved["intent"].clone();
         intent
@@ -301,10 +305,7 @@ impl RuntimeWorkRpcHandler {
         let later_message = task_root != request_root;
         let prepared = input["preparedCoordination"].is_object();
         let issue = supports_issue_role_delegation(&actor.runtime_handle["origin"]);
-        let dynamic = issue
-            && later_message
-            && !prepared
-            && actor.runtime_handle["executionRequest"]["standInRoleResultRoot"] == request_root;
+        let dynamic = coordinated_creation.is_some();
         let requires_owner_message = (later_message && !dynamic) || prepared;
         if !matches_delegation_command(actor, caller_command, requires_owner_message)
             || (issue
@@ -380,12 +381,23 @@ impl RuntimeWorkRpcHandler {
                 return Err(denied());
             }
         }
-        if dynamic {
+        if let Some(created) = coordinated_creation {
             return self
-                .continue_issue_result(store, actor, caller_command, &saved, &intent, processing)
+                .continue_issue_result(
+                    store,
+                    actor,
+                    caller_command,
+                    (&saved, &created),
+                    &intent,
+                    processing,
+                )
                 .await;
         }
-        let lookup = || store.replayed_stand_in_role_followup(id, user, &request_root, &intent);
+        let lookup = || {
+            store
+                .replayed_stand_in_role_followup(id, user, &request_root, &intent)
+                .map_err(reservation_error)
+        };
         // A cross-request replay can bind the old receipt to this new request.
         let replay = if requires_owner_message {
             self.with_current_delegation_command(
@@ -396,7 +408,7 @@ impl RuntimeWorkRpcHandler {
             )
             .await?
         } else {
-            lookup().map_err(reservation_error)?
+            lookup()?
         };
         if let Some(previous) = replay {
             return Ok(self.role_followup_submission_response(user, id, &previous, &intent, true));
@@ -434,13 +446,9 @@ impl RuntimeWorkRpcHandler {
         // execution. Preparation errors belong to the newly admitted attempt.
         let (row, replayed) = self
             .with_current_delegation_command(actor, caller_command, requires_owner_message, || {
-                store.continue_stand_in_role_request(
-                    id,
-                    user,
-                    &request_root,
-                    &intent,
-                    Some(attempt),
-                )
+                store
+                    .continue_stand_in_role_request(id, user, &request_root, &intent, Some(attempt))
+                    .map_err(reservation_error)
             })
             .await?;
         let admitted_intent = &row["intent"];

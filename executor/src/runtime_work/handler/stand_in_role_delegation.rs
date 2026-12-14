@@ -242,13 +242,16 @@ impl RuntimeWorkRpcHandler {
         reservation: AssistantTaskReservation<'_>,
     ) -> Result<Value, AppIpcError> {
         self.with_current_delegation_command(actor, caller_command, false, || {
-            reservation.store.reserve_stand_in_role_request(
-                reservation.task_id,
-                reservation.user,
-                reservation.root,
-                reservation.intent,
-                MAX_ROLE_TASKS,
-            )
+            reservation
+                .store
+                .reserve_stand_in_role_request(
+                    reservation.task_id,
+                    reservation.user,
+                    reservation.root,
+                    reservation.intent,
+                    MAX_ROLE_TASKS,
+                )
+                .map_err(reservation_error)
         })
         .await
     }
@@ -1200,39 +1203,29 @@ impl RuntimeWorkRpcHandler {
         } else {
             None
         };
-        let result_root =
-            actor.runtime_handle["executionRequest"]["standInRoleResultRoot"].as_str();
-        let result_target = if name == "delegate_role_task"
-            && issue_delegation
-            && prepared.is_none()
-            && result_root.is_some()
-            && args.get("taskId").is_some()
-        {
-            let id = required(args, "taskId")?;
-            let (record, created) = store
-                .stand_in_role_request_with_created_at(id, identity.user)
-                .map_err(super::stand_in::settings_error)?
-                .ok_or_else(denied)?;
-            if record["root"].as_str() != result_root
-                && !LocalTaskStore::issue_role_member(
-                    id,
-                    &record,
-                    &actor.runtime_handle[ISSUE_GRANT],
-                    "continue",
-                    &created,
-                )
-            {
-                return Err(denied());
-            }
-            Some(record)
-        } else {
-            None
-        };
-        // The cross-batch path verifies the current Issue at admission after
-        // checking the result, without holding either gate across remote I/O.
+        let result_target =
+            match actor.runtime_handle["executionRequest"]["standInRoleResultRoot"].as_str() {
+                Some(root)
+                    if name == "delegate_role_task"
+                        && issue_delegation
+                        && prepared.is_none()
+                        && args.get("taskId").is_some() =>
+                {
+                    Some(dynamic::issue_result_target(
+                        &store,
+                        &actor,
+                        identity.user,
+                        required(args, "taskId")?,
+                        root,
+                    )?)
+                }
+                _ => None,
+            };
+        // The result path rechecks live permissions and membership together at
+        // admission, without holding either gate across remote I/O.
         let dynamic = result_target
             .as_ref()
-            .is_some_and(|row| row["root"].as_str() != result_root);
+            .is_some_and(|target| target.coordinated_creation.is_some());
         let mut guard = if name == "delegate_role_task" && !dynamic {
             Some(gate.lock().await)
         } else {
@@ -1722,14 +1715,17 @@ impl RuntimeWorkRpcHandler {
                 .await;
         }
         self.with_current_delegation_command(actor, caller_command, true, || {
-            LocalTaskStore::open(self.task_store_path.as_ref())?.direct_role_request_page(
-                identity.user,
-                &identity.device,
-                &identity.task_id,
-                before
-                    .as_ref()
-                    .map(|(date, id)| (date.as_str(), id.as_str())),
-            )
+            LocalTaskStore::open(self.task_store_path.as_ref())
+                .map_err(reservation_error)?
+                .direct_role_request_page(
+                    identity.user,
+                    &identity.device,
+                    &identity.task_id,
+                    before
+                        .as_ref()
+                        .map(|(date, id)| (date.as_str(), id.as_str())),
+                )
+                .map_err(reservation_error)
         })
         .await
     }
@@ -2010,9 +2006,12 @@ pub(super) fn reservation_error(error: TaskRuntimeError) -> AppIpcError {
         TaskRuntimeError::StandInRoleTurnIncomplete => {
             AppIpcError::new("conflict", error.to_string())
         }
+        TaskRuntimeError::StandInRoleResultStale => {
+            AppIpcError::new("delegation_result_stale", error.to_string())
+        }
         TaskRuntimeError::VersionConflict => AppIpcError::new(
             "conflict",
-            "The request ID is already bound to a different specialist task",
+            "The specialist task or request no longer matches its recorded state. Check the current task status and the original request.",
         ),
         error => super::stand_in::settings_error(error),
     }

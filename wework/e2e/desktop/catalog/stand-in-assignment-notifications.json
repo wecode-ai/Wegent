@@ -25,6 +25,7 @@
     "wework/e2e/desktop/modules/issue-delegation-model.mjs",
     "wework/e2e/desktop/modules/stand-in-issue-delegation-story.mjs",
     "wework/e2e/desktop/modules/stand-in-issue-repositories.mjs",
+    "wework/e2e/desktop/modules/stand-in-issue-handoff.mjs",
     "wework/e2e/desktop/modules/stand-in-role-multi-repo.mjs",
     "wework/e2e/desktop/modules/stand-in-event-failure-isolation.mjs",
     "wework/e2e/desktop/modules/stand-in-native-subagent-resume.mjs",

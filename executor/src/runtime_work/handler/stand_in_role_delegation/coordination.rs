@@ -34,6 +34,13 @@ pub(in crate::runtime_work::handler) fn issue_coordination_scope(origin: &Value)
     }))
 }
 
+pub(super) fn result_consumed() -> AppIpcError {
+    AppIpcError::new(
+        "conflict",
+        "This specialist result has already been consumed",
+    )
+}
+
 pub(super) fn validate_coordination_assignment(
     actor: &RuntimeTaskLink,
     issue: &Value,
@@ -234,8 +241,6 @@ impl RuntimeWorkRpcHandler {
             return Err(denied());
         }
         if saved["root"] != root
-            || (!request["standInRoleResultAttempt"].is_null()
-                && request["standInRoleResultAttempt"] != attempt)
             || saved["cancelRequested"] == true
             || saved["cancelGroup"] == true
             || intent["roleId"] == "@primary"
@@ -245,6 +250,18 @@ impl RuntimeWorkRpcHandler {
             || !self.role_grant_is_authorized(actor, intent)
         {
             return Err(denied());
+        }
+        // An ordinary follow-up can advance the source during this very callback.
+        if !request["standInRoleResultAttempt"].is_null() {
+            let issued = request["standInRoleResultAttempt"]
+                .as_u64()
+                .ok_or_else(denied)?;
+            if issued < attempt {
+                return Err(reservation_error(TaskRuntimeError::StandInRoleResultStale));
+            }
+            if issued != attempt {
+                return Err(denied());
+            }
         }
         if intent["sourceRoute"].is_null() {
             let verified = self
@@ -322,6 +339,7 @@ impl RuntimeWorkRpcHandler {
             tokio::sync::MutexGuard<'a, ()>,
             tokio::sync::MutexGuard<'a, ()>,
             Value,
+            Value,
         ),
         AppIpcError,
     > {
@@ -338,7 +356,7 @@ impl RuntimeWorkRpcHandler {
                 .validate_issue_task_source(store, actor, &settings, user, Some(device))
                 .await?;
             validate_coordination_assignment(actor, &issue)?;
-            Ok::<_, AppIpcError>(settings)
+            Ok::<_, AppIpcError>((settings, issue_scope::history_authority(actor, &issue)))
         };
         role_issue_budget(None)
             .read(&actor.local_task_id, "verify_issue_activation", async {
@@ -347,12 +365,13 @@ impl RuntimeWorkRpcHandler {
                 if local {
                     let processing = gate.lock().await;
                     let queue = self.turn_queue_operation.lock().await;
-                    return Ok((processing, queue, verify().await?));
+                    let (settings, authority) = verify().await?;
+                    return Ok((processing, queue, settings, authority));
                 }
                 // Never wait for a cloud response under either gate. A contended
                 // gate invalidates the preceding proof, including on a replay.
                 loop {
-                    let settings = verify().await?;
+                    let (settings, authority) = verify().await?;
                     let Ok(processing) = gate.try_lock() else {
                         drop(gate.lock().await);
                         continue;
@@ -368,7 +387,7 @@ impl RuntimeWorkRpcHandler {
                     if current["version"] != settings["version"] {
                         return Err(role_settings_changed());
                     }
-                    return Ok((processing, queue, current));
+                    return Ok((processing, queue, current, authority));
                 }
             })
             .await
@@ -435,7 +454,7 @@ impl RuntimeWorkRpcHandler {
                 "title":source["intent"]["title"],"status":outcome["status"],"conclusion":outcome["conclusion"]});
         }
         let gate = self.task_send_gate(&format!("stand-in-processing:{user}"));
-        let (_guard, _queue, settings) = self
+        let (_guard, _queue, settings, _) = self
             .lock_issue_coordination(store, actor, device, &gate)
             .await?;
         // A concurrent activation may have advanced the target while evidence
@@ -471,9 +490,7 @@ impl RuntimeWorkRpcHandler {
         }
         let (row, replayed) =
             self.with_locked_delegation_command(actor, caller_command, false, || {
-                let (current, source, _) = self
-                    .verified_coordination_trigger(store, actor)
-                    .map_err(|_| TaskRuntimeError::VersionConflict)?;
+                let (current, source, _) = self.verified_coordination_trigger(store, actor)?;
                 if [
                     "scope",
                     "triggerTaskId",
@@ -484,7 +501,7 @@ impl RuntimeWorkRpcHandler {
                 .iter()
                 .any(|key| current[*key] != activation[*key])
                 {
-                    return Err(TaskRuntimeError::VersionConflict);
+                    return Err(denied());
                 }
                 if !replayed
                     && self
@@ -492,11 +509,13 @@ impl RuntimeWorkRpcHandler {
                         .read_task(&actor.local_task_id, |link| {
                             self.result_was_consumed(link, &source, &activation["receipt"])
                         })
-                        .unwrap_or(true)
+                        .ok_or_else(denied)?
                 {
-                    return Err(TaskRuntimeError::VersionConflict);
+                    return Err(result_consumed());
                 }
-                store.activate_prepared_role_task(id, user, expected_attempt, &activation)
+                store
+                    .activate_prepared_role_task(id, user, expected_attempt, &activation)
+                    .map_err(reservation_error)
             })?;
         if !replayed && intent["sourceRoute"].is_null() {
             self.local_role_dispatch_wakeup.notify_one();
@@ -520,15 +539,14 @@ impl RuntimeWorkRpcHandler {
             .await?;
         validate_coordination_assignment(actor, &issue)?;
         self.with_current_delegation_command(actor, caller_command, false, || {
-            let (activation, source, _) = self.verified_coordination_trigger(&store, actor)
-                .map_err(|_| TaskRuntimeError::VersionConflict)?;
+            let (activation, source, _) = self.verified_coordination_trigger(&store, actor)?;
             if caller_command != activation["receipt"].as_str() {
-                return Err(TaskRuntimeError::VersionConflict);
+                return Err(denied());
             }
             let mut tasks = Vec::new();
             let targets = source["preparedTargets"].as_array().map(Vec::as_slice).unwrap_or_default();
             let ids: Vec<_> = targets.iter().filter_map(|target|target["taskId"].as_str()).collect();
-            let records = store.stand_in_role_requests_by_ids(identity.user,&ids)?;
+            let records = store.stand_in_role_requests_by_ids(identity.user,&ids).map_err(reservation_error)?;
             for target in targets {
                 let Some(id) = target["taskId"].as_str() else { continue };
                 let Some(record) = records.get(id) else { continue };

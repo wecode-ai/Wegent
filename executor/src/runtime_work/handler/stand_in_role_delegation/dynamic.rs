@@ -4,15 +4,62 @@ use super::super::stand_in::settings_error;
 use super::super::stand_in_task_results::role_result_ready_for_continuation;
 use super::*;
 
+pub(super) struct ContinuationTarget {
+    pub(super) record: Value,
+    pub(super) coordinated_creation: Option<String>,
+}
+
+impl From<Value> for ContinuationTarget {
+    fn from(record: Value) -> Self {
+        Self {
+            record,
+            coordinated_creation: None,
+        }
+    }
+}
+
+pub(super) fn issue_result_target(
+    store: &LocalTaskStore,
+    actor: &RuntimeTaskLink,
+    user: i64,
+    id: &str,
+    root: &str,
+) -> Result<ContinuationTarget, AppIpcError> {
+    let request = &actor.runtime_handle["executionRequest"];
+    let attempt = match &request["standInRoleResultAttempt"] {
+        Value::Null => None,
+        value => Some(value.as_u64().ok_or_else(denied)?),
+    };
+    let (record, created, coordinated) = store
+        .issue_role_result_target(
+            id,
+            user,
+            root,
+            request["standInRoleResultTaskId"].as_str(),
+            attempt,
+            &actor.runtime_handle[ISSUE_GRANT],
+        )
+        .map_err(settings_error)?
+        // Unknown and out-of-scope task IDs must be indistinguishable.
+        .ok_or_else(|| AppIpcError::new(
+            "permission_denied",
+            "This Issue result cannot resume the requested task. Do not retry this task from the same result. For cross-batch work, select authorized tasks from list_role_tasks with scope=conversation.",
+        ))?;
+    Ok(ContinuationTarget {
+        record,
+        coordinated_creation: coordinated.then_some(created),
+    })
+}
+
 impl RuntimeWorkRpcHandler {
     fn current_issue_result(
         &self,
         store: &LocalTaskStore,
         actor: &RuntimeTaskLink,
         command: Option<&str>,
+        authority: &Value,
     ) -> Result<(Value, bool), AppIpcError> {
         let (action, source, created) = self.verified_coordination_trigger(store, actor)?;
-        let authority = &actor.runtime_handle[ISSUE_GRANT];
         let trigger = required(&action, "triggerTaskId")?;
         if command != action["receipt"].as_str()
             || authority["scope"] != action["scope"]
@@ -23,7 +70,7 @@ impl RuntimeWorkRpcHandler {
         let consumed = self
             .store
             .read_task(&actor.local_task_id, |current| {
-                (current.runtime_handle[ISSUE_GRANT] == *authority)
+                (current.runtime_handle[ISSUE_GRANT] == actor.runtime_handle[ISSUE_GRANT])
                     .then(|| self.result_was_consumed(current, &source, &action["receipt"]))
             })
             .flatten()
@@ -36,7 +83,7 @@ impl RuntimeWorkRpcHandler {
         store: &LocalTaskStore,
         actor: &RuntimeTaskLink,
         command: Option<&str>,
-        saved: &Value,
+        (saved, created): (&Value, &str),
         intent: &Value,
         processing: &tokio::sync::Mutex<()>,
     ) -> Result<Value, AppIpcError> {
@@ -47,9 +94,12 @@ impl RuntimeWorkRpcHandler {
         let attempt = saved["attempt"].as_u64().unwrap_or_default();
         let next = attempt.checked_add(1).ok_or_else(denied)?;
         let local = intent["sourceRoute"].is_null();
-        let (_guard, _queue, settings) = self
+        let (_guard, _queue, settings, authority) = self
             .lock_issue_coordination(store, actor, device, processing)
             .await?;
+        if !LocalTaskStore::issue_role_member(id, saved, &authority, "continue", created) {
+            return Err(denied());
+        }
         self.validate_coordination_target(actor, intent, &settings)?;
         // A replay may arrive while the worker is already running. In that
         // case the transaction can return a receipt but cannot admit a turn.
@@ -68,17 +118,18 @@ impl RuntimeWorkRpcHandler {
                             .is_ok()
                 });
         let response = self.with_locked_delegation_command(actor, command, false, || {
-            let (action, consumed) = self
-                .current_issue_result(store, actor, command)
-                .map_err(|_| TaskRuntimeError::VersionConflict)?;
-            store.continue_issue_role_from_result(
-                id,
-                user,
-                intent,
-                &actor.runtime_handle[ISSUE_GRANT],
-                &action,
-                (ready && !consumed).then_some(attempt),
-            )
+            let (action, consumed) =
+                self.current_issue_result(store, actor, command, &authority)?;
+            store
+                .continue_issue_role_from_result(
+                    id,
+                    user,
+                    intent,
+                    &authority,
+                    &action,
+                    (ready && !consumed).then_some(attempt),
+                )
+                .map_err(reservation_error)
         })?;
         if local && response["alreadyAccepted"] == false {
             self.local_role_dispatch_wakeup.notify_one();
@@ -141,8 +192,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let result = actor.runtime_handle["executionRequest"]["standInRoleResultRoot"].is_string();
-        let authority = &actor.runtime_handle[ISSUE_GRANT];
-        if result {
+        let authority = if result {
             let settings = store
                 .read_personal_stand_in(identity.user, &self.device_id)
                 .map_err(settings_error)?;
@@ -150,23 +200,27 @@ impl RuntimeWorkRpcHandler {
                 .validate_issue_task_source(&store, actor, &settings, identity.user, None)
                 .await?;
             validate_coordination_assignment(actor, &issue)?;
-        }
+            issue_scope::history_authority(actor, &issue)
+        } else {
+            Value::Null
+        };
         let (mut page, details) = self
             .with_current_delegation_command(actor, command, !result, || {
                 if result {
-                    let (_, consumed) = self
-                        .current_issue_result(&store, actor, command)
-                        .map_err(|_| TaskRuntimeError::VersionConflict)?;
+                    let (_, consumed) =
+                        self.current_issue_result(&store, actor, command, &authority)?;
                     if consumed {
-                        return Err(TaskRuntimeError::VersionConflict);
+                        return Err(coordination::result_consumed());
                     }
                 }
-                store.direct_role_request_details_page(
-                    identity.user,
-                    &identity.device,
-                    &identity.task_id,
-                    before,
-                )
+                store
+                    .direct_role_request_details_page(
+                        identity.user,
+                        &identity.device,
+                        &identity.task_id,
+                        before,
+                    )
+                    .map_err(settings_error)
             })
             .await?;
         let mut visible = Vec::with_capacity(details.len());
@@ -180,7 +234,7 @@ impl RuntimeWorkRpcHandler {
                 && (!LocalTaskStore::issue_role_member(
                     required(&task, "taskId")?,
                     &record,
-                    authority,
+                    &authority,
                     "status",
                     required(&task, "createdAt")?,
                 ) || !self.role_grant_is_authorized(actor, &record["intent"]))

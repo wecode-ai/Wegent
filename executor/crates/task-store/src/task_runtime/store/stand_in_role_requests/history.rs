@@ -33,6 +33,56 @@ impl LocalTaskStore {
         .collect()
     }
 
+    /// Route an Issue result without loading the entire source task twice.
+    /// A stale sibling cannot become an ordinary continuation when its source
+    /// advances and clears the coordination marker. Admission rechecks both rows.
+    pub fn issue_role_result_target(
+        &self,
+        id: &str,
+        user: i64,
+        root: &str,
+        trigger: Option<&str>,
+        attempt: Option<u64>,
+        authority: &Value,
+    ) -> Result<Option<(Value, String, bool)>, TaskRuntimeError> {
+        let target = self
+            .connection()?
+            .query_row(
+                "SELECT target.metadata,target.created_at,CASE
+               WHEN json_extract(target.metadata,'$.root')<>?3 THEN 1
+               WHEN ?4 IS NULL OR ?4=target.id THEN 0
+               ELSE (SELECT json_type(source.metadata,'$.coordinatedResult') IS 'object'
+                     FROM loop_items AS source
+                     WHERE source.id=?4 AND source.resource_type='stand_in_role_request'
+                       AND json_extract(source.metadata,'$.userId')=?2
+                       AND json_extract(source.metadata,'$.root')=?3
+                       AND (?5 IS NULL OR coalesce(json_extract(source.metadata,'$.attempt'),0)=?5))
+             END
+             FROM loop_items AS target WHERE target.id=?1
+               AND target.resource_type='stand_in_role_request'
+               AND json_extract(target.metadata,'$.userId')=?2",
+                params![id, user, root, trigger, attempt],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<bool>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((raw, created, Some(coordinated))) = target else {
+            return Ok(None);
+        };
+        let record = serde_json::from_str(&raw)
+            .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+        if coordinated && !Self::issue_role_candidate(id, &record, authority, "continue", &created)
+        {
+            return Ok(None);
+        }
+        Ok(Some((record, created, coordinated)))
+    }
+
     /// Read the identity of each direct assignment, including work routed to another device.
     pub fn direct_role_request_page(
         &self,
