@@ -101,6 +101,12 @@ pub(crate) async fn load_timeline_page(
         snapshot_id: mut page_snapshot,
         turns,
     } = previous.unwrap_or_default();
+    // The carried turn already exposed its external tail on the preceding item page.
+    thread["timelineContinuationTurnId"] = turns
+        .first()
+        .and_then(|turn| turn.get("id"))
+        .cloned()
+        .unwrap_or(Value::Null);
     let fresh = metadata
         .get_mut("data")
         .and_then(Value::as_array_mut)
@@ -125,7 +131,12 @@ pub(crate) async fn load_timeline_page(
             })
             .await?
         } else {
-            read_timeline_page(client, thread_id, next_cursor.as_deref()).await?
+            let request = || read_timeline_page(client, thread_id, next_cursor.as_deref());
+            if next_cursor.is_none() && entry_offset == 0 {
+                super::codex_transcript_page::request_codex_history_page(request).await?
+            } else {
+                request().await?
+            }
         };
         let provider_cursor = next_cursor.clone();
         let (mut page, read_bytes, has_remainder, consumed, retained) =

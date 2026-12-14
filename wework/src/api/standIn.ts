@@ -288,19 +288,25 @@ export interface StandInLearningDimension {
   notApplicableCount: number
 }
 
+export interface StandInLearningResult {
+  status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
+  evaluatedAt: string
+  baselineScore: number | null
+  candidateScore: number | null
+}
+
 export interface StandInLearningReport {
+  history?: Array<StandInLearningResult & { id: string; iteration: number }>
   independentCases?: number
   iterations: number
-  latest: {
-    status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
-    evaluatedAt: string
-    currentScore: number | null
-    baselineScore: number | null
-    candidateScore: number | null
-    sampleCount: number | null
-    dimensions?: StandInLearningDimension[] | null
-    pendingProposalId?: string | null
-  } | null
+  latest:
+    | (StandInLearningResult & {
+        currentScore: number | null
+        sampleCount: number | null
+        dimensions?: StandInLearningDimension[] | null
+        pendingProposalId?: string | null
+      })
+    | null
   revision: StandInGhostRevision | null
 }
 
@@ -781,6 +787,7 @@ export interface StandInExecutorApi {
       label: string
       runtime: RunnerModel['runtime']
       available: boolean
+      managed_model_available?: boolean
     }[]
     runtimes?: RunnerModel['runtime'][]
     errors?: string[]
@@ -1257,11 +1264,13 @@ export function createStandInExecutorApi(
     },
     readTask: async (deviceId, taskId, options) => {
       try {
-        return await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
+        const result = await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
           'runtime.tasks.get',
           { taskId, ...options },
           deviceId
         )
+        // The selected transport route owns this read. Runtime-local IDs are not routable aliases.
+        return { ...result, deviceId }
       } catch (error) {
         // A missing first conversation is an empty lookup on both transports.
         if (

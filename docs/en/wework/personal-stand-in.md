@@ -210,7 +210,9 @@ Once independent examples are available, the execution device compares trial ans
 
 Open **Manage assistant → Assistant learning report** to see completed iterations on the identity’s execution device, its current instructions score, the latest before and after scores, and the improvement status. Scores weight wins and ties across independent cases on a 100-point scale. The after score describes the candidate. The current score reflects that candidate once you accept it. Scores are unavailable without comparable results.
 
-After enabling and saving learning for the assistant, select **Run one learning round** in the report to start an evaluation using that assistant's collected examples. Select **Refresh report** later to see the result. Background review continues collecting new examples. The report tells you if there are too few examples, the available examples have already been evaluated, or a round is already running. Suggested changes still require acceptance.
+The report lists the last 10 evaluations, newest first, with round numbers, dates, statuses and before and after scores. Review the changes below the list and choose **Confirm undo**. Each undo restores the instructions before the most recent applicable adoption, even if that round has dropped out of the last 10. Repeat while the instructions still match. Conversation reviews for insufficient examples appear separately and do not count as evaluations. You can also undo the latest conversation review applied from this device while the instructions and saved version both match and the assistant is not linked to a shared agent.
+
+After enabling and saving learning for the assistant, select **Review now** in the report to start an evaluation using that assistant's collected examples. Select **Refresh report** later to see the result. Background review continues collecting new examples. The report tells you if there are too few examples, the available examples have already been evaluated, or a round is already running. Suggested changes still require acceptance.
 
 Capability retest shows intent, verification, judgment, actionability, and clarity on a 100-point scale. Each dimension uses its own set of comparable cases. The report uses a radar chart for three or more scored dimensions and comparison tracks for one or two. Insufficient evidence and not applicable appear as separate states, and a measured zero appears as a score. The overall blind verdict determines whether the assistant proposes an improvement. When the proposal is available for review, select **Review improvement** in the report. You can also review pending changes in order from **Assistant details → Pending configuration**.
 
@@ -498,3 +500,9 @@ After you send a template, the assistant checks the required material and scope 
 The DingTalk support template asks you to confirm the account, group, execution device, and local handbook. Review the proposed intake scope and reply rules in the conversation. The assistant can reply in the group when the handbook has a clear answer. It brings uncertain questions and draft replies to you privately.
 
 Request weekly reviews in chat or use the template under **Stand-in settings → Connections → Calendar**. The default is Monday at 09:00 Asia/Shanghai, reviewing the preceding seven days of work and conversations on this device. Edit, pause, or delete it at any time. Deleted arrangements are not restored automatically.
+
+<a id="assistant-notification-links"></a>
+
+## Open an assistant from a notification
+
+Click the Wework assistant link in a notification to open the corresponding assistant page under My assistants. Sign in to the recipient account; use the existing recovery controls if the device or assistant is unavailable.

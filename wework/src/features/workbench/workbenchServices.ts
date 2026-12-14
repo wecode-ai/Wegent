@@ -1,4 +1,4 @@
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
 import type { LocalRuntimeSidebarIdentity } from '@/lib/local-runtime-sidebar-identity'
 import { createDeviceApi } from '@/api/devices'
 import type { createRuntimeComposerApi } from '@wegent/chat-core/runtime-composer-api'

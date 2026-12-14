@@ -78,6 +78,12 @@ path = "/api/v1/wework-notifications"
 methods = ["GET", "POST"]
 path = "/api/v1/stand-in-issue-events"
 [[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/assistant-messages"
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/assistant-messages/ack"
+[[routes]]
 methods = ["GET", "POST", "PATCH"]
 path = "/api/v1/personal-assistant"
 [[routes]]

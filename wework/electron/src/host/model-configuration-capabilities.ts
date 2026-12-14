@@ -47,6 +47,12 @@ export function registerModelConfigurationCapabilities(
     return {
       revision: result.revision,
       models: result.models.map(({ provider, model }) => {
+        const interfaceProtocols = MODEL_API_FORMATS.filter(protocol => {
+          const endpoint = model.interfaces?.[protocol]
+          if (!endpoint && protocol !== (model.api_format ?? provider.api_format)) return false
+          const connection = result.connections.get(endpoint?.provider_id ?? provider.id)
+          return connection && connection.enabled !== false
+        })
         const { api_key, ...metadata } = provider
         delete metadata.api_key_ref
         return {
@@ -56,6 +62,7 @@ export function registerModelConfigurationCapabilities(
             credential_revision: result.revision,
           },
           model,
+          interfaceProtocols,
         }
       }),
     }

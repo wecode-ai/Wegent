@@ -1085,7 +1085,7 @@ fn prepare_claude_model_proxy(
 ) -> Result<
     (
         ExecutionRequest,
-        Option<local_model_proxy::HarnessTurnListener>,
+        Option<local_model_proxy::HarnessTurnRoute>,
     ),
     String,
 > {
@@ -1096,7 +1096,7 @@ fn prepare_claude_model_proxy(
     let Some(model_config) = request.model_config.as_object_mut() else {
         return Ok((request, None));
     };
-    let proxy = local_model_proxy::HarnessTurnListener::bind(upstream)
+    let proxy = local_model_proxy::HarnessTurnRoute::messages(upstream)
         .map_err(|error| format!("Could not open Claude model proxy: {error}"))?;
     model_config.insert(
         "base_url".to_owned(),

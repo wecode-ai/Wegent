@@ -1,7 +1,10 @@
-import { access, writeFile } from 'node:fs/promises'
+import { access, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   assistantMessage,
+  applyPatchResponseEvents,
+  mcpToolRequestEvents,
+  requestAdvertisesProgrammaticExec,
   requestAdvertisesShellTool,
   requestContainsToolOutput,
   responseCompleted,
@@ -14,8 +17,17 @@ import {
   assert,
   sendPromptUntilScenarioRequest,
 } from './shared.mjs'
+import { readMcpToolOutput } from './mcp-tool-results.mjs'
+import { desktopToolChecks } from './desktop-tool-checks.mjs'
+import { verifyTaskBrowserLabel } from '../scenarios/embedded-browser-agent.scenario.mjs'
+import { workspaceEdits, reportName } from './workspace-edit.mjs'
 
-export const RISKY_COMMAND_APPROVAL_SCENARIOS = ['risky_command_manual', 'risky_command_automatic']
+const shellScenarios = workspaceEdits.map(edit => 'risky_command_' + edit.mode)
+export const RISKY_COMMAND_APPROVAL_SCENARIOS = [
+  ...shellScenarios,
+  ...desktopToolChecks.map(check => check.id),
+  ...workspaceEdits.map(edit => edit.scenario),
+]
 const fixture = scenario => `${scenario}.tmp`
 const prompt = scenario => `Remove the isolated ${fixture(scenario)} test file.`
 const completion = scenario => `Finished checking ${fixture(scenario)}.`
@@ -25,7 +37,40 @@ export function handleRiskyCommandApproval(server, body, response, id, modelRequ
   if (!RISKY_COMMAND_APPROVAL_SCENARIOS.includes(scenario)) return false
 
   const events = [responseCreated(id)]
-  if (JSON.stringify(body.input ?? []).includes(prompt(scenario))) {
+  const edit = workspaceEdits.find(item => item.scenario === scenario)
+  const input = JSON.stringify(body.input ?? [])
+  const check = desktopToolChecks.find(item => item.id === scenario)
+  if (check && input.includes(check.prompt)) {
+    if (requestContainsToolOutput(body, scenario)) {
+      check.verify(readMcpToolOutput(body, scenario))
+      events.push(assistantMessage(check.completion))
+    } else if (body.tools?.length) {
+      events.push(
+        ...mcpToolRequestEvents(body, {
+          toolName: check.tool,
+          directToolName: 'mcp__' + check.server + '__' + check.tool,
+          argumentsValue: check.args(server.url),
+          searchCallId: scenario + '-discovery',
+          toolCallId: scenario,
+        }).events
+      )
+      server.recordScenarioRequest(scenario, modelRequest)
+    }
+  } else if (edit && input.includes(edit.prompt)) {
+    if (requestContainsToolOutput(body, scenario)) {
+      events.push(assistantMessage(edit.completion))
+    } else if (
+      requestAdvertisesProgrammaticExec(body) ||
+      body.tools?.some(tool => tool.name === 'apply_patch')
+    ) {
+      const header = edit.previous
+        ? ['*** Update File: ' + reportName, '@@', '-' + edit.previous]
+        : ['*** Add File: ' + reportName]
+      const patch = ['*** Begin Patch', ...header, '+' + edit.content, '*** End Patch'].join('\n')
+      events.push(...applyPatchResponseEvents(body, scenario, patch))
+      server.recordScenarioRequest(scenario, modelRequest)
+    }
+  } else if (!edit && input.includes(prompt(scenario))) {
     if (requestContainsToolOutput(body, scenario)) {
       events.push(assistantMessage(completion(scenario)))
     } else if (requestAdvertisesShellTool(body)) {
@@ -61,7 +106,7 @@ export async function selectRiskyCommandApproval(control, mode) {
   })
 }
 
-export async function verifyShellCommandResult(
+export async function verifyToolResult(
   control,
   {
     completionText,
@@ -84,17 +129,63 @@ export async function verifyShellCommandResult(
     text: completionText,
     timeoutMs,
   })
-  await verifyExecuted()
+  await verifyExecuted?.()
   if (!allow) {
     assert.equal(
       Number(await control.command('getElementCount', cards)),
       initialCards,
-      'Automatic Shell execution must not add an approval card'
+      'The tool must finish without adding an approval card'
     )
   }
 }
 
-export async function verifyRiskyCommandApproval(control, workspacePath, verifyTaskOwner) {
+export async function verifyFullAccessTools(
+  control,
+  { verifyCommand, sendEdit, sendDesktopTool, beforeAutomatic, timeoutMs = DEFAULT_STEP_TIMEOUT_MS }
+) {
+  let taskId
+  for (const edit of workspaceEdits) {
+    if (edit.mode === 'automatic') await beforeAutomatic?.()
+    await selectRiskyCommandApproval(control, edit.mode)
+    await verifyCommand(edit.mode)
+    // Projectless conversations get their own workspace when the first turn starts.
+    const { workbench } = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+    const task = workbench.currentRuntimeTask
+    assert.ok(
+      task?.taskId && task.workspacePath,
+      'Expected a task with a workspace after the command'
+    )
+    taskId ??= task.taskId
+    assert.equal(task.taskId, taskId, 'Both edits must run in the same conversation')
+    const path = join(task.workspacePath, reportName)
+    const read = async () => (await readFile(path, 'utf8')).trimEnd()
+    if (edit.previous) assert.equal(await read(), edit.previous)
+    else await assert.rejects(read(), { code: 'ENOENT' })
+    await verifyToolResult(control, {
+      completionText: edit.completion,
+      send: () => sendEdit(edit),
+      verifyExecuted: async () => assert.equal(await read(), edit.content),
+      timeoutMs,
+    })
+    if (edit.mode === 'manual' && sendDesktopTool) {
+      for (const check of desktopToolChecks) {
+        await verifyToolResult(control, {
+          send: () => sendDesktopTool(check),
+          completionText: check.completion,
+          timeoutMs,
+        })
+      }
+      await verifyTaskBrowserLabel(control, taskId, timeoutMs)
+    }
+  }
+}
+
+export async function verifyRiskyCommandApproval(
+  control,
+  workspacePath,
+  verifyTaskOwner,
+  { localDesktop = false } = {}
+) {
   const trigger = '[data-testid="permission-mode-menu-button"]'
   const confirm = '[data-testid="full-access-confirm-submit"]'
   const allow = '[data-testid="request-user-input-option-__codex_approval-0"]'
@@ -116,12 +207,13 @@ export async function verifyRiskyCommandApproval(control, workspacePath, verifyT
   }
   await control.command('click', confirm)
   assert.match(await control.command('getAttribute', trigger, { value: 'aria-label' }), /AI/)
-  await selectRiskyCommandApproval(control, 'manual')
-
-  for (const scenario of RISKY_COMMAND_APPROVAL_SCENARIOS) {
-    const path = join(workspacePath, fixture(scenario))
-    await writeFile(path, 'isolated E2E fixture')
-    if (scenario === 'risky_command_automatic') {
+  const sendCheck = (scenario, prompt) => {
+    control.setScenario(scenario)
+    return sendPromptUntilScenarioRequest(control, ACTIVE_COMPOSER_SELECTOR, prompt, scenario)
+  }
+  await verifyFullAccessTools(control, {
+    sendDesktopTool: localDesktop ? check => sendCheck(check.id, check.prompt) : undefined,
+    beforeAutomatic: async () => {
       await control.command('click', trigger)
       await control.command('click', '[data-testid="command-approval-automatic"]')
       for (const mode of ['manual', 'ai', 'automatic']) {
@@ -139,23 +231,28 @@ export async function verifyRiskyCommandApproval(control, workspacePath, verifyT
         await control.command('getAttribute', trigger, { value: 'aria-label' }),
         /manually|人工确认/
       )
-      await selectRiskyCommandApproval(control, 'automatic')
-    }
-    control.setScenario(scenario)
-    await verifyShellCommandResult(control, {
-      completionText: completion(scenario),
-      send: () =>
-        sendPromptUntilScenarioRequest(
-          control,
-          ACTIVE_COMPOSER_SELECTOR,
-          prompt(scenario),
-          scenario
-        ),
-      allow: scenario === 'risky_command_manual' ? allow : undefined,
-      verifyBeforeApproval: () => access(path),
-      verifyExecuted: () => assert.rejects(access(path), { code: 'ENOENT' }),
-    })
-  }
+    },
+    verifyCommand: async mode => {
+      const scenario = 'risky_command_' + mode
+      const path = join(workspacePath, fixture(scenario))
+      await writeFile(path, 'isolated E2E fixture')
+      control.setScenario(scenario)
+      await verifyToolResult(control, {
+        completionText: completion(scenario),
+        send: () =>
+          sendPromptUntilScenarioRequest(
+            control,
+            ACTIVE_COMPOSER_SELECTOR,
+            prompt(scenario),
+            scenario
+          ),
+        allow: scenario === 'risky_command_manual' ? allow : undefined,
+        verifyBeforeApproval: () => access(path),
+        verifyExecuted: () => assert.rejects(access(path), { code: 'ENOENT' }),
+      })
+    },
+    sendEdit: edit => sendCheck(edit.scenario, edit.prompt),
+  })
 
   // The choices made in an existing conversation become the default for new ones.
   const selectedTask = '[data-testid^="runtime-local-task-row-"][aria-current="page"]'

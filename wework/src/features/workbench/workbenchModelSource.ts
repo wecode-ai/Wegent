@@ -1,3 +1,4 @@
+import { antigravityCatalogModels } from './antigravityCatalogModels'
 import type { ModelApi } from '@/api/models'
 import type { ModelOptions, ModelSelectionConfig, UnifiedModel } from '@/types/api'
 import { isSupportedModelFamily, normalizeModelOptions } from '@/lib/model-ui'
@@ -179,13 +180,22 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       api.getModel
     ) {
       try {
-        model = await api.getModel(config.modelName, config.modelType, 'wework', 'llm')
+        const managedModel = config.options?.weworkAntigravityModel
+        model = await api.getModel(
+          managedModel || config.modelName,
+          config.modelType,
+          'wework',
+          'llm'
+        )
+        if (managedModel && model) model = antigravityCatalogModels([model])[0] ?? null
         if (stale()) return false
         verified = true
         if (
           !model ||
           model.type !== config.modelType ||
-          !matchesConfiguredCloudIdentity(model, config)
+          !(managedModel
+            ? matchesConfiguredSelection(model, config)
+            : matchesConfiguredCloudIdentity(model, config))
         )
           model = null
       } catch (error) {
@@ -291,7 +301,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
       })
       if (revision !== loadRevision || !listeners.size) return
       const models = response.data.filter(isSupportedModelFamily)
-      patch({ availableModels: models })
+      patch({ availableModels: [...models, ...antigravityCatalogModels(models)] })
     } catch (error) {
       if (revision === loadRevision && listeners.size)
         patch({ error: error instanceof Error ? error : new Error('Failed to load models') })

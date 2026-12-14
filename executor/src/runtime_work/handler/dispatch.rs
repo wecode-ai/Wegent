@@ -81,6 +81,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.stand_in.conversation" => {
                 boxed_rpc(move || async move { self.stand_in_conversation(payload).await })
             }
+            "runtime.stand_in.assistant_message" => {
+                boxed_rpc(move || async move { self.stand_in_assistant_message(payload).await })
+            }
             "runtime.project_coordinator.conversation" => {
                 boxed_rpc(
                     move || async move { self.project_coordinator_conversation(payload).await },
