@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 
 import { waitForPromise, waitForValue } from './collaboration-cloud-story-checks.mjs'
 import { assistantMessage, mcpToolRequestEvents } from './response-protocol.mjs'
-import { modelToolResult } from './model-tool-result.mjs'
+import { modelToolResults } from './model-tool-result.mjs'
 
 const roundSummary = '两个评论线程的处理结果已分别回复。'
 
@@ -48,15 +48,16 @@ export function createGuidedReplies({
     },
     async modelEvents(body, requestText, scope, listComments) {
       if (!requestText.includes(firstQuestion)) return null
-      const completedAnswer = modelToolResult(body, answerA)
+      const resultFor = modelToolResults(body)
+      const completedAnswer = resultFor(answerA)
       if (completedAnswer.events) return completedAnswer.events
       if (completedAnswer.complete) {
         return [assistantMessage(roundSummary)]
       }
-      const list = modelToolResult(body, listCall)
+      const list = resultFor(listCall)
       if (list.events) return list.events
       if (!list.complete) {
-        const search = modelToolResult(body, `${listCall}-search`)
+        const search = resultFor(`${listCall}-search`)
         if (search.events) return search.events
         if (!search.complete) {
           enterFirstTurn()
@@ -65,7 +66,7 @@ export function createGuidedReplies({
         return toolEvents(body, 'list_board_item_comments', listCall, scope)
       }
       assert.ok(requestText.includes(secondQuestion), 'B 楼引导必须进入已在运行的 A 楼主会话')
-      const second = modelToolResult(body, answerB)
+      const second = resultFor(answerB)
       if (second.events) return second.events
       const rows = await listComments()
       const secondDone = second.complete
@@ -74,7 +75,7 @@ export function createGuidedReplies({
       const target = readThreads(rows, question)
       assert.ok(target?.id, `找不到待回复的评论：${question}`)
       const replyCall = secondDone ? answerA : answerB
-      const search = modelToolResult(body, `${replyCall}-search`)
+      const search = resultFor(`${replyCall}-search`)
       if (search.events) return search.events
       return toolEvents(body, 'add_board_item_comment', replyCall, {
         ...scope,

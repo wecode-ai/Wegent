@@ -7,7 +7,7 @@ import { commandOutputAsync, DEFAULT_MODEL_ID, fetchJson, repoDir } from './shar
 import { requestExecutor } from './executor-rpc.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { interpretedImReplyEvents } from './runtime-im-question-understanding.mjs'
-import { modelToolResult } from './model-tool-result.mjs'
+import { modelToolResults } from './model-tool-result.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
   waitForBackendRuntimeTerminal,
@@ -90,7 +90,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       )
       if (!mode) return false
       const callId = `${PREFIX}${mode}_call`
-      const result = modelToolResult(body, callId)
+      const result = modelToolResults(body)(callId)
       if (result.events) return respond(callId, result.events)
       const answered = JSON.stringify(body.input).includes(`${PREFIX}${mode}_answer`)
       if (mode === 'busy-async' && !answered && result.complete) {
