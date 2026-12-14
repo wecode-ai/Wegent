@@ -394,14 +394,22 @@ export interface RuntimeUsageWindowDisplay {
   hideWhenNull?: boolean
 }
 
+export interface RuntimeUsageGroupDisplay {
+  id: string
+  title: string
+  windows: readonly RuntimeUsageWindowDisplay[]
+}
+
 export interface RuntimeUsageDisplay {
   status: 'available' | 'none'
   windows: readonly RuntimeUsageWindowDisplay[]
+  groups?: readonly RuntimeUsageGroupDisplay[]
   trayTitle: string
   tooltip: string
 }
 
 export interface RuntimeProviderUsageService {
+  isUsageAvailable?(): Promise<boolean>
   getUsageDisplay(): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
   formatUsageResetTime(resetsAt: number | null, now?: Date): string | null
@@ -515,6 +523,7 @@ export interface ManagedProviderInstance {
   executable?: string
   args?: string[]
   available: boolean
+  quota_available?: boolean
   error?: string
 }
 

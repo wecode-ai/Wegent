@@ -11,6 +11,7 @@ import {
   verifyAcpMessageSequence,
 } from '../modules/acp-message-sequence.mjs'
 import { ACP_ISSUE_PROMPT, ACP_ISSUE_RESULT } from '../modules/local-issue-dispatch.mjs'
+import { verifyAntigravityAccountMenuQuota } from '../modules/antigravity-quota-menu.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
 import {
@@ -778,6 +779,15 @@ export async function createDesktopScenario({
         [task.taskId],
         uiTimeoutMs
       )
+
+      await verifyAntigravityAccountMenuQuota({
+        control,
+        executorHome,
+        resultDir,
+        probeTimeoutMs: ACP_PROBE_SETTLE_MS,
+        uiTimeoutMs,
+        capture,
+      })
     },
   }
 }

@@ -202,9 +202,11 @@ updated environment.
 
 If a version-notice card appears in the sidebar after an upgrade, open its version/new-features action to read **Wework release notes** and links. Close the dialog, press Esc or click its outside overlay to return. Dismissing the card neither uninstalls/rolls back the update nor performs an update check.
 
+<a id="account-menu-quota-details"></a>
+
 ### Account-menu quota details
 
-Open the **bottom-left account menu** and expand **Codex remaining usage** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
+Open the **bottom-left account menu** and expand **Codex quota remaining**, **Antigravity quota remaining** or the cloud quota row to inspect periods and usage. Inspect loading errors before retrying. The Codex row is hidden when the local subscription is off; **Antigravity quota remaining** appears only when an Antigravity account is signed in under **Settings → Coding → Coding tools**, showing 5-hour and 7-day remaining percentages and reset times grouped under **Gemini** and **Claude / GPT**; the cloud quota name can be server-defined. This differs from model selection and tray display preferences.
 
 <!-- ui-source: dsh/ui-core-settings/src/AboutSettingsPage.tsx -->
 

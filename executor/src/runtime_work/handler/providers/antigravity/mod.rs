@@ -3,6 +3,7 @@
 
 mod auth;
 pub(in crate::runtime_work::handler) mod catalog;
+pub(in crate::runtime_work::handler) mod usage;
 
 use std::path::PathBuf;
 

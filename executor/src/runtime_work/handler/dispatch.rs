@@ -557,7 +557,8 @@ impl RuntimeWorkRpcHandler {
             | "runtime.runner.acp_provider.auth.verify_account"
             | "runtime.runner.acp_provider.auth.status"
             | "runtime.runner.acp_provider.auth.complete"
-            | "runtime.runner.acp_provider.auth.cancel" => {
+            | "runtime.runner.acp_provider.auth.cancel"
+            | "runtime.runner.acp_provider.usage" => {
                 boxed_rpc(move || async move { self.provider_account_rpc(method, payload).await })
             }
             "runtime.runner.acp_provider.list" => {

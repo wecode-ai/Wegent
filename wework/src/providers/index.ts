@@ -111,6 +111,7 @@ export type {
   RuntimeTextGenerationInput,
   RuntimeTransportOption,
   RuntimeUsageDisplay,
+  RuntimeUsageGroupDisplay,
   RuntimeUsageWindowDisplay,
   StandInCatalogIndexContext,
   StandInCatalogLookupContext,

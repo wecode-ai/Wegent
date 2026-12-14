@@ -462,6 +462,11 @@ export function createDesktopScenario({
         true,
         'The gateway profile must open a native ACP session without Google login'
       )
+      assert.equal(
+        provider.quota_available,
+        false,
+        'Gateway-only Antigravity profiles without Google sign-in must not advertise account quota'
+      )
       const nativeModels = modelsFrom(await rpc('runtime.runner.catalog'))
       const ids = models => [...new Set(models.map(model => model.model_id))].sort()
       const before = ids(nativeModels)
