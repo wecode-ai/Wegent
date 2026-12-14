@@ -25,6 +25,8 @@ import type {
   RuntimeTaskCreateRequest,
 } from '@/types/api'
 import { ConnectedIssueProjectWork } from './ConnectedIssueProjectWork'
+import type { IssueConversationRun } from './issueRunDraft'
+import { IssueRunComposer, type IssueComposerControls } from './IssueRunSettings'
 import {
   useProjectRuntimeTaskComposer,
   type UseProjectRuntimeTaskComposerOptions,
@@ -59,8 +61,7 @@ type AiChatModalProps = {
     localProject: ProjectWithTasks | null
   ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
   embedded?: boolean
-  modelControls?: Parameters<typeof TemporaryChatPanel>[0]['modelControls']
-  resolveDeviceId?: UseProjectRuntimeTaskComposerOptions['resolveDeviceId']
+  issueRun?: IssueConversationRun
   resolveTaskInput?: UseProjectRuntimeTaskComposerOptions['resolveTaskInput']
 } & (
   | { project: CloudProject; task?: CloudLoopItem }
@@ -80,7 +81,7 @@ interface AutomaticIssueTaskComposerProps {
   runtimeContext: Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
   prepareTask?: AiChatModalProps['prepareTask']
   onTaskCreated?: AiChatModalProps['onTaskCreated']
-  resolveDeviceId?: AiChatModalProps['resolveDeviceId']
+  resolveDeviceId?: UseProjectRuntimeTaskComposerOptions['resolveDeviceId']
   resolveTaskInput?: AiChatModalProps['resolveTaskInput']
   panelProps: Omit<
     Parameters<typeof TemporaryChatPanel>[0],
@@ -210,8 +211,7 @@ export function AiChatModal({
   prepareTask,
   embedded = false,
   resolveTaskInput,
-  resolveDeviceId,
-  modelControls,
+  issueRun,
 }: AiChatModalProps) {
   const { t } = useTranslation('common')
   const { state } = useWorkbenchPaneContext()
@@ -372,52 +372,65 @@ export function AiChatModal({
     const composer = (
       projectWork?: Parameters<typeof TemporaryChatPanel>[0]['projectWork'],
       workspace?: Pick<RuntimeTaskAddress, 'deviceId' | 'workspacePath'>
-    ) => (
-      <AutomaticIssueTaskComposer
-        key={options.key}
-        project={selectedLocalProject}
-        deviceWorkspaceId={localDeviceWorkspaceId}
-        projectWork={projectWork}
-        selectedExecutionMode={activeWorkspaceSelection?.executionMode}
-        selectedWorktreeBranch={activeWorkspaceSelection?.worktreeBranch ?? null}
-        onExecutionModeChange={mode => updateWorkspaceSelection({ executionMode: mode })}
-        onWorktreeBranchChange={branch => updateWorkspaceSelection({ worktreeBranch: branch })}
-        inheritFromTask={inheritFromTask}
-        taskRequest={taskRequest}
-        runtimeContext={runtimeContext}
-        prepareTask={prepareTask}
-        onTaskCreated={onTaskCreated}
-        resolveTaskInput={resolveTaskInput}
-        resolveDeviceId={resolveDeviceId}
-        panelProps={{
-          modelControls,
-          source: null,
-          catalogWorkspace:
-            inherited ??
-            (taskRequest?.deviceId
-              ? { deviceId: taskRequest.deviceId, workspacePath: taskRequest.workspacePath }
-              : workspace),
-          instanceId,
-          testId,
-          initialInput: initialTaskInput,
-          initialAddress: options.startFresh ? null : currentAddress,
-          onAddressChange: rememberAddress,
-          runtimeContext,
-          allowInitialGoal: true,
-          emptyStateText: t(
-            'todo.issue_task_composer_empty',
-            '描述这个任务要完成什么，发送后会创建任务并关联当前 Issue。'
-          ),
-          placeholder: t('todo.issue_task_composer_placeholder', '描述要执行的任务'),
-          expanded: options.expanded,
-          wideComposer: options.expanded,
-          showProjectWorkBar: Boolean(projectWork),
-          projectWorkBarMiddleContext: project ? (
-            <WorkItemComposerGuide integrated toolbar project={project} />
-          ) : undefined,
-        }}
-      />
-    )
+    ) => {
+      const catalogWorkspace =
+        inherited ??
+        (taskRequest?.deviceId
+          ? { deviceId: taskRequest.deviceId, workspacePath: taskRequest.workspacePath }
+          : workspace)
+      const panel = (run?: IssueComposerControls) => (
+        <AutomaticIssueTaskComposer
+          key={options.key}
+          project={selectedLocalProject}
+          deviceWorkspaceId={localDeviceWorkspaceId}
+          projectWork={projectWork}
+          selectedExecutionMode={activeWorkspaceSelection?.executionMode}
+          selectedWorktreeBranch={activeWorkspaceSelection?.worktreeBranch ?? null}
+          onExecutionModeChange={mode => updateWorkspaceSelection({ executionMode: mode })}
+          onWorktreeBranchChange={branch => updateWorkspaceSelection({ worktreeBranch: branch })}
+          inheritFromTask={inheritFromTask}
+          taskRequest={taskRequest}
+          runtimeContext={runtimeContext}
+          prepareTask={prepareTask}
+          onTaskCreated={onTaskCreated}
+          resolveTaskInput={resolveTaskInput}
+          resolveDeviceId={run?.resolveDeviceId}
+          panelProps={{
+            modelControls: run?.modelControls,
+            source: null,
+            catalogWorkspace:
+              run && !selectedLocalProject ? { deviceId: run.deviceId } : catalogWorkspace,
+            instanceId,
+            testId,
+            initialInput: initialTaskInput,
+            initialAddress: options.startFresh ? null : currentAddress,
+            onAddressChange: rememberAddress,
+            runtimeContext,
+            allowInitialGoal: true,
+            emptyStateText: t(
+              'todo.issue_task_composer_empty',
+              '描述这个任务要完成什么，发送后会创建任务并关联当前 Issue。'
+            ),
+            placeholder: t('todo.issue_task_composer_placeholder', '描述要执行的任务'),
+            expanded: options.expanded,
+            wideComposer: options.expanded,
+            showProjectWorkBar: Boolean(projectWork),
+            projectWorkBarMiddleContext: project ? (
+              <WorkItemComposerGuide integrated toolbar project={project} />
+            ) : undefined,
+          }}
+        />
+      )
+      if (!issueRun) return panel()
+      return (
+        <IssueRunComposer
+          run={issueRun}
+          projectDevice={selectedLocalProject ? catalogWorkspace?.deviceId || null : undefined}
+        >
+          {panel}
+        </IssueRunComposer>
+      )
+    }
 
     return !hasPreparedEnvironmentTarget && !inheritFromTask ? (
       <ConnectedIssueProjectWork

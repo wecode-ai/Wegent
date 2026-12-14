@@ -1,7 +1,45 @@
 // @vitest-environment node
 
 import { describe, expect, it, vi } from 'vitest'
+import type { DeviceInfo } from '@/types/api'
+import { resolveIssueRunTarget } from './issueRunDraft'
 import { prepareIssueStartStatus, workItemAssociationUpdate } from './workItemTaskInput'
+
+describe('delegated Issue execution targets', () => {
+  const devices = [
+    { id: 7, device_id: 'agent', app_device_id: 'app-alias', status: 'online' },
+  ] as DeviceInfo[]
+  const draft = {
+    enabled: true,
+    prompt: '',
+    version: 0,
+    executionDeviceId: 'personal',
+    modelOptions: { reasoning: 'high' },
+  }
+
+  it('keeps the selected project device and leaves standalone model options behind', () => {
+    const project = 'app-alias'
+    const target = resolveIssueRunTarget(devices, '7', draft, project, 'default')
+    expect(target.deviceId).toBe('app-alias')
+    expect(target.draft).toBeUndefined()
+    expect(
+      resolveIssueRunTarget(devices, undefined, draft, null, 'default').deviceId
+    ).toBeUndefined()
+  })
+
+  it('allows resetting a stale choice without overriding a mismatched project workspace', () => {
+    const stale = resolveIssueRunTarget(devices, '7', draft, undefined, 'default')
+    expect(stale.problem).toBe('stale')
+    expect(stale.deviceId).toBeUndefined()
+    expect(resolveIssueRunTarget(devices, '7', undefined, undefined, 'default').deviceId).toBe(
+      'agent'
+    )
+    const project = 'personal'
+    const conflict = resolveIssueRunTarget(devices, '7', undefined, project, 'default')
+    expect(conflict.problem).toBe('mismatch')
+    expect(conflict.deviceId).toBeUndefined()
+  })
+})
 
 describe('personal task project association', () => {
   it('preserves an Issue status when attaching project tags', () => {

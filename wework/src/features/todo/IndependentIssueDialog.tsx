@@ -42,7 +42,8 @@ export function IndependentIssueDialog(
   const [choice, setChoice] = useState<{ issueId: string | null; draft: IssueRunDraft }>()
   const run = choice?.issueId === props.issueId ? choice?.draft : undefined
   const session = useMemo(() => createIssueRunSession(workbench.services), [workbench.services])
-  const taskActions = useIndependentIssueTaskActions(api, session, run)
+  const resetRun = () => setChoice(undefined)
+  const taskActions = useIndependentIssueTaskActions(api, session, run, resetRun)
   return (
     <PersonalIssueTranslation.Provider value={(key, options) => t(key, options)}>
       <SharedIndependentIssueDialog
@@ -86,6 +87,7 @@ export function IndependentIssueDialog(
               resource={resource}
               fixedRouting={fixedRouting}
               draft={run}
+              reset={resetRun}
               onChange={draft => setChoice({ issueId: props.issueId, draft })}
             />
           ) : (

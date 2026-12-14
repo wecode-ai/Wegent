@@ -1,12 +1,51 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
+import type { DeviceInfo } from '@/types/api'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
 import type { IssueResourceInvitation } from '@wegent/collaboration/platform'
 
 export interface IssueRunDraft {
   resource: IssueResourceInvitation
   settings: WorkspaceStandInSettings
+}
+
+export interface IssueConversationRun {
+  resource: IssueResourceInvitation
+  session: IssueRunSession
+  draft?: WorkspaceStandInSettings
+  reset(): void
+}
+
+function sameDevice(devices: DeviceInfo[], left: string, right: string) {
+  if (left === right) return true
+  const aliases = getWorkbenchDeviceAliasIndex(devices)
+  const index = aliases.get(left)
+  return index != null && index === aliases.get(right)
+}
+
+export function resolveIssueRunTarget(
+  devices: DeviceInfo[],
+  environment: string | undefined,
+  draft: WorkspaceStandInSettings | undefined,
+  // Undefined means standalone, null means the project still needs a workspace.
+  projectDevice: string | null | undefined,
+  fallback: string
+) {
+  const fixed = environment ? devices.find(device => String(device.id) === environment) : undefined
+  if (environment && (!fixed || fixed.status === 'offline')) {
+    return { problem: 'unavailable', fixed } as const
+  }
+  if (projectDevice === null) return { problem: 'workspace', fixed } as const
+  const chosen = projectDevice || draft?.executionDeviceId
+  if (fixed && chosen && !sameDevice(devices, chosen, fixed.device_id)) {
+    return { problem: projectDevice ? 'mismatch' : 'stale', fixed } as const
+  }
+  const deviceId = projectDevice || fixed?.device_id || chosen || fallback
+  const keepDraft =
+    !projectDevice || !draft || sameDevice(devices, deviceId, draft.executionDeviceId)
+  return { deviceId, fixed, draft: keepDraft ? draft : undefined } as const
 }
 
 export function selectedIssueRun(

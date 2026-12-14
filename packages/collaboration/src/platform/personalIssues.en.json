@@ -212,6 +212,11 @@
     "connectHint": "Sign in to your team’s Wework service to continue. Signing in does not upload conversation content."
   },
   "independentIssues": {
+    "routingLoadFailed": "Could not load the Agent’s device and model settings.",
+    "selectWorkspace": "Select a project workspace.",
+    "workspaceDeviceMismatch": "Select a workspace on the Agent’s fixed device.",
+    "fixedDeviceChanged": "The Agent now requires a different device.",
+    "useFixedDevice": "Use the new fixed device",
     "fixedDeviceUnavailable": "The Agent’s fixed device is unavailable or has changed. Check the device or Agent settings.",
     "create": "New issue",
     "title": "Title",

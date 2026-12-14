@@ -212,6 +212,11 @@
     "connectHint": "登录团队的 Wework 服务后即可继续分享。登录时不会上传会话内容。"
   },
   "independentIssues": {
+    "routingLoadFailed": "无法加载智能体的设备和模型设置。",
+    "selectWorkspace": "请选择项目工作区。",
+    "workspaceDeviceMismatch": "请选择智能体固定设备上的工作区。",
+    "fixedDeviceChanged": "智能体的固定设备已变更。",
+    "useFixedDevice": "使用新的固定设备",
     "fixedDeviceUnavailable": "智能体的固定设备不可用或已变更，请检查设备或智能体设置。",
     "create": "新建事项",
     "title": "事项标题",

@@ -1,11 +1,16 @@
 import { createAsyncResource, subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { Button } from '@/components/ui/button'
-import { findWorkbenchDevice } from '@/lib/workbench-device'
-import { AiChatModal } from './AiChatModal'
+import type { ConversationModelControls } from '@/components/layout/workspace-panels/conversationModelControls'
 import { useStandInConversationModel } from './useStandInConversationModel'
-import { selectedIssueRun, type IssueRunDraft, type IssueRunSession } from './issueRunDraft'
+import {
+  resolveIssueRunTarget,
+  selectedIssueRun,
+  type IssueConversationRun,
+  type IssueRunDraft,
+  type IssueRunSession,
+} from './issueRunDraft'
 import type { IssueResourceInvitation } from '@wegent/collaboration/platform'
-import { useMemo, useSyncExternalStore, type ComponentProps } from 'react'
+import { useMemo, useSyncExternalStore, type ReactNode } from 'react'
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
@@ -15,11 +20,20 @@ import { useStandInModels } from './useStandInModels'
 type Target = IssueResourceInvitation
 type Settings = IssueRunDraft['settings']
 
+const problemLabels = {
+  policy: 'independentIssues.routingLoadFailed',
+  workspace: 'independentIssues.selectWorkspace',
+  mismatch: 'independentIssues.workspaceDeviceMismatch',
+  stale: 'independentIssues.fixedDeviceChanged',
+  unavailable: 'independentIssues.fixedDeviceUnavailable',
+} as const
+
 function useIssueRun(
   session: IssueRunSession,
   resource: Target,
   draft?: Settings,
-  fixedRouting?: boolean
+  fixedRouting?: boolean,
+  projectDevice?: string | null
 ) {
   const { state } = useWorkbench()
   const { t } = useTranslation('common')
@@ -34,115 +48,107 @@ function useIssueRun(
     policySource.getSnapshot
   )
   const environment = policy.data?.environment
-  const fixed = useMemo(
-    () =>
-      environment ? state.devices?.find(device => String(device.id) === environment) : undefined,
-    [state.devices, environment]
-  )
   const model = policy.data?.model
-  const pending = Boolean(team && fixedRouting !== false && !policy.settled)
-  const chosen = draft?.executionDeviceId
-  const conflict = useMemo(
-    () =>
-      fixed &&
-      chosen &&
-      chosen !== fixed.device_id &&
-      findWorkbenchDevice(state.devices, chosen) !== fixed,
-    [state.devices, chosen, fixed]
+  const pending = Boolean(
+    team && fixedRouting !== false && (policy.status === 'idle' || policy.status === 'loading')
   )
-  const error =
-    policy.status === 'error'
-      ? t('workbench.agent_editor_load_failed')
-      : environment && (!fixed || fixed.status === 'offline' || conflict)
-        ? t('independentIssues.fixedDeviceUnavailable')
-        : undefined
-  const preferred = state.user?.preferences?.default_execution_target
-  const deviceId =
-    pending || error ? '' : fixed?.device_id || draft?.executionDeviceId || preferred || local
+  const fallback = state.user?.preferences?.default_execution_target || local
+  const target = useMemo(
+    () => resolveIssueRunTarget(state.devices ?? [], environment, draft, projectDevice, fallback),
+    [state.devices, environment, draft, projectDevice, fallback]
+  )
+  const problem = pending ? undefined : policy.status === 'error' ? 'policy' : target.problem
+  const error = problem ? t(problemLabels[problem]) : undefined
   const settings: Settings = {
     enabled: true,
     version: 0,
     prompt: '',
-    ...draft,
-    executionDeviceId: deviceId,
+    ...target.draft,
+    executionDeviceId: pending || error ? '' : (target.deviceId ?? ''),
     ...(model && { model, modelOptions: undefined }),
   }
   return {
     local,
     settings,
     devices: state.devices ?? [],
-    fixed,
+    fixed: target.fixed,
+    stale: problem === 'stale',
     model,
     pending,
     error,
-    retry: () => {
-      session.invalidate()
-      void policySource.reload()
-    },
+    retry:
+      problem === 'workspace' || problem === 'mismatch'
+        ? undefined
+        : () => {
+            session.invalidate()
+            void policySource.reload()
+          },
   }
 }
 
-type ChatProps = ComponentProps<typeof AiChatModal> & {
-  session: IssueRunSession
-  settings?: Settings
+export interface IssueComposerControls {
+  deviceId: string
+  resolveDeviceId(): Promise<string | undefined>
+  modelControls: ConversationModelControls
 }
 
-export function IssueChat({
-  resource,
-  session,
-  settings,
-  ...props
-}: ChatProps & { resource?: Target }) {
-  return resource ? (
-    <NewIssueChat {...props} session={session} resource={resource} settings={settings} />
-  ) : (
-    <AiChatModal {...props} />
-  )
-}
-
-function NewIssueChat({
-  resource,
-  session,
-  settings: draft,
-  ...props
-}: ChatProps & { resource: Target }) {
+export function IssueRunComposer({
+  run,
+  projectDevice,
+  children,
+}: {
+  run: IssueConversationRun
+  projectDevice?: string | null
+  children(controls: IssueComposerControls): ReactNode
+}) {
   const { services } = useWorkbench()
   const { t } = useTranslation('common')
-  const { settings, model, pending, error, retry } = useIssueRun(session, resource, draft)
-  const controls = useStandInConversationModel(
-    services,
-    settings,
-    Boolean(settings.executionDeviceId)
+  const { settings, model, pending, error, retry, stale } = useIssueRun(
+    run.session,
+    run.resource,
+    run.draft,
+    undefined,
+    projectDevice
   )
+  const deviceId = settings.executionDeviceId
+  const controls = useStandInConversationModel(services, settings, Boolean(deviceId))
   return (
     <>
-      {error && <RunError error={error} retry={retry} />}
-      <AiChatModal
-        {...props}
-        resolveDeviceId={async () => {
-          if (!settings.executionDeviceId)
-            throw new Error(error || t('workbench.standalone_chat_device_unavailable'))
-          return settings.executionDeviceId
-        }}
-        modelControls={{
+      {error && <RunError error={error} retry={retry} reset={stale ? run.reset : undefined} />}
+      {children({
+        deviceId,
+        resolveDeviceId: async () => {
+          if (!deviceId) throw new Error(error || t('workbench.standalone_chat_device_unavailable'))
+          // A project launch already carries its exact workspace, including the device.
+          return projectDevice === undefined ? deviceId : undefined
+        },
+        modelControls: {
           ...controls,
           ...(model && { models: controls.selectedModel ? [controls.selectedModel] : [] }),
           ...(error && { loading: false, unavailable: true, error }),
           ...(pending && { loading: true }),
-        }}
-      />
+        },
+      })}
     </>
   )
 }
 
-function RunError({ error, retry }: { error: string; retry(): void }) {
+function RunError({ error, retry, reset }: { error: string; retry?(): void; reset?(): void }) {
   const { t } = useTranslation('common')
   return (
     <div role="alert" className="w-full text-sm text-destructive">
       {error}
-      <Button data-testid="issue-run-retry" type="button" variant="ghost" size="sm" onClick={retry}>
-        {t('workbench.retry')}
-      </Button>
+      {(reset || retry) && (
+        <Button
+          data-testid={reset ? 'issue-run-reset' : 'issue-run-retry'}
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={reset ?? retry}
+        >
+          {reset ? t('independentIssues.useFixedDevice') : t('workbench.retry')}
+        </Button>
+      )}
     </div>
   )
 }
@@ -153,6 +159,7 @@ export function IssueRunSettings({
   resource,
   fixedRouting,
   draft,
+  reset,
   onChange,
 }: {
   session: IssueRunSession
@@ -160,11 +167,12 @@ export function IssueRunSettings({
   resource: Target
   fixedRouting?: boolean
   draft?: IssueRunDraft
+  reset(): void
   onChange(draft: IssueRunDraft): void
 }) {
   const { services } = useWorkbench()
   const { t } = useTranslation('common')
-  const { local, settings, devices, fixed, model, pending, error, retry } = useIssueRun(
+  const { local, settings, devices, fixed, model, pending, error, retry, stale } = useIssueRun(
     session,
     resource,
     selectedIssueRun(draft, resource),
@@ -172,10 +180,10 @@ export function IssueRunSettings({
   )
   const { executionDeviceId } = settings
   const models = useStandInModels(services, settings, Boolean(executionDeviceId))
-  if (pending) return <span role="status">{t('independentIssues.loading')}</span>
-  if (error) return <RunError error={error} retry={retry} />
   return (
     <>
+      {pending && <span role="status">{t('independentIssues.loading')}</span>}
+      {error && <RunError error={error} retry={retry} reset={stale ? reset : undefined} />}
       <div className="flex min-w-0 max-w-full items-center gap-1">
         <span className="shrink-0 text-text-secondary">{t('standIn.device')}</span>
         <StandInDeviceSelect
@@ -183,7 +191,7 @@ export function IssueRunSettings({
           devices={devices}
           value={executionDeviceId}
           readOnly={Boolean(fixed)}
-          disabled={busy || Boolean(fixed)}
+          disabled={busy || pending || Boolean(error || fixed)}
           testId="issue-run-device"
           onChange={deviceId => {
             if (deviceId !== executionDeviceId)
