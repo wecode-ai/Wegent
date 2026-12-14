@@ -17,6 +17,8 @@ import {
   isOpenAiOfficialMarketplaceId,
   isWegentCloudMarketplaceId as isWegentCloudMarketplace,
 } from './plugin-marketplace-identity'
+import { normalizeWorkspaceSeparators } from './workspace-file-contract'
+
 export function normalizeMarketplaceSource(source: string): string {
   const normalized = source.trim().replace(/\\/g, '/')
   return normalized.replace(/(?:\/\.agents\/plugins)?\/marketplace\.json$/i, '')
@@ -231,6 +233,10 @@ export function localPluginRoot(
     const sourcePath =
       plugin.source && typeof plugin.source.path === 'string' ? plugin.source.path.trim() : ''
     if (sourcePath) {
+      // Rust canonicalizes local cache roots using the Windows verbatim drive prefix.
+      if (/^\\\\\?\\[a-z]:\\/i.test(sourcePath)) {
+        return normalizeWorkspaceSeparators(sourcePath).replace(/\/+$/, '')
+      }
       if (isLocalMarketplacePath(sourcePath)) return sourcePath.replace(/[\\/]+$/, '')
       const relativeSourcePath = safeRelativePluginAssetPath(sourcePath)
       if (relativeSourcePath) {
