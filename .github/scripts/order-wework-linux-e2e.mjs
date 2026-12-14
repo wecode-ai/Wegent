@@ -34,6 +34,7 @@ export function balanceLinuxCoreMatrix(
   seconds = measurements.scopes.core,
   runnerScale = 1,
   scope = 'core',
+  dedicatedCheckpoint,
 ) {
   if (!Array.isArray(matrix?.include))
     throw new Error('Invalid Linux Core matrix')
@@ -89,6 +90,15 @@ export function balanceLinuxCoreMatrix(
   const ordered = orderLinuxCheckpoints(pending, scope, seconds).sort(
     (a, b) => Number(exclusiveFor(b)) - Number(exclusiveFor(a)),
   )
+  // Two dedicated checkpoints can share a classifier shard. Reserve one
+  // of the transferred runners after splitting off the original shard's pin.
+  if (dedicatedCheckpoint && receivers.length > 1) {
+    const index = ordered.indexOf(dedicatedCheckpoint)
+    if (index !== -1) {
+      receivers.pop().segments = dedicatedCheckpoint
+      ordered.splice(index, 1)
+    }
+  }
   const assignments = receivers.map((entry) => ({
     entry,
     checkpoints: reuseCore9(entry) ? ['human-interactions-hidden'] : [],
@@ -178,7 +188,15 @@ export function balanceLinuxMatrices(core, cloud) {
 
   const balanced = {
     core: balanceLinuxCoreMatrix(core, measurements.scopes.core, 1.3, 'core'),
-    cloud: balanceLinuxCoreMatrix(cloud, measurements.scopes.cloud, 1.75, 'cloud'),
+    // In run 49364358961 assignment hit its 900s limit with CPU >=90% in
+    // 54/60 samples. Use a transferred slot without crowding narrow selections.
+    cloud: balanceLinuxCoreMatrix(
+      cloud,
+      measurements.scopes.cloud,
+      1.75,
+      'cloud',
+      'stand-in-assignment-notifications',
+    ),
   }
   return balanced.core.include.length === 13 && balanced.cloud.include.length === 14
     ? balanced
