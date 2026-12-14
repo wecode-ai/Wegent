@@ -1841,6 +1841,30 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn cancelled_connection_work_does_not_restart_the_assistant() {
+        let (_root, mut handler, path) = completion_fixture();
+        let identity = super::super::stand_in_conversations::conversation_task_id(7, None);
+        handler.store.update_task("child", |child| {
+            child.status = "cancelled".into();
+            child.completed_at = Some(123);
+            child.runtime_handle = json!({
+                "origin":{"type":"connection_work","deviceId":"mac","userId":7},
+                "executionRequest":{"user_id":7,"standInReportTo":{"userId":7,"taskId":identity}}
+            });
+        });
+        let child = handler.local_task_link("child").unwrap();
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+        handler.record_stand_in_completion_outbox("child", "cancelled");
+        handler.store = RuntimeWorkStore::new(path);
+        let child = handler.local_task_link("child").unwrap();
+        assert_eq!(child.runtime_handle["standInResult"]["status"], "cancelled");
+        assert!(handler.store.pending_stand_in_results().is_empty());
+        assert!(handler.stand_in_result_delivery(&child).is_none());
+        handler.flush_stand_in_task_results().await;
+        assert!(handler.local_task_link(&identity).is_none());
+    }
+
     #[test]
     fn dingtalk_completion_reports_to_the_handling_assistant() {
         let (_root, handler, _) = completion_fixture();
