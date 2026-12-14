@@ -366,8 +366,9 @@ pub(super) async fn get_release<Q: MysqlQuery>(
     query: &mut Q,
     id: i64,
 ) -> MysqlResult<Option<PluginReleaseRow>> {
-    let sql = format!("SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE plugin_releases.id = ?");
-    query.fetch_optional(&sql, (id,)).await
+    let sql =
+        format!("SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE plugin_releases.id = {id}");
+    query.fetch_optional(sql, ()).await
 }
 
 /// Source `_load_enabled_installed_skills`.
@@ -477,6 +478,11 @@ fn skill_payload(skill: &ResolvedSkill) -> Value {
 }
 
 /// Source `_load_installed_plugins`.
+///
+/// The source resolves the installed rows, then the device release overrides,
+/// and only afterwards renders each payload: `_get_user_kind` per id, then the
+/// per-plugin ownership and release reads inside `_plugin_payload`. Keep that
+/// statement order; batching the reads changes the recorded dependency stream.
 async fn load_installed_plugins<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
@@ -605,6 +611,11 @@ async fn device_release_overrides<Q: MysqlQuery>(
     Ok((overrides, target_is_cloud))
 }
 
+/// `_resolve_plugin_payloads` (`strict=True`, but unresolved ids only skip).
+///
+/// The source resolves every installed id first and only then renders the
+/// payload comprehension, so the recorded stream has all `kinds` reads and
+/// afterwards the per-plugin ownership and release reads.
 async fn resolve_plugin_payloads<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
@@ -645,6 +656,10 @@ async fn resolve_plugin_payloads<Q: MysqlQuery>(
 }
 
 /// `_plugin_payload`.
+///
+/// The source builds the payload, checks personal ownership (`owns_personal_
+/// plugin`) when a cloud catalog id is present, and only then reads the release
+/// row; each of those is one recorded read per plugin.
 async fn plugin_payload<Q: MysqlQuery>(
     query: &mut Q,
     installed: &InstalledKindRow,
@@ -652,14 +667,17 @@ async fn plugin_payload<Q: MysqlQuery>(
     local_http: bool,
 ) -> Result<Value, BuildError> {
     let json = installed.json.0.to_value();
-    let payload = plugin_payload::prepare(installed, &json, release_id_override, local_http);
+    let mut payload = plugin_payload::prepare(installed, &json, release_id_override, local_http);
+    if let Some(plugin_id) = payload.cloud_plugin_id()
+        && super::personal_source::owns_personal_plugin(query, installed.user_id, plugin_id).await?
+    {
+        payload.mark_personal_source_owner();
+    }
     let release = match payload.release_id() {
         Some(id) => get_release(query, id).await?,
         None => None,
     };
-    let mut rendered = vec![payload.render(release.as_ref())?];
-    super::personal_source::mark_owned_payloads(query, installed.user_id, &mut rendered).await?;
-    Ok(rendered.pop().expect("One rendered plugin payload"))
+    payload.render(release.as_ref())
 }
 
 /// `plugin_package_storage.presign_download`: a MinIO SigV4 query URL plus the

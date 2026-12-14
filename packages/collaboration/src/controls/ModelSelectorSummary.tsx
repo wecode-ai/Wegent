@@ -6,7 +6,7 @@ import styles from './ModelSelector.module.css'
 
 interface ModelSelectorSummaryProps {
   translate: CollaborationTranslate
-  hasSelection: boolean
+  showFixedModelLabel: boolean
   sourceLabel?: string
   modelName: string
   reasoningLabel?: string
@@ -19,7 +19,7 @@ interface ModelSelectorSummaryProps {
 
 export function ModelSelectorSummary({
   translate: t,
-  hasSelection,
+  showFixedModelLabel,
   sourceLabel,
   modelName,
   reasoningLabel,
@@ -30,7 +30,11 @@ export function ModelSelectorSummary({
   onReset,
 }: ModelSelectorSummaryProps) {
   return (
-    <div data-testid="model-simple-header" data-explicit-model={!presetLabel} className="px-2 pt-1">
+    <div
+      data-testid="model-simple-header"
+      data-explicit-model={!presetLabel && showFixedModelLabel}
+      className="px-2 pt-1"
+    >
       <div className="flex min-h-7 items-center justify-between gap-2">
         <span
           data-testid="model-simple-source"
@@ -79,7 +83,7 @@ export function ModelSelectorSummary({
         className="my-1 flex w-full min-w-0 items-center justify-between gap-2 rounded-lg px-2 py-1 text-start hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
       >
         <span className="flex min-w-0 flex-col items-start gap-1">
-          {hasSelection && (
+          {(presetLabel || showFixedModelLabel) && (
             <span
               data-testid="model-selection-mode"
               className="max-w-full rounded-md bg-muted px-2 py-0.5 text-xs font-medium text-text-secondary [overflow-wrap:anywhere]"

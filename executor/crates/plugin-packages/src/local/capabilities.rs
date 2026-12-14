@@ -46,7 +46,10 @@ pub use restore::{
 };
 mod activation_revision;
 mod author_source;
-pub use author_source::{personal_manifest_name_matches_slug, read_personal_author_source};
+pub use author_source::{
+    personal_manifest_name_matches_slug, read_personal_author_source,
+    read_personal_author_source_with_snapshot, PersonalAuthorRuntimeSnapshot,
+};
 mod manifest_migration;
 mod plugin_preparation;
 mod plugin_skills;

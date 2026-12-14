@@ -14,6 +14,7 @@ use chrono::NaiveDateTime;
 
 use crate::task_store_edit::MessageEditTables;
 use crate::task_store_listing::{OwnedTaskPage, SubtaskListing};
+use crate::task_store_silent_exit::SilentExitStatusChange;
 use crate::task_store_subtask_content::SubtaskContentField;
 use crate::task_store_tables::TableTemplates;
 
@@ -46,6 +47,7 @@ impl DeletedSubtasks {
 pub trait TaskStore:
     crate::task_store_create::TaskStoreCreate
     + crate::task_store_project_count::TaskStoreProjectCount
+    + crate::task_store_project_summaries::TaskStoreProjectSummaries
     + crate::task_store_public_share::TaskStorePublicShare
     + crate::task_store_maintenance::TaskStoreMaintenance
     + crate::task_store_background::TaskStoreBackground
@@ -105,6 +107,25 @@ pub trait TaskStore:
         limit: i64,
         mode: Option<&str>,
     ) -> MysqlResult<Vec<MysqlRow>>;
+
+    /// Read the recent-team projection on the caller's request transaction.
+    async fn list_recent_task_team_refs_on(
+        &self,
+        sql: &mut dyn crate::request_sql::RequestSql,
+        user_id: i64,
+        limit: i64,
+        mode: Option<&str>,
+    ) -> MysqlResult<Vec<MysqlRow>> {
+        sql.fetch_all_rows(
+            crate::request_sql::RouteKey::None,
+            &crate::task_store::recent_task_team_refs_statement("tasks", mode),
+            vec![
+                wegent_backend_persistence::sql_support::StatementArg::Int(user_id),
+                wegent_backend_persistence::sql_support::StatementArg::Int(limit),
+            ],
+        )
+        .await
+    }
 
     /// `_batch_query_workspaces`: workspace rows by `(user_id, namespace,
     /// name)` reference. An empty ref list issues no statement.
@@ -333,6 +354,14 @@ pub trait TaskStore:
     /// (`db.query(Subtask)`), positioned as [`subtask_by_id_statement`]
     /// projects it.
     async fn get_subtask(&self, subtask_id: i64) -> MysqlResult<Option<MysqlRow>>;
+
+    /// Preserve the subtask result and mark it complete for the system MCP tool.
+    async fn mark_subtask_silent_exit(
+        &self,
+        mysql: &brz_mysql::MysqlService,
+        subtask_id: i64,
+        reason: &str,
+    ) -> MysqlResult<Option<SilentExitStatusChange>>;
 
     /// `subtask_store.update_fields` for the message-content update plus
     /// `db.commit()`: flush the one dirty content column (when the source's

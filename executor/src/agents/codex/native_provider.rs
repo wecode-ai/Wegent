@@ -7,9 +7,8 @@
 
 use super::*;
 
-pub(super) fn process_overrides() -> Vec<String> {
+pub(super) fn process_overrides(base_url: &str) -> Vec<String> {
     let mut selected = defaults("openai");
-    let base_url = codex_router_base_url();
     // Keep Codex's native account manager: command auth would replace it.
     // Only unscoped model discovery uses this local, non-secret credential.
     // Every inference thread replaces the complete table before it can run.
@@ -313,7 +312,7 @@ mod tests {
     #[test]
     fn public_catalog_is_local_without_replacing_the_native_account_manager() {
         let _lock = crate::test_env::lock();
-        let selected = profile_for_test(&process_overrides());
+        let selected = profile_for_test(&process_overrides(TEST_CODEX_ROUTER_URL));
         assert_eq!(selected["name"], "OpenAI");
         assert_eq!(selected["requires_openai_auth"], true);
         assert!(selected.get("auth").is_none());
@@ -323,7 +322,7 @@ mod tests {
         );
         assert_eq!(
             selected["model_catalog_url"],
-            format!("{}/models", codex_router_base_url())
+            format!("{TEST_CODEX_ROUTER_URL}/models")
         );
         let home = tempfile::tempdir().unwrap();
         let thread = profile_for_test(&overrides(home.path(), "openai").unwrap());
@@ -343,7 +342,8 @@ mod tests {
         .unwrap();
         let native = overrides(home.path(), "openai").unwrap();
         assert!(native.contains(&"features.api_key_model_discovery=false".into()));
-        assert!(process_overrides().contains(&"features.api_key_model_discovery=true".into()));
+        assert!(process_overrides(TEST_CODEX_ROUTER_URL)
+            .contains(&"features.api_key_model_discovery=true".into()));
         let profile = profile_for_test(&native);
         assert!(profile.get("experimental_bearer_token").is_none());
         assert!(profile.get("model_catalog_url").is_none());

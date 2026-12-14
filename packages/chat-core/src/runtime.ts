@@ -53,8 +53,8 @@ export interface NormalizedRuntimeMessage {
   error?: string | null;
   errorType?: string | null;
   errorCode?: string | null;
-  errorInfo?: import('./api-types').ChatErrorInfo | null;
-  error_info?: import('./api-types').ChatErrorInfo | null;
+  errorInfo?: import("./api-types").ChatErrorInfo | null;
+  error_info?: import("./api-types").ChatErrorInfo | null;
   error_type?: string | null;
   createdAt?: string | number | null;
   completedAt?: string | number | null;
@@ -142,7 +142,10 @@ export interface RuntimeTranscriptResponse {
 }
 
 export interface RuntimeTranscriptTurn {
+  /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
+  orderOnly?: boolean;
   id: string;
+  source?: import("./workbench-message-reducer").MessageSource;
   position?: number;
   items: RuntimeTranscriptTurnItem[];
   itemMerge?: "prepend";
@@ -154,7 +157,7 @@ export interface RuntimeTranscriptTurn {
   completedAt?: string | number | null;
   error?: string | null;
   errorType?: string | null;
-  errorInfo?: import('./api-types').ChatErrorInfo | null;
+  errorInfo?: import("./api-types").ChatErrorInfo | null;
   stoppedNotice?: boolean | null;
   fileChanges?: TurnFileChangesSummary | null;
   references?: CodexReference[] | null;
@@ -351,10 +354,13 @@ export interface Attachment {
   ui_kind?: "appshot" | "pasted-text";
 }
 
-type RuntimeTranscriptAttachment = Omit<Attachment, 'mime_type' | 'file_extension'> & {
-  mime_type?: string | null
-  file_extension?: string | null
-}
+type RuntimeTranscriptAttachment = Omit<
+  Attachment,
+  "mime_type" | "file_extension"
+> & {
+  mime_type?: string | null;
+  file_extension?: string | null;
+};
 
 export interface ImageMarkupComment {
   x: number;

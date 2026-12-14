@@ -81,7 +81,10 @@ pub(crate) fn server_config() -> brz_http_server::ServerConfig {
     brz_http_server::ServerConfig {
         request_timeout: REQUEST_TIMEOUT,
         max_request_body_bytes: MAX_REQUEST_BODY_BYTES,
-        max_in_flight_request_body_bytes: MAX_REQUEST_BODY_BYTES,
+        // The listener reserves body bytes until the handler returns headers.
+        // Allow a second upload while a large proxy request waits upstream,
+        // so one full-size body cannot monopolize admission for small requests.
+        max_in_flight_request_body_bytes: 2 * MAX_REQUEST_BODY_BYTES,
         // This loopback-only listener exports decisions to the public gateway.
         export_cors_policy: true,
         ..Default::default()
@@ -301,8 +304,8 @@ mod tests {
         );
         let configured = server_config();
         assert!(
-            configured.max_in_flight_request_body_bytes >= configured.max_request_body_bytes,
-            "the in-flight budget must admit at least one maximum-size upload"
+            configured.max_in_flight_request_body_bytes >= 2 * configured.max_request_body_bytes,
+            "the in-flight budget must admit two concurrent maximum-size uploads"
         );
         assert!(
             server_config().cors.is_none(),

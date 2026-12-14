@@ -1,11 +1,14 @@
-import type { LocalCodexPluginApi, LocalPluginInstallSource } from '@/api/local/codexPlugins'
+import {
+  resolveRuntimeProviderExtension,
+  type LocalPluginInstallSource,
+  type RuntimeLocalPluginApi as LocalCodexPluginApi,
+} from '@/providers'
 import { ApiError } from '@/api/http'
 import {
   getKnownLocalExecutorDeviceId,
   getInitializedBundledPluginMarketplace,
 } from '@/desktop/localExecutor'
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
-import { normalizeMarketplaceSource } from '@wegent/chat-core/codex-installed-plugins'
 import { readStoredCloudConnection } from '@/features/cloud-connection/cloudConnectionStorage'
 import { beginOperation } from '@/telemetry/operationBus'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
@@ -170,7 +173,10 @@ async function findImportedInstall(
       plugin.spec.installState === 'installed' &&
       isLocalPersonalPlugin(plugin) &&
       typeof path === 'string' &&
-      normalizeMarketplaceSource(path) === normalizeMarketplaceSource(source.marketplacePath)
+      resolveRuntimeProviderExtension('plugins').normalizeMarketplaceSource(path) ===
+        resolveRuntimeProviderExtension('plugins').normalizeMarketplaceSource(
+          source.marketplacePath
+        )
     )
   })
 }

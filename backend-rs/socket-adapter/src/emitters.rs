@@ -549,6 +549,9 @@ impl SocketEmitters {
         room: &str,
         sockets: Vec<SocketRef>,
     ) -> Vec<SocketRef> {
+        if sockets.is_empty() {
+            return sockets;
+        }
         let Some(scope) = room.strip_prefix("wework-project-chat:task:") else {
             return sockets;
         };
@@ -717,5 +720,52 @@ mod fanout_tests {
         });
         assert_eq!((sent, failed), (2, 1));
         assert_eq!(delivered, vec!["healthy-a", "healthy-b"]);
+    }
+}
+
+#[cfg(test)]
+mod issue_delivery_tests {
+    use super::*;
+
+    struct EmptyRoomAccess;
+
+    #[async_trait::async_trait]
+    impl IssueRoomAccess for EmptyRoomAccess {
+        async fn authorize(&self, _: &str, _: &str, _: &str, _: Vec<SocketRef>) -> Vec<SocketRef> {
+            panic!("An empty room must not trigger an Issue access lookup")
+        }
+    }
+
+    #[tokio::test]
+    async fn issue_broadcasts_without_local_recipients_skip_authorization() {
+        let server = Server::builder().build().await.unwrap();
+        for namespace in [
+            CHAT_NAMESPACE,
+            EXECUTOR_NAMESPACE,
+            TERMINAL_NAMESPACE,
+            crate::RUNTIME_NAMESPACE,
+        ] {
+            server.io().ns(namespace, async || {});
+        }
+        let emitters =
+            SocketEmitters::new(&server, Some(std::sync::Arc::new(EmptyRoomAccess))).unwrap();
+        let room = "wework-project-chat:task:1:PROJECT-2";
+        let message = serde_json::json!({"fixture": "message"});
+        assert_eq!(
+            emitters
+                .emit_room(
+                    crate::RUNTIME_NAMESPACE,
+                    crate::PROJECT_CHAT_CREATED_EVENT,
+                    room,
+                    None,
+                    &ArgsTuple(std::slice::from_ref(&message)),
+                )
+                .await,
+            (0, 0)
+        );
+        emitters
+            .project_chat_message(room, false, &message)
+            .await
+            .unwrap();
     }
 }

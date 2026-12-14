@@ -1855,6 +1855,12 @@ export function createDesktopScenario({
         let idleEnd
         let idleEndMetrics
         try {
+          // Finish trace setup before collecting warmup garbage. Its variable startup cost
+          // otherwise shifts the idle window into V8's delayed memory-reduction cycle.
+          await command('HeapProfiler.collectGarbage')
+          await evaluate(
+            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+          )
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
           idleStart = await sampleCpu()

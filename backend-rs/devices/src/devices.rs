@@ -215,6 +215,24 @@ pub struct RuntimeProjectEditingFeatures {
     pub plugins: Option<bool>,
 }
 
+impl RuntimeProjectEditingFeatures {
+    /// An invalid schema can disable features, but cannot enable them.
+    pub fn from_value(editing: &Value, valid_header: bool) -> Self {
+        let flag = |name| {
+            editing
+                .get(name)
+                .and_then(Value::as_bool)
+                .filter(|enabled| valid_header || !enabled)
+        };
+        Self {
+            multi_roots: flag("multiRoots"),
+            ai_settings: flag("aiSettings"),
+            default_project_space: flag("defaultProjectSpace"),
+            plugins: flag("plugins"),
+        }
+    }
+}
+
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeProtocolFeatures {
@@ -641,8 +659,8 @@ async fn list_mget_devices(
         let status = online_status(online);
         // Source `LocalDeviceProvider.list_devices` sets execution_target_id and
         // socket_device_id to `record_route_id` for App devices, None otherwise.
-        // `RemoteDeviceProvider.list_devices` overrides socket_device_id to
-        // `spec.get("deviceId") or device_kind.name`.
+        // Remote registrations route by the persisted record name, which can
+        // differ from the reported deviceId after an identity collision.
         let (execution_target_id, socket_device_id, cloud_config, remote_config) = match device_type
         {
             DeviceType::App => {
@@ -651,7 +669,7 @@ async fn list_mget_devices(
             }
             DeviceType::Remote => (
                 None,
-                Some(spec.device_id.clone().unwrap_or_else(|| row.name.clone())),
+                Some(row.name.clone()),
                 None,
                 spec.remote_config.as_ref().map(OpaqueJson::to_raw_value),
             ),
@@ -789,10 +807,9 @@ fn project_runtime_features(info: &OnlineStateInput) -> Option<RuntimeFeatures> 
             .as_ref()
             .filter(|_| valid_header)
             .map(OpaqueJson::to_raw_value),
-        project_editing: features
-            .project_editing
-            .as_ref()
-            .map(|value| project_editing_features(value, valid_header)),
+        project_editing: features.project_editing.as_ref().map(|value| {
+            RuntimeProjectEditingFeatures::from_value(&value.to_value(), valid_header)
+        }),
         plugin_sync: features
             .plugin_sync
             .as_ref()
@@ -817,26 +834,16 @@ fn project_runtime_features(info: &OnlineStateInput) -> Option<RuntimeFeatures> 
     })
 }
 
-fn project_editing_features(
-    value: &OpaqueJson,
-    valid_header: bool,
-) -> RuntimeProjectEditingFeatures {
-    let editing = value.to_value();
-    let flag = |name| {
-        editing
-            .get(name)
-            .and_then(Value::as_bool)
-            .filter(|enabled| valid_header || !enabled)
-    };
-    RuntimeProjectEditingFeatures {
-        multi_roots: flag("multiRoots"),
-        ai_settings: flag("aiSettings"),
-        default_project_space: flag("defaultProjectSpace"),
-        plugins: flag("plugins"),
-    }
-}
-
 impl DeviceItem {
+    /// Route selected by an IM client, including record-scoped App identities.
+    pub fn execution_target_id(&self) -> &str {
+        self.execution_target_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&self.device_id)
+            .trim()
+    }
+
     /// The logical `device_id` the source listing dict carries.
     pub fn device_id(&self) -> &str {
         &self.device_id

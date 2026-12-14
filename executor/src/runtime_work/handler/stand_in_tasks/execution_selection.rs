@@ -489,12 +489,12 @@ async fn stand_in_model_catalog_is_account_bound_at_each_delegation_level() {
     let backend = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("worker-device", "/nonexistent")
-        .with_backend_connection(Arc::new(Mutex::new(Some(ConnectionConfig {
-            backend_url: backend.clone(),
-            auth_token: "wg-model-test".into(),
-            ..Default::default()
-        }))));
+    let mut handler = RuntimeWorkRpcHandler::new("worker-device", "/nonexistent");
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: backend.clone(),
+        auth_token: "wg-model-test".into(),
+        ..Default::default()
+    });
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
 
     for (task, parent) in [("child", "issue"), ("grandchild", "child")] {
@@ -735,8 +735,8 @@ async fn cross_device_execution_options_use_account_relay_namespace() {
         ("jwt-desktop-options-test", "/wework-runtime"),
     ] {
         let (connection, server) = start_execution_options_server(expected_namespace, token).await;
-        let handler = RuntimeWorkRpcHandler::new("cloud-device", "/nonexistent")
-            .with_backend_connection(Arc::new(Mutex::new(Some(connection))));
+        let handler = RuntimeWorkRpcHandler::new("cloud-device", "/nonexistent");
+        *handler.backend_connection.lock().unwrap() = Some(connection);
         let identity = StandInMcpIdentity {
             task_id: "assistant-task".into(),
             user: 7,

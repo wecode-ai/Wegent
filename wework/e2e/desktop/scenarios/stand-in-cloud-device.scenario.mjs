@@ -680,7 +680,9 @@ export function createDesktopScenario({
     setCloudEnvironment(value) {
       cloud = value
     },
-    prepareRemoteEnvironment: support.prepareEnvironment,
+    async prepareRemoteEnvironment(environment) {
+      await support.prepareEnvironment(environment)
+    },
     async prepareApp(context) {
       electronUserDataDir = context.appEnvironment.WEWORK_USER_DATA_DIR
       return peerClient.prepareApp(context)

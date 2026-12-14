@@ -21,13 +21,30 @@ pub use read::{
     parent_contexts, parse_project_id, project_access, project_access_details,
 };
 pub mod response;
-mod workflow_definition;
+pub(crate) mod workflow_definition;
 
 pub use access::{
     LOOP_ITEMS_COLUMNS, WORKSPACE_ID_COLUMN, WORKSPACE_ID_EXPRESSION, entity_columns,
-    project_access_point_statement, project_permission_statement, role_for_priority,
+    project_access_point_statement, project_permission_statement, provider_access_statement,
+    role_for_priority,
 };
 use response::{CloudProjectBody, WorkspaceContext};
+
+/// The Source session behind one point access check.
+///
+/// `check` -> `project_sources` -> `workspace_role` starts with
+/// `db.get(User, user_id)`. When the check runs in the request's own session,
+/// `get_current_user` has already loaded that row, so the ORM identity map
+/// answers it without a statement. When it runs in a fresh session (the
+/// transcript reauthorization opens `get_db_session()` per packet), the row is
+/// not loaded and the labeled `users` entity select is issued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessSession {
+    /// The request's session already holds the authenticated caller.
+    Request,
+    /// A fresh session that has not loaded the caller.
+    Fresh,
+}
 
 /// Resolve a point read with the same CP grants as the project catalog.
 pub async fn authorized_project<M: Mysql>(
@@ -46,7 +63,7 @@ pub async fn authorized_project<M: Mysql>(
     )
 }
 
-#[derive(Debug, Default, serde::Deserialize)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct CloudMetadataInput {
     pub membership_mode: Option<String>,
@@ -129,7 +146,14 @@ pub struct ProjectListRow {
 mod agent_deletion;
 #[cfg(test)]
 mod agent_deletion_mysql_tests;
-mod collaboration_groups;
+mod agent_writes;
+mod archive;
+pub(crate) mod collaboration_groups;
+mod collaboration_writes;
 mod execution_environments;
-mod update;
+mod runner_selection;
+mod task_files;
+pub(crate) mod update;
+mod write_input;
+pub use runner_selection::normalize_runner_selection;
 pub use update::metadata_board_statuses;

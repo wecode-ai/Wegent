@@ -22,7 +22,9 @@ import {
 } from '@/lib/local-runtime-sidebar-identity'
 import type { TurnFileChangesSummary, User } from '@/types/api'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
-import * as codexPlugins from './codexPlugins'
+import * as coreDshPlugins from '@/features/dsh-plugins/coreDshPlugins'
+import * as dshExtensions from '@/features/dsh-runtime/dshExtensions'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import {
   assignmentCloudExecutionFields,
   createAutomationApiFromIpc,
@@ -105,6 +107,86 @@ describe('createLocalAppServices', () => {
     })
   })
 
+  test('rolls back local connection plugin enablement when hot activation fails', async () => {
+    const setEnabled = vi.spyOn(coreDshPlugins, 'setCoreDshPluginEnabled').mockResolvedValue([])
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({ code: 'connection_unavailable' })
+      expect(setEnabled.mock.calls).toEqual([
+        ['@wegent/dsh-connection-dingtalk', true],
+        ['@wegent/dsh-connection-dingtalk', false],
+      ])
+    } finally {
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
+  })
+
+  test('preserves rollback failure details when disabling after failed hot activation fails', async () => {
+    const rollbackFailure = new Error('manifest write failed')
+    const setEnabled = vi
+      .spyOn(coreDshPlugins, 'setCoreDshPluginEnabled')
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(rollbackFailure)
+    const hostRequest = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('load failed'), { code: 'connection_unavailable' })
+      )
+    const getHost = vi.spyOn(dshExtensions, 'getDshExtensionHost').mockReturnValue({
+      backend: {
+        scope: () => ({ request: hostRequest }),
+      },
+    } as unknown as ReturnType<typeof dshExtensions.getDshExtensionHost>)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const services = createLocalAppServices({
+        request: vi.fn(),
+        subscribe: vi.fn().mockResolvedValue(vi.fn()),
+      })
+      await expect(
+        services.standInApi!.enableConnectionPlugin!(
+          'local',
+          '@wegent/dsh-connection-dingtalk/dingtalk',
+          '@wegent/dsh-connection-dingtalk'
+        )
+      ).rejects.toMatchObject({
+        code: 'connection_unavailable',
+        rollbackError: rollbackFailure,
+      })
+      expect(warn).toHaveBeenCalledWith(
+        '[Stand-in] Failed to roll back connection plugin enablement',
+        expect.objectContaining({
+          packageName: '@wegent/dsh-connection-dingtalk',
+          error: rollbackFailure,
+        })
+      )
+    } finally {
+      warn.mockRestore()
+      setEnabled.mockRestore()
+      getHost.mockRestore()
+    }
+  })
+
   test('keeps the selected DingTalk profile on readiness and resource requests', async () => {
     const request = vi.fn()
     const services = createLocalAppServices({
@@ -139,8 +221,9 @@ describe('createLocalAppServices', () => {
   })
 
   test('loads project plugins from disk without either online Codex catalog', async () => {
+    const pluginService = resolveRuntimeProviderExtension('plugins')
     const listFromDisk = vi
-      .spyOn(codexPlugins, 'listLocalInstalledPluginsFromDisk')
+      .spyOn(pluginService, 'listLocalInstalledPluginsFromDisk')
       .mockResolvedValue([])
     try {
       const services = createLocalAppServices({ subscribe: vi.fn().mockResolvedValue(vi.fn()) })
@@ -1082,6 +1165,75 @@ describe('createLocalAppServices', () => {
       prompt: 'Stop and re-check the implementation',
       new_session: false,
     })
+  })
+
+  test('applies local proxy resolution to top-level materialized executionRequest.model_config', async () => {
+    const resolveProxy = vi.fn().mockResolvedValue('http://127.0.0.1:7890')
+    const previousNetwork = window.weworkElectronNetwork
+    window.weworkElectronNetwork = { resolveProxy }
+    try {
+      const request = vi.fn().mockResolvedValue({
+        accepted: true,
+        deviceId: 'device-uuid',
+        taskId: 'team-proxy-task',
+        workspacePath: '/Users/me/project',
+        runtime: 'codex',
+      })
+      const services = createLocalAppServices({
+        ensure: vi.fn().mockResolvedValue({ running: true, ready: true, deviceId: 'device-uuid' }),
+        request,
+        subscribe: vi.fn(),
+        user: AUTHENTICATED_CLOUD_USER,
+        materializeRuntimeTask: vi.fn(async input => ({
+          schemaVersion: 2,
+          taskId: input.taskId,
+          runtime: input.runtime,
+          payload: {
+            schemaVersion: 2,
+            runtime: input.runtime,
+            message: input.message,
+            taskId: input.taskId,
+            workspacePath: input.workspacePath,
+            executionRequest: {
+              task_id: input.taskId,
+              team_id: 7,
+              model_config: {
+                model_id: 'team-model',
+                base_url: 'https://api.example.com/v1',
+                vision_sidecar: {
+                  enabled: true,
+                  base_url: 'https://vision.example.com/v1',
+                },
+              },
+              bot: [{ id: 11, name: 'reviewer' }],
+            },
+          },
+          runtimeHandle: { wegentTeam: { id: 7 } },
+        })),
+      })
+
+      await services.runtimeWorkApi?.createRuntimeTask({
+        wegentTeamId: 7,
+        deviceId: 'local-device',
+        workspacePath: '/Users/me/project',
+        taskId: 'team-proxy-task',
+        runtime: 'codex',
+        message: 'Check proxy config',
+      })
+
+      const payload = request.mock.calls.find(([method]) => method === 'runtime.tasks.create')?.[1]
+      expect(payload.executionRequest.model_config).toMatchObject({
+        proxy: { url: 'http://127.0.0.1:7890' },
+        runtime_config: {
+          codex: { use_proxy: true, proxy_configured: true },
+        },
+        vision_sidecar: {
+          proxy: { url: 'http://127.0.0.1:7890' },
+        },
+      })
+    } finally {
+      window.weworkElectronNetwork = previousNetwork
+    }
   })
 
   test('generates a branch name with the title model in an isolated ephemeral request', async () => {

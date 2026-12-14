@@ -1,3 +1,4 @@
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import {
   isRuntimeChatStreamDebugEnabled,
@@ -22,14 +23,9 @@ const DEBUG_PANEL_ID = 'wework-debug-panel'
 const DEBUG_PANEL_VISIBILITY_EVENT = 'wework:debug-panel-visibility-change'
 const INSPECTOR_COMMAND = 'developer.openDevTools'
 const OPEN_LOG_DIRECTORY_COMMAND = 'developer.openLogDirectory'
-const CODEX_STREAM_DEBUG_GET_METHOD = 'runtime.codex.stream_debug.get'
-const CODEX_STREAM_DEBUG_SET_METHOD = 'runtime.codex.stream_debug.set'
 const DEVELOPER_COMMAND_MENU_OCCLUSION_ID = 'developer-command-menu'
 const DEBUG_PANEL_OCCLUSION_ID = 'debug-panel'
 
-interface CodexStreamDebugState {
-  enabled: boolean
-}
 let codexStreamDebugEnabled: boolean | null = null
 let codexStreamDebugLoad: Promise<void> | null = null
 const roots = new Map<string, { root: Root; container: HTMLDivElement }>()
@@ -172,9 +168,8 @@ function getDeveloperCommands(): DeveloperCommand[] {
 async function refreshCodexStreamDebugStatus(onLoaded?: () => void) {
   if (!isElectronRuntime()) return
   if (!codexStreamDebugLoad) {
-    codexStreamDebugLoad = requestLocalExecutor<CodexStreamDebugState>(
-      CODEX_STREAM_DEBUG_GET_METHOD
-    )
+    codexStreamDebugLoad = resolveRuntimeProviderExtension('lifecycle')
+      .getStreamDebug(requestLocalExecutor)
       .then(state => {
         codexStreamDebugEnabled = state.enabled
       })
@@ -206,9 +201,10 @@ async function toggleCodexStreamDebug() {
   const enabled = !(frontendWasEnabled || (codexStreamDebugEnabled ?? false))
   setRuntimeChatStreamDebugEnabled(enabled)
   try {
-    const state = await requestLocalExecutor<CodexStreamDebugState>(CODEX_STREAM_DEBUG_SET_METHOD, {
-      enabled,
-    })
+    const state = await resolveRuntimeProviderExtension('lifecycle').setStreamDebug(
+      requestLocalExecutor,
+      enabled
+    )
     codexStreamDebugEnabled = state.enabled
     console.info(`[Wework dev] Stream logs ${state.enabled ? 'enabled' : 'disabled'}.`)
   } catch (error) {

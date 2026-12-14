@@ -1,5 +1,9 @@
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
+import {
+  reuseRuntimeSidebarWorkspaceInventory,
+  reuseRuntimeSidebarWorkInventories,
+} from '@/components/layout/runtimeSidebarWorkspaceInventory'
 import { normalizeProjectPluginNames } from '@wegent/chat-core/composer-plugin-scope'
 import {
   findRuntimeTask,
@@ -18,6 +22,7 @@ import {
   runtimeProjectToProject,
   runtimeProjectUiId,
 } from '@/lib/runtime-project'
+import { findRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeTaskSummary,
@@ -144,7 +149,7 @@ function runtimeTaskAddressFromWorkspace(
   return {
     deviceId: workspace.deviceId,
     taskId: task.taskId,
-    ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+    ...taskAddressRuntimeField(task.runtime),
     workspacePath: getRuntimeTaskWorkspacePath(workspace, task),
     ...(task.taskId ? { taskId: task.taskId } : {}),
     ...(task.threadId ? { threadId: task.threadId } : {}),
@@ -220,6 +225,7 @@ export function updateRuntimeWorkTask(
     trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
     return updated
   })
+  reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
   if (trayEntriesUnchanged) reuseTrayTaskIndex(runtimeWork, next)
   return next
 }
@@ -233,8 +239,7 @@ export function getRuntimeTaskThreadId(task: RuntimeTaskSummary): string | null 
   )
   if (typeof runtimeHandleThreadId === 'string') return runtimeHandleThreadId.trim()
 
-  const taskId = task.taskId.trim()
-  return task.runtime === 'codex' && !task.optimistic && taskId ? taskId : null
+  return findRuntimeProvider(task.runtime)?.conversationPolicy.resolveImplicitThreadId(task) ?? null
 }
 
 function runtimeWorkspaceMatchesTaskPinRequest(
@@ -296,15 +301,19 @@ export function updateRuntimeWorkTaskPinned(
       return workspace
     }
 
-    const tasks = workspace.tasks.map(task => {
+    const changedPositions: number[] = []
+    const tasks = workspace.tasks.map((task, index) => {
       if (getRuntimeTaskThreadId(task) !== request.threadId) return task
+      changedPositions.push(index)
       return normalizeRuntimeTaskSummary({
         ...task,
         ...runtimeTaskPinPatch(request.pinned),
       })
     })
-    if (tasks.every((task, index) => task === workspace.tasks[index])) return workspace
-    return { ...workspace, tasks }
+    if (!changedPositions.length) return workspace
+    const next = { ...workspace, tasks }
+    reuseRuntimeSidebarWorkspaceInventory(workspace, next, changedPositions)
+    return next
   }
 
   return {

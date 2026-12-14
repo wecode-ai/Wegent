@@ -9,6 +9,7 @@ description = "User profiles, account settings, runtime configuration, and direc
 [dependencies]
 tokio = { workspace = true, features = ["rt"] }
 wegent-backend-config = { workspace = true }
+wegent-backend-persistence = { workspace = true }
 wegent-identity = { workspace = true }
 wegent-http-compat = { workspace = true }
 wegent-python-compat = { workspace = true }

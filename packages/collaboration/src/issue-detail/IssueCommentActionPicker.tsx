@@ -64,7 +64,10 @@ export function IssueCommentActionPicker({
             {name ? (
               <>
                 {valuePrefix ? (
-                  <span aria-hidden="true" className="shrink-0 text-text-muted">
+                  <span
+                    aria-hidden="true"
+                    className="task-detail-comment-action-prefix shrink-0 text-text-muted"
+                  >
                     {valuePrefix}
                   </span>
                 ) : null}

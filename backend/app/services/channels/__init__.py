@@ -6,20 +6,20 @@
 IM Channels service module.
 
 This module provides support for multiple IM platform integrations:
-- DingTalk (Stream mode)
+- DingTalk (Stream connections are managed by the Rust gateway)
 - Feishu/Lark (planned)
 - Telegram (planned)
 - Slack (planned)
 - WeChat Work (planned)
 
-Each channel is configured via the database (Messager CRD in kinds table) and managed
-by the ChannelManager singleton.
+Channels are configured via the database (Messager CRD in kinds table).
+The ChannelManager singleton starts the Python-owned providers.
 
 Architecture:
 - BaseChannelProvider: Abstract base class for channel providers (connection lifecycle)
 - BaseChannelHandler: Abstract base class for message handlers (message processing)
 - BaseChannelCallbackService: Abstract base class for callback services (task results)
-- ChannelManager: Singleton manager for all channel instances
+- ChannelManager: Singleton manager for Python-owned channel instances
 - ChannelCallbackRegistry: Registry for callback services
 
 Generic Utilities (channel-agnostic):

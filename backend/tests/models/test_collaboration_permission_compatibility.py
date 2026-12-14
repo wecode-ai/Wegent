@@ -1,5 +1,6 @@
 """The permission model must work on populated v1 databases without DDL."""
 
+import pytest
 from sqlalchemy import event, inspect, select
 
 from app.models.delivery import CloudProject, LoopNode
@@ -11,6 +12,8 @@ from app.services.collaboration_permissions import collaboration_permission_serv
 from app.services.workspaces.responses import list_workspace_responses
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
+
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
 
 def test_cp01_no_new_database_columns_or_pending_migration(test_db):

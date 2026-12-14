@@ -178,4 +178,18 @@ export async function verifyStandInGroupCatchUp({
     'Codex must complete the group turn using the recent message and recovery gap'
   )
   assert.deepEqual(readModelGap(), gaps)
+  await storyUntil(
+    () =>
+      rpc('runtime.tasks.transcript', {
+        taskId: `stand-in-chat-${userId}-role-${roleId}`,
+        limit: 100,
+      }),
+    value =>
+      value.messages?.some(
+        message =>
+          message.role === 'assistant' && message.content?.includes(`任务 ${taskId}（done）：`)
+      ),
+    modelTimeoutMs,
+    'The owning role must report the recovered group task before its authorization is restored'
+  )
 }

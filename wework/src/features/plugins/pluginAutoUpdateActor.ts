@@ -1,4 +1,4 @@
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import {
   getLocalExecutorCloudConnectionStatus,
   subscribeLocalExecutorCloudConnectionStatus,
@@ -45,7 +45,7 @@ function sameAccount(left: PluginAutoUpdateProfile, right: PluginAutoUpdateProfi
 
 /** One main renderer owns capability discovery, account HTTP and Runtime-dependent jobs. */
 function createWindowPluginAutoUpdateService() {
-  const localPluginApi = createLocalCodexPluginApi()
+  const localPluginApi = resolveRuntimeProviderExtension('plugins').createLocalPluginApi()
   let profile: PluginAutoUpdateProfile | undefined
   let localSyncScope: LocalSyncScope | undefined
   let controller: AbortController | undefined

@@ -404,6 +404,7 @@ mod tests {
         for path in [
             crate::llm_proxy::ROUTE_PATH,
             crate::llm_proxy::MESSAGES_ROUTE_PATH,
+            crate::llm_proxy::CHAT_COMPLETIONS_ROUTE_PATH,
         ] {
             registered.insert(("POST".to_owned(), path.to_owned()));
         }
