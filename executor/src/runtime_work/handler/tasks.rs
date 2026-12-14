@@ -2912,6 +2912,8 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn rollback_task(&self, mut payload: Value) -> Result<Value, AppIpcError> {
         let requested_task_id = runtime_task_id(&payload)
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        // Keep the exact edited draft even when the provider normalizes its prompt.
+        payload["restoreUserMessageContent"] = json!(true);
         let gate = self.task_send_gate(&requested_task_id);
         let _guard = gate.lock().await;
         let existing_link = self.task_link_from_payload(&payload, false).await?;

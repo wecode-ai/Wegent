@@ -7,7 +7,8 @@ export function readConversationEventReceipt(executorHome, taskId, subscriptionK
     { readOnly: true }
   )
   try {
-    database.exec('PRAGMA busy_timeout=250')
+    // Match the connection event store's five-second lock budget.
+    database.exec('PRAGMA busy_timeout = 5000')
     return database
       .prepare(
         `SELECT status, json_extract(value, '$.operation_id') AS operationId,

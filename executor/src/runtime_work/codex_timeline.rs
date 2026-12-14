@@ -646,7 +646,7 @@ mod tests {
             );
             let regions = codex_turn_search_regions(
                 turn,
-                &HashMap::new(),
+                &Default::default(),
                 None,
                 &mut AsyncReplySearchProjection::default(),
             );

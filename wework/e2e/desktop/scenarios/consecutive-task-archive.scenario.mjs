@@ -15,6 +15,37 @@ import { currentRuntimeTaskFromDebugSnapshot } from '../modules/workspace-flows.
 
 const archiveMethod = 'runtime.tasks.archive'
 const taskRow = taskId => testId(`runtime-local-task-row-${taskId}`)
+function archiveButton({ deviceId, taskId }) {
+  const suffix = `${deviceId}-${taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
+  return testId(`archived-unarchive-button-${suffix}`)
+}
+
+async function verifyMountedArchiveRefresh(control, gates, existing, pending) {
+  const current = archiveButton(existing)
+  const incoming = archiveButton(pending)
+  const visibleCount = async selector =>
+    Number(await control.command('getElementCount', selector, { visible: true }))
+  await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
+  await control.command('waitFor', current, { visible: true })
+  await control.command('waitFor', testId('archived-loading'), { visible: false })
+  assert.equal(await visibleCount(incoming), 0, 'The held archive appeared before completion')
+
+  // Observe requests through stable rendering, independent of list response latency.
+  const refresh = 'mounted-archive-refresh'
+  await gates.arm({
+    id: refresh,
+    kind: 'request',
+    hold: false,
+    name: 'runtime.archived_conversations.list',
+  })
+  await gates.release(pending.taskId)
+  assert.equal(await visibleCount(current), 1, 'Archiving hid the previous row')
+  await control.command('waitFor', incoming, { visible: true, stableMs: 300, timeoutMs: 10000 })
+  assert.equal(await visibleCount(current), 1, 'Archiving replaced the previous row')
+  assert.ok(!(await gates.read(refresh)), 'Archiving reloaded the full archive list')
+  await control.command('navigate', 'body', { value: '/' })
+  await control.command('waitFor', testId('new-chat-button'), { visible: true })
+}
 
 async function createArchiveTasks(control, workspacePath, uiTimeoutMs) {
   await createSingleRootLocalProject(control, workspacePath, 'Consecutive task archive')
@@ -91,7 +122,7 @@ export function createDesktopScenario({ workspacePath, electronUserDataDirectory
         )
         await gates.release(first)
         await gates.wait(third)
-        await gates.release(third)
+        await verifyMountedArchiveRefresh(control, gates, tasks[0], tasks[2])
         await gates.release(second)
       } finally {
         await gates.reset()
@@ -101,9 +132,8 @@ export function createDesktopScenario({ workspacePath, electronUserDataDirectory
         await control.command('waitFor', taskRow(taskId), { visible: false })
       }
       await control.command('navigate', 'body', { value: '/settings/archived-conversations' })
-      for (const { deviceId, taskId } of tasks) {
-        const suffix = `${deviceId}-${taskId}`.replace(/[^a-zA-Z0-9_-]/g, '-')
-        await control.command('waitFor', testId(`archived-unarchive-button-${suffix}`))
+      for (const task of tasks) {
+        await control.command('waitFor', archiveButton(task))
       }
     },
   }

@@ -43,7 +43,8 @@ import { captureVerificationScreenshot, waitForWorkbenchDebugState } from './wor
 
 const TERMINAL_DRAG_TEXT = 'WEWORK_TERMINAL_DRAG_E2E'
 const SELECTED_TEXT_FILE_NAME = 'selected-text-drag.ts'
-const SELECTED_TEXT_FILE_CONTENT = 'export const selectedTextDrag = true\n'
+const SELECTED_TEXT_CODE = '    export const selectedTextDrag = true  '
+const SELECTED_TEXT_FILE_CONTENT = `${SELECTED_TEXT_CODE}\n`
 const MARKUP_INSTRUCTIONS = 'Compare the highlighted regions before editing'
 const ORIGINAL_IMAGE_BYTES = Buffer.from(IMAGE_ARTIFACT_BASE64, 'base64')
 const PNG_SIGNATURE_HEX = '89504e470d0a1a0a'
@@ -163,6 +164,13 @@ async function verifyComposerEditorScroll({ composerSelector, control }) {
     `The autocomplete menu must open outside the clipped content: ${popup.bottom} vs ${viewport.top}`
   )
   await control.command('press', composerSelector, { key: 'Escape' })
+  await control.command('waitFor', popupSelector, {
+    visible: false,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  assert.equal(await control.command('getValue', composerSelector), '@')
+  await control.command('pasteText', composerSelector, { value: ' draft' })
+  assert.equal(await control.command('getValue', composerSelector), '@ draft')
   await control.command('fill', composerSelector, { value: '' })
 }
 
@@ -346,6 +354,10 @@ async function verifyDrawingAttachmentEdits(control, composerSelector) {
   await control.command('waitFor', thumbnail, { visible: false })
 
   await control.command('click', '[data-testid="add-context-button"]')
+  assert.match(
+    await control.command('getText', '[data-testid="draw-attachment-button"]'),
+    /绘制草图|Sketch an idea/
+  )
   await control.command('click', '[data-testid="draw-attachment-button"]')
   await control.command('waitFor', canvas, { visible: true })
   await draw()
@@ -1175,8 +1187,8 @@ async function verifyDroppedWorkspacePaths({ composerSelector, control }) {
   await control.command('click', '[data-testid="add-workspace-selection-to-conversation-button"]')
   assert.equal(
     await control.command('getValue', composerSelector),
-    SELECTED_TEXT_FILE_CONTENT.trim(),
-    'The Pierre selection action did not insert text into the composer'
+    SELECTED_TEXT_CODE,
+    'Adding the entire file must preserve code spacing and omit only the final line break'
   )
   await control.command('fill', composerSelector, { value: '' })
   await control.command('press', '[data-testid="workspace-file-editor-content"]', {
