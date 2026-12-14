@@ -757,6 +757,7 @@ fn initial_backend_registration_is_visible_to_app_ipc_plugin_requests() {
     use crate::local::app_ipc::BackendConnectionHandler;
 
     let _guard = env_lock();
+    let _broker = crate::plugin_account_auth::broker::test_lock().blocking_lock();
     let home = tempfile::tempdir().unwrap();
     let previous_home = env::var_os("WEGENT_EXECUTOR_HOME");
     env::set_var("WEGENT_EXECUTOR_HOME", home.path());
