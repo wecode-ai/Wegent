@@ -73,7 +73,10 @@ impl brz_http_server::Authenticator<UsersMeUser> for AppAuthenticator {
         users_me_principal(
             user,
             header.is_none(),
-            super::users_me_bootstrap::is_required(&self.state().mysql),
+            super::users_me_bootstrap::is_required(
+                &self.state().mysql,
+                self.state().admin_password_setup_required_at_startup,
+            ),
         )
         .await
     }

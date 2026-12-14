@@ -48,3 +48,28 @@ pub(super) fn models(metadata: &Value) -> Models {
         saved_config_choices: configured,
     }
 }
+
+impl crate::AcpSession {
+    /// Let Antigravity enforce workspace boundaries and keep explicit requests interactive.
+    pub async fn configure_antigravity_edits(
+        &mut self,
+        enabled: bool,
+    ) -> Result<(), crate::AcpError> {
+        if !matches!(self.profile, SessionProfile::Antigravity) {
+            return Ok(());
+        }
+        let mode = if enabled { "accept-edits" } else { "default" };
+        if self.metadata["modes"]["currentModeId"] == mode {
+            return Ok(());
+        }
+        let params = serde_json::json!({"sessionId":self.session_id,"modeId":mode});
+        if let Err(error) =
+            crate::complete_request(&mut self.transport, "session/set_mode", params, |_| {}).await
+        {
+            self.close();
+            return Err(error);
+        }
+        self.metadata["modes"]["currentModeId"] = serde_json::json!(mode);
+        Ok(())
+    }
+}

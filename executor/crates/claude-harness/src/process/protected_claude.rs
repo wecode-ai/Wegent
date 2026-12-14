@@ -3,6 +3,7 @@
 use std::{ffi::OsString, io, sync::Mutex};
 
 use serde_json::json;
+use wegent_execution_contracts::harness_model_route;
 
 use super::*;
 
@@ -28,7 +29,6 @@ pub struct ProtectedClaudeOutcome {
 
 const HOSTED_TOOL: &str = "mcp__wework_hosted_commands__run_command";
 const BROKER_TOKEN_ENV: &str = "WEWORK_PROTECTED_CLAUDE_MCP_TOKEN";
-const MODEL_PATH: &str = "/v1/harness-router/task-";
 const BROKER_PATH: &str = "/execution/command-mcp";
 
 impl ProtectedClaudeLaunch {
@@ -145,10 +145,9 @@ impl ProtectedClaudeLaunch {
     }
 
     fn arguments(&self) -> io::Result<Vec<OsString>> {
-        let model_path =
-            loopback_path(&self.model_url).and_then(|path| path.strip_prefix(MODEL_PATH));
-        if !model_path
-            .is_some_and(|value| value.len() == 32 && value.bytes().all(|b| b.is_ascii_hexdigit()))
+        let model_token = loopback_path(&self.model_url)
+            .and_then(|path| path.strip_prefix(harness_model_route::BASE_PATH));
+        if !model_token.is_some_and(harness_model_route::is_turn_token)
             || loopback_path(&self.broker_url) != Some(BROKER_PATH)
             || !valid_native_uuid(&self.broker_bearer)
         {

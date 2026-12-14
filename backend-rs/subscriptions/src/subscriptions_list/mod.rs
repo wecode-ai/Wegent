@@ -19,9 +19,9 @@
 //!    `users` lookup.
 //! 3. Load every active Subscription `kinds` row of the user ordered by
 //!    `updated_at DESC`, then filter in Python: drop rentals
-//!    (`_internal.is_rental`), apply `enabled`/`trigger_type` filters.
+//!    (`_internal.is_rental`), apply the `trigger_type` filter.
 //! 4. Auto-disable expired subscriptions (`_internal.expires_at` in the
-//!    past) with a `db.commit()` when any row flipped.
+//!    past) with a `db.commit()` when any row flipped, then filter by `enabled`.
 //! 5. `total` counts the filtered list before pagination; the page is
 //!    `subscriptions[skip : skip + limit]`.
 //! 6. `build_workspace_repo_cache` batch-loads the referenced Workspaces
@@ -50,7 +50,7 @@
 use std::collections::HashSet;
 
 use brz_http_server::StatusCode;
-use brz_mysql::{FromMysqlRow, Json, Mysql};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -59,13 +59,13 @@ use crate::SubscriptionState;
 use crate::http_compat::FastApiError;
 
 pub(crate) mod convert;
-mod create;
-mod preview;
+pub(crate) mod create;
+pub(crate) mod preview;
 pub use wegent_task_store::subscription_workspaces as workspaces;
 
 use convert::{
     ParsedDatetime, SubscriptionListResponse, convert_to_subscription_in_db, internal_datetime,
-    internal_flag, internal_i64, internal_object, internal_string, set_internal_flag,
+    internal_flag, internal_i64, internal_object, set_internal_flag,
 };
 
 /// Query parameters of the list endpoint.
@@ -84,9 +84,7 @@ pub struct ListQuery {
 /// Validated list parameters.
 #[derive(Debug)]
 struct ListParams {
-    #[allow(dead_code)]
     page: i64,
-    #[allow(dead_code)]
     limit: i64,
     enabled: Option<bool>,
     trigger_type: Option<String>,
@@ -252,32 +250,39 @@ async fn subscriptions_list(
     }
     .validated()?;
 
-    let user_id = current_user.id;
+    let offset = (params.page - 1).saturating_mul(params.limit);
+    list_owned(
+        state,
+        i64::from(current_user.id),
+        offset,
+        params.limit as usize,
+        params.enabled,
+        params.trigger_type.as_deref(),
+    )
+    .await
+    .map_err(internal_error)
+}
 
-    let all_subscriptions = fetch_subscriptions(&state.mysql, user_id)
-        .await
-        .map_err(internal_error)?;
-
-    // Python-side filters: rentals first, then enabled/trigger_type.
-    let mut subscriptions: Vec<KindRow> = all_subscriptions
-        .into_iter()
-        .filter(|row| !internal_flag(&internal_object(&row.json.0), "is_rental", false))
-        .collect();
-    if let Some(enabled) = params.enabled {
+/// Both transports use the service's offset, which need not be a page boundary.
+pub(super) async fn list_owned(
+    state: &SubscriptionState,
+    user_id: i64,
+    offset: i64,
+    limit: usize,
+    enabled: Option<bool>,
+    trigger_type: Option<&str>,
+) -> brz_mysql::MysqlResult<SubscriptionListResponse> {
+    let mut subscriptions = fetch_subscriptions(&state.mysql, user_id).await?;
+    subscriptions.retain(|row| !internal_flag(&row.json.0["_internal"], "is_rental", false));
+    if let Some(trigger_type) = trigger_type {
         subscriptions
-            .retain(|row| internal_flag(&internal_object(&row.json.0), "enabled", true) == enabled);
-    }
-    if let Some(ref trigger_type) = params.trigger_type {
-        subscriptions.retain(|row| {
-            internal_string(&internal_object(&row.json.0), "trigger_type").as_deref()
-                == Some(trigger_type.as_str())
-        });
+            .retain(|row| row.json.0["_internal"]["trigger_type"].as_str() == Some(trigger_type));
     }
 
     // Check and auto-disable expired subscriptions (`datetime.now(utc)`).
-    let now = chrono::Utc::now().naive_utc();
     let now_aware = chrono::Utc::now();
-    let mut expired_updated = false;
+    let now = now_aware.naive_utc();
+    let mut expired = Vec::new();
     for row in &mut subscriptions {
         let internal = internal_object(&row.json.0);
         if let Some(expires_at) = internal_datetime(&internal, "expires_at")
@@ -290,19 +295,32 @@ async fn subscriptions_list(
             && internal_flag(&internal, "enabled", true)
         {
             set_internal_flag(&mut row.json.0, "enabled", false);
-            expired_updated = true;
+            if let Some(expires_at) = internal.get("expires_at").and_then(Value::as_str) {
+                expired.push((row.id, expires_at.to_owned()));
+            }
         }
     }
-    if expired_updated {
-        // The source commits the session (`db.commit()`), persisting the
-        // auto-disable. The replayed database is read-only for this
-        // endpoint's flow; the flag flip still drives the response fields.
-        tracing::info!(user_id, "subscriptions auto-disabled expired subscriptions");
+    if !expired.is_empty() {
+        // Change only the flag. A simultaneous edit or renewal must not be overwritten.
+        let updated = crate::subscriptions_item::updated_at_bind(now);
+        state.mysql.with_transaction(async |tx| {
+            for (id, expires_at) in expired {
+                tx.execute(
+                    "UPDATE kinds SET json=JSON_SET(json, '$._internal.enabled', CAST('false' AS JSON)), updated_at=? \
+                     WHERE kinds.id=? AND kinds.user_id=? AND kinds.kind='Subscription' AND kinds.is_active=true \
+                     AND JSON_UNQUOTE(JSON_EXTRACT(json, '$._internal.expires_at'))=?",
+                    (updated.as_str(), id, user_id, expires_at)
+                ).await?;
+            }
+            Ok(())
+        }).await?;
     }
-
+    if let Some(enabled) = enabled {
+        subscriptions
+            .retain(|row| internal_flag(&row.json.0["_internal"], "enabled", true) == enabled);
+    }
     let total = subscriptions.len();
-    let skip = (params.page - 1) * params.limit;
-    let page_rows = page_slice(&subscriptions, skip, params.limit as usize);
+    let page_rows = page_slice(&subscriptions, offset, limit);
 
     // `build_workspace_repo_cache`: distinct non-zero workspace ids of the
     // page rows, batch-loaded through the configured task store.
@@ -317,8 +335,7 @@ async fn subscriptions_list(
     let workspace_cache = state
         .workspace_repository
         .fetch_repo_fields(&state.mysql, &workspace_ids)
-        .await
-        .map_err(internal_error)?;
+        .await?;
 
     let mut items = Vec::with_capacity(page_rows.len());
     let mut invalid_count = 0usize;
@@ -354,7 +371,7 @@ fn page_slice(rows: &[KindRow], skip: i64, limit: usize) -> &[KindRow] {
 /// is_active=true).order_by(updated_at DESC).all()` rendering.
 async fn fetch_subscriptions<M: Mysql>(
     mysql: &M,
-    user_id: i32,
+    user_id: i64,
 ) -> Result<Vec<KindRow>, brz_mysql::MysqlError> {
     let sql = format!(
         "SELECT {} \nFROM kinds \nWHERE kinds.user_id = ? AND kinds.kind = 'Subscription' \

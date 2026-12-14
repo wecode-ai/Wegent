@@ -96,6 +96,37 @@ pub(crate) async fn verify_concurrent_initialization(
         assistant["definitions"][0]["team"]["metadata"]["name"]
     );
     assert_eq!(view(&rows)?, first);
+    assert_eq!(
+        role_device(mysql, user, None).await?,
+        Some(RoleDevice {
+            execution_device_id: None
+        })
+    );
+    assert_eq!(
+        role_device(mysql, user, Some("support")).await?,
+        Some(RoleDevice {
+            execution_device_id: None
+        })
+    );
+    assert_eq!(role_device(mysql, user, Some("missing")).await?, None);
+    assert_eq!(role_device(mysql, user + 1, None).await?, None);
+    let mut routed_bot = first["assistant"]["definitions"][0]["bot"].clone();
+    routed_bot["spec"]["execution_policy"] = json!({"mode":"fixed","environment_id":"device-a"});
+    mysql
+        .with_transaction(async |tx| update_document(tx, user, &routed_bot).await)
+        .await?;
+    assert_eq!(
+        role_device(mysql, user, None).await?,
+        Some(RoleDevice {
+            execution_device_id: Some("device-a".into())
+        })
+    );
+    mysql
+        .with_transaction(async |tx| {
+            update_document(tx, user, &first["assistant"]["definitions"][0]["bot"]).await
+        })
+        .await?;
+
     // Recreate the pre-Team account shape and race two upgrades on its owner row.
     mysql
         .execute(
@@ -955,15 +986,15 @@ async fn personal_assistant_get_accepts_device_key_while_mutations_require_sessi
     let fixture = MysqlRows::start_results(move |sql| {
         if sql.contains("FROM api_keys") {
             let schema = vec![
-                ("user_id", SqlValue::I32(0)),
-                ("key_type", SqlValue::Text("personal".into())),
-                ("expires_at", SqlValue::DateTime),
+                ("api_keys_id", SqlValue::I32(0)),
+                ("api_keys_user_id", SqlValue::I32(0)),
+                ("api_keys_expires_at", SqlValue::Null),
             ];
             let rows = if valid_key_flag.load(Ordering::SeqCst) {
                 vec![vec![
-                    ("user_id", SqlValue::I32(77)),
-                    ("key_type", SqlValue::Text("personal".into())),
-                    ("expires_at", SqlValue::Null),
+                    ("api_keys_id", SqlValue::I32(7)),
+                    ("api_keys_user_id", SqlValue::I32(77)),
+                    ("api_keys_expires_at", SqlValue::Null),
                 ]]
             } else {
                 vec![]
@@ -1005,7 +1036,11 @@ async fn personal_assistant_get_accepts_device_key_while_mutations_require_sessi
     .await;
 
     let state = crate::app_test_support::app(fixture.mysql.clone());
-    let routes = brz_http_server::handlers!(state = state.clone()).unwrap();
+    let routes = brz_http_server::handlers!(
+        state = state.clone(),
+        attachment_http = state.attachment_http.clone()
+    )
+    .unwrap();
     let server = crate::http_server::Server::bind_with_authenticator(
         "127.0.0.1:0".parse().unwrap(),
         routes,

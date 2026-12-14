@@ -47,7 +47,10 @@ export const RIGHT_PANEL_VAR_TRANSITION_CLASS = 'right-panel-var-transition'
 export const DOCKED_ENVIRONMENT_INFO_WIDTH = 320
 export const MIN_CHAT_COLUMN_WIDTH_FOR_DOCKED_ENVIRONMENT_INFO = 680
 export function runtimeTaskForkModelOptions(
-  projectChat: ProjectChatControls
+  projectChat: Pick<
+    ProjectChatControls,
+    'getSelectedModel' | 'getSelectedModelOptions' | 'selectedModel' | 'selectedModelOptions'
+  >
 ): Pick<RuntimeTaskForkRequest, 'modelSelection'> {
   const selectedModel = projectChat.getSelectedModel?.() ?? projectChat.selectedModel
   const selectedModelOptions =

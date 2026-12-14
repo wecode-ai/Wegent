@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react'
+import { findHarnessLaunchPolicy } from '@/providers'
 import { SubagentEnvironmentSummary } from '@/components/chat/SubagentConversationPanel'
 import {
   TITLEBAR_ACTIONS_PORTAL_ID,
@@ -91,7 +92,7 @@ export function createDesktopWorkbenchPaneChrome(
     rightPanelLayoutExpanded,
     bottomPanelOpen,
     paneSession,
-    currentRuntimeUsesCodex,
+    currentRuntimeProvider,
     branchNameApi,
     generateBranchName,
     runningBackgroundTerminals,
@@ -255,7 +256,7 @@ export function createDesktopWorkbenchPaneChrome(
     !issueExecutionReadOnly &&
     experimentalFeaturesEnabled &&
     currentRuntimeTask &&
-    currentRuntimeUsesCodex &&
+    currentRuntimeProvider.capabilities.supportsTaskFork &&
     forkCurrentRuntimeTask
   )
   const forkTaskButton = canForkCurrentRuntimeTask ? (
@@ -273,7 +274,8 @@ export function createDesktopWorkbenchPaneChrome(
     </Tooltip>
   ) : undefined
   const closeHarnessButton =
-    activeLocalHarnessSession?.harnessId === 'opencode' ? (
+    activeLocalHarnessSession &&
+    findHarnessLaunchPolicy(activeLocalHarnessSession.harnessId)?.supportsArchiveSessionButton ? (
       <Tooltip label={t('workbench.archive_harness', '归档编码会话')} side="bottom" align="end">
         <ControlButton
           variant="unstyled"

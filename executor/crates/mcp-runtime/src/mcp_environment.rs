@@ -149,14 +149,18 @@ pub fn bind_available_context(
     request: &ExecutionRequest,
     environment: &mut BTreeMap<String, String>,
 ) {
-    retain_available_servers(servers, request, "context_binding", |name, definition| {
-        let mut candidate = BTreeMap::from([(name.to_owned(), definition.clone())]);
+    if servers.is_empty() {
+        return;
+    }
+    let context = request.variable_context();
+    retain_available_servers(servers, request, "context_binding", |_, definition| {
         let mut bindings = BTreeMap::new();
-        bind_context(&mut candidate, request, &mut bindings)?;
-        let Some(bound) = candidate.remove(name) else {
-            return Ok(false);
-        };
-        *definition = bound;
+        bind_server_context(
+            definition,
+            &context,
+            request.auth_token.as_deref(),
+            &mut bindings,
+        )?;
         environment.extend(bindings);
         Ok(true)
     });

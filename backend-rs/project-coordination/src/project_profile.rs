@@ -68,6 +68,23 @@ struct Mapping {
     json: Json<Value>,
 }
 
+/// Snapshot the agent's own workspace, independently of any runtime profile override.
+pub async fn agent_workspace_binding(mysql: &MysqlService, agent: &Node) -> Result<Value> {
+    let environment = agent.metadata.0["execution_environment"]
+        .as_str()
+        .unwrap_or("local");
+    workspace_binding(
+        mysql,
+        Some(agent),
+        agent.created_by_user_id,
+        &agent.device_id,
+        environment,
+        &Value::Null,
+        agent.local_project_id,
+    )
+    .await
+}
+
 async fn workspace_binding(
     mysql: &MysqlService,
     agent: Option<&Node>,

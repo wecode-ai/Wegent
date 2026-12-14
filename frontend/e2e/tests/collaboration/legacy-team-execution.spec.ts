@@ -36,7 +36,10 @@ import {
   authHeaders,
 } from '../../utils/provider-native-test-support'
 import { selectCollaborationProjectView } from '../../utils/collaboration-test-support'
-import { runIsolatedDatabasePython } from '../../utils/isolated-database-state'
+import {
+  prepareIsolatedDatabaseState,
+  runIsolatedDatabasePython,
+} from '../../utils/isolated-database-state'
 
 const TEST_PREFIX = `e2e-collaboration-agents-${Date.now()}`
 interface CollaborationExecution {
@@ -205,6 +208,11 @@ const test = base.extend<{ scenario: Awaited<ReturnType<typeof createScenario>> 
     await use(scenario)
     await scenario.dispose()
   },
+})
+
+test.beforeAll(async () => {
+  test.setTimeout(330_000)
+  await test.step('Prepare isolated database dependencies', prepareIsolatedDatabaseState)
 })
 
 test('runs one legacy two-Bot Team directly, as Issue assignee and as a dispatched group member', async ({

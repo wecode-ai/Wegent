@@ -173,6 +173,23 @@ class OfficialPluginPublisher:
         )
         return result
 
+    def validate_publication_input(
+        self,
+        built: OfficialPluginPackage,
+        *,
+        slug: str | None = None,
+        previous: tuple[str, str] | None = None,
+    ) -> None:
+        """Reuse catalog identity validation without opening a write transaction."""
+        self.marketplace_service.validate_official_slug(slug or built.name, built.name)
+        if previous is not None:
+            version, sha256 = previous
+            self.marketplace_service.validate_official_version_order(
+                built.version, version
+            )
+            if built.version == version:
+                self.marketplace_service.validate_release_content(built.sha256, sha256)
+
     def _source_files(self, root: Path) -> list[Path]:
         files: list[Path] = []
         for directory, directory_names, file_names in os.walk(

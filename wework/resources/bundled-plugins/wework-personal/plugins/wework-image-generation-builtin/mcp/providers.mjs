@@ -1,5 +1,5 @@
 import { Blob } from 'node:buffer'
-import { ImageError } from './config.mjs'
+import { imageAdapters, ImageError } from './config.mjs'
 import { contextValue, templateReference } from './template-reference.mjs'
 
 const JSON_HEADERS = { 'content-type': 'application/json' }
@@ -129,6 +129,17 @@ export function buildRequest(provider, input) {
     return jsonRequest(path, body)
   }
 
+  if (provider.adapter === 'minimax-h3') {
+    if (input.operation !== 'generate' || images.length || input.mask)
+      throw new ImageError(
+        'unsupported_operation',
+        'MiniMax H3 supports text-to-image generation only'
+      )
+    if (options.n > 10)
+      throw new ImageError('invalid_request', 'MiniMax H3 accepts up to 10 images per request')
+    return jsonRequest(path, body)
+  }
+
   if (provider.adapter === 'json') {
     const mapping = provider.mapping?.[input.operation]
     if (record(provider.mapping) && mapping === undefined)
@@ -154,7 +165,7 @@ export function buildRequest(provider, input) {
 }
 
 export function normalizeResponse(provider, payload) {
-  if (!['openai-images', 'seedream', 'json'].includes(provider.adapter)) {
+  if (!imageAdapters.has(provider.adapter)) {
     throw new ImageError('invalid_config', 'Unknown image provider adapter')
   }
   const mapping = provider.adapter === 'json' ? provider.mapping?.response : undefined

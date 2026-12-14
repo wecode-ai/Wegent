@@ -20,6 +20,8 @@ from app.models.wework_transcript import (
 from app.schemas.wework_transcript import PORTABLE_TURN_FORMAT, TranscriptLeaseRequest
 from app.services import wework_transcript_service
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 SEGMENT_BODY = b"x" * 4096
 SEGMENT_SHA256 = hashlib.sha256(SEGMENT_BODY).hexdigest()
 

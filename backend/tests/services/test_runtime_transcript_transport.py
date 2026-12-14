@@ -24,6 +24,8 @@ from tests.services.test_project_comment_execution import (
     move_transcript_to_project_member,
 )
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 SNAPSHOT_ID = "a" * 64
 
 

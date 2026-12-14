@@ -13,9 +13,12 @@ from sqlalchemy.orm import Session
 from app.models.kind import Kind
 from app.schemas.device import DeviceType
 from app.services.device.identity import (
+    device_connection_route_id,
     device_kind_type,
     record_route_id,
     resolve_owned_device_alias,
+    resolve_owned_persisted_device,
+    unambiguous_runtime_device,
 )
 from app.services.device.plugin_sync_io import run_plugin_sync_db
 from app.services.device_service import device_service
@@ -32,11 +35,13 @@ class RuntimeRouteError(RuntimeError):
         *,
         retryable: bool = False,
         details: dict[str, Any] | None = None,
+        device_type: DeviceType | None = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.retryable = retryable
         self.details = details or {}
+        self.device_type = device_type
 
 
 @dataclass(frozen=True)
@@ -71,18 +76,13 @@ def runtime_device_route_id(device: Kind) -> str:
     """Return the canonical execution identity persisted on queue rows.
 
     App installations share one logical ``deviceId``, so only the record route
-    identifies a single Wework desktop; every other type keeps its logical id.
+    identifies a single Wework desktop. Local devices retain their persisted
+    Runtime ID; remote and cloud devices follow their connection identity.
     """
 
-    if device_kind_type(device) == DeviceType.APP:
-        return record_route_id(device)
-    spec = _device_spec(device)
-    cloud_config = spec.get("cloudConfig")
-    if not isinstance(cloud_config, dict):
-        cloud_config = {}
-    return str(
-        spec.get("deviceId") or cloud_config.get("deviceId") or device.name or ""
-    ).strip()
+    if device_kind_type(device) == DeviceType.LOCAL:
+        return str(_device_spec(device).get("deviceId") or device.name or "").strip()
+    return str(device_connection_route_id(device) or "").strip()
 
 
 def _runtime_instance_id(device: Kind) -> str | None:
@@ -143,6 +143,28 @@ def normalize_execution_device_id(
     return identity.runtime_device_id if identity is not None else None
 
 
+def resolve_persisted_runtime_route_identity(
+    db: Session, *, user_id: int, device_id: str
+) -> RuntimeRouteIdentity | None:
+    device = resolve_owned_persisted_device(db, user_id=user_id, device_id=device_id)
+    identity = identity_from_device(device) if device is not None else None
+    if identity is not None and identity.device_type in {
+        DeviceType.CLOUD,
+        DeviceType.REMOTE,
+    }:
+        devices = (
+            db.query(Kind)
+            .filter_by(
+                user_id=user_id, kind="Device", namespace="default", is_active=True
+            )
+            .all()
+        )
+        resolved = unambiguous_runtime_device(devices, identity.runtime_device_id)
+        if resolved is None or resolved.id != device.id:
+            return None
+    return identity
+
+
 class RuntimeRouteResolver:
     """Resolve current Runtime sockets without trusting client-side route IDs."""
 
@@ -163,8 +185,13 @@ class RuntimeRouteResolver:
         self,
         user_id: int,
         submitted_device_id: str,
+        persisted: bool = False,
     ) -> RuntimeRouteIdentity | None:
         with self._session_factory() as db:
+            if persisted:
+                return resolve_persisted_runtime_route_identity(
+                    db, user_id=user_id, device_id=submitted_device_id
+                )
             return resolve_runtime_route_identity(
                 db,
                 user_id=user_id,
@@ -184,6 +211,7 @@ class RuntimeRouteResolver:
         *,
         user_id: int,
         submitted_device_id: str,
+        persisted: bool = False,
     ) -> RuntimeRoute:
         """Resolve and validate one owned, online Runtime route."""
 
@@ -191,6 +219,7 @@ class RuntimeRouteResolver:
             self._resolve_identity,
             user_id,
             submitted_device_id,
+            persisted,
         )
         if identity is None:
             raise RuntimeRouteError(
@@ -210,6 +239,7 @@ class RuntimeRouteResolver:
                 f"Device '{identity.logical_device_id}' is offline",
                 retryable=True,
                 details={"deviceId": identity.logical_device_id},
+                device_type=identity.device_type,
             )
 
         socket_id = online_info.get("socket_id")
@@ -219,6 +249,7 @@ class RuntimeRouteResolver:
                 f"Device '{identity.logical_device_id}' has no current Runtime socket",
                 retryable=True,
                 details={"deviceId": identity.logical_device_id},
+                device_type=identity.device_type,
             )
 
         reported_instance_id = str(online_info.get("runtime_instance_id") or "").strip()
@@ -231,6 +262,7 @@ class RuntimeRouteResolver:
                 f"Device '{identity.logical_device_id}' reported a stale Runtime route",
                 retryable=True,
                 details={"deviceId": identity.logical_device_id},
+                device_type=identity.device_type,
             )
 
         return RuntimeRoute(

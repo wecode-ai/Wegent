@@ -12,4 +12,5 @@ pub fn encode_object_path(key: &str) -> String {
 }
 
 pub mod minio_client;
+mod minio_multipart;
 pub mod plugin_package;

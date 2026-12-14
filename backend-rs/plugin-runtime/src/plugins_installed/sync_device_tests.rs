@@ -261,20 +261,24 @@ async fn pending_refresh_reads_on_the_caller_session_first() {
         0
     );
     let queries = mysql.queries();
+    // `reconcile_plugin_device_rows` reads the rows twice: query (A) collects
+    // the `installed_kind_id` scopes, query (B) re-reads the same base filtered
+    // by `installed_kind_id.in_(scopes)` with `populate_existing`
+    // (`backend/app/services/plugin_device_identity.py:143-165`).
     assert_eq!(
         queries.len(),
-        3,
-        "row read, alias read, then desired installs"
+        4,
+        "owned binding, two reconciliation reads, then desired installs"
     );
-    assert!(queries[0].sql.contains(
-        "FROM plugin_device_installations WHERE plugin_device_installations.user_id = ?"
-    ));
-    assert!(
-        !queries[0].sql.contains("FOR UPDATE"),
-        "the source reconcile read does not lock"
-    );
-    assert!(queries[1].sql.contains("kinds.kind = 'Device'"));
-    assert!(queries[2].sql.contains("kinds.kind = 'InstalledPlugin'"));
+    assert!(queries[0].sql.contains("kinds.kind = 'Device'"));
+    for query in &queries[1..=2] {
+        assert!(query.sql.contains(
+            "FROM plugin_device_installations WHERE plugin_device_installations.user_id = 3"
+        ));
+        assert!(!query.sql.contains("FOR UPDATE"));
+    }
+    assert!(queries[2].sql.contains("installed_kind_id IN (NULL)"));
+    assert!(queries[3].sql.contains("kinds.kind = 'InstalledPlugin'"));
 }
 
 /// `_changed_route`'s comparison: only a non-empty socket that differs from
@@ -531,8 +535,7 @@ async fn per_plugin_writes_with_shared_device_snapshot_avoid_per_plugin_device_q
             &versioned_result,
             None,
             Some(&[installed_id]),
-            Some(&devices),
-        )
+            Some(&devices), None)
         .await
         .unwrap();
     }
@@ -556,8 +559,7 @@ async fn per_plugin_writes_with_shared_device_snapshot_avoid_per_plugin_device_q
             &legacy_result,
             None,
             Some(&[installed_id]),
-            Some(&devices),
-        )
+            Some(&devices), None)
         .await
         .unwrap();
     }

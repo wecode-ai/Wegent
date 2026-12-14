@@ -11,6 +11,7 @@ pub(super) struct Config {
     pub(super) cloud: bool,
     pub(super) cancel: watch::Receiver<bool>,
     pub(super) requested: mpsc::Receiver<ReconciliationRequest>,
+    pub(super) recovery_requested: Option<mpsc::Receiver<super::super::recovery::Hint>>,
     pub(super) pending_logins: Arc<PendingLogins>,
     pub(super) interval: Duration,
 }
@@ -21,6 +22,7 @@ struct Ordinary {
     requested: mpsc::Receiver<ReconciliationRequest>,
     pending_logins: Arc<PendingLogins>,
     interval: Duration,
+    inventory_updates: watch::Sender<super::super::recovery::Inventory>,
 }
 
 pub(super) async fn run<T: super::super::PluginAuthTransport>(transport: T, config: Config) {
@@ -30,23 +32,37 @@ pub(super) async fn run<T: super::super::PluginAuthTransport>(transport: T, conf
         cloud,
         cancel,
         requested,
+        recovery_requested,
         pending_logins,
         interval,
     } = config;
     let login_cancel = cancel.clone();
+    let source_cancel = cancel.clone();
+    let (inventory_updates, source_inventory) = watch::channel(None);
+    let source_logins = pending_logins.clone();
     let ordinary = Ordinary {
         cloud,
         cancel,
         requested,
         pending_logins: pending_logins.clone(),
         interval,
+        inventory_updates,
     };
     // Foreground registration has its own capacity and cannot wait behind an
     // ordinary audit's provider calls. The reconciler serializes each installation.
     tokio::select! {
         biased;
         _ = run_logins(transport.clone(), &home, &connected, login_cancel, pending_logins) => {},
-        _ = run_ordinary(transport, &home, &connected, ordinary) => {},
+        _ = run_ordinary(transport.clone(), &home, &connected, ordinary) => {},
+        _ = async {
+            if !cloud {
+                if let Some(requested) = recovery_requested {
+                    return super::super::recovery::run(transport, home.clone(), connected.clone(),
+                        source_cancel, requested, source_inventory, source_logins).await;
+                }
+            }
+            std::future::pending::<()>().await;
+        } => {},
     }
 }
 
@@ -119,9 +135,11 @@ async fn run_ordinary<T: super::super::PluginAuthTransport>(
         mut requested,
         pending_logins,
         interval,
+        inventory_updates,
     } = ordinary;
     let mut inventory = crate::services::capability_activation::subscribe_changes();
-    let mut reconciler = Reconciler::new(pending_logins.clone(), cloud);
+    let mut reconciler =
+        Reconciler::new(pending_logins.clone(), cloud).with_inventory_updates(inventory_updates);
     let mut audit = tokio::time::Instant::now();
     let mut cycle_retry = None;
     let mut failures = 0_u32;

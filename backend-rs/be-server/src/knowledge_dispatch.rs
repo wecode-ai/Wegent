@@ -102,22 +102,15 @@ impl IndexDispatcher for AppIndexDispatcher {
                     .await
                     .map_err(internal_failure)?;
             } else {
-                let redis = state
-                    .redis
-                    .as_ref()
-                    .ok_or_else(|| internal_failure("knowledge task broker is unavailable"))?;
                 state
                     .celery
-                    .dispatch(
-                        redis,
-                        &crate::celery_broker::CeleryTask {
-                            task_name: name,
-                            queue: "wegent_online",
-                            task_id: &task_id,
-                            kwargs: payload.as_object().expect("index payload is an object"),
-                            expires_at: None,
-                        },
-                    )
+                    .dispatch(&crate::celery_broker::CeleryTask {
+                        task_name: name,
+                        queue: "wegent_online",
+                        task_id: &task_id,
+                        kwargs: payload.as_object().expect("index payload is an object"),
+                        expires_at: None,
+                    })
                     .await
                     .map_err(internal_failure)?;
             }

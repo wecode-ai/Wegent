@@ -26,6 +26,7 @@ import {
   normalizeAppearanceThemeSnapshot,
   type AppearanceThemeSnapshot,
 } from '../../electron/src/host/appearance-theme-contract'
+import { isRetiredWorkspaceTabRoute } from '../../electron/src/host/fixed-workspace-window-restore'
 export type { AppearanceThemeSnapshot } from '../../electron/src/host/appearance-theme-contract'
 export { DEFAULT_CONTEXT_COMPACTION_THRESHOLD } from '@wegent/chat-core/runtime-context-usage'
 export const CONTEXT_COMPACTION_THRESHOLD_MIN = 1
@@ -268,6 +269,7 @@ function normalizeFixedWorkspaceTabs(value: unknown): FixedWorkspaceTabPreferenc
       !id ||
       ids.has(id) ||
       !kind ||
+      isRetiredWorkspaceTabRoute(contentRoute) ||
       (kind === 'smart_app' && !installationId) ||
       (kind === 'auxiliary' && !contentRoute)
     ) {

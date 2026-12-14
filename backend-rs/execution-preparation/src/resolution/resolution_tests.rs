@@ -336,24 +336,31 @@ fn model_reads_match_the_source_named_relation() {
     // names form a derived relation joined on `kinds.name`, the projected
     // `requested.name` is the dictionary key, rows are ordered by `Kind.id`,
     // and `capability_lookup.py:139-141` keeps the first row per name.
-    let private = normalize(&model_named_personal_statement(1));
+    let private = normalize(&model_named_personal_statement(&["m1".to_string()], 2009));
     assert!(private.starts_with("SELECT anon_1.name AS anon_1_name, kinds.id AS kinds_id"));
-    assert!(private.contains("FROM (SELECT ? AS name) AS anon_1"));
+    assert!(private.contains("FROM (SELECT 'm1' AS name) AS anon_1"));
     assert!(private.contains("INNER JOIN kinds ON kinds.name = anon_1.name"));
-    assert!(
-        private.contains(
-            "WHERE kinds.is_active IS true AND kinds.kind = 'Model' AND kinds.user_id = ?"
-        )
-    );
+    assert!(private.contains(
+        "WHERE kinds.is_active IS true AND kinds.kind = 'Model' AND kinds.user_id = 2009"
+    ));
     assert!(private.ends_with("ORDER BY kinds.id"), "{private}");
     assert!(!private.contains("LIMIT 1"), "the Source fetches every row");
 
-    let group = normalize(&model_named_group_statement(1, 2));
-    assert!(group.contains("AND kinds.namespace IN (?, ?)"), "{group}");
+    let group = normalize(&model_named_group_statement(
+        &["m1".to_string()],
+        &["ns1".to_string(), "ns2".to_string()],
+    ));
+    assert!(
+        group.contains("AND kinds.namespace IN ('ns1', 'ns2')"),
+        "{group}"
+    );
     assert!(group.ends_with("ORDER BY kinds.id"), "{group}");
 
-    let public = normalize(&model_named_public_statement(2));
-    assert!(public.contains("FROM (SELECT ? AS name UNION ALL SELECT ? AS name) AS anon_1"));
+    let public = normalize(&model_named_public_statement(&[
+        "m1".to_string(),
+        "m2".to_string(),
+    ]));
+    assert!(public.contains("FROM (SELECT 'm1' AS name UNION ALL SELECT 'm2' AS name) AS anon_1"));
     assert!(public.contains(
         "AND kinds.kind = 'Model' AND kinds.user_id = 0 AND kinds.namespace = 'default'"
     ));
@@ -364,7 +371,7 @@ fn model_reads_match_the_source_named_relation() {
 fn referenced_listing_matches_the_source_scope_queries() {
     // Recorded a60e1b08 seq 12: the user-target listing, joined and ordered by
     // Kind.id, with no name filter and no LIMIT.
-    let user = normalize(&referenced_user_listing_statement("Model"));
+    let user = normalize(&referenced_user_listing_statement("Model", 2009));
     assert!(user.starts_with(
         "SELECT resource_members.entity_type AS resource_members_entity_type, \
          resource_members.entity_id AS resource_members_entity_id, kinds.id AS kinds_id"
@@ -376,7 +383,7 @@ fn referenced_listing_matches_the_source_scope_queries() {
         "WHERE resource_members.resource_type = 'Model' \
          AND resource_members.status = 'approved' \
          AND resource_members.entity_type = 'user' \
-         AND resource_members.entity_id IN (?)"
+         AND resource_members.entity_id IN ('2009')"
     ));
     assert!(
         user.contains(
@@ -387,30 +394,37 @@ fn referenced_listing_matches_the_source_scope_queries() {
     assert!(!user.contains("LIMIT"), "the listing fetches every row");
 
     // Recorded seq 21: the group listing uses namespace targets.
-    let group = normalize(&referenced_namespace_listing_statement("Model", 2));
+    let group = normalize(&referenced_namespace_listing_statement("Model", &[11, 22]));
     assert!(
         group.contains(
             "resource_members.entity_type = 'namespace' \
-             AND resource_members.entity_id IN (?, ?)"
+             AND resource_members.entity_id IN ('11', '22')"
         ),
         "{group}"
     );
 
     // Recorded seq 20: the group targets' namespace ids.
-    let namespaces = normalize(&namespace_ids_by_names_statement(2));
+    let namespaces = normalize(&namespace_ids_by_names_statement(&[
+        "ns1".to_string(),
+        "ns2".to_string(),
+    ]));
     assert!(namespaces.contains(
         "SELECT namespace.id AS namespace_id, namespace.name AS namespace_name FROM namespace"
     ));
-    assert!(namespaces.contains("WHERE namespace.name IN (?, ?) AND namespace.is_active IS true"));
+    assert!(
+        namespaces
+            .contains("WHERE namespace.name IN ('ns1', 'ns2') AND namespace.is_active IS true")
+    );
 
     // `_match_model_reference_names`: the named relation restricted to the
     // listed source ids.
-    let matcher = normalize(&named_reference_match_statement(1, 2));
-    assert!(
-        matcher.contains(
-            "WHERE kinds.is_active IS true AND kinds.kind = 'Model' AND kinds.id IN (?, ?)"
-        )
-    );
+    let matcher = normalize(&named_reference_match_statement(
+        &["m1".to_string()],
+        &[11, 22],
+    ));
+    assert!(matcher.contains(
+        "WHERE kinds.is_active IS true AND kinds.kind = 'Model' AND kinds.id IN (11, 22)"
+    ));
     assert!(matcher.ends_with("ORDER BY kinds.id"), "{matcher}");
 }
 
@@ -561,10 +575,12 @@ fn share_check_reads_match_the_recorded_statements() {
             .contains("CASE WHEN (resource_members.resource_type = 'Team') THEN 1 ELSE 0 END DESC")
     );
 
-    let team_entity = normalize(&team_entity_check_statement());
+    let team_entity = normalize(&team_entity_check_statement(265261));
     assert!(team_entity.contains("resource_members.resource_type IN ('Team')"));
     assert!(team_entity.contains("resource_members.entity_type != 'user'"));
     assert!(team_entity.contains("resource_members.entity_id IS NOT NULL"));
+    assert!(team_entity.contains("resource_members.resource_id = 265261"));
+    assert!(!team_entity.contains("resource_members.resource_id = ?"));
 
     let namespace_entity = normalize(&namespace_entity_check_statement());
     assert!(namespace_entity.contains("resource_members.resource_type IN ('Namespace')"));

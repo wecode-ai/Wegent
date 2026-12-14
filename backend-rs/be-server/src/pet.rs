@@ -14,17 +14,18 @@
 //! Field order matches the pydantic model declaration order, and dates and
 //! datetimes render pydantic-style (`2026-03-17`, `2026-03-17T19:16:00`).
 use crate::json_compat::OptionalOpaqueJsonExt;
-use brz_http_server::{Response, StatusCode};
+use brz_http_server::{Bytes, EphemeralBytesArena, Response, StatusCode};
 use brz_json::RawJson;
 use brz_json::{JsonProjection, OpaqueJson};
 use brz_mysql::MysqlTransaction;
 #[cfg(test)]
 use serde_json::{Value, json};
 
-use crate::auth::{SessionUser, UserRow};
+use crate::auth::{TransactionSessionUser, session_auth_error, session_user_in_transaction};
 use crate::filters::source_cors;
 use crate::http_compat::FastApiError;
 use crate::state::AppState;
+use crate::transaction_outcome::{Completion, ResponseBodyLease, run_until_response};
 
 /// A pet `Kind` row, selected with the full labeled source column list;
 /// only `id`, `user_id`, `json`, `created_at`, and `updated_at` are
@@ -233,65 +234,102 @@ fn pet_response(row: &PetKindRow) -> PetResponse {
 async fn get_current_user_pet(
     #[inject(state)] state: &AppState,
     #[header("origin")] origin: Option<&str>,
-    #[auth] user: SessionUser,
-) -> Result<Response, FastApiError> {
-    let body = pet(state, user.0).await?;
-    render_pet_response(&body, origin)
+    #[auth] user: TransactionSessionUser,
+) -> Response {
+    let (result, lease) = pet(state, user.user_name).await;
+    render_pet_response(result, origin, |bytes| lease.hold(bytes))
 }
 
-/// Serialize the `PetResponse` model as `application/json`.
-///
-/// The source's FastAPI `CORSMiddleware` only runs for a request carrying an
-/// `Origin` header; without one it emits neither CORS permissions nor
-/// `Vary: Origin`. The gateway boundary varies by origin unconditionally, so a
-/// headerless response is rendered outside it.
-fn render_pet_response(body: &PetResponse, origin: Option<&str>) -> Result<Response, FastApiError> {
-    let bytes = serde_json::to_vec(body).map_err(|error| {
-        tracing::error!(%error, "pet response serialization failure");
-        internal_error()
-    })?;
-    Ok(source_cors(
-        Response::owned_bytes(StatusCode::OK, bytes).content_type("application/json"),
-        origin,
-    ))
-}
-
-/// Handler for `GET /api/users/me/pet`.
-async fn pet(state: &AppState, user: UserRow) -> Result<PetResponse, FastApiError> {
-    // `pet_service.get_or_create_pet`: read the active pet Kind row and create
-    // the default pet when the caller has none.
-    let pet: Option<PetKindRow> = state
-        .mysql
-        .fetch_optional(pet_kind_query(user.id), ())
-        .await
-        .map_err(dependency_error)?;
-    let row = match pet {
-        Some(row) => row,
-        None => create_pet(state, user.id).await?,
-    };
-
-    Ok(pet_response(&row))
-}
-
-/// `PetService.create_pet`: insert the default `Wegi` pet and re-read the
-/// committed row (`db.add`/`commit`/`refresh`) for the response.
-async fn create_pet(state: &AppState, user_id: i32) -> Result<PetKindRow, FastApiError> {
-    let resource = pet_resource(default_pet_spec());
-    let refreshed: Option<RefreshedPetKindRow> = state
-        .mysql
-        .with_transaction(async |tx| {
-            let inserted = tx
-                .execute(INSERT_PET_QUERY, (user_id, brz_mysql::Json(resource)))
-                .await?;
-            tx.fetch_optional(REFRESH_PET_QUERY, (inserted.last_insert_id as i64,))
-                .await
+/// Serialize the pet response with the Source's CORS boundary and keep the
+/// request-scoped MySQL transaction alive until the transport releases it.
+fn render_pet_response(
+    result: Result<PetResponse, FastApiError>,
+    origin: Option<&str>,
+    hold: impl FnOnce(Vec<u8>) -> Bytes,
+) -> Response {
+    let body = result.and_then(|body| {
+        serde_json::to_vec(&body).map_err(|error| {
+            tracing::error!(%error, "pet response serialization failure");
+            internal_error()
         })
-        .await
-        .map_err(dependency_error)?;
-    refreshed.map(PetKindRow::from).ok_or_else(|| {
-        tracing::error!("pet Kind row missing after create for user {user_id}");
-        internal_error()
-    })
+    });
+    let response = match body {
+        Ok(bytes) => {
+            Response::owned_bytes(StatusCode::OK, hold(bytes)).content_type("application/json")
+        }
+        Err(error) => error.into_owned_http_error(&EphemeralBytesArena::new(1024), hold),
+    };
+    source_cors(response, origin)
+}
+
+enum PetLookup {
+    Existing(Box<PetResponse>),
+    Created(i64),
+}
+
+/// Both FastAPI dependencies share the endpoint's database session. The read
+/// path rolls back after sending the response. Pet creation commits first and
+/// then refreshes the row in the next transaction.
+async fn pet(
+    state: &AppState,
+    user_name: String,
+) -> (Result<PetResponse, FastApiError>, ResponseBodyLease) {
+    let (lookup, lease) = run_until_response(
+        &state.mysql,
+        move |tx| {
+            Box::pin(async move {
+                let user = session_user_in_transaction(tx, &user_name)
+                    .await
+                    .map_err(session_auth_error)?;
+                let row: Option<PetKindRow> = tx
+                    .fetch_optional(pet_kind_query(user.id), ())
+                    .await
+                    .map_err(dependency_error)?;
+                if let Some(row) = row {
+                    return Ok(Completion::Rollback(PetLookup::Existing(Box::new(
+                        pet_response(&row),
+                    ))));
+                }
+
+                let resource = pet_resource(default_pet_spec());
+                let inserted = tx
+                    .execute(INSERT_PET_QUERY, (user.id, brz_mysql::Json(resource)))
+                    .await
+                    .map_err(dependency_error)?;
+                Ok(Completion::Commit(PetLookup::Created(
+                    inserted.last_insert_id as i64,
+                )))
+            })
+        },
+        internal_error,
+    )
+    .await;
+
+    match lookup {
+        Ok(PetLookup::Existing(body)) => (Ok(*body), lease),
+        Err(error) => (Err(error), lease),
+        Ok(PetLookup::Created(id)) => {
+            drop(lease);
+            run_until_response(
+                &state.mysql,
+                move |tx| {
+                    Box::pin(async move {
+                        let row: RefreshedPetKindRow = tx
+                            .fetch_optional(REFRESH_PET_QUERY, (id,))
+                            .await
+                            .map_err(dependency_error)?
+                            .ok_or_else(|| {
+                                tracing::error!(id, "pet Kind row missing after create");
+                                internal_error()
+                            })?;
+                        Ok(Completion::Rollback(pet_response(&row.into())))
+                    })
+                },
+                internal_error,
+            )
+            .await
+        }
+    }
 }
 
 /// `PetService._build_pet_spec()` defaults: a stage-1 `Wegi` with zeroed
@@ -350,10 +388,7 @@ fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
 
 /// Source `python_exception_handler` 500 response shape.
 fn internal_error() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        serde_json::json!({"error_code": 500, "detail": "Internal server error"}).to_string(),
-    )
+    FastApiError::unhandled()
 }
 
 #[cfg(test)]
@@ -418,6 +453,69 @@ mod tests {
         assert_eq!(methods, [GET], "the pet endpoint is registered once");
     }
 
+    #[tokio::test]
+    async fn pet_reads_only_for_active_users_and_holds_the_session_until_response_drop() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Db};
+
+        for active in [0, 1] {
+            let fixture = MysqlRows::start(move |sql| {
+                if sql.contains("FROM users") {
+                    return vec![
+                        ("users_id", Db::I32(42)),
+                        ("users_user_name", Db::Text("pet-test".into())),
+                        ("users_password_hash", Db::Text(String::new())),
+                        ("users_email", Db::Null),
+                        ("users_git_info", Db::Text("[]".into())),
+                        ("users_is_active", Db::I8(active)),
+                        ("users_role", Db::Text("user".into())),
+                        ("users_auth_source", Db::Text("local".into())),
+                        ("users_preferences", Db::Text("{}".into())),
+                        ("users_created_at", Db::DateTime),
+                        ("users_updated_at", Db::DateTime),
+                    ];
+                }
+                assert_eq!(sql, pet_kind_query(42));
+                vec![
+                    ("kinds_id", Db::I64(43)),
+                    ("kinds_user_id", Db::I64(42)),
+                    (
+                        "kinds_json",
+                        Db::Text(pet_resource(default_pet_spec()).to_string()),
+                    ),
+                    ("kinds_created_at", Db::DateTime),
+                    ("kinds_updated_at", Db::DateTime),
+                    ("kinds_kind", Db::Text("Pet".into())),
+                    ("kinds_name", Db::Text("my-pet".into())),
+                    ("kinds_namespace", Db::Text("default".into())),
+                    ("kinds_is_active", Db::I8(1)),
+                ]
+            })
+            .await;
+            let app = crate::app_test_support::app(fixture.mysql.clone());
+            let (body, lease) = pet(&app, "pet-test".into()).await;
+            let response = render_pet_response(body, None, |bytes| lease.hold(bytes));
+            let queries = fixture.queries();
+            assert!(queries[0].contains("WHERE users.user_name = 'pet-test'"));
+            assert_eq!(fixture.mysql.pool_stats().idle, 0);
+            if active == 0 {
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                assert_eq!(body_bytes(&response), br#"{"detail":"User not activated"}"#);
+                assert_eq!(queries.len(), 1);
+            } else {
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(queries[1..], [pet_kind_query(42)]);
+            }
+            drop(response);
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while fixture.mysql.pool_stats().idle == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("pet response must release its database session after its body is dropped");
+        }
+    }
+
     #[test]
     fn response_matches_recorded_body() {
         let body = pet_response(&pet_row());
@@ -437,13 +535,16 @@ mod tests {
     /// `Vary: Origin`; a cross-origin request keeps the configured policy.
     #[test]
     fn headerless_responses_skip_gateway_cors() {
-        let body = super::pet_response(&pet_row());
-        let headerless = render_pet_response(&body, None).unwrap();
+        let headerless = render_pet_response(Ok(super::pet_response(&pet_row())), None, Into::into);
         assert_eq!(
             headerless.cors_policy(),
             brz_http_server::ResponseCors::Skip
         );
-        let cross_origin = render_pet_response(&body, Some("https://app.example")).unwrap();
+        let cross_origin = render_pet_response(
+            Ok(super::pet_response(&pet_row())),
+            Some("https://app.example"),
+            Into::into,
+        );
         assert_eq!(
             cross_origin.cors_policy(),
             brz_http_server::ResponseCors::Apply
@@ -454,8 +555,7 @@ mod tests {
     /// previously emitted, so moving to `Response` preserves the body.
     #[test]
     fn rendered_response_keeps_the_model_bytes() {
-        let body = super::pet_response(&pet_row());
-        let rendered = render_pet_response(&body, None).unwrap();
+        let rendered = render_pet_response(Ok(super::pet_response(&pet_row())), None, Into::into);
         assert_eq!(
             String::from_utf8_lossy(body_bytes(&rendered)),
             crate::json_contract_tests::serialized(super::pet_response(&pet_row()))

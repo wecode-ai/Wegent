@@ -14,6 +14,7 @@ export function createElementFrameSampler(root: HTMLElement, selector: string) {
         testId: element.dataset.testid ?? null,
         ariaHidden: element.getAttribute('aria-hidden'),
         panelPresent: element.dataset.panelPresent ?? null,
+        panelSettled: element.dataset.panelSettled ?? null,
         anchorId: element.dataset.e2eAnchorId ?? null,
         markdownPlaceholder: element.hasAttribute('data-markdown-window-placeholder'),
         conversationVirtualizerEnabled: element.dataset.conversationVirtualizerEnabled ?? null,

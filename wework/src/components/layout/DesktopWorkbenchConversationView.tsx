@@ -1,15 +1,7 @@
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
+import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
-import {
-  memo,
-  useLayoutEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ComponentProps,
-} from 'react'
+import { memo, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { ConversationEventContext } from '@/components/chat/composer/ConversationEventContext'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { ModelSelector } from '@/components/chat/composer/ModelSelector'
@@ -21,12 +13,9 @@ import {
   isImplementationPlanRequestUserInput,
   requestUserInputPayloadKey,
 } from '@/components/chat/requestUserInputMessages'
-import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import { updateAppPreferences } from '@/desktop/appPreferences'
-import { createConversationMentionReference } from '@/lib/conversation-mentions'
-import { formatOperationError } from '@/lib/operation-error'
 import { localHarnessLabel } from '@/lib/local-harness'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
@@ -37,12 +26,12 @@ import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import { ConversationDeviceOfflineBanner } from './ConversationDeviceOfflineBanner'
 import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './desktopChatLayout'
 import { DesktopEmptyTaskLauncher } from './DesktopEmptyTaskLauncher'
+import { DesktopTranscript } from './DesktopTranscript'
 import {
   DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
   DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS,
   DESKTOP_STICKY_COMPOSER_FOOTER_CLASS,
   DESKTOP_STICKY_COMPOSER_LAYER_CLASS,
-  runtimeTaskForkModelOptions,
 } from './desktopWorkbenchMainHelpers'
 import type { DesktopWorkbenchPaneRenderModel } from './desktopWorkbenchPaneChrome'
 import { DeviceStatusPrompt } from './DeviceStatusPrompt'
@@ -57,9 +46,9 @@ import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskI
 import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
 import { WorkbenchHarnessSelector } from './WorkbenchHarnessSelector'
 import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
+import { useDesktopConversationMessageActions } from './useDesktopConversationMessageActions'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
 import { WorktreeCreationStatus } from './WorktreeCreationStatus'
-import type { PaneTranscript } from './workbenchPaneConversationPresentation'
 import type { RuntimeTaskAddress } from '@/types/api'
 
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
@@ -100,20 +89,6 @@ const PendingInteractionView = memo(function PendingInteractionView({
   }, [observe, owner, register, viewedId])
   return null
 })
-
-function DesktopTranscript({
-  transcript,
-  ...props
-}: Omit<ComponentProps<typeof ScrollableMessageArea>, 'messages' | 'turns'> & {
-  transcript: PaneTranscript
-}) {
-  const { messages, turns } = useSyncExternalStore(
-    transcript.subscribe,
-    transcript.getSnapshot,
-    transcript.getSnapshot
-  )
-  return <ScrollableMessageArea {...props} messages={messages} turns={turns} />
-}
 
 export function DesktopWorkbenchConversationView({
   model,
@@ -173,10 +148,6 @@ function DesktopWorkbenchConversationSurface({
     workspaceFileApi,
     upgradingDevices,
     upgradeDevice,
-    loadTurnFileChangesDiff,
-    revertTurnFileChanges,
-    forkCurrentRuntimeTask,
-    startNewChat,
     services,
     t,
     currentRuntimeTask,
@@ -191,7 +162,6 @@ function DesktopWorkbenchConversationSurface({
     centralHarnessError,
     setCentralHarnessError,
     pendingSupervisorConfig,
-    currentRuntimeConversationSource,
     eventSubscriptionScope,
     connectionEventSubscriptions,
     refreshCurrentEventSubscription,
@@ -215,12 +185,9 @@ function DesktopWorkbenchConversationSurface({
     isBootstrapping,
     devices,
     runtimeTaskWorkspacePath,
-    pendingModelRetryRef,
-    previousTurnReviewRef,
     rightPanelExpanded,
     setRightPanelExpanded,
     conversationSelectionInsertion,
-    setHasPreviousTurnReview,
     workbenchScrollRef,
     workbenchScrollbarRef,
     conversationSurfaceRef,
@@ -243,7 +210,7 @@ function DesktopWorkbenchConversationSurface({
     selectedToolId,
     conversationTools,
     chooseConversationTool,
-    canUseNativeClaude,
+    nativeFallbackRuntimes,
     setToolMenuOpen,
     requiresConversationToolSelection,
     selectedConversationToolUnavailable,
@@ -255,14 +222,13 @@ function DesktopWorkbenchConversationSurface({
     paneQueuedMessages,
     paneGuidanceMessages,
     paneIsBusy,
-    setModelSelectorOpenSignal,
     setProjectMenuOpenSignal,
     setProjectMenuAnchorElement,
     hasConversation,
     isCreatingWorktree,
     hasMainBackground,
     activeDevice,
-    currentRuntimeUsesCodex,
+    currentRuntimeProvider,
     canEditLastUserMessage,
     composerSupportsGoal,
     showConversationDeviceBanner,
@@ -280,7 +246,6 @@ function DesktopWorkbenchConversationSurface({
     askSelectionInSidebar,
     focusComposerFromConversationClick,
     openAssistantPlan,
-    openReviewFromDiffLoader,
     openWorkspaceFileFromMessage,
     openLocalSkillFile,
     fileChangesDiffPreviewDisabledSubtaskId,
@@ -294,30 +259,30 @@ function DesktopWorkbenchConversationSurface({
   } = model
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
+  const activeNewChatProvider = findRuntimeProvider(activeNewChatRuntime)
   const sequenceTask =
     currentRuntimeTask &&
     !currentRuntimeTask.projectSession &&
     !currentRuntimeTask.runtimeHandle?.origin &&
     !runtimeTaskSummary?.parent &&
-    (currentRuntimeUsesCodex ||
-      currentRuntimeTask.runtime === 'claude_code' ||
-      currentRuntimeTask.runtime === 'acp')
+    currentRuntimeProvider.conversationPolicy.messageSequence.supported
       ? currentRuntimeTask
       : null
   const messageSequenceTarget = useDesktopPaneMessageSequence({
     scope: paneSession.scopeKey,
     draftOwner: paneSession.draftStore,
     task: sequenceTask,
-    normalOnly: (currentRuntimeTask?.runtime ?? activeNewChatRuntime) === 'acp',
+    normalOnly: Boolean(
+      (currentRuntimeTask ? currentRuntimeProvider : activeNewChatProvider)?.conversationPolicy
+        .messageSequence.normalOnly
+    ),
     optimistic: runtimeTaskSummary?.optimistic === true,
     deviceId: activeDeviceId,
     devices,
     services,
     create:
       !currentRuntimeTask &&
-      (activeNewChatRuntime === 'codex' ||
-        activeNewChatRuntime === 'claude_code' ||
-        activeNewChatRuntime === 'acp')
+      Boolean(activeNewChatProvider?.conversationPolicy.messageSequence.supported)
         ? async (batch, prepare, bind, modelSnapshot) => {
             const first = batch.steps[0]
             let address: RuntimeTaskAddress | undefined
@@ -345,7 +310,11 @@ function DesktopWorkbenchConversationSurface({
         : undefined,
   })
   const showSequenceDuringApproval =
-    sequenceTask?.runtime === 'acp' &&
+    Boolean(
+      sequenceTask &&
+      resolveRuntimeProvider(sequenceTask.runtime).conversationPolicy.messageSequence
+        .showDuringApproval
+    ) &&
     Boolean(messageSequenceTarget?.queue?.snapshot.steps.length) &&
     (pendingRequestUserInput?.interactionKind === 'approval' ||
       pendingRequestUserInput?.questions?.[0]?.id === '__mcp_approval')
@@ -357,19 +326,24 @@ function DesktopWorkbenchConversationSurface({
       conversationToolLabel={conversationToolLabel}
       conversationTools={conversationTools}
       selectedToolId={selectedToolId}
-      canUseNativeClaude={canUseNativeClaude}
+      nativeFallbackRuntimes={nativeFallbackRuntimes}
       onConversationToolChange={chooseConversationTool}
       onOpenChange={setToolMenuOpen}
     />
   )
   const transcriptLoading = paneSession.transcriptLoading
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
+  const messageActions = useDesktopConversationMessageActions(
+    model,
+    issueShareRef,
+    selectionSharingMounted
+  )
   const parallelComposer = useWorkbenchParallelModels({
     enabled:
       canLaunchParallelTasks &&
       !hasTask &&
       !paneSession.goalDraftActive &&
-      activeNewChatRuntime === 'codex',
+      supportsRuntimeCapability(activeNewChatRuntime, 'supportsParallelLaunch'),
     projectChat: paneModelChat,
     submit: submitWorkbenchInput,
     setError: paneSession.setError,
@@ -530,13 +504,18 @@ function DesktopWorkbenchConversationSurface({
                 onReleaseSearchPage={paneSession.releaseSearchPage}
                 loadingMoreBefore={paneSession.transcriptLoadingMoreBefore}
                 turnNavigation={
-                  currentRuntimeTask?.runtime === 'claude_code' &&
-                  paneSession.turnNavigation.length === 0
+                  supportsRuntimeCapability(
+                    currentRuntimeTask?.runtime,
+                    'supportsLazyTurnNavigation'
+                  ) && paneSession.turnNavigation.length === 0
                     ? undefined
                     : paneSession.turnNavigation
                 }
                 onRequestTurnNavigation={
-                  currentRuntimeTask?.runtime === 'claude_code' &&
+                  supportsRuntimeCapability(
+                    currentRuntimeTask?.runtime,
+                    'supportsLazyTurnNavigation'
+                  ) &&
                   paneSession.transcriptHasMoreBefore &&
                   paneSession.turnNavigation.length === 0
                     ? paneSession.loadTurnNavigation
@@ -838,8 +817,8 @@ function DesktopWorkbenchConversationSurface({
                                     isStreaming={paneIsBusy}
                                     onPause={pauseCurrentResponse}
                                     onCompactContext={
-                                      currentRuntimeUsesCodex ||
-                                      currentRuntimeTask?.runtime === 'claude_code'
+                                      currentRuntimeProvider.conversationPolicy.compactMode !==
+                                      'unsupported'
                                         ? compactCurrentContext
                                         : undefined
                                     }
@@ -883,7 +862,7 @@ function DesktopWorkbenchConversationSurface({
                                     }
                                     onClearQueue={paneSession.clearQueuedMessages}
                                     onSendQueuedAsGuidance={
-                                      currentRuntimeUsesCodex
+                                      currentRuntimeProvider.capabilities.supportsQueuedGuidance
                                         ? paneSession.sendQueuedAsGuidance
                                         : undefined
                                     }
@@ -908,72 +887,7 @@ function DesktopWorkbenchConversationSurface({
                 }
                 scrollButtonClassName={DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS}
                 devices={devices}
-                onContinueInNewConversation={
-                  !issueExecutionReadOnly && currentRuntimeTask
-                    ? () => {
-                        const reference = createConversationMentionReference(
-                          runtimeTaskSummary?.title ?? workbenchTitle ?? currentRuntimeTask.taskId,
-                          currentRuntimeConversationSource ?? currentRuntimeTask
-                        )
-                        startNewChat({ initialInput: `${reference} ` })
-                      }
-                    : undefined
-                }
-                onRetryFailedMessage={
-                  issueExecutionReadOnly
-                    ? undefined
-                    : message => {
-                        void paneSession.retryFailedMessage(message)
-                      }
-                }
-                onSwitchModelForFailedMessage={
-                  issueExecutionReadOnly
-                    ? undefined
-                    : message => {
-                        pendingModelRetryRef.current = message
-                        setModelSelectorOpenSignal(signal => signal + 1)
-                      }
-                }
-                onLoadFileChangesDiff={(subtaskId, fileChanges) =>
-                  loadTurnFileChangesDiff(
-                    subtaskId,
-                    transcript.getSnapshot().messages,
-                    fileChanges,
-                    currentRuntimeTask
-                  )
-                }
-                onRevertFileChanges={
-                  issueExecutionReadOnly
-                    ? undefined
-                    : (subtaskId, fileChanges) =>
-                        revertTurnFileChanges(
-                          subtaskId,
-                          transcript.getSnapshot().messages,
-                          fileChanges,
-                          currentRuntimeTask
-                        )
-                }
-                onOpenFileChangesReview={({
-                  subtaskId,
-                  loadDiff,
-                  reviewTitle,
-                  defaultFileTreeVisible,
-                  focusFilePath,
-                }) => {
-                  previousTurnReviewRef.current = {
-                    loadDiff,
-                    defaultFileTreeVisible,
-                    sourceSubtaskId: subtaskId,
-                  }
-                  setHasPreviousTurnReview(true)
-                  void openReviewFromDiffLoader(loadDiff, {
-                    reviewTitle,
-                    reviewMode: 'previous-turn',
-                    defaultFileTreeVisible,
-                    focusFilePath,
-                    sourceSubtaskId: subtaskId,
-                  })
-                }}
+                {...messageActions}
                 fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}
                 onOpenWorkspaceFile={openConversationWorkspaceFile}
                 onOpenLocalSkillFile={openLocalSkillFile}
@@ -988,43 +902,8 @@ function DesktopWorkbenchConversationSurface({
                   issueExecutionReadOnly ? undefined : paneSession.editLastUserMessage
                 }
                 canEditLastUserMessage={issueExecutionReadOnly ? false : canEditLastUserMessage}
-                onForkMessage={
-                  !issueExecutionReadOnly &&
-                  currentRuntimeUsesCodex &&
-                  currentRuntimeTask &&
-                  (currentRuntimeTask.workspacePath || runtimeTaskWorkspacePath)
-                    ? async message => {
-                        const workspacePath =
-                          currentRuntimeTask?.workspacePath || runtimeTaskWorkspacePath
-                        if (!currentRuntimeTask || !message.turnId || !workspacePath) return
-                        paneSession.clearError()
-                        try {
-                          await forkCurrentRuntimeTask(
-                            {
-                              deviceId: currentRuntimeTask.deviceId,
-                              workspacePath,
-                            },
-                            {
-                              source: currentRuntimeConversationSource ?? currentRuntimeTask,
-                              lastTurnId: message.turnId,
-                              ...runtimeTaskForkModelOptions(paneModelChat),
-                            }
-                          )
-                        } catch (error) {
-                          paneSession.setError(
-                            formatOperationError(error, t('workbench.task_fork_failed'))
-                          )
-                        }
-                      }
-                    : undefined
-                }
                 hideRequestUserInputBlocks={Boolean(pendingRequestUserInput)}
                 hiddenRequestUserInputIds={paneSession.answeredRequestUserInputIds}
-                onShareSelectionAsIssue={
-                  selectionSharingMounted
-                    ? (text, context) => issueShareRef.current?.openSelection(text, context)
-                    : undefined
-                }
                 onAddSelectionToConversation={addSelectionToConversation}
                 onAskSelectionInSidebar={askSelectionInSidebar}
                 onOpenSubagent={openConversationSubagent}
@@ -1166,7 +1045,8 @@ function DesktopWorkbenchConversationSurface({
                       isStreaming={paneIsBusy}
                       onPause={pauseCurrentResponse}
                       onCompactContext={
-                        activeNewChatRuntime === 'codex' || activeNewChatRuntime === 'claude_code'
+                        activeNewChatProvider &&
+                        activeNewChatProvider.conversationPolicy.compactMode !== 'unsupported'
                           ? compactCurrentContext
                           : undefined
                       }
@@ -1202,7 +1082,7 @@ function DesktopWorkbenchConversationSurface({
                       onResumeQueueWithInput={paneSession.resumeQueuedMessagesWithInput}
                       onClearQueue={paneSession.clearQueuedMessages}
                       onSendQueuedAsGuidance={
-                        activeNewChatRuntime === 'codex'
+                        supportsRuntimeCapability(activeNewChatRuntime, 'supportsQueuedGuidance')
                           ? paneSession.sendQueuedAsGuidance
                           : undefined
                       }

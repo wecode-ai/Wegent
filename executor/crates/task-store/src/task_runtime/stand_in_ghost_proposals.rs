@@ -17,6 +17,8 @@ fn prompt_digest(prompt: &Value) -> String {
     format!("{:x}", Sha256::digest(prompt.as_str().unwrap_or_default()))
 }
 
+#[path = "stand_in_ghost_history.rs"]
+mod history;
 #[path = "stand_in_ghost_sampling.rs"]
 mod sampling;
 pub use sampling::GhostSampling;
@@ -51,15 +53,6 @@ fn latest_evaluation(
             },
         )
         .optional()?)
-}
-
-fn evaluation_count(db: &Connection, owner: &str) -> Result<i64, TaskRuntimeError> {
-    // Only evaluations created before iteration numbers were stored need to be counted.
-    Ok(db.query_row(
-        "SELECT COUNT(*) FROM loop_items WHERE resource_type='ghost_evaluation' AND name=?1",
-        [owner],
-        |row| row.get(0),
-    )?)
 }
 
 fn ensure_report_index(db: &Connection) -> Result<(), TaskRuntimeError> {
@@ -450,7 +443,7 @@ impl LocalTaskStore {
                 iteration: Some(count),
                 ..
             }) => count + 1,
-            Some(_) => evaluation_count(&tx, &owner)? + 1,
+            Some(_) => history::evaluation_count(&tx, &owner)? + 1,
             None => 1,
         };
         let id = format!("ghost:{}", Uuid::new_v4());
@@ -476,11 +469,11 @@ impl LocalTaskStore {
         let owner = owner_key(user, device, role);
         let revision = latest_applied_ghost_on(&tx, &mut settings, &owner, role)?;
         let Some(row) = latest_evaluation(&tx, &owner)? else {
-            return Ok(json!({"iterations":0,"latest":null,"revision":revision}));
+            return Ok(json!({"iterations":0,"history":[],"latest":null,"revision":revision}));
         };
         let iterations = match row.iteration {
             Some(count) => count,
-            None => evaluation_count(&tx, &owner)?,
+            None => history::evaluation_count(&tx, &owner)?,
         };
         let data: Value =
             serde_json::from_str(&row.metadata).map_err(|_| invalid("Invalid Ghost evaluation"))?;
@@ -509,6 +502,7 @@ impl LocalTaskStore {
         };
         Ok(json!({
             "iterations":iterations,"revision":revision,
+            "history":history::recent(&tx, &owner, iterations, &row, status, comparison)?,
             "latest":{"status":status,"evaluatedAt":row.evaluated_at,"currentScore":current_score,
                 "pendingProposalId":(status == "pending").then_some(row.id),
                 "baselineScore":comparison["baselineScore"],"candidateScore":comparison["candidateScore"],
@@ -819,6 +813,10 @@ mod tests {
             .unwrap();
         let report = get();
         assert_eq!(report["iterations"], 2);
+        assert_eq!(report["history"][0]["status"], "unchanged");
+        assert_eq!(report["history"][1]["id"], id);
+        assert_eq!(report["history"][1]["iteration"], 1);
+        assert_eq!(report["history"][1]["candidateScore"], 75.0);
         assert_eq!(report["latest"]["status"], "unchanged");
         assert_eq!(report["latest"]["currentScore"], 75.0);
         assert!(report["latest"]["candidateScore"].is_null());
@@ -833,6 +831,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(get()["latest"]["currentScore"], 25.0);
+        assert_eq!(get()["history"][1]["status"], "reverted");
         assert!(get()["revision"].is_null());
         forget_evidence(
             &store.connection().unwrap(),

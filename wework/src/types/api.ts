@@ -1434,6 +1434,8 @@ export interface PluginMarketplaceItem {
   featured: boolean
   installed: boolean
   installedPluginId?: string | number | null
+  /** Server-owned cloud default; this desktop uses its bundled copy. */
+  builtinCloud?: boolean
   installedLocally?: boolean
   /** Materialized package version on this device (may lag catalog `version`). */
   installedVersion?: string | null

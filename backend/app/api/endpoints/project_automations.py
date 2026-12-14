@@ -30,9 +30,11 @@ from app.services.project_automations import (
 from app.services.workspaces.service import workspace_service
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
-@router.get(
+# @router.get('/{project_id}/collaboration-groups')  # Public route handled by Rust.
+@reference_router.get(
     "/{project_id}/collaboration-groups",
     response_model=CollaborationGroupListResponse,
 )
@@ -51,7 +53,8 @@ def list_project_collaboration_groups(
     )
 
 
-@router.post(
+# @router.post('/{project_id}/collaboration-groups')  # Public route handled by Rust.
+@reference_router.post(
     "/{project_id}/collaboration-groups",
     response_model=CollaborationGroupResponse,
     status_code=status.HTTP_201_CREATED,
@@ -87,7 +90,8 @@ def add_project_collaboration_group(
     )
 
 
-@router.patch(
+# @router.patch('/{project_id}/collaboration-groups/{group_id}')  # Public route handled by Rust.
+@reference_router.patch(
     "/{project_id}/collaboration-groups/{group_id}",
     response_model=CollaborationGroupResponse,
 )
@@ -124,7 +128,10 @@ def remove_project_collaboration_group(
     )
 
 
-@router.get("/{project_id}/automations", response_model=list[ProjectAutomationView])
+# @router.get('/{project_id}/automations')  # Public route handled by Rust.
+@reference_router.get(
+    "/{project_id}/automations", response_model=list[ProjectAutomationView]
+)
 def list_automations(
     project_id: str,
     db: Session = Depends(get_db),
@@ -152,7 +159,8 @@ def migrate_workflow_automation(
     )
 
 
-@router.post(
+# @router.post('/{project_id}/automations')  # Public route handled by Rust.
+@reference_router.post(
     "/{project_id}/automations",
     response_model=ProjectAutomationView,
     status_code=status.HTTP_201_CREATED,
@@ -166,7 +174,8 @@ def create_automation(
     return project_automation_service.create(db, project_id, current_user.id, values)
 
 
-@router.patch(
+# @router.patch('/{project_id}/automations/{automation_id}')  # Public route handled by Rust.
+@reference_router.patch(
     "/{project_id}/automations/{automation_id}", response_model=ProjectAutomationView
 )
 def update_automation(
@@ -181,7 +190,8 @@ def update_automation(
     )
 
 
-@router.delete(
+# @router.delete('/{project_id}/automations/{automation_id}')  # Public route handled by Rust.
+@reference_router.delete(
     "/{project_id}/automations/{automation_id}",
     response_model=ProjectAutomationDeleteView,
 )

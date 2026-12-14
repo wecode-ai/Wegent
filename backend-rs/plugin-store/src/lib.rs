@@ -8,9 +8,9 @@
 
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 use chrono::NaiveDateTime;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
-use wegent_device_identity::{DeviceIdentitySnapshot, plugin_device_id_on};
+use wegent_device_identity::DeviceIdentitySnapshot;
 
 /// Row abstraction for `coalesce_plugin_device_rows`, letting the marketplace
 /// and installed-plugin APIs share the source coalescing contract while each
@@ -39,8 +39,8 @@ fn state_order<R: DeviceRow>(row: &R, canonical_id: &str) -> (NaiveDateTime, Nai
 ///
 /// Returns `(installed_kind_id, canonical_id) -> selected_row` as an
 /// insertion-ordered vector, mirroring the source's Python dict (which
-/// preserves insertion order). The identity cache mirrors the source: one
-/// `plugin_device_id` call per unique `(user_id, device_id)` pair.
+/// preserves insertion order). Resolve persisted canonical keys independently
+/// from external aliases in one account-scoped identity batch.
 pub async fn coalesce_plugin_device_rows<M, R>(
     mysql: &M,
     rows: Vec<R>,
@@ -62,17 +62,14 @@ where
     Q: MysqlQuery,
     R: DeviceRow + Clone,
 {
-    let mut identities: HashMap<(i64, String), String> = HashMap::new();
-    for row in &rows {
-        let key = (row.user_id(), row.device_id().to_string());
-        if let Entry::Vacant(entry) = identities.entry(key) {
-            let canonical = plugin_device_id_on(query, row.user_id(), row.device_id()).await?;
-            entry.insert(canonical);
-        }
-    }
+    let identities = rows
+        .iter()
+        .map(|row| (row.user_id(), row.device_id().to_owned()))
+        .collect();
+    let mut snapshot = DeviceIdentitySnapshot::load_on(query, identities).await?;
     Ok(coalesce_plugin_device_rows_resolved(
         rows,
-        |user_id, device_id| identities[&(user_id, device_id.to_string())].clone(),
+        |user_id, device_id| snapshot.resolve_persisted(user_id, device_id),
     ))
 }
 
@@ -186,6 +183,59 @@ const RECONCILE_SELECT_QUERY: &str = "SELECT plugin_device_installations.id AS p
      FROM plugin_device_installations \
      WHERE plugin_device_installations.user_id = ?";
 
+/// `db.query(PluginDeviceInstallation).filter(user_id=...).all()` as one text
+/// `COM_QUERY`: the source's PyMySQL driver inlines the integer predicate
+/// instead of binding it, so the statement carries no placeholder that would
+/// route the driver to `COM_STMT_PREPARE`.
+fn reconcile_select_statement(user_id: i64) -> String {
+    RECONCILE_SELECT_QUERY.replacen('?', &user_id.to_string(), 1)
+}
+
+/// A named installation lookup row (`installed_write_name`).
+#[derive(FromMysqlRow)]
+struct InstalledName {
+    #[mysql(rename = "kinds_name")]
+    name: String,
+}
+
+/// Source `plugin_write_identity.installed_write_name`: one installation's
+/// write-lock name by its exact identity (`SELECT kinds.name`). Inlined text to
+/// stay on the recorded `COM_QUERY` path.
+async fn read_installed_name<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    id: i64,
+) -> MysqlResult<String> {
+    let statement = format!(
+        "SELECT kinds.name AS kinds_name FROM kinds WHERE kinds.id = {id} AND \
+         kinds.user_id = {user_id} AND kinds.kind = 'InstalledPlugin' AND \
+         kinds.namespace = 'default'"
+    );
+    let row: Option<InstalledName> = query.fetch_optional(statement, ()).await?;
+    row.map(|row| row.name)
+        .ok_or_else(|| brz_mysql::MysqlError::InvalidQuery {
+            reason: "installed_plugin_not_found".to_string(),
+        })
+}
+
+/// SQLAlchemy's `PluginDeviceInstallation.installed_kind_id.in_(ids)` text.
+///
+/// A non-empty list inlines the integers (the source driver's client-side
+/// substitution renders them without placeholders), so the statement stays on
+/// the recorded `COM_QUERY` path. The empty list keeps SQLAlchemy's always-false
+/// guard instead of omitting the predicate.
+pub fn inline_installed_kind_filter(ids: &[i64]) -> String {
+    if ids.is_empty() {
+        return "plugin_device_installations.installed_kind_id IN (NULL) AND (1 != 1)".to_string();
+    }
+    let list = ids
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("plugin_device_installations.installed_kind_id IN ({list})")
+}
+
 /// `db.delete(row)`: SQLAlchemy deletes by primary key.
 const DELETE_ROW_QUERY: &str =
     "DELETE FROM plugin_device_installations WHERE plugin_device_installations.id = ?";
@@ -220,7 +270,7 @@ where
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
     let rows: Vec<R> = transaction
-        .fetch_all(RECONCILE_SELECT_QUERY, (user_id,))
+        .fetch_all(reconcile_select_statement(user_id), ())
         .await?;
     let selected = coalesce_plugin_device_rows(mysql, rows.clone()).await?;
     converge_plugin_device_rows(&mut transaction, rows, &selected, None).await
@@ -235,6 +285,59 @@ pub trait LeaseCheck: Sync {
     fn check<'a>(
         &'a self,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = MysqlResult<()>> + Send + 'a>>;
+
+    /// Verify one named plugin-write lease key with the source's redis `GET`
+    /// compare. The source's inner `acquire_plugin_write_locks(scopes)` re-checks
+    /// each already-held scope key between the two reconcile reads; handles that
+    /// carry no redis lease keep the default no-op.
+    fn verify_named<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = MysqlResult<()>> + Send + 'a>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// Source `acquire_plugin_write_locks(scopes)` reentrant re-check when the
+/// caller already holds every scope's lease: it reads each installation's name,
+/// makes one redis `GET` compare per already-held scope name, checks the whole
+/// lease group, then re-reads the names. An empty scope set returns before any
+/// check, matching `if not targets: return`.
+///
+/// `reconcile_plugin_device_rows_for_installs_on` uses this between its two row
+/// reads; `record_device_sync_result_for_installs` uses it before that
+/// reconciliation, so both source acquisition points stay distinct.
+pub async fn verify_install_scopes<Q: MysqlQuery>(
+    query: &mut Q,
+    user_id: i64,
+    guard: &dyn LeaseCheck,
+    ids: &[i64],
+) -> MysqlResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let mut names: Vec<String> = Vec::with_capacity(ids.len());
+    for id in ids {
+        names.push(read_installed_name(query, user_id, *id).await?);
+    }
+    let mut targets = names.clone();
+    targets.sort();
+    targets.dedup();
+    for name in &targets {
+        guard.verify_named(name).await?;
+    }
+    guard.check().await?;
+    // Source re-reads each installation's name and requires it unchanged; a
+    // rename committed while the lease was busy is a write conflict.
+    for (id, expected) in ids.iter().zip(names.iter()) {
+        let current = read_installed_name(query, user_id, *id).await?;
+        if current != *expected {
+            return Err(brz_mysql::MysqlError::InvalidQuery {
+                reason: "plugin_write_conflict".to_string(),
+            });
+        }
+    }
+    Ok(())
 }
 
 pub async fn reconcile_plugin_device_rows_for_installs_on<Q, R>(
@@ -270,33 +373,35 @@ where
     Q: MysqlQuery,
     R: ReconcileRow + Clone + FromMysqlRow + Send,
 {
-    let rows: Vec<R> = match installed_ids {
-        None => query.fetch_all(RECONCILE_SELECT_QUERY, (user_id,)).await?,
-        Some([]) => return Ok(Vec::new()),
-        Some(ids) => {
-            let mut ids = ids.to_vec();
-            ids.sort_unstable();
-            ids.dedup();
-            let mut fetched = Vec::new();
-            for chunk in ids.chunks(1024) {
-                let markers = std::iter::repeat_n("?", chunk.len())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let statement = format!(
-                    "{RECONCILE_SELECT_QUERY} AND plugin_device_installations.installed_kind_id IN ({markers})"
-                );
-                let args: Vec<i64> = std::iter::once(user_id)
-                    .chain(chunk.iter().copied())
-                    .collect();
-                fetched.extend(query.fetch_all::<_, _, R>(statement, args).await?);
-            }
-            fetched.sort_by_key(|row| row.id());
-            fetched
-        }
+    // Source `reconcile_plugin_device_rows` runs two reads: query (A) restricts
+    // to the requested installations, then the scopes are collected from those
+    // rows, and query (B) re-reads the same base filtered by
+    // `installed_kind_id.in_(scopes)` with `populate_existing()`. Both keep the
+    // source's inlined literal form, so they stay on the recorded `COM_QUERY`
+    // path instead of a prepared statement.
+    let base = reconcile_select_statement(user_id);
+    let a_statement = match installed_ids {
+        Some(ids) => format!("{base} AND {}", inline_installed_kind_filter(ids)),
+        None => base.clone(),
     };
+    let a_rows: Vec<R> = query.fetch_all(&a_statement, ()).await?;
+    let mut scopes: Vec<i64> = a_rows.iter().map(DeviceRow::installed_kind_id).collect();
+    scopes.sort_unstable();
+    scopes.dedup();
+    // Source inner `acquire_plugin_write_locks(scopes)` between (A) and (B): an
+    // early return when the scopes are empty (so an empty (A) emits nothing
+    // here), otherwise the reentrant scope re-verification.
+    if let Some(guard) = guard {
+        verify_install_scopes(query, user_id, guard, &scopes).await?;
+    }
+    let b_statement = format!(
+        "{a_statement} AND {}",
+        inline_installed_kind_filter(&scopes)
+    );
+    let rows: Vec<R> = query.fetch_all(&b_statement, ()).await?;
     let selected = match devices {
         Some(snapshot) => coalesce_plugin_device_rows_resolved(rows.clone(), |owner, id| {
-            snapshot.resolve_shared(owner, id)
+            snapshot.resolve_persisted_shared(owner, id)
         }),
         None => coalesce_plugin_device_rows_on(query, rows.clone()).await?,
     };

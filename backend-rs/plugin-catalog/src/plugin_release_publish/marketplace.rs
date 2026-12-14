@@ -6,11 +6,9 @@
 //! scan used by the release endpoint
 //! (`app.services.plugin_marketplace_service`, `app.services.plugin_package_scanner`).
 //!
-//! Only the deferred-commit catalog path used by the protected release is
-//! migrated: the caller owns the transaction, so the release row and the
-//! plugin projection are flushed but not committed here.
-
-use std::io::Cursor;
+//! The protected release endpoint and trusted bundled initialization share
+//! this catalog transaction. The caller owns the transaction, so the release
+//! row and plugin projection are flushed but not committed here.
 
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
@@ -18,7 +16,6 @@ use brz_redis::Redis;
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use zip::ZipArchive;
 
 use crate::CatalogState;
 use crate::http_compat::FastApiError;
@@ -27,23 +24,8 @@ use super::artifact;
 use super::package::{self, UploadInfo};
 use super::service::{now_local, sql_datetime};
 
-/// `MAX_EXPANDED_PACKAGE_SIZE_BYTES`
-const MAX_EXPANDED_PACKAGE_SIZE_BYTES: u64 = 200 * 1024 * 1024;
-/// `MAX_PACKAGE_ENTRY_COUNT`
-const MAX_PACKAGE_ENTRY_COUNT: usize = 10_000;
-/// `SENSITIVE_FILENAMES`
-const SENSITIVE_FILENAMES: [&str; 8] = [
-    ".env",
-    ".netrc",
-    "credentials",
-    "credentials.json",
-    "id_dsa",
-    "id_ed25519",
-    "id_rsa",
-    "session.json",
-];
-/// `SENSITIVE_SUFFIXES`
-const SENSITIVE_SUFFIXES: [&str; 4] = [".key", ".p12", ".pfx", ".pem"];
+mod scan;
+use scan::scan_package;
 
 /// One published (or already existing) catalog release.
 pub(crate) struct PublishedRelease {
@@ -94,6 +76,43 @@ pub(crate) async fn publish_catalog_release<T: MysqlTransaction>(
         ));
     }
     let (parsed, security_report) = analyze_package(package)?;
+    artifact::release_source_tree(package, true)?;
+    let digest = format!("{:x}", Sha256::digest(package));
+    publish_prepared_catalog_release(
+        transaction,
+        catalog_namespace,
+        slug,
+        package,
+        listing_type,
+        visibility,
+        origin_plugin_id,
+        publication_revision_id,
+        source_commit_sha,
+        provenance,
+        &parsed,
+        security_report,
+        &digest,
+    )
+    .await
+}
+
+/// Prepared trusted initialization packages do their CPU work before opening a transaction.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn publish_prepared_catalog_release<T: MysqlTransaction>(
+    transaction: &mut T,
+    catalog_namespace: &str,
+    slug: &str,
+    package: &[u8],
+    listing_type: &str,
+    visibility: &str,
+    origin_plugin_id: i64,
+    publication_revision_id: i64,
+    source_commit_sha: &str,
+    provenance: Value,
+    parsed: &UploadInfo,
+    security_report: Value,
+    digest: &str,
+) -> Result<PublishedRelease, FastApiError> {
     if parsed.name != slug {
         return Err(unprocessable(
             "Official plugin slug must match the manifest name",
@@ -103,7 +122,7 @@ pub(crate) async fn publish_catalog_release<T: MysqlTransaction>(
         transaction,
         catalog_namespace,
         slug,
-        &parsed,
+        parsed,
         listing_type,
         visibility,
         origin_plugin_id,
@@ -133,13 +152,14 @@ pub(crate) async fn publish_catalog_release<T: MysqlTransaction>(
         transaction,
         &plugin,
         package,
-        &parsed,
+        parsed,
         security_report,
         publication_revision_id,
         source_commit_sha,
         provenance,
         current_release.as_ref(),
         visibility,
+        digest,
     )
     .await
 }
@@ -189,7 +209,7 @@ fn valid_version(value: &str) -> bool {
 }
 
 /// `_analyze_package`: the safety scan, then the package parse.
-fn analyze_package(package: &[u8]) -> Result<(UploadInfo, Value), FastApiError> {
+pub(super) fn analyze_package(package: &[u8]) -> Result<(UploadInfo, Value), FastApiError> {
     let security_report = scan_package(package)?;
     let parsed = package::parse(package)?;
     if parsed.version.as_deref().unwrap_or("").is_empty() {
@@ -199,74 +219,6 @@ fn analyze_package(package: &[u8]) -> Result<(UploadInfo, Value), FastApiError> 
         return Err(unprocessable("Plugin version must be SemVer"));
     }
     Ok((parsed, security_report))
-}
-
-/// `scan_plugin_package`: reject unsafe archives and report executable paths.
-fn scan_package(package: &[u8]) -> Result<Value, FastApiError> {
-    let mut archive =
-        ZipArchive::new(Cursor::new(package)).map_err(|_| unprocessable("Invalid plugin ZIP"))?;
-    if archive.len() > MAX_PACKAGE_ENTRY_COUNT {
-        return Err(unprocessable("Plugin package contains too many files"));
-    }
-    let mut executable_paths: Vec<String> = Vec::new();
-    let mut expanded_size: u64 = 0;
-    let mut normalized_paths: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-    for index in 0..archive.len() {
-        let member = archive
-            .by_index_raw(index)
-            .map_err(|_| unprocessable("Invalid plugin ZIP"))?;
-        let filename = member.name().to_owned();
-        if filename.starts_with('/') || filename.split('/').any(|part| part == "..") {
-            return Err(unprocessable(format!(
-                "Unsafe path in plugin ZIP: {filename}"
-            )));
-        }
-        let normalized = filename
-            .split('/')
-            .filter(|part| !part.is_empty() && *part != ".")
-            .collect::<Vec<_>>()
-            .join("/");
-        if !normalized_paths.insert(normalized) {
-            return Err(unprocessable(format!(
-                "Duplicate path in plugin ZIP: {filename}"
-            )));
-        }
-        let mode = member.unix_mode().unwrap_or(0);
-        if mode & 0o170000 == 0o120000 {
-            return Err(unprocessable(format!(
-                "Symbolic links are not allowed: {filename}"
-            )));
-        }
-        if member.encrypted() {
-            return Err(unprocessable(format!(
-                "Encrypted files are not allowed: {filename}"
-            )));
-        }
-        expanded_size = expanded_size.saturating_add(member.size());
-        if expanded_size > MAX_EXPANDED_PACKAGE_SIZE_BYTES {
-            return Err(unprocessable("Expanded plugin package is too large"));
-        }
-        let basename = filename.rsplit('/').next().unwrap_or("").to_lowercase();
-        if SENSITIVE_FILENAMES.contains(&basename.as_str())
-            || SENSITIVE_SUFFIXES
-                .iter()
-                .any(|suffix| basename.ends_with(suffix))
-        {
-            return Err(unprocessable(format!(
-                "Sensitive file is not allowed: {filename}"
-            )));
-        }
-        if mode != 0 && mode & 0o170000 == 0o100000 && mode & 0o111 != 0 {
-            executable_paths.push(filename);
-        }
-    }
-    executable_paths.truncate(200);
-    Ok(json!({
-        "entryCount": archive.len(),
-        "expandedSizeBytes": expanded_size,
-        "executablePaths": executable_paths,
-    }))
 }
 
 /// `ensure_catalog_plugin`.
@@ -416,8 +368,8 @@ async fn publish_release<T: MysqlTransaction>(
     provenance: Value,
     current_release: Option<&ReleaseRow>,
     visibility: &str,
+    digest: &str,
 ) -> Result<PublishedRelease, FastApiError> {
-    artifact::release_source_tree(package, true)?;
     let version = parsed.version.clone().unwrap_or_default();
     if version.is_empty() {
         return Err(unprocessable("Plugin version is required"));
@@ -425,7 +377,6 @@ async fn publish_release<T: MysqlTransaction>(
     if !valid_version(&version) {
         return Err(unprocessable("Plugin version must be SemVer"));
     }
-    let digest = format!("{:x}", Sha256::digest(package));
     let existing: Option<ReleaseRow> = transaction
         .fetch_optional(
             format!("{RELEASE_QUERY} WHERE plugin_releases.plugin_id = ? AND plugin_releases.version = ? LIMIT 1 FOR UPDATE"),
@@ -464,7 +415,7 @@ async fn publish_release<T: MysqlTransaction>(
                 version.as_str(),
                 Json(parsed.manifest.clone()),
                 Json(interface.clone()),
-                digest.as_str(),
+                digest,
                 package.len() as i64,
                 Json(report.clone()),
                 publication_revision_id,
@@ -494,7 +445,7 @@ async fn publish_release<T: MysqlTransaction>(
     let release = ReleaseRow {
         id: release_id,
         version: version.clone(),
-        sha256: digest,
+        sha256: digest.to_owned(),
         status: "processing".to_owned(),
         scan_status: "passed".to_owned(),
         scan_report_json: Json(report),
@@ -939,7 +890,7 @@ mod tests {
 
     #[test]
     fn the_safety_scan_reports_executables_and_rejects_sensitive_files() {
-        use std::io::Write;
+        use std::io::{Cursor, Write};
         use zip::write::SimpleFileOptions;
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         writer

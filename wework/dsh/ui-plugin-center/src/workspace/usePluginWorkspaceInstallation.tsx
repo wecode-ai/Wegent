@@ -1,5 +1,5 @@
 import { recordPluginInstallationAccepted } from '@/features/plugins/pluginInstallTelemetry'
-import type { LocalPluginInstallSource } from '@/api/local/codexPlugins'
+import type { LocalPluginInstallSource } from '@/providers'
 import { beginOperation, type OperationAttempt } from '@/telemetry/operationBus'
 import {
   pluginDeviceReceiptPending,
@@ -646,15 +646,16 @@ export function usePluginWorkspaceInstallation({
           requireCurrentScope()
           personalOAuthAuthorized = true
         }
-        if (!plugin.status.localExecution)
-          await ensureLocalConnectorsAfterInstall(preparedItem, plugin, isCurrent)
+        const authorizationPending = plugin.status.localExecution
+          ? (plugin.spec.components.connectors ?? []).some(requiresInstallConnectorAuth)
+          : !(await ensureLocalConnectorsAfterInstall(preparedItem, plugin, isCurrent))
         requireCurrentScope()
         recordPluginInstallationAccepted(
           plugin,
           targetDeviceId,
           installFromLocal ? 'local' : 'cloud'
         )
-        return { plugin, targetDeviceId }
+        return { plugin, targetDeviceId, authorizationPending }
       })
 
     const publishInstallation = (
@@ -736,13 +737,10 @@ export function usePluginWorkspaceInstallation({
     }
 
     request
-      .then(({ plugin, targetDeviceId }) => {
+      .then(({ plugin, targetDeviceId, authorizationPending }) => {
         if (!isCurrent()) return
         const { installed, deviceState } = publishInstallation(plugin, targetDeviceId)
         notifyLocalPluginSkillsChanged()
-        const authorizationPending =
-          Boolean(plugin.status.localExecution) &&
-          (plugin.spec.components.connectors ?? []).some(requiresInstallConnectorAuth)
         catalog.showNotice({
           id: `installed-${item.id}`,
           kind: deviceState === 'failed' ? 'error' : 'success',

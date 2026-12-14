@@ -4,6 +4,10 @@ import {
   dshRpcTimeoutMs,
   type DshRequestPriority,
 } from './backgroundRequests'
+import {
+  PROVIDER_HIGH_PRIORITY_EXECUTOR_METHODS,
+  PROVIDER_MODEL_DIAGNOSTIC_METHODS,
+} from '@/providers/transportMetadata'
 import type { DeviceInfo } from '@/types/api'
 import { createRequestId } from '@/lib/request-id'
 import { logModelLoading } from '@/lib/model-loading-diagnostics'
@@ -26,10 +30,8 @@ const EVENT_DELIVERY_BLOCK_SIZE = 256
 const modelDiagnosticsDeadline = performance.now() + 30_000
 const modelDiagnosticMethods = new Set([
   'runtime.tasks.list',
-  'runtime.codex.runtime_config.update',
-  'runtime.codex.ensure_started',
+  ...PROVIDER_MODEL_DIAGNOSTIC_METHODS,
   'executor.plugins.initialize_bundled_marketplace',
-  'runtime.codex.models.list',
 ])
 const modelDiagnosticCounts = new Map<string, number>()
 
@@ -142,6 +144,11 @@ export function requestDshExecutor<T>(
   options: DshExecutorRequestOptions = {}
 ): Promise<T> {
   const requestId = createRequestId('wework-local')
+  if (import.meta.env.VITE_WEWORK_E2E === 'true' && method === 'todos.list')
+    logRuntimeTaskCreateStage('local-issue-list-request', {
+      requestId,
+      sites: runtimeSubscriberSources(new Error()),
+    })
   const command = method === 'device.execute_command' ? String(params.command_key ?? '') : undefined
   const priority = options.priority ?? executorRequestPriority(method, params)
   return scheduleDshRequest(
@@ -207,14 +214,17 @@ async function performDshExecutorRequest<T>(
   try {
     diagnostic('fetch_started')
     if (import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true') {
-      await new Promise<void>(resolve =>
-        deliverRuntimeTransport('request', method, { params }, resolve)
+      await new Promise<void>((resolve, reject) =>
+        deliverRuntimeTransport('request', method, { params }, resolve, message =>
+          reject(new Error(message))
+        )
       )
     }
     const fetchPriority =
       priority === 'background'
         ? 'low'
-        : method === 'runtime.tasks.transcript' || method === 'runtime.codex.runtime_config.update'
+        : method === 'runtime.tasks.transcript' ||
+            PROVIDER_HIGH_PRIORITY_EXECUTOR_METHODS.has(method)
           ? 'high'
           : 'auto'
     response = await fetch(`${EXECUTOR_BASE_PATH}/rpc`, {

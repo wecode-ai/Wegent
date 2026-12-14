@@ -385,6 +385,10 @@ class LoopItemResponse(BaseModel):
         return value
 
 
+class LoopItemReadResponse(LoopItemResponse):
+    notifications_marked_read: int
+
+
 class IssueDetailParticipant(BaseModel):
     user_id: int
     user_name: str | None

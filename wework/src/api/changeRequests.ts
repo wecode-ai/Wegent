@@ -1,3 +1,4 @@
+import { parseChangeRequestUrl } from '@wegent/collaboration'
 import type { ResourceObservation } from '@/features/workbench/resourceObservation'
 import type { ResourceEventFact } from '@/lib/runtime-connection-events'
 import type {
@@ -188,24 +189,14 @@ export function linkedChangeRequestTarget(
   deviceId: string,
   value: string
 ): TaskChangeRequestTarget | null {
-  try {
-    const url = new URL(value)
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null
-    const match =
-      url.pathname.match(/^(\/[^/]+\/[^/]+)\/pull\/([1-9]\d*)(?:\/.*)?$/) ??
-      url.pathname.match(/^(\/.+?)\/-\/merge_requests\/([1-9]\d*)(?:\/.*)?$/)
-    if (!match || !Number.isSafeInteger(Number(match[2]))) return null
-    const gitlab = url.pathname.includes('/-/merge_requests/')
-    const changeRequestUrl = `${url.origin}${match[1]}${gitlab ? '/-/merge_requests/' : '/pull/'}${match[2]}`
-    return {
-      deviceId,
-      taskId: changeRequestUrl,
-      workspacePath: '',
-      remoteUrl: `${url.origin}${match[1]}`,
-      branch: '',
-      changeRequestUrl,
-    }
-  } catch {
-    return null
+  const parsed = parseChangeRequestUrl(value)
+  if (!parsed) return null
+  return {
+    deviceId,
+    taskId: parsed.changeRequestUrl,
+    workspacePath: '',
+    remoteUrl: parsed.remoteUrl,
+    branch: '',
+    changeRequestUrl: parsed.changeRequestUrl,
   }
 }

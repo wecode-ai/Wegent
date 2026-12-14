@@ -137,7 +137,7 @@ async function startMysqlServer(logPath) {
     '--skip-log-bin',
     '--max-connections=64',
     '--innodb-buffer-pool-size=64M',
-    '--sql-mode=NO_ENGINE_SUBSTITUTION',
+    '--sql-mode=STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
   ]
   if (process.platform !== 'win32') {
     serverArgs.push('--user=root', `--socket=${socketPath}`)
@@ -868,18 +868,30 @@ class RealCloudEnvironment {
         )
       }
     }
+    const published = await this.publishPluginSources(
+      [prebuilt?.path ?? packageRoot],
+      [
+        ...(prebuilt ? ['--prebuilt', '--sha256', prebuilt.sha256] : []),
+        '--slug',
+        slug,
+        '--visibility',
+        visibility,
+      ]
+    )
+    assert.ok(published.pluginId, 'Plugin E2E publisher did not return a plugin ID')
+    assert.ok(published.releaseId, 'Plugin E2E publisher did not return a release ID')
+    return published
+  }
+
+  async publishPluginSources(packageRoots, options) {
     const output = await commandOutputAsync(
       'uv',
       [
         ...backendUvRunArgs,
         'python',
         'scripts/publish_official_plugin.py',
-        prebuilt?.path ?? packageRoot,
-        ...(prebuilt ? ['--prebuilt', '--sha256', prebuilt.sha256] : []),
-        '--slug',
-        slug,
-        '--visibility',
-        visibility,
+        ...packageRoots,
+        ...options,
         '--created-by-user-id',
         '1',
         '--publisher',
@@ -887,10 +899,7 @@ class RealCloudEnvironment {
       ],
       { cwd: join(repoDir, 'backend'), env: this.backendEnv }
     )
-    const published = JSON.parse(output)
-    assert.ok(published.pluginId, 'Plugin E2E publisher did not return a plugin ID')
-    assert.ok(published.releaseId, 'Plugin E2E publisher did not return a release ID')
-    return published
+    return JSON.parse(output)
   }
 
   async assertPluginAutoUpdateComplete(codexHome, expectedCount = 6) {
@@ -2058,8 +2067,15 @@ class RealCloudEnvironment {
 
   async cancelRunningTasks() {
     if (!this.backendUrl || !this.authToken) return
+    const cleanupStartedAt = Date.now()
+    console.log('[desktop-e2e-cloud-cleanup]', { stage: 'list-running-tasks', status: 'started' })
     const work = await fetchJson(`${this.backendUrl}/api/runtime-work`, {
       headers: { Authorization: `Bearer ${this.authToken}` },
+    })
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'list-running-tasks',
+      status: 'completed',
+      elapsedMs: Date.now() - cleanupStartedAt,
     })
     const workspaces = [
       ...(work.projects ?? []).flatMap(project => project.deviceWorkspaces ?? []),
@@ -2074,6 +2090,12 @@ class RealCloudEnvironment {
           workspacePath: task.workspacePath,
         }))
     )
+    const cancelStartedAt = Date.now()
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'cancel-running-tasks',
+      status: 'started',
+      count: runningTasks.length,
+    })
     await Promise.all(
       runningTasks.map(address =>
         fetchJson(`${this.backendUrl}/api/runtime-work/cancel`, {
@@ -2086,6 +2108,11 @@ class RealCloudEnvironment {
         })
       )
     )
+    console.log('[desktop-e2e-cloud-cleanup]', {
+      stage: 'cancel-running-tasks',
+      status: 'completed',
+      elapsedMs: Date.now() - cancelStartedAt,
+    })
   }
 
   async stop() {

@@ -257,6 +257,23 @@ pub(crate) fn emit_runtime_work_changed(
     device_id: &str,
     local_task_id: &str,
 ) {
+    emit_runtime_work_changed_inner(event_tx, device_id, local_task_id, false);
+}
+
+pub(crate) fn emit_runtime_transcript_changed(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    local_task_id: &str,
+) {
+    emit_runtime_work_changed_inner(event_tx, device_id, local_task_id, true);
+}
+
+fn emit_runtime_work_changed_inner(
+    event_tx: &Option<broadcast::Sender<Value>>,
+    device_id: &str,
+    local_task_id: &str,
+    transcript_changed: bool,
+) {
     let Some(event_tx) = event_tx else {
         return;
     };
@@ -268,6 +285,7 @@ pub(crate) fn emit_runtime_work_changed(
             "taskId": local_task_id,
             "data": {
                 "taskId": local_task_id,
+                "transcriptChanged": transcript_changed,
             },
             "deviceId": device_id,
             "runtime": "codex",

@@ -535,6 +535,18 @@ export function createDesktopScenario(options, { controlContextOnly = false } = 
           10000
         )
 
+        phase = 'timer'
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+          value: `${MARKER}_timer 请在 0.05 分钟后唤醒当前会话。`,
+        })
+        await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true })
+        await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+        await control.command('waitFor', assistant, {
+          text: `${MARKER}_timer_DONE`,
+          timeoutMs: modelResponseTimeoutMs,
+        })
+        assert.equal((await getTask()).task.threadId, initialThread)
+
         for (const story of [
           'ordinary',
           'review_feedback',

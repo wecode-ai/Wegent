@@ -3,7 +3,11 @@ import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversation
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
 import { useImageEditSubmission } from './useImageEditSubmission'
-import { memo, useCallback, type CSSProperties } from 'react'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { requestWindowClose } from '@/desktop/runtimeTaskCloseGuard'
+import { WEWORK_CLOSE_WORKSPACE_EVENT } from '@/lib/keybindings'
+import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { memo, useCallback, useRef, type CSSProperties, type Ref } from 'react'
 import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import {
   SubagentConversationPanel,
@@ -13,7 +17,11 @@ import { DeliveryDialog } from '@/features/delivery/DeliveryDialog'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import { getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
-import { BottomWorkspacePanel } from './workspace-panels/BottomWorkspacePanel'
+import {
+  BottomWorkspacePanel,
+  type BottomWorkspacePanelHandle,
+} from './workspace-panels/BottomWorkspacePanel'
+import { RightPanelResizeHandle } from './workspace-panels/RightPanelResizeHandle'
 import { RightWorkspacePanel } from './workspace-panels/RightWorkspacePanel'
 import { RightWorkspaceToggle } from './workspace-panels/WorkspacePanelActions'
 import { RightWorkspacePanelMotion } from './workspace-panels/RightWorkspacePanelMotion'
@@ -36,6 +44,7 @@ import { HarnessSessionPickerDialog } from './HarnessSessionPickerDialog'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel({
+  ref,
   panelKey,
   open,
   active,
@@ -47,6 +56,7 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
   onRequestClose,
   onTerminalTabsEmpty,
 }: {
+  ref?: Ref<BottomWorkspacePanelHandle>
   panelKey: string
   open: boolean
   active: boolean
@@ -62,6 +72,7 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
 
   return (
     <BottomWorkspacePanel
+      ref={ref}
       open={open && paneVisible}
       active={active && paneVisible}
       preserveContent
@@ -200,6 +211,9 @@ export function DesktopWorkbenchPaneView({
     isDesktop,
     setWorkbenchMainRef,
     handleRightSplitResizeStart,
+    handleRightSplitResizeKeyDown,
+    rightPanelMinWidth,
+    rightPanelMaxWidth,
     rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,
@@ -274,16 +288,38 @@ export function DesktopWorkbenchPaneView({
     paneHeaderActions,
   } = model
   const referencedIssue = model.referencedCloudIssue
-  const loadReferencedIssue =
-    referencedIssue &&
-    !(
-      workItemContextAvailable &&
-      boundCloudProject?.project_store === 'backend' &&
-      boundCloudProject.id === referencedIssue.projectId &&
-      boundCloudItem?.id === referencedIssue.issueId &&
-      boundCloudItem.can_view_detail !== false &&
-      !boundCloudItem.invited_only
-    )
+  const bottomPanelRef = useRef<BottomWorkspacePanelHandle>(null)
+
+  useDOMEvent<CustomEvent<string | null>>(
+    'window',
+    WEWORK_CLOSE_WORKSPACE_EVENT,
+    event => {
+      if (event.defaultPrevented) return
+      if (rightPanelOpen) {
+        event.preventDefault()
+        if (effectiveRightPanelView === 'launcher') model.toggleRightPanel()
+        else model.navigateRightWorkspace(() => void closeRightPanelTab(effectiveRightPanelView))
+      } else if (!assistantSurface && model.bottomPanelOpen) {
+        event.preventDefault()
+        bottomPanelRef.current?.closeActiveTab()
+      } else if (
+        event.detail !== null &&
+        event.detail === model.workspaceTabId &&
+        isDesktop &&
+        presentation === 'workbench' &&
+        getDesktopWindowLabel() === 'main' &&
+        !assistantSurface &&
+        !splitMode &&
+        !model.isBootstrapping &&
+        !model.activeLocalHarnessSession
+      ) {
+        event.preventDefault()
+        if (model.hasConversation) model.startNewChat()
+        else void requestWindowClose()
+      }
+    },
+    { enabled: paneActive && paneVisible && workbenchVisible }
+  )
 
   const content = (
     <main
@@ -426,17 +462,15 @@ export function DesktopWorkbenchPaneView({
             <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />
           </aside>
           {rightPanelOpen && rightPanelSettled && !rightPanelExpanded && (
-            <div
-              data-testid="right-workspace-resize-handle"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={t('workbench.resize_right_workspace_panel')}
-              aria-controls="right-workspace-panel-shell"
-              className={cn(
-                'relative z-critical -mx-[3px] w-1.5 shrink-0 self-stretch cursor-col-resize bg-transparent after:absolute after:bottom-0 after:left-1/2 after:top-0 after:w-px after:-translate-x-1/2 after:bg-transparent after:transition-colors after:duration-150 after:ease-out hover:after:bg-primary/40',
-                'transition-none'
-              )}
+            <RightPanelResizeHandle
+              testId="right-workspace-resize-handle"
+              ariaLabel={t('workbench.resize_right_workspace_panel')}
+              controlsId="right-workspace-panel-shell"
+              width={rightPanelTargetPx ?? undefined}
+              minWidth={rightPanelMinWidth}
+              maxWidth={rightPanelMaxWidth}
               onPointerDown={handleRightSplitResizeStart}
+              onKeyDown={handleRightSplitResizeKeyDown}
             />
           )}
           <RightWorkspacePanelMotion
@@ -514,7 +548,7 @@ export function DesktopWorkbenchPaneView({
                 extensionTabs={rightPanelExtensionTabs}
                 extensionScope={rightWorkspaceExtensionScope}
                 workItemPanel={
-                  loadReferencedIssue ? (
+                  referencedIssue ? (
                     <ProjectIssueContextPanel
                       projectId={referencedIssue.projectId}
                       issueId={referencedIssue.issueId}
@@ -613,6 +647,7 @@ export function DesktopWorkbenchPaneView({
           return (
             <MemoizedBottomWorkspacePanel
               key={context.key}
+              ref={active ? bottomPanelRef : null}
               panelKey={context.key}
               open={active && (bottomPanelOpenByKey[context.key] ?? false)}
               active={active}

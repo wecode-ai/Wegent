@@ -389,6 +389,8 @@ async fn llm_proxy_slow_headers_and_streaming_http_e2e() {
             "loopback fixture required"
         );
     }
+    // Use one connection to catch a transaction held during provider streaming.
+    // The barrier requires both requests to reach the provider concurrently.
     let database = super::fixture::Fixture::new().await;
     let (provider_url, mut ready, mut provider) = start_model().await;
     seed_models(&database.mysql, &provider_url).await;

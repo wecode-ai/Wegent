@@ -1,4 +1,5 @@
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
+import { findRuntimeProvider } from '@/providers'
 import type { ModelOptions, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
 import type {
   BlankPaneModelSelectionControls,
@@ -74,10 +75,9 @@ export function runtimeTaskModelControlOverrides(
   selection: RuntimeTaskModelSelectionControls,
   runtime = address.runtime
 ): RuntimeTaskModelControlOverrides {
+  const provider = findRuntimeProvider(runtime)
   const labelModel = (model: UnifiedModel | null) =>
-    runtime === 'claude_code' && model
-      ? { ...model, config: { ...model.config, harnessProviderLabel: 'Claude Code' } }
-      : model
+    provider?.modelPolicy.decorateModelControl?.(model) ?? model
   return {
     fixedModelName: selection.fixedModelName,
     activeModel: labelModel(selection.activeModel),

@@ -32,7 +32,7 @@ pub struct Launch {
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
     profile: SessionProfile,
-    mcp_servers: Vec<ConfiguredMcpServer>,
+    mcp_servers: Arc<Vec<ConfiguredMcpServer>>,
     read_only: Option<ReadOnlyProcess>,
 }
 
@@ -55,7 +55,7 @@ impl Launch {
             cwd,
             env: BTreeMap::new(),
             profile: SessionProfile::Standard,
-            mcp_servers: Vec::new(),
+            mcp_servers: Arc::default(),
             read_only: None,
         }
     }
@@ -98,7 +98,7 @@ impl Launch {
     }
 
     pub fn add_mcp_server(&mut self, server: McpServer) {
-        self.mcp_servers.push(ConfiguredMcpServer::Managed(server));
+        Arc::make_mut(&mut self.mcp_servers).push(ConfiguredMcpServer::Managed(server));
     }
 
     pub fn add_http_mcp_server(
@@ -107,7 +107,7 @@ impl Launch {
         url: String,
         headers: BTreeMap<String, String>,
     ) {
-        self.mcp_servers.push(ConfiguredMcpServer::Http {
+        Arc::make_mut(&mut self.mcp_servers).push(ConfiguredMcpServer::Http {
             name: name.into(),
             url,
             headers,
@@ -115,13 +115,14 @@ impl Launch {
     }
 
     pub fn add_stdio_mcp_server(&mut self, name: impl Into<String>, server: StdioMcpServer) {
-        self.mcp_servers.push(ConfiguredMcpServer::Stdio {
+        Arc::make_mut(&mut self.mcp_servers).push(ConfiguredMcpServer::Stdio {
             name: name.into(),
             server,
         });
     }
 }
 
+#[derive(Clone, PartialEq)]
 enum ConfiguredMcpServer {
     Managed(McpServer),
     Http {
@@ -167,6 +168,7 @@ fn http_mcp_descriptor(name: &str, url: &str, headers: &BTreeMap<String, String>
     })
 }
 
+#[derive(Clone, PartialEq)]
 pub struct McpServer {
     pub name: &'static str,
     pub url: String,
@@ -174,6 +176,7 @@ pub struct McpServer {
     pub stdio: StdioMcpServer,
 }
 
+#[derive(Clone, PartialEq)]
 pub struct StdioMcpServer {
     pub command: PathBuf,
     pub args: Vec<String>,
@@ -277,6 +280,7 @@ pub struct AcpSession {
     models: Models,
     profile: SessionProfile,
     session_id: String,
+    live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
     next_permission_id: u64,
     ready: bool,
 }
@@ -351,6 +355,9 @@ impl AcpSession {
         apply_setup_updates(&mut metadata, updates, &session_id);
         let models = launch.profile.models(&metadata);
         Ok(Self {
+            live_mcp: resume_method(capabilities)
+                .is_none()
+                .then(|| launch.mcp_servers.clone()),
             transport,
             initialization,
             metadata,
@@ -372,6 +379,11 @@ impl AcpSession {
 
     pub fn agent_capabilities(&self) -> &Value {
         &self.initialization["agentCapabilities"]
+    }
+
+    /// A live process cannot replace or revoke any of its original MCP grants.
+    pub fn can_reuse_for(&self, launch: &Launch) -> bool {
+        self.live_mcp.as_ref() == Some(&launch.mcp_servers)
     }
 
     pub fn can_resume(&self) -> bool {

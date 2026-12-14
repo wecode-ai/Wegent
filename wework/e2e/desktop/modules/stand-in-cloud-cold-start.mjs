@@ -157,6 +157,7 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
   coldEnv.WEWORK_E2E_CONNECTOR_RENEWAL_INTERVAL_MS = '2000'
 
   let coldExecutor
+  let evidence
   const coldClient = createCloudDeviceRpcClient({
     getCloud: () => cloud,
     deviceId: coldDeviceId,
@@ -235,7 +236,7 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
       observedColdStartRequests() > requestsBefore,
       'Cold-start cloud model turn must reach the upstream model through the backend proxy'
     )
-    return {
+    evidence = {
       coldDeviceId,
       connectorSlug,
       firstExpiresAtMs: initialStatus.expiresAtMs,
@@ -255,4 +256,8 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
       signal: AbortSignal.timeout(uiTimeoutMs),
     }).catch(() => {})
   }
+  // The backend keeps a disconnected device online during its reconnect grace period.
+  // Let it go offline before global teardown lists running tasks on all online devices.
+  await cloud.waitForDeviceStatus(coldDeviceId, 'offline', coldLogPath)
+  return evidence
 }

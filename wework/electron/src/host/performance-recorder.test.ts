@@ -364,6 +364,15 @@ describe('PerformanceRecorder', () => {
 
   test('rotates bounded logs while retaining previous application sessions', async () => {
     const write = vi.spyOn(RotatingLog.prototype, 'write')
+    async function waitForWrite(count: number) {
+      for (let attempt = 0; attempt < 2000 && write.mock.calls.length < count; attempt += 1) {
+        await new Promise<void>(resolve => setImmediate(resolve))
+      }
+      expect(write.mock.calls.length).toBeGreaterThanOrEqual(count)
+      await write.mock.results[count - 1].value
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+
     create(
       vi.fn().mockResolvedValue({
         ...snapshot,
@@ -374,15 +383,13 @@ describe('PerformanceRecorder', () => {
       })
     )
     await recorder.setEnabled(true)
+    // A large append can be visible before its complete JSON record is written.
+    await waitForWrite(2)
     await waitForSamples(1)
     for (let index = 0; index < 160; index += 1) {
       const before = write.mock.calls.length
       await vi.advanceTimersByTimeAsync(5000)
-      for (let attempt = 0; attempt < 2000 && write.mock.calls.length === before; attempt += 1) {
-        await new Promise<void>(resolve => setImmediate(resolve))
-      }
-      await write.mock.results.at(-1)?.value
-      await new Promise<void>(resolve => setImmediate(resolve))
+      await waitForWrite(before + 1)
     }
     await recorder.stop()
     const names = await readdir(directory)
