@@ -191,11 +191,10 @@ async function verifyConcurrentCases(control, runtime) {
       )
       let taskId
       if (ordinaryFirst) {
-        // Keep the form gated until the native wait has confirmed the live MCP
-        // cell. An open elicitation would block that wait from returning.
+        // Open the form once the MCP cell yields, before releasing the ordinary question.
         await control.awaitScenarioRequestCount(
           CONCURRENT_SCENARIO,
-          index * CONCURRENT_REQUESTS_PER_CASE + 4
+          index * CONCURRENT_REQUESTS_PER_CASE + 3
         )
         taskId = await readActiveTaskId(control)
         // The composer shows the newest pending card, so open the MCP form first.
