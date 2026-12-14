@@ -127,6 +127,8 @@ async fn restore(
 
     // `archive_storage_service.archive_exists` -> `generate_download_url`.
     let storage = ArchiveStorage::from_env()?;
+    let context = brz_http_server::Context::current();
+    let http = &http.with_context(&context);
     if !storage.archive_exists(http, storage_key).await? {
         tracing::warn!(task_id, "archive object not found in storage");
         return Ok(RestoreOutcome::Unavailable);

@@ -33,6 +33,7 @@ mod runtime_work_transcript;
 mod runtime_work_transcript_access;
 mod runtime_work_transcript_request;
 mod runtime_work_transcript_response;
+mod runtime_work_transcript_transfer;
 
 pub use mcp_app_ownership::Ownership;
 pub use runtime_request::{
@@ -56,6 +57,7 @@ pub use runtime_work_im_notifications::{
     PrivateSession, decode_json, parse_private_session, private_session_key, unix_seconds,
 };
 pub use runtime_work_projection::{RuntimeModelSelection, optional_model_selection};
+pub use runtime_work_transcript::owned_transcript;
 pub use runtime_work_transcript_access::{
     ProjectScope, ResolvedTranscript, comment_manager_dispatch, comment_member_assignment,
     require_project_chat_scope, resolve_project_transcript,
@@ -63,6 +65,7 @@ pub use runtime_work_transcript_access::{
 pub use runtime_work_transcript_request::{
     NormalizedAddress, ProjectSessionRequest, TranscriptRequest, transcript_payload,
 };
+pub use runtime_work_transcript_response::OwnedTranscript;
 
 /// Resolves the account proxy used by remote Runtime model calls.
 #[async_trait::async_trait]

@@ -8,6 +8,8 @@ from app.services.project_chat.service import compiled_bot_config
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def test_project_agent_materializes_acp_team_and_keeps_selected_instance(
     test_client, test_db, scope

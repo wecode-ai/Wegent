@@ -14,5 +14,6 @@ mod shell_lookup;
 pub mod state;
 
 mod handler;
+mod single;
 
 pub use state::build_state;

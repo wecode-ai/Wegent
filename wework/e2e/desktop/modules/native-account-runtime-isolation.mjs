@@ -59,7 +59,28 @@ export async function createNativeAccountFixture(resultDir, pluginRoot) {
   })
   await writeFile(
     join(pluginRoot, 'scripts/native-auth.mjs'),
-    `import { spawnSync } from 'node:child_process'\nimport { fileURLToPath } from 'node:url'\nconst result = spawnSync(fileURLToPath(new URL('./${binaryName}', import.meta.url)), process.argv.slice(2), { stdio: 'inherit', env: process.env })\nprocess.exit(result.status ?? 1)\n`
+    `import { spawnSync } from 'node:child_process'
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+if (process.argv[2] === 'authorize') appendFileSync(join(process.env.HOME, 'native-account-authorize-host.jsonl'), JSON.stringify({ executorPid: process.ppid, adapterPid: process.pid }) + '\\n', { mode: 0o600 })
+const result = spawnSync(fileURLToPath(new URL('./${binaryName}', import.meta.url)), process.argv.slice(2), { stdio: 'inherit', env: process.env })
+process.exit(result.status ?? 1)
+`
+  )
+  await writeFile(
+    join(pluginRoot, 'scripts/native-login.mjs'),
+    `import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+let available = false
+try {
+  const source = JSON.parse(readFileSync(join(process.env.HOME, 'native-account-source.json'), 'utf8'))
+  available = source.account === 'native@example.test' && typeof source.access_token === 'string' && source.access_token.length > 0 && source.expires_at > Date.now() / 1000
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error
+}
+console.log(JSON.stringify({ status: available ? 'ok' : 'need_login', localAvailable: available }))
+`
   )
 }
 

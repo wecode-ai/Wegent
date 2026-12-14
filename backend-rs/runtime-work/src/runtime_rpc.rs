@@ -83,7 +83,7 @@ const MODEL_GATEWAY_PATH: &str = "/api/runtime-work/llm-responses-proxy";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeRpcError {
     pub code: String,
-    pub(crate) message: String,
+    pub message: String,
     /// `None` when the source raises without the `retryable` keyword.
     pub(crate) retryable: Option<bool>,
     /// `None` when the source raises without `details`.

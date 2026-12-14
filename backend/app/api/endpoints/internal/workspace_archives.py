@@ -21,6 +21,9 @@ from app.stores.tasks import subtask_store, task_store
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/workspace-archives", tags=["internal-workspace-archives"])
+reference_router = APIRouter(
+    prefix="/workspace-archives", tags=["internal-workspace-archives"]
+)
 
 
 class ManualArchiveResponse(BaseModel):
@@ -102,7 +105,10 @@ async def archive_task_workspace(
     return ManualArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-@router.post("/{task_id}/archive-sandbox", response_model=SandboxArchiveResponse)
+# @router.post('/{task_id}/archive-sandbox')  # Public route handled by Rust.
+@reference_router.post(
+    "/{task_id}/archive-sandbox", response_model=SandboxArchiveResponse
+)
 async def archive_sandbox_workspace(
     task_id: int,
     request: SandboxArchiveRequest,

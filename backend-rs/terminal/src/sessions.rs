@@ -307,7 +307,9 @@ fn parse_invalidation(message: &RedisMessage) -> Option<(String, String)> {
 /// seconds for readiness; a failure leaves authorization fail-closed while a
 /// background task keeps retrying.
 pub async fn start_invalidation_listener(redis: RedisService) {
-    tokio::spawn(listen_forever(redis));
+    use tokio::spawn;
+
+    spawn(listen_forever(redis));
     let deadline = Instant::now() + INVALIDATION_READY_TIMEOUT;
     while !is_coherent() && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;

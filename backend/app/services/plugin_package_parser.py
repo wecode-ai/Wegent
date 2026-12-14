@@ -918,20 +918,27 @@ class PluginPackageParser:
         logout_on_uninstall = raw.get("logoutOnUninstall")
         if not isinstance(logout_on_uninstall, bool):
             logout_on_uninstall = kind == "local_qr"
-        return PluginLocalAuthDefinition(
-            kind=kind,
-            health=health,
-            start=start,
-            poll=poll,
-            logout=logout,
-            tool=tool,
-            qrField=str(raw.get("qrField") or "qr_path").strip() or "qr_path",
-            statusField=str(raw.get("statusField") or "status").strip() or "status",
-            okValues=ok_values,
-            pollIntervalSeconds=poll_interval_seconds,
-            timeoutSeconds=timeout_seconds,
-            logoutOnUninstall=logout_on_uninstall,
-        )
+        try:
+            return PluginLocalAuthDefinition(
+                kind=kind,
+                health=health,
+                start=start,
+                poll=poll,
+                logout=logout,
+                tool=tool,
+                qrField=str(raw.get("qrField") or "qr_path").strip() or "qr_path",
+                statusField=str(raw.get("statusField") or "status").strip() or "status",
+                okValues=ok_values,
+                pollIntervalSeconds=poll_interval_seconds,
+                timeoutSeconds=timeout_seconds,
+                logoutOnUninstall=logout_on_uninstall,
+                managedRecovery=raw.get("managedRecovery"),
+            )
+        except ValidationError:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid plugin local authentication declaration",
+            ) from None
 
     def _parse_local_auth_tool(self, raw: Any) -> PluginLocalAuthToolDefinition | None:
         if not isinstance(raw, dict):

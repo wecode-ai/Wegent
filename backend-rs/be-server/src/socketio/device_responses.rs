@@ -292,7 +292,8 @@ async fn process_remote_event(
     if let Err(error) = publish_callback_event(redis, subtask_id, &event).await {
         tracing::warn!(%error, subtask_id, "Responses callback event publish failed");
     }
-    channel::forward_event_to_channel_callbacks(redis, task_id, &event).await;
+    crate::internal_callback::dingtalk_card::forward_execution_event(&state.mysql, redis, &event)
+        .await;
     Ok(())
 }
 

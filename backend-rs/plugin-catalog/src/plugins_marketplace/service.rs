@@ -37,24 +37,24 @@ pub struct MarketplaceQuery {
 }
 
 /// Preloaded user/namespace membership for one listing pass.
-struct AccessContext {
-    namespace_ids: HashSet<String>,
-    namespace_names: Vec<String>,
-    namespace_names_by_id: HashMap<String, String>,
+pub(super) struct AccessContext {
+    pub(super) namespace_ids: HashSet<String>,
+    pub(super) namespace_names: Vec<String>,
+    pub(super) namespace_names_by_id: HashMap<String, String>,
     /// Plugins granted through matched application-supplied external entities.
-    external_plugin_ids: HashSet<i64>,
+    pub(super) external_plugin_ids: HashSet<i64>,
     /// Entity types with a resolver registered by this application.
-    external_entity_types: HashSet<String>,
+    pub(super) external_entity_types: HashSet<String>,
 }
 
 /// One user's installed-plugin selection for a plugin ID.
-struct InstalledSelection {
-    kind_id: i64,
-    is_active: bool,
-    release_id: Option<i64>,
-    enabled: Option<bool>,
-    requires_release_confirmation: bool,
-    builtin_cloud: bool,
+pub(super) struct InstalledSelection {
+    pub(super) kind_id: i64,
+    pub(super) is_active: bool,
+    pub(super) release_id: Option<i64>,
+    pub(super) enabled: Option<bool>,
+    pub(super) requires_release_confirmation: bool,
+    pub(super) builtin_cloud: bool,
 }
 
 fn is_featured_rank(value: i64) -> bool {
@@ -193,7 +193,28 @@ fn installed_selection(row: &InstalledKindRow) -> Option<(i64, InstalledSelectio
     ))
 }
 
-fn can_access_plugin(
+/// `_load_installed_kinds_by_plugin_id`: group every `InstalledPlugin` row by
+/// its plugin id and keep the active row first, else the first seen.
+pub(super) fn select_installed(rows: &[InstalledKindRow]) -> HashMap<i64, InstalledSelection> {
+    let mut by_plugin: HashMap<i64, Vec<InstalledSelection>> = HashMap::new();
+    for row in rows {
+        if let Some((plugin_id, selection)) = installed_selection(row) {
+            by_plugin.entry(plugin_id).or_default().push(selection);
+        }
+    }
+    by_plugin
+        .into_iter()
+        .map(|(plugin_id, mut matches)| {
+            let selected = matches
+                .iter()
+                .position(|selection| selection.is_active)
+                .unwrap_or(0);
+            (plugin_id, matches.swap_remove(selected))
+        })
+        .collect()
+}
+
+pub(super) fn can_access_plugin(
     plugin: &PluginRow,
     user_id: Option<i64>,
     grants: &[ResourceMemberRow],
@@ -267,20 +288,22 @@ fn can_access_plugin(
 /// The inputs of one marketplace listing row: the plugin and release
 /// documents, the requesting viewer, and the install state resolved by the
 /// caller.
-struct MarketplaceItemInput<'a> {
-    plugin: &'a PluginRow,
-    release: &'a PluginReleaseRow,
-    user_id: Option<i64>,
+pub(super) struct MarketplaceItemInput<'a> {
+    pub(super) plugin: &'a PluginRow,
+    pub(super) release: &'a PluginReleaseRow,
+    pub(super) user_id: Option<i64>,
     /// The request's device filter (non-empty), or `None` when unfiltered.
-    device_id: Option<&'a str>,
-    device_row: Option<&'a DeviceInstallationRow>,
-    installed: Option<&'a InstalledSelection>,
-    owner: Option<&'a UserRow>,
-    grants: &'a [ResourceMemberRow],
-    external_entity_types: &'a HashSet<String>,
+    pub(super) device_id: Option<&'a str>,
+    pub(super) device_row: Option<&'a DeviceInstallationRow>,
+    pub(super) installed: Option<&'a InstalledSelection>,
+    /// `owner.user_name if owner else ""`; the caller resolves the owner row
+    /// or reuses the authenticated user's name when it owns the plugin.
+    pub(super) owner_display_name: &'a str,
+    pub(super) grants: &'a [ResourceMemberRow],
+    pub(super) external_entity_types: &'a HashSet<String>,
 }
 
-fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
+pub(super) fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
     let MarketplaceItemInput {
         plugin,
         release,
@@ -288,7 +311,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
         device_id,
         device_row,
         installed,
-        owner,
+        owner_display_name,
         grants,
         external_entity_types,
     } = input;
@@ -350,9 +373,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
         components,
         manifest: release.manifest_json.0.to_raw_value(),
         owner_user_id: plugin.owner_user_id,
-        owner_display_name: owner
-            .map(|owner| owner.user_name.clone())
-            .unwrap_or_default(),
+        owner_display_name: owner_display_name.to_owned(),
         access_role: access_role.to_owned(),
         allow_copy: plugin.allow_copy,
         grant_user_count: grants
@@ -388,7 +409,7 @@ fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceItem {
 /// Source `plugin_device_rows`: resolve the requested device to its canonical
 /// id, load every installation row for the user, coalesce legacy aliases, then
 /// keep only rows on the canonical device, keyed by installed kind id.
-async fn plugin_device_rows<M>(
+pub(super) async fn plugin_device_rows<M>(
     mysql: &M,
     user_id: i64,
     device_id: &str,
@@ -409,6 +430,84 @@ where
     .filter(|((_, canonical), _)| *canonical == canonical_id)
     .map(|((installed_id, _), row)| (installed_id, row))
     .collect())
+}
+
+/// `_load_user_plugin_access_context`: the requesting user's namespace
+/// membership, the granted namespaces' names, and plugins reachable through
+/// the application's registered external entity resolvers.
+pub(super) async fn load_access_context<M, R>(
+    mysql: &M,
+    redis: Option<&R>,
+    resolvers: &EntityResolvers<R>,
+    user_id: i64,
+    grants_by_plugin_id: &HashMap<i64, Vec<ResourceMemberRow>>,
+    external_entity_types: &HashSet<String>,
+) -> Result<AccessContext, brz_mysql::MysqlError>
+where
+    M: Mysql,
+    R: brz_redis::Redis,
+{
+    let user_namespaces = UserRepository::list_user_namespaces(mysql, user_id).await?;
+    // Source: `granted_namespace_ids` is a Python set of entity-id strings, so
+    // each namespace id binds once. Keep first-seen order; Replay compares IN
+    // lists without value order.
+    let mut granted_namespace_ids: Vec<i64> = Vec::new();
+    for grant in grants_by_plugin_id.values().flatten() {
+        if grant.entity_type != "namespace"
+            || grant.entity_id.is_empty()
+            || !grant.entity_id.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            continue;
+        }
+        if let Ok(namespace_id) = grant.entity_id.parse()
+            && !granted_namespace_ids.contains(&namespace_id)
+        {
+            granted_namespace_ids.push(namespace_id);
+        }
+    }
+    let namespace_rows =
+        UserRepository::list_namespaces_by_ids(mysql, &granted_namespace_ids).await?;
+    // Resolve registered external entity grants through the application
+    // provider. The public registry has no external resolver, while the private
+    // startup registers departments.
+    let mut external_plugin_ids = HashSet::new();
+    for entity_type in external_entity_types {
+        if !grants_by_plugin_id
+            .values()
+            .flatten()
+            .any(|grant| grant.entity_type == *entity_type && !grant.entity_id.is_empty())
+        {
+            continue;
+        }
+        let entity_ids = distinct_entity_resource_ids(mysql, "Plugin", entity_type).await?;
+        if entity_ids.is_empty() {
+            continue;
+        }
+        let matched = resolvers
+            .match_bindings(
+                redis,
+                user_id,
+                entity_type,
+                &entity_ids,
+                ResolutionPurpose::ResourceAccess,
+            )
+            .await?;
+        external_plugin_ids
+            .extend(resource_ids_by_entity_ids(mysql, "Plugin", entity_type, &matched).await?);
+    }
+    Ok(AccessContext {
+        namespace_ids: user_namespaces
+            .iter()
+            .map(|row: &NamespaceRow| row.id.to_string())
+            .collect(),
+        namespace_names: user_namespaces.iter().map(|row| row.name.clone()).collect(),
+        namespace_names_by_id: namespace_rows
+            .iter()
+            .map(|row| (row.id.to_string(), row.name.clone()))
+            .collect(),
+        external_plugin_ids,
+        external_entity_types: external_entity_types.clone(),
+    })
 }
 
 /// Build the marketplace listing response for one request.
@@ -443,22 +542,7 @@ where
     let installed_by_plugin_id: HashMap<i64, InstalledSelection> = match user_id {
         Some(user_id) => {
             let installed_rows = UserRepository::list_installed_kinds(mysql, user_id).await?;
-            let mut by_plugin: HashMap<i64, Vec<InstalledSelection>> = HashMap::new();
-            for row in &installed_rows {
-                if let Some((plugin_id, selection)) = installed_selection(row) {
-                    by_plugin.entry(plugin_id).or_default().push(selection);
-                }
-            }
-            by_plugin
-                .into_iter()
-                .map(|(plugin_id, mut matches)| {
-                    let selected = matches
-                        .iter()
-                        .position(|selection| selection.is_active)
-                        .unwrap_or(0);
-                    (plugin_id, matches.swap_remove(selected))
-                })
-                .collect()
+            select_installed(&installed_rows)
         }
         None => HashMap::new(),
     };
@@ -494,70 +578,17 @@ where
     let grants_by_plugin_id = UserRepository::list_plugin_grants(mysql, &plugin_ids).await?;
 
     let access_context = match user_id {
-        Some(user_id) => {
-            let user_namespaces = UserRepository::list_user_namespaces(mysql, user_id).await?;
-            // Source: `granted_namespace_ids` is a Python set of entity-id
-            // strings, so each namespace id binds once. Keep first-seen
-            // order; Replay compares IN lists without value order.
-            let mut granted_namespace_ids: Vec<i64> = Vec::new();
-            for grant in grants_by_plugin_id.values().flatten() {
-                if grant.entity_type != "namespace"
-                    || grant.entity_id.is_empty()
-                    || !grant.entity_id.bytes().all(|byte| byte.is_ascii_digit())
-                {
-                    continue;
-                }
-                if let Ok(namespace_id) = grant.entity_id.parse()
-                    && !granted_namespace_ids.contains(&namespace_id)
-                {
-                    granted_namespace_ids.push(namespace_id);
-                }
-            }
-            let namespace_rows =
-                UserRepository::list_namespaces_by_ids(mysql, &granted_namespace_ids).await?;
-            // Resolve registered external entity grants through the
-            // application provider. The public registry has no external
-            // resolver, while the private startup registers departments.
-            let mut external_plugin_ids = HashSet::new();
-            for entity_type in &external_entity_types {
-                if !grants_by_plugin_id
-                    .values()
-                    .flatten()
-                    .any(|grant| grant.entity_type == *entity_type && !grant.entity_id.is_empty())
-                {
-                    continue;
-                }
-                let entity_ids = distinct_entity_resource_ids(mysql, "Plugin", entity_type).await?;
-                if entity_ids.is_empty() {
-                    continue;
-                }
-                let matched = resolvers
-                    .match_bindings(
-                        redis,
-                        user_id,
-                        entity_type,
-                        &entity_ids,
-                        ResolutionPurpose::ResourceAccess,
-                    )
-                    .await?;
-                external_plugin_ids.extend(
-                    resource_ids_by_entity_ids(mysql, "Plugin", entity_type, &matched).await?,
-                );
-            }
-            Some(AccessContext {
-                namespace_ids: user_namespaces
-                    .iter()
-                    .map(|row: &NamespaceRow| row.id.to_string())
-                    .collect(),
-                namespace_names: user_namespaces.iter().map(|row| row.name.clone()).collect(),
-                namespace_names_by_id: namespace_rows
-                    .iter()
-                    .map(|row| (row.id.to_string(), row.name.clone()))
-                    .collect(),
-                external_plugin_ids,
-                external_entity_types: external_entity_types.clone(),
-            })
-        }
+        Some(user_id) => Some(
+            load_access_context(
+                mysql,
+                redis,
+                resolvers,
+                user_id,
+                &grants_by_plugin_id,
+                &external_entity_types,
+            )
+            .await?,
+        ),
         None => None,
     };
 
@@ -616,7 +647,10 @@ where
             device_id: device_filter,
             device_row,
             installed,
-            owner: owners_by_id.get(&plugin.owner_user_id),
+            owner_display_name: owners_by_id
+                .get(&plugin.owner_user_id)
+                .map(|owner| owner.user_name.as_str())
+                .unwrap_or(""),
             grants: &grants,
             external_entity_types: &external_entity_types,
         }));
@@ -848,7 +882,7 @@ mod tests {
                 device_id: None,
                 device_row: None,
                 installed: installed.as_ref(),
-                owner: None,
+                owner_display_name: "",
                 grants: &[],
                 external_entity_types: &HashSet::new(),
             });
@@ -903,7 +937,7 @@ mod tests {
                     device_id: Some("current-device"),
                     device_row: Some(&row),
                     installed: installed.as_ref(),
-                    owner: None,
+                    owner_display_name: "",
                     grants: &[],
                     external_entity_types: &HashSet::new(),
                 });

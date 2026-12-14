@@ -21,7 +21,7 @@ use super::{agents, repository};
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct ChatAgentListQuery {
     #[serde(default)]
-    pub include_archived: bool,
+    pub include_archived: Option<String>,
 }
 
 /// GET /api/v1/cloud-projects/{project_id}/chat-agents: the chat-agents free
@@ -33,7 +33,13 @@ async fn list_project_chat_agents(
     query: brz_http_server::Query<ChatAgentListQuery>,
     #[auth] current_user: FlexibleUser,
 ) -> Result<Vec<agents::AgentView>, FastApiError> {
-    project_chat_agents(state, project_id, current_user.0, query.include_archived).await
+    let archived = query
+        .include_archived
+        .as_deref()
+        .map(|value| crate::query_bool("include_archived", value))
+        .transpose()?
+        .unwrap_or(false);
+    project_chat_agents(state, project_id, current_user.0, archived).await
 }
 
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}/chat-agents`.
@@ -51,12 +57,12 @@ async fn list_project_chat_agents(
 ///    raises `404 "Cloud project not found"`, and a caller the union only
 ///    reaches at `RestrictedAnalyst` priority fails the `Viewer` permission
 ///    check with `403 {"detail": "Insufficient permission"}`.
-/// 3. With `include_archived`, a second `require_cloud_project_role` at
-///    `Maintainer`.
+/// 3. With `include_archived`, a `Maintainer` check against that same access.
 /// 4. `ProjectChatAgent` scan — chat-agent rows
 ///    (`resource_type='chat_agent'`, unset `deleted_at`) for the requested
 ///    statuses ordered by `created_at ASC`, filtered by `project_agent_visible`
-///    against the caller; each row is projected by `agent_to_view`.
+///    against the caller; each row is projected by `agent_to_view`, which
+///    reuses the resolved access for `can_edit` and `can_use`.
 async fn project_chat_agents(
     state: &ProjectState,
     project_id: &str,
@@ -64,9 +70,10 @@ async fn project_chat_agents(
     include_archived: bool,
 ) -> Result<Vec<agents::AgentView>, FastApiError> {
     // The source route declares `project_id: int`; FastAPI rejects a
-    // non-integer path segment with a 422 before the handler runs.
+    // non-integer path segment with a 422 before the handler runs. The
+    // application's `validation_exception_handler` wraps the errors.
     let number: i64 = project_id.parse().map_err(|_| {
-        FastApiError::validation([json!({
+        FastApiError::request_validation([json!({
             "type": "int_parsing",
             "loc": ["path", "project_id"],
             "msg": "Input should be a valid integer, unable to parse string as an integer",
@@ -86,19 +93,19 @@ async fn project_chat_agents(
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
 
-    // `if include_archived: require_cloud_project_role(..., Maintainer)`.
-    if include_archived {
-        let access = require_cloud_project_role(state, number, current_user.id).await?;
-        if !repository::has_permission(&access.role, "Maintainer") {
-            return Err(FastApiError::forbidden("Insufficient permission"));
-        }
+    // `if include_archived and not has_permission(access.role, Maintainer)`:
+    // the source reuses the single resolved access instead of re-reading it.
+    if include_archived && !repository::has_permission(&access.role, "Maintainer") {
+        return Err(FastApiError::forbidden("Insufficient permission"));
     }
 
-    // `project_chat_service.list_agents`: chat-agent rows for the project,
-    // filtered by visibility against the caller.
+    // `project_chat_service.list_agents_for_access`: chat-agent rows for the
+    // project, filtered by `cloud_project_id == access.project.id` and by
+    // visibility against the caller. The resolved access is threaded into every
+    // projection, so no second role read runs.
     let repository = repository::BoardSnapshotRepository::new(&state.mysql);
     let agents = repository
-        .list_agents(project_id, include_archived)
+        .list_agents(&access.project.id, include_archived)
         .await
         .map_err(internal_error)?;
     let mut visible_agents: Vec<agents::AgentView> = Vec::new();
@@ -107,7 +114,14 @@ async fn project_chat_agents(
         .filter(|agent| agents::agent_visible_to_user(agent, current_user.id))
     {
         visible_agents.push(
-            agents::agent_to_view(state, agent, current_user.id, &current_user.user_name).await?,
+            agents::agent_to_view(
+                state,
+                agent,
+                current_user.id,
+                &current_user.user_name,
+                &access,
+            )
+            .await?,
         );
     }
 
@@ -136,4 +150,18 @@ async fn require_cloud_project_role(
         .await
         .map_err(internal_error)?;
     Ok(access)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn accepts_python_boolean_forms_for_include_archived() {
+        for (text, expected) in [("1", true), ("0", false), ("Yes", true), ("OFF", false)] {
+            assert_eq!(
+                crate::query_bool("include_archived", text).unwrap(),
+                expected
+            );
+        }
+        assert!(crate::query_bool("include_archived", "unknown").is_err());
+    }
 }

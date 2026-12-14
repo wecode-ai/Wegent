@@ -11,6 +11,8 @@ from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
 from tests.api.test_workspace_shared_agents import _native_team
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.mark.parametrize("existing_share", [False, True])
 def test_project_agent_creation_from_bot_and_team_apis(
