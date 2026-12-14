@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, toNamespacedPath } from 'node:path'
+import { dirname, join, toNamespacedPath } from 'node:path'
 import { afterEach, expect, test, vi } from 'vitest'
+import { macosInstallationStage } from './macos-installation-paths.js'
 import * as physicalRelease from './physical-release-files.js'
 import { atomicReleaseWrite, ReleaseStore, type DesktopRelease } from './release-store.js'
 
@@ -236,4 +237,74 @@ test('cleanup continues removing remaining obsolete slots and snapshots when one
   await expect(store.read('removable-old')).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(store.read('unused')).rejects.toMatchObject({ code: 'ENOENT' })
   await expect(readFile(join(snapshot, 'keep'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('cleanup retains an obsolete slot when its macOS installation stage fails to delete', async () => {
+  const { root, store, current, release } = await fixture()
+  const installed = join(root, 'Applications', 'WeWork.app')
+  const executable = join(installed, 'Contents', 'MacOS', 'WeWork')
+  await mkdir(dirname(executable), { recursive: true })
+  await writeFile(executable, '')
+  await store.save({ ...current, executable })
+  await atomicReleaseWrite(join(store.root, 'macos-application'), installed)
+  await store.save(release('staged-old'))
+  const stageDir = dirname(macosInstallationStage(executable, 'staged-old'))
+  await mkdir(stageDir, { recursive: true })
+  await atomicReleaseWrite(
+    join(stageDir, 'release-owner.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      storeRoot: await realpath(store.root),
+      releaseId: 'staged-old',
+    })
+  )
+  const originalRemove = physicalRelease.removePhysicalRelease
+  vi.spyOn(physicalRelease, 'removePhysicalRelease').mockImplementation(async (path, options) => {
+    if (path === stageDir)
+      throw new Error(`Physical release remove failed for ${path}: EACCES: permission denied`)
+    return originalRemove(path, options)
+  })
+
+  const result = await store.prune()
+
+  expect(result).toEqual({
+    status: 'partial',
+    failures: [
+      {
+        kind: 'release',
+        path: stageDir,
+        reason: `Physical release remove failed for ${stageDir}: EACCES: permission denied`,
+      },
+    ],
+  })
+  // Retaining staged-old keeps it discoverable for future prunes and prevents
+  // pruneAbandonedStages from treating stageDir as an orphaned stage.
+  expect((await store.read('staged-old')).id).toBe('staged-old')
+  expect(await readFile(join(stageDir, 'release-owner.json'), 'utf8')).toContain('staged-old')
+  await expect(store.read('unused')).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+test('cleanup stops once its total time budget is exhausted', async () => {
+  const { store, release } = await fixture()
+  await store.save(release('slow-1'))
+  await store.save(release('slow-2'))
+  let clock = 1_000
+  const calls: Array<{ path: string; timeoutMs?: number }> = []
+  vi.spyOn(physicalRelease, 'removePhysicalRelease').mockImplementation(async (path, options) => {
+    calls.push({ path, timeoutMs: options?.timeoutMs })
+    clock += 600
+    throw new Error(`Physical release remove failed for ${path}: EBUSY`)
+  })
+
+  const result = await store.prune({ budgetMs: 500, now: () => clock })
+
+  expect(calls).toHaveLength(1)
+  expect(calls[0]?.timeoutMs).toBe(500)
+  expect(result).toMatchObject({
+    status: 'partial',
+    failures: [
+      { kind: 'release', path: calls[0]!.path, reason: expect.stringContaining('EBUSY') },
+      { kind: 'release', reason: expect.stringContaining('time budget (500ms) exhausted') },
+    ],
+  })
 })

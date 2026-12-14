@@ -96,13 +96,16 @@ test('reports concise operation diagnostics without embedding the inline eval sc
 
   const error = await extractPhysicalRelease(archive, destination).catch(failure => failure)
   expect(error).toBeInstanceOf(Error)
-  expect(error.message).toContain(
-    `Physical release extract failed for ${archive} -> ${destination}:`
-  )
+  const prefix = `Physical release extract failed for ${archive} -> ${destination}: `
+  expect(error.message.startsWith(prefix)).toBe(true)
+  const detail = error.message.slice(prefix.length)
+  const causeStderr = typeof error.cause?.stderr === 'string' ? error.cause.stderr.trim() : ''
+  expect(causeStderr.length).toBeGreaterThan(0)
+  expect(detail).toBe(causeStderr)
   expect(error.message).not.toContain('--eval')
   expect(error.message).not.toContain('copyWindowsTree')
   expect(error.message).not.toContain('process.noAsar')
-  expect(error.message.slice(0, 500)).toMatch(/error|warn|escaped|invalid|path|tar/i)
+  expect(error.message.slice(0, 500)).toContain(causeStderr.split(/\r?\n/, 1)[0]!.slice(0, 120))
 })
 
 interface VirtualLinkSpec {

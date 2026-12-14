@@ -432,7 +432,7 @@ export class AppUpdateService {
       })
     } catch (error) {
       try {
-        await removePhysicalRelease(slot)
+        await removePhysicalRelease(slot, { timeoutMs: 15_000 })
       } catch (cleanupError) {
         this.log({
           event: 'release-slot-cleanup-failed',

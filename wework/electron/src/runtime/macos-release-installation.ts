@@ -254,8 +254,16 @@ async function pruneAbandonedStages(store: ReleaseStore, executable: string): Pr
       entry.name !== `${prefix}${owner.releaseId}`
     )
       continue
-    if (!(await optionalText(join(store.slot(owner.releaseId), 'release.json'))))
-      await removePhysicalRelease(directory)
+    if (!(await optionalText(join(store.slot(owner.releaseId), 'release.json')))) {
+      try {
+        await removePhysicalRelease(directory, { timeoutMs: 15_000 })
+      } catch (error) {
+        console.warn('[release] Failed to prune abandoned macOS installation stage', {
+          directory,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
   }
 }
 
