@@ -4409,6 +4409,8 @@ describe('TemporaryChatPanel', () => {
       updates: { toolOutputDelta: 'late' },
     })
     expect(progress()).toHaveTextContent(/正在读取内容|Reading/)
+    emit({ ...reasoning, reasoningChunk: ' Considering the file.' }, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
     act(() => vi.advanceTimersByTime(5000))
     const update = {
       type: 'block_updated',
@@ -4417,6 +4419,7 @@ describe('TemporaryChatPanel', () => {
       updates: { toolOutputDelta: 'new' },
     } as const
     emit(update, true)
+    expect(progress()).toHaveTextContent(/正在读取内容|Reading/)
     act(() => vi.advanceTimersByTime(5999))
     expect(progress()).toBeInTheDocument()
     act(() => vi.advanceTimersByTime(1))
@@ -4439,6 +4442,30 @@ describe('TemporaryChatPanel', () => {
     expect(progress()).toBeNull()
     emit(update, true)
     expect(progress()).toBeInTheDocument()
+    const question = {
+      kind: 'request_user_input',
+      requestId: 'confirm',
+      questions: [{ id: 'go', question: 'Continue?', options: [{ label: 'Yes' }] }],
+    }
+    emit({
+      type: 'block_created',
+      subtaskId,
+      block: { ...tool, id: 'ask', toolName: 'request_user_input', renderPayload: question },
+    })
+    emit(reasoning, true)
+    expect(progress()).toBeNull()
+    emit({
+      type: 'block_updated',
+      subtaskId,
+      blockId: 'ask',
+      updates: {
+        status: 'done',
+        renderPayload: { ...question, response: { answers: { go: { answers: ['Yes'] } } } },
+      },
+    })
+    expect(progress()).toBeNull()
+    emit(reasoning, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
     const answer = { type: 'assistant_chunk', subtaskId, itemId: 'result' } as const
     emit({ ...answer, content: 'Here' }, true)
     expect(progress()).toBeNull()

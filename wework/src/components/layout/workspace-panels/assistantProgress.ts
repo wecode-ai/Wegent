@@ -1,7 +1,10 @@
 import type { RuntimePaneMessageAction } from '@/features/workbench/runtimePaneMessages'
-import type { ProcessingBlock, RuntimeConversationTurn } from '@/types/workbench'
+import type { ProcessingBlock, RuntimeConversationTurn, ToolBlock } from '@/types/workbench'
 import { assistantTextRepresentationContent } from '@wegent/chat-core/runtime-conversation-turns'
-import { isRequestUserInputBlock } from '@wegent/chat-core/runtime-user-input'
+import {
+  isPendingRequestUserInputBlock,
+  isRequestUserInputBlock,
+} from '@wegent/chat-core/runtime-user-input'
 import type { AssistantActivity } from '@wegent/collaboration/conversation'
 import { getToolActivityKind } from '@wegent/collaboration/conversation/blocks/toolBlockActivity'
 import {
@@ -52,10 +55,10 @@ function liveActivity(
   current: ProgressSnapshot | null,
   action: RuntimePaneMessageAction | undefined,
   coalesced: boolean
-): AssistantActivity | 'retain' | null {
+): AssistantActivity | ProcessingBlock | 'retain' | null {
   if (turn.status !== 'streaming' && turn.status !== 'pending') return null
   const tail = turn.items.at(-1)
-  if (tail?.type === 'block' && isRequestUserInputBlock(tail.block)) return null
+  if (tail?.type === 'block' && isPendingRequestUserInputBlock(tail.block)) return null
   const before = previous?.items.at(-1)
   const sameTurn = previous?.id === turn.id
   const live = coalesced || (action && 'subtaskId' in action && action.subtaskId === turn.id)
@@ -90,20 +93,12 @@ function liveActivity(
   )
     return retained
   if (tail.type !== 'block') return 'thinking'
-  const block = tail.block
-  // Output deltas refresh the deadline without reclassifying the same command.
-  if (
-    current &&
-    retained &&
-    before?.type === 'block' &&
-    before.block.type === 'tool' &&
-    block.type === 'tool' &&
-    block.toolName === before.block.toolName &&
-    block.toolInput === before.block.toolInput &&
-    block.status === before.block.status
-  )
-    return current.activity
-  return blockActivity(block)
+  // Recording an answer does not itself signal new model activity.
+  return isRequestUserInputBlock(tail.block) ? null : tail.block
+}
+
+type ToolActivity = Pick<ToolBlock, 'id' | 'toolName' | 'toolInput' | 'status'> & {
+  activity: AssistantActivity
 }
 
 export type AssistantProgress = ReturnType<typeof createAssistantProgress>
@@ -111,9 +106,26 @@ export type AssistantProgress = ReturnType<typeof createAssistantProgress>
 /** One conversation owns one timer. Renewals move the deadline without waking the transcript. */
 export function createAssistantProgress() {
   let current: ProgressSnapshot | null = null
+  let tool: ToolActivity | undefined
   let deadline: number | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   const listeners = new Set<() => void>()
+
+  // Reasoning can change the displayed icon between output deltas from the same tool.
+  function classify(block: ProcessingBlock): AssistantActivity {
+    if (block.type !== 'tool') return blockActivity(block)
+    const { id, toolName, toolInput, status } = block
+    if (
+      tool?.id === id &&
+      tool.toolName === toolName &&
+      tool.toolInput === toolInput &&
+      tool.status === status
+    )
+      return tool.activity
+    const activity = blockActivity(block)
+    tool = { id, toolName, toolInput, status, activity }
+    return activity
+  }
 
   function publish(next: ProgressSnapshot | null) {
     if (current === next) return
@@ -125,6 +137,7 @@ export function createAssistantProgress() {
     timer = undefined
   }
   function clear() {
+    tool = undefined
     deadline = undefined
     cancelTimer()
     publish(null)
@@ -154,9 +167,10 @@ export function createAssistantProgress() {
       coalesced: boolean
     ) {
       if (!turn?.id || document.hidden) return clear()
-      const activity = liveActivity(previous, turn, current, action, coalesced)
-      if (activity === null) return clear()
-      if (activity === 'retain') return
+      const signal = liveActivity(previous, turn, current, action, coalesced)
+      if (signal === null) return clear()
+      if (signal === 'retain') return
+      const activity = typeof signal === 'string' ? signal : classify(signal)
       deadline = Date.now() + PROGRESS_LIFETIME_MS
       if (current?.turnId !== turn.id || current.activity !== activity)
         publish({ turnId: turn.id, activity })
