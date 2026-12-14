@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
+import { bindProjectStandInApi, type StandInExecutorApi } from '@/api/standIn'
 import { EMPTY_RUNTIME_TASK_REMINDERS } from '@/features/workbench/runtimeTaskReminders'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { createStandInAssignmentDelivery } from './standInAssignmentDelivery'
@@ -79,6 +80,30 @@ test('delivery resumes after a transient Executor identity failure between batch
   } finally {
     delivery.release()
     for (const request of requests) request.resolve()
+    vi.useRealTimers()
+  }
+})
+
+test('a project save during delivery only reconsiders that cloud project', async () => {
+  const { delivery, input, notifyAssignment, requests } = setupAssignmentBacklog(2)
+  input.inbox.items[1].payload.projectId = '13'
+  const settings = { executionDeviceId: 'local' } as Parameters<StandInExecutorApi['save']>[3]
+  const api = { save: async () => settings } as unknown as StandInExecutorApi
+  const bind = (store: 'local' | 'cloud') =>
+    bindProjectStandInApi(api, 7, store, async () => ({ deviceId: 'local' }))
+  vi.useFakeTimers()
+  try {
+    delivery.observe(input)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(notifyAssignment).toHaveBeenCalledTimes(2)
+    await bind('local').save('13', settings)
+    await bind('cloud').save('12', settings)
+    notifyAssignment.mockResolvedValue(undefined)
+    for (const request of requests) request.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(notifyAssignment.mock.calls.map(([project]) => project)).toEqual(['12', '13', '12'])
+  } finally {
+    delivery.release()
     vi.useRealTimers()
   }
 })
