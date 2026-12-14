@@ -208,13 +208,21 @@ test('the shared build imports the mobile scenario and executes production paylo
     const selectedModel = builders.findModelForSelection(catalog.map(entry => entry.model), selection)
     assert.deepEqual(builders.reasoningEfforts(selectedModel), ['low', 'medium', 'ultra'])
     assert.equal(builders.resolvedReasoningEffort(selectedModel, undefined), 'medium')
-    const transcript = builders.projectMobileRuntimeTranscript({
+    const response = {
       taskId: 'mobile-fixture-task', workspacePath: '/workspace/mobile-fixture', runtime: 'codex', messages: [], runtimeTurns: [],
       turns: [{ id: 'turn', status: 'inProgress', items: [
         { id: 'input', type: 'user_message', message: { id: 'provider-input', clientUserMessageId: 'client-input', role: 'user', content: 'Question' } },
         { id: 'reply', type: 'assistant_text', content: 'Reply' }
       ] }]
+    }
+    const transcript = builders.projectMobileRuntimeTranscript(response)
+    const { loadSnapshotProjector } = await import(new URL('./cloud-execution-snapshot.mjs', pathToFileURL(process.argv[2])))
+    const project = await loadSnapshotProjector()
+    const snapshot = project(conversation.address, {
+      ...response, turns: [{ ...response.turns[0], status: 'done' }]
     })
+    assert.equal(snapshot.turns[0].status, 'done')
+    assert.ok(snapshot.turns[0].userMessageIds.includes('client-input'))
     const partial = builders.chatReducer([], { type: 'replace', messages: transcript.messages.filter(message => message.role === 'assistant') })
     const merged = builders.chatReducer(partial, { type: 'merge-latest', messages: transcript.messages })
     assert.deepEqual(merged.map(message => message.content), ['Question', 'Reply'])

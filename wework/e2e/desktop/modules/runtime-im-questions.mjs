@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { mkdir } from 'node:fs/promises'
 import { delimiter, join } from 'node:path'
-import { commandOutputAsync, DEFAULT_MODEL_ID, fetchJson, repoDir } from './shared.mjs'
+import { createInterface } from 'node:readline'
+import { stopProcessGroup } from '../process-lifecycle.mjs'
+import { DEFAULT_MODEL_ID, fetchJson, repoDir } from './shared.mjs'
+import { withTimeout } from './wait.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { interpretedImReplyEvents } from './runtime-im-question-understanding.mjs'
-import { modelToolResults } from './model-tool-result.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
   waitForBackendRuntimeTerminal,
@@ -22,9 +25,93 @@ import {
   responseCreated,
   selectedToolCall,
   selectTool,
+  toolOutputText,
 } from './response-protocol.mjs'
 
 const PREFIX = 'WEWORK_IM_QUESTION_'
+
+// The six IM cases share one Backend interpreter. Requests remain sequential.
+function startQuestionFixture(backendEnv, userId, timeoutMs) {
+  const child = spawn(
+    'uv',
+    ['run', '--no-sync', 'python', 'tests/e2e/runtime_question_reply_fixture.py'],
+    {
+      cwd: join(repoDir, 'backend'),
+      env: { ...backendEnv, PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter) },
+      detached: process.platform !== 'win32',
+      stdio: ['pipe', 'pipe', 'inherit'],
+    }
+  )
+  const lines = createInterface({ input: child.stdout })
+  let sequence = 0
+  let pending
+  let failure
+  let closing = false
+  const fail = error => {
+    failure ??= error
+    pending?.reject(error)
+  }
+  child.once('error', fail)
+  child.stdin.on('error', fail)
+  lines.on('error', fail)
+  const closed = new Promise(resolve =>
+    child.once('close', (code, signal) => {
+      if (!closing || code !== 0) fail(new Error(`IM question fixture exited (${signal ?? code})`))
+      resolve()
+    })
+  )
+  lines.on('line', line => {
+    if (pending && line.startsWith(pending.prefix))
+      pending.resolve(line.slice(pending.prefix.length))
+  })
+  return {
+    async request(payload) {
+      if (failure) throw failure
+      assert.ok(!closing && !pending, 'Overlapping IM fixture requests')
+      const label = `IM question fixture ${payload.operation}`
+      pending = { ...Promise.withResolvers(), prefix: `im-reply:${++sequence}:` }
+      let response
+      try {
+        child.stdin.write(JSON.stringify({ ...payload, userId, sequence }) + '\n')
+        response = await withTimeout(pending.promise, timeoutMs, `${label} timed out`)
+      } catch (error) {
+        failure ??= error
+        throw error
+      } finally {
+        pending = undefined
+      }
+      const result = JSON.parse(response)
+      if (result.error) throw new Error(`${label} failed: ${result.error}`)
+      return result
+    },
+    async close() {
+      closing = true
+      child.stdin.end()
+      try {
+        if (!failure) await withTimeout(closed, 10_000, 'IM question fixture did not exit')
+        if (failure) throw failure
+      } finally {
+        lines.close()
+        if (child.pid && child.exitCode === null && child.signalCode === null)
+          await stopProcessGroup(child)
+      }
+    },
+  }
+}
+
+async function cleanupQuestionFixture(fixture, backendEnv, userId, timeoutMs) {
+  try {
+    await fixture.close()
+  } finally {
+    // Restore the snapshot independently even if a message crashed or stalled the worker.
+    const cleanup = startQuestionFixture(backendEnv, userId, timeoutMs)
+    try {
+      await cleanup.request({ operation: 'cleanup' })
+    } finally {
+      await cleanup.close()
+    }
+  }
+}
 
 // Protocol integration: only the model and external DingTalk API are simulated.
 export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResponseTimeoutMs }) {
@@ -32,7 +119,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
   let cloud
   let api
   let userId
-  let seeded = false
+  let fixture
   let standInSnapshot
   let nativeControl
   let standInTaskId
@@ -41,21 +128,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
   let heldQuestionText = null
   const delivered = []
   const requested = new Set()
-  const fixture = async payload => {
-    const output = await commandOutputAsync(
-      'uv',
-      ['run', '--no-sync', 'python', 'tests/e2e/runtime_question_reply_fixture.py'],
-      {
-        cwd: join(repoDir, 'backend'),
-        env: {
-          ...cloud.backendEnv,
-          PYTHONPATH: [repoDir, join(repoDir, 'backend')].join(delimiter),
-          WEWORK_IM_QUESTION_FIXTURE: JSON.stringify({ userId, ...payload }),
-        },
-      }
-    )
-    return JSON.parse(output.trim().split('\n').at(-1))
-  }
+  const pendingWaits = new Map()
   return {
     async handleHttp(request, response, url) {
       if (
@@ -66,7 +139,8 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         return false
       const body = await readRequestBody(request)
       if (handleEmptyReplyPrediction(body, response)) return true
-      if (JSON.stringify(body.input).includes(`${PREFIX}delivery-probe`)) {
+      const input = JSON.stringify(body.input)
+      if (input.includes(`${PREFIX}delivery-probe`)) {
         const id = `${PREFIX}delivery-probe`
         response.writeHead(200, { 'content-type': 'text/event-stream' })
         response.end(
@@ -78,22 +152,39 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         )
         return true
       }
-      const respond = (id, events) => {
+      const interpreted = interpretedImReplyEvents(body)
+      if (interpreted) {
+        const id = `${PREFIX}stand_in_reply`
         response.writeHead(200, { 'content-type': 'text/event-stream' })
-        response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
+        response.end(createSse([responseCreated(id), ...interpreted, responseCompleted(id)]))
         return true
       }
-      const interpreted = interpretedImReplyEvents(body)
-      if (interpreted) return respond(`${PREFIX}stand_in_reply`, interpreted)
+      const requestText = JSON.stringify(body)
       const mode = ['inferred-sync', 'inferred-async', 'busy-async', 'sync', 'async', 'im'].find(
-        value => JSON.stringify(body).includes(`${PREFIX}${value}`)
+        value => requestText.includes(`${PREFIX}${value}`)
       )
       if (!mode) return false
       const callId = `${PREFIX}${mode}_call`
-      const result = modelToolResults(body)(callId)
-      if (result.events) return respond(callId, result.events)
-      const answered = JSON.stringify(body.input).includes(`${PREFIX}${mode}_answer`)
-      if (mode === 'busy-async' && !answered && result.complete) {
+      const answered = input.includes(`${PREFIX}${mode}_answer`)
+      const result = toolOutputText(body, pendingWaits.get(mode) ?? callId)
+      // The IM answer can be persisted while Code Mode still reports a running cell.
+      // Drain that same call before deciding whether the original task was answered.
+      const cellId = result?.match(/^Script running with cell ID (\S+)/)?.[1]
+      if (!answered && cellId) {
+        const waitId = `wait-${randomUUID()}`
+        const wait = selectTool(body, 'wait', { cell_id: cellId, yield_time_ms: 1000 })
+        pendingWaits.set(mode, waitId)
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(
+          createSse([
+            responseCreated(waitId),
+            ...selectedToolCall(waitId, wait),
+            responseCompleted(waitId),
+          ])
+        )
+        return true
+      }
+      if (mode === 'busy-async' && !answered && result !== null) {
         assert.equal(
           finishBusyResponse,
           undefined,
@@ -111,7 +202,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       }
       const output = answered
         ? [assistantMessage(`${PREFIX}${mode}_complete`)]
-        : result.complete
+        : result !== null
           ? [assistantMessage('等待用户回答。')]
           : selectedToolCall(
               callId,
@@ -137,11 +228,13 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
                   : { questions: [{ title: `${PREFIX}${mode}_question`, options: ['确认'] }] }
               )
             )
-      if (!answered && !result.complete) {
+      if (!answered && result === null) {
         assert.equal(requested.has(mode), false, 'The model asked the same question twice')
         requested.add(mode)
       }
-      return respond(callId, output)
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(createSse([responseCreated(callId), ...output, responseCompleted(callId)]))
+      return true
     },
     async verify(environment, control) {
       cloud = environment
@@ -244,8 +337,8 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       })
       await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
       try {
-        seeded = true
-        const session = await fixture({
+        fixture = startQuestionFixture(cloud.backendEnv, userId, modelResponseTimeoutMs)
+        const session = await fixture.request({
           operation: 'seed',
           apiBase: `http://127.0.0.1:${api.address().port}`,
         })
@@ -314,7 +407,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         ]) {
           const synchronous = mode === 'sync' || mode === 'inferred-sync'
 
-          if (mode === 'im') await fixture({ operation: 'disable' })
+          if (mode === 'im') await fixture.request({ operation: 'disable' })
           const taskId = await createTask(mode, {
             ...(synchronous ? { modelOptions: { collaboration_mode: 'plan' } } : {}),
             ...(mode === 'im'
@@ -354,7 +447,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
           else if (!synchronous)
             await waitForCompletedRuntimeTaskThread(control, taskId, modelResponseTimeoutMs)
           if (mode.startsWith('inferred-')) {
-            await fixture({
+            await fixture.request({
               operation: 'send',
               messageId: `${mode}-chat`,
               message: `${PREFIX}chat_${mode}`,
@@ -383,7 +476,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
               false,
               'Unrelated chat must leave the original question unanswered'
             )
-            await fixture({
+            await fixture.request({
               operation: 'send',
               messageId: `${mode}-answer`,
               message: `${PREFIX}interpret_${mode}`,
@@ -402,7 +495,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
               modelResponseTimeoutMs
             )
           } else {
-            const sent = await fixture({
+            const sent = await fixture.request({
               operation: 'send',
               messageId: `${mode}-answer`,
               message: `${PREFIX}${mode}_answer`,
@@ -428,7 +521,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
             `The ${mode} IM answer did not continue its original task`,
             modelResponseTimeoutMs
           )
-          const duplicate = await fixture({
+          const duplicate = await fixture.request({
             operation: 'send',
             messageId: `${mode}-duplicate`,
             replyTo: message.id,
@@ -452,9 +545,10 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       finishBusyResponse?.()
       active = false
       try {
-        if (seeded) {
-          seeded = false
-          await fixture({ operation: 'cleanup' })
+        if (fixture) {
+          const current = fixture
+          fixture = undefined
+          await cleanupQuestionFixture(current, cloud.backendEnv, userId, modelResponseTimeoutMs)
         }
       } finally {
         try {

@@ -433,12 +433,17 @@ export function notifyRuntimeConversation(
 
 const terminalTranscriptStatuses = new Set(['done', 'completed', 'failed', 'cancelled'])
 
-export function cacheRuntimeConversationTurns(key: string, turns: RuntimeConversationTurn[]): void {
+export function cacheRuntimeConversationTurns(
+  key: string,
+  turns: RuntimeConversationTurn[],
+  changedTurns: RuntimeConversationTurn[] = turns
+): void {
   if (archivedConversationKeys.has(key)) return
   if (turns.length === 0) transcriptAuthorityByConversation.delete(key)
   const authority = transcriptAuthorityByConversation.get(key)
   if (authority?.turns.size) {
-    for (const { id, status } of turns) {
+    // A history prepend only changes the incoming page and its split boundary.
+    for (const { id, status } of changedTurns) {
       if (id && !terminalTranscriptStatuses.has(status)) authority.turns.delete(id)
     }
   }
