@@ -274,7 +274,7 @@ pub async fn handle(
 
             // `resolve_chat_task_device_id` (`chat_namespace.py:1105`): the
             // persisted Task carries the validated runtime route, not the raw
-            // client payload. Both Device-kind reads run on this transaction,
+            // client payload. Device resolution runs on this transaction,
             // before `create_chat_task`'s savepoint, like the Source session.
             let existing_task = payload.task_id.is_some().then_some(&scope.task_json);
             let mut device_query = &mut *sql;
