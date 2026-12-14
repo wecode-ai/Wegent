@@ -423,7 +423,7 @@ export function CollaborationPlatformNavigation({
       <ProjectNavigationRow
         key={key}
         project={project}
-        workbench={workbench}
+        showBoardIcon={workbench && pinned}
         host={navigationHost}
         messages={messages}
         onArchiveProject={onArchiveProject}
@@ -626,7 +626,7 @@ export function CollaborationPlatformNavigation({
 
 function ProjectNavigationRow({
   project,
-  workbench,
+  showBoardIcon,
   host,
   messages,
   onArchiveProject,
@@ -635,7 +635,7 @@ function ProjectNavigationRow({
   onFocusRestored,
 }: {
   project: CollaborationProject
-  workbench: boolean
+  showBoardIcon: boolean
   host: CollaborationPlatformHostAdapter
   messages: PlatformMessages
   onArchiveProject(project: CollaborationProject): void
@@ -674,7 +674,7 @@ function ProjectNavigationRow({
         }
       >
         {host.renderProjectSidebarBadge?.(project) ??
-          (workbench && <PanelsTopLeft aria-hidden="true" />)}
+          (showBoardIcon && <PanelsTopLeft aria-hidden="true" />)}
         <span>{project.name}</span>
       </ControlButton>
       {project.project_store === 'local' ? (

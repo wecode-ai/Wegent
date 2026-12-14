@@ -6,7 +6,7 @@
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import String, and_, cast, literal, or_, select
+from sqlalchemy import and_, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.delivery import CloudProject, ProjectChatAgent
@@ -20,7 +20,7 @@ from app.schemas.workspace import (
     CollaborationGroupStage,
     CollaborationGroupUpdate,
 )
-from app.services.cloud_project_visibility import readable_workspace_ids
+from app.services.cloud_project_visibility import readable_workspace_grant_ids
 from app.services.collaboration_permissions import (
     RESOURCE_USE_ROLES,
     collaboration_permission_service,
@@ -67,10 +67,9 @@ class WorkspaceCollaborationGroupService:
         """Read directory entries or a single roster under the same current grants."""
         workspace_id = None
         if project_id is None:
-            readable = readable_workspace_ids(user_id).subquery()
             scope = and_(
                 ResourceMember.entity_type == "workspace",
-                ResourceMember.entity_id.in_(select(cast(readable.c.id, String))),
+                ResourceMember.entity_id.in_(readable_workspace_grant_ids(db, user_id)),
             )
         else:
             permissions = collaboration_permission_service

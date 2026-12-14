@@ -5,14 +5,14 @@
 
 from collections import defaultdict
 
-from sqlalchemy import Integer, String, case, cast, literal, select, tuple_
+from sqlalchemy import Integer, case, cast, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.models.user import User
-from app.services.cloud_project_visibility import readable_workspace_ids
+from app.services.cloud_project_visibility import readable_workspace_grant_ids
 from app.services.collaboration_permissions import (
     RESOURCE_USE_ROLES,
     collaboration_permission_service,
@@ -71,12 +71,11 @@ def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool]]:
 
 def _grants(db: Session, user_id: int) -> dict[int, list[str]]:
     """Only a workspace grant confers discovery; project access alone does not."""
-    readable = readable_workspace_ids(user_id).subquery()
     rows = db.execute(
         select(ResourceMember.resource_id, ResourceMember.entity_id).where(
             ResourceMember.resource_type == ResourceType.TEAM.value,
             ResourceMember.entity_type == "workspace",
-            ResourceMember.entity_id.in_(select(cast(readable.c.id, String))),
+            ResourceMember.entity_id.in_(readable_workspace_grant_ids(db, user_id)),
             ResourceMember.status == MemberStatus.APPROVED.value,
             ResourceMember.role.in_(RESOURCE_USE_ROLES),
         )

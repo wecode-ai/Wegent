@@ -91,6 +91,17 @@ def readable_workspace_ids(user_id: int) -> Select:
     return select(readable.c.id)
 
 
+def readable_workspace_grant_ids(db: Session, user_id: int) -> Select:
+    """Match the textual grant key without applying a function to its index."""
+    workspaces = readable_workspace_ids(user_id).subquery()
+    key = cast(workspaces.c.id, String)
+    if db.get_bind().dialect.name in {"mysql", "mariadb"}:
+        # CAST AS CHAR inherits the connection collation, which can differ from
+        # resource_members on databases upgraded to MySQL 8.
+        key = key.collate(ResourceMember.__table__.dialect_options["mysql"]["collate"])
+    return select(key)
+
+
 def workspace_project_ids(workspace_id: int) -> Select:
     return select(CloudProject.id).where(CloudProject.workspace_id == workspace_id)
 
