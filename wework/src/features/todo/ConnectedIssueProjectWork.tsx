@@ -4,6 +4,7 @@ import { useWorkbenchPaneEnvironment } from '@/components/layout/useWorkbenchPan
 import { useWorkbenchProjectWorkControls } from '@/components/layout/useWorkbenchProjectWorkControls'
 import { requestProjectCreateMode } from '@/components/layout/workbenchShellEvents'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
+import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import type { ProjectExecutionMode, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
 
@@ -135,9 +136,16 @@ export function ConnectedIssueProjectWork({
     [projectWork, showProjectSelector]
   )
 
+  const standaloneDeviceId = useMemo(
+    () =>
+      project ? null : getPreferredStandaloneDeviceId(state.devices, state.standaloneDeviceId),
+    [project, state.devices, state.standaloneDeviceId]
+  )
   if (!project) {
-    const deviceId = projectWork.currentStandaloneDeviceId
-    return children(connectedProjectWork, deviceId ? { deviceId } : undefined)
+    return children(
+      connectedProjectWork,
+      standaloneDeviceId ? { deviceId: standaloneDeviceId } : undefined
+    )
   }
   return children(
     connectedProjectWork,
