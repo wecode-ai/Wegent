@@ -148,6 +148,7 @@ mod claude_turns;
 #[path = "handler/providers/codex/codex_accounts.rs"]
 mod codex_accounts;
 pub(crate) use codex_accounts::read_codex_auth_status;
+mod assistant_message_inbox;
 #[path = "handler/providers/codex/codex_config.rs"]
 mod codex_config;
 mod collection;
@@ -206,6 +207,7 @@ mod stand_in;
 mod stand_in_agent;
 mod stand_in_arrangements;
 mod stand_in_assignment_intake;
+mod stand_in_assistant_messages;
 mod stand_in_calendar;
 mod stand_in_connection_guidance;
 mod stand_in_context;
@@ -256,6 +258,7 @@ mod submitted_model;
 mod supervisor;
 use concurrency::{ReservationOwner, RuntimeSettings, RuntimeTaskKind, RuntimeTurnScheduler};
 
+mod assistant_history_pagination;
 mod generated_issue_title;
 mod system;
 mod tasks;

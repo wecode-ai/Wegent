@@ -386,6 +386,12 @@ impl Drop for WorktreeLifecycleGuard {
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) async fn lock_assistant_delivery(&self, key: String) -> TaskSendGuard {
+        self.task_send_gate_for_canonical_id(&key)
+            .lock_owned()
+            .await
+    }
+
     pub(super) async fn lock_worktree_lifecycle_paths(
         &self,
         paths: &[String],

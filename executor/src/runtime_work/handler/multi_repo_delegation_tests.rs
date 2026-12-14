@@ -987,6 +987,13 @@ fn stand_in_workspace_summary_filters_non_git_roots_and_allows_secondary_when_pr
     let _home = ScalarEnv::set("WEGENT_EXECUTOR_HOME", runtime_home.to_str().unwrap());
 
     let index = CodexGlobalProjectIndex::load();
+    let project = index
+        .project_for_key(project_key)
+        .expect("persisted project must be indexed");
+    assert_eq!(
+        project.roots,
+        [&missing_primary, &repo_b, &docs_dir].map(|root| root.display().to_string())
+    );
     let git_role = json!({
         "id": "dev",
         "workspace": {"projectKey": project_key, "executionMode": "git_worktree"}
