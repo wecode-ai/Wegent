@@ -20,11 +20,15 @@ enum HistoryChange {
 impl LocalTaskStore {
     /// Maintenance never initializes a database or waits for a foreground writer.
     pub fn maintain_stand_in_history(path: &Path) -> Result<usize, TaskRuntimeError> {
+        Self::maintain_with_budget(path, CLEANUP_BUDGET)
+    }
+
+    fn maintain_with_budget(path: &Path, budget: Duration) -> Result<usize, TaskRuntimeError> {
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         connection.busy_timeout(Duration::ZERO)?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
-        Self::prune_stand_in_history(&connection, Utc::now(), CLEANUP_BUDGET)
+        Self::prune_stand_in_history(&connection, Utc::now(), budget)
     }
 
     fn prune_stand_in_history(

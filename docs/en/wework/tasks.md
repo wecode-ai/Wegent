@@ -121,6 +121,8 @@ The interface height follows its content, and saved interaction state is restore
 
 <a id="connection-event-waits"></a>
 
+To resume this conversation later, ask “Check this task again in 5 minutes.” The built-in timer connector (`wework/timer`) starts when the subscription is armed. It accepts fractional minutes and rounds up to whole seconds. The original conversation receives one `timer.elapsed` event when the delay elapses. Delivery requires the executor to be running. If a question is pending, work resumes after you answer.
+
 Connection event subscriptions wait for 30 minutes by default. The model can set `timeout_seconds` when subscribing. On expiry the original conversation receives `connection.wait_timeout` and checks the current source state. If it still needs to wait, it can subscribe again with a fresh `subscription_key` and a new duration.
 
 Select **Wait condition** on the event status row above the composer to expand the full effective condition, including alternatives such as checks passing or failing in one subscription. The left task sidebar indicates waiting, received or monitoring error status and returns to the running indicator when execution resumes.

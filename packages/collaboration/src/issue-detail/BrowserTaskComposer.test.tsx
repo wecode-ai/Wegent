@@ -417,7 +417,7 @@ describe('browser adapter for the PC task composer', () => {
       editor.dispatchEvent(new KeyboardEvent('keyup', { key: 'f', bubbles: true }))
     })
     expect(readCatalog).toHaveBeenCalledWith({ deviceId: 'device-1', taskId: 'task-1' }, true)
-    expect(element('local-skill-option-pdf')).not.toBeNull()
+    await vi.waitFor(() => expect(element('local-skill-option-pdf')).not.toBeNull())
     await click('local-skill-option-pdf')
     expect(editor.value).toBe('[$pdf](/skills/pdf/SKILL.md) ')
     await click('send-message-button')

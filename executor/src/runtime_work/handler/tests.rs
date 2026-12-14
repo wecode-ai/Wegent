@@ -1205,6 +1205,12 @@ fn next_content_event(
 #[path = "lifecycle_tests.rs"]
 mod lifecycle_tests;
 
+#[path = "assistant_message_tests.rs"]
+mod assistant_message_tests;
+
+#[path = "assistant_message_inbox_tests.rs"]
+mod assistant_message_inbox_tests;
+
 #[path = "pre_admission_transcript_tests.rs"]
 mod pre_admission_transcript_tests;
 
@@ -4635,9 +4641,21 @@ async fn pending_inventory_does_not_spawn_codex_but_sidebar_bootstrap_still_does
     let (mut handler, root) = isolated_runtime_work_handler("pending-inventory-spawn");
     fs::create_dir_all(&root).unwrap();
     let binary = root.join("codex-launch-probe");
+    // Catalog discovery also runs the binary. Only app-server proves sidebar startup.
     fs::write(
         &binary,
-        "#!/bin/sh\nprintf launched > \"$0.launched\"\nexit 1\n",
+        format!(
+            r#"#!/bin/sh
+for arg do last="$arg"; done
+printf '%s' "$last" > "$0.launched"
+if [ "$1" = debug ]; then
+  printf '%s\n' '{}'
+  exit 0
+fi
+exit 1
+"#,
+            crate::test_env::CODEX_BUNDLED_CATALOG,
+        ),
     )
     .unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
@@ -4673,7 +4691,10 @@ async fn pending_inventory_does_not_spawn_codex_but_sidebar_bootstrap_still_does
         .unwrap()
         .unwrap();
     assert_eq!(event["payload"]["taskId"], "runtime-work-bootstrap");
-    assert!(binary.with_extension("launched").exists());
+    assert_eq!(
+        fs::read_to_string(binary.with_extension("launched")).unwrap(),
+        "app-server"
+    );
     let _ = fs::remove_dir_all(root);
 }
 

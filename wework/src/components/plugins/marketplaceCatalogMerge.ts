@@ -1,5 +1,5 @@
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
-import { applyInstalledPluginsToMarketplaceItems } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { isPersonalMarketplaceId } from '@/features/plugins/builtinPlugins'
 import { isBuiltInMarketplaceId } from '@/features/plugins/marketplaceIdentity'
 import { marketplaceItemMarketplaceId } from './pluginDistribution'
@@ -247,5 +247,8 @@ export function mergeMarketplaceCatalog(
   // Local Codex catalogs (e.g. openai-curated-remote) can lag behind the installed
   // list after plugin/install. Overlay by name@marketplace so cards flip off
   // "安装" as soon as the strip shows the plugin.
-  return applyInstalledPluginsToMarketplaceItems(Array.from(merged.values()), installedPlugins)
+  return resolveRuntimeProviderExtension('plugins').applyInstalledPluginsToMarketplaceItems(
+    Array.from(merged.values()),
+    installedPlugins
+  )
 }

@@ -36,7 +36,7 @@ The knowledge page lists active libraries you can currently access directly.
 | Shared with me | Libraries created by others and accessible through user, team, or other grants, excluding company-space libraries |
 | Company knowledge | Libraries that belong to company spaces |
 
-Filter by the library's actual personal or team space. All also supports company spaces; Company knowledge hides the space filter. Sharing with a team does not change ownership. Multiple access paths produce one row per library. Sidebar counts remain independent of local filters; filter option counts reflect the current entry, search, and type. Leaving a team does not trigger additional discovery beyond the existing list API.
+Filter libraries by level (personal, organization, or company). Company knowledge hides this filter. A personal library appears at the organization level while it has an active share and returns to the personal level when the last share is revoked. Sharing preserves ownership. Multiple access paths produce one row per library. Sidebar counts remain independent of local filters. Level counts reflect the current entry, search, and type. Leaving a team does not trigger additional discovery beyond the existing list API.
 
 On mobile, expand navigation and use the vertical list to see names, spaces, and actions. Unknown space categories are shown as unknown; unconfirmed effective permissions are hidden in the list. The permissions action confirms effective access and its sources with the server; managers can also manage members and roles. Existing library links, code libraries, and migration actions remain available.
 
@@ -85,7 +85,7 @@ See [Knowledge Base Types](./knowledge-base-types.md) for detailed comparison.
 
 ### Space and Creation Result
 
-New libraries default to personal space. Choose another space where you can create libraries under More settings. If you have filtered by a team where you can create, the dialog selects that team and explains that team permissions are inherited. If creation is unavailable there, explicitly choose personal space or another authorized space.
+New libraries default to personal space. Filtering by organization leaves the team unselected. Choose a space where you can create libraries under More settings. Filtering by company selects the company space by default. If creation is unavailable there, choose personal space or another authorized space.
 
 After the library is created, the dialog closes and the current list refreshes. If the refresh fails, select **Retry** in the list. To add collaborators, open **Permission Details** for the library.
 

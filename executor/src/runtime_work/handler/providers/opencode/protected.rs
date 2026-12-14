@@ -10,7 +10,7 @@ use crate::task_runtime::mcp_http::HostedCommandExecution;
 pub(in crate::runtime_work::handler) const CLOUD_MODEL_KEY: &str = "protectedAcpCloudModel";
 pub(in crate::runtime_work::handler) const SESSION_KEY: &str = "protectedAcpSession";
 pub(in crate::runtime_work::handler) const OPENCODE: &str = "acp-opencode";
-pub(super) const COMMAND_SERVER: &str = "wework_hosted_commands";
+use crate::agents::runtime_capabilities::acp_tools::COMMAND_SERVER;
 
 pub(super) struct ProtectedTurn {
     pub(super) revision: uuid::Uuid,

@@ -40,15 +40,23 @@ export function useStandInRoleDirectory(
     active ? subscribe : subscribeIdleResource,
     resource?.getSnapshot ?? getMissingDirectory
   )
-  const error = data?.failure ? getStandInErrorMessage(data.failure.cause) : undefined
+  const errorForDevice = useCallback(
+    (deviceId: string) => {
+      const cause = data?.failure?.cause ?? data?.failureForDevice?.(deviceId)
+      return cause === undefined ? undefined : getStandInErrorMessage(cause)
+    },
+    [data]
+  )
+  const error = rootDevice ? errorForDevice(rootDevice) : undefined
   return useMemo(
     () =>
       data && {
         scope: data.scope,
         roles: data.roles,
         error,
+        errorForDevice,
         rootUnavailable: data.rootUnavailable,
       },
-    [data, error]
+    [data, error, errorForDevice]
   )
 }

@@ -564,7 +564,7 @@ fn runtime_device_id_with_spec(
     spec: &DeviceSpec,
     device_type: DeviceType,
 ) -> String {
-    if device_type == DeviceType::App {
+    if device_type != DeviceType::Cloud {
         return record_route_id_with_type(device, device_type);
     }
     spec.device_id

@@ -63,8 +63,12 @@ async fn async_question_guidance_accepts_one_reply_before_native_history_catches
     let requests = fs::read_to_string(root.join("requests.jsonl")).unwrap();
     fs::remove_dir_all(root).unwrap();
     assert_eq!(rejected["accepted"], false);
-    assert_eq!(first.unwrap()["accepted"], true);
-    assert_eq!(second.unwrap_err().code, "stale_request_user_input");
+    let (accepted, duplicate) = match (first, second) {
+        (Ok(reply), Err(error)) | (Err(error), Ok(reply)) => (reply, error),
+        results => panic!("expected exactly one successful reply, got {results:?}"),
+    };
+    assert_eq!(accepted["accepted"], true);
+    assert_eq!(duplicate.code, "stale_request_user_input");
     assert_eq!(remembered.as_object().unwrap().len(), 1);
     assert_eq!(
         requests

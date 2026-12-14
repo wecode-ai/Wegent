@@ -530,6 +530,20 @@ impl RuntimeWorkRpcHandler {
                 }
             }
         });
+        let handler = self.clone();
+        runtime.spawn(async move {
+            let mut interval = tokio::time::interval(issue_poll_interval);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if let Err(error) = handler.collect_assistant_message_inbox().await {
+                    log_executor_event(
+                        "Assistant message inbox collection failed",
+                        &[("code", error.code)],
+                    );
+                }
+            }
+        });
     }
 
     async fn poll_local_stand_ins(&self) -> Result<(), AppIpcError> {
