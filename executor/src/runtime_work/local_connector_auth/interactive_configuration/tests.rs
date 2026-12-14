@@ -334,13 +334,15 @@ async fn startup_and_reopen_failures_reap_without_leaking_or_retrying() {
             });
             let root = fixture(&body);
             let args = command();
+            // Protocol failures must reach the child; reserve the short deadline for timeout cases.
+            let timeout = if failure == "timeout" { 1 } else { TIMEOUT };
             if reopen {
                 assert_eq!(
-                    open(root.path(), &args, 1).await.unwrap(),
+                    open(root.path(), &args, TIMEOUT).await.unwrap(),
                     json!({"status":"opened"})
                 );
             }
-            let error = open(root.path(), &args, 1).await.unwrap_err();
+            let error = open(root.path(), &args, timeout).await.unwrap_err();
             assert_eq!(error.code, "plugin_configuration_failed");
             assert!(!error.message.contains(SECRET));
             assert!(!registered(root.path()));

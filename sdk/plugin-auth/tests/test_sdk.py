@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,10 +23,15 @@ import tool  # noqa: E402 - load canonical source without installing the package
 from wegent_plugin_auth import (  # noqa: E402
     AccountAuthAdapter,
     AuthError,
+    SourceChanged,
 )
 from wegent_plugin_auth import adapter as adapter_module  # noqa: E402
 from wegent_plugin_auth import (  # noqa: E402
+    authorization_context,
+    emit_diagnostic,
+    error_result,
     local_configuration,
+    managed_binding,
 )
 from wegent_plugin_auth.transport import (  # noqa: E402
     MAX_FRAME_BYTES,
@@ -74,6 +79,142 @@ def frame(payload):
 
 
 class SDKTests(unittest.TestCase):
+    def test_windows_root_projection_matches_host_keys(self):
+        # These fixed vectors also cover the Rust Host projection contract.
+        vectors = (
+            (
+                (r"C:\plugins\gitlab", r"\\?\C:\plugins\gitlab"),
+                "4a0cf20d9ae262d41f9dfc23dba44b4133d5a12172c32f3ace0e872aa15f2118",
+            ),
+            (
+                (r"\\server\share\gitlab", r"\\?\UNC\server\share\gitlab"),
+                "fc7c45379d0f6b1a3500cad720d9c8107b8b16740e05252590643881829ad8bf",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            (home / "roots").mkdir()
+            (home / "42-sample.json").write_text(
+                json.dumps({"account_id": "alice", "connection_id": "c" * 64})
+            )
+            for paths, key in vectors:
+                (home / "roots" / (key + ".json")).write_text(
+                    json.dumps({"installed_plugin_id": 42})
+                )
+                for root in paths:
+                    with (
+                        self.subTest(root=root),
+                        patch.dict(
+                            os.environ,
+                            {"WEGENT_PLUGIN_AUTH_BINDING_HOME": str(home)},
+                            clear=True,
+                        ),
+                        patch.object(
+                            Path, "resolve", return_value=PureWindowsPath(root)
+                        ),
+                    ):
+                        self.assertEqual(
+                            managed_binding(Path("plugin"), "sample"),
+                            {"account_id": "alice", "connection_id": "c" * 64},
+                        )
+
+    def test_root_projection_is_bounded_scoped_and_does_not_read_inventory(self):
+        import hashlib
+
+        from wegent_plugin_auth.runtime import _installed_id
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            plugin = home / "plugin"
+            plugin.mkdir()
+            bindings = home / "account-a"
+            (bindings / "roots").mkdir(parents=True)
+            key = hashlib.sha256(plugin.resolve().as_posix().encode()).hexdigest()
+            projection = bindings / "roots" / (key + ".json")
+            with patch.dict(
+                os.environ,
+                {"WEGENT_PLUGIN_AUTH_BINDING_HOME": str(bindings)},
+                clear=True,
+            ):
+                self.assertIsNone(managed_binding(plugin, "sample"))
+                projection.write_text(json.dumps({"installed_plugin_id": 42}))
+                (bindings / "42-sample.json").write_text(
+                    json.dumps({"account_id": "alice", "connection_id": "c" * 64})
+                )
+                # No executor home or capabilities inventory exists in this process.
+                self.assertEqual(_installed_id(plugin), 42)
+                self.assertEqual(
+                    managed_binding(plugin, "sample")["account_id"], "alice"
+                )
+                projection.write_text(json.dumps({"ambiguous": True}))
+                with self.assertRaises(AuthError):
+                    managed_binding(plugin, "sample")
+            with patch.dict(
+                os.environ,
+                {"WEGENT_PLUGIN_AUTH_BINDING_HOME": str(home / "account-b")},
+                clear=True,
+            ):
+                self.assertIsNone(managed_binding(plugin, "sample"))
+
+    def test_safe_callback_failure_keeps_code_and_effect_without_private_output(self):
+        def unavailable():
+            print(SECRET)
+            emit_diagnostic("source_probe", "plugin_auth_source_missing")
+            raise AuthError(
+                "plugin_auth_oauth_source_unavailable",
+                stage="source_validate",
+                credential_effect="none",
+            )
+
+        output, diagnostics = io.StringIO(), io.StringIO()
+        with (
+            contextlib.redirect_stdout(output),
+            contextlib.redirect_stderr(diagnostics),
+            patch.object(adapter_module, "open_pipe", return_value=io.BytesIO()),
+        ):
+            self.assertEqual(make_adapter(export=unavailable).main(["export"]), 1)
+        self.assertEqual(
+            json.loads(output.getvalue()),
+            {
+                "status": "error",
+                "code": "plugin_auth_oauth_source_unavailable",
+                "stage": "source_validate",
+                "credentialEffect": "none",
+            },
+        )
+        self.assertIn(
+            '"error_code": "plugin_auth_source_missing"', diagnostics.getvalue()
+        )
+        self.assertNotIn(SECRET, output.getvalue() + diagnostics.getvalue())
+        self.assertEqual(
+            error_result(RuntimeError(SECRET))["credentialEffect"], "unknown"
+        )
+
+    def test_authorization_context_rejects_secrets_and_ambiguous_configuration(self):
+        key = "WEGENT_PLUGIN_AUTH_CONTEXT"
+        value = {
+            "purpose": "managed_recovery",
+            "attempt_id": "a" * 64,
+            "source_configuration": {},
+            "use_keyring": False,
+            "action_scope": "managed",
+        }
+        with tempfile.TemporaryDirectory() as source:
+            value["source_configuration"]["GLAB_CONFIG_DIR"] = str(
+                Path(source).resolve()
+            )
+            with patch.dict(os.environ, {key: json.dumps(value)}, clear=True):
+                self.assertEqual(authorization_context(), value)
+        for raw in (
+            '{"token":"' + SECRET + '"}',
+            '{"purpose":"local","purpose":"managed_recovery"}',
+            '{"source_configuration":{"GLAB_CONFIG_DIR":"relative"}}',
+        ):
+            with patch.dict(os.environ, {key: raw}, clear=True):
+                with self.assertRaises(AuthError) as failure:
+                    authorization_context()
+                self.assertNotIn(SECRET, str(failure.exception))
+
     def test_local_configuration_is_explicit_bounded_and_does_not_override_environment(
         self,
     ):
@@ -161,6 +302,29 @@ class SDKTests(unittest.TestCase):
                     with contextlib.redirect_stdout(io.StringIO()):
                         self.assertEqual(make_adapter("oauth2").main([operation]), 1)
                     pipe.assert_not_called()
+
+    def test_detach_preserves_source_changed_with_or_without_a_message(self):
+        for arguments in ((), (SECRET,)):
+            with self.subTest(has_message=bool(arguments)):
+
+                def detach(migration_id, credential):
+                    self.assertEqual(migration_id, "a" * 64)
+                    self.assertEqual(credential, {"access_token": SECRET})
+                    raise SourceChanged(*arguments)
+
+                adapter = make_adapter("oauth2", detach=detach)
+                stream = frame(
+                    envelope({"access_token": SECRET}, credentialType="oauth2")
+                )
+                output = io.StringIO()
+                with patch.object(adapter_module, "open_pipe", return_value=stream):
+                    with contextlib.redirect_stdout(output):
+                        self.assertEqual(adapter.main(["detach", "a" * 64]), 0)
+                self.assertEqual(
+                    json.loads(output.getvalue()),
+                    {"status": "source_changed", "protocolVersion": 1},
+                )
+                self.assertNotIn(SECRET, output.getvalue())
 
     def test_credential_types_and_custom_validation(self):
         for kind, credential in (

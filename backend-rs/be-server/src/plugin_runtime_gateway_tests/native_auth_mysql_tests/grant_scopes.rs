@@ -1,4 +1,4 @@
-//! Cloud automatic grants must not lease already-granted plugins.
+//! Account selection remains scoped; cloud grants do not lease unrelated plugins.
 
 use super::*;
 use brz_redis::Redis;
@@ -20,7 +20,18 @@ pub(super) async fn verify(
             json!({"protocolVersion":1,"credentialType":"bearer","adapter":"auth.py"}),
         )
         .await?;
-        enroll(api, token, id, name, json!({"token":"grant-fixture"})).await;
+        let connection = enroll(api, token, id, name, json!({"token":"grant-fixture"})).await;
+        if name == "grant-scope-a" {
+            Box::pin(verify_status_selection(
+                api,
+                token,
+                mysql,
+                id,
+                name,
+                &connection,
+            ))
+            .await?;
+        }
         ids.push(id);
     }
     mysql.execute("INSERT INTO kinds(user_id,kind,namespace,name,json,is_active,created_at,updated_at) VALUES (?,'Device','default','grant-cloud',?,1,NOW(),NOW())",(OWNER,json!({"spec":{"deviceType":"cloud","deviceId":"grant-runtime","runtimeInstanceId":"grant-instance"}}))).await?;
@@ -80,5 +91,47 @@ pub(super) async fn verify(
             (device, OWNER),
         )
         .await?;
+    Ok(())
+}
+
+async fn verify_status_selection(
+    api: &Api,
+    token: &str,
+    mysql: &brz_mysql::MysqlService,
+    id: i64,
+    slug: &str,
+    original: &Value,
+) -> anyhow::Result<()> {
+    let status = json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status"});
+    let selected = api
+        .call(token, "plugin.auth.local_lifecycle", status.clone(), 200)
+        .await;
+    assert_eq!(selected["connection_id"], original["id"]);
+    let second = "f".repeat(64);
+    mysql.execute("INSERT INTO kinds(user_id,kind,namespace,name,json,is_active,created_at,updated_at) SELECT user_id,kind,namespace,?,JSON_SET(json,'$.spec.accountId','second-account'),is_active,NOW(),NOW() FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (second.clone(), OWNER, original["id"].as_str().unwrap())).await?;
+    let ambiguous = api
+        .call(token, "plugin.auth.local_lifecycle", status.clone(), 200)
+        .await;
+    assert_eq!(
+        ambiguous["reasonCode"],
+        "plugin_auth_account_selection_required"
+    );
+    let explicit = api.call(token, "plugin.auth.local_lifecycle", json!({"installed_plugin_id":id,"connector_slug":slug,"action":"status","connection_id":original["id"]}), 200).await;
+    assert_eq!(explicit["connection_id"], original["id"]);
+    assert_eq!(explicit["status"], "ok");
+    mysql.execute("UPDATE kinds SET json=JSON_REMOVE(json,'$.spec.localGrants') WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER, second.clone())).await?;
+    assert_eq!(
+        api.call(token, "plugin.auth.local_lifecycle", status.clone(), 200)
+            .await["connection_id"],
+        original["id"]
+    );
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.status','disconnected') WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER, original["id"].as_str().unwrap())).await?;
+    assert_eq!(
+        api.call(token, "plugin.auth.local_lifecycle", status, 200)
+            .await["reasonCode"],
+        "plugin_auth_disconnected"
+    );
+    mysql.execute("UPDATE kinds SET json=JSON_SET(json,'$.spec.status','connected') WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER, original["id"].as_str().unwrap())).await?;
+    mysql.execute("DELETE FROM kinds WHERE user_id=? AND kind='ConnectorConnection' AND namespace='plugin-auth' AND name=?", (OWNER, second)).await?;
     Ok(())
 }

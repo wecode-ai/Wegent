@@ -5,7 +5,7 @@ title: Python 插件账号认证 SDK
 
 # Python 插件账号认证 SDK
 
-这是 `accountAuth` 协议草案 v1 的公共 Python 实现，SDK 版本为 `0.7.2`。
+这是 `accountAuth` 协议草案 v1 的公共 Python 实现，SDK 版本为 `0.8.0`。
 支持 Python 3.9+，只使用标准库；SDK 源码随插件打包，不依赖运行时安装。
 邮箱插件已使用此实现。当前提供原生 `export`、`run` 和公开业务命令委托，
 已接入桌面与独立设备的 Backend Runner。OAuth 授权、刷新回调已接入原生链路；真实后端/桌面已通过合成 OAuth 服务的端到端验证，提供方撤销已接入持久化任务；真实服务方与 Windows 实机验收待完成，协议继续作为草案。

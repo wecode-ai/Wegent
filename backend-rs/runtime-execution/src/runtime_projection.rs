@@ -785,13 +785,15 @@ async fn project_runtime_event<T: MysqlTransaction>(
             let content = format!("{}{delta}", message.content);
             metadata.insert("run_status".into(), json!("running"));
             message.content = content.clone();
+            message.status = "streaming".to_owned();
             message.metadata = brz_mysql::Json(Value::Object(metadata));
             message.updated_at = crate::project_chat_message::database_timestamp(now);
             transaction
                 .execute(
-                    "UPDATE project_chat_messages SET content=?, metadata=?, updated_at=? WHERE id=?",
+                    "UPDATE project_chat_messages SET content=?, status=?, metadata=?, updated_at=? WHERE id=?",
                     (
                         message.content.as_str(),
+                        message.status.as_str(),
                         brz_mysql::Json(message.metadata.0.clone()),
                         message.updated_at,
                         message.id,
