@@ -7,6 +7,7 @@ license.workspace = true
 description = "Legacy project metadata and task associations"
 
 [dependencies]
+base64 = { workspace = true }
 brz-http-server = { workspace = true, features = ["macros"] }
 brz-json = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }

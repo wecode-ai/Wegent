@@ -32,7 +32,7 @@ For desktop continuation from a web device task or an Issue activity task card, 
 | Bottom panel        | Below the conversation; collapsible    | Terminal and other auxiliary sessions                                                                         |
 | Settings navigation | Left side after opening settings       | Select pages grouped under Personal, Integrations, Coding and Archived                                        |
 
-On macOS, the default shortcuts are `Command+B` for the left sidebar, `Option+Command+B` for the right workspace and `Command+J` for the bottom panel. For other systems or customized bindings, check **Settings → Shortcuts**.
+On macOS, the default shortcuts are `Command+B` for the left sidebar, `Option+Command+B` for the right workspace and `Command+J` for the bottom panel. For other systems or customized toggle shortcuts, check **Settings → Shortcuts**. To [close tabs one at a time, return to New chat or close the window](./workbench.md#workspace-top-tabs), press `Command+W` on macOS or `Ctrl+W` on Windows.
 
 For the Cross-device history menu and previously pinned tabs, see [Use top-level tabs](./workbench.md#workspace-top-tabs).
 
@@ -185,6 +185,8 @@ If the Issue summary above the composer cannot read its task count, use its retr
 Recover personal plugin account sync: **Left sidebar → Plugins → Personal creations → your plugin → More actions → Sync to current account**. Available only for the current account’s owned cloud listing with its local original; see [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
 For installation, individual Skills and authorization, see [Plugins and Skills](./plugins-and-skills.md). **Plugins → Manage plugins → Codex plugins → plugin name** opens the same detail page as the marketplace. For device management, see [Devices and cloud work](./devices.md); for roles and sources, [My assistants](./personal-stand-in.md). Detailed workflows stay in their owning topics rather than being duplicated here.
+
+When local authentication works but cloud authorization is missing, open **Left sidebar → Plugins → plugin details → App authorizations → Manage connections → select the app → Connect to cloud**. This action appears for installed plugins supporting managed authentication. After a failed check, **Retry** reads the connection status again without starting login. Refresh and recovery display their current state and retain **Log out**. Individual authorizations open directly from their app entry. See [Local authentication and cloud recovery](./plugins-and-skills.md#plugin-authorization-recovery).
 
 Configure a bundled image service or another plugin's defaults under **Left sidebar → Plugins → plugin details → Plugin configuration → Default configuration**. Available for installed plugins declaring this entry; see [Plugin configuration and image generation](./plugins-and-skills.md#plugin-configuration).
 

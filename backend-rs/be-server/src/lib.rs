@@ -66,8 +66,8 @@ pub use hybrid::{
 };
 pub use knowledge_documents_content::access::is_organization_namespace;
 pub use repository_tokens::{RepositoryTokenResolver, StoredRepositoryTokens};
-pub use startup::app::build as build_app_state;
 pub use startup::app::{
+    build as build_app_state, build_prepared as build_prepared_app_state,
     build_with_clients as build_app_state_with_clients, clients as build_database_clients,
 };
 pub use startup::database::prepare as prepare_database;
@@ -96,6 +96,8 @@ mod ci_lint_probe;
 pub mod cloud_device_deletion;
 mod cloud_projects;
 mod collaboration_templates;
+mod issue_notification;
+mod issue_write_schema;
 pub use wegent_backend_config as config;
 mod conversion_callback;
 pub(crate) use wegent_resource_store::crd;
@@ -107,6 +109,12 @@ mod device_artifact_route_tests;
 #[cfg(test)]
 mod device_command;
 pub use wegent_devices::{device_commands, device_identity, devices, executor_version};
+pub mod dingtalk_card_action;
+pub mod dingtalk_card_collaboration;
+pub mod dingtalk_chatbot_owner;
+pub mod dingtalk_chatbot_runtime;
+pub mod dingtalk_chatbot_task;
+pub mod dingtalk_legacy_card_turn;
 pub(crate) use wegent_devices::{
     device_identity_lock, device_online_state, device_presence, device_running_tasks,
 };
@@ -125,7 +133,6 @@ pub(crate) use wegent_git_repositories::git_repositories;
 mod groups;
 use wegent_http_compat::fallback as http_fallback;
 pub(crate) use wegent_identity::headers;
-pub use wegent_network_policy::http_trust;
 mod hybrid;
 mod im_private_sessions;
 mod im_stand_in_bindings;
@@ -153,15 +160,18 @@ pub(crate) use wegent_project_coordination::{
 };
 mod assistant_messages;
 mod assistant_shares;
+mod issue_assignment;
 mod loop_tasks;
 mod mcp;
 mod milestones;
 mod personal_issues;
 pub use wegent_project_notifications::{IssueImRecipient, IssueImRecipientResolver};
+mod project_activity_comments;
 mod project_coordination;
 mod project_group_roles;
 #[cfg(test)]
 mod project_read_route_ownership_tests;
+mod runner_cloud_models;
 pub use wegent_task_store::task_store_background;
 pub use wegent_task_store::task_store_maintenance;
 
@@ -183,6 +193,7 @@ pub use wegent_media::media_policy;
 mod method_call_anon;
 mod method_login;
 mod model_primary_group_icons;
+mod model_runtime;
 mod models_error_recommendations;
 use wegent_models as models_unified;
 pub use wegent_onboarding::new_user_resources;
@@ -290,7 +301,7 @@ mod workspace_archive;
 // Shared route registrations stay at crate scope for the HTTP macros.
 // Public routes are composed by startup::routes.
 brz_http_server::registry!(
-    dependencies(state: Arc<AppState>),
+    dependencies(state: Arc<AppState>, attachment_http: brz_http::Client),
     auth = auth::AppAuthenticator
 );
 brz_socket_io::registry!(

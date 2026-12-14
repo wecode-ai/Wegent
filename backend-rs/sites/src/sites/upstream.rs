@@ -34,8 +34,15 @@ use crate::http_compat::FastApiError;
 /// `SitesService(timeout_seconds=10.0)`.
 const DEFAULT_TIMEOUT_SECONDS: f64 = 10.0;
 
+/// Default user agent of the Python Source's plain `httpx.AsyncClient` 0.28.1.
+/// The Replay request projection keeps it, so an outbound call must carry it.
+const USER_AGENT: &str = "python-httpx/0.28.1";
+
+/// `httpx`'s default `Accept` request header.
+const ACCEPT: &str = "*/*";
+
 /// Stable metric profile for the fixed project-search route.
-const PROJECT_SEARCH_PROFILE: &str = "http://sites/api/v1/projects/search";
+pub(super) const PROJECT_SEARCH_PROFILE: &str = "http://sites/api/v1/projects/search";
 
 /// The four source branches `app.api.endpoints.sites._raise_sites_error`
 /// renders.
@@ -149,6 +156,7 @@ impl SitesClient {
     /// JSON document otherwise.
     pub async fn get_json(
         &self,
+        profile: &'static str,
         path: &str,
         query: &[(&str, String)],
         username: &str,
@@ -156,9 +164,14 @@ impl SitesClient {
         let url = format!("{}{path}", self.base_url()?);
         let endpoint = self
             .http
-            .endpoint_named(url, PROJECT_SEARCH_PROFILE)
+            .endpoint_named(url, profile)
             .map_err(|_| SitesError::InvalidUrl)?;
-        let mut request = endpoint.get().query(query);
+        let mut request = endpoint
+            .get()
+            .query(query)
+            // `httpx.AsyncClient` defaults; `accept-encoding` is not projectable.
+            .header("accept", ACCEPT)
+            .header("user-agent", USER_AGENT);
         if !self.token.is_empty() {
             request = request.header("authorization", format!("Bearer {}", self.token));
         }
@@ -168,7 +181,10 @@ impl SitesClient {
             .await
             .map_err(|_| SitesError::UpstreamUnavailable)?;
         let status = response.status();
-        if !status.is_success() {
+        // `httpx.Response.is_error` is `400 <= status < 600`; a 1xx/3xx body is
+        // decoded (and fails as an invalid response) instead of rendering the
+        // upstream error branch.
+        if status.as_u16() >= 400 {
             let detail = response_detail(response).await;
             return Err(SitesError::UpstreamResponse {
                 status: status.as_u16(),

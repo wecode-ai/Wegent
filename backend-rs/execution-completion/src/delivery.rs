@@ -6,7 +6,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use brz_mysql::{Mysql, MysqlResult};
-use brz_redis::{Redis, RedisService, SetExpiration, SetOptions};
+use brz_redis::{
+    ErrorKind, Redis, RedisError, RedisResult, RedisService, SetExpiration, SetOptions,
+};
 use serde_json::Value;
 
 use super::{CompletionStore, LeaseReceipt, lease_receipt::accepted_owner, persist};
@@ -152,27 +154,77 @@ where
             }
         }
     }
-    let mut renewal = tokio::time::interval_at(
-        tokio::time::Instant::now() + Duration::from_secs(10),
-        Duration::from_secs(10),
-    );
     let receipt = LeaseReceipt::new(key, token);
-    let work = work(receipt.clone());
-    tokio::pin!(work);
-    let result = loop {
-        tokio::select! {
-            result = &mut work => break result,
-            _ = renewal.tick() => {
-                if !matches!(receipt.renew(redis, LEASE_MS).await, Ok(true)) {
-                    break Err(dependency());
+    let (result, released) = run_with_owned_lease(redis, receipt, LEASE_MS, dependency, work).await;
+    if let Err(error) = released {
+        tracing::warn!(%error, key, "delivery lock release failed");
+    }
+    result
+}
+
+/// Take a renewable lease without waiting for an existing owner.
+pub(crate) async fn try_with_owned_lease<R, T, E, F>(
+    redis: &R,
+    key: &str,
+    lease_ms: u64,
+    work: F,
+) -> Result<Option<T>, E>
+where
+    R: Redis,
+    E: From<RedisError>,
+    F: Future<Output = Result<T, E>>,
+{
+    let token = wegent_backend_persistence::redis_lock::lock_token();
+    let options = SetOptions::default()
+        .with_expiration(SetExpiration::Milliseconds(lease_ms))
+        .if_absent();
+    if !redis.set_with(key, token.as_str(), options).await? {
+        return Ok(None);
+    }
+    let lease_lost =
+        || RedisError::new(ErrorKind::ClientError, "Redis lease ownership lost").into();
+    let receipt = LeaseReceipt::new(key, token);
+    let (result, released) =
+        run_with_owned_lease(redis, receipt, lease_ms, lease_lost, |_| work).await;
+    let result = result?;
+    if !released? {
+        return Err(lease_lost());
+    }
+    Ok(Some(result))
+}
+
+async fn run_with_owned_lease<R, T, E, W, F>(
+    redis: &R,
+    receipt: LeaseReceipt,
+    lease_ms: u64,
+    renewal_error: impl Fn() -> E,
+    work: W,
+) -> (Result<T, E>, RedisResult<bool>)
+where
+    R: Redis,
+    W: FnOnce(LeaseReceipt) -> F,
+    F: Future<Output = Result<T, E>>,
+{
+    let renewal_interval = Duration::from_millis(lease_ms / 3);
+    let mut renewal = tokio::time::interval_at(
+        tokio::time::Instant::now() + renewal_interval,
+        renewal_interval,
+    );
+    let result = {
+        let work = work(receipt.clone());
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                result = &mut work => break result,
+                _ = renewal.tick() => {
+                    if !matches!(receipt.renew(redis, lease_ms).await, Ok(true)) {
+                        break Err(renewal_error());
+                    }
                 }
             }
         }
     };
-    if let Err(error) = receipt.release(redis).await {
-        tracing::warn!(%error, key, "delivery lock release failed");
-    }
-    result
+    (result, receipt.release(redis).await)
 }
 
 #[cfg(test)]

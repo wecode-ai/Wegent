@@ -13,6 +13,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.kind import Kind
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.fixture(autouse=True)
 def isolate_crd_sessions(test_db: Session, monkeypatch: pytest.MonkeyPatch) -> None:

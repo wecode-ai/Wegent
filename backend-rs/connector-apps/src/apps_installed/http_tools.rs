@@ -130,7 +130,9 @@ pub(crate) async fn call(
     let endpoint = client
         .endpoint(&url)
         .map_err(|error| HttpToolError::Upstream(error.to_string()))?;
-    let mut request = endpoint.request(method);
+    let mut request = endpoint
+        .request(method)
+        .header("user-agent", super::SOURCE_USER_AGENT);
     for (name, value) in headers {
         request = request.header(name, value);
     }

@@ -29,7 +29,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 底部面板   | 对话下方，可收起 | 终端等辅助会话                                                          |
 | 设置导航   | 打开设置后的左边 | 按个人、集成、编码、已归档分组选择设置页                                |
 
-左侧栏隐藏时，可用默认快捷键 `Command+B` 恢复；右侧工作区使用 `Option+Command+B`，底部面板使用 `Command+J`。这些是 macOS 默认值；其他系统及修改过的快捷键以 **设置 → 快捷键** 为准。
+在 macOS 上，默认用 `Command+B` 切换左侧栏，`Option+Command+B` 切换右侧工作区，`Command+J` 切换底部面板。其他系统及修改过的切换快捷键以 **设置 → 快捷键** 为准。要[逐层关闭标签、返回新建对话或关闭窗口](./workbench.md#workspace-top-tabs)，macOS 用 `Command+W`，Windows 用 `Ctrl+W`。
 
 关于「跨设备历史」入口和旧版固定标签，见[使用顶部标签页](./workbench.md#workspace-top-tabs)。
 
@@ -190,6 +190,8 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 恢复个人插件账号同步：**左侧栏 → 插件 → 个人创建 → 自己的插件 → 更多操作 → 同步到当前账号**。仅当前账号拥有云端版本且本机有原件时显示，见[同步个人插件到当前账号](./plugins-and-skills.md#sync-personal-plugin-to-account)。
 
 插件安装、单个 Skill、应用授权在[插件与 Skills](./plugins-and-skills.md)。**插件 → 管理插件 → Codex 插件 → 插件名称** 与插件市场打开同一详情页。设备管理在[设备与云端工作](./devices.md)；助理角色与来源在[我的助理](./personal-stand-in.md)。详细流程由专题维护，本页不复制多份。
+
+本机可用但云端未授权时：**左侧栏 → 插件 → 插件详情 → 应用授权 → 连接云端**。仅安装并支持托管认证的插件显示该操作；检查失败提供重试，刷新与恢复中显示当前状态，并保留 **退出登录**。同组多个应用先点击 **管理连接**，再选择应用。见[本机认证与云端恢复](./plugins-and-skills.md#plugin-authorization-recovery)。
 
 配置内置图片服务或其他插件参数：**左侧栏 → 插件 → 插件详情 → 插件配置 → 默认配置**。声明配置入口且已安装的插件可用，说明见[插件配置与图片生成](./plugins-and-skills.md#plugin-configuration)。
 

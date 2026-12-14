@@ -12,26 +12,24 @@
 
 use brz_mysql::{Mysql, MysqlResult, MysqlRow, MysqlTransaction, MysqlTransactionService};
 
-/// One `user_id`-scoped row read on whichever handle the caller owns.
+/// One caller-owned row read on whichever handle the caller owns.
 #[async_trait::async_trait]
 pub trait EntityQuery: Send {
-    /// `db.query(Model).filter(Model.user_id == user_id).first()`.
-    async fn fetch_optional_row(
-        &mut self,
-        sql: &str,
-        user_id: i64,
-    ) -> MysqlResult<Option<MysqlRow>>;
+    /// `db.query(Model).filter(Model.<key> == value).first()`, rendered as the
+    /// source's text statement with the key already inlined.
+    ///
+    /// PyMySQL renders SQLAlchemy's `%s` parameters client-side, so the
+    /// recorded session carries a text `COM_QUERY` with no placeholders.
+    /// Passing the value as a bind argument would prepend a
+    /// `COM_STMT_PREPARE` the recorded session does not contain.
+    async fn fetch_optional_row(&mut self, sql: &str) -> MysqlResult<Option<MysqlRow>>;
 }
 
 /// The shared pool handle used by the HTTP-driven callers.
 #[async_trait::async_trait]
 impl<M: Mysql> EntityQuery for &M {
-    async fn fetch_optional_row(
-        &mut self,
-        sql: &str,
-        user_id: i64,
-    ) -> MysqlResult<Option<MysqlRow>> {
-        Mysql::fetch_optional(*self, sql, (user_id,)).await
+    async fn fetch_optional_row(&mut self, sql: &str) -> MysqlResult<Option<MysqlRow>> {
+        Mysql::fetch_optional(*self, sql, ()).await
     }
 }
 
@@ -42,11 +40,7 @@ impl<M: Mysql> EntityQuery for &M {
 /// `MysqlTransaction` trait method cannot promise a `Send` future.
 #[async_trait::async_trait]
 impl EntityQuery for &mut MysqlTransactionService {
-    async fn fetch_optional_row(
-        &mut self,
-        sql: &str,
-        user_id: i64,
-    ) -> MysqlResult<Option<MysqlRow>> {
-        MysqlTransaction::fetch_optional(*self, sql, (user_id,)).await
+    async fn fetch_optional_row(&mut self, sql: &str) -> MysqlResult<Option<MysqlRow>> {
+        MysqlTransaction::fetch_optional(*self, sql, ()).await
     }
 }

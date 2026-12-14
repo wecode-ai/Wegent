@@ -9,6 +9,7 @@ import os
 from collections.abc import Callable, Sequence
 from typing import Any, BinaryIO, Literal
 
+from .diagnostics import collect_diagnostics, emit_diagnostic, public_failure
 from .runtime import native_execution_scope
 from .transport import AuthError, open_pipe, read_frame, write_frame
 
@@ -106,6 +107,8 @@ class AccountAuthAdapter:
                 account_id = self._account_id(credential)
             if not isinstance(account_id, str) or not account_id.strip():
                 raise ValueError
+        except AuthError:
+            raise
         except (Exception, SystemExit):
             raise AuthError("Local authentication is unavailable") from None
         write_frame(
@@ -125,6 +128,12 @@ class AccountAuthAdapter:
         }
 
     def main(self, argv: Sequence[str]) -> int:
+        with collect_diagnostics():
+            return self._main(argv)
+
+    def _main(self, argv: Sequence[str]) -> int:
+        stage = argv[0] if argv else "command"
+        effect = "none" if stage in {"export", "run"} else "unknown"
         try:
             if (
                 len(argv) == 2
@@ -150,7 +159,14 @@ class AccountAuthAdapter:
                 return 0
             if list(argv) == ["refresh"] and self._refresh is not None:
                 with open_pipe("rwb") as stream:
-                    credential = self.read_credential(stream)
+                    try:
+                        credential = self.read_credential(stream)
+                    except (Exception, SystemExit):
+                        raise AuthError(
+                            "plugin_auth_invalid_credential",
+                            stage="refresh",
+                            credential_effect="none",
+                        ) from None
                     with _quiet_callbacks():
                         previous_id = self._account_id(credential)
                         update = self._refresh(dict(credential))
@@ -190,6 +206,13 @@ class AccountAuthAdapter:
                 with native_execution_scope():
                     return self._execute(credential, argv[1:])
             raise AuthError("Unsupported adapter operation")
-        except (Exception, SystemExit):
-            print(json.dumps({"status": "error", "code": "plugin_auth_adapter_failed"}))
+        except (Exception, SystemExit) as error:
+            failure = public_failure(error, stage, effect)
+            emit_diagnostic(
+                failure["stage"],
+                failure["code"],
+                credential_effect=failure["credentialEffect"],
+            )
+            # Business output may end without a newline; keep the failure framed.
+            print("\n" + json.dumps(failure))
             return 1

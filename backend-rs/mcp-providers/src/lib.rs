@@ -11,7 +11,6 @@ use wegent_backend_config as config;
 use wegent_backend_persistence::transaction_outcome;
 use wegent_http_compat as http_compat;
 use wegent_identity::auth;
-use wegent_network_policy::http_trust;
 use wegent_python_compat::json_compat;
 
 mod mcp_oauth_credentials;

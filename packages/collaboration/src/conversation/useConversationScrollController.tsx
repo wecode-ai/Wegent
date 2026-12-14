@@ -167,6 +167,7 @@ export function useConversationScrollController(options: Options) {
   return {
     internalScrollRef,
     scrollRef,
+    scrollViewport: snapshot.viewport,
     contentRef,
     bindContentRef,
     stickyFooterRef,
@@ -187,6 +188,7 @@ export function useConversationScrollController(options: Options) {
     preserveUserMessagePosition: resource.preserveUserMessagePosition,
     renderTranscriptGapAfterMessage,
     onVirtualScrollAdjustment: resource.onVirtualScrollAdjustment,
+    hasReaderAnchor: resource.hasReaderAnchor,
     captureNativeScrollRange: resource.captureNativeScrollRange,
     virtualAnchorToEnd:
       snapshot.virtualAnchorToEnd &&

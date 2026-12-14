@@ -8,6 +8,8 @@ import type {
   WorkbenchProcessingBlock,
   WorkbenchToolBlock as ToolBlock,
 } from './workbench-message-reducer'
+import { copyHistory, lastHistoryIndex } from './runtime-history-pages'
+
 type ProcessingBlock = WorkbenchProcessingBlock<TurnFileChangesSummary>
 
 const EMPTY_HIDDEN_REQUEST_USER_INPUT_IDS = new Set<string>()
@@ -226,10 +228,7 @@ export function resolveAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
 function deliveredReplyEnd<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): number {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    if (isDeliveredRequestUserInputReply(messages[index])) return index + 1
-  }
-  return 0
+  return lastHistoryIndex(messages, isDeliveredRequestUserInputReply) + 1
 }
 
 function collectAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
@@ -238,8 +237,10 @@ function collectAsyncRequestUserInputReplies<TAttachment, TFileChanges>(
 ): Map<string, AsyncRequestUserInputReply[]> {
   const replies = new Map<string, AsyncRequestUserInputReply[]>()
   let questions: PendingAsyncQuestion[] = []
-  for (let index = 0; index < end; index++) {
-    const message = messages[index]
+  if (end === 0) return replies
+  let index = 0
+  for (const message of messages) {
+    if (index++ === end) break
     if (isDeliveredRequestUserInputReply(message)) {
       const eligible = questions.filter(question =>
         asyncReplyCanAnswerTurn(message, {
@@ -334,15 +335,14 @@ function resolveAsyncBlock<TFileChanges>(
 function asyncReplyByMessageIndex<TAttachment, TFileChanges>(
   messages: WorkbenchMessage<TAttachment, TFileChanges>[]
 ): (WorkbenchMessage<TAttachment, TFileChanges> | null)[] {
-  const replies: (WorkbenchMessage<TAttachment, TFileChanges> | null)[] = new Array(
-    messages.length
-  ).fill(null)
+  // Reuse the dense result buffer for reverse traversal across page boundaries.
+  const replies = copyHistory<WorkbenchMessage<TAttachment, TFileChanges> | null>(messages)
   let reply: WorkbenchMessage<TAttachment, TFileChanges> | null = null
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    replies[index] = reply && asyncReplyCanAnswerTurn(reply, asyncQuestionTurn(messages[index]))
-      ? reply
-      : null
-    if (isDeliveredRequestUserInputReply(messages[index])) reply = messages[index]
+  for (let index = replies.length - 1; index >= 0; index -= 1) {
+    const message = replies[index]!
+    replies[index] =
+      reply && asyncReplyCanAnswerTurn(reply, asyncQuestionTurn(message)) ? reply : null
+    if (isDeliveredRequestUserInputReply(message)) reply = message
   }
   return replies
 }

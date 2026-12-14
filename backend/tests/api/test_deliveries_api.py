@@ -54,6 +54,8 @@ from tests.utils.collaboration import (
     authorize_resource,
 )
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 class FakeDeliveryStorage:
     def __init__(self) -> None:

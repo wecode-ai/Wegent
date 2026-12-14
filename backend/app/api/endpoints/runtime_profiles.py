@@ -21,6 +21,7 @@ from app.services.runtime_profiles import runtime_profile_service
 
 router = APIRouter()
 project_router = APIRouter()
+reference_router = APIRouter()
 
 
 @router.get("", response_model=list[RuntimeProfileView])
@@ -66,7 +67,8 @@ def delete_runtime_profile(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@project_router.get(
+# @project_router.get('/{project_id}/runtime-default')  # Public route handled by Rust.
+@reference_router.get(
     "/{project_id}/runtime-default",
     response_model=ProjectRuntimeDefaultView,
 )

@@ -317,6 +317,8 @@ After verifying a mailbox, select **Add a receive scope** and choose an inbox. N
 
 ### Connect DingTalk
 
+When you stop a task triggered by a DingTalk message, the cancellation no longer prompts the assistant to continue the work or send an automatic reply. New messages can still trigger tasks while the connection remains enabled.
+
 Onboarding and both types of assistants share the DingTalk connection page. Select **Add a receive scope**, then choose **All messages**, **Groups**, or **Direct messages**. **All messages** includes every new message in accessible groups and new direct messages from all contacts. To receive all direct messages only, add **Direct messages → All direct messages**. Search appears after you choose **Specific groups** or **Specific contacts**. Return to the list to edit or remove a scope. For groups, choose **Every new message** or **Only mentions**. Direct messages trigger on each new message. Select **Discard** to drop the edits in the scope editor; going back with unsaved edits asks whether to discard them first. Select **Save scope** in the scope editor to return to the DingTalk scope list.
 
 A standard DingTalk scope starts with **Confirm before sending** enabled. Turn it off, confirm the change, and save the scope to allow continuous replies within that scope. Cancel the confirmation to keep the setting on.

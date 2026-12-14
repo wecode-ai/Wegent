@@ -31,32 +31,6 @@ pub fn channel_key_prefixes() -> [&'static str; 2] {
     CHANNEL_KEY_PREFIXES
 }
 
-/// `forward_event_to_channel_callbacks`: probe each registered channel.
-pub async fn forward_event_to_channel_callbacks<R: Redis>(
-    redis: &R,
-    task_id: i64,
-    event: &ExecutionEvent,
-) {
-    if is_terminal(&event.event_type) {
-        return;
-    }
-    for prefix in CHANNEL_KEY_PREFIXES {
-        let key = format!("{prefix}{task_id}");
-        match redis.get::<_, RedisBytes>(&key).await {
-            Ok(Some(_)) => {
-                // A registered channel with saved callback info would forward
-                // the event here; the recorded traffic has none, and the
-                // channel emitters themselves are outside this migration.
-                tracing::debug!(channel_key = %key, "channel callback info present");
-            }
-            Ok(None) => {}
-            Err(error) => {
-                tracing::warn!(%error, channel_key = %key, "channel callback probe failed");
-            }
-        }
-    }
-}
-
 fn is_terminal(event_type: &str) -> bool {
     matches!(event_type, "done" | "error" | "cancel" | "cancelled")
 }
@@ -316,6 +290,9 @@ fn is_current_card_round(info: Option<&serde_json::Value>, subtask_id: i64) -> b
     let Some(info) = info else {
         return true;
     };
+    if info.get("delivered").is_some_and(truthy) {
+        return false;
+    }
     if !info.get("chat_card").is_some_and(truthy) {
         return true;
     }
@@ -328,7 +305,7 @@ fn is_current_card_round(info: Option<&serde_json::Value>, subtask_id: i64) -> b
     }
 }
 
-/// `forward_event_to_channel_callbacks` for a runtime local-task key.
+/// `forward_event_to_channel_callbacks` for a numeric or runtime task key.
 pub async fn forward_event_to_channel_callbacks_for_key<R: Redis, D: ChannelDelivery>(
     redis: &R,
     delivery: &D,
@@ -435,7 +412,9 @@ async fn dingtalk_task_result_gates<R: Redis>(
         return None;
     }
     let _emitter_info = callback_info(redis, Channel::DingTalk, task_key).await;
-    callback_info(redis, Channel::DingTalk, task_key).await
+    callback_info(redis, Channel::DingTalk, task_key)
+        .await
+        .filter(|latest| is_current_card_round(Some(latest), subtask_id))
 }
 
 /// Python truthiness for the JSON values the gates read.
@@ -800,6 +779,22 @@ mod tests {
             delivery.sent.lock().unwrap().as_slice(),
             &[(Channel::DingTalk, "runtime:d:l".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn numeric_completion_does_not_finish_a_newer_card_round() {
+        let original = Box::leak(card_info("old", Some(7)).into_boxed_str());
+        let next = Box::leak(card_info("new", Some(8)).into_boxed_str());
+        let redis = QueueRedis::new(vec![
+            Read::Hit(original),
+            Read::Hit(original),
+            Read::Hit(original),
+            Read::Hit(next),
+        ]);
+        let delivery = RecordingDelivery::default();
+        assert!(!handle_task_completed(&redis, &delivery, "123", 7, "COMPLETED", None, None).await);
+        assert!(delivery.sent.lock().unwrap().is_empty());
+        assert!(!is_current_card_round(Some(&json!({"delivered":true})), 7));
     }
 
     #[test]

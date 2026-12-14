@@ -10,9 +10,9 @@
 //! and credentials), and the executor transfers the archive directly through
 //! presigned URLs. Only the read path the restore flow needs is ported:
 //! bucket existence, object existence, and presigned download URLs.
-use brz_http::Client as HttpClient;
+use brz_http::RequestHttp;
 
-use wegent_storage::minio_client::{encode_object_path, object_request};
+use wegent_storage::minio_client::{encode_object_path, object_request_profile};
 use wegent_storage::{s3_presign, s3_signing};
 
 /// The source `WORKSPACE_ARCHIVE_BUCKET` default (`app/core/config.py`).
@@ -99,7 +99,7 @@ impl ArchiveStorage {
     /// probes `HEAD {bucket}` and creates it with `PUT {bucket}` when the
     /// response is `NoSuchBucket`. Later uses reuse the initialized client,
     /// so a request performs this exchange at most once.
-    async fn ensure_ready(&self, http: &HttpClient) -> anyhow::Result<()> {
+    async fn ensure_ready(&self, http: &RequestHttp<'_>) -> anyhow::Result<()> {
         if INITIALIZED.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(());
         }
@@ -130,7 +130,9 @@ impl ArchiveStorage {
             .header("user-agent", USER_AGENT)
             .send()
             .await?;
-        if !response.status().is_success() {
+        // A fresh MinIO deployment returns NoSuchBucket on the location
+        // lookup itself. Confirm absence with HEAD before creating the bucket.
+        if !response.status().is_success() && response.status().as_u16() != 404 {
             anyhow::bail!("bucket location query failed: HTTP {}", response.status());
         }
         // `bucket_exists`: `HEAD {bucket}`; only `NoSuchBucket` (404) falls
@@ -167,7 +169,7 @@ impl ArchiveStorage {
     }
 
     /// `make_bucket`: `PUT {bucket}` with an empty body.
-    async fn make_bucket(&self, http: &HttpClient) -> anyhow::Result<()> {
+    async fn make_bucket(&self, http: &RequestHttp<'_>) -> anyhow::Result<()> {
         let url = self.url(&format!("/{}", self.bucket));
         let amz_date = s3_signing::amz_timestamp_now();
         let signed = s3_signing::sign_headers(
@@ -206,7 +208,7 @@ impl ArchiveStorage {
     /// other failure to a raised error.
     pub(crate) async fn archive_exists(
         &self,
-        http: &HttpClient,
+        http: &RequestHttp<'_>,
         storage_key: &str,
     ) -> anyhow::Result<bool> {
         Ok(self.archive_size(http, storage_key).await?.is_some())
@@ -214,7 +216,7 @@ impl ArchiveStorage {
 
     pub(crate) async fn archive_size(
         &self,
-        http: &HttpClient,
+        http: &RequestHttp<'_>,
         storage_key: &str,
     ) -> anyhow::Result<Option<u64>> {
         self.ensure_ready(http).await?;
@@ -230,7 +232,10 @@ impl ArchiveStorage {
             &uri,
             &amz_date,
         );
-        let response = object_request(http, brz_http::Method::HEAD, &url, &self.bucket)?
+        let url = brz_http::Url::parse(&url)?;
+        let profile = object_request_profile(&brz_http::Method::HEAD, &url, &self.bucket);
+        let response = http
+            .request_named(brz_http::Method::HEAD, url, profile)?
             .header("authorization", signed.authorization)
             .header("x-amz-content-sha256", signed.content_sha256)
             .header("x-amz-date", signed.amz_date)
@@ -256,7 +261,7 @@ impl ArchiveStorage {
 
     pub(crate) async fn generate_upload_url(
         &self,
-        http: &HttpClient,
+        http: &RequestHttp<'_>,
         task_id: i64,
     ) -> anyhow::Result<(String, String)> {
         self.ensure_ready(http).await?;
@@ -280,7 +285,7 @@ impl ArchiveStorage {
     /// for one hour.
     pub(crate) async fn generate_download_url(
         &self,
-        http: &HttpClient,
+        http: &RequestHttp<'_>,
         storage_key: &str,
     ) -> anyhow::Result<String> {
         self.ensure_ready(http).await?;
@@ -345,11 +350,13 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let prefix = "/wegent-archives/workspace-archives/";
         let server = tokio::spawn(serve_objects(listener, 2, prefix));
-        let http = HttpClient::builder()
+        let http = brz_http::Client::builder()
             .read_timeout(std::time::Duration::from_secs(5))
             .configure(|builder| builder.no_proxy())
             .build()
             .unwrap();
+        let context = brz_http_server::Context::default();
+        let http = http.with_context(&context);
         let storage = storage(&origin, false);
         let keys = [
             "workspace-archives/42/archive.tar.gz",

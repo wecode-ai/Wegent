@@ -30,7 +30,6 @@ export function useMessageRowMeasure(
       virtualizer: ConversationVirtualizer
     ) => {
       const index = Number(row.dataset.index)
-      const item = virtualizer.getVirtualItems().find(item => item.index === index)
       const observedBorder = entry?.borderBoxSize?.[0]
       // TanStack can deliver resize entries in the next animation frame.
       // A prior column width must not overwrite the newly measured row.
@@ -39,15 +38,21 @@ export function useMessageRowMeasure(
           ? undefined
           : observedBorder
       const rect = border ? null : (initialBounds.get(row) ?? row.getBoundingClientRect())
+      if (!entry) initialBounds.delete(row)
       const width = border?.inlineSize ?? rect!.width
       const height = border?.blockSize ?? rect!.height
       const measuredSize = Math.round(height)
-      if (width <= 0 || height <= 0) return item?.size ?? virtualizer.options.estimateSize(index)
+      if (width <= 0 || height <= 0) {
+        const item = virtualizer.getVirtualItems().find(item => item.index === index)
+        return item?.size ?? virtualizer.options.estimateSize(index)
+      }
       // Entries are delivered through rAF and may describe a placeholder that
       // has since rendered real Markdown, even at the same width. Only a live
       // DOM read may certify the geometry for conversation restoration.
       if (!border) onMeasured?.(row, width, measuredSize)
-      if (item?.size !== measuredSize && (onMeasurement || isConversationDiagnosticsEnabled())) {
+      if (!onMeasurement && !isConversationDiagnosticsEnabled()) return measuredSize
+      const item = virtualizer.getVirtualItems().find(item => item.index === index)
+      if (item?.size !== measuredSize) {
         const previousTotalSize = virtualizer.getTotalSize()
         const details = {
           ...getConversationDiagnosticContext(row),
@@ -90,7 +95,8 @@ interface MeasurementBatch {
 export function useMessageRowMeasurements(
   listRef: RefObject<HTMLDivElement | null>,
   virtualizer: ConversationVirtualizer,
-  enabled: boolean
+  enabled: boolean,
+  hasReaderAnchor?: () => boolean
 ) {
   const pending = useRef<MeasurementBatch | null>(null)
   const scheduledFrame = useRef<SafeAnimationFrameHandle | null>(null)
@@ -125,28 +131,24 @@ export function useMessageRowMeasurements(
         batch.rows.clear()
         if (attached.length)
           flushSync(() => {
-            if (batch.completions.size === 0) {
+            const resizing = batch.completions.size > 0
+            if (!resizing && !hasReaderAnchor?.()) {
               measureAttachedRows(attached, list, virtualizer)
               return
             }
-            // A column resize corrects the viewport before yielding or after
-            // the final commit. Disable per-row compensation so TanStack's
-            // notifications can also commit together in this flush.
+            // Layout already restores the reader's text (or a resizing column)
+            // before paint. Do not move it again for each measured row. Keep
+            // TanStack's structural anchor for prepends and unanchored reads.
             const adjust = virtualizer.shouldAdjustScrollPositionOnItemSizeChange
             const threshold = virtualizer.options.scrollEndThreshold
             virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false
-            virtualizer.setOptions({
-              ...virtualizer.options,
-              scrollEndThreshold: -1,
-            })
+            if (resizing) virtualizer.setOptions({ ...virtualizer.options, scrollEndThreshold: -1 })
             try {
               measureAttachedRows(attached, list, virtualizer)
             } finally {
               virtualizer.shouldAdjustScrollPositionOnItemSizeChange = adjust
-              virtualizer.setOptions({
-                ...virtualizer.options,
-                scrollEndThreshold: threshold,
-              })
+              if (resizing)
+                virtualizer.setOptions({ ...virtualizer.options, scrollEndThreshold: threshold })
             }
           })
         if (pending.current !== batch) return
@@ -176,7 +178,7 @@ export function useMessageRowMeasurements(
       }
       queueMicrotask(beginFrame)
     },
-    [enabled, listRef, virtualizer]
+    [enabled, hasReaderAnchor, listRef, virtualizer]
   )
 
   useLayoutEffect(
@@ -237,8 +239,9 @@ function measureAttachedRows(
     // React synchronously and expose a partially registered row range.
     attached.forEach(row => virtualizer.measureElement(row))
     for (const row of attached) {
-      // TanStack skips synchronous measurement during native scrolling. Commit
-      // the current DOM size before paint while ongoing observation stays active.
+      // Idle registration already consumed its bounds. During native scrolling
+      // TanStack only registered the observer, so commit those rows before paint.
+      if (!initialBounds.has(row)) continue
       const index = Number(row.dataset.index)
       const size = virtualizer.options.measureElement(row, undefined, virtualizer)
       const item = virtualizer.getVirtualItems().find(item => item.index === index)

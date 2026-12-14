@@ -11,7 +11,6 @@ import {
 } from './shared.mjs'
 import {
   assistantMessage,
-  requestContainsToolOutput,
   responseCompleted,
   responseCreated,
   selectMcpTool,
@@ -65,8 +64,16 @@ export async function respondToConcurrentMcpInput(
   const mcpId = `mcp-${scenario}`
   const signal = control.concurrentMcpSignal
   assert.ok(JSON.stringify(body).includes(concurrentPrompt(action)))
+  const send = (id, tool) =>
+    control.writeSse(response, [
+      responseCreated(responseId),
+      ...selectedToolCall(id, tool),
+      responseCompleted(responseId),
+    ])
   control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
   if (stage === 0) {
+    // Discover only MCP. The executor must expose message_user directly
+    // without a deferred-tool search for the ordinary question.
     const search = selectToolSearch(body, MCP_ELICITATION_TOOL_NAME)
     control.writeSse(response, [
       responseCreated(responseId),
@@ -82,16 +89,12 @@ export async function respondToConcurrentMcpInput(
     const toolName = mcp.codeMode?.targetName ?? `${mcp.namespace}__${mcp.name}`
     // The real MCP call stays open behind a fixture gate while the native cell
     // yields. A subsequent step can then ask an ordinary blocking question.
-    control.writeSse(response, [
-      responseCreated(responseId),
-      ...selectedToolCall(mcpId, {
-        codeMode: selectProgrammaticExec(
-          body,
-          `// @exec: {"yield_time_ms": 1}\ntext(await tools[${JSON.stringify(toolName)}](${JSON.stringify(mcp.arguments)}))`
-        ),
-      }),
-      responseCompleted(responseId),
-    ])
+    send(mcpId, {
+      codeMode: selectProgrammaticExec(
+        body,
+        `// @exec: {"yield_time_ms": 1}\ntext(await tools[${JSON.stringify(toolName)}](${JSON.stringify(mcp.arguments)}))`
+      ),
+    })
     return
   }
   if (stage === 2) {
@@ -122,11 +125,7 @@ export async function respondToConcurrentMcpInput(
       !ordinary.codeMode,
       'The ordinary question must be a direct tool while MCP is pending'
     )
-    control.writeSse(response, [
-      responseCreated(responseId),
-      ...selectedToolCall(questionId, ordinary),
-      responseCompleted(responseId),
-    ])
+    send(questionId, ordinary)
     return
   }
   assert.deepEqual(
@@ -144,19 +143,13 @@ export async function respondToConcurrentMcpInput(
       cell_id: control.concurrentMcpCell,
       yield_time_ms: 1000,
     })
-    control.writeSse(response, [
-      responseCreated(responseId),
-      ...selectedToolCall(`wait-${scenario}`, wait),
-      responseCompleted(responseId),
-    ])
+    send(`wait-${scenario}`, wait)
     return
   }
-  assert.ok(
-    requestContainsToolOutput(body, `wait-${scenario}`),
-    'The real MCP output never reached Codex'
-  )
+  const output = toolOutputText(body, `wait-${scenario}`)
+  assert.ok(output, 'The real MCP output never reached Codex')
   const expected = ['cancel', 'timeout'].includes(action) ? 'cancel' : 'accept'
-  assert.ok(JSON.stringify(body).includes(`E2E_MCP_ELICITATION_CONCURRENT:${scenario}:${expected}`))
+  assert.ok(output.includes(`E2E_MCP_ELICITATION_CONCURRENT:${scenario}:${expected}`))
   const held = control.heldScenarioResponses.get(CONCURRENT_SCENARIO)
   assert.ok(held, 'Final model response must stay held while checking cleared waiting state')
   await held.promise

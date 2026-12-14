@@ -5,6 +5,7 @@
 //! Installed plugin synchronization and device account authorization.
 
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 
 use std::sync::Arc;
 
@@ -44,6 +45,10 @@ pub struct PluginState {
     pub builtin_history: BuiltinHistoryQueue,
     pub mysql: brz_mysql::MysqlService,
     pub redis: Option<brz_redis::RedisService>,
+    /// The Socket.IO Redis adapter's own connection (`sio.emit`), kept apart
+    /// from the shared client so an adapter publish never shares a session
+    /// with plugin-write lease commands.
+    pub socketio_redis: Option<brz_redis::RedisService>,
     pub auth: config::AuthConfig,
     pub attachment_http: brz_http::Client,
     pub entity_resolvers: permissions::EntityResolvers,

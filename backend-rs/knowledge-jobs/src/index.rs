@@ -327,23 +327,16 @@ async fn enqueue_summary(state: &KnowledgeJobState, payload: &IndexPayload) -> R
             .submit(super::summary::DOCUMENT, &value, None, None)
             .await?;
     } else {
-        let redis = state
-            .redis
-            .as_ref()
-            .context("Knowledge broker is unavailable")?;
         let id = wegent_job_runtime::client::random_id()?;
         state
             .celery
-            .dispatch(
-                redis,
-                &crate::celery_broker::CeleryTask {
-                    task_name: super::summary::DOCUMENT,
-                    queue: "wegent_online",
-                    task_id: &id,
-                    kwargs: value.as_object().expect("summary payload object"),
-                    expires_at: None,
-                },
-            )
+            .dispatch(&crate::celery_broker::CeleryTask {
+                task_name: super::summary::DOCUMENT,
+                queue: "wegent_online",
+                task_id: &id,
+                kwargs: value.as_object().expect("summary payload object"),
+                expires_at: None,
+            })
             .await?;
     }
     Ok(())
