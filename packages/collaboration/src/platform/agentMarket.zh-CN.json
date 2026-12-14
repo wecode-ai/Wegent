@@ -1,0 +1,48 @@
+{
+  "tabs": {
+    "all": "发现",
+    "shared": "分享给我的",
+    "mine": "我维护的"
+  },
+  "headings": {
+    "all": "发现智能体",
+    "shared": "分享给我的智能体",
+    "mine": "我维护的智能体"
+  },
+  "empty": {
+    "all": "还没有可用的智能体",
+    "shared": "还没有人分享智能体给你",
+    "mine": "还没有维护的智能体"
+  },
+  "emptyHint": {
+    "all": "有权使用的智能体会出现在这里。",
+    "shared": "分享给你或你所在团队的智能体会出现在这里。",
+    "mine": "你创建或可以维护的智能体会出现在这里。"
+  },
+  "category": "智能体分类",
+  "search": "搜索智能体、工作内容或团队",
+  "clearSearch": "清空搜索",
+  "device": "自带设备",
+  "model": "自带模型",
+  "noFilterMatch": "没有符合条件的智能体",
+  "clearFilters": "清除筛选",
+  "noSearchMatch": "没有匹配的智能体",
+  "otherMatches": "其他分类中有匹配的结果。",
+  "searchHint": "试试其他名称、工作内容或维护团队。",
+  "allMatches": "在全部分类中查看 {{count}} 个结果",
+  "resetSearch": "查看全部智能体",
+  "matchCount": "{{count}} 个匹配结果",
+  "showMore": "查看全部 {{count}} 个",
+  "unnamed": "未命名智能体",
+  "noDescription": "尚未填写对外介绍",
+  "maintainedBy": "{{name}}维护",
+  "sharedBy": "{{name}}分享",
+  "sharedWithMe": "分享给我",
+  "manage": "管理",
+  "invite": "邀请到项目",
+  "delegate": "委托",
+  "delegateOnce": "委托一次",
+  "canManage": "可维护和委托",
+  "readOnly": "不能编辑配置",
+  "modelHint": "模型由你或项目提供。"
+}

@@ -9,6 +9,8 @@ export function IndependentIssuesProvider({
   collaborationApi,
   userId,
   selection,
+  agentId,
+  mainPanel,
   onSelect,
   onLogin,
   onOpenProjectIssue,
@@ -17,6 +19,8 @@ export function IndependentIssuesProvider({
   collaborationApi?: SharedWorkspaceApi
   api: PersonalIssuesApi | null
   userId: number
+  agentId?: number
+  mainPanel?: HTMLElement | null
   selection: string | null | undefined
   onSelect(selection: string | null | undefined): void
   onLogin(): void
@@ -37,7 +41,10 @@ export function IndependentIssuesProvider({
       {children}
       {api && selection !== undefined ? (
         <IndependentIssueDialog
-          key={selection ?? 'new'}
+          key={userId}
+          creationContainer={agentId ? mainPanel : null}
+          delegation={selection === null}
+          initialAssignee={agentId ? { kind: 'agent', id: agentId } : undefined}
           api={api}
           collaborationApi={collaborationApi}
           userId={userId}

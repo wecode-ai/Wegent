@@ -705,6 +705,7 @@ button.collaboration-project-offline:hover {
 }
 
 .collaboration-platform-main {
+  position: relative;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -1553,11 +1554,6 @@ button.collaboration-project-offline:hover {
   align-items: center;
   gap: 12px;
   padding: 0 14px;
-}
-
-.collaboration-resource-catalog-list[data-kind='agents']
-  > :is(.collaboration-resource-catalog-list-header, article) {
-  grid-template-columns: 36px minmax(180px, 1fr) 100px minmax(120px, 0.7fr) 88px;
 }
 
 .collaboration-resource-catalog-list[data-kind='teams']

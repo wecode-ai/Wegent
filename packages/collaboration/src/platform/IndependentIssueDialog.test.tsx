@@ -507,9 +507,10 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     let failProjectLoad: (error: Error) => void
     if (mode === 'remembered') {
       api.projects.mockImplementationOnce(
-        () => new Promise((_, reject) => {
-          failProjectLoad = reject
-        })
+        () =>
+          new Promise((_, reject) => {
+            failProjectLoad = reject
+          })
       )
     }
     const savePreference = vi.fn()
@@ -671,3 +672,152 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     }
   }
 )
+
+it('does not grant an old delegate access when switching assignees, retaining explicit invitations', () => {
+  const model = createIndependentIssueDraft(null, 7, undefined, {
+    initialAssignee: { kind: 'agent', id: 52 },
+  })
+  const human = { key: 'human:9', kind: 'human' as const, id: 9, name: 'Li' }
+  const group = {
+    key: 'group:41',
+    kind: 'group' as const,
+    id: 41,
+    name: 'Editors',
+  }
+  model.setPeople([...model.getSnapshot().people, human])
+  model.delegateTo(human)
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_id: 9,
+    participants: [9],
+    assignee_resource: null,
+    resource_participants: [],
+  })
+  model.delegateTo(group)
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_id: null,
+    participants: [9],
+    assignee_resource: { kind: 'group', id: 41 },
+    resource_participants: [{ kind: 'group', id: 41 }],
+  })
+  model.delegateTo(null)
+  expect(model.getSnapshot().draft).toMatchObject({
+    assignee_id: null,
+    participants: [9],
+    assignee_resource: null,
+    resource_participants: [],
+  })
+})
+
+it('ignores a late project grant after switching to a project without that agent', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const project = (id: string) => ({
+    id,
+    name: `Project ${id}`,
+    task_provider: 'backend',
+    project_store: 'backend',
+    access_role: 'Developer',
+  })
+  const createInProject = vi.fn().mockResolvedValue({ project_id: '41', issue_id: 'new' })
+  const api = {
+    ...createPersonalIssuesApi({
+      get: vi.fn(),
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    }),
+    projects: vi.fn().mockResolvedValue({ items: [project('41'), project('42')] }),
+    createInProject,
+  }
+  let allowFirstProject!: (value: unknown) => void
+  const first = new Promise(resolve => {
+    allowFirstProject = resolve
+  })
+  const collaborationApi = {
+    taskBindings: { list: async () => [] },
+    resources: {
+      list: async () => ({
+        agents: [
+          {
+            id: 'catalog',
+            team_id: 52,
+            name: 'Editor',
+            owner_type: 'user',
+            owner_id: '7',
+            status: 'unchecked',
+            location: 'cloud',
+          },
+        ],
+      }),
+    },
+    agents: {
+      list: (id: string) =>
+        id === '41' ? first : Promise.resolve([{ id: '52', team_id: 3, status: 'active' }]),
+    },
+  } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
+  try {
+    await act(async () => {
+      root.render(
+        <IndependentIssueDialog
+          api={api}
+          collaborationApi={collaborationApi}
+          issueId={null}
+          userId={7}
+          initialAssignee={{ kind: 'agent', id: 52 }}
+          initialProjectId="41"
+          presentation="embedded"
+          onClose={() => {}}
+          onSaved={() => {}}
+          saveAttachment={async () => {}}
+        />
+      )
+    })
+    await act(async () => {
+      const title = find('independent-issue-title')!
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(title), 'value')!.set!.call(
+        title,
+        'Copyedit'
+      )
+      title.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+    await act(async () => find('independent-issue-project')!.click())
+    await act(async () => find('independent-issue-project-option-42')!.click())
+    await act(async () => allowFirstProject([{ id: '29', team_id: 52, status: 'active' }]))
+    expect(find('independent-issue-save')).toHaveProperty('disabled', true)
+    expect(find('independent-issue-delegation-warning')).not.toBeNull()
+    expect(find('independent-issue-title')).toHaveProperty('value', 'Copyedit')
+    await act(async () => find('independent-issue-assignee')!.click())
+    expect(find('independent-issue-assign-human:7')).not.toBeNull()
+    expect(find('independent-issue-assign-agent:52')).toBeNull()
+    await act(async () => find('independent-issue-assignee')!.click())
+    await act(async () => find('independent-issue-project')!.click())
+    await act(async () => find('independent-issue-project-option-41')!.click())
+    expect(find('independent-issue-assignee')?.textContent).toContain('Editor')
+    await act(async () => find('independent-issue-save')!.click())
+    expect(createInProject).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        title: 'Copyedit',
+        assignee_id: null,
+        assignee_resource: { kind: 'agent', id: 52 },
+        resource_participants: [{ kind: 'agent', id: 52 }],
+      }),
+      '41',
+      '',
+      expect.any(String)
+    )
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})

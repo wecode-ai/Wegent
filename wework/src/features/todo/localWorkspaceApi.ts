@@ -362,6 +362,8 @@ export function createLocalWorkspaceApi(
       location: 'local' as const,
       version: agent.version,
       capability_description: agent.capabilityDescription,
+      hasFixedDevice: agent.executionPolicy?.mode === 'fixed',
+      hasFixedModel: agent.modelPolicy?.mode === 'fixed',
       system_prompt: agent.systemPrompt,
       systemPrompt: agent.systemPrompt,
       capabilityDescription: agent.capabilityDescription,
@@ -690,9 +692,9 @@ export function createLocalWorkspaceApi(
     },
     resources: {
       devices: { local: executionEnvironments },
-      list: async () => ({
+      list: async options => ({
         agents: await localAgentResources(),
-        execution_environments: await executionEnvironments(),
+        execution_environments: options?.market ? [] : await executionEnvironments(),
       }),
       async removeAgent(agent) {
         if (!projectAgentApi || agent.version == null) {

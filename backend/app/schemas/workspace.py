@@ -377,6 +377,11 @@ class WorkspaceExecutionEnvironmentListResponse(BaseModel):
 
 
 class PersonalAgentResource(BaseModel):
+    capability_description: str | None = None
+    category: str | None = None
+    has_fixed_device: bool = False
+    has_fixed_model: bool = False
+    shared: bool = False
     id: SnowflakeId
     name: str
     team_id: int
@@ -405,5 +410,6 @@ class PersonalExecutionEnvironmentResource(BaseModel):
 
 
 class PersonalResourcesResponse(BaseModel):
+    collaboration_groups: list[CollaborationGroupResponse] = Field(default_factory=list)
     agents: list[PersonalAgentResource]
     execution_environments: list[PersonalExecutionEnvironmentResource]

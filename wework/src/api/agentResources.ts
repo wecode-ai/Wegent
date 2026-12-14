@@ -45,6 +45,8 @@ export interface AgentResourceDetail {
   botId: number
   name: string
   displayName: string
+  description?: string
+  category?: string
   namespace: string
   /** Null when the Bot uses a Shell this form cannot represent. */
   runtime: UnifiedAgentRuntime | null
@@ -86,6 +88,8 @@ interface TeamDetailBot {
 }
 
 interface TeamDetailResponse {
+  description?: string | null
+  collaboration_category?: string | null
   id: number
   name: string
   displayName?: string | null
@@ -278,7 +282,8 @@ export function createAgentResourceApi(
       const saved = await client.post<CreatedAgentResource>('/teams', {
         name: spec.name,
         displayName: spec.displayName.trim() || undefined,
-        description: '',
+        description: spec.description?.trim() ?? '',
+        collaboration_category: spec.category,
         workflow: {
           mode: 'solo',
           leader_bot_id: bot.id,
@@ -318,6 +323,8 @@ export function createAgentResourceApi(
         botId: bot.id,
         name: team.name,
         displayName: team.displayName ?? '',
+        description: team.description ?? '',
+        category: team.collaboration_category ?? undefined,
         namespace: team.namespace || bot.namespace || 'default',
         runtime: detailRuntime(shellName),
         shellName,
@@ -349,6 +356,8 @@ export function createAgentResourceApi(
       await client.put(`/bots/${target.botId}`, botCapabilityPayload(spec))
       const saved = await client.put<CreatedAgentResource>(`/teams/${target.teamId}`, {
         displayName: spec.displayName.trim(),
+        description: spec.description?.trim(),
+        collaboration_category: spec.category,
       })
       cache.invalidate('/v1/resources')
       cache.invalidate('/v1/workspaces/')

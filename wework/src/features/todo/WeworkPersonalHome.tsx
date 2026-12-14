@@ -96,6 +96,7 @@ export function WeworkPersonalHome({
   createIssue,
   renderIssueDetail,
   onOpenProjectIssue,
+  onSearchIssues,
   conversation,
   createdIssue,
   onCreatedIssueHandled,
@@ -118,6 +119,7 @@ export function WeworkPersonalHome({
   onCreatedIssueHandled?(key: string): void
   renderIssueDetail(context: PersonalHomeIssueDetailContext): ReactNode
   onOpenProjectIssue?(projectId: string, issueId: string): void
+  onSearchIssues?(): void
   conversation(active: boolean, work: PersonalHomeCollaborationWork): ReactNode
 }) {
   const { t, i18n } = useTranslation('common')
@@ -416,6 +418,8 @@ export function WeworkPersonalHome({
         data-testid="personal-home"
       >
         <PersonalHome
+          workbench
+          onSearchIssues={onSearchIssues}
           composerRegion={composerRegion}
           focusComposer={focusComposer}
           createIssue={createIssue}
@@ -425,20 +429,23 @@ export function WeworkPersonalHome({
           setOrder={setOrder}
           headerAction={
             <ControlButton
-              variant="unstyled"
+              variant="ghost"
+              size="icon"
               type="button"
               data-testid="personal-home-toggle-sidebar"
+              aria-label={t(
+                sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar'
+              )}
               aria-expanded={!sidebarCollapsed}
               aria-controls={`${panelId}-sidebar`}
               onClick={() => setSidebarCollapsed(value => !value)}
-              className="hidden h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-sm text-text-secondary hover:bg-muted keyboard:focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-[color-mix(in_srgb,rgb(var(--color-focus-ring))_80%,rgb(var(--color-text-primary))_20%)] lg:inline-flex"
+              className="hidden shrink-0 text-text-secondary lg:inline-flex"
             >
               {sidebarCollapsed ? (
                 <PanelRightOpen aria-hidden="true" className="h-4 w-4" />
               ) : (
                 <PanelRightClose aria-hidden="true" className="h-4 w-4" />
               )}
-              {t(sidebarCollapsed ? 'personalHome.showSidebar' : 'personalHome.hideSidebar')}
             </ControlButton>
           }
           list={{

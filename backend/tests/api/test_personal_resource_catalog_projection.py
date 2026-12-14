@@ -15,6 +15,7 @@ from app.models.delivery import ProjectChatAgent
 from app.models.user import User
 from app.services.execution import team_readiness
 from app.services.project_chat.service import compiled_bot_config
+from app.services.workspaces.agent_market import list_agent_market
 from app.services.workspaces.personal_resources import WorkspacePersonalResourceService
 from tests.api.test_personal_resources_queries import _catalog, _kind
 from tests.api.test_workspace_collaboration_api import (
@@ -76,6 +77,65 @@ async def test_light_catalog_does_not_read_execution_dependencies(
     assert not any("resource_members" in sql for sql, _ in statements)
     record_property("agent_count", size)
     record_property("catalog_selects", len(statements))
+
+
+def test_market_work_is_independent_of_unrelated_resources(
+    test_db: Session, test_user: User, test_admin_user: User
+) -> None:
+    if test_db.get_bind().dialect.name != "sqlite":
+        return
+    owner, other = test_user.id, test_admin_user.id
+    _catalog(test_db, owner, other, 2)
+    dbapi = test_db.connection().connection.driver_connection
+
+    def measure(start, count):
+        test_db.add_all(
+            _kind(other, kind, f"unrelated-{i}", {})
+            for i in range(start, start + count)
+            for kind in ("CollaborationWorkspace", "Team", "Bot")
+        )
+        test_db.flush()
+        steps = 0
+
+        def count_steps():
+            nonlocal steps
+            steps += 1
+            return 0
+
+        dbapi.set_progress_handler(count_steps, 1)
+        try:
+            result = list_agent_market(test_db, owner)
+        finally:
+            dbapi.set_progress_handler(None, 0)
+        return result, steps
+
+    before, small = measure(0, 10)
+    after, large = measure(10, 200)
+    assert before == after
+    assert large <= small + 100, (small, large)
+
+
+@pytest.mark.parametrize("size", [2, 86])
+def test_market_reads_only_three_projections_at_any_catalog_size(
+    test_db: Session, test_user: User, test_admin_user: User, size: int
+) -> None:
+    _catalog(test_db, test_user.id, test_admin_user.id, size)
+    owner = test_user.id
+    connection = test_db.get_bind()
+    queries = []
+
+    def observe(_connection, _cursor, statement, _parameters, *_):
+        if statement.lstrip().upper().startswith("SELECT"):
+            queries.append(statement)
+
+    event.listen(connection, "before_cursor_execute", observe)
+    try:
+        agents = list_agent_market(test_db, owner)
+    finally:
+        event.remove(connection, "before_cursor_execute", observe)
+    assert len(agents) == size
+    assert len(queries) == 3
+    assert not any("kinds.json AS kinds_json" in query for query in queries)
 
 
 @pytest.mark.parametrize(

@@ -1,16 +1,14 @@
-import { useRef } from 'react'
-import { DialogSurface } from '../controls/DialogSurface'
-import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
-import { normalizeSelectValue } from '../controls/selectValue'
-import { TextField as ControlInput } from '../controls/TextField'
-import { Textarea as ControlTextarea } from '../controls/Textarea'
-import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { ChevronRight, LoaderCircle, X } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { Bot, ChevronRight, LoaderCircle, X } from 'lucide-react'
+import { useRef, useState, type ReactNode } from 'react'
 import { DialogForm } from '../controls/DialogForm'
+import { DialogSurface } from '../controls/DialogSurface'
+import { SelectField } from '../controls/SelectField'
+import { TextField as ControlInput } from '../controls/TextField'
+import { Textarea as ControlTextarea } from '../controls/Textarea'
+import { Button as ControlButton } from '../markdown/Button'
 
 function classes(...values: Array<string | undefined>): string {
   return values.filter(Boolean).join(' ')
@@ -33,6 +31,7 @@ export interface AgentFormSelectField extends AgentFormField {
   options: AgentFormSelectOption[]
 }
 export interface AgentFormLabels {
+  profile?: string
   advanced: string
   advancedDescription: string
   cancel: string
@@ -52,6 +51,7 @@ export interface AgentFormRuntimeSettings {
   label: string
   environment?: ConfigurationValue
   model: ConfigurationValue
+  hint?: string
   error?: string | null
 }
 export interface AgentFormTestIds {
@@ -62,9 +62,6 @@ export interface AgentFormTestIds {
   save: string
 }
 
-const fieldClassName =
-  'w-full rounded-lg border border-border bg-background px-3 text-sm text-text-primary shadow-sm outline-none transition-[border-color,box-shadow] placeholder:text-text-muted keyboard:focus:border-focus keyboard:focus:ring-2 keyboard:focus:ring-focus/15 disabled:opacity-50'
-
 export function AgentFormDialog({
   advanced,
   advancedSummary,
@@ -72,7 +69,10 @@ export function AgentFormDialog({
   capabilities,
   description,
   displayName,
+  introduction,
+  category,
   error,
+  retry,
   footerHint,
   labels,
   loading,
@@ -104,7 +104,10 @@ export function AgentFormDialog({
   capabilities?: ReactNode
   description: string
   displayName?: AgentFormField
+  introduction?: AgentFormField
+  category?: AgentFormSelectField
   error?: string | null
+  retry?: { label: string; onClick(): void }
   footerHint?: string
   labels: AgentFormLabels
   loading?: boolean
@@ -140,15 +143,15 @@ export function AgentFormDialog({
   const modelField = modelControl ?? (model ? <SelectInput busy={busy} field={model} /> : null)
   const runtimeControls = (
     <>
-      {executionControl}
       {runtime ? <SelectInput busy={busy} field={runtime} /> : null}
+      {executionControl}
       {modelField}
     </>
   )
 
   return (
     <div
-      className="fixed inset-0 z-modal flex items-center justify-center bg-black/30 p-3 md:p-5"
+      className="fixed inset-0 z-modal flex items-center justify-center bg-black/[0.14] p-3 md:p-5"
       data-testid={testIds.backdrop}
       onMouseDown={event => {
         if (event.target === event.currentTarget && !busy) onClose()
@@ -163,7 +166,10 @@ export function AgentFormDialog({
             ref={dialogRef}
             tabIndex={-1}
             aria-labelledby={titleId}
-            className="flex max-h-[90dvh] w-full max-w-[560px] flex-col overflow-hidden rounded-xl border border-border bg-popover text-text-primary shadow-xl"
+            className={classes(
+              'flex max-h-[90dvh] w-[92vw] flex-col overflow-hidden rounded-[20px] bg-popover text-text-primary shadow-lg ring-[0.5px] ring-border',
+              labels.profile ? 'max-w-[800px]' : 'max-w-[560px]'
+            )}
             data-agent-form="shared"
             data-testid={testIds.dialog}
             onSubmit={event => {
@@ -173,8 +179,13 @@ export function AgentFormDialog({
           />
         }
       >
-        <header className="flex items-start justify-between gap-4 px-6 pb-4 pt-5">
-          <div className="min-w-0 space-y-1">
+        <header className="flex items-start gap-3 px-4 pb-4 pt-4 md:pl-6 md:pt-5">
+          {labels.profile ? (
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-muted text-text-secondary">
+              <Bot aria-hidden="true" className="h-5 w-5" />
+            </span>
+          ) : null}
+          <div className="min-w-0 flex-1 space-y-1">
             <h2 className="text-heading-sm font-medium text-text-primary" id={titleId}>
               {title}
             </h2>
@@ -203,108 +214,157 @@ export function AgentFormDialog({
             {loadingLabel}
           </p>
         ) : null}
-        <div className="min-h-0 space-y-5 overflow-y-auto px-6 pb-5" hidden={loading}>
-          <section className="min-w-0 space-y-2" data-testid={`${testIds.dialog}-panel-basic`}>
-            {identityField ? <TextInput busy={busy} field={identityField} /> : null}
-            {owner ? (
-              <SelectInput busy={busy} field={owner} />
-            ) : (
-              <dl className="flex min-w-0 flex-wrap gap-x-2 text-xs text-text-secondary">
-                <dt>{labels.owner}</dt>
-                <dd className="min-w-0 break-words">{ownerLabel}</dd>
-              </dl>
-            )}
-          </section>
-
-          <section className="min-w-0">
-            {promptEditor ?? <TextareaInput busy={busy} field={prompt} />}
-          </section>
-          {advanced}
-
-          {hasCapabilities ? (
-            <ConfigurationDisclosure
-              title={labels.advanced}
-              open={advancedOpen}
-              busy={busy}
-              testId={`${testIds.dialog}-advanced-toggle`}
-              panelId={`${testIds.dialog}-panel-capabilities`}
-              summary={
-                advancedSummary ? (
-                  <>
-                    <span className="block text-sm text-text-primary">{advancedSummary.title}</span>
-                    <span className="mt-1 block text-xs leading-5 text-text-secondary">
-                      {advancedSummary.description}
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-xs text-text-secondary">{labels.advancedDescription}</span>
-                )
-              }
-              onToggle={() => {
-                if (!advancedOpen) onAdvancedOpen?.()
-                setAdvancedOpen(value => !value)
-              }}
-            >
-              {capabilityMode}
-              {capabilities}
-              {mcp ? <TextareaInput busy={busy} code field={mcp} /> : null}
-            </ConfigurationDisclosure>
-          ) : null}
-
-          {runtimeSettings ? (
-            <section>
-              <ConfigurationDisclosure
-                title={runtimeSettings.label}
-                open={runtimeOpen}
-                busy={busy}
-                keepMounted
-                testId={`${testIds.dialog}-tab-runtime`}
-                panelId={`${testIds.dialog}-panel-runtime`}
-                summary={
-                  <span
-                    className="block space-y-1"
-                    data-testid={`${testIds.dialog}-runtime-summary`}
-                  >
-                    {[runtimeSettings.environment, runtimeSettings.model]
-                      .filter(Boolean)
-                      .map((field, index) => (
-                        <span
-                          className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-sm"
-                          key={index}
-                        >
-                          <span className="text-text-secondary">{field!.label}</span>
-                          <span className="min-w-0 break-words text-text-primary">
-                            {field!.value}
-                          </span>
-                        </span>
-                      ))}
-                  </span>
-                }
-                onToggle={() => {
-                  if (!runtimeOpen) runtimeSettings.onOpen?.()
-                  setRuntimeOpen(value => !value)
-                }}
-              >
-                {runtimeControls}
-              </ConfigurationDisclosure>
-              {runtimeSettings.error ? (
-                <p className="mt-2 text-sm text-destructive" role="alert">
-                  {runtimeSettings.error}
-                </p>
+        <div className="min-h-0 overflow-y-auto px-4 pb-5 md:px-6" hidden={loading}>
+          <div
+            hidden={Boolean(retry)}
+            className={
+              labels.profile
+                ? 'grid min-w-0 items-start gap-4 border-t border-border pt-4 md:grid-cols-[minmax(0,1.19fr)_minmax(0,1fr)] md:gap-6'
+                : 'space-y-5'
+            }
+          >
+            <section className="min-w-0 space-y-4" data-testid={`${testIds.dialog}-panel-basic`}>
+              {labels.profile ? (
+                <h3 className="text-base font-medium text-text-primary md:pt-3">
+                  {labels.profile}
+                </h3>
               ) : null}
+              <div className={labels.profile && owner ? 'grid gap-3 md:grid-cols-2' : 'space-y-2'}>
+                {identityField ? <TextInput busy={busy} field={identityField} /> : null}
+                {owner ? (
+                  <SelectInput busy={busy} field={owner} />
+                ) : (
+                  <dl className="flex min-w-0 flex-wrap gap-x-2 text-sm text-text-secondary">
+                    <dt>{labels.owner}</dt>
+                    <dd className="min-w-0 break-words">{ownerLabel}</dd>
+                  </dl>
+                )}
+              </div>
+              {introduction && category && (
+                <div className="grid min-w-0 gap-3 md:grid-cols-[minmax(0,1fr)_9rem]">
+                  <TextInput busy={busy} field={introduction} />
+                  <SelectInput busy={busy} field={category} />
+                </div>
+              )}
+              {promptEditor ?? <TextareaInput busy={busy} field={prompt} />}
+              {advanced}
             </section>
-          ) : (
-            runtimeControls
-          )}
+            <div
+              className={
+                labels.profile
+                  ? 'min-w-0 divide-y divide-border border-t border-border md:border-l md:border-t-0 md:pl-6'
+                  : 'min-w-0 divide-y divide-border border-t border-border'
+              }
+            >
+              {hasCapabilities ? (
+                <ConfigurationDisclosure
+                  title={labels.advanced}
+                  open={advancedOpen}
+                  busy={busy}
+                  testId={`${testIds.dialog}-advanced-toggle`}
+                  panelId={`${testIds.dialog}-panel-capabilities`}
+                  summary={
+                    advancedSummary ? (
+                      <>
+                        <span className="block text-sm text-text-primary">
+                          {advancedSummary.title}
+                        </span>
+                        <span className="mt-1 block text-sm leading-5 text-text-secondary">
+                          {advancedSummary.description}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-xs text-text-secondary">
+                        {labels.advancedDescription}
+                      </span>
+                    )
+                  }
+                  onToggle={() => {
+                    if (!advancedOpen) onAdvancedOpen?.()
+                    setAdvancedOpen(value => !value)
+                  }}
+                >
+                  {capabilityMode}
+                  {capabilities}
+                  {mcp ? <TextareaInput busy={busy} code field={mcp} /> : null}
+                </ConfigurationDisclosure>
+              ) : null}
 
+              {runtimeSettings ? (
+                <section>
+                  <ConfigurationDisclosure
+                    title={runtimeSettings.label}
+                    open={runtimeOpen}
+                    busy={busy}
+                    keepMounted
+                    testId={`${testIds.dialog}-tab-runtime`}
+                    panelId={`${testIds.dialog}-panel-runtime`}
+                    summary={
+                      <span
+                        className="block space-y-1"
+                        data-testid={`${testIds.dialog}-runtime-summary`}
+                      >
+                        {[runtimeSettings.environment, runtimeSettings.model]
+                          .filter(Boolean)
+                          .map((field, index) => (
+                            <span
+                              className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-sm"
+                              key={index}
+                            >
+                              <span className="text-text-secondary">{field!.label}</span>
+                              <span className="min-w-0 break-words text-text-primary">
+                                {field!.value}
+                              </span>
+                            </span>
+                          ))}
+                      </span>
+                    }
+                    onToggle={() => {
+                      if (!runtimeOpen) runtimeSettings.onOpen?.()
+                      setRuntimeOpen(value => !value)
+                    }}
+                  >
+                    {runtimeControls}
+                  </ConfigurationDisclosure>
+                  {runtimeSettings.hint ? (
+                    <p
+                      className="text-sm leading-5 text-text-secondary"
+                      data-testid={`${testIds.dialog}-runtime-hint`}
+                    >
+                      {runtimeSettings.hint}
+                    </p>
+                  ) : null}
+                  {runtimeSettings.error && !runtimeOpen ? (
+                    <p className="mt-2 text-sm text-destructive" role="alert">
+                      {runtimeSettings.error}
+                    </p>
+                  ) : null}
+                </section>
+              ) : (
+                runtimeControls
+              )}
+            </div>
+          </div>
           {error ? (
-            <p
-              className="rounded-md border border-destructive/30 p-3 text-sm text-destructive"
+            <div
+              className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
               data-testid={testIds.error}
               role="alert"
             >
               {error}
-            </p>
+              {retry ? (
+                <ControlButton
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  data-testid={`${testIds.dialog}-retry`}
+                  disabled={busy}
+                  onClick={retry.onClick}
+                >
+                  {retry.label}
+                </ControlButton>
+              ) : null}
+            </div>
           ) : null}
         </div>
         <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-border bg-popover px-6 py-3">
@@ -315,8 +375,8 @@ export function AgentFormDialog({
           ) : null}
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <ControlButton
-              variant="unstyled"
-              className="h-11 rounded-md px-3 text-sm text-text-primary hover:bg-muted disabled:opacity-40 md:h-9"
+              variant="ghost"
+              size="sm"
               data-testid={`${testIds.dialog}-cancel`}
               disabled={busy}
               onClick={onClose}
@@ -327,7 +387,6 @@ export function AgentFormDialog({
             <ControlButton
               variant="primary"
               size="sm"
-              className="inline-flex h-11 items-center gap-2 rounded-md bg-text-primary px-3 text-sm font-medium text-background hover:opacity-80 disabled:opacity-40 md:h-9"
               data-testid={testIds.save}
               disabled={busy || saveDisabled}
               type="submit"
@@ -364,18 +423,24 @@ function ConfigurationDisclosure({
   keepMounted?: boolean
 }) {
   return (
-    <section className="border-t border-border">
+    <section>
       <ControlButton
         variant="unstyled"
         aria-expanded={open}
         aria-controls={panelId}
         aria-labelledby={`${panelId}-heading`}
-        className="flex min-h-11 w-full items-start gap-3 rounded-md py-4 text-left hover:bg-muted/40 disabled:opacity-50"
+        className="flex min-h-11 w-full items-start gap-2 rounded-lg py-3 text-left hover:bg-muted/40 disabled:opacity-50"
         data-testid={testId}
         disabled={busy}
         onClick={onToggle}
         type="button"
       >
+        <span className="min-w-0 flex-1">
+          <span className="block text-base font-medium text-text-primary" id={`${panelId}-heading`}>
+            {title}
+          </span>
+          {!open ? <span className="mt-2 block">{summary}</span> : null}
+        </span>
         <ChevronRight
           aria-hidden="true"
           className={classes(
@@ -383,12 +448,6 @@ function ConfigurationDisclosure({
             open ? 'rotate-90' : undefined
           )}
         />
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium text-text-primary" id={`${panelId}-heading`}>
-            {title}
-          </span>
-          {!open ? <span className="mt-2 block">{summary}</span> : null}
-        </span>
       </ControlButton>
       <div className="space-y-4 pb-4" id={panelId} hidden={!open}>
         {open || keepMounted ? children : null}
@@ -399,7 +458,7 @@ function ConfigurationDisclosure({
 
 function TextInput({ busy, field }: { busy: boolean; field: AgentFormField }) {
   return (
-    <label className="block space-y-1.5 text-sm text-text-secondary">
+    <label className="block min-w-0 space-y-1.5 text-sm text-text-secondary">
       <span>{field.label}</span>
       <ControlInput
         className="w-full transition-[border-color,box-shadow] placeholder:text-text-muted disabled:opacity-50"
@@ -415,33 +474,18 @@ function TextInput({ busy, field }: { busy: boolean; field: AgentFormField }) {
 
 function SelectInput({ busy, field }: { busy: boolean; field: AgentFormSelectField }) {
   return (
-    <label className="block space-y-1.5 text-sm text-text-secondary">
+    <label className="block min-w-0 space-y-1.5 text-sm text-text-secondary">
       <span>{field.label}</span>
-      <SelectRoot
+      <SelectField
+        accessibleLabel={field.label}
+        className="w-full"
         disabled={busy || field.disabled}
-        onValueChange={selectedValue => {
-          if (selectedValue !== null) return field.onChange(selectedValue)
-        }}
-        value={normalizeSelectValue(field.value)}
-      >
-        <SelectTrigger
-          aria-label={field.label}
-          className="w-full transition-[border-color,box-shadow] placeholder:text-text-muted disabled:opacity-50"
-          data-testid={field.testId}
-        />
-        <SelectContent>
-          {field.placeholder ? (
-            <SelectItem disabled value="">
-              {field.placeholder}
-            </SelectItem>
-          ) : null}
-          {field.options.map(option => (
-            <SelectItem disabled={option.disabled} key={option.value} value={String(option.value)}>
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </SelectRoot>
+        onChange={field.onChange}
+        options={field.options}
+        placeholder={field.placeholder}
+        testId={field.testId}
+        value={field.value}
+      />
     </label>
   )
 }
@@ -460,9 +504,8 @@ function TextareaInput({
       <span>{field.label}</span>
       <ControlTextarea
         className={classes(
-          code ? 'min-h-24 font-mono text-code' : 'min-h-20',
-          'resize-y py-2.5',
-          fieldClassName
+          'w-full resize-y py-2.5',
+          code ? 'min-h-24 font-mono text-code' : 'min-h-20'
         )}
         data-testid={field.testId}
         disabled={busy || field.disabled}

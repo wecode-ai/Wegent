@@ -1,0 +1,48 @@
+{
+  "tabs": {
+    "all": "Discover",
+    "shared": "Shared with me",
+    "mine": "I maintain"
+  },
+  "headings": {
+    "all": "Discover agents",
+    "shared": "Agents shared with me",
+    "mine": "Agents I maintain"
+  },
+  "empty": {
+    "all": "No agents available yet",
+    "shared": "No agents shared with you yet",
+    "mine": "You don’t maintain any agents yet"
+  },
+  "emptyHint": {
+    "all": "Agents you can use will appear here.",
+    "shared": "Agents shared with you or your team will appear here.",
+    "mine": "Agents you create or can maintain will appear here."
+  },
+  "category": "Agent category",
+  "search": "Search agents, responsibilities or teams",
+  "clearSearch": "Clear search",
+  "device": "Device included",
+  "model": "Model included",
+  "noFilterMatch": "No agents match these filters",
+  "clearFilters": "Clear filters",
+  "noSearchMatch": "No matching agents",
+  "otherMatches": "Other categories have matching agents.",
+  "searchHint": "Try another name, responsibility or team.",
+  "allMatches": "See matches across all categories ({{count}})",
+  "resetSearch": "Show all agents",
+  "matchCount": "Matches ({{count}})",
+  "showMore": "View all {{count}}",
+  "unnamed": "Untitled agent",
+  "noDescription": "No public description yet",
+  "maintainedBy": "Maintained by {{name}}",
+  "sharedBy": "Shared by {{name}}",
+  "sharedWithMe": "Shared with me",
+  "manage": "Manage",
+  "invite": "Invite to project",
+  "delegate": "Delegate",
+  "delegateOnce": "Delegate once",
+  "canManage": "You can manage this agent and delegate work.",
+  "readOnly": "Only maintainers can edit settings.",
+  "modelHint": "Use your model or the project’s model."
+}

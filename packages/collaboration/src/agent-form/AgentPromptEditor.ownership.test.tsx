@@ -51,6 +51,7 @@ function Harness({
     <AgentPromptEditor
       busy={false}
       field={{ value, onChange, label: 'Prompt', testId: 'agent-prompt' }}
+      reference={{ label: 'Reference', hint: 'Type $' }}
       skills={skills}
       plugins={plugins}
       translate={translate}
@@ -91,4 +92,13 @@ test('uses new skills when a previously closed menu is opened and keeps the prom
   await vi.waitFor(() => expect(element('local-skill-option-respond')).not.toBeNull())
   expect(element('local-skill-option-review')).toBeNull()
   expect(element('agent-prompt')).toBe(editor)
+})
+
+test('opens the live reference picker at the prompt caret without losing the draft', async () => {
+  await act(async () => root.render(<Harness skills={[{ id: 1, name: 'review' }]} />))
+  const editor = await type('Review')
+  await act(async () => element('agent-prompt-reference')!.click())
+  await vi.waitFor(() => expect(element('local-skill-option-review')).not.toBeNull())
+  expect(editor.value).toBe('Review $')
+  expect(document.activeElement).toBe(editor)
 })

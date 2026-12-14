@@ -25,6 +25,7 @@ export type CollaborationPlatformView = "spaces" | "resources";
 export type CollaborationDomain = "local" | "cloud";
 export type CollaborationPlatformRootView =
   | "home"
+  | "projects"
   | "issues-assigned"
   | "issues-created"
   | "issues-participating"
@@ -61,6 +62,7 @@ export interface CollaborationPlatformLocation {
 export interface CollaborationPlatformHostAdapter {
   onInvitedIssueViewed?(): void;
   sidebarHeaderActions?: ReactNode;
+  mainRef?: React.Ref<HTMLElement>;
   settingsPages?: ComponentType<ProjectSettingsPagesProps>;
   /** Stable authentication and backend identity, independent of optional data readiness. */
   accountScope: string;
@@ -95,6 +97,7 @@ export interface CollaborationPlatformHostAdapter {
     ): void;
   }): ReactNode;
   createIndependentIssue?(): void;
+  delegateAgent?(teamId: number): void;
   renderIssueList?(props: {
     scope: "assigned" | "created" | "participating";
     projects: CollaborationProject[];

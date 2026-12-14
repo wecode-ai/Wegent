@@ -1,13 +1,15 @@
 import { TabsList, TabsRoot, TabsTab } from '../controls/Tabs'
 import { TextField as ControlInput } from '../controls/TextField'
 import { Button as ControlButton } from '../markdown/Button'
-import { useId, useMemo, useState, useSyncExternalStore } from 'react'
+import { memo, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
 import { Bot, Check, CircleUserRound, Search, Users, UserRound } from 'lucide-react'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
+import type { CollaborationProject } from '../types'
 import type { PersonalIssuesApi } from './personalIssuesApi'
 import { usePersonalIssueTranslation } from './personalIssueMessages'
 import { isImeComposingEvent } from '@wegent/chat-core/ime'
+import { identifyParticipants, listIssueResources } from './issueParticipantDirectory'
 
 import {
   participantLabel,
@@ -15,7 +17,11 @@ import {
   type IssueParticipant,
 } from './issueParticipants'
 
-export function IssueParticipantPicker({
+const emptyDirectory: IssueParticipant[] = []
+
+export const IssueParticipantPicker = memo(IssueParticipantDirectory)
+
+function IssueParticipantDirectory({
   api,
   collaborationApi,
   selected,
@@ -25,6 +31,10 @@ export function IssueParticipantPicker({
   ownerId,
   disabled,
   userId,
+  mode = 'manage',
+  initialTab = 'human',
+  project,
+  loadedResources,
 }: {
   api: PersonalIssuesApi
   collaborationApi?: SharedWorkspaceApi
@@ -35,10 +45,18 @@ export function IssueParticipantPicker({
   ownerId: number
   disabled: boolean
   userId: number
+  mode?: 'manage' | 'assign' | 'invite'
+  initialTab?: IssueParticipant['kind']
+  project?: CollaborationProject
+  loadedResources?: {
+    kind: 'agent' | 'group'
+    people: Map<string, IssueParticipant>
+  }
 }) {
   const t = usePersonalIssueTranslation()
   const pickerId = useId()
-  const [tab, setTab] = useState<IssueParticipant['kind']>('human')
+  const testId = (name: string) => (mode === 'assign' ? `delegate-${name}` : name)
+  const [tab, setTab] = useState<IssueParticipant['kind']>(initialTab)
   const [query, setQuery] = useState('')
   const searchQuery = query.trim()
   const directoryQuery = tab === 'human' ? searchQuery : ''
@@ -61,110 +79,97 @@ export function IssueParticipantPicker({
               name: user.user_name,
             }))
           }
-          if (!collaborationApi) return []
-          if (tab === 'agent') {
-            const resources = await collaborationApi.resources?.list()
-            return (resources?.agents ?? [])
-              .filter(
-                agent =>
-                  agent.location !== 'local' &&
-                  agent.owner_type === 'user' &&
-                  Number(agent.owner_id) === userId
-              )
-              .map(agent => ({
-                key: `agent:${agent.id}`,
-                kind: 'agent' as const,
-                id: Number(agent.id),
-                name: agent.name,
-              }))
-              .filter(agent => Number.isSafeInteger(agent.id) && agent.id > 0)
-          }
-          const spaces = (await collaborationApi.workspaces?.list()) ?? []
-          const groups = await Promise.all(
-            spaces
-              .filter(space => space.location === 'cloud')
-              .map(space => collaborationApi.workspaces!.listCollaborationGroups(space.id))
-          )
-          return [
-            ...new Map(
-              groups.flat().map(group => [
-                group.id,
-                {
-                  key: `group:${group.id}`,
-                  kind: 'group' as const,
-                  id: Number(group.id),
-                  name: group.name,
-                },
-              ])
-            ).values(),
-          ]
+          const candidates =
+            loadedResources?.kind === tab
+              ? loadedResources.people
+              : await listIssueResources(collaborationApi, tab, userId, project)
+          return [...candidates.values()]
         },
         { delayMs: tab === 'human' ? 200 : 0, refreshOnSubscribe: true }
       ),
-    [api, collaborationApi, directoryQuery, tab, userId, requestKey]
+    [api, collaborationApi, directoryQuery, tab, userId, requestKey, project, loadedResources]
   )
   const response = useSyncExternalStore(
     resource.subscribe,
     resource.getSnapshot,
     getIdleResourceSnapshot
   )
-  const results = response.data ?? []
+  const results = response.data ?? emptyDirectory
   const hasError = response.status === 'error'
   const busy = !response.settled
   const icon = (kind: IssueParticipant['kind']) =>
     kind === 'agent' ? Bot : kind === 'group' ? Users : UserRound
+  const candidateWithIdentity = useMemo(
+    () => identifyParticipants([...selected, ...results]),
+    [selected, results]
+  )
+  const displayed = useMemo(() => {
+    if (mode !== 'assign') return selected
+    const eligible = new Set(results.map(person => person.key))
+    return selected.filter(person => person.kind === 'human' || eligible.has(person.key))
+  }, [mode, selected, results])
+  const known = useMemo(() => new Set(displayed.map(person => person.key)), [displayed])
+  const normalizedQuery = searchQuery.toLocaleLowerCase()
   const candidates = results.filter(
     person =>
-      participantLabel(person, results)
+      person.key !== `human:${userId}` &&
+      participantLabel(candidateWithIdentity(person), [])
         .toLocaleLowerCase()
-        .includes(searchQuery.toLocaleLowerCase()) && person.key !== `human:${userId}`
+        .includes(normalizedQuery)
   )
-  const unselected = candidates.filter(person => !selected.some(item => item.key === person.key))
-  const known = [...selected, ...results]
-  const candidateWithIdentity = (person: IssueParticipant) =>
-    participantNeedsIdentifier(person, known, userId)
-      ? { ...person, needsIdentifier: true }
-      : person
+  const unselected = candidates.filter(person => !known.has(person.key))
   const personRow = (person: IssueParticipant, checked: boolean) => {
     const owner = person.key === `human:${ownerId}`
     const responsible = person.key === assigneeKey
-    const label = participantLabel(person, known, { id: userId, name: t('personalHome.me') })
-    const identified = participantNeedsIdentifier(person, known, userId)
+    const candidate = candidateWithIdentity(person)
+    const label = participantLabel(candidate, [], {
+      id: userId,
+      name: t('personalHome.me'),
+    })
+    const identified = participantNeedsIdentifier(candidate, [], userId)
+    const assigning = mode === 'assign'
+    const marked = assigning ? responsible : checked
     const Icon = icon(person.kind)
     return (
       <li key={person.key} className="flex min-w-0 items-center rounded-md hover:bg-muted/50">
         <ControlButton
           variant="unstyled"
           type="button"
-          disabled={disabled || owner}
-          aria-pressed={checked}
+          disabled={disabled || (!assigning && (owner || (mode === 'invite' && responsible)))}
+          aria-pressed={marked}
           data-testid={
-            owner && ownerId === userId
-              ? 'issue-participant-self'
-              : checked
-                ? `issue-participant-remove-${person.key}`
-                : person.kind === 'human'
-                  ? `independent-issue-invite-${person.id}`
-                  : `issue-participant-invite-${person.key}`
+            assigning
+              ? `independent-issue-assign-${person.key}`
+              : owner && ownerId === userId
+                ? 'issue-participant-self'
+                : checked
+                  ? `issue-participant-remove-${person.key}`
+                  : person.kind === 'human'
+                    ? `independent-issue-invite-${person.id}`
+                    : `issue-participant-invite-${person.key}`
           }
           aria-label={
-            checked && !owner ? t('independentIssues.removePerson', { name: label }) : label
+            !assigning && checked && !owner && !(mode === 'invite' && responsible)
+              ? t('independentIssues.removePerson', { name: label })
+              : label
           }
           onClick={() =>
-            onChange(
-              checked
-                ? selected.filter(item => item.key !== person.key)
-                : [...selected, candidateWithIdentity(person)]
-            )
+            assigning
+              ? onAssign(candidate)
+              : onChange(
+                  checked
+                    ? selected.filter(item => item.key !== person.key)
+                    : [...selected, candidateWithIdentity(person)]
+                )
           }
           className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-sm md:min-h-8"
         >
           <Icon className="size-4 shrink-0 text-text-muted" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">{identified ? person.name : label}</span>
           {identified && <span className="shrink-0 text-text-secondary"> · #{person.id}</span>}
-          {checked && <Check className="size-4 shrink-0" aria-hidden="true" />}
+          {marked && <Check className="size-4 shrink-0" aria-hidden="true" />}
         </ControlButton>
-        {checked && (
+        {checked && mode === 'manage' && (
           <ControlButton
             variant="unstyled"
             type="button"
@@ -203,7 +208,7 @@ export function IssueParticipantPicker({
           : t('issue_creation.no_participants')
   return (
     <section
-      data-testid="issue-participants"
+      data-testid={testId('issue-participants')}
       className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2"
       aria-label={t('independentIssues.participants')}
     >
@@ -224,7 +229,7 @@ export function IssueParticipantPicker({
                 appearance="surface"
                 disabled={disabled}
                 id={`${pickerId}-${kind}-tab`}
-                data-testid={`issue-participant-tab-${kind}`}
+                data-testid={testId(`issue-participant-tab-${kind}`)}
                 className="min-h-11 rounded-md px-3 text-sm aria-selected:bg-muted md:min-h-8"
               >
                 {t(`issue_creation.participant_${kind}`)}
@@ -238,7 +243,7 @@ export function IssueParticipantPicker({
             appearance="plain"
             disabled={disabled}
             value={query}
-            data-testid="independent-issue-search-people"
+            data-testid={testId('independent-issue-search-people')}
             aria-label={t('issue_creation.search_participants')}
             aria-describedby={`${pickerId}-status`}
             placeholder={t('issue_creation.search_participants')}
@@ -253,7 +258,7 @@ export function IssueParticipantPicker({
             className="min-h-11 min-w-0 flex-1 bg-transparent text-base placeholder:text-text-secondary md:min-h-8"
           />
         </label>
-        {selected.length > 0 && <ul>{selected.map(person => personRow(person, true))}</ul>}
+        {displayed.length > 0 && <ul>{displayed.map(person => personRow(person, true))}</ul>}
         <div
           id={`${pickerId}-panel`}
           role="tabpanel"
@@ -266,7 +271,7 @@ export function IssueParticipantPicker({
               <ControlButton
                 variant="unstyled"
                 type="button"
-                data-testid="issue-participant-retry"
+                data-testid={testId('issue-participant-retry')}
                 onClick={() => setRevision(v => v + 1)}
                 className="ml-2 inline-flex min-h-11 min-w-11 items-center justify-center rounded-md underline md:min-h-8"
               >
@@ -276,7 +281,7 @@ export function IssueParticipantPicker({
           )}
           <p
             id={`${pickerId}-status`}
-            data-testid="issue-participant-results-status"
+            data-testid={testId('issue-participant-results-status')}
             role="status"
             aria-live="polite"
             aria-atomic="true"
@@ -288,7 +293,7 @@ export function IssueParticipantPicker({
           >
             {statusMessage}
           </p>
-          {!hasError && !busy && unselected.length > 1 && (
+          {mode !== 'assign' && !hasError && !busy && unselected.length > 1 && (
             <ControlButton
               variant="unstyled"
               type="button"
@@ -297,7 +302,9 @@ export function IssueParticipantPicker({
               onClick={() => onChange([...selected, ...unselected.map(candidateWithIdentity)])}
               className="min-h-11 rounded-md px-2 text-sm text-text-secondary hover:bg-muted md:min-h-8"
             >
-              {t('taskIssueShare.selectParticipants', { count: unselected.length })}
+              {t('taskIssueShare.selectParticipants', {
+                count: unselected.length,
+              })}
             </ControlButton>
           )}
           {!hasError && !busy && <ul>{unselected.map(person => personRow(person, false))}</ul>}

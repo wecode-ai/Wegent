@@ -536,6 +536,14 @@ def test_workspace_collaboration_group_supports_human_or_agent_leader(
     )
     assert create_response.status_code == 201
     group = create_response.json()
+    directory = test_client.get(
+        "/api/v1/resources?catalog=groups", headers=_auth(test_token)
+    )
+    assert directory.status_code == 200, directory.text
+    assert any(
+        item["id"] == group["id"] and item["leader"] == group["leader"]
+        for item in directory.json()["collaboration_groups"]
+    )
     assert group["personal_team_managed"] is False
     assert group["owner_type"] == "workspace"
     assert group["owner_id"] == str(workspace["id"])

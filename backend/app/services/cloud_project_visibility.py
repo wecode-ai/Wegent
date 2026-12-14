@@ -78,15 +78,17 @@ def user_memberships(user_id: int, resource_type: str) -> Select:
 
 def readable_workspace_ids(user_id: int) -> Select:
     members = user_memberships(user_id, ResourceType.WORKSPACE.value).subquery()
-    return (
-        select(Kind.id)
-        .outerjoin(members, members.c.resource_id == Kind.id)
-        .where(
-            Kind.kind == "CollaborationWorkspace",
-            Kind.is_active.is_(True),
-            or_(Kind.user_id == user_id, members.c.resource_id.is_not(None)),
-        )
+    # Start each branch at its user index. An outer join with a cross-table OR
+    # would inspect unrelated tenants' workspaces before checking membership.
+    active = select(Kind.id).where(
+        Kind.kind == "CollaborationWorkspace", Kind.is_active.is_(True)
     )
+    owned = active.where(Kind.user_id == user_id)
+    granted = active.join(members, members.c.resource_id == Kind.id).where(
+        Kind.user_id != user_id
+    )
+    readable = union_all(owned, granted).subquery()
+    return select(readable.c.id)
 
 
 def workspace_project_ids(workspace_id: int) -> Select:

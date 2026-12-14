@@ -344,6 +344,12 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  capabilityDescription?: string;
+  category?: string;
+  hasFixedDevice?: boolean;
+  hasFixedModel?: boolean;
+  shared?: boolean;
+  workspaceIds?: string[];
   can_edit?: boolean;
   location?: "local" | "cloud";
   version?: number;

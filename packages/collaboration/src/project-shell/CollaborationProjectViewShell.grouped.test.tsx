@@ -11,6 +11,7 @@ import {
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { sdkSelectItems, sdkSelectValue } from '../test/selectControl'
 import { groupedProjectViewMetadata } from '../workspace-header/projectViewNavigation'
 import {
   CollaborationProjectViewShell,
@@ -322,5 +323,36 @@ describe('grouped project shell', () => {
       '文件',
       '项目设置',
     ])
+  })
+
+  it('keeps only accessible project views when the workbench changes size', async () => {
+    const onViewChange = vi.fn()
+    container.dataset.collaborationWorkbench = ''
+    const shell = (
+      <div className="collaboration-app-project">
+        <CollaborationProjectViewShell
+          {...props}
+          project={{ access_role: 'RestrictedAnalyst' }}
+          viewMetadata={undefined}
+          view="gantt"
+          onViewChange={onViewChange}
+        />
+      </div>
+    )
+    act(() => root.render(shell))
+    const availableViews = ['board', 'table', 'calendar', 'gantt', 'milestones']
+    expect(
+      [...container.querySelectorAll<HTMLElement>('[role="tab"]')].map(tab => tab.dataset.testid)
+    ).toEqual(availableViews)
+    width = 600
+    act(() => resize())
+    const select = container.querySelector<HTMLElement>(
+      '[data-testid="collaboration-project-view-select"]'
+    )!
+    expect(await sdkSelectValue(select)).toBe('gantt')
+    expect((await sdkSelectItems(select)).map(item => item.value)).toEqual(availableViews)
+    expect(onViewChange).not.toHaveBeenCalled()
+    await sdkSelectValue(select, 'table')
+    expect(onViewChange).toHaveBeenCalledWith('table')
   })
 })

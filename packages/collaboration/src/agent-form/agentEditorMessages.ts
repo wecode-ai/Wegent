@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+export const agentEditorMessages = {
+  'zh-CN': {
+    profile: '基本资料',
+    introduction: '对外介绍',
+    introHint: '简述这个智能体能帮大家做什么',
+    category: '分类',
+    categories: {
+      product: '产品与设计',
+      dev: '研发与测试',
+      content: '内容与运营',
+      research: '研究与分析',
+      office: '办公与学习',
+      other: '其他',
+    },
+    instructions: '工作指令（提示词）',
+    instructionsPlaceholder: '写下处理步骤、约束和输出格式。',
+    reference: '引用技能或插件',
+    referenceSkill: '引用技能',
+    referenceHint: '输入 $ 可引用能力。引用的能力会随工作指令保存在智能体上。',
+    referenceRequired: '工作指令引用了固定能力。要跟随运行设备，请先从指令中移除引用。',
+    tools: '技能与工具（可选）',
+    follow: '跟随运行设备',
+    followHint: '使用运行设备上已有的技能、插件和 MCP 服务。更换设备后，可用能力可能变化。',
+    manual: '固定在智能体上',
+    manualHint: '按需添加技能、插件和 MCP 服务，运行前同步到设备。',
+    retainedSkills: '已保留原有技能，当前目录中不可选。',
+    runtime: '运行设置',
+    fixedDevice: '仅在指定设备上运行。其他人使用时仍需设备授权。',
+    fixedModel: '仅使用指定模型。保存不会共享模型账号或额度。',
+    fixedBoth: '仅使用指定设备和模型。设备和模型仍按各自的权限运行。',
+    runtimeChoice: '设备和模型在运行时分别选择。',
+    leadOnly: '此处编辑负责人的工作指令、能力和运行设置。其他机器人的配置保持不变。',
+    pluginConflict: '工作指令引用了插件。切换到不支持插件的执行器前，请先移除插件引用。',
+    pluginsRemoved: '当前执行器不支持插件。保存后会移除原有插件。',
+  },
+  en: {
+    profile: 'Basic profile',
+    introduction: 'Public description',
+    introHint: 'What can this Agent help with?',
+    category: 'Category',
+    categories: {
+      product: 'Product & design',
+      dev: 'Development & testing',
+      content: 'Content & operations',
+      research: 'Research & analysis',
+      office: 'Office & learning',
+      other: 'Other',
+    },
+    instructions: 'Work instructions (prompt)',
+    instructionsPlaceholder: 'Describe the steps, constraints, and output format.',
+    reference: 'Reference a skill or plugin',
+    referenceSkill: 'Reference a skill',
+    referenceHint: 'Type $ to reference a capability. References are saved with the Agent.',
+    referenceRequired: 'Remove the references in the instructions before following the device.',
+    tools: 'Skills and tools (optional)',
+    follow: 'Follow device',
+    followHint:
+      'Use the skills, plugins, and MCP services on the execution device. These may vary by device.',
+    manual: 'Bind to Agent',
+    manualHint:
+      'Add skills, plugins, and MCP services as needed. They sync to the device before execution.',
+    retainedSkills: 'Existing skills outside the current catalog will be kept.',
+    runtime: 'Runtime settings',
+    fixedDevice: 'Runs only on this device. Other users still need permission to use it.',
+    fixedModel: 'Uses only this model. Saving does not share the model account or quota.',
+    fixedBoth: 'Uses only this device and model. Each still requires its own authorization.',
+    runtimeChoice: 'Choose the device and model independently at runtime.',
+    leadOnly:
+      'Changes apply to the lead Bot’s instructions, capabilities, and runtime settings. Other Bots keep their configuration.',
+    pluginConflict:
+      'Remove plugin references from the instructions before switching to a runtime without plugin support.',
+    pluginsRemoved:
+      'This runtime does not support plugins. Saving will remove the configured plugins.',
+  },
+} as const

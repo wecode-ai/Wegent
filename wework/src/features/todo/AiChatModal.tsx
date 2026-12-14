@@ -59,6 +59,8 @@ type AiChatModalProps = {
     localProject: ProjectWithTasks | null
   ) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>
   embedded?: boolean
+  modelControls?: Parameters<typeof TemporaryChatPanel>[0]['modelControls']
+  resolveDeviceId?: UseProjectRuntimeTaskComposerOptions['resolveDeviceId']
   resolveTaskInput?: UseProjectRuntimeTaskComposerOptions['resolveTaskInput']
 } & (
   | { project: CloudProject; task?: CloudLoopItem }
@@ -78,6 +80,7 @@ interface AutomaticIssueTaskComposerProps {
   runtimeContext: Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
   prepareTask?: AiChatModalProps['prepareTask']
   onTaskCreated?: AiChatModalProps['onTaskCreated']
+  resolveDeviceId?: AiChatModalProps['resolveDeviceId']
   resolveTaskInput?: AiChatModalProps['resolveTaskInput']
   panelProps: Omit<
     Parameters<typeof TemporaryChatPanel>[0],
@@ -105,6 +108,7 @@ function AutomaticIssueTaskComposer({
   prepareTask,
   onTaskCreated,
   resolveTaskInput,
+  resolveDeviceId,
   panelProps,
 }: AutomaticIssueTaskComposerProps) {
   const taskRequestWorkspace = taskRequest?.execution?.workspace
@@ -146,6 +150,7 @@ function AutomaticIssueTaskComposer({
     prepareTask,
     onTaskCreated,
     resolveTaskInput,
+    resolveDeviceId,
   })
 
   return (
@@ -205,6 +210,8 @@ export function AiChatModal({
   prepareTask,
   embedded = false,
   resolveTaskInput,
+  resolveDeviceId,
+  modelControls,
 }: AiChatModalProps) {
   const { t } = useTranslation('common')
   const { state } = useWorkbenchPaneContext()
@@ -381,7 +388,9 @@ export function AiChatModal({
         prepareTask={prepareTask}
         onTaskCreated={onTaskCreated}
         resolveTaskInput={resolveTaskInput}
+        resolveDeviceId={resolveDeviceId}
         panelProps={{
+          modelControls,
           source: null,
           catalogWorkspace:
             inherited ??

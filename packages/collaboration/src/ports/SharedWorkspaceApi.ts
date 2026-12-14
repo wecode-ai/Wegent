@@ -837,7 +837,8 @@ export interface SharedCollaborationWorkspacesApi {
 }
 
 export interface SharedCollaborationResourcesApi {
-  list(): Promise<CollaborationPlatformResources>;
+  list(options?: {market?: boolean}): Promise<CollaborationPlatformResources>;
+  listIssueGroups?(): Promise<import("../types").CollaborationGroup[]>;
   // Independent storage sources, not the devices' deployment locations.
   devices: {
     local?(): Promise<CollaborationExecutionEnvironment[]>;
@@ -1111,6 +1112,7 @@ export interface SharedWorkspaceAgentsApi {
   create(
     projectId: string,
     input: Record<string, unknown>,
+    store?: CollaborationProject["project_store"],
   ): Promise<WorkspaceProjectAgent>;
   update(
     projectId: string,

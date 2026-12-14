@@ -1,0 +1,202 @@
+/* SPDX-FileCopyrightText: 2026 Weibo, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-platform-brand {
+  padding: 0 10px 12px;
+  font-size: var(--text-lg);
+  font-weight: 500;
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation {
+  gap: 3px;
+  padding: 0 4px 12px;
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation button {
+  gap: 8px;
+  border-radius: 8px;
+  color: rgb(var(--color-text-primary));
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation button.active,
+.collaboration-platform-sidebar[data-workbench]
+  .collaboration-workspace-project-list
+  button.active {
+  background: rgb(var(--color-sidebar-active));
+  font-weight: 600;
+}
+
+.collaboration-platform-sidebar[data-workbench]
+  .collaboration-primary-navigation
+  .collaboration-create-issue {
+  min-height: 34px;
+  margin-bottom: 8px;
+  justify-content: center;
+  gap: 6px;
+  background: rgb(var(--color-text-primary));
+  color: rgb(var(--color-bg-base));
+  font-weight: 500;
+}
+
+.collaboration-platform-sidebar[data-workbench]
+  .collaboration-primary-navigation
+  .collaboration-create-issue:hover {
+  background: rgb(var(--color-text-primary) / 85%);
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-workspace-section-heading {
+  margin: 0 4px 2px;
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-workspace-section-title {
+  font-size: var(--text-xs);
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-workspace-tree,
+.collaboration-platform-sidebar[data-workbench] .collaboration-ungrouped-projects {
+  padding-inline: 4px;
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-pinned-projects {
+  margin-bottom: 12px;
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-workspace-project-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+
+.collaboration-platform-sidebar[data-workbench]
+  .collaboration-workspace-project-list
+  .collaboration-workspace-project {
+  gap: 8px;
+  border-radius: 10px;
+  padding-left: 34px;
+  color: rgb(var(--color-text-primary));
+}
+
+.collaboration-platform-sidebar[data-workbench]
+  .collaboration-workspace-project-list.collaboration-ungrouped-projects
+  .collaboration-workspace-project {
+  padding-left: 10px;
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-workspace-project.active::before {
+  content: none;
+}
+
+.collaboration-platform-sidebar[data-workbench]
+  .collaboration-workspace-project
+  > .collaboration-project-sidebar-badge {
+  position: static;
+  flex: none;
+}
+
+.collaboration-platform-sidebar[data-workbench] .collaboration-workspace-project > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  stroke-width: 1.75;
+  color: rgb(var(--color-text-secondary));
+}
+
+.collaboration-work-shortcuts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 8px 4px;
+  container-type: inline-size;
+}
+
+.collaboration-work-shortcuts button {
+  display: flex;
+  min-width: 0;
+  min-height: 30px;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: var(--text-xs);
+  color: rgb(var(--color-text-secondary));
+}
+
+.collaboration-work-shortcuts button:hover,
+.collaboration-work-shortcuts button.active {
+  background: rgb(var(--color-sidebar-active));
+  color: rgb(var(--color-text-primary));
+}
+
+.collaboration-work-shortcuts svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+@container (max-width: 260px) {
+  .collaboration-work-shortcuts svg {
+    display: none;
+  }
+}
+
+@media (min-width: 768px) and (hover: hover) {
+  .collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation > button {
+    min-height: 34px;
+  }
+
+  .collaboration-platform-sidebar[data-workbench] .collaboration-workspace-row,
+  .collaboration-platform-sidebar[data-workbench] .collaboration-workspace-identity {
+    height: 34px;
+    min-height: 34px;
+    border-radius: 10px;
+    gap: 8px;
+  }
+
+  .collaboration-platform-sidebar[data-workbench] .collaboration-workspace-toggle {
+    top: 3px;
+  }
+
+  .collaboration-platform-sidebar[data-workbench]
+    .collaboration-workspace-project-row:not(.has-offline-project)
+    .collaboration-workspace-project {
+    padding-right: 36px;
+  }
+}
+
+@media (max-width: 767px), (hover: none) {
+  .collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation button {
+    height: 44px;
+  }
+
+  .collaboration-platform-sidebar[data-workbench] .collaboration-project-offline,
+  .collaboration-work-shortcuts button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .collaboration-platform-sidebar[data-workbench] .collaboration-project-row-actions,
+  .collaboration-platform-sidebar[data-workbench] .collaboration-project-offline {
+    top: 0;
+  }
+
+  .collaboration-platform-sidebar[data-workbench]
+    .has-offline-project
+    .collaboration-project-row-actions {
+    right: 48px;
+  }
+}
+
+@media (min-width: 768px) and (max-height: 520px) {
+  .collaboration-platform-sidebar[data-workbench] {
+    overflow-y: auto;
+  }
+
+  .collaboration-platform-sidebar[data-workbench]
+    > .collaboration-navigation-content
+    > .collaboration-projects-scroll {
+    flex: none;
+    overflow: visible;
+  }
+}

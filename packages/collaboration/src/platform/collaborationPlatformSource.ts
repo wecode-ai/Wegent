@@ -111,11 +111,16 @@ export function createCollaborationPlatformSource(
       }
     }
     const rootView = location.rootView ?? 'home'
+    const market = rootView === 'agents' && api.resources
     if (
       !force &&
       !location.workspaceId &&
       !location.projectId &&
-      (rootView === 'home' || rootView === 'devices' || rootView.startsWith('issues-')) &&
+      (market ||
+        rootView === 'home' ||
+        rootView === 'projects' ||
+        rootView === 'devices' ||
+        rootView.startsWith('issues-')) &&
       navigation.status === 'complete'
     ) {
       setState(current => ({
@@ -128,9 +133,18 @@ export function createCollaborationPlatformSource(
         agents: [],
         collaborationGroups: [],
         executionEnvironments: [],
-        loading: false,
+        loading: Boolean(market),
         error: null,
       }))
+      if (market) {
+        try {
+          const resources = await market.list({ market: true })
+          if (isCurrent()) setState(current => ({ ...current, resources, loading: false }))
+        } catch {
+          if (isCurrent())
+            setState(current => ({ ...current, loading: false, error: loadFailedMessage }))
+        }
+      }
       return
     }
     let workspaceId = location.workspaceId
@@ -293,7 +307,7 @@ export function createCollaborationPlatformSource(
       // Navigation sources own independent storage, not resource identity.
       if (api.resources && (rootView === 'agents' || rootView === 'teams')) {
         void api.resources
-          .list()
+          .list(rootView === 'agents' ? { market: true } : undefined)
           .then(resources => {
             updateSnapshot(0, { resources })
           })

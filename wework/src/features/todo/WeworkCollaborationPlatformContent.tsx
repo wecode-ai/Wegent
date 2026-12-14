@@ -115,6 +115,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       defaultSelection,
     }
   }, [props.services.modelApi, props.user])
+  const [mainPanel, setMainPanel] = useState<HTMLElement | null>(null)
   const [issueSearchOpen, setIssueSearchOpen] = useState(false)
   const [issueSearchQuery, setIssueSearchQuery] = useState('')
   useWindowEvent(
@@ -137,6 +138,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const [independentSelection, setIndependentSelection] = useState<{
     scope: string
     selection: string | null | undefined
+    agentId?: number
   }>({ scope: '', selection: undefined })
   const focusKey = props.focusedPersonalIssueId
     ? (props.focusedCommentRequestKey ?? props.focusedPersonalIssueId)
@@ -569,6 +571,10 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         collaborationApi={api ?? undefined}
         userId={Number(cloudConnection.user?.id ?? props.user.id)}
         selection={independentIssueSelection}
+        mainPanel={mainPanel}
+        agentId={
+          independentSelection.scope === templateScope ? independentSelection.agentId : undefined
+        }
         onSelect={setIndependentIssueSelection}
         onLogin={() => setCloudLoginIntent('issue')}
         onOpenProjectIssue={openIndependentIssueProject}
@@ -584,6 +590,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             <DesktopCollaborationShell {...shell} active={props.workspaceActive !== false} />
           )}
           host={{
+            mainRef: setMainPanel,
             settingsPages: DesktopProjectSettingsPages,
             onInvitedIssueViewed: reportInvitedIssueViewed,
             convertLocalProjectToCloud: project => {
@@ -594,6 +601,10 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
+            delegateAgent: agentId =>
+              personalIssuesApi
+                ? setIndependentSelection({ scope: templateScope, selection: null, agentId })
+                : setCloudLoginIntent('issue'),
             createIndependentIssue: () =>
               personalIssuesApi ? setIndependentIssueSelection(null) : setCloudLoginIntent('issue'),
             renderIssueList: list => (
@@ -624,6 +635,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             ),
             renderPersonalHome: ({ contentVisible, ...home }) => (
               <WeworkPersonalHome
+                onSearchIssues={() => setIssueSearchOpen(true)}
                 key={templateScope}
                 entryRequestKey={personalHomeEntryKey}
                 userId={Number(props.user.id)}
@@ -684,7 +696,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
               )
             },
             currentUser: {
-              id: Number(props.user.id),
+              id: Number(cloudConnection.user?.id ?? props.user.id),
               name: collaborationUserName,
             },
             cloudAccess: {

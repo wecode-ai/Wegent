@@ -9,13 +9,15 @@ import {
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { useState } from 'react'
+import { selectedIssueRun, type IssueRunDraft } from './issueRunDraft'
+import { IssueChat } from './IssueRunSettings'
 import type { IndependentIssueDialogProps } from '@wegent/collaboration/platform'
-import { AiChatModal } from './AiChatModal'
 import { IssueExistingTaskAction } from './IssueExistingTaskAction'
 import { prepareIssueRuntimeTask } from './prepareIssueRuntimeTask'
 
 export function useIndependentIssueTaskActions(
-  api: PersonalIssuesApi
+  api: PersonalIssuesApi,
+  run?: IssueRunDraft
 ): IndependentIssueDialogProps['taskActions'] {
   const workbench = useWorkbench()
   const { t } = useTranslation('common')
@@ -85,8 +87,9 @@ export function useIndependentIssueTaskActions(
       const resource = resources.find(item => resourceKey(item) === selected)
       const execution = task?.executionContext
       return (
-        <AiChatModal
+        <IssueChat
           key={task?.id ?? issue.id}
+          settings={!task ? selectedIssueRun(run, resource) : undefined}
           open
           embedded
           task={issue}

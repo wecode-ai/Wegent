@@ -85,11 +85,12 @@ export function CollaborationProjectViewShell({
       boardView={
         resolved.view === 'board' || resolved.view === 'calendar' || resolved.view === 'gantt'
       }
-      renderViewSwitcher={({ compact, containerRef }) =>
+      renderViewSwitcher={({ compact, containerRef, workbench }) =>
         options.length > 1 || grouped ? (
           <ProjectViewSwitcher
             ariaLabel={switcherAriaLabel}
             compact={compact}
+            workbench={workbench}
             compactIcon={compactSwitcherIcon}
             containerRef={containerRef}
             value={resolved.view}

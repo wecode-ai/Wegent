@@ -6,6 +6,8 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-License-Identifier: Apache-2.0
 
 import { useMemo, useState, type ReactNode } from 'react'
+import { AgentMarket } from './AgentMarket'
+import { marketPermissions } from './agentMarketModel'
 import { useWorkspaceMemberCatalog } from './useWorkspaceMemberCatalog'
 import {
   Bot,
@@ -70,6 +72,8 @@ export function ResourceCatalogPage({
   onCreateDevice,
   onCreateLocalAgent,
   onCreateTeam,
+  onDelegateAgent,
+  onInviteAgent,
   onDeleteAgent,
   onDeleteTeam,
   onDeleteDevice,
@@ -102,6 +106,8 @@ export function ResourceCatalogPage({
   onCreateDevice(source: ResourceSource, workspaceId?: string): void
   onCreateLocalAgent(): void
   onCreateTeam(workspaceId: string): void
+  onDelegateAgent?(agent: CollaborationOwnedAgent): void
+  onInviteAgent?(agent: CollaborationOwnedAgent): void
   onDeleteAgent(agent: CollaborationOwnedAgent): Promise<void>
   onDeleteTeam(group: CollaborationGroup): Promise<void>
   onDeleteDevice?(device: CollaborationExecutionEnvironment): Promise<void>
@@ -129,10 +135,7 @@ export function ResourceCatalogPage({
   const [query, setQuery] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
   const [bindingResourceId, setBindingResourceId] = useState<string | null>(null)
-  const [deletingAgent, setDeletingAgent] = useState<CollaborationOwnedAgent | null>(null)
-  const [deletingTeam, setDeletingTeam] = useState<CollaborationGroup | null>(null)
-  const [deleteBusy, setDeleteBusy] = useState(false)
-  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteId, setDeleteId] = useState<string | null>(null)
   const [deletingDevice, setDeletingDevice] = useState<CollaborationExecutionEnvironment | null>(
     null
   )
@@ -243,50 +246,114 @@ export function ResourceCatalogPage({
       })
     }
   }
-  const [navigationScope, setNavigationScope] = useState({ domain, kind })
-  if (navigationScope.domain !== domain || navigationScope.kind !== kind) {
-    setNavigationScope({ domain, kind })
+  const [navigationScope, setNavigationScope] = useState({ domain, kind, currentUserId })
+  if (
+    navigationScope.domain !== domain ||
+    navigationScope.kind !== kind ||
+    navigationScope.currentUserId !== currentUserId
+  ) {
+    setNavigationScope({ domain, kind, currentUserId })
     setScope('all')
     setQuery('')
     setCreateOpen(false)
     setBindingResourceId(null)
-    setDeletingAgent(null)
-    setDeletingTeam(null)
+    setDeleteId(null)
     setDeletingDevice(null)
-    setDeleteError(null)
   }
+  const startCreate = () => {
+    if (domain === 'local') {
+      if (kind === 'agents') onCreateLocalAgent()
+      if (kind === 'teams' && localWorkspace) onCreateTeam(localWorkspace.id)
+      return
+    }
+    if (kind === 'agents' && (!cloudAccess || cloudAccess.authenticated)) {
+      onCreateAgent(resourceOwners)
+      return
+    }
+    setCreateOpen(true)
+  }
+  const canCreate =
+    domain === 'local'
+      ? kind !== 'devices' && Boolean(localWorkspace)
+      : kind !== 'devices' || canCreateDevice
+
+  const binding =
+    bindingResourceId &&
+    (kind === 'agents'
+      ? agents.find(
+          agent => agent.id === bindingResourceId && marketPermissions(agent, currentUserId).bind
+        )
+      : environments.find(resource => resource.id === bindingResourceId))
+  const deletingAgent =
+    kind === 'agents' && deleteId
+      ? agents.find(
+          agent => agent.id === deleteId && marketPermissions(agent, currentUserId).remove
+        )
+      : null
+  const deletingTeam =
+    kind === 'teams' && deleteId ? groups.find(group => group.id === deleteId) : null
+  const deletion = deletingAgent
+    ? {
+        kind: 'agent' as const,
+        name: deletingAgent.name,
+        onDelete: () => onDeleteAgent(deletingAgent),
+      }
+    : deletingTeam
+      ? {
+          kind: 'team' as const,
+          name: deletingTeam.name,
+          onDelete: () => onDeleteTeam(deletingTeam),
+        }
+      : null
+  const resourceDialogs = (
+    <>
+      {createOpen ? (
+        <ResourceDestinationDialog
+          title={messages.chooseResourceOwner}
+          description={messages.chooseResourceOwnerHint}
+          closeLabel={messages.cancel}
+          options={createOptions}
+          onClose={() => setCreateOpen(false)}
+        />
+      ) : null}
+      {binding ? (
+        <ResourceBindingDialog
+          workspaces={cloudWorkspaces}
+          kind={kind}
+          messages={messages}
+          onClose={() => setBindingResourceId(null)}
+          onBind={workspaceId => onAddToWorkspace(workspaceId, kind, binding.id)}
+        />
+      ) : null}
+      {deletion ? (
+        <ResourceDeleteDialog {...deletion} messages={messages} onClose={() => setDeleteId(null)} />
+      ) : null}
+    </>
+  )
+  if (kind === 'agents') {
+    return (
+      <>
+        <AgentMarket
+          key={`${domain}:${currentUserId}`}
+          agents={agents}
+          workspaces={workspaces}
+          messages={messages}
+          locale={locale}
+          currentUserId={currentUserId}
+          onCreate={canCreate ? startCreate : undefined}
+          onDelegateAgent={onDelegateAgent}
+          onInviteAgent={onInviteAgent}
+          onManage={agent => onManageResource('agents', agent.id, agent.location ?? 'cloud')}
+          onDelete={setDeleteId}
+          onBind={setBindingResourceId}
+        />
+        {resourceDialogs}
+      </>
+    )
+  }
+
   const pageCopy = resourceCatalogCopy(kind, messages)
 
-  const agentRows = agents.map(agent => {
-    return {
-      id: agent.id,
-      name: agent.name,
-      source: agent.location ?? ('cloud' as const),
-      scope: agent.owner_type === 'user' ? ('mine' as const) : ('shared' as const),
-      owner: agent.owner_name,
-      ownership: '',
-      detail: '',
-      access: agent.owner_type === 'workspace' ? messages.currentWorkspace : messages.personalOwner,
-      leader: '',
-      participants: [] as CollaborationGroup['members'],
-      leaderKind: 'agent',
-      tools: [] as string[],
-      updatedAt: agent.status,
-      status:
-        agent.status === 'unchecked'
-          ? messages.selectable
-          : agent.status === 'available'
-            ? messages.available
-            : messages.unavailable,
-      statusTone: agent.status,
-      workspaceNames:
-        agent.owner_type === 'workspace'
-          ? workspaces
-              .filter(workspace => workspace.id === agent.owner_id)
-              .map(workspace => workspace.name)
-          : [],
-    }
-  })
   const teamRows = groups.map(group => {
     const owningProject =
       group.owner_type === 'project'
@@ -368,7 +435,7 @@ export function ResourceCatalogPage({
       )
       .map(workspace => workspace.name),
   }))
-  const rows = kind === 'agents' ? agentRows : kind === 'teams' ? teamRows : deviceRows
+  const rows = kind === 'teams' ? teamRows : deviceRows
   const visibleRows = rows.filter(
     row =>
       (kind !== 'devices' || row.statusTone === 'online') &&
@@ -378,14 +445,13 @@ export function ResourceCatalogPage({
           .toLocaleLowerCase()
           .includes(normalizedQuery))
   )
-  const PageIcon = kind === 'agents' ? Bot : kind === 'teams' ? UsersRound : Monitor
+  const PageIcon = kind === 'teams' ? UsersRound : Monitor
   const rowsInSource = kind === 'devices' ? rows.filter(row => row.statusTone === 'online') : rows
   const scopeCounts = {
     all: rowsInSource.length,
     mine: rowsInSource.filter(row => row.scope === 'mine').length,
     shared: rowsInSource.filter(row => row.scope === 'shared').length,
   }
-  const bindingRow = rows.find(row => row.id === bindingResourceId) ?? null
   const formatCount = (template: string, count: number) =>
     template.replace('{{count}}', String(count))
   const workspaceUsage = (row: (typeof rows)[number]) =>
@@ -397,23 +463,6 @@ export function ResourceCatalogPage({
             'workspaceCount' in row ? row.workspaceCount : row.workspaceNames.length
           )
         : messages.notAddedToSpace
-  const startCreate = () => {
-    if (domain === 'local') {
-      if (kind === 'agents') onCreateLocalAgent()
-      if (kind === 'teams' && localWorkspace) onCreateTeam(localWorkspace.id)
-      return
-    }
-    if (kind === 'agents' && (!cloudAccess || cloudAccess.authenticated)) {
-      onCreateAgent(resourceOwners)
-      return
-    }
-    setCreateOpen(true)
-  }
-  const canCreate =
-    domain === 'local'
-      ? kind !== 'devices' && Boolean(localWorkspace)
-      : kind !== 'devices' || canCreateDevice
-
   return (
     <div
       className="collaboration-platform-page collaboration-resource-catalog-page"
@@ -505,12 +554,7 @@ export function ResourceCatalogPage({
         {visibleRows.length ? (
           <div className="collaboration-resource-catalog-list-header">
             <span>{pageCopy.title}</span>
-            {kind === 'agents' ? (
-              <>
-                <span>{messages.runStatus}</span>
-                <span>{messages.usedBySpaces}</span>
-              </>
-            ) : kind === 'teams' ? (
+            {kind === 'teams' ? (
               <>
                 <span>{messages.leader}</span>
                 <span>{messages.memberCount}</span>
@@ -536,9 +580,7 @@ export function ResourceCatalogPage({
               key={row.id}
             >
               <span className="collaboration-resource-row-icon">
-                {kind === 'agents' ? (
-                  <Bot aria-hidden="true" />
-                ) : kind === 'teams' ? (
+                {kind === 'teams' ? (
                   <UsersRound aria-hidden="true" />
                 ) : (
                   <Monitor aria-hidden="true" />
@@ -548,24 +590,7 @@ export function ResourceCatalogPage({
                 <strong>{row.name}</strong>
                 {row.detail ? <small>{row.detail}</small> : null}
               </span>
-              {kind === 'agents' ? (
-                <>
-                  <span
-                    className="collaboration-resource-row-status"
-                    data-tone={row.statusTone}
-                    title={
-                      row.statusTone === 'unchecked'
-                        ? messages.agentUncheckedHint
-                        : row.statusTone === 'available'
-                          ? messages.agentAvailableHint
-                          : messages.agentUnavailableHint
-                    }
-                  >
-                    {row.status}
-                  </span>
-                  <span className="collaboration-resource-row-detail">{workspaceUsage(row)}</span>
-                </>
-              ) : kind === 'teams' ? (
+              {kind === 'teams' ? (
                 <>
                   <span className="collaboration-resource-row-leader">
                     {row.leaderKind === 'human' ? (
@@ -670,23 +695,7 @@ export function ResourceCatalogPage({
                     <Settings aria-hidden="true" />
                   </ControlButton>
                 }
-                {kind === 'agents' &&
-                agents.find(agent => agent.id === row.id)?.deletable !== false ? (
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    className="collaboration-resource-settings-button"
-                    aria-label={messages.deleteAgent}
-                    title={messages.deleteAgent}
-                    data-testid={`collaboration-agents-delete-${row.id}`}
-                    onClick={() => {
-                      setDeleteError(null)
-                      setDeletingAgent(agents.find(agent => agent.id === row.id) ?? null)
-                    }}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </ControlButton>
-                ) : kind === 'teams' ? (
+                {kind === 'teams' ? (
                   <ControlButton
                     variant="unstyled"
                     type="button"
@@ -694,10 +703,7 @@ export function ResourceCatalogPage({
                     aria-label={messages.deleteTeam}
                     title={messages.deleteTeam}
                     data-testid={`collaboration-teams-delete-${row.id}`}
-                    onClick={() => {
-                      setDeleteError(null)
-                      setDeletingTeam(groups.find(group => group.id === row.id) ?? null)
-                    }}
+                    onClick={() => setDeleteId(row.id)}
                   >
                     <Trash2 aria-hidden="true" />
                   </ControlButton>
@@ -712,35 +718,14 @@ export function ResourceCatalogPage({
               {kind === 'devices'
                 ? translate('todo.device_catalog_empty', '尚未添加设备')
                 : domain === 'local'
-                  ? kind === 'agents'
-                    ? messages.noLocalAgents
-                    : messages.noLocalTeams
-                  : kind === 'agents'
-                    ? messages.noCloudAgents
-                    : messages.noCloudTeams}
+                  ? messages.noLocalTeams
+                  : messages.noCloudTeams}
             </strong>
             <p>{pageCopy.hint}</p>
           </div>
         )}
       </section>
-      {createOpen ? (
-        <ResourceDestinationDialog
-          title={messages.chooseResourceOwner}
-          description={messages.chooseResourceOwnerHint}
-          closeLabel={messages.cancel}
-          options={createOptions}
-          onClose={() => setCreateOpen(false)}
-        />
-      ) : null}
-      {bindingRow ? (
-        <ResourceBindingDialog
-          workspaces={cloudWorkspaces}
-          kind={kind}
-          messages={messages}
-          onClose={() => setBindingResourceId(null)}
-          onBind={workspaceId => onAddToWorkspace(workspaceId, kind, bindingRow.id)}
-        />
-      ) : null}
+      {resourceDialogs}
       {deletingDevice && onDeleteDevice ? (
         <DeviceDeleteDialog
           device={deletingDevice}
@@ -758,172 +743,102 @@ export function ResourceCatalogPage({
           onClose={() => setDeletingDevice(null)}
         />
       ) : null}
-      {deletingAgent ? (
-        <div
-          className="collaboration-resource-dialog-backdrop"
-          role="presentation"
-          onMouseDown={event => {
-            if (event.target === event.currentTarget && !deleteBusy) {
-              setDeletingAgent(null)
-              setDeleteError(null)
-            }
-          }}
-        >
-          <DialogSurface
-            kind="alertdialog"
-            onClose={
-              deleteBusy
-                ? undefined
-                : () => {
-                    setDeletingAgent(null)
-                    setDeleteError(null)
-                  }
-            }
-            render={
-              <section
-                className="collaboration-resource-dialog collaboration-delete-agent-dialog"
-                aria-labelledby="collaboration-delete-agent-title"
-                data-testid="collaboration-delete-agent-dialog"
-              />
-            }
+    </div>
+  )
+}
+
+function ResourceDeleteDialog({
+  kind,
+  name,
+  onDelete,
+  messages,
+  onClose,
+}: {
+  kind: 'agent' | 'team'
+  name: string
+  onDelete(): Promise<void>
+  messages: PlatformMessages
+  onClose(): void
+}) {
+  const [deleteBusy, setDeleteBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const action = kind === 'agent' ? messages.deleteAgent : messages.deleteTeam
+  const description = kind === 'agent' ? messages.deleteAgentConfirm : messages.deleteTeamConfirm
+  return (
+    <div
+      className="collaboration-resource-dialog-backdrop"
+      role="presentation"
+      onMouseDown={event => {
+        if (event.target === event.currentTarget && !deleteBusy) onClose()
+      }}
+    >
+      <DialogSurface
+        kind="alertdialog"
+        onClose={deleteBusy ? undefined : onClose}
+        render={
+          <section
+            className="collaboration-resource-dialog collaboration-delete-agent-dialog"
+            aria-labelledby={`collaboration-delete-${kind}-title`}
+            data-testid={`collaboration-delete-${kind}-dialog`}
+          />
+        }
+      >
+        <header>
+          <div>
+            <h2 id={`collaboration-delete-${kind}-title`}>{action}</h2>
+            <p>
+              <strong>{name}</strong>
+              <br />
+              {description}
+            </p>
+          </div>
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            className="collaboration-resource-dialog-close"
+            aria-label={messages.cancel}
+            data-testid={`collaboration-delete-${kind}-close`}
+            disabled={deleteBusy}
+            onClick={onClose}
           >
-            <header>
-              <div>
-                <h2 id="collaboration-delete-agent-title">{messages.deleteAgent}</h2>
-                <p>
-                  <strong>{deletingAgent.name}</strong>
-                  <br />
-                  {messages.deleteAgentConfirm}
-                </p>
-              </div>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                className="collaboration-resource-dialog-close"
-                aria-label={messages.cancel}
-                disabled={deleteBusy}
-                onClick={() => setDeletingAgent(null)}
-              >
-                <X aria-hidden="true" />
-              </ControlButton>
-            </header>
-            {deleteError ? (
-              <p className="collaboration-resource-form-error">{deleteError}</p>
-            ) : null}
-            <div className="collaboration-resource-form-actions collaboration-delete-agent-actions">
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                className="collaboration-secondary-button"
-                disabled={deleteBusy}
-                onClick={() => setDeletingAgent(null)}
-              >
-                {messages.cancel}
-              </ControlButton>
-              <ControlButton
-                variant="destructive"
-                type="button"
-                className="collaboration-primary-button"
-                data-testid="collaboration-delete-agent-confirm"
-                disabled={deleteBusy}
-                onClick={() => {
-                  setDeleteBusy(true)
-                  setDeleteError(null)
-                  void onDeleteAgent(deletingAgent)
-                    .then(() => setDeletingAgent(null))
-                    .catch(() => setDeleteError(messages.deleteFailed))
-                    .finally(() => setDeleteBusy(false))
-                }}
-              >
-                {deleteBusy ? messages.deleting : messages.deleteAgent}
-              </ControlButton>
-            </div>
-          </DialogSurface>
-        </div>
-      ) : null}
-      {deletingTeam ? (
-        <div
-          className="collaboration-resource-dialog-backdrop"
-          role="presentation"
-          onMouseDown={event => {
-            if (event.target === event.currentTarget && !deleteBusy) {
-              setDeletingTeam(null)
-              setDeleteError(null)
-            }
-          }}
-        >
-          <DialogSurface
-            kind="alertdialog"
-            onClose={
-              deleteBusy
-                ? undefined
-                : () => {
-                    setDeletingTeam(null)
-                    setDeleteError(null)
-                  }
-            }
-            render={
-              <section
-                className="collaboration-resource-dialog collaboration-delete-agent-dialog"
-                aria-labelledby="collaboration-delete-team-title"
-                data-testid="collaboration-delete-team-dialog"
-              />
-            }
+            <X aria-hidden="true" />
+          </ControlButton>
+        </header>
+        {deleteError ? (
+          <p role="alert" className="collaboration-resource-form-error">
+            {deleteError}
+          </p>
+        ) : null}
+        <div className="collaboration-resource-form-actions collaboration-delete-agent-actions">
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            className="collaboration-secondary-button"
+            data-testid={`collaboration-delete-${kind}-cancel`}
+            disabled={deleteBusy}
+            onClick={onClose}
           >
-            <header>
-              <div>
-                <h2 id="collaboration-delete-team-title">{messages.deleteTeam}</h2>
-                <p>
-                  <strong>{deletingTeam.name}</strong>
-                  <br />
-                  {messages.deleteTeamConfirm}
-                </p>
-              </div>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                className="collaboration-resource-dialog-close"
-                aria-label={messages.cancel}
-                disabled={deleteBusy}
-                onClick={() => setDeletingTeam(null)}
-              >
-                <X aria-hidden="true" />
-              </ControlButton>
-            </header>
-            {deleteError ? (
-              <p className="collaboration-resource-form-error">{deleteError}</p>
-            ) : null}
-            <div className="collaboration-resource-form-actions collaboration-delete-agent-actions">
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                className="collaboration-secondary-button"
-                disabled={deleteBusy}
-                onClick={() => setDeletingTeam(null)}
-              >
-                {messages.cancel}
-              </ControlButton>
-              <ControlButton
-                variant="destructive"
-                type="button"
-                className="collaboration-primary-button"
-                data-testid="collaboration-delete-team-confirm"
-                disabled={deleteBusy}
-                onClick={() => {
-                  setDeleteBusy(true)
-                  setDeleteError(null)
-                  void onDeleteTeam(deletingTeam)
-                    .then(() => setDeletingTeam(null))
-                    .catch(() => setDeleteError(messages.deleteFailed))
-                    .finally(() => setDeleteBusy(false))
-                }}
-              >
-                {deleteBusy ? messages.deleting : messages.deleteTeam}
-              </ControlButton>
-            </div>
-          </DialogSurface>
+            {messages.cancel}
+          </ControlButton>
+          <ControlButton
+            variant="destructive"
+            type="button"
+            className="collaboration-primary-button"
+            data-testid={`collaboration-delete-${kind}-confirm`}
+            disabled={deleteBusy}
+            onClick={() => {
+              setDeleteBusy(true)
+              setDeleteError(null)
+              void onDelete()
+                .then(onClose)
+                .catch(() => setDeleteError(messages.deleteFailed))
+                .finally(() => setDeleteBusy(false))
+            }}
+          >
+            {deleteBusy ? messages.deleting : action}
+          </ControlButton>
         </div>
-      ) : null}
+      </DialogSurface>
     </div>
   )
 }

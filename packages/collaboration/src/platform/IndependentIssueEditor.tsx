@@ -9,6 +9,7 @@ import { Button as ControlButton } from '../markdown/Button'
 import {
   useCallback,
   useId,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -16,7 +17,11 @@ import {
   type ComponentType,
 } from 'react'
 import { createPortal } from 'react-dom'
-import { createIndependentIssueDraft, issueAssigneeKey } from './independentIssueDraft'
+import {
+  createIndependentIssueDraft,
+  issueAssigneeKey,
+  type IssueCreationStash,
+} from './independentIssueDraft'
 import { ChevronUp, Folder } from 'lucide-react'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject } from '../types'
@@ -32,6 +37,10 @@ import {
 import { TaskIssueShareExcerpts } from './TaskIssueShareExcerpts'
 import { IssueParticipantPicker } from './IssueParticipantPicker'
 import { IssueProjectSelect } from './IssueProjectSelect'
+import { canAssignCollaborationIssue } from '../permissions'
+import type { IndependentIssueDialogProps } from './IndependentIssueDialog'
+import { IndependentIssueDelegation } from './IndependentIssueDelegation'
+import { issueDelegationMessages } from './issueDelegationMessages'
 
 export type IssueShareFiles = ComponentType<{
   files: File[]
@@ -61,7 +70,18 @@ export function IndependentIssueEditor({
   onDirtyChange,
   ShareFiles,
   renderExecutionSettings,
-}: {
+  initialAssignee,
+  initialProjectId,
+  delegation,
+  locale = 'en',
+  closeButton,
+  resumedDraft,
+  draftAction,
+  onStash,
+}: Pick<
+  IndependentIssueDialogProps,
+  'delegation' | 'initialAssignee' | 'initialProjectId' | 'locale' | 'renderExecutionSettings'
+> & {
   api: PersonalIssuesApi<CollaborationProject>
   collaborationApi?: SharedWorkspaceApi
   allowProjectSelection?: boolean
@@ -74,9 +94,13 @@ export function IndependentIssueEditor({
   onCancel(): void
   onDirtyChange?(dirty: boolean): void
   ShareFiles?: IssueShareFiles
-  renderExecutionSettings?(projectId: string, busy: boolean): ReactNode
+  closeButton?: ReactNode
+  resumedDraft?: IssueCreationStash
+  draftAction?: ReactNode
+  onStash?(stash: IssueCreationStash): void
 }) {
   const t = usePersonalIssueTranslation()
+  const messages = issueDelegationMessages[locale]
   const formId = useId()
   const selection = shareDraft?.selectedExcerpt
   const [shareWholeMessage, setShareWholeMessage] = useState(false)
@@ -109,14 +133,21 @@ export function IndependentIssueEditor({
     setOlderExcerpts(excerpts => [...page.excerpts, ...excerpts])
     setBeforeCursor(page.beforeCursor)
   }
-  const [shareFiles, setShareFiles] = useState<File[]>([])
+  const [shareFiles, setShareFiles] = useState<File[]>(resumedDraft?.files ?? [])
   const [conversationFileIds, setConversationFileIds] = useState<string[]>([])
   const canSelectProject = allowProjectSelection ?? !issue
   const createDraftOwner = () => ({
     api,
     userId,
     issueId: issue?.id,
-    model: createIndependentIssueDraft(issue, userId, shareDraft),
+    model:
+      resumedDraft?.model ??
+      createIndependentIssueDraft(
+        issue,
+        userId,
+        shareDraft,
+        delegation ? { initialAssignee, initialProjectId } : undefined
+      ),
   })
   const [draftOwner, setDraftOwner] = useState(createDraftOwner)
   if (
@@ -138,12 +169,8 @@ export function IndependentIssueEditor({
       ),
     [model, onDirtyChange, selectedExcerpts.length, shareFiles.length, conversationFileIds.length]
   )
-  const {
-    draft,
-    people,
-    projectId: selectedProjectId,
-    projectStatus: selectedStatus,
-  } = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
+  const snapshot = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
+  const { draft, people, projectId: selectedProjectId, projectStatus: selectedStatus } = snapshot
   const { setField: set, setPeople, setAssignee, setProjectId, setProjectStatus } = model
   const owner = issue?.creator_id ?? userId
   const loadProjects = useCallback(() => api.projects(), [api])
@@ -153,13 +180,20 @@ export function IndependentIssueEditor({
     loading: loadingProjects,
     refresh: refreshProjects,
   } = usePanelData(loadProjects, canSelectProject)
-  const projects = (projectPage?.items ?? []).filter(
-    project =>
-      ['local', 'backend'].includes(project.task_provider) &&
-      project.access_role !== 'Viewer' &&
-      (!shareDraft || project.project_store === 'backend')
-  )
-  const project = projects.find(row => String(row.id) === selectedProjectId)
+  const sharing = Boolean(shareDraft)
+  const { projects, byId } = useMemo(() => {
+    const projects = (projectPage?.items ?? []).filter(
+      project =>
+        ['local', 'backend'].includes(project.task_provider) &&
+        canAssignCollaborationIssue(project) &&
+        (!sharing || project.project_store === 'backend')
+    )
+    return {
+      projects,
+      byId: new Map(projects.map(row => [String(row.id), row])),
+    }
+  }, [projectPage, sharing])
+  const project = byId.get(selectedProjectId)
   const statuses = project?.board_config?.statuses ?? []
   const projectId = project ? selectedProjectId : ''
   const projectStatus = selectedStatus || statuses[0]?.id || ''
@@ -189,64 +223,89 @@ export function IndependentIssueEditor({
         ? 'taskIssueShare.invitedAudience'
         : 'taskIssueShare.selfAudience'
   )
-  const audience = (
-    <div className="mt-2 grid min-w-0 gap-1">
-      {canSelectProject && (
-        <div className="grid grid-cols-1 gap-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <Folder className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
-            <IssueProjectSelect
-              projects={projects}
-              className="min-h-11 min-w-0 flex-1 rounded-md px-2 py-1 text-sm text-text-primary hover:bg-muted md:min-h-8"
-              triggerPlaceholder={t('issue_creation.project_label')}
-              scopeHint={
-                creating && !projectId ? undefined : (
-                  <span
-                    data-testid="issue-project-scope"
-                    className="block truncate text-xs text-text-secondary"
-                    title={creationVisibility}
-                  >
-                    {creationVisibility}
-                  </span>
-                )
-              }
-              value={selectedProjectId && !project ? null : selectedProjectId}
-              onChange={value => {
-                setProjectId(value)
-                setProjectStatus('')
-                shareDraft?.projectPreference?.save(value)
-              }}
-            />
-          </div>
-          {loadingProjects && (
-            <p
-              role="status"
-              data-testid="issue-project-loading"
-              className="text-sm text-text-secondary"
-            >
-              {t('issue_creation.projects_loading')}
-            </p>
-          )}
-          {projectError !== undefined && (
-            <p role="alert" className="text-sm text-destructive">
-              {t('issue_creation.projects_load_failed')}
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="issue-project-retry"
-                className="ml-2 inline-flex min-h-11 min-w-11 items-center justify-center rounded-md underline md:min-h-8"
-                onClick={() => void refreshProjects()}
+  const projectSelection = selectedProjectId && !project ? null : selectedProjectId
+  const audience = useMemo(
+    () => (
+      <div className={delegation ? 'grid min-w-0 max-w-[20em] gap-1' : 'mt-2 grid min-w-0 gap-1'}>
+        {canSelectProject && (
+          <div className="grid grid-cols-1 gap-1">
+            <div className="flex min-w-0 items-center gap-2">
+              <Folder className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+              <IssueProjectSelect
+                projects={projects}
+                disabled={busy}
+                className="min-h-11 min-w-0 flex-1 rounded-md px-2 py-1 text-sm text-text-primary hover:bg-muted md:min-h-8"
+                placeholder={delegation ? messages.unlinked : undefined}
+                triggerPlaceholder={
+                  delegation ? messages.unlinked : t('issue_creation.project_label')
+                }
+                scopeHint={
+                  creating && !projectId ? undefined : (
+                    <span
+                      data-testid="issue-project-scope"
+                      className="block truncate text-xs text-text-secondary"
+                      title={creationVisibility}
+                    >
+                      {creationVisibility}
+                    </span>
+                  )
+                }
+                value={projectSelection}
+                onChange={value => {
+                  setProjectId(value)
+                  shareDraft?.projectPreference?.save(value)
+                }}
+              />
+            </div>
+            {loadingProjects && (
+              <p
+                role="status"
+                data-testid="issue-project-loading"
+                className="text-sm text-text-secondary"
               >
-                {t('independentIssues.retry')}
-              </ControlButton>
-            </p>
-          )}
-        </div>
-      )}
-    </div>
+                {t('issue_creation.projects_loading')}
+              </p>
+            )}
+            {projectError !== undefined && (
+              <p role="alert" className="text-sm text-destructive">
+                {t('issue_creation.projects_load_failed')}
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="issue-project-retry"
+                  className="ml-2 inline-flex min-h-11 min-w-11 items-center justify-center rounded-md underline md:min-h-8"
+                  onClick={() => void refreshProjects()}
+                >
+                  {t('independentIssues.retry')}
+                </ControlButton>
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    ),
+    [
+      delegation,
+      canSelectProject,
+      projects,
+      busy,
+      messages.unlinked,
+      t,
+      creating,
+      projectId,
+      creationVisibility,
+      projectSelection,
+      setProjectId,
+      shareDraft,
+      loadingProjects,
+      projectError,
+      refreshProjects,
+    ]
   )
   const issueOptions = (
-    <div className={`grid grid-cols-1 gap-x-4 gap-y-2 ${creating ? '' : 'sm:grid-cols-2'}`}>
+    <div
+      className={`grid grid-cols-1 gap-x-4 gap-y-2 ${delegation ? '[@container_(min-width:520px)]:grid-cols-2' : creating ? '' : 'sm:grid-cols-2'}`}
+    >
       {field(
         t('independentIssues.status'),
         projectId && statuses.length ? (
@@ -389,10 +448,12 @@ export function IndependentIssueEditor({
   const blankCreation = creating && !shareDraft
   const description = (
     <label className={blankCreation ? 'flex min-h-0 flex-1 flex-col gap-1.5' : 'grid gap-1.5'}>
-      <span className="text-sm font-medium">{t('taskIssueShare.description')}</span>
+      <span className="text-sm font-medium">
+        {delegation ? messages.note : t('taskIssueShare.description')}
+      </span>
       <ControlTextarea
         data-testid="independent-issue-description"
-        placeholder={t('taskIssueShare.descriptionPlaceholder')}
+        placeholder={delegation ? messages.outline : t('taskIssueShare.descriptionPlaceholder')}
         value={draft.description}
         onChange={event => set('description', event.target.value)}
         rows={2}
@@ -401,33 +462,68 @@ export function IndependentIssueEditor({
     </label>
   )
   const issueOptionsLabel = t('taskIssueShare.issueOptions')
+  const submit = (status = projectStatus) => {
+    if (!canSave) return
+    const excerpts = availableExcerpts
+      .filter(excerpt => selectedExcerpts.includes(excerpt.id))
+      .map(excerpt => {
+        const content =
+          selection?.excerpt.id === excerpt.id && !shareWholeMessage
+            ? excerpt.content.slice(selection.start, selection.end)
+            : excerpt.content
+        return `${t(`taskIssueShare.${excerpt.role}`)} · ${content}`
+      })
+    void onSave(
+      {
+        ...draft,
+        ...(shareDraft && {
+          description: [draft.description.trim(), ...excerpts].filter(Boolean).join('\n\n'),
+        }),
+        ...(projectId ? { project_id: projectId, project_status: status } : {}),
+      },
+      shareFiles,
+      conversationFileIds
+    )
+  }
+  if (delegation && blankCreation) {
+    return (
+      <IndependentIssueDelegation
+        api={api}
+        collaborationApi={collaborationApi}
+        userId={userId}
+        model={model}
+        snapshot={snapshot}
+        messages={messages}
+        project={project}
+        projectUnavailable={Boolean(selectedProjectId && projectPage && !project)}
+        projectPicker={audience}
+        closeButton={closeButton}
+        draftAction={draftAction}
+        onStash={onStash ? () => onStash({ model, files: shareFiles }) : undefined}
+        attachments={renderShareContent?.()}
+        options={
+          <>
+            {issueOptions}
+            {!draft.assignee_resource && executionSettings}
+          </>
+        }
+        description={description}
+        visibility={creationVisibility}
+        renderExecutionSettings={renderExecutionSettings}
+        busy={busy}
+        canSave={canSave}
+        onSave={submit}
+        onCancel={onCancel}
+      />
+    )
+  }
   return (
     <DialogForm
       id={formId}
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onSubmit={event => {
         event.preventDefault()
-        if (!canSave) return
-        const excerpts = availableExcerpts
-          .filter(excerpt => selectedExcerpts.includes(excerpt.id))
-          .map(excerpt => {
-            const content =
-              selection?.excerpt.id === excerpt.id && !shareWholeMessage
-                ? excerpt.content.slice(selection.start, selection.end)
-                : excerpt.content
-            return `${t(`taskIssueShare.${excerpt.role}`)} · ${content}`
-          })
-        void onSave(
-          {
-            ...draft,
-            ...(shareDraft && {
-              description: [draft.description.trim(), ...excerpts].filter(Boolean).join('\n\n'),
-            }),
-            ...(projectId ? { project_id: projectId, project_status: projectStatus } : {}),
-          },
-          shareFiles,
-          conversationFileIds
-        )
+        submit()
       }}
     >
       {!issue &&

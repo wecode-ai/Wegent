@@ -18,6 +18,9 @@ import { CollaborationTemplateContext } from '../templates/context'
 import { CollaborationTemplatePage } from '../templates/CollaborationTemplatePage'
 import { useDeviceCatalog } from './useDeviceCatalog'
 import { platformMessages } from './platformMessages'
+import { CollaborationProjectsView } from './CollaborationProjectsView'
+import { InviteAgentToProject } from './InviteAgentToProject'
+import { PlatformAgentForm, type RootAgentForm } from './PlatformAgentForm'
 import { ResourceCatalogPage } from './ResourceCatalogPage'
 import type { ResourceCatalogKind, ResourceSource } from './resourceCatalogModel'
 import { CollaborationApp } from '../CollaborationApp'
@@ -27,12 +30,8 @@ import { WorkspaceCreateDialog } from './WorkspaceCreateDialog'
 import { createCollaborationTranslator } from '../i18n'
 import type { WorkspaceMyWorkItem } from '../ports/SharedWorkspaceApi'
 import type { CollaborationOwnedAgent, CollaborationProject } from '../types'
-import type {
-  CollaborationDomain,
-  CollaborationPlatformHostAdapter,
-  CollaborationPlatformLocation,
-  CollaborationWorkspaceView,
-} from './types'
+import type { CollaborationDomain, CollaborationWorkspaceView } from './types'
+import { navigateWithin } from './workspaceNavigation'
 import { CollaborationPlatformNavigation } from './CollaborationPlatformNavigation'
 import { useCollaborationPlatformController } from './useCollaborationPlatformController'
 import { isCurrentDeviceCollaborationAgent } from './useGroupConfiguration'
@@ -43,17 +42,6 @@ export type {
   CollaborationProjectRendererWorkspaceContext,
 } from './platformAppTypes'
 import type { CollaborationPlatformAppProps } from './platformAppTypes'
-
-function navigateWithin(
-  host: CollaborationPlatformHostAdapter,
-  patch: Partial<CollaborationPlatformLocation>
-) {
-  const location = { ...host.location, ...patch }
-  if (patch.projectView && patch.projectView !== 'manage') {
-    location.projectSettingsSection = null
-  }
-  host.navigate(location)
-}
 
 export function CollaborationPlatformApp(
   props: React.ComponentProps<typeof CollaborationPlatformAppContent>
@@ -133,15 +121,8 @@ function CollaborationPlatformAppContent({
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const [archiveProject, setArchiveProject] = useState<CollaborationProject | null>(null)
   const [workspaceGroupCreationRequested, setWorkspaceGroupCreationRequested] = useState(false)
-  const [rootAgentForm, setRootAgentForm] = useState<{
-    mode: 'create' | 'edit'
-    source: ResourceSource
-    namespace: string
-    ownerLabel: string
-    ownerOptions?: Array<{ namespace: string; label: string }>
-    resourceId?: string
-    teamId?: number
-  } | null>(null)
+  const [rootAgentForm, setRootAgentForm] = useState<RootAgentForm | null>(null)
+  const [invitedAgent, setInvitedAgent] = useState<CollaborationOwnedAgent | null>(null)
   const [rootDeviceCreator, setRootDeviceCreator] = useState<{
     source: ResourceSource
     workspaceId?: string
@@ -522,7 +503,21 @@ function CollaborationPlatformAppContent({
       return item.is_unread || operation === 'failed' || operation === 'review'
     })
     content =
-      rootView === 'templates' && host.templateStore ? (
+      rootView === 'projects' ? (
+        <CollaborationProjectsView
+          host={host}
+          projects={state.navigationProjects}
+          messages={messages}
+          locale={locale}
+          supportsLocalImport={Boolean(
+            host.renderProjectImporter &&
+            state.workspaces.some(workspace => workspace.location === 'local')
+          )}
+          navigationIncomplete={state.navigationIncomplete}
+          onCreateProject={startProjectCreation}
+          onOpenProject={openProject}
+        />
+      ) : rootView === 'templates' && host.templateStore ? (
         <CollaborationTemplatePage
           key={host.templateStore.library.scope}
           store={host.templateStore}
@@ -580,6 +575,17 @@ function CollaborationPlatformAppContent({
           ownerOptions={host.workspaceOwnerOptions}
           messages={messages}
           onAddToWorkspace={bindRootResource}
+          onDelegateAgent={
+            host.delegateAgent
+              ? agent => {
+                  if (agent.team_id && agent.location !== 'local')
+                    host.delegateAgent?.(agent.team_id)
+                }
+              : undefined
+          }
+          onInviteAgent={
+            host.delegateAgent && host.projectAgentConfiguration ? setInvitedAgent : undefined
+          }
           onCreateAgent={ownerOptions =>
             setRootAgentForm({
               mode: 'create',
@@ -771,6 +777,7 @@ function CollaborationPlatformAppContent({
 
   const sidebar = (
     <CollaborationPlatformNavigation
+      locale={locale}
       mobileNavigationOpen={mobileNavigationOpen}
       onMobileNavigationOpenChange={setMobileNavigationOpen}
       domain={collaborationDomain}
@@ -794,7 +801,7 @@ function CollaborationPlatformAppContent({
     />
   )
   const main = (
-    <main className="collaboration-platform-main">
+    <main ref={host.mainRef} className="collaboration-platform-main">
       {standInRetry && (
         <div
           role="alert"
@@ -905,46 +912,33 @@ function CollaborationPlatformAppContent({
         projectEnvironmentLoading,
         projectEnvironmentError,
       })}
-      {rootAgentForm?.mode === 'create' &&
-      rootAgentForm.source === 'local' &&
-      host.projectAgentConfiguration?.renderLocalAgentCreator
-        ? host.projectAgentConfiguration.renderLocalAgentCreator({
-            onClose: () => setRootAgentForm(null),
-            onCreated: async () => {
-              if (!creation.isAccountCurrent()) return
-              setRootAgentForm(null)
-              await creation.resourceSaved(true)
-            },
-          })
-        : null}
-      {rootAgentForm?.mode === 'create' &&
-      rootAgentForm.source === 'cloud' &&
-      host.projectAgentConfiguration?.renderAgentCreator
-        ? host.projectAgentConfiguration.renderAgentCreator({
-            namespace: rootAgentForm.namespace,
-            ownerOptions: rootAgentForm.ownerOptions,
-            workspaceName: rootAgentForm.ownerLabel,
-            onClose: () => setRootAgentForm(null),
-            onCreated: async () => {
-              if (!creation.isAccountCurrent()) return
-              setRootAgentForm(null)
-              await creation.resourceSaved(true)
-            },
-          })
-        : null}
-      {rootAgentForm?.mode === 'edit' &&
-      rootAgentForm.source === 'local' &&
-      host.projectAgentConfiguration?.renderProjectAgentEditor
-        ? host.projectAgentConfiguration.renderProjectAgentEditor({
-            resourceId: rootAgentForm.resourceId ?? '',
-            onClose: () => setRootAgentForm(null),
-            onSaved: async () => {
-              if (!creation.isAccountCurrent()) return
-              setRootAgentForm(null)
-              await creation.resourceSaved()
-            },
-          })
-        : null}
+      {rootAgentForm && (
+        <PlatformAgentForm
+          form={rootAgentForm}
+          configuration={host.projectAgentConfiguration}
+          onClose={() => setRootAgentForm(null)}
+          onSaved={async () => {
+            if (!creation.isAccountCurrent()) return
+            setRootAgentForm(null)
+            await creation.resourceSaved(rootAgentForm.mode === 'create')
+          }}
+        />
+      )}
+      {invitedAgent && host.projectAgentConfiguration && (
+        <InviteAgentToProject
+          api={api}
+          configuration={host.projectAgentConfiguration}
+          agent={invitedAgent}
+          projects={state.navigationProjects}
+          locale={locale}
+          onClose={() => setInvitedAgent(null)}
+          onInvited={project => {
+            if (!creation.isAccountCurrent()) return
+            setInvitedAgent(null)
+            openProject(project)
+          }}
+        />
+      )}
       {rootDeviceCreator && host.renderDeviceCreator
         ? host.renderDeviceCreator({
             source: rootDeviceCreator.source,
@@ -991,22 +985,6 @@ function CollaborationPlatformAppContent({
               />
             )
           })()
-        : null}
-      {rootAgentForm?.mode === 'edit' &&
-      rootAgentForm.source === 'cloud' &&
-      rootAgentForm.teamId &&
-      host.projectAgentConfiguration?.renderAgentEditor
-        ? host.projectAgentConfiguration.renderAgentEditor({
-            agent: { teamId: rootAgentForm.teamId },
-            namespace: rootAgentForm.namespace,
-            workspaceName: rootAgentForm.ownerLabel,
-            onClose: () => setRootAgentForm(null),
-            onSaved: async () => {
-              if (!creation.isAccountCurrent()) return
-              setRootAgentForm(null)
-              await creation.resourceSaved()
-            },
-          })
         : null}
     </section>
   )

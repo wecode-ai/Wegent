@@ -522,10 +522,16 @@ export function createSharedWorkspaceHttpApi(
         cache.invalidate("/v1/workspaces/");
         cache.invalidate("/v1/cloud-projects/");
       },
-      async list() {
+      async list(options) {
         return mapCollaborationPlatformResourcesDto(
-          await get("/v1/resources?include_readiness=false"),
+          await get(options?.market ? "/v1/resources?catalog=agents" : "/v1/resources?include_readiness=false"),
         );
+      },
+      async listIssueGroups() {
+        const response = await transport.get<{ collaboration_groups: unknown[] }>(
+          "/v1/resources?catalog=groups",
+        );
+        return response.collaboration_groups.map(mapCollaborationGroupDto);
       },
       async removeAgent(agent) {
         if (agent.team_id == null) {

@@ -1,9 +1,11 @@
-import { ArrowUpDown, ChevronsDownUp, ChevronsUpDown } from 'lucide-react'
+import { ArrowUpDown, ChevronsDownUp, ChevronsUpDown, Inbox, Search } from 'lucide-react'
 import { useState, type ComponentProps, type ReactNode, type Ref, type UIEvent } from 'react'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
+import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import { navigationMessages } from './navigationMessages'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
 import { PersonalIssueList } from './PersonalIssueList'
 import { usePersonalHomeGroups } from './personalHomeGroups'
@@ -16,6 +18,8 @@ export function PersonalHome({
   composerRegion,
   focusComposer,
   headerAction,
+  workbench = false,
+  onSearchIssues,
   subtitle,
   firstUse,
   hideOnMobile,
@@ -32,6 +36,8 @@ export function PersonalHome({
   composerRegion?: Ref<HTMLDivElement>
   focusComposer(): void
   headerAction?: ReactNode
+  workbench?: boolean
+  onSearchIssues?(): void
   subtitle?: string
   firstUse: boolean
   hideOnMobile?: boolean
@@ -41,6 +47,7 @@ export function PersonalHome({
   setOrder(value: PersonalHomeIssueOrder): void
 }) {
   const { assignedOnly, showCompleted, order, state, translate: t } = list
+  const labels = navigationMessages[list.language.startsWith('zh') ? 'zh-CN' : 'en']
   const [collapseState, setCollapseState] = useState<{
     defaultCollapsed: boolean
     overrides: PersonalHomeGroupOverrides
@@ -131,29 +138,63 @@ export function PersonalHome({
       aria-busy={state.loading}
       data-testid="personal-home-items-region"
       onScroll={handleScroll}
-      className={`min-w-0 flex-1 flex-col p-5 ${scrollOnMobile ? 'overflow-auto [scrollbar-gutter:stable]' : 'lg:overflow-auto lg:[scrollbar-gutter:stable]'} ${hideOnMobile ? 'hidden md:flex' : 'flex'}`}
+      className={`min-w-0 flex-1 flex-col ${scrollOnMobile ? 'overflow-auto [scrollbar-gutter:stable]' : 'lg:overflow-auto lg:[scrollbar-gutter:stable]'} ${hideOnMobile ? 'hidden md:flex' : 'flex'}`}
     >
-      <div className="w-full max-w-6xl">
-        <header className="mb-4 flex items-center justify-between gap-4">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
-            <h1 className="text-heading-md font-medium">{t('personalHome.title')}</h1>
-            <p className="text-xs text-text-secondary">
-              {subtitle ?? t('personalHome.subtitle')}
-            </p>
-          </div>
-          {headerAction}
-        </header>
+      {workbench && (
+        <CollaborationSectionHeader
+          icon={Inbox}
+          title={labels.myWork}
+          actions={
+            <>
+              {onSearchIssues && (
+                <ControlButton
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="personal-home-search"
+                  onClick={onSearchIssues}
+                  className="gap-1.5 px-2 text-text-secondary"
+                >
+                  <Search aria-hidden="true" />
+                  {labels.findIssues}
+                </ControlButton>
+              )}
+              {headerAction}
+            </>
+          }
+        />
+      )}
+      <div
+        className={
+          workbench ? 'mx-auto w-full max-w-[77em] px-4 py-4 md:px-6' : 'w-full max-w-6xl p-5'
+        }
+      >
+        {!workbench && (
+          <header className="mb-4 flex items-center justify-between gap-4">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
+              <h1 className="text-heading-md font-medium">{t('personalHome.title')}</h1>
+              <p className="text-xs text-text-secondary">
+                {subtitle ?? t('personalHome.subtitle')}
+              </p>
+            </div>
+            {headerAction}
+          </header>
+        )}
         <div ref={composerRegion} className="mb-4" data-testid="personal-home-create">
           {createIssue}
         </div>
         <div
           hidden={firstUse}
-          className={firstUse ? 'hidden' : 'mb-3 flex flex-wrap items-center justify-between gap-2'}
+          className={
+            firstUse
+              ? 'hidden'
+              : `mb-3 flex flex-wrap items-center justify-between gap-2 ${workbench ? 'border-b border-border' : ''}`
+          }
         >
           <div
             role="group"
             aria-label={t('personalHome.issueScope')}
-            className="flex min-w-0 flex-wrap items-center gap-1"
+            className={`flex min-w-0 flex-wrap items-center ${workbench ? 'gap-x-5' : 'gap-1'}`}
           >
             {[
               { value: true, label: 'assigned' as const },
@@ -170,12 +211,22 @@ export function PersonalHome({
                   data-testid={`personal-home-scope-${option.label}`}
                   aria-pressed={selected}
                   onClick={() => setAssignedOnly(option.value)}
-                  className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors md:min-h-8 ${selected ? 'bg-muted text-text-primary' : 'text-text-secondary hover:bg-muted/70 hover:text-text-primary'}`}
+                  className={
+                    workbench
+                      ? 'inline-flex min-h-11 items-center gap-1.5 border-b-2 border-transparent text-base text-text-secondary transition-colors hover:text-text-primary aria-pressed:border-text-primary aria-pressed:font-medium aria-pressed:text-text-primary md:min-h-10'
+                      : `inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors md:min-h-8 ${selected ? 'bg-muted text-text-primary' : 'text-text-secondary hover:bg-muted/70 hover:text-text-primary'}`
+                  }
                 >
-                  <span>{t(`personalHome.${option.label}`)}</span>
-                  {countBadge !== undefined ? (
+                  <span>
+                    {workbench ? labels[option.label] : t(`personalHome.${option.label}`)}
+                  </span>
+                  {countBadge !== undefined && (!workbench || countBadge !== '0') ? (
                     <span
-                      className={`rounded-full px-1.5 py-px text-xs font-normal tabular-nums ${selected ? 'bg-background/90 text-text-secondary' : 'bg-muted/80 text-text-muted'}`}
+                      className={
+                        workbench
+                          ? 'inline-grid min-h-5 min-w-5 place-items-center rounded-md bg-muted px-1 text-xs font-medium tabular-nums text-text-secondary'
+                          : `rounded-full px-1.5 py-px text-xs font-normal tabular-nums ${selected ? 'bg-background/90 text-text-secondary' : 'bg-muted/80 text-text-muted'}`
+                      }
                     >
                       {countBadge}
                     </span>
@@ -184,7 +235,7 @@ export function PersonalHome({
               )
             })}
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-1">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
             <CompositedSpinner
               role="img"
               aria-label={t('personalHome.loading')}
@@ -201,7 +252,10 @@ export function PersonalHome({
                 density="dense"
                 appearance="plain"
                 leadingIcon={
-                  <ArrowUpDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  <ArrowUpDown
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                  />
                 }
                 aria-label={t('personalHome.sort')}
                 data-testid="personal-home-sort"
@@ -209,7 +263,11 @@ export function PersonalHome({
               />
               <SelectContent align="end" className="min-w-36 p-1">
                 {(['attention', 'assignment', 'activity', 'priority'] as const).map(value => (
-                  <SelectItem key={value} value={String(value)} className="px-2 py-1 text-xs md:min-h-8">
+                  <SelectItem
+                    key={value}
+                    value={String(value)}
+                    className="px-2 py-1 text-xs md:min-h-8"
+                  >
                     {t(`personalHome.sort_${value}`)}
                   </SelectItem>
                 ))}
@@ -250,9 +308,15 @@ export function PersonalHome({
                 className={`inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-xs whitespace-nowrap text-text-secondary transition-colors hover:bg-muted hover:text-text-primary md:min-h-7 ${hasMultipleGroups ? '' : 'pointer-events-none invisible'}`}
               >
                 {allGroupsCollapsed ? (
-                  <ChevronsUpDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  <ChevronsUpDown
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                  />
                 ) : (
-                  <ChevronsDownUp aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-text-muted" />
+                  <ChevronsDownUp
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                  />
                 )}
                 <span>
                   {t(
@@ -267,46 +331,46 @@ export function PersonalHome({
         </div>
         <PersonalIssueErrors state={state} translate={t} />
         <div className={state.loading && !groups.length ? 'min-h-48' : undefined}>
-        <PersonalIssueList
-          hideEmpty={firstUse}
-          groups={groups}
-          isGroupCollapsed={isGroupCollapsed}
-          onToggleGroup={toggleGroup}
-          emptyState={
-            <div data-testid="personal-home-empty" className="py-6">
-              <p className="text-base text-text-secondary">
-                {t(
-                  assignedOnly
-                    ? 'personalHome.emptyAssigned'
-                    : showCompleted
-                      ? 'personalHome.emptyParticipation'
-                      : 'personalHome.emptyUnfinished'
-                )}
-              </p>
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="personal-home-empty-action"
-                className="mt-2 min-h-11 rounded-md px-2 text-sm text-text-primary hover:bg-muted md:min-h-8"
-                onClick={() => {
-                  if (assignedOnly || !showCompleted) {
-                    setAssignedOnly(false)
-                    setShowCompleted(true)
-                  } else {
-                    focusComposer()
-                  }
-                }}
-              >
-                {t(
-                  assignedOnly || !showCompleted
-                    ? 'personalHome.viewAllParticipation'
-                    : 'personalHome.startWriting'
-                )}
-              </ControlButton>
-            </div>
-          }
-          {...list}
-        />
+          <PersonalIssueList
+            hideEmpty={firstUse}
+            groups={groups}
+            isGroupCollapsed={isGroupCollapsed}
+            onToggleGroup={toggleGroup}
+            emptyState={
+              <div data-testid="personal-home-empty" className="py-6">
+                <p className="text-base text-text-secondary">
+                  {t(
+                    assignedOnly
+                      ? 'personalHome.emptyAssigned'
+                      : showCompleted
+                        ? 'personalHome.emptyParticipation'
+                        : 'personalHome.emptyUnfinished'
+                  )}
+                </p>
+                <ControlButton
+                  variant="unstyled"
+                  type="button"
+                  data-testid="personal-home-empty-action"
+                  className="mt-2 min-h-11 rounded-md px-2 text-sm text-text-primary hover:bg-muted md:min-h-8"
+                  onClick={() => {
+                    if (assignedOnly || !showCompleted) {
+                      setAssignedOnly(false)
+                      setShowCompleted(true)
+                    } else {
+                      focusComposer()
+                    }
+                  }}
+                >
+                  {t(
+                    assignedOnly || !showCompleted
+                      ? 'personalHome.viewAllParticipation'
+                      : 'personalHome.startWriting'
+                  )}
+                </ControlButton>
+              </div>
+            }
+            {...list}
+          />
         </div>
         {state.hasMore && (
           <div className="mt-2 flex justify-center border-t border-border/50 pt-4 pb-2">

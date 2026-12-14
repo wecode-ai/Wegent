@@ -39,13 +39,22 @@ In the collaboration workspace, click **Magnifying glass beside Collaboration at
 
 <a id="workspace-resource-controls"></a>
 
-Open **top + → Collaboration**. The sidebar title is **Collaboration**. One **Projects** area retains both local and cloud projects without separate storage-location sections. Projects appear under their group, with the personal group first. Local and cloud projects outside business groups appear together under Personal group; each project appears once.
+The **Collaboration** sidebar offers three starting points. **My work** shows issues you need to handle or follow. **Projects** lists local and cloud projects. **Agents** lets you find, delegate to, and manage Agents. Projects are also accessible from their groups.
 
-Open **… → Pin project** on a project row to move it to **Pinned** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
+Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
 Personal group is the current account’s personal group. Choose **Personal group → … → New project** to create a local project when disconnected or a cloud project when connected. **Personal group → … → Group settings** opens the actual personal group owned by the account: the cloud personal group when connected, or the local personal group when disconnected. The Projects heading and individual project rows have no plus buttons. Project storage and execution devices are separate.
 
-Groups collapse and expand independently. Only the project region scrolls; personal Issue entries above it and Collaboration management pinned below remain visible. **Collaboration management** starts collapsed; expand it to access devices, templates, Agents and Teams. The home project picker fits the available window height and scrolls internally. Membership inheritance, project roles and administration permissions continue to apply. Seeing a parent group name does not grant group access.
+Groups collapse and expand independently. Only the project region scrolls; personal Issue entries above it and Collaboration management pinned below remain visible. **Collaboration management** starts collapsed; expand it to access devices, templates and Teams. The home project picker fits the available window height and scrolls internally. Membership inheritance, project roles and administration permissions continue to apply. Seeing a parent group name does not grant group access.
+
+### Delegate an issue or invite an Agent to a project
+
+1. Open **Collaboration → Agents → Discover**. Choose a category or search by name, description, or maintainer. Select both device and model filters to find Agents with both settings fixed. Authorization and availability are checked at execution.
+2. For a single issue, select **Delegate** on a cloud Agent you own. Describe the outcome. The project, collaborators and due date are optional. You can choose a device and model for the new task on an independent issue. Start the task from issue details.
+3. For ongoing collaboration, select **Invite to project** and confirm the project and sharing scope. Authorized Agents join directly. Local Agents join local projects. Agents shared by a workspace are available only to projects in an authorized workspace.
+4. In **I maintain**, edit a cloud Agent’s description, category, instructions, skills, device, and model. Once shared, the Agent appears under **Shared with me** for members of that group. Personal accounts and credentials remain private.
+
+Open a project to switch between board, table, calendar, Gantt, and milestones. Open an issue for details. Project managers can manage members and Agents in **Settings**.
 
 For remote projects, **Choose a group** initially selects **Personal group**, or you can choose an existing group. The first use creates an independent personal group, which later requests reuse. Existing business groups and their projects are not adopted or moved. The add-folder button beside Projects creates a group. Switching groups preserves the project name and description and clears the previous group's member, agent, and template selections; configure these again in the target group before creating.
 
@@ -75,7 +84,7 @@ Global catalogs, group settings, and project settings remain separate levels. Co
 
 | Feature                           | Entry and steps                                                                                                                              | Conditions and limits                                                                                                       |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Agents / Teams / Devices catalogs | Select the left navigation item, search/filter All, Created by me or Team shared; create with the appropriate owner and save the form        | Not the project member list; creation/deletion depends on resource type and permission                                      |
+| Agent, Team and device catalogs | Open **Agents** directly, or expand **Collaboration management** to see execution devices and Teams | Editing and deletion depend on your permissions |
 | Add resource to group             | Resource row → Add to group → choose group → confirm; Settings opens its configuration                                                       | Does not expand all project members' permissions or move code directories                                                   |
 | Group name/description            | Group-name … → Group settings → Basic information → edit → Save                                                                              | Requires group management permission; not project renaming                                                                  |
 | Cloud group members               | Group settings → Collaboration members → Members → Invite → search/choose role → click result                                                | Clicking submits; role/removal actions request immediately and remain constrained by inherited membership/management rights |
@@ -730,7 +739,7 @@ The creator can **Associate project** after reviewing the permission change: pro
 
 **Ask AI to help** creates a personal task from the currently authorized Issue content using the task page's selected device, workspace and model. It does not automatically change the Issue status or publish results; add the shareable conclusions as comments. Independent Issues are cloud-shared; cloud connection failures do not block local projects or the rest of the workbench.
 
-Existing catalogs are grouped under **Collaboration → Collaboration management → Execution devices / Templates / Agents / Teams**. The group can be expanded or collapsed. The duplicate personal assistant sidebar entry is removed while the assistant remains in Home's right workspace.
+Open **Collaboration → Agents** for discovery. Execution devices, templates, and Teams are under **Collaboration → Collaboration management**. Your assistant remains on the right in My work.
 
 Independent Issue details show invited Agents and Teams. Before **Ask AI to help**, choose a processing Agent; the action rereads Issue access and starts a task with that Agent without requiring a project. Project Issues retain project access control. If project association fails, the form explicitly states that the Issue is saved and the association is incomplete. Correct the selection and retry without duplicate creation, or close to retain the saved Issue. Any later unsaved edits still require a discard decision.
 

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
+from app.models.kind import Kind
 from app.models.user import User
 from app.services.project_chat.service import compiled_bot_config
 from app.services.share import team_share_service
@@ -116,6 +117,72 @@ def test_discover_and_bind_workspace_agent_by_display_name(
     )
     assert revoked.status_code == 200
     assert revoked.json()[0]["canUse"] is False
+
+
+def test_market_only_projects_approved_grants_and_routing_modes(
+    test_client: TestClient,
+    test_db: Session,
+    test_user: User,
+    test_token: str,
+) -> None:
+    workspace, _, maintainer, token = _workspace_project_with_maintainer(
+        test_client, test_db, test_token
+    )
+    team = _native_team(test_db, test_user)
+    ref = team.json["spec"]["members"][0]["botRef"]
+    bot = (
+        test_db.query(Kind)
+        .filter_by(
+            user_id=test_user.id, kind="Bot", namespace="default", name=ref["name"]
+        )
+        .one()
+    )
+    bot.json = {
+        **bot.json,
+        "spec": {
+            **bot.json["spec"],
+            "execution_policy": {"mode": "fixed", "environment_id": "99135742"},
+            "model_policy": {"mode": "user_select"},
+        },
+    }
+    test_db.commit()
+    path = f"/api/v1/workspaces/{workspace['id']}"
+    market = "/api/v1/resources?catalog=agents"
+
+    def visible():
+        result = test_client.get(market, headers=_auth(token))
+        assert result.status_code == 200, result.text
+        assert "99135742" not in result.text
+        return [row for row in result.json()["agents"] if row["team_id"] == team.id]
+
+    assert (
+        test_client.post(
+            f"{path}/agents", json={"team_id": team.id}, headers=_auth(test_token)
+        ).status_code
+        == 201
+    )
+    assert not visible()
+    assert (
+        test_client.post(
+            f"{path}/members",
+            json={"user_id": maintainer.id, "role": "Maintainer"},
+            headers=_auth(test_token),
+        ).status_code
+        == 201
+    )
+    [row] = visible()
+    assert row["shared"] is True
+    assert row["workspace_ids"] == [str(workspace["id"])]
+    assert row["has_fixed_device"] is True
+    assert row["has_fixed_model"] is False
+    assert "model_policy" not in row and "members" not in row
+    assert (
+        test_client.delete(
+            f"{path}/agents/{team.id}", headers=_auth(test_token)
+        ).status_code
+        == 204
+    )
+    assert not visible()
 
 
 @pytest.mark.parametrize("metadata", [None, [], {"displayName": 42}])

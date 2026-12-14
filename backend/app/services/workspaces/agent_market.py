@@ -1,0 +1,137 @@
+# SPDX-FileCopyrightText: 2026 Weibo, Inc.
+# SPDX-License-Identifier: Apache-2.0
+
+"""Agent discovery without resolving credentials, device identities or model names."""
+
+from collections import defaultdict
+
+from sqlalchemy import String, cast, select, tuple_
+from sqlalchemy.orm import Session
+
+from app.models.kind import Kind
+from app.models.resource_member import MemberStatus, ResourceMember
+from app.models.share_link import ResourceType
+from app.models.user import User
+from app.services.cloud_project_visibility import readable_workspace_ids
+from app.services.collaboration_permissions import RESOURCE_USE_ROLES
+from app.services.workspaces.resource_mapping import agent_catalog_name
+from shared.telemetry.decorators import trace_sync
+
+BotKey = tuple[int, str, str]
+
+
+def _leader(owner: int, members: object) -> BotKey | None:
+    """Match the leader selected by the resource editor, including solo Teams."""
+    if not isinstance(members, list) or not members:
+        return None
+    leader = next(
+        (m for m in members if isinstance(m, dict) and m.get("role") == "leader"),
+        members[0],
+    )
+    ref = leader.get("botRef") if isinstance(leader, dict) else None
+    if not isinstance(ref, dict):
+        return None
+    name, namespace = ref.get("name"), ref.get("namespace", "default")
+    if not isinstance(name, str) or not isinstance(namespace, str):
+        return None
+    return owner, namespace, name
+
+
+def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool]]:
+    """Project policy modes only. Never resolve Bot, Shell or Ghost credentials."""
+    if not keys:
+        return {}
+    spec = Kind.json["spec"]
+    rows = db.execute(
+        select(
+            Kind.user_id,
+            Kind.namespace,
+            Kind.name,
+            spec["execution_policy"]["mode"].as_string(),
+            spec["model_policy"]["mode"].as_string(),
+        ).where(
+            Kind.kind == "Bot",
+            Kind.is_active.is_(True),
+            tuple_(Kind.user_id, Kind.namespace, Kind.name).in_(keys),
+        )
+    )
+    return {
+        (owner, namespace, name): (device == "fixed", model == "fixed")
+        for owner, namespace, name, device, model in rows
+    }
+
+
+def _grants(db: Session, user_id: int) -> dict[int, list[str]]:
+    """Only a workspace grant confers discovery; project access alone does not."""
+    readable = readable_workspace_ids(user_id).subquery()
+    rows = db.execute(
+        select(ResourceMember.resource_id, ResourceMember.entity_id).where(
+            ResourceMember.resource_type == ResourceType.TEAM.value,
+            ResourceMember.entity_type == "workspace",
+            ResourceMember.entity_id.in_(select(cast(readable.c.id, String))),
+            ResourceMember.status == MemberStatus.APPROVED.value,
+            ResourceMember.role.in_(RESOURCE_USE_ROLES),
+        )
+    )
+    grants: dict[int, list[str]] = defaultdict(list)
+    for team_id, workspace_id in rows:
+        grants[team_id].append(workspace_id)
+    return grants
+
+
+@trace_sync("workspace.agent_market", tracer_name="backend")
+def list_agent_market(db: Session, user_id: int) -> list[dict[str, object]]:
+    """Read each visible Team once, independent of how many workspaces use it."""
+    grants = _grants(db, user_id)
+    # The owner and grant lookups use different indexes. Keep them separate so
+    # discovery never needs to scan every Team to evaluate a cross-column OR.
+    visible = select(Kind.id).where(Kind.user_id == user_id, Kind.kind == "Team")
+    if grants:
+        visible = visible.union_all(select(Kind.id).where(Kind.id.in_(grants)))
+    spec = Kind.json["spec"]
+    rows = db.execute(
+        select(
+            Kind.id,
+            Kind.user_id,
+            Kind.name,
+            User.user_name,
+            Kind.json["metadata"]["displayName"].label("display_name"),
+            spec["members"].label("members"),
+            spec["description"].as_string().label("description"),
+            Kind.json["metadata"]["labels"]["collaboration_category"]
+            .as_string()
+            .label("category"),
+        )
+        .outerjoin(User, User.id == Kind.user_id)
+        .where(
+            Kind.kind == "Team",
+            Kind.is_active.is_(True),
+            ~Kind.namespace.startswith("projects/"),
+            Kind.id.in_(visible),
+        )
+        .order_by(Kind.name, Kind.id)
+    ).all()
+    leaders = {row.id: _leader(row.user_id, row.members) for row in rows}
+    routing = _routing(db, {key for key in leaders.values() if key})
+    agents = []
+    for row in rows:
+        key = leaders[row.id]
+        device, model = routing.get(key, (False, False)) if key else (False, False)
+        agents.append(
+            {
+                "id": str(row.id),
+                "team_id": row.id,
+                "name": agent_catalog_name(row.name, {"displayName": row.display_name}),
+                "owner_id": str(row.user_id),
+                "owner_type": "user",
+                "owner_name": row.user_name or "",
+                "status": "unchecked",
+                "shared": row.user_id != user_id,
+                "workspace_ids": grants.get(row.id, []),
+                "capability_description": row.description,
+                "category": row.category,
+                "has_fixed_device": device,
+                "has_fixed_model": model,
+            }
+        )
+    return agents

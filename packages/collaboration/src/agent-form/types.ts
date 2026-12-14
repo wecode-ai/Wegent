@@ -33,6 +33,8 @@ export interface UnifiedAgentDefinition {
   executionPolicy?: AgentExecutionPolicy;
   modelPolicy?: AgentModelPolicy;
   displayName: string;
+  description?: string;
+  category?: string;
   capabilityMode: UnifiedAgentCapabilityMode;
   mcpServers: Record<string, unknown>;
   model: UnifiedAgentModelRef;

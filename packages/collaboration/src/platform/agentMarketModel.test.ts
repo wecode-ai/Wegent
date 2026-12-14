@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+import { expect, it } from 'vitest'
+import { mapCollaborationOwnedAgentDto } from '../dto-mappers/workspaceDtoMappers'
+import { agentMarketMessages, buildAgentMarket, marketPermissions } from './agentMarketModel'
+
+const personal = mapCollaborationOwnedAgentDto({
+  name: 'Reviewer',
+  team_id: 12,
+  owner_type: 'user',
+  owner_id: 7,
+  status: 'unchecked',
+})
+
+it('keeps project invitations scoped to workspace grants when a foreign Agent lacks a shared flag', () => {
+  const foreign = { ...personal, owner_id: '8', can_edit: true, workspaceIds: ['granted'] }
+  const catalog = buildAgentMarket([foreign], [], agentMarketMessages.en, 7)
+  const filter = { query: '', device: false, model: false }
+  const [shared] = catalog.filter('shared', filter, '').items
+
+  expect(catalog.filter('mine', filter, '').items).toHaveLength(0)
+  expect(shared.agent).toMatchObject({ shared: true, workspaceIds: ['granted'] })
+  expect(shared.permissions).toMatchObject({
+    invite: true,
+    delegate: false,
+    manage: false,
+    remove: false,
+    bind: false,
+  })
+})
+
+it('restricts independent delegation to selectable personal cloud Teams', () => {
+  const local = {
+    ...personal,
+    location: 'local' as const,
+    project_binding_input: { team_ref: 'local' },
+  }
+  expect(marketPermissions(personal, 7).delegate).toBe(true)
+  expect(marketPermissions({ ...personal, team_id: 0 }, 7).delegate).toBe(false)
+  expect(marketPermissions({ ...personal, shared: true }, 7).delegate).toBe(false)
+  expect(marketPermissions({ ...personal, status: 'unavailable' }, 7).delegate).toBe(false)
+  expect(marketPermissions(local, 7)).toMatchObject({ delegate: false, invite: true })
+})

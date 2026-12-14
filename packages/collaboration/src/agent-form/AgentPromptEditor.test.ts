@@ -5,6 +5,23 @@
 import { describe, expect, it } from 'vitest'
 
 import { resolveAgentPromptCapabilityReferences } from './agentPromptReferences'
+import { resolveAgentSkillBindings } from './agentSkillBindings'
+
+it('retains inaccessible skills and only resolves legacy names in the saved namespace', () => {
+  const privateSkill = { name: 'private', namespace: 'default', skillId: 41, isPublic: false }
+  const legacy = { name: 'review', namespace: 'editorial', skillId: 0, isPublic: false }
+  const hidden = { ...legacy, name: 'hidden' }
+  const bindings = resolveAgentSkillBindings(
+    [privateSkill, legacy, hidden],
+    [
+      { id: 12, name: 'private', namespace: 'default', is_public: false },
+      { id: 13, name: 'review', namespace: 'default', is_public: false },
+      { id: 14, name: 'review', namespace: 'editorial', is_public: false },
+      { id: 15, name: 'hidden', namespace: 'editorial', is_public: true },
+    ]
+  )
+  expect(bindings).toEqual({ selected: [14], retained: [privateSkill, hidden] })
+})
 
 describe('resolveAgentPromptCapabilityReferences', () => {
   const plugins = [

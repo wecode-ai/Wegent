@@ -334,8 +334,9 @@ export function createWeworkPlatformApi(
         const api = (await projectLocation(projectId)) === 'local' ? localApi : cloudApi
         return options ? api.agents.list(projectId, options) : api.agents.list(projectId)
       },
-      async create(projectId, input) {
-        return (await projectLocation(projectId)) === 'local'
+      async create(projectId, input, store) {
+        const local = store ? store === 'local' : (await projectLocation(projectId)) === 'local'
+        return local
           ? localApi.agents.create(projectId, input)
           : cloudApi.agents.create(projectId, input)
       },
@@ -457,6 +458,7 @@ export function createWeworkPlatformApi(
       },
     },
     resources: {
+      listIssueGroups: cloudApi.resources?.listIssueGroups,
       async removeDevice(device) {
         if (!cloudApi.resources?.removeDevice) {
           throw new Error('Device deletion is unavailable')
@@ -467,10 +469,11 @@ export function createWeworkPlatformApi(
         ...localApi.resources?.devices,
         ...cloudApi.resources?.devices,
       },
-      async list() {
+      async list(options) {
         const [local, cloud] = await Promise.allSettled([
-          localApi.resources?.list() ?? Promise.resolve({ agents: [], execution_environments: [] }),
-          cloudApi.resources?.list(),
+          localApi.resources?.list(options) ??
+            Promise.resolve({ agents: [], execution_environments: [] }),
+          cloudApi.resources?.list(options),
         ])
         if (local.status === 'rejected') throw local.reason
         const localResources = local.value

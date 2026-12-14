@@ -1,9 +1,10 @@
-import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { ChevronRight, Folder } from 'lucide-react'
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from 'react'
+import { Button as ControlButton } from '../markdown/Button'
 import { registerBoardCursorPolicy } from '../project-board/boardCursorPolicy'
 
 export interface ProjectShellActionRefs {
@@ -20,6 +21,7 @@ export interface ProjectShellRenderContext {
 export interface ProjectShellViewSwitcherContext {
   compact: boolean
   containerRef: Ref<HTMLElement>
+  workbench?: boolean
 }
 
 export interface ProjectShellAssistantAction {
@@ -131,6 +133,9 @@ export function ProjectShell({
   })
   const [level, setLevel] = useState(0)
   const [navigationCompact, setNavigationCompact] = useState(false)
+  const [workbench, setWorkbench] = useState(false)
+  const separateNavigation = workbench || viewSwitcherPlacement === 'below-header'
+  const compactIdentity = !workbench && level >= 2
 
   useLayoutEffect(() => {
     if (boardView && headerRef.current) return registerBoardCursorPolicy(headerRef.current)
@@ -141,9 +146,15 @@ export function ProjectShell({
     const titleElement = titleRef.current
     if (!header || !titleElement) return
 
+    const inWorkbench = Boolean(
+      header.closest('[data-collaboration-workbench] .collaboration-app-project')
+    )
+    const placement = inWorkbench ? 'below-header' : viewSwitcherPlacement
+    setWorkbench(inWorkbench)
+
     const compute = () => {
       if (header.clientWidth <= 0) return
-      setNavigationCompact(header.clientWidth < 720)
+      setNavigationCompact(header.clientWidth < (inWorkbench ? 640 : 720))
       const style = getComputedStyle(header)
       const availableWidth =
         header.clientWidth -
@@ -160,7 +171,8 @@ export function ProjectShell({
         return naturalWidthsRef.current[key] > 0 ? naturalWidthsRef.current[key] + 8 : 0
       }
       const titleWidth = rememberWidth('title', titleElement)
-      const viewSwitcherWidth = rememberWidth('viewSwitcher', viewSwitcherRef.current)
+      const viewSwitcherWidth =
+        placement === 'header' ? rememberWidth('viewSwitcher', viewSwitcherRef.current) : 0
       const assistantWidth = assistantOpen ? 0 : rememberWidth('assistant', assistantRef.current)
       const searchWidth = rememberWidth('search', searchRef.current)
       const addWidth = rememberWidth('add', addRef.current)
@@ -177,7 +189,7 @@ export function ProjectShell({
           assistantOpen,
           boardView,
           hasCreateAction,
-          viewSwitcherPlacement,
+          viewSwitcherPlacement: placement,
           widths: {
             add: addWidth,
             assistant: assistantWidth,
@@ -220,7 +232,7 @@ export function ProjectShell({
       <header
         ref={headerRef}
         data-testid="cloud-project-header"
-        className={`relative z-10 flex shrink-0 items-center border-b border-border bg-background pr-6 ${level >= 2 && compactTitle ? 'min-h-[52px] flex-wrap gap-y-2 py-2' : 'h-[52px]'} ${
+        className={`project-shell-header relative z-10 flex shrink-0 items-center border-b border-border bg-background pr-6 ${compactIdentity && compactTitle ? 'min-h-[52px] flex-wrap gap-y-2 py-2' : 'h-[52px]'} ${
           !embedded && sidebarCollapsed ? 'pl-[240px]' : 'pl-6'
         }`}
       >
@@ -229,20 +241,28 @@ export function ProjectShell({
         <div
           ref={titleRef}
           data-testid="cloud-project-header-title"
-          className={`relative z-10 min-w-0 items-center ${level < 2 ? 'flex' : compactTitle ? 'order-last flex w-full basis-full' : 'hidden'}`}
+          className={`relative z-10 min-w-0 items-center ${!compactIdentity ? 'flex' : compactTitle ? 'order-last flex w-full basis-full' : 'hidden'}`}
         >
-          {level < 2 || !compactTitle ? titleIcon : null}
+          {workbench ? (
+            <span className="project-shell-path">
+              <Folder className="size-4" aria-hidden="true" />
+              {titleIcon}
+              <ChevronRight className="size-4" aria-hidden="true" />
+            </span>
+          ) : !compactIdentity || !compactTitle ? (
+            titleIcon
+          ) : null}
           <span
             className={
-              level >= 2 && compactTitle
+              compactIdentity && compactTitle
                 ? 'min-w-0 break-words text-sm font-medium'
                 : 'ml-2 min-w-0 truncate text-base font-semibold'
             }
           >
-            {level >= 2 && compactTitle ? compactTitle : title}
+            {compactIdentity && compactTitle ? compactTitle : title}
           </span>
         </div>
-        {viewSwitcherPlacement === 'header' &&
+        {!separateNavigation &&
           renderViewSwitcher({
             compact: level >= 2,
             containerRef: viewSwitcherRef,
@@ -267,11 +287,12 @@ export function ProjectShell({
         </div>
         {searchPanel}
       </header>
-      {viewSwitcherPlacement === 'below-header' && (
+      {separateNavigation && (
         <div className="project-shell-view-navigation" data-testid="project-shell-view-navigation">
           {renderViewSwitcher({
             compact: navigationCompact,
             containerRef: viewSwitcherRef,
+            workbench,
           })}
         </div>
       )}

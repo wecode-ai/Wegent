@@ -6,6 +6,7 @@
 from typing import Any
 
 from fastapi import HTTPException, status
+from sqlalchemy import String, cast, select
 from sqlalchemy.orm import Session
 
 from app.models.delivery import CloudProject, ProjectChatAgent
@@ -19,6 +20,7 @@ from app.schemas.workspace import (
     CollaborationGroupStage,
     CollaborationGroupUpdate,
 )
+from app.services.cloud_project_visibility import readable_workspace_ids
 from app.services.workspaces.access import require_workspace_role
 from app.services.workspaces.storage import (
     ensure_resource_grant,
@@ -32,16 +34,21 @@ class WorkspaceCollaborationGroupService:
     """Manage reusable collaboration groups without a dedicated table."""
 
     def list_collaboration_groups(
-        self, db: Session, workspace_id: int, user_id: int
+        self, db: Session, workspace_id: int | None, user_id: int
     ) -> list[dict[str, object]]:
-        require_workspace_role(db, workspace_id, user_id)
+        if workspace_id is not None:
+            require_workspace_role(db, workspace_id, user_id)
+            scope = ResourceMember.entity_id == str(workspace_id)
+        else:
+            readable = readable_workspace_ids(user_id).subquery()
+            scope = ResourceMember.entity_id.in_(select(cast(readable.c.id, String)))
         rows = (
-            db.query(ResourceMember, Kind)
+            db.query(ResourceMember.entity_id, Kind)
             .join(Kind, Kind.id == ResourceMember.resource_id)
             .filter(
                 ResourceMember.resource_type == COLLABORATION_GROUP_KIND,
                 ResourceMember.entity_type == "workspace",
-                ResourceMember.entity_id == str(workspace_id),
+                scope,
                 ResourceMember.status == MemberStatus.APPROVED.value,
                 Kind.kind == COLLABORATION_GROUP_KIND,
                 Kind.is_active.is_(True),
@@ -50,8 +57,8 @@ class WorkspaceCollaborationGroupService:
             .all()
         )
         return [
-            _group_values(workspace_id, "workspace", workspace_id, group)
-            for _, group in rows
+            _group_values(int(owner), "workspace", int(owner), group)
+            for owner, group in rows
         ]
 
     def create_collaboration_group(
