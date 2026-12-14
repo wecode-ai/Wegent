@@ -178,6 +178,7 @@ fn session_aliases_exclude_shared_names_of_distinct_app_installations() {
         ["electron-second", "app-record-8"]
     );
     for ambiguous in ["logical-device", "runtime-device"] {
+        assert!(resolved_identity_ids(&devices, ambiguous).is_none());
         assert_eq!(
             unambiguous_device_identity_ids(&devices, ambiguous),
             [ambiguous]
@@ -279,6 +280,15 @@ async fn session_aliases_load_only_the_owners_active_default_devices() {
         queries[0].sql
     );
     assert_eq!(dispatch_queries[1].args, 1);
+    assert!(
+        verified_device_identity_ids(&mysql, 19, "unknown")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let reads = mysql.queries();
+    assert_eq!(reads.len(), dispatch_queries.len() + 1);
+    assert_eq!(reads.last().unwrap().sql, queries[0].sql);
     assert_eq!(dispatch_queries[1].first_integer, Some(19));
 }
 

@@ -22,7 +22,7 @@ use crate::background_jobs::project::{
 };
 use crate::background_jobs::robot::{authority as robot_authority, model};
 use crate::device_identity::{
-    DeviceKindRow, owned_device_identity_ids, resolve_owned_device_alias,
+    DeviceKindRow, kinds_device_query, resolve_owned_device_alias, unambiguous_device_identity_ids,
 };
 use crate::sql_support::StatementArg;
 use crate::state::AppState;
@@ -732,7 +732,13 @@ async fn matches_issue_device_affinity(
     if affinity_device_id.is_empty() {
         return Ok(true);
     }
-    same_runtime_device(app, owner_user_id, &affinity_device_id, execution_target_id).await
+    same_runtime_device(
+        app,
+        owner_user_id,
+        &[Some(affinity_device_id.as_str())],
+        execution_target_id,
+    )
+    .await
 }
 
 /// `runner_routing.issue_binding` (`runner_routing.py:211-216`): the Issue
@@ -772,12 +778,23 @@ async fn issue_runtime_device(
 pub(super) async fn same_runtime_device(
     app: &AppState,
     owner_user_id: i64,
-    left_device_id: &str,
-    right_device_id: &str,
+    requested: &[Option<&str>],
+    target: &str,
 ) -> anyhow::Result<bool> {
-    let left = owned_device_identity_ids(&app.mysql, owner_user_id, left_device_id).await?;
-    let right = owned_device_identity_ids(&app.mysql, owner_user_id, right_device_id).await?;
-    Ok(left.iter().any(|id| right.contains(id)))
+    if requested.iter().flatten().all(|id| *id == target) {
+        return Ok(true);
+    }
+    let devices: Vec<DeviceKindRow> = app
+        .mysql
+        .fetch_all(kinds_device_query(owner_user_id), ())
+        .await?;
+    let aliases = unambiguous_device_identity_ids(&devices, target);
+    Ok(requested.iter().flatten().all(|id| {
+        *id == target
+            || unambiguous_device_identity_ids(&devices, id)
+                .iter()
+                .any(|alias| aliases.contains(alias))
+    }))
 }
 
 /// `_occupied_execution_scopes` (`service.py:348-365`): scopes whose previous

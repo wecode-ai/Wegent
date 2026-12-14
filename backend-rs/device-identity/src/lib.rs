@@ -460,10 +460,32 @@ where
 }
 
 pub fn unambiguous_device_identity_ids(devices: &[DeviceKindRow], device_id: &str) -> Vec<String> {
+    resolved_identity_ids(devices, device_id).unwrap_or_else(|| vec![device_id.to_owned()])
+}
+
+/// Receipt authorization requires a resolved owner, even for exact addresses.
+pub async fn verified_device_identity_ids<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    device_id: &str,
+) -> MysqlResult<Option<Vec<String>>> {
+    let submitted = device_id.trim();
+    // Reject invalid record routes via the primary key before loading aliases.
+    if submitted.is_empty()
+        || (record_id_from_route(submitted).is_some()
+            && resolve_owned_device_alias(mysql, user_id, submitted)
+                .await?
+                .is_none())
+    {
+        return Ok(None);
+    }
+    let devices: Vec<DeviceKindRow> = mysql.fetch_all(&kinds_device_query(user_id), ()).await?;
+    Ok(resolved_identity_ids(&devices, device_id))
+}
+
+fn resolved_identity_ids(devices: &[DeviceKindRow], device_id: &str) -> Option<Vec<String>> {
+    let device = resolve_device_alias(devices, device_id)?;
     let mut aliases = vec![device_id.to_owned()];
-    let Some(device) = resolve_device_alias(devices, device_id) else {
-        return aliases;
-    };
     for alias in device_identity_ids(device) {
         if resolve_device_alias(devices, &alias).map(|resolved| resolved.id) == Some(device.id)
             && !aliases.contains(&alias)
@@ -471,7 +493,7 @@ pub fn unambiguous_device_identity_ids(devices: &[DeviceKindRow], device_id: &st
             aliases.push(alias);
         }
     }
-    aliases
+    Some(aliases)
 }
 
 /// Source `app/services/device/runtime_route.py::RuntimeRouteIdentity`, the

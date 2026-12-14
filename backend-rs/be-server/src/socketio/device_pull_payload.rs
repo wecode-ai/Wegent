@@ -179,24 +179,20 @@ async fn compile_wire(
     let continuing = context["comment_continue_task_id"]
         .as_str()
         .is_some_and(|id| !id.is_empty());
-    for device in [
+    let devices = [
         request["deviceId"].as_str(),
         request["workspaceSourceTask"]["deviceId"].as_str(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        anyhow::ensure!(
-            same_runtime_device(
-                app,
-                command.owner_user_id,
-                device,
-                command.execution_target_id
-            )
-            .await?,
-            "Execution request target does not match the claimed queue"
-        );
-    }
+    ];
+    anyhow::ensure!(
+        same_runtime_device(
+            app,
+            command.owner_user_id,
+            &devices,
+            command.execution_target_id
+        )
+        .await?,
+        "Execution request target does not match the claimed queue"
+    );
     let user: crate::auth::UserRow = app
         .mysql
         .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))

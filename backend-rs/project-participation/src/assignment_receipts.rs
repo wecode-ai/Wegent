@@ -486,11 +486,11 @@ async fn require_personal_binding(
     payload: &ReceiptInput,
 ) -> Result<(), FastApiError> {
     let device_id = payload.device_id.as_deref().unwrap_or_default();
-    if wegent_device_identity::resolve_owned_device_alias(mysql, i64::from(user_id), device_id)
-        .await
-        .map_err(internal)?
-        .is_none()
-    {
+    let Some(identities) =
+        wegent_device_identity::verified_device_identity_ids(mysql, i64::from(user_id), device_id)
+            .await
+            .map_err(internal)?
+    else {
         tracing::warn!(
             user_id,
             issue_id = item_id,
@@ -503,11 +503,7 @@ async fn require_personal_binding(
             StatusCode::FORBIDDEN,
             "A recipient-owned task binding is required",
         ));
-    }
-    let identities =
-        wegent_device_identity::owned_device_identity_ids(mysql, i64::from(user_id), device_id)
-            .await
-            .map_err(internal)?;
+    };
     #[derive(FromMysqlRow)]
     struct SubmissionBinding {
         device_id: Option<String>,
@@ -737,6 +733,20 @@ pub mod test_support {
                     .unwrap_err();
             assert_eq!(failure.status(), StatusCode::FORBIDDEN);
         }
+        mysql
+            .execute("UPDATE kinds SET is_active=false WHERE id=2101", ())
+            .await?;
+        let record_route = input("app-record-2101", "Runtime-task")?;
+        let failure = require_personal_binding(mysql, "root", "event", 7, &record_route)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.status(), StatusCode::FORBIDDEN);
+        mysql
+            .execute("UPDATE kinds SET is_active=true WHERE id=2101", ())
+            .await?;
+        require_personal_binding(mysql, "root", "event", 7, &record_route)
+            .await
+            .expect("active record route");
         mysql
             .execute(
                 "UPDATE loop_items SET unlinked_at=NOW() WHERE id='receipt-binding'",
