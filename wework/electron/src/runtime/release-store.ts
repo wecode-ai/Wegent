@@ -27,16 +27,15 @@ export type ReleasePruneResult =
 const DEFAULT_PRUNE_BUDGET_MS = 15_000
 const RETRYABLE_REMOVE_CODES = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'])
 
-async function removeDirectWithBoundedRetry(
+async function removeMarkerWithBoundedRetry(
   path: string,
-  recursive: boolean,
   budgetMs: number,
   now: () => number
 ): Promise<void> {
   const deadline = now() + Math.min(1_000, Math.max(0, budgetMs))
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await rm(path, { recursive, force: true, maxRetries: 0 })
+      await rm(path, { force: true, maxRetries: 0 })
       return
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code
@@ -603,7 +602,7 @@ export class ReleaseStore {
     }
     for (const marker of plan.markers) {
       await remove('marker', marker, remainingMs =>
-        removeDirectWithBoundedRetry(marker, false, remainingMs, now)
+        removeMarkerWithBoundedRetry(marker, remainingMs, now)
       )
       if (budgetExhausted) break
     }
@@ -627,7 +626,7 @@ export class ReleaseStore {
     if (!budgetExhausted) {
       for (const snapshot of plan.snapshots) {
         await remove('snapshot', snapshot, remainingMs =>
-          removeDirectWithBoundedRetry(snapshot, true, remainingMs, now)
+          removePhysicalRelease(snapshot, { timeoutMs: remainingMs })
         )
         if (budgetExhausted) break
       }

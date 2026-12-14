@@ -217,39 +217,65 @@ export async function seedObsoleteSlotCleanupObstruction(root) {
   await writeFile(join(removableSnapshot, 'snapshot.json'), '{}')
 
   let lockHolder = null
-  if (process.platform === 'win32') {
-    lockHolder = spawn(
-      process.execPath,
-      ['-e', "process.stdout.write('locked\\n'); setInterval(() => {}, 60_000)"],
-      { cwd: lockedAppDir, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  const release = async () => {
+    if (lockHolder) {
+      const exited = new Promise(resolveExit => lockHolder.once('exit', resolveExit))
+      if (lockHolder.exitCode === null && !lockHolder.killed) lockHolder.kill()
+      await Promise.race([exited, new Promise(resolveWait => setTimeout(resolveWait, 5_000))])
+      if (lockHolder.exitCode === null) {
+        lockHolder.kill('SIGKILL')
+        await exited
+      }
+      lockHolder = null
+    } else {
+      await chmod(lockedHostDir, 0o700).catch(() => undefined)
+      await chmod(lockedAppDir, 0o700).catch(() => undefined)
+    }
+    await rm(lockedSlot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
+      () => undefined
     )
-    await new Promise((resolveReady, rejectReady) => {
-      const timer = setTimeout(
-        () => rejectReady(new Error('Obsolete slot lock holder did not become ready')),
-        DEFAULT_STEP_TIMEOUT_MS
+  }
+
+  try {
+    if (process.platform === 'win32') {
+      lockHolder = spawn(
+        process.execPath,
+        ['-e', "process.stdout.write('locked\\n'); setInterval(() => {}, 60_000)"],
+        { cwd: lockedAppDir, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
       )
-      let output = ''
-      lockHolder.once('error', error => {
-        clearTimeout(timer)
-        rejectReady(error)
-      })
-      lockHolder.once('exit', (code, signal) => {
-        clearTimeout(timer)
-        rejectReady(
-          new Error(`Obsolete slot lock holder exited early (code=${code}, signal=${signal})`)
+      await new Promise((resolveReady, rejectReady) => {
+        const timer = setTimeout(
+          () => rejectReady(new Error('Obsolete slot lock holder did not become ready')),
+          DEFAULT_STEP_TIMEOUT_MS
         )
-      })
-      lockHolder.stdout.on('data', chunk => {
-        output += chunk.toString('utf8')
-        if (output.includes('locked')) {
+        let output = ''
+        lockHolder.once('error', error => {
           clearTimeout(timer)
-          resolveReady()
-        }
+          rejectReady(error)
+        })
+        lockHolder.once('exit', (code, signal) => {
+          clearTimeout(timer)
+          rejectReady(
+            new Error(`Obsolete slot lock holder exited early (code=${code}, signal=${signal})`)
+          )
+        })
+        lockHolder.stdout.on('data', chunk => {
+          output += chunk.toString('utf8')
+          if (output.includes('locked')) {
+            clearTimeout(timer)
+            resolveReady()
+          }
+        })
       })
-    })
-  } else {
-    await chmod(lockedAppDir, 0o555)
-    await chmod(lockedHostDir, 0o555)
+    } else {
+      await chmod(lockedAppDir, 0o555)
+      await chmod(lockedHostDir, 0o555)
+    }
+  } catch (error) {
+    await release()
+    await rm(removableSlot, { recursive: true, force: true }).catch(() => undefined)
+    await rm(removableSnapshot, { recursive: true, force: true }).catch(() => undefined)
+    throw error
   }
 
   return {
@@ -317,23 +343,7 @@ export async function seedObsoleteSlotCleanupObstruction(root) {
         reason: partialFailure.reason,
       }
     },
-    async release() {
-      if (lockHolder) {
-        const exited = new Promise(resolveExit => lockHolder.once('exit', resolveExit))
-        if (lockHolder.exitCode === null && !lockHolder.killed) lockHolder.kill()
-        await Promise.race([exited, new Promise(resolveWait => setTimeout(resolveWait, 5_000))])
-        if (lockHolder.exitCode === null) {
-          lockHolder.kill('SIGKILL')
-          await exited
-        }
-      } else {
-        await chmod(lockedHostDir, 0o700).catch(() => undefined)
-        await chmod(lockedAppDir, 0o700).catch(() => undefined)
-      }
-      await rm(lockedSlot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
-        () => undefined
-      )
-    },
+    release,
   }
 }
 
