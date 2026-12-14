@@ -549,24 +549,39 @@ pub async fn get_online(
     devices::cache_manager_get(redis, &device_online_state::online_key(user_id, route_id)).await
 }
 
-/// Clears the device online state (`set_device_offline`).
-///
-/// Returns `false` when the `DEL` failed: the source's `delete_or_raise`
-/// surfaces that failure to the disconnect handler, which then skips the rest of
-/// its cleanup instead of reporting a success it did not have.
-pub async fn clear_online(redis: Option<&RedisService>, user_id: i64, route_id: &str) -> bool {
-    let Some(redis) = redis else {
-        return true;
-    };
-    use brz_redis::Redis as _;
-    if let Err(error) = redis
-        .del(device_online_state::online_key(user_id, route_id).as_str())
-        .await
-    {
-        tracing::error!(%error, user_id, "device online state delete failed");
-        return false;
+// A new registration may replace the route after the grace-period read.
+// A missing route is still offline, but never remove a replacement socket.
+const CLEAR_UNCHANGED: &str = "
+local current = redis.call('GET', KEYS[1])
+if not current then return 1 end
+if current ~= ARGV[1] then return 0 end
+return redis.call('DEL', KEYS[1])";
+
+pub(super) async fn clear_online(
+    redis: &RedisService,
+    user_id: i64,
+    route_id: &str,
+    expected: &[u8],
+) -> bool {
+    let key = device_online_state::online_key(user_id, route_id);
+    let result: RedisResult<i64> = redis
+        .eval(CLEAR_UNCHANGED, [key.as_str()], [expected])
+        .await;
+    match result {
+        Ok(1) => true,
+        Ok(_) => {
+            tracing::info!(
+                user_id,
+                route_id,
+                "device disconnect skipped: online state changed"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::error!(%error, user_id, "device online state delete failed");
+            false
+        }
     }
-    true
 }
 
 /// `emit_chat_user_event`: publishes one event to both personal chat rooms.

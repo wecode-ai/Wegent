@@ -467,6 +467,11 @@ pub async fn publish_room_event(
     }
 }
 
+struct DisconnectSnapshot {
+    raw: Vec<u8>,
+    observed: Option<chrono::DateTime<chrono::Utc>>,
+}
+
 /// `on_disconnect`'s online-state gate.
 ///
 /// The source reads `get_device_online_info` (a strict
@@ -477,16 +482,16 @@ pub async fn publish_room_event(
 /// skip the rest of the cleanup: no grace sleep and no explicit offline
 /// delete. A missing or falsy document is a normal cache miss and keeps the
 /// original flow.
-async fn online_cleanup_permitted<R: brz_redis::Redis + ?Sized>(
+async fn disconnect_snapshot<R: brz_redis::Redis + ?Sized>(
     redis: &R,
     user_id: i64,
     device_id: &str,
     socket_id: &str,
     grace: Duration,
-) -> bool {
+) -> Option<DisconnectSnapshot> {
     match device_online_state::read_online_state_with(redis, user_id, device_id).await {
         Ok(online) => match stale_online_state(online, socket_id) {
-            Ok(true) => return false,
+            Ok(true) => return None,
             Ok(false) => {}
             Err(()) => {
                 tracing::error!(
@@ -494,7 +499,7 @@ async fn online_cleanup_permitted<R: brz_redis::Redis + ?Sized>(
                     device_id,
                     "device online state is not a dict; disconnect cleanup skipped"
                 );
-                return false;
+                return None;
             }
         },
         Err(_) => {
@@ -503,29 +508,40 @@ async fn online_cleanup_permitted<R: brz_redis::Redis + ?Sized>(
                 device_id,
                 "device online state read failed; disconnect cleanup skipped"
             );
-            return false;
+            return None;
         }
     }
     tokio::time::sleep(grace).await;
-    match device_online_state::read_online_state_with(redis, user_id, device_id).await {
-        Ok(online) => match stale_online_state(online, socket_id) {
-            Ok(stale) => !stale,
-            Err(()) => {
-                tracing::error!(
-                    user_id,
-                    device_id,
-                    "device online state re-read is not a dict; disconnect cleanup skipped"
-                );
-                false
-            }
-        },
-        Err(_) => {
+    let raw = device_online_state::read_online_bytes(redis, user_id, device_id)
+        .await
+        .ok()?
+        .unwrap_or_default();
+    let online = if raw.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_slice::<Value>(&raw)
+                .map_err(|error| {
+                    tracing::error!(%error, user_id, "device online state decode failure");
+                })
+                .ok()?,
+        )
+    };
+    let observed = online
+        .as_ref()
+        .filter(|value| value["socket_id"] == socket_id)
+        .and_then(|value| value["last_heartbeat"].as_str())
+        .and_then(device_presence::parse_observed_time);
+    match stale_online_state(online, socket_id) {
+        Ok(false) => Some(DisconnectSnapshot { raw, observed }),
+        Ok(true) => None,
+        Err(()) => {
             tracing::error!(
                 user_id,
                 device_id,
-                "device online state re-read failed; disconnect cleanup skipped"
+                "device online state re-read is not a dict; disconnect cleanup skipped"
             );
-            false
+            None
         }
     }
 }
@@ -628,15 +644,9 @@ async fn disconnect_projection(
         );
         return None;
     };
-    if !online_cleanup_permitted(redis, user_id, &device_id, socket_id, DISCONNECT_GRACE).await {
-        return None;
-    }
-    if let Some(online) = device::get_online(state.redis, user_id, &device_id).await
-        && online["socket_id"] == socket_id
-        && let Some(observed) = online["last_heartbeat"]
-            .as_str()
-            .and_then(device_presence::parse_observed_time)
-    {
+    let current =
+        disconnect_snapshot(redis, user_id, &device_id, socket_id, DISCONNECT_GRACE).await?;
+    if let Some(observed) = current.observed {
         super::device_upsert::persist_observation(
             state.mysql,
             user_id,
@@ -651,9 +661,8 @@ async fn disconnect_projection(
         )
         .await;
     }
-    if !device::clear_online(state.redis, user_id, &device_id).await {
-        // `delete_or_raise` surfaces the failure to `on_disconnect`'s outer
-        // handler, which skips the rest of the cleanup.
+    // Recheck ownership atomically after the database await, before offline effects.
+    if !device::clear_online(redis, user_id, &device_id, &current.raw).await {
         return None;
     }
     Some((user_id, device_id))
