@@ -2244,6 +2244,8 @@
     "plugins_share_empty_private_hint": "Saving clears the current sharing scope and makes the plugin available only to you.",
     "plugins_share_private": "Only me",
     "plugins_share_restricted": "Specific people",
+    "share_member_search_failed": "Member search failed",
+    "share_department_search_failed": "Department search failed",
     "plugins_share_search": "Search people or departments",
     "plugins_share_searching": "Searching…",
     "plugins_share_member": "Member",

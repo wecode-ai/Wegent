@@ -1,6 +1,6 @@
 import { observeOperation } from '@/telemetry/observeOperation'
 import type { HttpClient } from './http'
-import type { PluginShareGroupSearchItem, PluginShareUserSearchItem } from './plugins'
+import type { ShareDepartment, ShareUser } from './shareDirectory'
 import { sha256Hex } from './fileHash'
 import { resolveApiUrl } from './resolveApiUrl'
 
@@ -162,13 +162,13 @@ export function createSmartAppsApi(client: HttpClient, apiBaseUrl = '') {
       )
     },
     async searchUsers(query: string) {
-      const response = await client.get<{ users: PluginShareUserSearchItem[] }>(
+      const response = await client.get<{ users: ShareUser[] }>(
         `/users/search?q=${encodeURIComponent(query)}&limit=20`
       )
       return response.users
     },
     async searchGroups(query: string) {
-      const response = await client.get<{ items: PluginShareGroupSearchItem[] }>(
+      const response = await client.get<{ items: ShareDepartment[] }>(
         `/groups/search?q=${encodeURIComponent(query)}&limit=20`
       )
       return response.items

@@ -60,7 +60,10 @@ test('resets access drafts and ignores late old-owner saves', async () => {
   const { rerender } = render(<SiteAccessDialog api={old.api} site={site} onClose={vi.fn()} />)
   await screen.findByTestId('site-access-audience-custom')
   fireEvent.click(screen.getByTestId('site-access-audience-custom'))
-  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'new-member' } })
+  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
+  fireEvent.change(await screen.findByTestId('site-access-search'), {
+    target: { value: 'new-member' },
+  })
   fireEvent.click(await screen.findByTestId('site-access-member-select-new-member'))
   fireEvent.click(screen.getByTestId('site-access-save'))
   fireEvent.click(screen.getByTestId('site-access-save'))
@@ -100,20 +103,33 @@ test('traps access focus, refuses Escape during save and restores the opener', a
 test('keeps a selected department and member across scope switches and saves the current revision', async () => {
   const f = source()
   f.getSiteAccess.mockResolvedValue({ ...policy, department_sharing: true })
-  f.searchAccessDepartments.mockResolvedValue([{ id: 7, name: 'engineering' }])
+  f.searchAccessDepartments.mockResolvedValue([
+    { id: 7, name: 'engineering/team', display_name: 'Team' },
+    { id: 8, name: 'design/team', display_name: 'Team' },
+  ])
 
   render(<SiteAccessDialog api={f.api} site={site} onClose={vi.fn()} />)
   fireEvent.click(await screen.findByTestId('site-access-audience-custom'))
   expect(screen.getByTestId('site-access-empty')).toBeVisible()
   expect(screen.getByTestId('site-access-save')).toBeDisabled()
 
-  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'engineering' } })
-  fireEvent.click(await screen.findByTestId('site-access-search-department-7'))
-  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'new-member' } })
+  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
+  fireEvent.change(await screen.findByTestId('site-access-search'), { target: { value: 'team' } })
+  expect(await screen.findByTestId('site-access-search-department-8')).toHaveTextContent(
+    'design/team'
+  )
+  const engineering = screen.getByTestId('site-access-search-department-7')
+  expect(engineering).toHaveTextContent('engineering/team')
+  fireEvent.click(engineering)
+  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
+  fireEvent.change(await screen.findByTestId('site-access-search'), {
+    target: { value: 'new-member' },
+  })
   fireEvent.click(await screen.findByTestId('site-access-member-select-new-member'))
   fireEvent.click(screen.getByTestId('site-access-audience-owner'))
   expect(screen.queryByTestId('site-access-search')).not.toBeInTheDocument()
   fireEvent.click(screen.getByTestId('site-access-audience-custom'))
+  expect(screen.getByTestId('site-access-selected-targets')).toHaveTextContent('Team · #7')
   expect(screen.getByTestId('site-access-department-remove-7')).toBeVisible()
   expect(screen.getByTestId('site-access-member-remove-new-member')).toBeVisible()
 

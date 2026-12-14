@@ -146,7 +146,10 @@ def verify_membership(
 
     with SessionLocal() as db:
         db.query(ResourceMember).filter_by(
-            resource_type="Namespace", resource_id=ids[0], entity_id=str(users[1])
+            resource_type="Namespace",
+            resource_id=ids[0],
+            entity_type="user",
+            entity_id=str(users[1]),
         ).one().status = "rejected"
         db.add(
             ResourceMember.create(

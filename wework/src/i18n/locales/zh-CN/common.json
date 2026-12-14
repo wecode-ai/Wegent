@@ -2238,6 +2238,8 @@
     "plugins_share_empty_private_hint": "保存后将清空现有分享范围并恢复为仅自己可用。",
     "plugins_share_private": "仅自己",
     "plugins_share_restricted": "指定成员",
+    "share_member_search_failed": "成员搜索失败",
+    "share_department_search_failed": "部门搜索失败",
     "plugins_share_search": "搜索成员或部门",
     "plugins_share_searching": "正在搜索…",
     "plugins_share_member": "成员",

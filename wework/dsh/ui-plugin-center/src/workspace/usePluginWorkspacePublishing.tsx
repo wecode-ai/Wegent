@@ -581,15 +581,6 @@ export function usePluginWorkspacePublishing({
     }
   }
 
-  const searchPluginShareUsers = useCallback(
-    (value: string) => pluginApi.searchPluginShareUsers(value).then(response => response.users),
-    [pluginApi]
-  )
-  const searchPluginShareGroups = useCallback(
-    (value: string) => pluginApi.searchPluginShareGroups(value).then(response => response.items),
-    [pluginApi]
-  )
-
   return {
     isUploadingPlugin,
     setIsUploadingPlugin,
@@ -631,7 +622,7 @@ export function usePluginWorkspacePublishing({
     savePluginShare,
     versionSubmission,
     copyMarketplacePlugin,
-    searchPluginShareUsers,
-    searchPluginShareGroups,
+    searchPluginShareUsers: pluginApi.searchPluginShareUsers,
+    searchPluginShareGroups: pluginApi.searchPluginShareGroups,
   }
 }

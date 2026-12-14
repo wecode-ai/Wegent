@@ -1,9 +1,9 @@
-import { Combobox, ComboboxInput, ComboboxItem, ComboboxList } from '@ui-sdk/react/combobox'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { Search, X } from 'lucide-react'
-import { useId, useState } from 'react'
+import { X } from 'lucide-react'
+import { useId } from 'react'
 import type { SitesApi } from '@/api/sites'
-import { useShareTargetSearch } from '@/components/plugins/useShareTargetSearch'
+import { shareTargetLabel } from '@/components/plugins/useShareTargetSearch'
+import { ShareTargetSearch } from '@/components/plugins/ShareTargetSearch'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginAccessTarget } from '@/types/api'
 
@@ -27,122 +27,35 @@ export function SiteAccessTargetPicker({
   onRemove,
 }: SiteAccessTargetPickerProps) {
   const { t } = useTranslation('sites')
-  const [query, setQuery] = useState('')
-  const [open, setOpen] = useState(false)
-  const showResults = Boolean(open && query.trim() && !disabled)
-  const { result, retry } = useShareTargetSearch(
-    showResults ? query : '',
-    api.searchUsers,
-    departmentSharing ? api.searchAccessDepartments : undefined
-  )
   const empty = !subjects.length && !Object.keys(departments).length
   const hintId = useId()
   const label = t(departmentSharing ? 'access_search_targets' : 'access_search_members')
   const tags = [
     ...subjects.map(subject => ({ type: 'user' as const, id: subject, name: subject })),
-    ...Object.entries(departments).map(([id, name]) => ({ type: 'namespace' as const, id, name })),
+    ...Object.entries(departments).map(([id, name]) => ({
+      type: 'namespace' as const,
+      id,
+      name: shareTargetLabel('namespace', id, name),
+    })),
   ]
 
   return (
     <div className="mt-3">
-      <Combobox<string>
-        open={showResults}
-        query={query}
-        value={null}
-        filter={false}
-        autoHighlight="always"
+      <ShareTargetSearch
+        testId="site-access-search"
+        label={label}
+        descriptionId={empty ? hintId : undefined}
+        initiallyOpen={false}
         disabled={disabled}
-        onQueryChange={(next, details) => {
-          if (details.reason === 'input-change' || details.reason === 'clear-press') {
-            setQuery(next)
-            setOpen(true)
-          }
-        }}
-        onOpenChange={setOpen}
-        onValueChange={key => {
-          const target = key === null ? undefined : result.data?.get(key)
-          if (target) {
-            onSelect(target)
-            setQuery('')
-            setOpen(false)
-          }
-        }}
-      >
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
-            aria-hidden="true"
-          />
-          <ComboboxInput
-            data-testid="site-access-search"
-            aria-label={label}
-            aria-describedby={empty ? hintId : undefined}
-            placeholder={label}
-            className="min-h-11 w-full rounded-lg border border-border bg-background py-2 pl-9 pr-3 text-sm text-text-primary outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/40 disabled:opacity-50 md:min-h-9"
-            onKeyDown={event => {
-              if (event.key === 'Escape' && query) {
-                event.preventDefault()
-                event.stopPropagation()
-                setQuery('')
-                setOpen(false)
-              }
-            }}
-          />
-        </div>
-        {showResults && (
-          <div
-            data-testid="site-access-search-results"
-            className="mt-2 rounded-lg border border-border bg-popover p-1 shadow-sm"
-          >
-            {result.status === 'error' ? (
-              <div role="alert" className="flex items-center gap-2 px-2 text-sm text-danger">
-                <span>{t('access_search_failed')}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  data-testid="site-access-search-retry"
-                  onClick={() => void retry()}
-                >
-                  {t('retry')}
-                </Button>
-              </div>
-            ) : result.status !== 'ready' ? (
-              <p role="status" className="px-2 py-2 text-sm text-text-secondary">
-                {t('access_searching')}
-              </p>
-            ) : !result.data?.size ? (
-              <p className="px-2 py-2 text-sm text-text-secondary">{t('access_search_empty')}</p>
-            ) : (
-              <ComboboxList
-                aria-label={label}
-                className="max-h-[min(12rem,30dvh)] overflow-y-auto overscroll-contain"
-              >
-                {Array.from(result.data, ([key, target]) => (
-                  <ComboboxItem
-                    key={key}
-                    value={key}
-                    label={target.displayName}
-                    data-testid={
-                      target.entityType === 'user'
-                        ? 'site-access-member-select-' + target.displayName
-                        : 'site-access-search-department-' + target.entityId
-                    }
-                    className="flex min-h-11 min-w-0 items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-text-primary outline-none hover:bg-muted data-[highlighted]:bg-muted md:min-h-9"
-                  >
-                    <span className="truncate">{target.displayName}</span>
-                    <span className="shrink-0 text-xs text-text-muted">
-                      {t(
-                        target.entityType === 'user' ? 'access_member' : 'access_department_badge'
-                      )}
-                    </span>
-                  </ComboboxItem>
-                ))}
-              </ComboboxList>
-            )}
-          </div>
-        )}
-      </Combobox>
+        searchUsers={api.searchUsers}
+        searchGroups={departmentSharing ? api.searchAccessDepartments : undefined}
+        onSelect={onSelect}
+        optionTestId={target =>
+          target.entityType === 'user'
+            ? 'site-access-member-select-' + target.displayName
+            : 'site-access-search-department-' + target.entityId
+        }
+      />
 
       {empty ? (
         <p id={hintId} className="mt-2 text-xs text-text-secondary" data-testid="site-access-empty">

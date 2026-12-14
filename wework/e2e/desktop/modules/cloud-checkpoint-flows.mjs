@@ -130,6 +130,7 @@ import {
   withTimeout,
 } from './shared.mjs'
 
+import { verifyDepartmentSelection } from './share-directory.mjs'
 import { verifyBackgroundCompletionRestore } from './task-state-flows.mjs'
 
 import {
@@ -712,6 +713,7 @@ async function verifyPluginWorkspacePublication({ cloudEnvironment, control, wor
     Math.abs(shareDialogAfterSearch.height - shareDialogBeforeSearch.height) <= 1,
     `Member search changed the dialog height from ${shareDialogBeforeSearch.height}px to ${shareDialogAfterSearch.height}px`
   )
+  await verifyDepartmentSelection(control, cloudEnvironment)
   await control.command('click', '[data-testid="plugin-share-back"]')
   await control.command('waitFor', '[data-testid="plugin-share-intent-dialog"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
