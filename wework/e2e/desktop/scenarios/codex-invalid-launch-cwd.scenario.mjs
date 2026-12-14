@@ -292,7 +292,7 @@ export function createDesktopScenario({
   workspacePath,
 }) {
   let requestCount = 0
-  let verificationComplete = false
+  let foregroundVerified = false
   let closeModelSockets
   const executorLogPath = join(resultDir, 'executor.log')
   const launchWorkingDirectory = join(resultDir, 'invalid-launch-cwd')
@@ -327,7 +327,7 @@ export function createDesktopScenario({
     attachServer(server) {
       closeModelSockets = attachCodexModelWebSocket(server, {
         modelServerUrl,
-        isVerificationComplete: () => verificationComplete,
+        isVerificationComplete: () => foregroundVerified,
         onForegroundRequest(body) {
           assert.match(
             JSON.stringify(body),
@@ -411,12 +411,13 @@ export function createDesktopScenario({
         false,
         'Codex rendered a configuration error for the built-in provider after its inherited cwd was removed'
       )
+      // The peer can disconnect during screenshot capture after the foreground turn is verified.
+      foregroundVerified = true
       await captureScreenshot(
         control,
         'codex-invalid-launch-cwd-01-completed.png',
         ACTIVE_WORKBENCH_SELECTOR
       )
-      verificationComplete = true
     },
 
     diagnostics() {
