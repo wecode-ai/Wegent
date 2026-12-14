@@ -300,6 +300,7 @@ export async function verifyDeletedCloudDeviceProjectPruning(
   const samePathLocalName = 'Same Path Local Workspace'
   const offlineProjectName = 'offline-kept-remote-project'
   const deletedProjectName = 'Cloud edited project'
+  const siblingInitialName = 'cloud-sibling-before-edit'
   const siblingUpdatedName = 'Cloud sibling incremental'
   const legacyProjectName = 'Legacy Pre-Upgrade Project'
   const legacyHostId = 'legacy-deleted-cloud-host'
@@ -345,6 +346,32 @@ export async function verifyDeletedCloudDeviceProjectPruning(
       timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
     })
 
+    // Create a uniquely named sibling project on CLOUD_DEVICE_ID so same-device incremental sync
+    // can target its exact sidebar row deterministically.
+    await control.command('clickWhenEnabled', '[data-testid="projects-create-button"]')
+    await control.command('click', '[data-testid="project-create-remote-option"]')
+    await control.command('waitFor', '[data-testid="standalone-remote-device-select"]')
+    await control.command('select', '[data-testid="standalone-remote-device-select"]', {
+      value: CLOUD_DEVICE_ID,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="remote-project-source-blank"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await waitForControlValue(
+      control,
+      '[data-testid="device-folder-path-input"]',
+      homePath,
+      'The blank cloud sibling project picker did not load the cloud executor home'
+    )
+    await control.command('fill', '[data-testid="device-folder-name-input"]', {
+      value: siblingInitialName,
+    })
+    await control.command('clickWhenEnabled', '[data-testid="confirm-device-folder-picker-button"]')
+    await control.command('waitFor', '[data-testid="runtime-project-sortable-list"]', {
+      text: siblingInitialName,
+      timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+    })
+
     // Establish real pinned + active + selected state for the cloud project before pruning.
     const deletedProjectId = await waitForE2ECondition(
       async () => {
@@ -376,7 +403,9 @@ export async function verifyDeletedCloudDeviceProjectPruning(
         const cloudMirrors = remoteProjects.filter(project => project.hostId === CLOUD_DEVICE_ID)
         const editedCloudMirror = cloudMirrors.find(project => project.label === deletedProjectName)
         const siblingCloudMirror = cloudMirrors.find(
-          project => project.id !== editedCloudMirror?.id
+          project =>
+            project.label === siblingInitialName ||
+            project.remotePath?.endsWith(`/${siblingInitialName}`)
         )
         const offlineMirrors = remoteProjects.filter(
           project =>
@@ -427,28 +456,14 @@ export async function verifyDeletedCloudDeviceProjectPruning(
     )
   })
   await runTimedStage('same-device-incremental-sync', async () => {
-    const siblingUiProject = await waitForE2ECondition(
+    const siblingId = await waitForE2ECondition(
       async () => {
-        const snapshot = await readWorkbenchDebugSnapshot(control)
-        const projects = snapshot.workbench?.runtimeWork?.projects ?? []
-        const match = projects.find(
-          item =>
-            String(item.project?.id) !== String(initialState.deletedProjectId) &&
-            (item.project?.sidebarStateKey === initialState.siblingCloudMirror.id ||
-              (item.deviceWorkspaces ?? []).some(
-                ws =>
-                  (ws.remoteHostId === CLOUD_DEVICE_ID || ws.deviceId === CLOUD_DEVICE_ID) &&
-                  ws.workspacePath === initialState.siblingCloudMirror.remotePath
-              ))
-        )
-        return match
-          ? { ok: true, value: match }
-          : { ok: false, detail: `projects=${projects.length}` }
+        const id = await findProjectIdByRowText(control, siblingInitialName)
+        return id ? { ok: true, value: id } : { ok: false, detail: 'sibling project row not found' }
       },
       DEFAULT_STEP_TIMEOUT_MS,
-      'Could not resolve sibling project on the same cloud device'
+      `Could not resolve sibling project ${siblingInitialName} on the same cloud device`
     )
-    const siblingId = String(siblingUiProject.project.id)
     await control.command('hover', `[data-testid="project-row-${siblingId}"]`)
     await control.command('click', `[data-testid="project-menu-${siblingId}"]`)
     await control.command(
