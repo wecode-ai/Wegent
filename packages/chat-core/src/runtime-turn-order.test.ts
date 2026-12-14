@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { RuntimeConversationTurn } from "./runtime-conversation";
 import {
   hydrateRuntimeConversationTurns,
+  indexRuntimeHistorySnapshot,
   mergeRuntimeConversationTurns,
   projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
 } from './runtime-conversation-turns'
 
 const older: RuntimeConversationTurn = {
@@ -64,7 +66,7 @@ describe("native positions mixed with streamed turns", () => {
       status: 'done',
       items: [{ type: 'assistant_text', id: 'a-' + position, content: String(position), createdAt: '' }],
     })
-    const initial = [reply(20), reply(21), reply(22)]
+    const initial = hydrateRuntimeConversationTurns([], [reply(20), reply(21), reply(22)], [])
     const original = projectRuntimeConversationTurns(initial)
     const retainedTurn = initial[1]
     const retained = original[1]
@@ -89,8 +91,7 @@ describe("native positions mixed with streamed turns", () => {
       messages = projectRuntimeConversationTurns(turns)
       expect(messages[0].content).toBe(String(index))
     }
-    // Only the initial identity index needs to read the retained turn.
-    expect(turnReads).toBeLessThanOrEqual(1)
+    expect(turnReads).toBe(0)
     expect(messageReads).toBe(0)
     expect(turns.at(-2)).toBe(retainedTurn)
     expect(messages.at(-2)).toBe(retained)
@@ -109,6 +110,7 @@ describe("native positions mixed with streamed turns", () => {
       items: [{ type: 'assistant_text', id: itemId, position, content: itemId }],
     })
     const current = [reply('middle', 22), reply('latest', 30)]
+    indexRuntimeHistorySnapshot(current)
     const messages = projectRuntimeConversationTurns(current)
     const page = hydrateRuntimeConversationTurns(
       current,
@@ -119,6 +121,44 @@ describe("native positions mixed with streamed turns", () => {
     expect(projectRuntimeConversationTurns(page).at(-1)).toBe(messages.at(-1))
     const result = hydrateRuntimeConversationTurns(page, [reply('canonical', 5, 'latest')], [])
     expect(result.map(turn => turn.id)).toEqual(['canonical', 'older', 'middle'])
+  })
+
+  it('keeps older pages independent after streaming, refresh and a fork from the same history', () => {
+    const reply = (position: number): RuntimeConversationTurn => ({
+      id: String(position),
+      position,
+      status: 'streaming',
+      items: [{ type: 'assistant_text', id: 'a' + position, content: String(position) }],
+    })
+    const initial = hydrateRuntimeConversationTurns([], [reply(5), reply(6), reply(7)], [])
+    const live = reduceRuntimeConversationTurns(initial, {
+      type: 'assistant_chunk',
+      subtaskId: '7',
+      itemId: 'new',
+      content: 'live',
+    })
+    const refreshed = hydrateRuntimeConversationTurns(live, [reply(7)], [], true)
+    for (const turns of [live, refreshed, initial]) {
+      const retained = turns[1]
+      let reads = 0
+      Object.defineProperty(turns, 1, {
+        get() {
+          reads++
+          return retained
+        },
+      })
+      const page = hydrateRuntimeConversationTurns(turns, [reply(4)], [])
+      expect(reads).toBe(0)
+      expect(page.map(turn => turn.id)).toEqual(['4', '5', '6', '7'])
+    }
+    const alias = {
+      ...reply(1),
+      items: [{ type: 'assistant_text' as const, id: 'new', content: 'live' }],
+    }
+    const merge = (turns: RuntimeConversationTurn[]) =>
+      hydrateRuntimeConversationTurns(turns, [alias], []).map(turn => turn.id)
+    expect(merge(live)).toEqual(['1', '5', '6'])
+    expect(merge(initial)).toEqual(['1', '5', '6', '7'])
   })
 
   const streamed = (id: string): RuntimeConversationTurn => ({

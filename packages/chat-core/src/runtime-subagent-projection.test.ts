@@ -177,10 +177,10 @@ test("retains unattached child data without promoting it to root output while it
 });
 
 test('shares child views across text pages until an older tool resolves their owner', () => {
-  const initial = [
+  const initial = hydrateRuntimeConversationTurns([], [
     { ...turn('boundary', [reply]), position: 20 },
     { ...turn('child', children), position: 30 },
-  ]
+  ], [])
   const hidden = projectRuntimeConversationTurns(initial).at(-1)!
   expect(hidden.blocks).toBeUndefined()
   const earlier = { ...turn('earlier', [{ ...reply, id: 'earlier-text' }]), position: 10 }

@@ -32,6 +32,7 @@ import {
   appendRuntimeConversationGuidance,
   mergeRuntimeConversationTurns,
   hydrateRuntimeConversationTurns,
+  indexRuntimeHistorySnapshot,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
 } from './runtimeConversationTurns'
@@ -359,6 +360,7 @@ export function reconcileRuntimeConversationSnapshot(
   const key = runtimeConversationKey(address)
   const localTurns = turnsByConversation.get(key) ?? []
   const turns = mergeRuntimeConversationTurns(localTurns, snapshotTurns)
+  indexRuntimeHistorySnapshot(turns, localTurns)
   cacheRuntimeConversationTurns(key, turns)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, turns)
@@ -377,10 +379,9 @@ export function replaceRuntimeConversationSnapshot(
       .map(operation => operation.requestUserInputKey)
       .filter(Boolean)
   )
+  const localTurns = turnsByConversation.get(key) ?? []
   const localTurnsById = new Map(
-    (turnsByConversation.get(key) ?? []).flatMap(turn =>
-      turn.id === null ? [] : ([[turn.id, turn]] as const)
-    )
+    localTurns.flatMap(turn => (turn.id === null ? [] : ([[turn.id, turn]] as const)))
   )
   const turns = snapshotTurns.map(snapshotTurn => {
     if (snapshotTurn.id === null) return snapshotTurn
@@ -402,6 +403,7 @@ export function replaceRuntimeConversationSnapshot(
     }
   })
   loadedTranscriptRangesByConversation.delete(key)
+  indexRuntimeHistorySnapshot(turns, localTurns)
   cacheRuntimeConversationTurns(key, turns)
   if (loadedRanges.length > 0 && turnsByConversation.has(key))
     loadedTranscriptRangesByConversation.set(key, loadedRanges)

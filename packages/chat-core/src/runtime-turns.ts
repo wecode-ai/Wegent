@@ -40,6 +40,14 @@ import {
 } from "./runtime-turn-updates";
 import { retainProjectionForPrepend, retainProjectionForTailItem } from './runtime-turn-projection'
 import { prependHistory } from './runtime-history-pages'
+import {
+  indexRuntimeHistorySnapshot,
+  independentHistoryTail,
+  retainHistoryForPrepend,
+  retainTurnAliases,
+  runtimeConversationTurnAssistantItemIds,
+  runtimeConversationTurnClientUserMessageIds,
+} from './runtime-history-index'
 export { projectRuntimeConversationTurns } from "./runtime-turn-projection";
 import { insertMissingOrderedEntries } from "./ordered-conversation-entries";
 
@@ -61,76 +69,15 @@ export function hydrateRuntimeConversationTurns(
       // reconciliation for that boundary, including native item ordering.
       const prefix = reconcileTurns([local[0]], snapshot, [], true, [])
       const next = prependHistory(prefix, local, 1)
-      // An immutable branch retained by another viewer must never observe
-      // identities added by a later page. Transfer the index to one owner.
-      historyTailIds.delete(local)
-      if (indexHistoryTail(prefix, tail)) historyTailIds.set(next, tail)
+      retainHistoryForPrepend(next, prefix, tail)
       retainProjectionForPrepend(local, next, prefix)
       onPrepend?.(prefix)
       return next
     }
   }
-  return reconcileTurns(local, snapshot, actions, actionsAlreadyApplied, supersededTurnIds)
-}
-
-// Native positions establish order, but a shared client or assistant identity
-// can still alias a differently named turn. Index only the untouched suffix.
-const historyTailIds = new WeakMap<RuntimeConversationTurn[], Set<string>>()
-
-function indexHistoryTail(turns: RuntimeConversationTurn[], ids: Set<string>) {
-  let previous = turns[0]?.position
-  if (previous === undefined || !Number.isSafeInteger(previous)) return false
-  for (let i = 1; i < turns.length; i++) {
-    const turn = turns[i]
-    const position = turn.position
-    if (
-      !turn.id ||
-      position === undefined ||
-      !Number.isSafeInteger(position) ||
-      position <= previous ||
-      ids.has(turn.id)
-    )
-      return false
-    previous = position
-    ids.add(turn.id)
-    for (const id of runtimeConversationTurnClientUserMessageIds(turn)) ids.add(id)
-    for (const id of runtimeConversationTurnAssistantItemIds(turn)) ids.add(id)
-  }
-  return true
-}
-
-function independentHistoryTail(
-  local: RuntimeConversationTurn[],
-  snapshot: RuntimeConversationTurn[]
-): Set<string> | undefined {
-  const first = local[0]
-  if (local.length < 2 || !first.id || first.position === undefined) return
-  // A live or optimistic tail often has no native position yet. Avoid a
-  // deep identity scan before falling back to the ordered live merge.
-  const last = local[local.length - 1]
-  if (!last.id || !Number.isSafeInteger(last.position)) return
-  for (const turn of snapshot) {
-    if (
-      !turn.id ||
-      turn.position === undefined ||
-      !Number.isSafeInteger(turn.position) ||
-      turn.position > first.position ||
-      (turn.position === first.position && turn.id !== first.id)
-    )
-      return
-  }
-  const ids = historyTailIds.get(local) ?? new Set<string>()
-  if (!ids.size && !indexHistoryTail(local, ids)) return
-  if (ids.has(first.id)) return
-  for (const turn of snapshot) {
-    if (
-      (turn.id && ids.has(turn.id)) ||
-      runtimeConversationTurnClientUserMessageIds(turn).some(id => ids.has(id)) ||
-      runtimeConversationTurnAssistantItemIds(turn).some(id => ids.has(id))
-    )
-      return
-  }
-  return ids
+  const turns = reconcileTurns(local, snapshot, actions, actionsAlreadyApplied, supersededTurnIds)
+  if (!supersededTurnIds.length) indexRuntimeHistorySnapshot(turns, local)
+  return turns
 }
 
 function reconcileTurns(
@@ -270,34 +217,37 @@ function reconcileTurns(
             recoveringTurnIds,
           ),
         );
-  return mergeRuntimeConversationTurns(observed, reconciledSnapshot)
-    .filter((turn) => !turn.id || !superseded.has(turn.id))
-    .map((turn) => {
-      const latest = observedByTurn.get(turn.id);
-      if (!latest || updatedTextIds.size === 0) return turn;
-      const latestItems = new Map(latest.items.map((item) => [item.id, item]));
-      return {
-        ...turn,
-        items: turn.items.map((item) => {
-          const live = latestItems.get(item.id);
-          if (
-            item.type !== "assistant_text" ||
-            live?.type !== "assistant_text" ||
-            !updatedTextIds.has(item.id)
-          )
-            return item;
-          // Text deltas are append-only. A native snapshot may already include a received delta,
-          // or even a suffix whose notification has not arrived; keep that complete prefix.
-          return item.content.startsWith(live.content)
-            ? item
-            : {
-                ...item,
-                content: live.content,
-                streamTextOffset: live.streamTextOffset,
-              };
-        }),
-      };
-    });
+  const merged = mergeRuntimeConversationTurns(observed, reconciledSnapshot)
+  const ordered = superseded.size
+    ? merged.filter(turn => !turn.id || !superseded.has(turn.id))
+    : merged
+  if (!updatedTextIds.size) return ordered
+  return ordered.map(turn => {
+    const latest = observedByTurn.get(turn.id)
+    if (!latest) return turn
+    const latestItems = new Map(latest.items.map(item => [item.id, item]))
+    return {
+      ...turn,
+      items: turn.items.map(item => {
+        const live = latestItems.get(item.id)
+        if (
+          item.type !== 'assistant_text' ||
+          live?.type !== 'assistant_text' ||
+          !updatedTextIds.has(item.id)
+        )
+          return item
+        // Text deltas are append-only. A native snapshot may already include a received delta,
+        // or even a suffix whose notification has not arrived; keep that complete prefix.
+        return item.content.startsWith(live.content)
+          ? item
+          : {
+              ...item,
+              content: live.content,
+              streamTextOffset: live.streamTextOffset,
+            }
+      }),
+    }
+  })
 }
 
 function preserveLiveClassifications(
@@ -370,6 +320,7 @@ export function mergeRuntimeConversationTurns(
   snapshotTurns: RuntimeConversationTurn[],
 ): RuntimeConversationTurn[] {
   if (snapshotTurns.length === 0) return localTurns;
+  if (!localTurns.length) return orderRuntimeConversationTurns(snapshotTurns)
   const localIndexByTurnId = new Map(
     localTurns.flatMap((turn, index) =>
       turn.id === null ? [] : [[turn.id, index] as const],
@@ -488,35 +439,6 @@ export function uniqueSnapshotIndexByAssistantItemId(
   return indexes;
 }
 
-export function runtimeConversationTurnClientUserMessageIds(
-  turn: RuntimeConversationTurn,
-): string[] {
-  return Array.from(
-    new Set([
-      ...(turn.clientUserMessageId ? [turn.clientUserMessageId] : []),
-      ...turn.items.flatMap((item) =>
-        item.type === "user_message" ? [item.id, item.message.id] : [],
-      ),
-    ]),
-  );
-}
-
-export function runtimeConversationTurnAssistantItemIds(
-  turn: RuntimeConversationTurn,
-): string[] {
-  // Interaction ids are turn-scoped; child agents can be resumed across turns.
-  // Neither identity establishes that two native/runtime turns are aliases.
-  return turn.items.flatMap((item) =>
-    item.type === "user_message" ||
-    (item.type === "block" &&
-      (item.block.type === "subagent" ||
-        (item.block.type === "tool" &&
-          item.block.toolName === "request_user_input")))
-      ? []
-      : [item.id],
-  );
-}
-
 function applyRuntimeBlockSnapshot(
   turn: RuntimeConversationTurn,
   block: ProcessingBlock,
@@ -618,6 +540,8 @@ export function reduceRuntimeConversationTurns(
             items,
           ),
         };
+        if (!action.blocks?.length && items.length === turn.items.length && next.items === items)
+          retainTurnAliases(turn, next)
         if (
           (replacesTailText || replacesTailReasoning) &&
           next.items.at(-1) !== previousTail &&
@@ -770,6 +694,7 @@ export function reduceRuntimeConversationTurns(
                 ? undefined
                 : turn.streamingThinkingContent,
         };
+        if (!snapshot) retainTurnAliases(turn, next)
         if (
           !snapshot &&
           action.updates.parentToolUseId === undefined &&

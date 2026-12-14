@@ -8,6 +8,7 @@ import {
 } from "./runtime-turn-merge";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
 import { copyHistory, lastHistoryIndex as findLastIndex } from './runtime-history-pages'
+import { retainHistoryForReplacement, retainTurnAliases } from './runtime-history-index'
 
 import type { TurnFileChangesSummary } from "./runtime";
 import {
@@ -77,7 +78,7 @@ export function appendAcceptedRuntimeConversationUser(
   const acceptedTurn = turns[acceptedTurnIndex];
   const acceptedTurnId = acceptedTurn.id;
   if (!acceptedTurnId) return appendOptimisticUser(turns, message);
-  return replaceAt(turns, acceptedTurnIndex, {
+  return replaceTurn(turns, acceptedTurnIndex, {
     ...acceptedTurn,
     clientUserMessageId: message.id,
     items: [
@@ -174,7 +175,7 @@ export function bindAssistantTurn(
             status: "pending",
           },
         ]
-      : replaceAt(turns, existingIndex, {
+      : replaceTurn(turns, existingIndex, {
           ...turns[existingIndex],
           clientUserMessageId: action.clientUserMessageId,
         });
@@ -220,7 +221,7 @@ export function updateStartedTurn(
   const existingIndex = turns.findIndex((turn) => turn.id === action.subtaskId);
   if (existingIndex >= 0) {
     if (turns[existingIndex].status === "cancelled") return turns;
-    return replaceAt(turns, existingIndex, {
+    return replaceTurn(turns, existingIndex, {
       ...turns[existingIndex],
       status: "streaming",
       startedAt:
@@ -246,7 +247,7 @@ export function updateStartedTurn(
       : -1;
   if (optimisticIndex >= 0) {
     const optimistic = turns[optimisticIndex];
-    return replaceAt(turns, optimisticIndex, {
+    return replaceTurn(turns, optimisticIndex, {
       ...optimistic,
       id: action.subtaskId,
       status: optimistic.status === "cancelled" ? "cancelled" : "streaming",
@@ -329,7 +330,7 @@ export function updateTurn(
   if (turn.status === "cancelled" && !allowCancelled) return turns;
   const updated = update(turn);
   if (turn === updated) return turns;
-  const next = replaceAt(turns, index, updated);
+  const next = replaceTurn(turns, index, updated)
   if (updated.id === turnId) {
     // The same turn keeps its position across successive streaming revisions.
     addressedTurnIndexes.set(next, { turnId, index });
@@ -346,7 +347,7 @@ export function updateFailedTurn(
   const existingIndex = turns.findIndex((turn) => turn.id === turnId);
   if (existingIndex >= 0) {
     if (turns[existingIndex].status === "cancelled") return turns;
-    return replaceAt(turns, existingIndex, update(turns[existingIndex]));
+    return replaceTurn(turns, existingIndex, update(turns[existingIndex]))
   }
   const optimisticIndex = findLastIndex(
     turns,
@@ -356,7 +357,7 @@ export function updateFailedTurn(
   );
   if (optimisticIndex >= 0) {
     const optimistic = turns[optimisticIndex];
-    return replaceAt(
+    return replaceTurn(
       turns,
       optimisticIndex,
       update({
@@ -848,6 +849,15 @@ export function mergeProcessingBlockUpdate(
   return limitWorkbenchProcessingBlock(
     mergeWorkbenchProcessingBlockUpdate(block, updates),
   );
+}
+
+function replaceTurn(turns: RuntimeConversationTurn[], index: number, turn: RuntimeConversationTurn) {
+  const previous = turns[index]
+  const next = replaceAt(turns, index, turn)
+  if (previous.items === turn.items && previous.clientUserMessageId === turn.clientUserMessageId)
+    retainTurnAliases(previous, turn)
+  retainHistoryForReplacement(turns, next, index)
+  return next
 }
 
 export function replaceAt<T>(items: T[], index: number, item: T): T[] {
