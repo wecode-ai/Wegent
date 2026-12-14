@@ -789,7 +789,7 @@ async fn accepted_assignment_is_not_revalidated_when_multiple_roles_match() {
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     handler.backend_connection = Arc::new(Mutex::new(None));
     handler.upsert_local_task(RuntimeTaskLink {
-        local_task_id: "stand-in-human-review".into(),
+        local_task_id: "existing-issue-conversation".into(),
         status: "running".into(),
         runtime_handle: json!({"origin":{"type":"issue_dispatch","initiatedBy":"stand_in","standInId":"review","userId":7,"projectStore":"cloud","cloudProjectId":"project","loopItemId":"issue","humanAssignmentId":"human"}}),
         ..RuntimeTaskLink::default()
@@ -807,10 +807,14 @@ async fn accepted_assignment_is_not_revalidated_when_multiple_roles_match() {
         // The actual recipient may no longer be the first matching role.
         let mut reordered = configs.clone();
         reordered.reverse();
+        let reads = handler.store.full_task_read_count();
         handler
             .start_cloud_assignment_attempt(&reordered, &issue)
             .await
             .unwrap();
+        if issue["tags"].as_array().unwrap().len() > 1 {
+            assert_eq!(handler.store.full_task_read_count(), reads);
+        }
     }
     assert!(handler.local_task_link("stand-in-human-docs").is_none());
     let reassigned = json!({"id":"issue","assignee_user_id":7,"tags":["review","docs"],"human_task_binding":{"humanAssignmentId":"new-human","assignmentId":"new-assignment"}});

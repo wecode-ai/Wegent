@@ -726,8 +726,10 @@ describe('StandInPopover integration', () => {
   })
 })
 
-it('shows only the current chat count when a previous session and a device alias coexist', async () => {
-  const { props } = standInOverviewFixture([newStandInRole('cloud', 'reviewer')])
+it('shows and announces only the current chat count across sessions and device aliases', async () => {
+  const { props } = standInOverviewFixture([
+    { ...newStandInRole('cloud', 'reviewer'), name: 'Reviewer' },
+  ])
   const identity = 'stand-in-chat-7-role-reviewer'
   const current = `${identity}-session-${'a'.repeat(64)}`
   const origin = { type: 'stand_in_identity', userId: 7, standInId: 'reviewer' }
@@ -759,27 +761,49 @@ it('shows only the current chat count when a previous session and a device alias
       },
     ],
   })
-  const unreadMessageCounts = new Map(items.map((item, index) => [item.key, index + 1]))
-  renderConnected(
-    <RuntimeTaskLifecycleProvider store={new RuntimeTaskLifecycleStore()}>
-      <RuntimeTaskRemindersContext.Provider
-        value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items, unreadMessageCounts }}
-      >
-        <StandInOverviewPage
-          {...props}
-          devices={[
-            makeDevice('local', 'local'),
-            makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
-          ]}
-          initialDeviceId="local"
-          primaryDeviceId="local"
-        />
-      </RuntimeTaskRemindersContext.Provider>
-    </RuntimeTaskLifecycleProvider>
+  const store = new RuntimeTaskLifecycleStore()
+  const page = (
+    <StandInOverviewPage
+      {...props}
+      devices={[
+        makeDevice('local', 'local'),
+        makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
+      ]}
+      initialDeviceId="local"
+      primaryDeviceId="local"
+    />
   )
+  const view = (count: number) => {
+    const unreadMessageCounts = new Map(
+      items.map((item, index) => [item.key, item.task.taskId === current ? count : index + 1])
+    )
+    return (
+      <CloudConnectionContext.Provider value={connectedCloud}>
+        <RuntimeTaskLifecycleProvider store={store}>
+          <RuntimeTaskRemindersContext.Provider
+            value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items, unreadMessageCounts }}
+          >
+            {page}
+          </RuntimeTaskRemindersContext.Provider>
+        </RuntimeTaskLifecycleProvider>
+      </CloudConnectionContext.Provider>
+    )
+  }
+  const { rerender } = render(view(0))
   const reviewer = await screen.findByTestId('stand-in-overview-role-reviewer')
+  const announcement = screen.getByText('Reviewer 0 条未读')
+  expect(announcement).toHaveAttribute('aria-live', 'polite')
+  expect(announcement).toHaveAttribute('aria-atomic', 'true')
+  rerender(view(3))
+  expect(announcement).toHaveTextContent('Reviewer 3 条未读')
   expect(within(reviewer).getByTestId('stand-in-role-unread-count')).toHaveTextContent(/^3$/)
   expect(screen.getAllByTestId('stand-in-role-unread-count')).toHaveLength(1)
+  rerender(view(101))
+  expect(within(reviewer).getByTestId('stand-in-role-unread-count')).toHaveTextContent(/^99\+$/)
+  expect(announcement).toHaveTextContent('Reviewer 101 条未读')
+  rerender(view(0))
+  expect(screen.getByText('Reviewer 0 条未读')).toBe(announcement)
+  expect(screen.queryByTestId('stand-in-role-unread-count')).not.toBeInTheDocument()
 })
 
 it('opens a settings link once across an Executor remount and accepts a new link', async () => {

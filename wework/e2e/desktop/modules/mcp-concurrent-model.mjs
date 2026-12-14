@@ -70,7 +70,9 @@ export async function respondToConcurrentMcpInput(
       ...selectedToolCall(id, tool),
       responseCompleted(responseId),
     ])
-  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
+  // A yielded wait is still part of the fourth request. Count only the verified
+  // terminal result as the fifth, which releases the UI's waiting-state checks.
+  if (stage < 4) control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
   if (stage === 0) {
     // Discover only MCP. The executor must expose message_user directly
     // without a deferred-tool search for the ordinary question.
@@ -135,23 +137,43 @@ export async function respondToConcurrentMcpInput(
     },
     'The native ordinary question did not receive the explicit answer'
   )
-  if (stage === 3) {
-    // Keep only the model response held while the UI verifies the remaining
-    // MCP request. Reading the cell earlier would legitimately yield again.
-    if (action === 'ordinary_first') await control.concurrentMcpReady
-    const wait = selectTool(body, 'wait', {
-      cell_id: control.concurrentMcpCell,
-      yield_time_ms: 1000,
-    })
-    send(`wait-${scenario}`, wait)
+  if (stage === 3 && action === 'ordinary_first') await control.concurrentMcpReady
+  if (!signal || signal.aborted) {
+    response.end()
     return
   }
-  const output = toolOutputText(body, `wait-${scenario}`)
+  if (stage === 3) {
+    control.concurrentMcpWait = {
+      deadline: performance.now() + DEFAULT_STEP_TIMEOUT_MS,
+      sequence: 0,
+    }
+  }
+  const pending = control.concurrentMcpWait
+  const remaining = Math.floor(pending.deadline - performance.now())
+  assert.ok(
+    remaining > 0,
+    `Timed out waiting for ${scenario} MCP cell ${control.concurrentMcpCell}`
+  )
+  const output = stage === 4 ? toolOutputText(body, `wait-${scenario}-${pending.sequence}`) : null
+  const running = output?.match(/^Script running with cell ID (\S+)/)?.[1]
+  if (stage === 3 || running) {
+    if (running) {
+      assert.equal(running, control.concurrentMcpCell, 'MCP wait returned a different cell')
+    }
+    const wait = selectTool(body, 'wait', {
+      cell_id: control.concurrentMcpCell,
+      yield_time_ms: Math.min(1000, remaining),
+    })
+    send(`wait-${scenario}-${++pending.sequence}`, wait)
+    return
+  }
   assert.ok(output, 'The real MCP output never reached Codex')
   const expected = ['cancel', 'timeout'].includes(action) ? 'cancel' : 'accept'
-  assert.ok(output.includes(`E2E_MCP_ELICITATION_CONCURRENT:${scenario}:${expected}`))
+  const marker = `E2E_MCP_ELICITATION_CONCURRENT:${scenario}:${expected}`
+  assert.ok(output.includes(marker), `Missing concurrent MCP result ${marker}`)
   const held = control.heldScenarioResponses.get(CONCURRENT_SCENARIO)
   assert.ok(held, 'Final model response must stay held while checking cleared waiting state')
+  control.recordScenarioRequest(CONCURRENT_SCENARIO, modelRequest)
   await held.promise
   control.writeSse(response, [
     responseCreated(responseId),

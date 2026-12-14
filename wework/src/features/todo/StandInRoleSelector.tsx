@@ -8,27 +8,37 @@ import type { ComponentProps } from 'react'
 
 export function StandInNavigationButton({
   selected,
-  unreadCount = 0,
+  unread,
   children,
   ...props
-}: ComponentProps<typeof ControlButton> & { selected: boolean; unreadCount?: number }) {
+}: ComponentProps<typeof ControlButton> & {
+  selected: boolean
+  unread?: { announcement: string; count: number }
+}) {
   return (
-    <ControlButton
-      variant="unstyled"
-      type="button"
-      className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus md:min-h-8 ${selected ? 'bg-text-primary font-medium text-background' : 'text-text-secondary hover:bg-muted'}`}
-      {...props}
-    >
-      {children}
-      {unreadCount > 0 && (
-        <StandInUnreadBadge
-          count={unreadCount}
-          selected={selected}
-          testId="stand-in-role-unread-count"
-        />
+    <>
+      <ControlButton
+        variant="unstyled"
+        type="button"
+        className={`inline-flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus md:min-h-8 ${selected ? 'bg-text-primary font-medium text-background' : 'text-text-secondary hover:bg-muted'}`}
+        {...props}
+      >
+        {children}
+        {unread && unread.count > 0 && (
+          <StandInUnreadBadge
+            count={unread.count}
+            selected={selected}
+            testId="stand-in-role-unread-count"
+          />
+        )}
+        {selected && <Check aria-hidden="true" className="h-3.5 w-3.5" />}
+      </ControlButton>
+      {unread && (
+        <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+          {unread.announcement}
+        </span>
       )}
-      {selected && <Check aria-hidden="true" className="h-3.5 w-3.5" />}
-    </ControlButton>
+    </>
   )
 }
 
@@ -86,6 +96,11 @@ function StandInRoleSelector({
   onCreate(trigger: HTMLElement): void
 }) {
   const { t } = useTranslation('common')
+  const primaryName = t('standIn.personal.default_role')
+  const unreadStatus = (name: string, role?: StandInRole) => {
+    const count = unreadCount(role)
+    return { count, announcement: `${name} ${t('notifications.total_unread', { count })}` }
+  }
   return (
     <nav
       className="min-w-0 flex-1 overflow-x-auto"
@@ -95,15 +110,16 @@ function StandInRoleSelector({
       <div className="flex w-max items-center gap-1" data-testid="stand-in-overview-status">
         <StandInNavigationButton
           selected={!roleId}
-          unreadCount={unreadCount()}
+          unread={unreadStatus(primaryName)}
           data-testid="stand-in-primary-open"
           aria-current={!roleId ? 'page' : undefined}
           onClick={() => chooseRole()}
         >
           <UserRound aria-hidden="true" className="h-4 w-4" />
-          {t('standIn.personal.default_role')}
+          {primaryName}
         </StandInNavigationButton>
         {roles.map((value, index) => {
+          const name = standInRoleName(value, index, t('standIn.personal.unnamed_assistant'))
           const selectedProjects = projects.filter(project =>
             roleSelectsProject(value, {
               id: project.id,
@@ -119,7 +135,7 @@ function StandInRoleSelector({
           return (
             <StandInNavigationButton
               selected={selected}
-              unreadCount={unreadCount(value)}
+              unread={unreadStatus(name, value)}
               key={`${value.migrationSource ?? value.executionDeviceId}:${value.id}`}
               data-testid={`stand-in-overview-role-${value.id}${roles.filter(role => role.id === value.id).length > 1 ? `-${value.executionDeviceId}` : ''}`}
               aria-current={selected ? 'page' : undefined}
@@ -134,7 +150,7 @@ function StandInRoleSelector({
                 className={`h-4 w-4 ${selected ? '[&_g]:text-background' : ''}`}
               />
               <span className="max-w-40 truncate">
-                {standInRoleName(value, index, t('standIn.personal.unnamed_assistant'))}
+                {name}
                 {retiredRoles.has(value.id) ? ` · ${t('standIn.account.device_only')}` : ''}
               </span>
               <span className="sr-only">{scope}</span>

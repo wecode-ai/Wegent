@@ -167,7 +167,7 @@ struct RuntimeWorkIndex {
     #[serde(skip)]
     role_children: HistoryTasks<RoleChildKey>,
     #[serde(skip)]
-    assignment_tasks: BTreeMap<AssignmentTaskKey, BTreeSet<String>>,
+    assignment_tasks: BTreeMap<AssignmentTaskKey, assignment_tasks::AssignmentTasks>,
     #[serde(skip)]
     pending_assignment_states: BTreeMap<(String, i64), BTreeSet<String>>,
     #[serde(skip)]
@@ -198,7 +198,7 @@ struct RuntimeWorkIndex {
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
     identity_conversation_instances: HashMap<String, String>,
-    deleted_issue_wakeups: HashMap<String, Vec<String>>,
+    deleted_issue_wakeups: HashMap<String, BTreeSet<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
@@ -649,7 +649,7 @@ impl RuntimeWorkIndex {
                 self.assignment_tasks
                     .entry(key)
                     .or_default()
-                    .insert(id.clone());
+                    .update(task, self.deleted_issue_wakeups.get(id));
             }
             self.role_children
                 .update(id, None, RoleChildKey::position(task));
@@ -829,7 +829,7 @@ struct PersistedRuntimeWorkIndex {
     issue_conversations: HashMap<String, String>,
     identity_conversations: HashMap<String, String>,
     identity_conversation_instances: HashMap<String, String>,
-    deleted_issue_wakeups: HashMap<String, Vec<String>>,
+    deleted_issue_wakeups: HashMap<String, BTreeSet<String>>,
     deleted_role_attempts: HashMap<String, DeletedRoleAttempt>,
     #[serde(default, deserialize_with = "deserialize_deleted_archived_task_ids")]
     deleted_archived_task_ids: HashMap<String, i64>,
@@ -843,7 +843,7 @@ struct PersistedIndexMetadata<'a> {
     issue_conversations: &'a HashMap<String, String>,
     identity_conversations: &'a HashMap<String, String>,
     identity_conversation_instances: &'a HashMap<String, String>,
-    deleted_issue_wakeups: &'a HashMap<String, Vec<String>>,
+    deleted_issue_wakeups: &'a HashMap<String, BTreeSet<String>>,
     deleted_role_attempts: &'a HashMap<String, DeletedRoleAttempt>,
     deleted_archived_task_ids: &'a HashMap<String, i64>,
 }
@@ -3524,7 +3524,9 @@ impl RuntimeWorkStore {
         index
             .role_children
             .update(local_task_id, previous_role_child, role_child);
-        index.update_assignment_task(local_task_id, previous_assignment, assignment);
+        if metadata_changed || previous_assignment != assignment {
+            index.update_assignment_task(local_task_id, previous_assignment, assignment);
+        }
         let should_persist = persist && metadata_changed;
         drop(index);
         if should_persist {

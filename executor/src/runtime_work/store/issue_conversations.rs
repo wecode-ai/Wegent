@@ -9,7 +9,7 @@ pub(super) fn snapshot_deleted_issue_wakeups(index: &mut RuntimeWorkIndex, task_
     if origin["type"] != "issue_dispatch" || origin["initiatedBy"] != "stand_in" {
         return;
     }
-    let wakes: Vec<String> = task.runtime_handle["standInIssueWakeups"]
+    let mut wakes = task.runtime_handle["standInIssueWakeups"]
         .as_array()
         .into_iter()
         .flatten()
@@ -17,19 +17,24 @@ pub(super) fn snapshot_deleted_issue_wakeups(index: &mut RuntimeWorkIndex, task_
         .filter_map(Value::as_str)
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
-        .collect();
+        .peekable();
     // Unknown legacy grants cannot prove which event is safe to replay.
-    if wakes.is_empty() {
+    if wakes.peek().is_none() {
         return;
     }
     let accepted = index
         .deleted_issue_wakeups
         .entry(task_id.into())
         .or_default();
-    for wake in wakes {
-        if !accepted.contains(&wake) {
-            accepted.push(wake);
-        }
+    accepted.extend(wakes);
+    index.refresh_deleted_assignment(task_id);
+}
+
+impl RuntimeWorkIndex {
+    // Deletion receipts are append-only and survive undoing a deletion.
+    pub(super) fn added_issue_wakeups(&self, before: &Self, task: &str) -> bool {
+        self.deleted_issue_wakeups.get(task).map(BTreeSet::len)
+            != before.deleted_issue_wakeups.get(task).map(BTreeSet::len)
     }
 }
 
@@ -83,7 +88,7 @@ impl RuntimeWorkStore {
             .ok()?
             .deleted_issue_wakeups
             .get(task)
-            .map(|accepted| accepted.iter().any(|id| id == wake))
+            .map(|accepted| accepted.contains(wake))
     }
 
     pub(in crate::runtime_work) fn bind_issue_conversation(
@@ -234,6 +239,8 @@ impl RuntimeWorkStore {
                 .is_none_or(|previous| previous.snapshot_revision != task.snapshot_revision)
             {
                 current.replace_task(task);
+            } else if current.added_issue_wakeups(&before, &id) {
+                current.refresh_deleted_assignment(&id);
             }
         }
         Ok(())
