@@ -1064,9 +1064,14 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
     imap: { host: 'imap.example.com', port: 993, secure: true },
     smtp: { host: 'smtp.example.com', port: 465, secure: true },
   }
+  let releaseBoundLookup: (() => void) | undefined
+  const boundLookupGate = new Promise<void>(resolve => {
+    releaseBoundLookup = resolve
+  })
   const emailAccounts = vi.fn(
     async (_deviceId: string, options?: { cursor?: string; limit?: number; ids?: string[] }) => {
       if (options?.ids) {
+        await boundLookupGate
         return {
           items: options.ids.includes('acc-2') ? [page2Account] : [],
           hasMore: false,
@@ -1119,15 +1124,24 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
   const model = createEmailConnectionsModel(input)
   const unsubscribe = model.subscribe(() => {}, input)
   try {
+    // First paint finishes after page 1 without waiting for off-page bound verification.
     await waitFor(() => expect(model.getSnapshot().accountsReady).toBe(true))
+    const firstPaint = model.getSnapshot()
+    expect(firstPaint.accounts).toEqual([page1Account])
+    expect(firstPaint.error).toBeNull()
+    expect(firstPaint.hasMore).toBe(true)
+    expect(firstPaint.checkedBoundIds.has('acc-deleted')).toBe(false)
+    expect(emailAccounts).toHaveBeenNthCalledWith(1, 'cloud-device', { limit: 50 })
+
+    // Releasing background bound verification updates ID lookups without reallocating the page window.
+    releaseBoundLookup?.()
+    await waitFor(() => expect(model.getSnapshot().checkedBoundIds.has('acc-deleted')).toBe(true))
     const initial = model.getSnapshot()
-    expect(initial.accounts).toEqual([page1Account])
-    expect(initial.hasMore).toBe(true)
+    expect(initial.accounts).toBe(firstPaint.accounts)
     expect(initial.knownAccountIds.has('acc-2')).toBe(true)
     expect(initial.knownAccountIds.has('acc-deleted')).toBe(false)
     expect(initial.checkedBoundIds.has('acc-deleted')).toBe(true)
     expect(emailAccounts).toHaveBeenCalledTimes(2)
-    expect(emailAccounts).toHaveBeenNthCalledWith(1, 'cloud-device', { limit: 50 })
     expect(emailAccounts).toHaveBeenNthCalledWith(2, 'cloud-device', {
       ids: ['acc-2', 'acc-deleted'],
     })
@@ -1194,5 +1208,66 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
     expect(afterPostPageEdit.checkedBoundIds).toBe(shiftedForward.checkedBoundIds)
   } finally {
     unsubscribe()
+  }
+
+  // Large off-page binding sets cap background verification to 1 batch, isolate batch failures from first paint, and verify on demand.
+  let failBoundLookup = true
+  const faultIsolatedApi = vi.fn(
+    async (_deviceId: string, options?: { cursor?: string; limit?: number; ids?: string[] }) => {
+      if (options?.ids) {
+        if (failBoundLookup) throw new Error('temporary_lookup_error')
+        return {
+          items: options.ids.includes('acc-bound-115')
+            ? [{ ...page2Account, id: 'acc-bound-115', email: 'bound115@example.com' }]
+            : [],
+          hasMore: false,
+        }
+      }
+      return { items: [page1Account], hasMore: true, nextCursor: 'cursor-page-2' }
+    }
+  )
+  const manyBoundRole = {
+    ...newStandInPrimaryRole(),
+    connections: Array.from({ length: 120 }, (_, index) => ({
+      providerId: EMAIL_PROVIDER,
+      profile: `acc-bound-${index + 1}`,
+      id: 'INBOX',
+      kind: 'inbox' as const,
+      name: `bound${index + 1}@example.com`,
+      policy: { automatic: true, askBeforeAct: true },
+    })),
+  }
+  const faultInput = {
+    api: { emailAccounts: faultIsolatedApi } as unknown as Pick<
+      StandInExecutorApi,
+      'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'
+    >,
+    deviceId: 'cloud-device-many',
+    role: manyBoundRole,
+    local: false,
+    disabled: false,
+    onChange: vi.fn(),
+  }
+  const faultModel = createEmailConnectionsModel(faultInput)
+  const stopFaultModel = faultModel.subscribe(() => {}, faultInput)
+  try {
+    await waitFor(() => expect(faultModel.getSnapshot().accountsReady).toBe(true))
+    await waitFor(() => expect(faultIsolatedApi).toHaveBeenCalledTimes(2))
+    // Background verification sent at most 1 batch (100 IDs), and its failure kept first paint healthy without false missing marks.
+    expect(faultIsolatedApi.mock.calls[1][1]?.ids?.length).toBe(100)
+    expect(faultModel.getSnapshot().error).toBeNull()
+    expect(faultModel.getSnapshot().accounts).toEqual([page1Account])
+    expect(faultModel.getSnapshot().checkedBoundIds.has('acc-bound-1')).toBe(false)
+
+    // Once transient lookup failure recovers, opening an off-page bound inbox verifies it on demand.
+    failBoundLookup = false
+    await faultModel.verifyBoundAccount('acc-bound-115')
+    expect(faultModel.getSnapshot().knownAccountIds.has('acc-bound-115')).toBe(true)
+    expect(faultModel.getSnapshot().checkedBoundIds.has('acc-bound-115')).toBe(true)
+    await faultModel.verifyBoundAccount('acc-bound-1')
+    expect(faultModel.getSnapshot().knownAccountIds.has('acc-bound-1')).toBe(false)
+    expect(faultModel.getSnapshot().checkedBoundIds.has('acc-bound-1')).toBe(true)
+  } finally {
+    stopFaultModel()
   }
 })

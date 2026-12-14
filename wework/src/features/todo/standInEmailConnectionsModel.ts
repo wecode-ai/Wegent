@@ -43,10 +43,11 @@ interface EmailCatalogPage {
   pages: EmailAccount[][]
   hasMore: boolean
   nextCursor?: string
-  boundAccounts: EmailAccount[]
-  checkedBoundIds: ReadonlySet<string>
+  version: number
   listedIds: Set<string>
   knownVersionById: Map<string, number>
+  checkedBoundVersionById: Map<string, number>
+  inFlightBoundIds: Set<string>
 }
 
 interface ExtraCatalogState {
@@ -54,8 +55,14 @@ interface ExtraCatalogState {
   pageCount: number
   totalCount: number
   windowStartPage: number
+  version: number
   hasMore: boolean
   nextCursor?: string
+}
+
+interface BoundVerificationState {
+  base: EmailCatalogPage
+  version: number
 }
 
 interface CatalogProjection {
@@ -64,9 +71,10 @@ interface CatalogProjection {
   pageCount: number
   totalCount: number
   windowStartPage: number
+  version: number
   accounts: EmailAccount[]
   knownAccountIds: AccountIdLookup
-  checkedBoundIds: ReadonlySet<string>
+  checkedBoundIds: AccountIdLookup
 }
 
 interface EmailState {
@@ -76,6 +84,7 @@ interface EmailState {
   busy: boolean
   loadingMore: boolean
   extra: ExtraCatalogState | null
+  boundVerification: BoundVerificationState | null
   error: string | null
   saved: 'connected' | 'updated' | null
   removing: EmailAccount | null
@@ -149,22 +158,10 @@ async function fetchAccountPage(
   return { items: await requestLocal<EmailAccount[]>('emailAccounts'), hasMore: false }
 }
 
-async function lookupBoundAccounts(
-  input: EmailInput,
-  ids: string[],
-  signal?: AbortSignal
-): Promise<EmailAccount[]> {
-  if (!ids.length || !input.api?.emailAccounts || !input.deviceId) return []
-  const found: EmailAccount[] = []
-  for (let offset = 0; offset < ids.length; offset += LOOKUP_BATCH_LIMIT) {
-    signal?.throwIfAborted()
-    const batch = ids.slice(offset, offset + LOOKUP_BATCH_LIMIT)
-    const page = await input.api.emailAccounts(input.deviceId, { ids: batch })
-    found.push(...(page.items ?? []))
-  }
-  return found
-}
-
+/**
+ * Loads only the first page so the settings panel paints in a single RPC.
+ * Off-page bound mailboxes are verified asynchronously and on demand afterward.
+ */
 async function loadInitialCatalog(
   input: EmailInput,
   signal?: AbortSignal
@@ -176,42 +173,26 @@ async function loadInitialCatalog(
   const hasMore = Boolean(page.hasMore && page.nextCursor)
   const listedIds = new Set<string>()
   const knownVersionById = new Map<string, number>()
+  const checkedBoundVersionById = new Map<string, number>()
   for (const account of items) {
     listedIds.add(account.id)
     knownVersionById.set(account.id, 1)
   }
-  const checkedBoundIds = new Set<string>()
   for (const row of input.role.connections ?? []) {
-    if (row.providerId === EMAIL_PROVIDER) checkedBoundIds.add(row.profile)
-  }
-  if (!hasMore || !checkedBoundIds.size) {
-    return {
-      pages: [items],
-      hasMore,
-      nextCursor: hasMore ? page.nextCursor : undefined,
-      boundAccounts: [],
-      checkedBoundIds,
-      listedIds,
-      knownVersionById,
+    if (row.providerId !== EMAIL_PROVIDER) continue
+    if (!hasMore || listedIds.has(row.profile)) {
+      checkedBoundVersionById.set(row.profile, 1)
     }
-  }
-  const unverifiedBoundIds: string[] = []
-  for (const id of checkedBoundIds) {
-    if (!listedIds.has(id)) unverifiedBoundIds.push(id)
-  }
-  const boundAccounts = await lookupBoundAccounts(input, unverifiedBoundIds, signal)
-  signal?.throwIfAborted()
-  for (const account of boundAccounts) {
-    knownVersionById.set(account.id, 1)
   }
   return {
     pages: [items],
     hasMore,
-    nextCursor: page.nextCursor,
-    boundAccounts,
-    checkedBoundIds,
+    nextCursor: hasMore ? page.nextCursor : undefined,
+    version: 1,
     listedIds,
     knownVersionById,
+    checkedBoundVersionById,
+    inFlightBoundIds: new Set<string>(),
   }
 }
 
@@ -268,19 +249,16 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     busy: false,
     loadingMore: false,
     extra: null,
+    boundVerification: null,
     error: null,
     saved: null,
     removing: null,
     pendingNavigation: null,
   }
-  const accounts = createAsyncResource(
-    `email-accounts:${initial.deviceId ?? 'local'}`,
-    signal => loadInitialCatalog(input, signal),
-    { refreshOnSubscribe: true }
-  )
   const listeners = new Set<() => void>()
   let stopAccounts: (() => void) | undefined
   let loadMoreController: AbortController | undefined
+  const boundVerifyControllers = new Set<AbortController>()
   let reportedDirty: boolean | undefined
   let dirtyCallback: EmailInput['onDirtyChange']
   let projectionCache: CatalogProjection = {
@@ -289,17 +267,117 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     pageCount: 0,
     totalCount: 0,
     windowStartPage: 0,
+    version: 0,
     accounts: EMPTY_ACCOUNTS,
     knownAccountIds: EMPTY_ID_SET,
     checkedBoundIds: EMPTY_ID_SET,
   }
+
+  function abortBoundVerifications() {
+    boundVerifyControllers.forEach(controller => controller.abort())
+    boundVerifyControllers.clear()
+  }
+
+  async function verifyBoundBatch(base: EmailCatalogPage, requestedIds: readonly string[]) {
+    if (
+      !base.hasMore ||
+      !listeners.size ||
+      !input.api?.emailAccounts ||
+      !input.deviceId ||
+      accounts.getSnapshot().data !== base
+    ) {
+      return
+    }
+    const batch: string[] = []
+    for (const id of requestedIds) {
+      if (batch.length >= LOOKUP_BATCH_LIMIT) break
+      if (
+        !id ||
+        base.knownVersionById.has(id) ||
+        base.checkedBoundVersionById.has(id) ||
+        base.inFlightBoundIds.has(id)
+      ) {
+        continue
+      }
+      base.inFlightBoundIds.add(id)
+      batch.push(id)
+    }
+    if (!batch.length) return
+    const controller = new AbortController()
+    boundVerifyControllers.add(controller)
+    try {
+      const page = await input.api.emailAccounts(input.deviceId, { ids: batch })
+      if (controller.signal.aborted || !listeners.size || accounts.getSnapshot().data !== base) {
+        return
+      }
+      const nextVersion = ++base.version
+      for (const account of page.items ?? []) {
+        if (!base.knownVersionById.has(account.id)) {
+          base.knownVersionById.set(account.id, nextVersion)
+        }
+      }
+      for (const id of batch) {
+        if (!base.checkedBoundVersionById.has(id)) {
+          base.checkedBoundVersionById.set(id, nextVersion)
+        }
+      }
+      state = {
+        ...state,
+        boundVerification: { base, version: nextVersion },
+      }
+      publish()
+    } catch {
+      // Verification failure is isolated from first paint; failed IDs remain unchecked
+      // so valid bound mailboxes are never falsely marked missing and can be retried on demand.
+    } finally {
+      boundVerifyControllers.delete(controller)
+      for (const id of batch) base.inFlightBoundIds.delete(id)
+    }
+  }
+
+  function scheduleInitialBoundVerification(base: EmailCatalogPage) {
+    if (!base.hasMore || !input.api?.emailAccounts || !input.deviceId) return
+    const batch: string[] = []
+    const seen = new Set<string>()
+    for (const row of input.role.connections ?? []) {
+      if (row.providerId !== EMAIL_PROVIDER) continue
+      const id = row.profile
+      if (
+        seen.has(id) ||
+        base.knownVersionById.has(id) ||
+        base.checkedBoundVersionById.has(id) ||
+        base.inFlightBoundIds.has(id)
+      ) {
+        continue
+      }
+      seen.add(id)
+      batch.push(id)
+      if (batch.length >= LOOKUP_BATCH_LIMIT) break
+    }
+    if (batch.length > 0) {
+      void verifyBoundBatch(base, batch)
+    }
+  }
+
+  const accounts = createAsyncResource(
+    `email-accounts:${initial.deviceId ?? 'local'}`,
+    signal => loadInitialCatalog(input, signal),
+    {
+      refreshOnSubscribe: true,
+      success: base => {
+        abortBoundVerifications()
+        scheduleInitialBoundVerification(base)
+      },
+    }
+  )
 
   const dirty = () => state.adding && !isFormEqual(state.form, state.baseline)
 
   function resolveCatalogProjection(
     manageable: boolean,
     base: EmailCatalogPage | null,
-    activeExtra: ExtraCatalogState | null
+    activeExtra: ExtraCatalogState | null,
+    activeBound: BoundVerificationState | null
   ): CatalogProjection {
     const effectiveBase = manageable ? base : null
     const pageCount = effectiveBase ? (activeExtra ? activeExtra.pageCount : 1) : 0
@@ -309,11 +387,15 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         : effectiveBase.pages[0].length
       : 0
     const windowStartPage = effectiveBase && activeExtra ? activeExtra.windowStartPage : 0
+    const version = effectiveBase
+      ? Math.max(1, activeExtra?.version ?? 1, activeBound?.version ?? 1)
+      : 0
     if (
       projectionCache.manageable === manageable &&
       projectionCache.base === effectiveBase &&
       projectionCache.pageCount === pageCount &&
-      projectionCache.windowStartPage === windowStartPage
+      projectionCache.windowStartPage === windowStartPage &&
+      projectionCache.version === version
     ) {
       return projectionCache
     }
@@ -324,21 +406,30 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         pageCount: 0,
         totalCount: 0,
         windowStartPage: 0,
+        version: 0,
         accounts: EMPTY_ACCOUNTS,
         knownAccountIds: EMPTY_ID_SET,
         checkedBoundIds: EMPTY_ID_SET,
       }
       return projectionCache
     }
+    const windowUnchanged =
+      projectionCache.manageable === manageable &&
+      projectionCache.base === effectiveBase &&
+      projectionCache.pageCount === pageCount &&
+      projectionCache.windowStartPage === windowStartPage
     projectionCache = {
       manageable,
       base: effectiveBase,
       pageCount,
       totalCount,
       windowStartPage,
-      accounts: sliceBoundedWindow(effectiveBase.pages, windowStartPage, pageCount),
-      knownAccountIds: createVersionedIdLookup(effectiveBase.knownVersionById, pageCount),
-      checkedBoundIds: effectiveBase.checkedBoundIds,
+      version,
+      accounts: windowUnchanged
+        ? projectionCache.accounts
+        : sliceBoundedWindow(effectiveBase.pages, windowStartPage, pageCount),
+      knownAccountIds: createVersionedIdLookup(effectiveBase.knownVersionById, version),
+      checkedBoundIds: createVersionedIdLookup(effectiveBase.checkedBoundVersionById, version),
     }
     return projectionCache
   }
@@ -348,7 +439,9 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     const catalog = accounts.getSnapshot()
     const base = catalog.data ?? null
     const activeExtra = base && state.extra?.base === base ? state.extra : null
-    const projection = resolveCatalogProjection(manageable, base, activeExtra)
+    const activeBound =
+      base && state.boundVerification?.base === base ? state.boundVerification : null
+    const projection = resolveCatalogProjection(manageable, base, activeExtra, activeBound)
     const hasMore = Boolean(
       manageable && base && (activeExtra ? activeExtra.hasMore : base.hasMore)
     )
@@ -440,9 +533,11 @@ export function createEmailConnectionsModel(initial: EmailInput) {
 
   const resetExtraPages = () => {
     abortLoadMore()
+    abortBoundVerifications()
     return {
       loadingMore: false,
       extra: null,
+      boundVerification: null,
     }
   }
 
@@ -483,6 +578,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         queueMicrotask(() => {
           if (listeners.size) return
           abortLoadMore()
+          abortBoundVerifications()
           stopAccounts?.()
           stopAccounts = undefined
           releaseDirty()
@@ -492,6 +588,11 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     set,
     connect,
     reload,
+    verifyBoundAccount(profile: string) {
+      const base = accounts.getSnapshot().data ?? null
+      if (!base || !canManageDevice(input)) return Promise.resolve()
+      return verifyBoundBatch(base, [profile])
+    },
     showPreviousWindow: () => shiftWindow(-1),
     showNextWindow: () => shiftWindow(1),
     async loadMore() {
@@ -514,23 +615,26 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         const latestExtra = state.extra?.base === base ? state.extra : null
         const currentPageCount = latestExtra ? latestExtra.pageCount : 1
         const currentTotalCount = latestExtra ? latestExtra.totalCount : base.pages[0].length
-        const nextVersion = currentPageCount + 1
         const appended: EmailAccount[] = []
         for (const account of page.items ?? []) {
           if (!base.listedIds.has(account.id)) {
             base.listedIds.add(account.id)
-            if (!base.knownVersionById.has(account.id)) {
-              base.knownVersionById.set(account.id, nextVersion)
-            }
             appended.push(account)
           }
         }
         let nextPageCount = currentPageCount
         let nextTotalCount = currentTotalCount
         let nextWindowStartPage = latestExtra ? latestExtra.windowStartPage : 0
+        let nextVersion = latestExtra ? latestExtra.version : 1
         if (appended.length > 0) {
           // Append the page chunk in O(1) without copying earlier pages, then advance
           // the bounded rendering window to keep DOM work O(1) across deep pagination.
+          nextVersion = ++base.version
+          for (const account of appended) {
+            if (!base.knownVersionById.has(account.id)) {
+              base.knownVersionById.set(account.id, nextVersion)
+            }
+          }
           base.pages.push(appended)
           nextPageCount = base.pages.length
           nextTotalCount = currentTotalCount + appended.length
@@ -545,6 +649,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
             pageCount: nextPageCount,
             totalCount: nextTotalCount,
             windowStartPage: nextWindowStartPage,
+            version: nextVersion,
             hasMore: nextHasMore,
             nextCursor: nextHasMore ? page.nextCursor : undefined,
           },

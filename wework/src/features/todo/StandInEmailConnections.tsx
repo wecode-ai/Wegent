@@ -157,6 +157,9 @@ function StandInEmailConnectionsContent({
     setSelectingInbox(false)
     setInboxId(id)
     setScopeTitle?.(name)
+    if (hasMore && !knownAccountIds.has(id) && !checkedBoundIds.has(id)) {
+      void model.verifyBoundAccount(id)
+    }
   }
   const backToScopes = () => {
     setSelectingInbox(false)
