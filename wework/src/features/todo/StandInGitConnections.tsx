@@ -197,9 +197,9 @@ function StandInGitConnectionsContent({
             )}
             {accountStatus === 'signed_out' && (
               <Button
-                variant="outline"
+                variant="primary"
                 size="sm"
-                className="h-11 shrink-0 md:h-9"
+                className="shrink-0"
                 disabled={disabled || busy}
                 data-testid="stand-in-git-login"
                 onClick={() => void model.login()}
