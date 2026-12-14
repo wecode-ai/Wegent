@@ -2,30 +2,10 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
 import { waitForPromise, waitForValue } from './collaboration-cloud-story-checks.mjs'
-import {
-  assistantMessage,
-  mcpToolRequestEvents,
-  requestContainsToolOutput,
-  selectedToolCall,
-  selectTool,
-  toolOutputText,
-} from './response-protocol.mjs'
+import { assistantMessage, mcpToolRequestEvents } from './response-protocol.mjs'
+import { modelToolResult } from './model-tool-result.mjs'
 
 const roundSummary = '两个评论线程的处理结果已分别回复。'
-
-function guidedToolResult(body, callId) {
-  let outputId = callId
-  for (let waitIndex = 1; requestContainsToolOutput(body, outputId); waitIndex += 1) {
-    const cellId = toolOutputText(body, outputId)?.match(/^Script running with cell ID (\S+)/)?.[1]
-    if (!cellId) return { complete: true }
-    outputId = `${callId}-wait-${waitIndex}`
-    if (!requestContainsToolOutput(body, outputId)) {
-      const wait = selectTool(body, 'wait', { cell_id: cellId, yield_time_ms: 1000 })
-      return { complete: false, events: selectedToolCall(outputId, wait) }
-    }
-  }
-  return { complete: false }
-}
 
 export function createGuidedReplies({
   marker,
@@ -68,15 +48,15 @@ export function createGuidedReplies({
     },
     async modelEvents(body, requestText, scope, listComments) {
       if (!requestText.includes(firstQuestion)) return null
-      const completedAnswer = guidedToolResult(body, answerA)
+      const completedAnswer = modelToolResult(body, answerA)
       if (completedAnswer.events) return completedAnswer.events
       if (completedAnswer.complete) {
         return [assistantMessage(roundSummary)]
       }
-      const list = guidedToolResult(body, listCall)
+      const list = modelToolResult(body, listCall)
       if (list.events) return list.events
       if (!list.complete) {
-        const search = guidedToolResult(body, `${listCall}-search`)
+        const search = modelToolResult(body, `${listCall}-search`)
         if (search.events) return search.events
         if (!search.complete) {
           enterFirstTurn()
@@ -85,7 +65,7 @@ export function createGuidedReplies({
         return toolEvents(body, 'list_board_item_comments', listCall, scope)
       }
       assert.ok(requestText.includes(secondQuestion), 'B 楼引导必须进入已在运行的 A 楼主会话')
-      const second = guidedToolResult(body, answerB)
+      const second = modelToolResult(body, answerB)
       if (second.events) return second.events
       const rows = await listComments()
       const secondDone = second.complete
@@ -94,7 +74,7 @@ export function createGuidedReplies({
       const target = readThreads(rows, question)
       assert.ok(target?.id, `找不到待回复的评论：${question}`)
       const replyCall = secondDone ? answerA : answerB
-      const search = guidedToolResult(body, `${replyCall}-search`)
+      const search = modelToolResult(body, `${replyCall}-search`)
       if (search.events) return search.events
       return toolEvents(body, 'add_board_item_comment', replyCall, {
         ...scope,

@@ -7,6 +7,7 @@ import { commandOutputAsync, DEFAULT_MODEL_ID, fetchJson, repoDir } from './shar
 import { requestExecutor } from './executor-rpc.mjs'
 import { setNativeCatalogOverride } from './model-catalog-recovery.mjs'
 import { interpretedImReplyEvents } from './runtime-im-question-understanding.mjs'
+import { modelToolResult } from './model-tool-result.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import {
   waitForBackendRuntimeTerminal,
@@ -21,7 +22,6 @@ import {
   responseCreated,
   selectedToolCall,
   selectTool,
-  toolOutputText,
 } from './response-protocol.mjs'
 
 const PREFIX = 'WEWORK_IM_QUESTION_'
@@ -78,20 +78,22 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
         )
         return true
       }
-      const interpreted = interpretedImReplyEvents(body)
-      if (interpreted) {
-        const id = `${PREFIX}stand_in_reply`
+      const respond = (id, events) => {
         response.writeHead(200, { 'content-type': 'text/event-stream' })
-        response.end(createSse([responseCreated(id), ...interpreted, responseCompleted(id)]))
+        response.end(createSse([responseCreated(id), ...events, responseCompleted(id)]))
         return true
       }
+      const interpreted = interpretedImReplyEvents(body)
+      if (interpreted) return respond(`${PREFIX}stand_in_reply`, interpreted)
       const mode = ['inferred-sync', 'inferred-async', 'busy-async', 'sync', 'async', 'im'].find(
         value => JSON.stringify(body).includes(`${PREFIX}${value}`)
       )
       if (!mode) return false
       const callId = `${PREFIX}${mode}_call`
+      const result = modelToolResult(body, callId)
+      if (result.events) return respond(callId, result.events)
       const answered = JSON.stringify(body.input).includes(`${PREFIX}${mode}_answer`)
-      if (mode === 'busy-async' && !answered && toolOutputText(body, callId) !== null) {
+      if (mode === 'busy-async' && !answered && result.complete) {
         assert.equal(
           finishBusyResponse,
           undefined,
@@ -109,7 +111,7 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
       }
       const output = answered
         ? [assistantMessage(`${PREFIX}${mode}_complete`)]
-        : toolOutputText(body, callId) !== null
+        : result.complete
           ? [assistantMessage('等待用户回答。')]
           : selectedToolCall(
               callId,
@@ -135,13 +137,11 @@ export function createRuntimeImQuestions({ workspacePath, uiTimeoutMs, modelResp
                   : { questions: [{ title: `${PREFIX}${mode}_question`, options: ['确认'] }] }
               )
             )
-      if (!answered && toolOutputText(body, callId) === null) {
+      if (!answered && !result.complete) {
         assert.equal(requested.has(mode), false, 'The model asked the same question twice')
         requested.add(mode)
       }
-      response.writeHead(200, { 'content-type': 'text/event-stream' })
-      response.end(createSse([responseCreated(callId), ...output, responseCompleted(callId)]))
-      return true
+      return respond(callId, output)
     },
     async verify(environment, control) {
       cloud = environment
