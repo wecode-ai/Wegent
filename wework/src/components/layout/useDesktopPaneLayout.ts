@@ -3,9 +3,9 @@ import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
 import { useElementWidth } from '@wegent/collaboration/dom-events'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { WorkspaceFileOpenRequest } from '@/types/workspace-files'
-import {
-  type RightWorkspacePanelTab,
-  type RightWorkspacePanelHandle,
+import type {
+  RightWorkspacePanelHandle,
+  RightWorkspacePanelTab,
 } from './workspace-panels/RightWorkspacePanel'
 import { isRightWorkspaceExtensionTab } from './workspace-panels/rightWorkspaceDshSidebar'
 import {
@@ -179,28 +179,26 @@ export function useDesktopPaneLayout({
     openFileRequest?.attachment ||
     Object.keys(fileTabs).length
   )
-  const effectiveRightPanelTabs = useMemo<RightWorkspacePanelTab[]>(() => {
-    const availableContextTabs = workItemContextAvailable
-      ? rightPanelTabs
-      : rightPanelTabs.filter(tab => tab !== 'work-item')
-    const workspaceTabs = canBrowseFiles
-      ? availableContextTabs
-      : availableContextTabs.filter(tab => tab !== 'files')
-    const permittedTabs = temporaryChatAvailable
-      ? workspaceTabs
-      : workspaceTabs.filter(tab => !tab.startsWith('chat:'))
-    if (
-      rightPanelView === 'launcher' ||
-      (!canBrowseFiles && rightPanelView === 'files') ||
-      (!temporaryChatAvailable && rightPanelView.startsWith('chat:'))
-    ) {
-      return permittedTabs
-    }
-    return permittedTabs.includes(rightPanelView)
-      ? permittedTabs
-      : [...permittedTabs, rightPanelView]
+  const isRightPanelTabAvailable = useCallback(
+    (tab: RightWorkspacePanelTab) =>
+      (workItemContextAvailable || tab !== 'work-item') &&
+      (canBrowseFiles || tab !== 'files') &&
+      (temporaryChatAvailable || !tab.startsWith('chat:')),
+    [canBrowseFiles, temporaryChatAvailable, workItemContextAvailable]
+  )
+  const effectiveRightPanelTabs = useMemo(() => {
+    const permittedTabs =
+      workItemContextAvailable && canBrowseFiles && temporaryChatAvailable
+        ? rightPanelTabs
+        : rightPanelTabs.filter(isRightPanelTabAvailable)
+    return rightPanelView !== 'launcher' &&
+      isRightPanelTabAvailable(rightPanelView) &&
+      !permittedTabs.includes(rightPanelView)
+      ? [...permittedTabs, rightPanelView]
+      : permittedTabs
   }, [
     canBrowseFiles,
+    isRightPanelTabAvailable,
     rightPanelTabs,
     rightPanelView,
     temporaryChatAvailable,
@@ -428,6 +426,7 @@ export function useDesktopPaneLayout({
     temporaryChatAvailable,
     canBrowseFiles,
     effectiveRightPanelTabs,
+    isRightPanelTabAvailable,
     effectiveRightPanelView,
     temporaryChatExpanded,
     shouldRenderRightPanel,

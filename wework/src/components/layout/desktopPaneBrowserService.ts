@@ -1,6 +1,6 @@
 import {
   closeEmbeddedBrowser,
-  listenEmbeddedBrowserPanelToggleRequests,
+  listenEmbeddedBrowserPanelShortcuts,
   listenEmbeddedBrowserPopupRequests,
   migrateEmbeddedBrowserLabelSequence,
   type EmbeddedBrowserOpenRequest,
@@ -46,7 +46,7 @@ export interface DesktopPaneBrowserInput {
     reload: boolean,
     displayName?: string
   ): Promise<void>
-  toggleRightPanel(): void
+  onBrowserPanelShortcut(action: 'toggle' | 'close', tab: RightWorkspaceBrowserTab): void
   onBrowserOpenRequestHandled(paneKey: string, requestId: string): void
 }
 /** Native popup routing, transferred browser labels and development previews share pane ownership. */
@@ -57,8 +57,8 @@ export function createDesktopPaneBrowserService(
   let input: DesktopPaneBrowserInput | null = null
   let popup: ReturnType<typeof listenEmbeddedBrowserPopupRequests> = null
   let popupGeneration = 0
-  let panelToggleLabel: string | null = null
-  let releasePanelToggleListener: ReturnType<typeof listenEmbeddedBrowserPanelToggleRequests> = null
+  let panelShortcutLabel: string | null = null
+  let releasePanelShortcutListener: ReturnType<typeof listenEmbeddedBrowserPanelShortcuts> = null
   let migration: AbortController | null = null
   let migrationKey: string | null = null
   let previousActive = false
@@ -72,40 +72,45 @@ export function createDesktopPaneBrowserService(
       .catch(error => console.error('[Wework] Failed to release browser popup routing', error))
   }
 
-  function releasePanelToggle() {
-    releasePanelToggleListener?.()
-    releasePanelToggleListener = null
-    panelToggleLabel = null
+  function releasePanelShortcut() {
+    releasePanelShortcutListener?.()
+    releasePanelShortcutListener = null
+    panelShortcutLabel = null
   }
 
-  function reconcilePanelToggle(visible: boolean) {
+  function reconcilePanelShortcut(visible: boolean) {
     const { rightPanelView, browserStates } = state.getSnapshot()
     const label =
       visible && isRightWorkspaceBrowserTab(rightPanelView)
         ? (browserStates[rightPanelView]?.label ?? null)
         : null
-    if (label === panelToggleLabel) return
-    releasePanelToggle()
+    if (label === panelShortcutLabel) return
+    releasePanelShortcut()
     if (!label) return
-    panelToggleLabel = label
-    releasePanelToggleListener = listenEmbeddedBrowserPanelToggleRequests(label, request => {
-      if (!running || !input?.visible) return
-      const snapshot = state.getSnapshot()
-      if (!isRightWorkspaceBrowserTab(snapshot.rightPanelView)) return
-      const browser = snapshot.browserStates[snapshot.rightPanelView]
-      if (
-        browser?.label === request.label &&
-        (!browser.nativeLabel || browser.nativeLabel === request.nativeLabel)
-      ) {
-        input.toggleRightPanel()
+    panelShortcutLabel = label
+    releasePanelShortcutListener = listenEmbeddedBrowserPanelShortcuts(
+      label,
+      (request, shortcut) => {
+        if (!running || !input?.visible) return
+        const snapshot = state.getSnapshot()
+        if (!isRightWorkspaceBrowserTab(snapshot.rightPanelView)) return
+        const browser = snapshot.browserStates[snapshot.rightPanelView]
+        if (browser?.label !== request.label) return
+        if (browser.nativeLabel && browser.nativeLabel !== request.nativeLabel) return
+        if (shortcut === 'close-panel-tab-request') {
+          if (!snapshot.rightPanelOpen || !browser.nativeLabel) return
+          input.onBrowserPanelShortcut('close', snapshot.rightPanelView)
+        } else {
+          input.onBrowserPanelShortcut('toggle', snapshot.rightPanelView)
+        }
       }
-    })
+    )
   }
   return {
     reconcile(next: DesktopPaneBrowserInput) {
       input = next
       running = true
-      reconcilePanelToggle(next.visible)
+      reconcilePanelShortcut(next.visible)
       if (!popup) {
         const generation = ++popupGeneration
         popup = listenEmbeddedBrowserPopupRequests(request => {
@@ -266,7 +271,7 @@ export function createDesktopPaneBrowserService(
       running = false
       previousActive = false
       releasePopup()
-      releasePanelToggle()
+      releasePanelShortcut()
       migration?.abort()
       migration = null
       migrationKey = null

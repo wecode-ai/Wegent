@@ -37,6 +37,7 @@ import {
   delegatedTaskResultEvents,
   isReplyPredictionRequest,
   mcpToolRequestEvents,
+  modelMessageText,
   readRequestBody,
   requestContainsToolOutput,
   responseCompleted,
@@ -146,7 +147,7 @@ export function createDesktopScenario({
     modelResponseTimeoutMs,
   })
   const ownerFollowup = createOwnerFollowupStory({ reply, tool })
-  const multiRepo = createMultiRepoDelegationStory({ reply, tool })
+  const multiRepo = createMultiRepoDelegationStory({ reply, tool, modelResponseTimeoutMs })
 
   function delegate(body, index) {
     const role = roles[index]
@@ -222,9 +223,8 @@ export function createDesktopScenario({
       ) {
         return false
       }
-      const latest = JSON.stringify(
-        (body.input ?? []).filter(item => item.role === 'user').at(-1) ?? ''
-      )
+      const latestUser = (body.input ?? []).findLast(item => item.role === 'user')
+      const latest = JSON.stringify(latestUser ?? '')
       if (browserChecks.handleModel(body, latest, response)) return true
       if (latest.includes(READ_ONLY_FOLLOW_UP)) {
         const result = accountCommandResult(body.input, READ_ONLY_WRITE_CALL)
@@ -321,7 +321,7 @@ export function createDesktopScenario({
       }
       if (rework.handleRequest(body, response, latest)) return true
       if (ownerFollowup.handleRequest(body, response, latest, url.origin)) return true
-      if (multiRepo.handleRequest(body, response, latest)) return true
+      if (multiRepo.handleRequest(body, response, modelMessageText(latestUser))) return true
       for (const [index, item] of RETRY_WORK.entries()) {
         if (!latest.includes(item.message)) continue
         retryRuns[index] += 1
