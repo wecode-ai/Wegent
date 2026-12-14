@@ -585,6 +585,90 @@ impl LocalBackendTransport for Transport {
 }
 
 #[tokio::test]
+async fn registration_reuses_installation_but_reads_the_new_account_binding() {
+    let _guard = super::super::broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let transport = Transport::default();
+    let account = json!({"backend_url":"https://backend.example","user_id":42});
+    *transport.1.lock().unwrap() = Some(account.clone());
+    let _running = super::super::broker::start(
+        transport,
+        home.path().to_owned(),
+        Arc::new(AtomicBool::new(false)),
+        false,
+    )
+    .await
+    .unwrap();
+    let selected = ResolvedConnector {
+        id: 42,
+        root: home.path(),
+        slug: "mail",
+        scope: AuthorizationScope::capture(),
+    };
+    let login = selected.payload("login", &Value::Null, None).await.unwrap();
+    assert!(login.get("account_id").is_none());
+    authorization::remember(
+        42,
+        "mail",
+        home.path(),
+        &json!({"account_id":"new","connection_id":"selected"}),
+        home.path(),
+        &account,
+    )
+    .unwrap();
+    let status = selected
+        .payload("status", &Value::Null, None)
+        .await
+        .unwrap();
+    assert_eq!(status["installed_plugin_id"], login["installed_plugin_id"]);
+    assert_eq!(status["account_id"], "new");
+    assert_eq!(status["connection_id"], "selected");
+    let explicit = selected
+        .payload(
+            "status",
+            &json!({"accountId":"explicit","connectionId":"other"}),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(explicit["account_id"], "explicit");
+    assert_eq!(explicit["connection_id"], "other");
+}
+
+#[tokio::test]
+async fn registration_deadline_includes_target_admission_and_leaves_other_packages_available() {
+    let _guard = super::super::broker::test_lock().lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let (_, _, root, _) = relocated_fixture(temp.path());
+    let other = temp.path().join("local");
+    fs::create_dir_all(other.join(".codex-plugin")).unwrap();
+    fs::write(
+        other.join(".codex-plugin/plugin.json"),
+        r#"{"connectors":[]}"#,
+    )
+    .unwrap();
+    let (ready, held) = oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let busy = tokio::spawn(authorization::blocking_target(root.clone(), move || {
+        ready.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok(())
+    }));
+    held.await.unwrap();
+    let (expired, available) = tokio::join!(
+        register(&root, "mail", &Value::Null, None, Duration::from_millis(50)),
+        tokio::time::timeout(Duration::from_secs(1), exchange(&other, "mail", "status")),
+    );
+    release.send(()).unwrap();
+    busy.await.unwrap().unwrap();
+    assert_eq!(expired, Err(AuthError("plugin_auth_timeout")));
+    assert_eq!(
+        available.expect("another plugin must not wait for this target"),
+        Ok(None)
+    );
+}
+
+#[tokio::test]
 async fn late_login_success_from_previous_owner_does_not_register_or_report_success() {
     let transport = Transport::default();
     let scope = Some(json!({"user_id":"previous-owner"}));

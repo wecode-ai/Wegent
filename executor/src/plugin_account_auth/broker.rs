@@ -287,30 +287,6 @@ pub(crate) fn request_source_recovery(payload: Value) {
     }
 }
 
-pub(crate) async fn wait_for_registration(
-    root: &std::path::Path,
-    slug: &str,
-    timeout: std::time::Duration,
-) -> Result<(), AuthError> {
-    let id = super::local_lifecycle::installed_plugin_id_for_connector(root, slug)
-        .await?
-        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
-    let logins = endpoint()
-        .lock()
-        .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?
-        .as_ref()
-        .map(|endpoint| endpoint.pending_logins.clone())
-        .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
-    let revision = logins.revision();
-    logins
-        .wait_registered(
-            revision,
-            &(id, slug.to_owned()),
-            tokio::time::Instant::now() + timeout,
-        )
-        .await
-}
-
 pub struct RunningBroker {
     endpoint: Endpoint,
     cancel: watch::Sender<bool>,

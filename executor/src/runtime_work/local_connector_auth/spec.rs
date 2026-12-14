@@ -1,23 +1,48 @@
 //! Parse connector authorization declarations and validate relative commands.
 
 use super::{parse_tool_spec, AppIpcError, LocalAuthSpec};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::path::{Component, Path};
 
-pub(super) fn is_local_auth(payload: &Value) -> bool {
-    payload["purpose"] == "local" || payload["actionScope"] == "local"
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AuthIntent {
+    Local,
+    // Older clients register an existing login without requesting recovery proof.
+    Legacy,
+    ManagedRecovery,
 }
 
-pub(super) fn is_managed_auth(payload: &Value) -> bool {
-    !is_local_auth(payload)
-        && (payload["purpose"] == "managed_recovery" || payload["actionScope"] == "managed")
+impl AuthIntent {
+    pub(super) fn from_request(payload: &Value) -> Self {
+        if payload["purpose"] == "local" || payload["actionScope"] == "local" {
+            Self::Local
+        } else if payload["purpose"] == "managed_recovery" || payload["actionScope"] == "managed" {
+            Self::ManagedRecovery
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub(super) fn registers(self, account_auth: bool) -> bool {
+        account_auth && self != Self::Local
+    }
 }
 
-pub(super) fn browser_auth_target(payload: &Value) -> Value {
-    let managed = is_managed_auth(payload);
-    let purpose = if managed { "managed_recovery" } else { "local" };
-    let scope = if managed { "managed" } else { "local" };
-    json!({"purpose":purpose,"actionScope":scope,"accountId":payload["accountId"].as_str(),"connectionId":payload["connectionId"].as_str()})
+#[derive(PartialEq, Eq)]
+pub(super) struct BrowserAuthTarget {
+    pub(super) intent: AuthIntent,
+    pub(super) account_auth: bool,
+    account: Option<String>,
+    connection: Option<String>,
+}
+
+pub(super) fn browser_auth_target(payload: &Value, account_auth: bool) -> BrowserAuthTarget {
+    BrowserAuthTarget {
+        account_auth,
+        intent: AuthIntent::from_request(payload),
+        account: payload["accountId"].as_str().map(str::to_owned),
+        connection: payload["connectionId"].as_str().map(str::to_owned),
+    }
 }
 
 pub(super) fn parse_local_auth_spec(

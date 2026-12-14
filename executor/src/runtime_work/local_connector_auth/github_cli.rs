@@ -113,7 +113,7 @@ pub(super) async fn start() -> Result<Value, AppIpcError> {
             connector_slug: SLUG.to_owned(),
             marketplace_id: None,
             plugin_root: None,
-            target: browser_auth_target(&Value::Null),
+            target: browser_auth_target(&Value::Null, false),
             state,
             task,
         },

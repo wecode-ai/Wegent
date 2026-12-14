@@ -532,13 +532,13 @@ async function verifyIsolatedBrowserRecovery({
         throw error
       }
     )
-  const auth = async (action, sessionId) =>
+  const auth = async (action, sessionId, actionScope = 'managed') =>
     JSON.parse(
       await control.command('localConnectorAuth', 'body', {
         value: JSON.stringify({
           pluginKey: slug,
           connectorSlug: 'isolated',
-          actionScope: 'managed',
+          actionScope,
           action,
           sessionId,
         }),
@@ -592,6 +592,10 @@ async function verifyIsolatedBrowserRecovery({
       'First managed login did not open without its background routing projection'
     )
     assert.equal(await readFile(gate, 'utf8'), ordinaryToken)
+    assert.equal((await auth('logout', undefined, 'local')).status, 'ok')
+    const pending = await auth('poll', first.sessionId)
+    assert.equal(pending.sessionId, first.sessionId)
+    assert.equal(pending.status, 'waiting_browser', 'Local logout cancelled the managed browser')
     await rm(browserGate)
     await until(
       () =>

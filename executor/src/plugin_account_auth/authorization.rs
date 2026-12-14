@@ -29,8 +29,8 @@ pub(crate) struct AuthorizationAttempt {
 
 #[derive(Clone)]
 pub(crate) struct AuthorizationScope {
-    home: Option<PathBuf>,
-    account: Option<Value>,
+    pub(super) home: Option<PathBuf>,
+    pub(super) account: Option<Value>,
     epoch: Option<(std::sync::Arc<super::automation::PendingLogins>, u64)>,
 }
 
@@ -41,6 +41,23 @@ impl AuthorizationScope {
             account: super::broker::account_scope(),
             epoch: super::broker::authorization_epoch(),
         }
+    }
+
+    pub(super) async fn wait_for_registration(
+        &self,
+        id: u64,
+        slug: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), AuthError> {
+        self.ensure_current()?;
+        let (logins, revision) = self
+            .epoch
+            .as_ref()
+            .ok_or(AuthError("plugin_auth_broker_unavailable"))?;
+        logins
+            .wait_registered(*revision, &(id, slug.to_owned()), deadline)
+            .await?;
+        self.ensure_current()
     }
 
     pub(crate) fn ensure_current(&self) -> Result<(), AuthError> {
@@ -68,7 +85,7 @@ impl AuthorizationAttempt {
     }
     pub(crate) fn resumed_proof(&self) -> Result<Option<AuthorizedAttempt>, AuthError> {
         self.resumed
-            .then(|| proof(&self.context, &self.directory, &self.scope))
+            .then(|| proof(&self.context, &self.path, &self.scope))
             .transpose()
     }
 }
@@ -89,11 +106,19 @@ impl Drop for AuthorizationAttempt {
 pub(crate) struct AuthorizedAttempt {
     account_id: String,
     attempt_id: String,
-    directory: PathBuf,
+    path: PathBuf,
     scope: AuthorizationScope,
 }
 
 impl AuthorizedAttempt {
+    pub(super) fn ensure_target(&self, id: u64, slug: &str) -> Result<(), AuthError> {
+        self.ensure_current()?;
+        if self.path.file_name() != Some(std::ffi::OsStr::new(&target_name(id, slug)?)) {
+            return Err(AuthError("plugin_auth_execution_cancelled"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn account_id(&self) -> &str {
         &self.account_id
     }
@@ -102,7 +127,7 @@ impl AuthorizedAttempt {
     }
     pub(crate) fn ensure_current(&self) -> Result<(), AuthError> {
         self.scope.ensure_current()?;
-        if scoped_directory()? != self.directory {
+        if self.path.parent().and_then(Path::parent) != Some(scoped_directory()?.as_path()) {
             return Err(AuthError("plugin_auth_execution_cancelled"));
         }
         Ok(())
@@ -137,7 +162,7 @@ fn valid_identity(value: &str) -> bool {
 
 fn proof(
     context: &Value,
-    directory: &Path,
+    path: &Path,
     scope: &AuthorizationScope,
 ) -> Result<AuthorizedAttempt, AuthError> {
     scope.ensure_current()?;
@@ -157,7 +182,7 @@ fn proof(
     Ok(AuthorizedAttempt {
         account_id: account_id.to_owned(),
         attempt_id: attempt_id.to_owned(),
-        directory: directory.to_path_buf(),
+        path: path.to_path_buf(),
         scope: scope.clone(),
     })
 }
@@ -317,7 +342,7 @@ fn begin_at(
                 if previous.auth_definition != *definition {
                     return Err(AuthError("plugin_auth_definition_mismatch"));
                 }
-                let _ = proof(&previous.context, &directory, &runtime_scope)?;
+                let _ = proof(&previous.context, &path, &runtime_scope)?;
                 for (input, output) in [
                     ("accountId", "account_id"),
                     ("connectionId", "connection_id"),
@@ -445,7 +470,7 @@ fn authorized_at(
     stored.context["account_id"] = result["account_id"].clone();
     stored.phase = "authorized".into();
     write(&attempt.path, &stored)?;
-    proof(&stored.context, &attempt.directory, &attempt.scope)
+    proof(&stored.context, &attempt.path, &attempt.scope)
 }
 
 pub(super) fn for_package(
@@ -552,8 +577,8 @@ fn new_generation() -> Result<String, AuthError> {
     Ok(nonce.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-pub(crate) async fn prepare_disconnect(
-    root: &Path,
+pub(super) async fn prepare_disconnect(
+    id: u64,
     slug: &str,
     scope: AuthorizationScope,
 ) -> Result<Option<Disconnection>, AuthError> {
@@ -562,10 +587,6 @@ pub(crate) async fn prepare_disconnect(
         return Ok(None);
     };
     let directory = directory(home, account);
-    let Some(id) = super::local_lifecycle::installed_plugin_id_for_logout(root, slug).await? else {
-        return Ok(None);
-    };
-    scope.ensure_current()?;
     let name = target_name(id, slug)?;
     blocking_target(directory.join("attempts").join(&name), move || {
         scope.ensure_current()?;

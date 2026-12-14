@@ -231,8 +231,12 @@ pub(super) fn receipt(source: &Value) -> Value {
 }
 
 pub fn personal_manifest_name_matches_slug(name: &str, slug: &str) -> bool {
+    personal_manifest_slug(name).as_deref() == Some(slug)
+}
+
+pub(super) fn personal_manifest_slug(name: &str) -> Option<String> {
     if matches!(name, "." | "..") || name.chars().any(|ch| matches!(ch, '/' | '\\' | ':' | '\0')) {
-        return false;
+        return None;
     }
     let mut normalized = String::new();
     let mut separating = false;
@@ -245,7 +249,7 @@ pub fn personal_manifest_name_matches_slug(name: &str, slug: &str) -> bool {
             separating = true;
         }
     }
-    normalized == slug
+    Some(normalized)
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ pub(super) fn preparation(
     spec: &LocalAuthSpec,
     payload: &Value,
 ) -> Option<Preparation> {
-    if !spec.account_auth || !is_managed_auth(payload) {
+    if !spec.account_auth || AuthIntent::from_request(payload) != AuthIntent::ManagedRecovery {
         return None;
     }
     let name = spec.managed_recovery_environment.clone()?;
@@ -149,7 +149,7 @@ pub(super) fn active_browser_auth_state(
     connector_slug: &str,
     root: Option<&Path>,
     marketplace_id: Option<&str>,
-    target: &Value,
+    target: &BrowserAuthTarget,
 ) -> Result<Option<Arc<Mutex<Value>>>, AppIpcError> {
     let key = BrowserAuthKey {
         plugin: plugin_key.into(),
@@ -168,5 +168,196 @@ pub(super) fn active_browser_auth_state(
         )),
         Some(session) => Ok(Some(Arc::clone(&session.state))),
         None => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reuses_active_browser_auth_session_state() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let plugin_key = format!("plugin-{}", Uuid::new_v4());
+        let connector_slug = "browser-auth".to_owned();
+        let session_id = Uuid::new_v4().to_string();
+        let state = Arc::new(tokio::sync::Mutex::new(browser_session_state(
+            "waiting_browser",
+            "Complete authorization in the browser",
+            &session_id,
+        )));
+        let task = tokio::spawn(async { std::future::pending::<()>().await });
+        browser_auth_sessions().lock().await.insert(
+            session_id.clone(),
+            BrowserAuthSession {
+                plugin_key: plugin_key.clone(),
+                connector_slug: connector_slug.clone(),
+                marketplace_id: None,
+                plugin_root: Some(root.clone()),
+                target: browser_auth_target(&Value::Null, true),
+                state,
+                task,
+            },
+        );
+
+        let state = {
+            let sessions = browser_auth_sessions().lock().await;
+            active_browser_auth_state(
+                &sessions,
+                &plugin_key,
+                &connector_slug,
+                Some(&root),
+                None,
+                &browser_auth_target(&Value::Null, true),
+            )
+            .unwrap()
+            .expect("active session")
+        };
+        let reused = state.lock().await;
+
+        assert_eq!(
+            reused.get("sessionId").and_then(Value::as_str),
+            Some(session_id.as_str())
+        );
+        {
+            let sessions = browser_auth_sessions().lock().await;
+            let session = sessions.get(&session_id).unwrap();
+            let request = json!({"pluginKey":plugin_key,"connectorSlug":connector_slug});
+            validate_session_identity(&request, session).unwrap();
+            for (key, value) in [
+                ("purpose", "local"),
+                ("actionScope", "local"),
+                ("purpose", "managed_recovery"),
+                ("actionScope", "managed"),
+                ("accountId", "account-b"),
+                ("connectionId", "connection-b"),
+            ] {
+                let mut different = request.clone();
+                different[key] = json!(value);
+                assert_eq!(
+                    validate_session_identity(&different, session)
+                        .unwrap_err()
+                        .code,
+                    "local_auth_session_mismatch"
+                );
+                assert!(
+                    matches!(active_browser_auth_state(&sessions, &plugin_key, &connector_slug, Some(&root), None, &browser_auth_target(&different, true)), Err(error) if error.code == "plugin_auth_source_busy")
+                );
+            }
+            assert!(!session.task.is_finished());
+        }
+        let session = browser_auth_sessions()
+            .lock()
+            .await
+            .remove(&session_id)
+            .expect("inserted session");
+        session.task.abort();
+    }
+
+    #[test]
+    fn local_intent_wins_and_legacy_registration_does_not_request_recovery() {
+        for payload in [
+            json!({"purpose":"local","actionScope":"managed"}),
+            json!({"purpose":"managed_recovery","actionScope":"local"}),
+        ] {
+            let intent = browser_auth_target(&payload, true).intent;
+            assert_eq!(intent, AuthIntent::Local);
+            assert!(!intent.registers(true));
+        }
+        for payload in [
+            json!({"purpose":"managed_recovery"}),
+            json!({"actionScope":"managed"}),
+        ] {
+            let intent = browser_auth_target(&payload, true).intent;
+            assert_eq!(intent, AuthIntent::ManagedRecovery);
+            assert!(intent.registers(true));
+        }
+        let legacy = browser_auth_target(&json!({}), true).intent;
+        assert_eq!(legacy, AuthIntent::Legacy);
+        assert!(legacy.registers(true));
+        assert!(!legacy.registers(false));
+    }
+
+    #[tokio::test]
+    async fn local_logout_and_cancellation_leave_pending_account_logins_intact() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let plugin = format!("auth-{}", Uuid::new_v4());
+        fs::create_dir(root.join(".codex-plugin")).unwrap();
+        fs::write(
+            root.join(".codex-plugin/plugin.json"),
+            json!({
+                "name":plugin, "connectors":[{"slug":"mail","accountAuth":{},
+                "localAuth":{"kind":"browser_oauth","health":["auth.sh"],"start":["auth.sh"]}}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut local = json!({"pluginRoot":root,"pluginKey":plugin,"connectorSlug":"mail","actionScope":"local"});
+        for intent in [Value::Null, json!("managed"), json!("local")] {
+            let id = Uuid::new_v4().to_string();
+            let mut request = local.clone();
+            request["sessionId"] = json!(id);
+            if intent.is_null() {
+                request.as_object_mut().unwrap().remove("actionScope");
+            } else {
+                request["actionScope"] = intent.clone();
+            }
+            browser_auth_sessions().lock().await.insert(
+                id.clone(),
+                BrowserAuthSession {
+                    plugin_key: plugin.clone(),
+                    connector_slug: "mail".into(),
+                    marketplace_id: None,
+                    plugin_root: Some(root.clone()),
+                    target: browser_auth_target(&request, true),
+                    state: Arc::new(Mutex::new(browser_session_state(
+                        "waiting_browser",
+                        "",
+                        &id,
+                    ))),
+                    task: tokio::spawn(std::future::pending()),
+                },
+            );
+            local["sessionId"] = json!(id);
+            if intent != "local" {
+                assert_eq!(
+                    start(local.clone()).await.unwrap_err().code,
+                    "plugin_auth_source_busy"
+                );
+                assert_eq!(
+                    cancel(local.clone()).await.unwrap_err().code,
+                    "local_auth_session_mismatch"
+                );
+                assert_eq!(
+                    poll(local.clone()).await.unwrap_err().code,
+                    "local_auth_session_mismatch"
+                );
+            }
+            if intent == "managed" {
+                // A package change must not reclassify the already running login.
+                let path = root.join(".codex-plugin/plugin.json");
+                let mut updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                updated["connectors"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("accountAuth");
+                fs::write(path, updated.to_string()).unwrap();
+            }
+            assert_eq!(logout(local.clone()).await.unwrap()["status"], "ok");
+            if intent == "local" {
+                assert_eq!(
+                    poll(request).await.unwrap_err().code,
+                    "local_auth_session_missing"
+                );
+            } else {
+                assert_eq!(
+                    poll(request.clone()).await.unwrap()["status"],
+                    "waiting_browser"
+                );
+                assert_eq!(cancel(request).await.unwrap()["status"], "cancelled");
+            }
+        }
     }
 }

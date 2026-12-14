@@ -153,7 +153,14 @@ async fn an_old_browser_callback_and_proof_stay_cancelled_when_the_same_owner_re
         },
     )
     .unwrap();
-    let old_proof = proof(&context, &directory, &scope).unwrap();
+    let old_proof = proof(&context, &path, &scope).unwrap();
+    old_proof.ensure_target(42, "mail").unwrap();
+    for (id, slug) in [(43, "mail"), (42, "other")] {
+        assert_eq!(
+            old_proof.ensure_target(id, slug),
+            Err(AuthError("plugin_auth_execution_cancelled"))
+        );
+    }
     let attempt = AuthorizationAttempt {
         context,
         directory,

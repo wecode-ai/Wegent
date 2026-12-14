@@ -1,6 +1,10 @@
 //! Native-only bridge for the existing local login UI. Never a model capability.
 
-use super::{broker::ReconciliationRequest, AuthError, NativeAuthGateway};
+use super::{
+    authorization::{self, AuthorizationScope, AuthorizedAttempt},
+    broker::ReconciliationRequest,
+    AuthError, NativeAuthGateway,
+};
 #[cfg(test)]
 use crate::local::backend::LocalBackendTransport;
 use serde_json::{json, Value};
@@ -108,110 +112,188 @@ pub async fn exchange_target(
     action: &str,
     target: &Value,
 ) -> Result<Option<Value>, AuthError> {
-    exchange_inner(root, slug, action, target, None).await
+    bounded(async {
+        let Some(connector) = resolve(root, slug, action == "logout", true).await? else {
+            return Ok(None);
+        };
+        connector.exchange(action, target, None).await.map(Some)
+    })
+    .await
 }
 
-/// Only a verified host-owned authorization attempt can attest a fresh OAuth login.
-pub(crate) async fn exchange_authorized(
-    root: &Path,
-    slug: &str,
-    target: &Value,
-    proof: &super::authorization::AuthorizedAttempt,
-) -> Result<Option<Value>, AuthError> {
-    proof.ensure_current()?;
-    exchange_inner(root, slug, "login", target, Some(proof)).await
-}
-
-async fn exchange_inner(
-    root: &Path,
-    slug: &str,
-    action: &str,
-    target: &Value,
-    proof: Option<&super::authorization::AuthorizedAttempt>,
-) -> Result<Option<Value>, AuthError> {
-    let operation_scope = super::authorization::AuthorizationScope::capture();
-    let account_scope = super::broker::account_scope();
-    let runtime_home = super::broker::runtime_home();
-    let current = || operation_scope.ensure_current();
-    let shared_plugins = crate::services::workbench::workbench_root()
-        .map_err(|_| AuthError("plugin_auth_invalid_package"))?
-        .join("shared/plugins");
-    let owned_root = root.to_owned();
-    let owned_slug = slug.to_owned();
-    let lookup_scope = account_scope.clone();
-    let revoking = action == "logout";
-    let selected = super::authorization::blocking_target(
-        crate::local::capabilities::default_manifest_path(),
-        move || {
-            let id = installed_id_at_in_scope(
-                &crate::local::capabilities::default_manifest_path(),
-                &shared_plugins,
-                &crate::agents::wework_codex_home().join("plugins"),
-                &owned_root,
-                &owned_slug,
-                revoking,
-                true,
-                lookup_scope.as_ref(),
-            )?;
-            id.map(|id| Ok((id, super::authorization::binding(id, &owned_slug)?)))
-                .transpose()
-        },
-    )
-    .await?;
-    current()?;
-    let Some((id, binding)) = selected else {
-        return Ok(None);
-    };
-    let sender = super::broker::lifecycle_sender()?;
-    let (reply, result) = oneshot::channel();
-    let mut payload = json!({"installed_plugin_id":id,"connector_slug":slug,"action":action});
-    for (public, wire) in [
-        ("accountId", "account_id"),
-        ("connectionId", "connection_id"),
-    ] {
-        let value = target[public]
-            .as_str()
-            .or_else(|| binding.as_ref().and_then(|binding| binding[wire].as_str()));
-        if let Some(value) = value.filter(|value| !value.is_empty() && value.len() <= 256) {
-            payload[wire] = json!(value);
-        }
-    }
-    current()?;
-    if let Some(proof) = proof {
-        proof.ensure_current()?;
-        payload["account_id"] = json!(proof.account_id());
-        payload["authorization_attempt_id"] = json!(proof.attempt_id());
-    }
-    sender
-        .try_send(Request {
-            payload,
-            account_scope: account_scope.clone(),
-            reply,
-        })
-        .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
-    let response = tokio::time::timeout(Duration::from_secs(20), result)
+async fn bounded<T>(
+    operation: impl std::future::Future<Output = Result<T, AuthError>>,
+) -> Result<T, AuthError> {
+    tokio::time::timeout(Duration::from_secs(20), operation)
         .await
         .map_err(|_| AuthError("plugin_auth_backend_unavailable"))?
-        .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
-    current()?;
-    let projected = project_managed_response(&response, action)?;
-    if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
-        if let (Some(home), Some(scope)) = (&runtime_home, &account_scope) {
-            let (home, scope, root, slug, response) = (
-                home.clone(),
-                scope.clone(),
-                root.to_owned(),
-                slug.to_owned(),
-                response.clone(),
-            );
-            super::authorization::blocking(move || {
-                super::authorization::remember(id, &slug, &root, &response, &home, &scope)
-            })
+}
+
+pub(crate) async fn register(
+    root: &Path,
+    slug: &str,
+    target: &Value,
+    proof: Option<&AuthorizedAttempt>,
+    timeout: Duration,
+) -> Result<Value, AuthError> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    tokio::time::timeout_at(deadline, async {
+        // The installation can change while the browser is open. Revalidate once at
+        // handoff, then pin login, the registration receipt and status to that ID.
+        let connector = bounded(async {
+            let connector = resolve(root, slug, false, true)
+                .await?
+                .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+            connector.exchange("login", target, proof).await?;
+            Ok(connector)
+        })
+        .await?;
+        connector
+            .scope
+            .wait_for_registration(connector.id, slug, deadline)
             .await?;
-            current()?;
+        bounded(connector.exchange("status", target, None)).await
+    })
+    .await
+    .map_err(|_| AuthError("plugin_auth_timeout"))?
+}
+
+pub(crate) async fn revoke(
+    root: &Path,
+    slug: &str,
+    scope: AuthorizationScope,
+) -> Result<Option<(Value, bool)>, AuthError> {
+    let revoked = bounded(async {
+        let Some(connector) = resolve(root, slug, true, true).await? else {
+            return Ok(None);
+        };
+        let cleanup = authorization::prepare_disconnect(connector.id, slug, scope).await?;
+        let response = connector.exchange("logout", &Value::Null, None).await?;
+        Ok(Some((response, cleanup)))
+    })
+    .await?;
+    let Some((response, cleanup)) = revoked else {
+        return Ok(None);
+    };
+    Ok(Some((response, authorization::disconnect(cleanup).await?)))
+}
+
+struct ResolvedConnector<'a> {
+    id: u64,
+    root: &'a Path,
+    slug: &'a str,
+    scope: AuthorizationScope,
+}
+
+async fn resolve<'a>(
+    root: &'a Path,
+    slug: &'a str,
+    revoking: bool,
+    require_local_auth: bool,
+) -> Result<Option<ResolvedConnector<'a>>, AuthError> {
+    let scope = AuthorizationScope::capture();
+    let account = scope.account.clone();
+    let owned_root = root.to_owned();
+    let owned_slug = slug.to_owned();
+    let selected = authorization::blocking_target(root.to_owned(), move || {
+        let shared = crate::services::workbench::workbench_root()
+            .map_err(|_| AuthError("plugin_auth_invalid_package"))?
+            .join("shared/plugins");
+        installed_id_at_in_scope(
+            &crate::local::capabilities::default_manifest_path(),
+            &shared,
+            &crate::agents::wework_codex_home().join("plugins"),
+            &owned_root,
+            &owned_slug,
+            revoking,
+            require_local_auth,
+            account.as_ref(),
+        )
+    })
+    .await?;
+    scope.ensure_current()?;
+    Ok(selected.map(|id| ResolvedConnector {
+        id,
+        root,
+        slug,
+        scope,
+    }))
+}
+
+impl ResolvedConnector<'_> {
+    async fn payload(
+        &self,
+        action: &str,
+        target: &Value,
+        proof: Option<&AuthorizedAttempt>,
+    ) -> Result<Value, AuthError> {
+        let (id, slug) = (self.id, self.slug);
+        self.scope.ensure_current()?;
+        // Registration may have activated a different account since the login request.
+        let owned_slug = slug.to_owned();
+        let binding =
+            authorization::blocking(move || authorization::binding(id, &owned_slug)).await?;
+        self.scope.ensure_current()?;
+        let mut payload = json!({"installed_plugin_id":id,"connector_slug":slug,"action":action});
+        for (public, wire) in [
+            ("accountId", "account_id"),
+            ("connectionId", "connection_id"),
+        ] {
+            let value = target[public]
+                .as_str()
+                .or_else(|| binding.as_ref().and_then(|binding| binding[wire].as_str()));
+            if let Some(value) = value.filter(|value| !value.is_empty() && value.len() <= 256) {
+                payload[wire] = json!(value);
+            }
         }
+        if let Some(proof) = proof {
+            proof.ensure_target(id, slug)?;
+            payload["account_id"] = json!(proof.account_id());
+            payload["authorization_attempt_id"] = json!(proof.attempt_id());
+        }
+        Ok(payload)
     }
-    Ok(Some(projected))
+
+    async fn exchange(
+        &self,
+        action: &str,
+        target: &Value,
+        proof: Option<&AuthorizedAttempt>,
+    ) -> Result<Value, AuthError> {
+        let (id, root, slug) = (self.id, self.root, self.slug);
+        let payload = self.payload(action, target, proof).await?;
+        let sender = super::broker::lifecycle_sender()?;
+        let (reply, result) = oneshot::channel();
+        sender
+            .try_send(Request {
+                payload,
+                account_scope: self.scope.account.clone(),
+                reply,
+            })
+            .map_err(|_| AuthError("plugin_auth_broker_unavailable"))?;
+        let response = result
+            .await
+            .map_err(|_| AuthError("plugin_auth_backend_unavailable"))??;
+        self.scope.ensure_current()?;
+        let projected = project_managed_response(&response, action)?;
+        if response["probeOutcome"] == "confirmed" && response["managedState"] != "disabled" {
+            if let (Some(home), Some(scope)) = (&self.scope.home, &self.scope.account) {
+                let (home, scope, root, slug, response) = (
+                    home.clone(),
+                    scope.clone(),
+                    root.to_owned(),
+                    slug.to_owned(),
+                    response.clone(),
+                );
+                super::authorization::blocking(move || {
+                    super::authorization::remember(id, &slug, &root, &response, &home, &scope)
+                })
+                .await?;
+                self.scope.ensure_current()?;
+            }
+        }
+        Ok(projected)
+    }
 }
 
 fn project_managed_response(response: &Value, action: &str) -> Result<Value, AuthError> {
@@ -251,51 +333,9 @@ pub(crate) async fn installed_plugin_id_for_connector(
     root: &Path,
     slug: &str,
 ) -> Result<Option<u64>, AuthError> {
-    installed_plugin_id_for_action_async(root, slug, false).await
-}
-
-pub(crate) async fn installed_plugin_id_for_logout(
-    root: &Path,
-    slug: &str,
-) -> Result<Option<u64>, AuthError> {
-    installed_plugin_id_for_action_async(root, slug, true).await
-}
-
-async fn installed_plugin_id_for_action_async(
-    root: &Path,
-    slug: &str,
-    revoking: bool,
-) -> Result<Option<u64>, AuthError> {
-    let scope = super::authorization::AuthorizationScope::capture();
-    let root = root.to_owned();
-    let slug = slug.to_owned();
-    let id = super::authorization::blocking_target(
-        crate::local::capabilities::default_manifest_path(),
-        move || installed_plugin_id_for_action(&root, &slug, revoking),
-    )
-    .await?;
-    scope.ensure_current()?;
-    Ok(id)
-}
-
-fn installed_plugin_id_for_action(
-    root: &Path,
-    slug: &str,
-    revoking: bool,
-) -> Result<Option<u64>, AuthError> {
-    let shared_plugins = crate::services::workbench::workbench_root()
-        .map_err(|_| AuthError("plugin_auth_invalid_package"))?
-        .join("shared/plugins");
-    installed_id_at_in_scope(
-        &crate::local::capabilities::default_manifest_path(),
-        &shared_plugins,
-        &crate::agents::wework_codex_home().join("plugins"),
-        root,
-        slug,
-        revoking,
-        false,
-        super::broker::account_scope().as_ref(),
-    )
+    Ok(bounded(resolve(root, slug, false, false))
+        .await?
+        .map(|connector| connector.id))
 }
 
 #[cfg(test)]
@@ -352,12 +392,14 @@ fn installed_id_at_in_scope(
     {
         return Ok(None);
     }
-    let manifest = read_json(path)?;
-    let entries = manifest["plugins"]
-        .as_object()
-        .ok_or(AuthError("plugin_auth_invalid_package"))?;
+    let snapshot = crate::local::capabilities::ManagedCapabilityManifest::new(path)
+        .load_installed_snapshot()
+        .map_err(|_| AuthError("plugin_auth_invalid_package"))?;
+    if !snapshot.manifest()["plugins"].is_object() {
+        return Err(AuthError("plugin_auth_invalid_package"));
+    }
     let mut matched = None;
-    for entry in entries.values() {
+    for entry in snapshot.plugin_candidates(&root, codex_plugins, plugin["name"].as_str()) {
         // An author source remains local when this account does not own its link.
         if entry["materialization"] == "author_source"
             && super::author_source::require_scope(entry, scope).is_err()
@@ -401,14 +443,10 @@ fn installed_id_at_in_scope(
         );
     }
     if let Some(id) = matched {
-        if entries
-            .values()
-            .filter(|entry| entry["installed_plugin_id"].as_u64() == Some(id))
-            .count()
-            != 1
-        {
-            return Err(AuthError("plugin_auth_invalid_package"));
-        }
+        snapshot
+            .installed_plugin(id)
+            .map_err(|_| AuthError("plugin_auth_invalid_package"))?
+            .ok_or(AuthError("plugin_auth_invalid_package"))?;
     }
     Ok(matched)
 }

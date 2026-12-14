@@ -12,8 +12,8 @@ mod spec;
 pub use health::health;
 use health::{normalize_status_response, read_qr_image};
 use spec::{
-    browser_auth_target, ensure_wait_seconds_zero, is_local_auth, is_managed_auth,
-    parse_local_auth_connector, parse_local_auth_spec, validate_relative_arg,
+    browser_auth_target, ensure_wait_seconds_zero, parse_local_auth_connector,
+    parse_local_auth_spec, validate_relative_arg, AuthIntent, BrowserAuthTarget,
 };
 
 use std::{
@@ -95,7 +95,7 @@ struct BrowserAuthSession {
     connector_slug: String,
     marketplace_id: Option<String>,
     plugin_root: Option<PathBuf>,
-    target: Value,
+    target: BrowserAuthTarget,
     state: Arc<Mutex<Value>>,
     task: JoinHandle<()>,
 }
@@ -348,8 +348,10 @@ pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
         .unwrap_or_default();
     let root = canonical_plugin_root(&plugin_root)?;
     let marketplace_id = string_field(&payload, "marketplaceId");
+    let managed = AuthIntent::from_request(&payload).registers(spec.account_auth);
     cancel_browser_auth_sessions(|session| {
-        session.plugin_key == plugin_key
+        session.target.intent.registers(session.target.account_auth) == managed
+            && session.plugin_key == plugin_key
             && session.connector_slug == spec.connector_slug
             && (session.plugin_root.as_deref() == Some(&root)
                 || (marketplace_id.is_some()
@@ -357,7 +359,7 @@ pub async fn logout(payload: Value) -> Result<Value, AppIpcError> {
                     && session.marketplace_id == marketplace_id))
     })
     .await;
-    if is_local_auth(&payload) || !spec.account_auth {
+    if !managed {
         return logout_local_with_scope(&plugin_root, &spec, "local").await;
     }
     logout_with_spec(&plugin_root, &spec).await
@@ -399,27 +401,23 @@ async fn logout_with_spec(root: &Path, spec: &LocalAuthSpec) -> Result<Value, Ap
         return logout_local(root, spec).await;
     }
     let scope = crate::plugin_account_auth::authorization::AuthorizationScope::capture();
-    let cleanup = crate::plugin_account_auth::authorization::prepare_disconnect(
-        root,
-        &spec.connector_slug,
-        scope.clone(),
-    )
-    .await
-    .map_err(|error| AppIpcError::new(error.0, error.0))?;
     let current = AtomicBool::new(true);
     logout::complete(
         async {
             scope
                 .ensure_current()
                 .map_err(|error| AppIpcError::new(error.0, error.0))?;
-            let response = account_lifecycle(root, spec, "logout").await?;
-            if response.is_some() {
-                let unchanged = crate::plugin_account_auth::authorization::disconnect(cleanup)
-                    .await
-                    .map_err(|error| AppIpcError::new(error.0, error.0))?;
+            let revoked = crate::plugin_account_auth::local_lifecycle::revoke(
+                root,
+                &spec.connector_slug,
+                scope.clone(),
+            )
+            .await
+            .map_err(|error| AppIpcError::new(error.0, error.0))?;
+            Ok(revoked.map(|(response, unchanged)| {
                 current.store(unchanged, Ordering::Release);
-            }
-            Ok(response)
+                response
+            }))
         },
         async {
             scope
@@ -582,7 +580,7 @@ async fn start_browser_auth_prepared(
         .or_else(|| string_field(&payload, "slug"))
         .ok_or_else(|| AppIpcError::new("bad_request", "connectorSlug is required"))?;
     let marketplace_id = string_field(&payload, "marketplaceId");
-    let target = browser_auth_target(&payload);
+    let target = browser_auth_target(&payload, spec.account_auth);
     let session_root = plugin_root.clone();
     // Check removal and register the task under the same lock used to cancel sessions.
     let mut sessions = browser_auth_sessions().lock().await;
@@ -798,66 +796,22 @@ async fn complete_registration(
 ) -> Value {
     // QR responses complete synchronously; browser sessions report progress separately.
     let timeout = Duration::from_secs(if session_id.is_empty() { 10 } else { 90 });
-    let result = async {
-        if is_local_auth(target) || !spec.account_auth {
-            return Ok(fallback);
-        }
-        if let Some(proof) = proof {
-            crate::plugin_account_auth::local_lifecycle::exchange_authorized(
-                root,
-                &spec.connector_slug,
-                target,
-                proof,
-            )
-            .await
-            .map_err(|error| AppIpcError::new(error.0, error.0))?;
-            crate::plugin_account_auth::broker::wait_for_registration(
-                root,
-                &spec.connector_slug,
-                timeout,
-            )
-            .await
-            .map_err(|error| AppIpcError::new(error.0, error.0))?;
-            return account_lifecycle_target(root, spec, "status", target)
-                .await?
-                .map(completed_managed_result)
-                .ok_or_else(|| {
-                    AppIpcError::new(
-                        "plugin_auth_invalid_response",
-                        "plugin_auth_invalid_response",
-                    )
-                });
-        }
-        account_lifecycle_target(root, spec, "login", target)
-            .await?
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "plugin_auth_package_sync_required",
-                    "plugin_auth_package_sync_required",
-                )
-            })?;
-        crate::plugin_account_auth::broker::wait_for_registration(
-            root,
-            &spec.connector_slug,
-            timeout,
-        )
-        .await
-        .map_err(|error| AppIpcError::new(error.0, error.0))?;
-        account_lifecycle_target(root, spec, "status", target)
-            .await?
-            .map(completed_managed_result)
-            .ok_or_else(|| {
-                AppIpcError::new(
-                    "plugin_auth_invalid_response",
-                    "plugin_auth_invalid_response",
-                )
-            })
+    if !AuthIntent::from_request(target).registers(spec.account_auth) {
+        return fallback;
     }
-    .await;
-    result.unwrap_or_else(|error: AppIpcError| {
-        let mut response = browser_session_state("error", &error.code, session_id);
+    crate::plugin_account_auth::local_lifecycle::register(
+        root,
+        &spec.connector_slug,
+        target,
+        proof,
+        timeout,
+    )
+    .await
+    .map(completed_managed_result)
+    .unwrap_or_else(|error| {
+        let mut response = browser_session_state("error", error.0, session_id);
         response["managedState"] = json!("unavailable");
-        response["reasonCode"] = json!(error.code);
+        response["reasonCode"] = json!(error.0);
         completed_managed_result(response)
     })
 }
@@ -923,7 +877,8 @@ fn validate_session_identity(
     if plugin_key != session.plugin_key
         || connector_slug != session.connector_slug
         || string_field(payload, "marketplaceId") != session.marketplace_id
-        || session.plugin_root.is_some() && browser_auth_target(payload) != session.target
+        || session.plugin_root.is_some()
+            && browser_auth_target(payload, session.target.account_auth) != session.target
     {
         return Err(AppIpcError::new(
             "local_auth_session_mismatch",

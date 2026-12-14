@@ -79,7 +79,7 @@ pub(super) async fn start(payload: &Value) -> Result<Value, AppIpcError> {
             connector_slug: connector,
             marketplace_id: None,
             plugin_root: None,
-            target: browser_auth_target(&Value::Null),
+            target: browser_auth_target(&Value::Null, false),
             state,
             task,
         },
