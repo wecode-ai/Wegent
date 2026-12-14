@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -9,7 +9,7 @@ import test from 'node:test'
 
 for (const action of ['accept', 'cancel']) {
   test(
-    `concurrent MCP keeps tools/call open until gated elicitation receives ${action}`,
+    `concurrent MCP keeps tools/call open until elicitation receives ${action}`,
     {
       timeout: 10_000,
     },
@@ -45,16 +45,12 @@ for (const action of ['accept', 'cancel']) {
           arguments: { scenario },
         },
       })
-      // An unrelated request is serviced while the original tools/call is held.
+      const elicitation = await receive()
+      // The pending form must not block unrelated requests.
       send({ id: 2, method: 'tools/list' })
       assert.equal((await receive()).id, 2)
-      assert.equal(
-        await readFile(`${evidencePath}.concurrent.${scenario}.entered`, 'utf8'),
-        'entered'
-      )
-      await assert.rejects(stat(`${evidencePath}.concurrent`), { code: 'ENOENT' })
-      await writeFile(`${evidencePath}.concurrent.${scenario}.ready`, 'ready')
-      const elicitation = await receive()
+      const pending = await readFile(`${evidencePath}.concurrent`, 'utf8')
+      assert.equal(JSON.parse(pending).event, 'concurrent_elicitation_request')
       assert.equal(elicitation.method, 'elicitation/create')
       assert.equal(elicitation.params.mode, 'form')
       const result = action === 'accept' ? { action, content: { audience: 'owner' } } : { action }

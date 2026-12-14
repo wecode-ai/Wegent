@@ -1,4 +1,4 @@
-import { appendFile, access, writeFile } from 'node:fs/promises'
+import { appendFile } from 'node:fs/promises'
 import { performance } from 'node:perf_hooks'
 import readline from 'node:readline'
 
@@ -234,26 +234,6 @@ input.on('line', async line => {
     if (scenario !== undefined && !scenarios.includes(scenario)) {
       respondError(message.id, -32602, 'Unknown elicitation scenario')
       return
-    }
-    if (scenario?.startsWith('concurrent_')) {
-      // Signal that Codex completed approval review and entered the real MCP
-      // tools/call before keeping it pending behind the fixture gate while Code
-      // Mode yields. The desktop opens this gate after the ordinary question is
-      // visible, or before releasing that model response when testing the
-      // reverse card/answer order.
-      const entered = `${scenarioEvidencePath(scenario)}.${scenario}.entered`
-      await writeFile(entered, 'entered', 'utf8')
-      const gate = `${scenarioEvidencePath(scenario)}.${scenario}.ready`
-      const deadline = performance.now() + 30_000
-      while (true) {
-        try {
-          await access(gate)
-          break
-        } catch (error) {
-          if (error.code !== 'ENOENT' || performance.now() >= deadline) throw error
-          await new Promise(resolve => setTimeout(resolve, 100))
-        }
-      }
     }
     const startedAt = Date.now()
     const startedMonotonic = performance.now()
