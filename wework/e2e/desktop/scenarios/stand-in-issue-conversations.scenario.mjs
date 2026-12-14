@@ -179,7 +179,9 @@ export function createDesktopScenario({
       )
       const latestUserMessage = userMessages.at(-1)
       const latestUserText = modelMessageText(latestUserMessage)
-      if (delegation.handleModel({ body, response, reply, input, userMessages, latestUserText }))
+      if (
+        await delegation.handleModel({ body, response, reply, input, userMessages, latestUserText })
+      )
         return true
       const genericResultEvents = delegatedTaskResultEvents(body, {
         matchCompletedTurn: Boolean(taskId && latestUserText.includes(`taskId=${taskId},`)),
@@ -830,6 +832,7 @@ export function createDesktopScenario({
         appDevice: appDevice.execution_target_id,
         uiTimeoutMs,
       })
+      console.info('[stand-in-issue-delegation] verified: original conversation and device handoff')
       const beforeIndependence = await rpc('runtime.stand_in.personal.get', { userId: user.id })
       await verifyStandInConversationAssignmentIndependence({
         control,

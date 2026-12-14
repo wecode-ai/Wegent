@@ -51,12 +51,16 @@ impl LocalTaskStore {
                 "SELECT target.metadata,target.created_at,CASE
                WHEN json_extract(target.metadata,'$.root')<>?3 THEN 1
                WHEN ?4 IS NULL OR ?4=target.id THEN 0
-               ELSE (SELECT json_type(source.metadata,'$.coordinatedResult') IS 'object'
+               ELSE (SELECT CASE
+                       WHEN ?5 < coalesce(json_extract(source.metadata,'$.attempt'),0) THEN 1
+                       WHEN ?5 > coalesce(json_extract(source.metadata,'$.attempt'),0) THEN NULL
+                       ELSE json_type(source.metadata,'$.coordinatedResult') IS 'object'
+                         OR json_type(source.metadata,'$.preparedCoordination.activatedReceipt') IS 'text'
+                       END
                      FROM loop_items AS source
                      WHERE source.id=?4 AND source.resource_type='stand_in_role_request'
                        AND json_extract(source.metadata,'$.userId')=?2
-                       AND json_extract(source.metadata,'$.root')=?3
-                       AND (?5 IS NULL OR coalesce(json_extract(source.metadata,'$.attempt'),0)=?5))
+                       AND json_extract(source.metadata,'$.root')=?3)
              END
              FROM loop_items AS target WHERE target.id=?1
                AND target.resource_type='stand_in_role_request'

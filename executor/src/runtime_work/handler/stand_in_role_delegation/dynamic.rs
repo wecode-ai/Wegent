@@ -2,6 +2,7 @@
 //! The model supplies a brief, never a grant, a device, or a result identity.
 use super::super::stand_in::settings_error;
 use super::super::stand_in_task_results::role_result_ready_for_continuation;
+use super::coordination::TriggerUse;
 use super::*;
 
 pub(super) struct ContinuationTarget {
@@ -58,8 +59,10 @@ impl RuntimeWorkRpcHandler {
         actor: &RuntimeTaskLink,
         command: Option<&str>,
         authority: &Value,
+        purpose: TriggerUse,
     ) -> Result<(Value, bool), AppIpcError> {
-        let (action, source, created) = self.verified_coordination_trigger(store, actor)?;
+        let (action, source, created) =
+            self.verified_coordination_trigger(store, actor, purpose)?;
         let trigger = required(&action, "triggerTaskId")?;
         if command != action["receipt"].as_str()
             || authority["scope"] != action["scope"]
@@ -75,7 +78,8 @@ impl RuntimeWorkRpcHandler {
             })
             .flatten()
             .ok_or_else(denied)?;
-        Ok((action, consumed))
+        let advanced = action["triggerAttempt"] != source["attempt"].as_u64().unwrap_or_default();
+        Ok((action, consumed || advanced))
     }
 
     pub(super) async fn continue_issue_result(
@@ -119,7 +123,7 @@ impl RuntimeWorkRpcHandler {
                 });
         let response = self.with_locked_delegation_command(actor, command, false, || {
             let (action, consumed) =
-                self.current_issue_result(store, actor, command, &authority)?;
+                self.current_issue_result(store, actor, command, &authority, TriggerUse::Handoff)?;
             store
                 .continue_issue_role_from_result(
                     id,
@@ -207,8 +211,13 @@ impl RuntimeWorkRpcHandler {
         let (mut page, details) = self
             .with_current_delegation_command(actor, command, !result, || {
                 if result {
-                    let (_, consumed) =
-                        self.current_issue_result(&store, actor, command, &authority)?;
+                    let (_, consumed) = self.current_issue_result(
+                        &store,
+                        actor,
+                        command,
+                        &authority,
+                        TriggerUse::Current,
+                    )?;
                     if consumed {
                         return Err(coordination::result_consumed());
                     }

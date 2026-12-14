@@ -79,7 +79,7 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_remote_due
+            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_remote_dispatch_due
              WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
                AND json_extract(metadata,'$.userId')=?1
                AND json_extract(metadata,'$.intent.sourceDevice')=?2
@@ -625,10 +625,32 @@ mod tests {
         store
             .connection()
             .unwrap()
-            .execute_batch("DROP INDEX ix_stand_in_role_request_conversation")
+            .execute_batch(
+                "DROP INDEX ix_stand_in_role_request_conversation;
+                 DROP INDEX ix_stand_in_role_remote_dispatch_due;
+                 DROP INDEX ix_stand_in_role_remote_result_due;",
+            )
+            .unwrap();
+        drop(store);
+        let store = LocalTaskStore::open(&path).unwrap();
+        assert!(store
+            .due_remote_stand_in_role_results(7, "desktop")
+            .unwrap()
+            .iter()
+            .any(|(id, _)| id == "accepted"));
+        // Opening an older build can reinstall the obsolete index alongside both new ones.
+        store
+            .connection()
+            .unwrap()
+            .execute_batch("CREATE INDEX ix_stand_in_role_remote_due ON loop_items(created_at,id)")
             .unwrap();
         drop(store);
         let store = LocalTaskStore::open(path).unwrap();
+        let obsolete: bool = store.connection().unwrap().query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='ix_stand_in_role_remote_due')",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert!(!obsolete);
         let pending = store
             .pending_remote_stand_in_role_requests(7, "desktop")
             .unwrap();

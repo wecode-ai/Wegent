@@ -145,14 +145,6 @@ impl LocalTaskStore {
         let sources = other_root.as_ref().unwrap_or(&rows);
         let mut row = rows.get(id).cloned().ok_or_else(invalid)?;
         let source = sources.get(trigger).ok_or_else(invalid)?;
-        // A cross-batch handoff may return to a sibling of the resumed task.
-        // Ordinary same-batch callbacks retain their original continuation path.
-        if root == source_root
-            && (source["coordinatedResult"]["scope"] != authority["scope"]
-                || !source["coordinatedResult"]["receipt"].is_string())
-        {
-            return Err(invalid());
-        }
         let saved = &row["intent"];
         check_cancellation(&rows, id, saved)?;
         check_cancellation(sources, trigger, &source["intent"])?;
@@ -190,11 +182,25 @@ impl LocalTaskStore {
         }
         let current = source["attempt"].as_u64().unwrap_or_default();
         let trigger_attempt = action["triggerAttempt"].as_u64().ok_or_else(invalid)?;
-        if trigger_attempt < current {
-            return Err(TaskRuntimeError::StandInRoleResultStale);
+        if !same_followup_target(saved, intent) || trigger_attempt > current {
+            return Err(invalid());
         }
-        if !same_followup_target(saved, intent)
-            || trigger_attempt != current
+        let request = ledger::coordination_id(user, id, action);
+        // A newer turn can replace the live result and its coordination marker.
+        // Only the receipt of this exact, still-authorized action survives that change.
+        if trigger_attempt < current {
+            if cancellation::stopped(&tx, user, trigger, trigger_attempt)? {
+                return Err(invalid());
+            }
+            return ledger::coordination_receipt(&tx, id, user, root, intent, &request)?
+                .ok_or(TaskRuntimeError::StandInRoleResultStale);
+        }
+        let prior = &source["coordinatedResult"];
+        let prepared = &source["preparedCoordination"];
+        let coordinated = (prior["scope"] == authority["scope"] && prior["receipt"].is_string())
+            || (prepared["scope"] == authority["scope"]
+                && prepared["activatedReceipt"].is_string());
+        if (root == source_root && !coordinated)
             || source["terminalError"].is_string()
             || (!source["intent"]["sourceRoute"].is_null()
                 && source["resultReceipt"] != receipt
@@ -202,7 +208,6 @@ impl LocalTaskStore {
         {
             return Err(invalid());
         }
-        let request = ledger::coordination_id(user, id, action);
         if let Some(response) = ledger::coordination_receipt(&tx, id, user, root, intent, &request)?
         {
             return Ok(response);
@@ -318,6 +323,57 @@ mod tests {
     }
 
     #[test]
+    fn an_activated_site_can_retest_a_sibling_only_with_the_verified_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = LocalTaskStore::open(dir.path().join("tasks.sqlite")).unwrap();
+        let mut site = assignment("site");
+        let mut qa = assignment("qa");
+        qa["roleDelegation"]["root"] = json!("site");
+        qa["issueDelegationGrant"]["root"] = json!("site");
+        for (id, root, request) in [
+            ("site", "site", &site),
+            ("qa", "site", &qa),
+            ("admin", "admin", &assignment("admin")),
+        ] {
+            store
+                .reserve_stand_in_role_request(id, 7, root, request, 16)
+                .unwrap();
+            store
+                .record_stand_in_role_task_address(id, 7, 0, "desktop")
+                .unwrap();
+        }
+        let mut plan = json!({"scope":scope(),"triggerTaskId":"admin","triggerRoot":"admin","triggerAttempt":0});
+        site["followupRequestId"] = json!("adapt");
+        site["preparedCoordination"] = plan.clone();
+        store
+            .continue_stand_in_role_request("site", 7, "admin", &site, Some(0))
+            .unwrap();
+        plan["receipt"] = json!("admin-result");
+        plan["evidence"] = json!({"taskId":"admin","attempt":0,"status":"done"});
+        store
+            .activate_prepared_role_task("site", 7, 1, &plan)
+            .unwrap();
+        store
+            .record_stand_in_role_task_address("site", 7, 1, "desktop")
+            .unwrap();
+        let authority = json!({"scope":scope(),"operations":["status","continue"]});
+        let action = json!({"scope":scope(),"triggerTaskId":"site","triggerRoot":"site","triggerAttempt":1,"receipt":"adapted"});
+        assert!(
+            store
+                .issue_role_result_target("qa", 7, "site", Some("site"), Some(1), &authority)
+                .unwrap()
+                .unwrap()
+                .2
+        );
+        qa["followupRequestId"] = json!("retest");
+        let retest =
+            || store.continue_issue_role_from_result("qa", 7, &qa, &authority, &action, Some(0));
+        let first = retest().unwrap();
+        assert_eq!(first["attempt"], 1);
+        assert_eq!(retest().unwrap()["alreadyAccepted"], true);
+    }
+
+    #[test]
     fn original_admission_survives_restart_and_only_new_results_advance_the_target() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tasks.sqlite");
@@ -410,7 +466,12 @@ mod tests {
         store
             .record_stand_in_role_task_address("site", 7, 2, "desktop")
             .unwrap();
-        assert_eq!(route(1), None, "Late result cannot use the ordinary route");
+        // A stale source must be verified by coordinated admission, never routed as ordinary work.
+        assert_eq!(
+            route(1),
+            Some(true),
+            "Late result cannot use the ordinary route"
+        );
         assert_eq!(route(2), Some(false));
         assert_eq!(submit(&store, &site, &action, Some(2)).unwrap(), replay);
         admin["followupRequestId"] = json!("correction");
@@ -423,10 +484,18 @@ mod tests {
         store
             .record_remote_stand_in_role_result("admin", 7, 1, "done", Some("second"))
             .unwrap();
+        // Advancing the source cannot erase an admission or authorize other work.
+        let mut unrelated = action.clone();
+        unrelated["receipt"] = json!("unaccepted");
         assert!(matches!(
-            submit(&store, &site, &action, Some(2)),
+            submit(&store, &site, &unrelated, Some(2)),
             Err(TaskRuntimeError::StandInRoleResultStale)
         ));
+        assert_eq!(submit(&store, &site, &action, None).unwrap(), replay);
+        assert_eq!(
+            store.stand_in_role_request("site", 7).unwrap().unwrap()["attempt"],
+            2
+        );
         action["triggerAttempt"] = json!(1);
         assert!(matches!(
             submit(&store, &site, &action, Some(2)),

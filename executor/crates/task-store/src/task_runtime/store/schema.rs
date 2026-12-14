@@ -311,7 +311,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 49 FROM sqlite_master
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 50 AND max(name = 'ix_stand_in_role_remote_due') = 0 FROM sqlite_master
          WHERE (type = 'table' AND name IN (
                     'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
                     'project_coordination_clock', 'project_coordination_changes', 'project_router_legacy_seen',
@@ -320,7 +320,9 @@ pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 
                     'ix_loop_items_bound_runtime_task', 'ix_loop_items_unfinished_arrangement_user',
                     'ix_coordination_assignment_attempt', 'ix_stand_in_role_request_root', 'ix_stand_in_role_request_parent',
                     'ix_stand_in_role_request_conversation', 'ix_stand_in_prepared_request_root',
-                    'ix_stand_in_role_pending_dispatch', 'ix_stand_in_role_remote_due', 'ix_stand_in_role_outstanding', 'ix_stand_in_role_cancel_due',
+                    'ix_stand_in_role_pending_dispatch', 'ix_stand_in_role_remote_due',
+                    'ix_stand_in_role_remote_dispatch_due', 'ix_stand_in_role_remote_result_due',
+                    'ix_stand_in_role_outstanding', 'ix_stand_in_role_cancel_due',
                     'ix_loop_items_git_sent_event', 'ix_issue_feedback_owner', 'ix_exec_item_latest',
                     'ix_loop_items_board_projection', 'ix_loop_items_runner_history', 'ix_exec_runner_device_history',
                     'ix_exec_coordination_review', 'ix_exec_local_queue', 'ix_loop_items_git_uncertain_operation',
@@ -433,12 +435,29 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
               AND coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
               AND (json_extract(metadata,'$.terminalError') IS NULL
                    OR (json_extract(metadata,'$.intent.sourceRoute') IS NULL AND json_extract(metadata,'$.resultReceipt') IS NULL));
-         CREATE INDEX IF NOT EXISTS ix_stand_in_role_remote_due
+         CREATE INDEX IF NOT EXISTS ix_stand_in_role_remote_dispatch_due
             ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
                           coalesce(json_extract(metadata,'$.retryAt'),0),created_at,id)
             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
               AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
-              AND json_extract(metadata,'$.resultReceipt') IS NULL;
+              AND json_extract(metadata,'$.resultReceipt') IS NULL
+              AND json_extract(metadata,'$.taskAddress') IS NULL
+              AND json_extract(metadata,'$.terminalError') IS NULL
+              AND (json_type(metadata,'$.preparedCoordination') IS NULL
+                   OR json_type(metadata,'$.preparedCoordination.activatedReceipt')='text')
+              AND coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
+              AND (coalesce(json_array_length(metadata,'$.intent.dependsOn'),0)=0
+                   OR json_type(metadata,'$.dependencyEvidence')='array');
+         CREATE INDEX IF NOT EXISTS ix_stand_in_role_remote_result_due
+            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
+                          coalesce(json_extract(metadata,'$.retryAt'),0),created_at,id)
+            WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
+              AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
+              AND json_extract(metadata,'$.resultReceipt') IS NULL
+              AND (json_extract(metadata,'$.taskAddress') IS NOT NULL
+                   OR json_extract(metadata,'$.terminalError') IS NOT NULL
+                   OR json_extract(metadata,'$.cancelRequested')=1);
+         DROP INDEX IF EXISTS ix_stand_in_role_remote_due;
          CREATE INDEX IF NOT EXISTS ix_stand_in_role_cancel_due
             ON loop_items(json_extract(metadata,'$.intent.sourceDevice'),updated_at,id)
             WHERE resource_type='stand_in_role_request' AND json_valid(metadata)

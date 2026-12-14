@@ -201,8 +201,8 @@ export function createIssueRepositoryStory(site, testRoleId) {
     siteRepositories() {
       return [{ path: repos.primaryRepo, branch: 'develop' }]
     },
-    handleModel(context) {
-      if (handoff.handleModel(context)) return true
+    async handleModel(context) {
+      if (await handoff.handleModel(context)) return true
       const { completedResult, latestUserText, has, result, single, say } = context
       if (completedResult) {
         onResult(context)

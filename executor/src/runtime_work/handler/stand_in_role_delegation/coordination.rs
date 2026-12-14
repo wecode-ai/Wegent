@@ -34,6 +34,11 @@ pub(in crate::runtime_work::handler) fn issue_coordination_scope(origin: &Value)
     }))
 }
 
+pub(super) enum TriggerUse {
+    Current,
+    Handoff,
+}
+
 pub(super) fn result_consumed() -> AppIpcError {
     AppIpcError::new(
         "conflict",
@@ -217,6 +222,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
         actor: &RuntimeTaskLink,
+        purpose: TriggerUse,
     ) -> Result<(Value, Value, String), AppIpcError> {
         let scope = issue_coordination_scope(&actor.runtime_handle["origin"]).ok_or_else(denied)?;
         let user = scope["userId"].as_i64().ok_or_else(denied)?;
@@ -251,19 +257,20 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        // An ordinary follow-up can advance the source during this very callback.
-        if !request["standInRoleResultAttempt"].is_null() {
-            let issued = request["standInRoleResultAttempt"]
-                .as_u64()
-                .ok_or_else(denied)?;
-            if issued < attempt {
+        let issued = match &request["standInRoleResultAttempt"] {
+            Value::Null => attempt,
+            value => value.as_u64().ok_or_else(denied)?,
+        };
+        if issued > attempt {
+            return Err(denied());
+        }
+        if issued < attempt {
+            // A superseded result has no live proof. Only handoff admission may
+            // look up its exact durable receipt, never authorize a new turn.
+            if matches!(purpose, TriggerUse::Current) {
                 return Err(reservation_error(TaskRuntimeError::StandInRoleResultStale));
             }
-            if issued != attempt {
-                return Err(denied());
-            }
-        }
-        if intent["sourceRoute"].is_null() {
+        } else if intent["sourceRoute"].is_null() {
             let verified = self
                 .store
                 .read_task(trigger, |link| {
@@ -294,7 +301,7 @@ impl RuntimeWorkRpcHandler {
         }
         Ok((
             json!({"scope":scope,"triggerTaskId":trigger,"triggerRoot":root,
-            "triggerAttempt":attempt,"receipt":receipt}),
+            "triggerAttempt":issued,"receipt":receipt}),
             saved,
             created,
         ))
@@ -421,7 +428,8 @@ impl RuntimeWorkRpcHandler {
         {
             return Err(denied());
         }
-        let (mut activation, source, _) = self.verified_coordination_trigger(store, actor)?;
+        let (mut activation, source, _) =
+            self.verified_coordination_trigger(store, actor, TriggerUse::Current)?;
         if caller_command != activation["receipt"].as_str() {
             return Err(denied());
         }
@@ -490,7 +498,8 @@ impl RuntimeWorkRpcHandler {
         }
         let (row, replayed) =
             self.with_locked_delegation_command(actor, caller_command, false, || {
-                let (current, source, _) = self.verified_coordination_trigger(store, actor)?;
+                let (current, source, _) =
+                    self.verified_coordination_trigger(store, actor, TriggerUse::Current)?;
                 if [
                     "scope",
                     "triggerTaskId",
@@ -539,7 +548,7 @@ impl RuntimeWorkRpcHandler {
             .await?;
         validate_coordination_assignment(actor, &issue)?;
         self.with_current_delegation_command(actor, caller_command, false, || {
-            let (activation, source, _) = self.verified_coordination_trigger(&store, actor)?;
+            let (activation, source, _) = self.verified_coordination_trigger(&store, actor, TriggerUse::Current)?;
             if caller_command != activation["receipt"].as_str() {
                 return Err(denied());
             }
@@ -581,7 +590,23 @@ mod tests {
         origin["trigger"] = json!("mention");
         origin["triggerCommentId"] = json!("comment");
         origin["humanAssignmentId"] = json!("mention:comment");
-        assert_eq!(issue_coordination_scope(&origin), Some(scope));
+        assert_eq!(issue_coordination_scope(&origin), Some(scope.clone()));
+        let mut intent = json!({"roleDelegation":{"ancestors":["parent"]}});
+        let binding = json!({"scope":scope,"taskId":"site","operations":["status"]});
+        let bind = |intent: &mut Value, grant| {
+            issue_scope::bind_task_grant(intent, 7, "parent", "root", grant)
+        };
+        bind(&mut intent, binding.clone()).unwrap();
+        let mut renewed = binding.clone();
+        renewed["scope"]["humanAssignmentId"] = json!("issue-2");
+        assert!(bind(&mut intent, renewed).is_err());
+        let mut wrong = binding.clone();
+        wrong["taskId"] = json!("other");
+        assert!(bind(&mut intent, wrong).is_err());
+        let mut expanded = binding.clone();
+        expanded["operations"] = json!(["status", "continue"]);
+        bind(&mut intent, expanded).unwrap();
+        assert_eq!(intent[ISSUE_GRANT]["coordination"], binding);
         let mut actor = RuntimeTaskLink::new_pending("parent".into(), "".into(), "Issue".into());
         actor.runtime_handle = json!({"origin":origin,"standInRoleConsumedResults":["consumed"]});
         let mut issue = json!({"assignee_user_id":7,"metadata":{"assignment_history":[{}]}});
@@ -589,6 +614,11 @@ mod tests {
         issue["metadata"]["assignment_history"] = json!([{}, {}]);
         assert!(validate_coordination_assignment(&actor, &issue).is_err());
         let root = tempfile::tempdir().unwrap();
+        let _guard = crate::test_env::lock();
+        let _home = crate::runtime_work::handler::tests::ScalarEnv::set(
+            "WEGENT_EXECUTOR_HOME",
+            root.path().to_str().unwrap(),
+        );
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
         handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
         assert!(handler.result_was_consumed(&actor, &json!({}), &json!("consumed")));

@@ -201,8 +201,21 @@ fn consumed_or_failed_trigger_discards_pending_action_without_changing_target() 
         ["pendingPreparedCoordination"]
         .is_object());
     store
+        .mark_stand_in_role_result_consumed(
+            7,
+            "mac",
+            "lead",
+            Some("build"),
+            "stand-in-role-result:other",
+            None,
+        )
+        .unwrap();
+    store
         .record_remote_stand_in_role_result("build", 7, 1, "done", Some("current-result"))
         .unwrap();
+    assert!(store.stand_in_role_request("test", 7).unwrap().unwrap()
+        ["pendingPreparedCoordination"]
+        .is_object());
     store
         .mark_stand_in_role_result_consumed(7, "mac", "lead", Some("build"), "current-result", None)
         .unwrap();
@@ -236,6 +249,26 @@ fn consumed_or_failed_trigger_discards_pending_action_without_changing_target() 
         .unwrap();
     assert!(!replayed);
     assert!(prepared["pendingPreparedCoordination"].is_object());
+    store
+        .record_stand_in_role_task_address("build", 7, 2, "remote")
+        .unwrap();
+    let early = "stand-in-role-result:early";
+    store
+        .mark_stand_in_role_result_consumed(7, "mac", "lead", Some("build"), early, None)
+        .unwrap();
+    assert!(store.stand_in_role_request("test", 7).unwrap().unwrap()
+        ["pendingPreparedCoordination"]
+        .is_object());
+    store
+        .record_remote_stand_in_role_result("build", 7, 2, "done", Some(early))
+        .unwrap();
+    let settled = store.stand_in_role_request("build", 7).unwrap().unwrap();
+    assert_eq!(settled["resultConsumedAttempt"], 2);
+    assert_eq!(settled["preparedTargets"], json!([]));
+    assert_eq!(
+        store.stand_in_role_request("test", 7).unwrap().unwrap(),
+        original
+    );
     target
         .as_object_mut()
         .unwrap()

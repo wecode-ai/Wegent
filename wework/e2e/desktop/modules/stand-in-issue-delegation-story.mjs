@@ -33,6 +33,7 @@ const COORDINATE_MENTION_ACK = 'The progress comment was recorded.'
 const SKIP_REQUEST = 'Prepare one conditional test after an independent optional build.'
 const SKIP_BUILD = 'Run the optional independent build.'
 const SKIP_TEST = 'Only run this optional test if the result requires it.'
+const SKIP_RESULT = 'The optional build completed successfully.'
 const SKIP_DONE = 'The optional build is sufficient; no test is required.'
 const SKIP_REPORT = 'The optional Issue work is complete without a further test.'
 const RESUME_REQUEST = 'Continue the original specialist with a separate ordinary follow-up.'
@@ -150,6 +151,10 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
 
       if (completedResult) {
         if (skipTrigger && latestUserText.includes(skipTrigger)) {
+          const outcome = JSON.parse(latestUserText.trimEnd().split('\n').at(-1))
+          assert.equal(outcome.taskId, skipTrigger)
+          assert.equal(outcome.status, 'done')
+          assert.equal(outcome.conclusion, SKIP_RESULT)
           const list = 'optional-prepared-list'
           if (!has(list)) single('list_role_tasks', list, { scope: 'prepared' })
           else {
@@ -479,9 +484,11 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
         const route = { ...role, executionDeviceId: identity.backendDeviceId }
         const updateRemote = async updateRoles => {
           const settings = await remoteRpc('runtime.stand_in.personal.get', { userId })
+          const roles = updateRoles(settings.roles)
+          if (roles === settings.roles) return
           await remoteRpc('runtime.stand_in.personal.save', {
             userId,
-            settings: { ...settings, roles: updateRoles(settings.roles) },
+            settings: { ...settings, roles },
           })
         }
         const readSettings = () => rpc('runtime.stand_in.personal.get', { userId })
@@ -496,8 +503,23 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
         try {
           await updateIssueAssistantDefinitions(request, [route])
           cleanups.push(() => updateIssueAssistantDefinitions(request, [], [role.id]))
-          await updateRemote(roles => [...roles, role])
-          cleanups.push(() => updateRemote(roles => roles.filter(row => row.id !== role.id)))
+          await updateRemote(roles => {
+            assert.ok(!roles.some(row => row.id === role.id), 'The fixture role must be new')
+            // The remote save may commit before its acknowledgement arrives.
+            cleanups.push(() =>
+              updateRemote(current => {
+                const saved = current.find(row => row.id === role.id)
+                if (
+                  saved?.name !== role.name ||
+                  saved.prompt !== role.prompt ||
+                  saved.executionDeviceId !== role.executionDeviceId
+                )
+                  return current
+                return current.filter(row => row !== saved)
+              })
+            )
+            return [...roles, role]
+          })
           const before = await readSettings()
           // The executor may commit the route before the RPC times out.
           cleanups.push(async () => {
@@ -594,8 +616,8 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           pending => pending.length === 0,
           description
         )
-      const waitForReport = (text, description) =>
-        until(
+      const waitForReport = async (text, description) => {
+        await until(
           async () => {
             if (lastReport !== text) return false
             const { task } = await rpc('runtime.tasks.get', { taskId: roleMainTaskId })
@@ -611,6 +633,8 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           Boolean,
           description
         )
+        console.info('[stand-in-issue-delegation] verified:', description)
+      }
       await until(
         () => Promise.resolve(all(branch => branch.heldDev && branch.heldDevTool && branch.taskId)),
         Boolean,
@@ -755,7 +779,7 @@ export function createIssueDelegationStory({ localRoleId, testRoleId, remoteRole
           `Cancelling the plan must preserve the completed attempt on ${target.taskId}`
         )
       }
-      reply(heldSkip, [assistantMessage('The optional build completed successfully.')])
+      reply(heldSkip, [assistantMessage(SKIP_RESULT)])
       heldSkip = undefined
       await waitForReport(
         SKIP_REPORT,

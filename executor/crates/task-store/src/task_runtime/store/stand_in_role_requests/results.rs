@@ -100,7 +100,7 @@ impl LocalTaskStore {
     ) -> Result<Vec<(String, Value)>, TaskRuntimeError> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_remote_due WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
+            "SELECT id,metadata FROM loop_items INDEXED BY ix_stand_in_role_remote_result_due WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
              AND json_extract(metadata,'$.userId')=?1
              AND json_extract(metadata,'$.intent.sourceDevice')=?2
              AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
@@ -164,26 +164,42 @@ impl LocalTaskStore {
         let current_time = Utc::now().timestamp();
         const FIRST_RUNNING_RECHECK_SECONDS: i64 = 1;
         const RESULT_RETRY_SECONDS: i64 = 15;
-        self.connection()?.execute(
-            "UPDATE loop_items SET metadata=CASE WHEN ?5 IS NOT NULL
-               THEN json_remove(json_set(metadata,'$.resultStatus',?3,'$.resultReceipt',?5,
-                   '$.resolvedResult',json_extract(metadata,'$.pendingResult')),'$.pendingResult','$.retryAt')
-               ELSE json_set(metadata,'$.resultStatus',?3,'$.retryAt',
+        let mut connection = self.connection()?;
+        let Some(receipt) = receipt else {
+            connection.execute(
+                "UPDATE loop_items SET metadata=json_set(metadata,'$.resultStatus',?3,'$.retryAt',
                    CASE WHEN ?3='running' AND json_extract(metadata,'$.resultStatus') IS NULL
-                        THEN ?8 ELSE ?4 END) END,updated_at=?6
-             WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2 AND coalesce(json_extract(metadata,'$.attempt'),0)=?7
-               AND json_extract(metadata,'$.resultReceipt') IS NULL",
-            params![
-                id,
-                user,
-                status,
-                current_time + RESULT_RETRY_SECONDS,
-                receipt,
-                now(),
-                attempt,
-                current_time + FIRST_RUNNING_RECHECK_SECONDS,
-            ],
-        )?;
+                        THEN ?4 ELSE ?5 END),updated_at=?6
+                 WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2
+                   AND coalesce(json_extract(metadata,'$.attempt'),0)=?7 AND json_extract(metadata,'$.resultReceipt') IS NULL",
+                params![id,user,status,current_time+FIRST_RUNNING_RECHECK_SECONDS,current_time+RESULT_RETRY_SECONDS,now(),attempt],
+            )?;
+            return Ok(());
+        };
+        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let confirmed = tx.query_row(
+            "UPDATE loop_items SET metadata=json_remove(json_set(metadata,'$.resultStatus',?3,'$.resultReceipt',?4,
+               '$.resolvedResult',json_extract(metadata,'$.pendingResult')),'$.pendingResult','$.retryAt'),updated_at=?5
+             WHERE id=?1 AND resource_type='stand_in_role_request' AND json_extract(metadata,'$.userId')=?2
+               AND coalesce(json_extract(metadata,'$.attempt'),0)=?6 AND json_extract(metadata,'$.resultReceipt') IS NULL
+             RETURNING json_extract(metadata,'$.resultConsumedReceipt') IS ?4
+                       AND json_extract(metadata,'$.resultConsumedAttempt') IS NOT ?6,
+                       json_extract(metadata,'$.preparedTargets')",
+            params![id,user,status,receipt,now(),attempt],
+            |row| Ok((row.get::<_, bool>(0)?,row.get::<_, Option<String>>(1)?)),
+        ).optional()?;
+        if let Some((true, targets)) = confirmed {
+            tx.execute(
+                "UPDATE loop_items SET metadata=json_set(metadata,'$.resultConsumedAttempt',?2) WHERE id=?1",
+                params![id,attempt],
+            )?;
+            if let Some(targets) = targets {
+                let targets = serde_json::from_str(&targets)
+                    .map_err(|error| TaskRuntimeError::Invalid(error.to_string()))?;
+                admission::block_prepared_targets(&tx, user, id, attempt, &targets)?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 

@@ -90,8 +90,15 @@ async fn issue_conversations_do_not_depend_on_intake_or_current_assignment() {
         .unwrap();
 }
 
+fn issue_handler(root: &Path, device: &str) -> RuntimeWorkRpcHandler {
+    // Construction runs recovery before the fixture can replace the store.
+    let _guard = crate::test_env::lock();
+    let _home = super::super::tests::ScalarEnv::set("WEGENT_EXECUTOR_HOME", root.to_str().unwrap());
+    RuntimeWorkRpcHandler::new(device, "unused")
+}
+
 fn paused_issue_fixture(root: &Path) -> (RuntimeWorkRpcHandler, LocalTaskStore, Value, Value) {
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root, "mac");
     handler.store = RuntimeWorkStore::new(root.join("runtime.json"));
     handler.task_store_path = Arc::new(root.join("tasks.sqlite"));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -160,14 +167,7 @@ enum IssueActivation {
 async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) {
     let dynamic = activation != IssueActivation::Prepared;
     let root = tempfile::tempdir().unwrap();
-    let (handler, store, mut origin, mut settings) = {
-        let _guard = crate::test_env::lock();
-        let _home = super::super::tests::ScalarEnv::set(
-            "WEGENT_EXECUTOR_HOME",
-            root.path().to_str().unwrap(),
-        );
-        paused_issue_fixture(root.path())
-    };
+    let (handler, store, mut origin, mut settings) = paused_issue_fixture(root.path());
     settings["roles"][0]["enabled"] = json!(true);
     settings["roles"][0]["collaboration"]["policy"]["automatic"] = json!(true);
     let mut specialist = crate::test_env::stand_in_role("mac");
@@ -372,6 +372,14 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
         );
     }
     if activation == IssueActivation::Revised {
+        let mut sibling = target.clone();
+        sibling["requestId"] = json!("sibling");
+        sibling["roleDelegation"]["root"] = json!("build-root");
+        sibling["issueDelegationGrant"]["root"] = json!("build-root");
+        sibling["issueDelegationGrant"]["coordination"]["taskId"] = json!("sibling");
+        store
+            .reserve_stand_in_role_request("sibling", 7, "build-root", &sibling, 16)
+            .unwrap();
         // Both calls come from one callback. The ordinary revision commits first.
         store
             .record_remote_stand_in_role_result("build", 7, 0, "done", Some(receipt))
@@ -385,8 +393,11 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
         assert_eq!(revision["attempt"], 1);
         let mut retry = args.clone();
         retry["requestId"] = json!("new-id-for-old-result");
+        let mut same_batch = args.clone();
+        same_batch["taskId"] = json!("sibling");
         for (name, input) in [
             (tool, &args),
+            (tool, &same_batch),
             (tool, &retry),
             ("list_role_tasks", &list),
             ("list_role_tasks", &json!({"scope":"prepared"})),
@@ -521,6 +532,26 @@ async fn verify_waiting_activation(reassign: bool, activation: IssueActivation) 
                 .as_deref(),
             Some("test-thread")
         );
+
+        if activation == IssueActivation::Legacy {
+            // Replaying an accepted handoff is a read, even after the source starts rework.
+            store
+                .record_remote_stand_in_role_result("build", 7, 0, "done", Some(receipt))
+                .unwrap();
+            trigger["followupRequestId"] = json!("later-revision");
+            store
+                .continue_stand_in_role_request("build", 7, "build-root", &trigger, Some(0))
+                .unwrap();
+            let original = handler
+                .role_delegation_operation(&identity, tool, &duplicate, Some(receipt))
+                .await
+                .unwrap();
+            assert_eq!(original, second);
+            assert_eq!(
+                store.stand_in_role_request("test", 7).unwrap().unwrap(),
+                row
+            );
+        }
 
         // Cancellation during a cloud lookup invalidates the pending handoff.
         let parent = handler.local_task_link("issue-chat").unwrap();
@@ -718,7 +749,7 @@ async fn remote_issue_admission_rechecks_policy_after_reading_account_permission
 
     // The source can now deny a new launch, while the destination still owns
     // an admitted attempt whose first acknowledgement never reached the source.
-    let mut target = RuntimeWorkRpcHandler::new("other", "unused");
+    let mut target = issue_handler(&root.path().join("other"), "other");
     target.store = RuntimeWorkStore::new(root.path().join("target-runtime.json"));
     target.task_store_path = Arc::new(root.path().join("target-tasks.sqlite"));
     *target.verified_connection_owner.lock().unwrap() = Some((
@@ -1249,7 +1280,7 @@ async fn queued_stand_in_turns_recheck_current_issue_execution_permission() {
 #[tokio::test]
 async fn a_public_issue_request_cannot_change_its_trusted_origin_kind() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
     let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
@@ -1283,7 +1314,7 @@ fn a_failed_outbox_write_never_exposes_an_uncommitted_reply() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("state/runtime.json");
     fs::create_dir_all(&path).unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(path.clone());
     let origin = json!({"type":"issue_dispatch","initiatedBy":"stand_in"});
     handler.upsert_local_task(RuntimeTaskLink {
@@ -1304,7 +1335,7 @@ fn a_failed_outbox_write_never_exposes_an_uncommitted_reply() {
 #[test]
 fn autonomous_group_turn_only_queues_start_and_final_output() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     handler.upsert_local_task(RuntimeTaskLink {
         local_task_id: "issue-chat".into(),
@@ -1346,7 +1377,7 @@ fn autonomous_group_turn_only_queues_start_and_final_output() {
 #[test]
 fn public_issue_replies_are_distinct_durable_messages_not_turn_aggregates() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     let path = root.path().join("runtime.json");
     handler.store = RuntimeWorkStore::new(path.clone());
     handler.upsert_local_task(RuntimeTaskLink {
@@ -1426,7 +1457,7 @@ fn public_issue_replies_are_distinct_durable_messages_not_turn_aggregates() {
 #[test]
 fn issue_conversations_reuse_history_but_reassignment_is_a_new_wakeup() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let config = json!({"id":"review","userId":7,"projectId":"project","projectStore":"cloud"});
     let issue = json!({"id":"one"});
@@ -1462,7 +1493,7 @@ fn a_reserved_legacy_conversation_survives_restart_before_native_task_creation()
     let store = RuntimeWorkStore::new(path.clone());
     let config = json!({"id":"review","userId":7,"projectId":"project","projectStore":"cloud"});
     let issue = json!({"id":"one"});
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = store.clone();
     let identity = handler.stand_in_task_id(&config, &issue);
     store
@@ -1484,7 +1515,7 @@ fn a_reserved_legacy_conversation_survives_restart_before_native_task_creation()
 #[test]
 fn mentions_and_assignments_respect_the_same_device_reservation_without_a_current_grant() {
     let root = tempfile::tempdir().unwrap();
-    let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
+    let mut handler = issue_handler(root.path(), "mac");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
     let config = json!({"id":"review","userId":7,"projectId":"project","projectStore":"cloud"});
     let issue = json!({"id":"one"});

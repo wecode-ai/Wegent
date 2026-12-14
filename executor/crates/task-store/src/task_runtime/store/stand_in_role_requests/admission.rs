@@ -340,6 +340,10 @@ fn advance_followup(
 }
 
 fn same_followup_target(saved: &Value, intent: &Value) -> bool {
+    let membership = &saved["issueDelegationGrant"]["coordination"];
+    if !membership.is_null() && *membership != intent["issueDelegationGrant"]["coordination"] {
+        return false;
+    }
     [
         "requestId",
         "roleId",

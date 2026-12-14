@@ -123,6 +123,14 @@ pub(super) fn bind_task_grant(
         if grant["userId"] != user || grant["rootTaskId"] != source || grant["root"] != root {
             return Err(denied());
         }
+        // Even a new owner command cannot reassign or widen a bound specialist.
+        let existing = &grant["coordination"];
+        if !existing.is_null() {
+            return (existing["scope"] == binding["scope"]
+                && existing["taskId"] == binding["taskId"])
+                .then_some(())
+                .ok_or_else(denied);
+        }
     } else {
         intent[ISSUE_GRANT] = json!({"userId":user,"rootTaskId":source,"root":root});
     }

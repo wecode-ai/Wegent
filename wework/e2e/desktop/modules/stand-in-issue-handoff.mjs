@@ -41,7 +41,7 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
   const qa = { key: 'test', roleId: testRoleId, brief: QA }
   const admin = { key: 'operations', roleId: site.roleId, brief: ADMIN }
   const originals = [dev, qa]
-  let repos, phase
+  let repos, phase, verifyInitial
   const executions = []
   const admissions = []
   const check = (id, script, marker) => ({
@@ -61,7 +61,7 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
         command(
           "assert.equal(fs.readFileSync('primary-develop.txt','utf8'),'PRIMARY_DEVELOP_OK');" +
             "fs.writeFileSync('test.cjs', 'module.exports = (render, response) => require(\\'node:assert/strict\\').equal(render(response), \\'ready\\')');" +
-            "require('./test.cjs')(data=>data.status,{status:'ready'});console.log('ORIGINAL_TEST_OK')"
+            "assert.equal(typeof require('./test.cjs'),'function');console.log('ORIGINAL_TEST_OK')"
         ),
         'ORIGINAL_TEST_OK'
       )
@@ -134,10 +134,20 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
     say('本批任务已派发。')
   }
 
-  function callback({ latestUserText, parent, has, result, single, say, onReport, sendCalls }) {
+  async function callback({
+    latestUserText,
+    parent,
+    has,
+    result,
+    single,
+    say,
+    onReport,
+    sendCalls,
+  }) {
     if (latestUserText.includes(parent)) {
       const report = phase === 'initial' ? INITIAL : FINAL
       assert.equal(executions.length, phase === 'initial' ? 2 : 5)
+      if (phase === 'initial') await verifyInitial()
       onReport(report)
       return say(report)
     }
@@ -183,10 +193,10 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
   }
 
   return {
-    handleModel(context) {
+    async handleModel(context) {
       if (!phase) return false
       const { latestUserText: text, completedResult } = context
-      if (completedResult) callback(context)
+      if (completedResult) await callback(context)
       else if (text.includes(START)) dispatch(context, originals)
       else if (text.includes(CHANGE)) dispatch(context, [admin])
       else return worker(context, step(text), executions)
@@ -211,22 +221,35 @@ export function createIssueHandoff({ site, testRoleId, command, siteCommand, adm
       phase = 'initial'
       const getTask = async id => (await rpc('runtime.tasks.get', { taskId: id })).task
       const row = task => requestRow(executorHome, task.id)
+      verifyInitial = async () => {
+        for (const task of originals) {
+          const record = row(task)
+          assert.equal(record.intent.issueDelegationGrant.coordination, null)
+          assert.equal(record.attempt ?? 0, 0)
+          task.original = await getTask(task.id)
+          assert.ok(task.original.threadId)
+          task.root = record.root
+        }
+        assert.equal(dev.root, qa.root)
+        assert.notEqual(dev.id, qa.id)
+        assert.notEqual(dev.roleId, qa.roleId)
+        // The two specialists run in parallel, each in its own real worktree.
+        await run(
+          process.execPath,
+          [
+            '-e',
+            "require(process.argv[1])(require(process.argv[2]).render,{status:'ready'})",
+            join(qa.original.workspacePath, 'test.cjs'),
+            join(dev.original.workspacePath, 'site.cjs'),
+          ],
+          { timeout: uiTimeoutMs }
+        )
+      }
       await request(`/v1/cloud-projects/${project.id}/loop-items/${issue.id}/activity-comments`, {
         body: START,
         mentions: mention(),
       })
       await waitForReport(INITIAL, 'Finish both original site tasks after a real Issue mention')
-      for (const task of originals) {
-        const record = row(task)
-        assert.equal(record.intent.issueDelegationGrant.coordination, null)
-        assert.equal(record.attempt ?? 0, 0)
-        task.original = await getTask(task.id)
-        assert.ok(task.original.threadId)
-        task.root = record.root
-      }
-      assert.equal(dev.root, qa.root)
-      assert.notEqual(dev.id, qa.id)
-      assert.notEqual(dev.roleId, qa.roleId)
       phase = 'result'
       await sendOwner(CHANGE, 'handoff')
       // No owner input or prepared action follows the second dispatch.
