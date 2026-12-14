@@ -689,7 +689,7 @@ export function createDesktopScenario({
       cloud = value
     },
     async prepareRemoteEnvironment(environment) {
-      await support.prepareEnvironment?.(environment)
+      await support.prepareEnvironment(environment)
       await cloudEmail.prepareEnvironment(environment)
     },
     async prepareApp(context) {

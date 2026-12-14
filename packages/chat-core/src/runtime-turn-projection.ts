@@ -228,6 +228,7 @@ function projectTurn(
         assistantAnchor,
       ),
       role: "assistant",
+      source: turn.source,
       content: text.join("\n\n"),
       status: isLast ? turnStatus(turn) : "done",
       runtimeStatus: isLast ? turn.status : "done",
