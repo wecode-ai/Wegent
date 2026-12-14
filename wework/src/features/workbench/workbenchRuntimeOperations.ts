@@ -161,7 +161,7 @@ export function createWorkbenchRuntimeOperations({
           })
         })
     },
-    syncRuntimeTaskUntilExecutorSettles: async (address: RuntimeTaskAddress) => {
+    syncRuntimeTaskUntilExecutorSettles: async (address, turnId) => {
       if (!runtimeTaskSettleSyncActiveRef.current) return
       const key = runtimeConversationKey(address)
       const generation = ++runtimeTaskSettleSyncGenerationCounterRef.current
@@ -169,7 +169,8 @@ export function createWorkbenchRuntimeOperations({
 
       try {
         for (const delayMs of RUNTIME_TASK_SETTLE_SYNC_DELAYS_MS) {
-          if (delayMs > 0) {
+          // Let native lifecycle events publish their task snapshot before reconciliation.
+          if (delayMs > 0 || lifecycleStore.getTask(address)?.task?.executionState) {
             await new Promise(resolve => globalThis.setTimeout(resolve, delayMs))
           }
           if (
@@ -182,17 +183,7 @@ export function createWorkbenchRuntimeOperations({
           if (expectedLifecycle?.turn.phase === 'streaming') return
 
           try {
-            if (delayMs === 0 && expectedLifecycle?.task?.executionState) {
-              // Native lifecycle events already drive the current presentation.
-              // Schedule their reconciliation read after the delivery task.
-              await new Promise(resolve => globalThis.setTimeout(resolve, 0))
-              if (
-                !runtimeTaskSettleSyncActiveRef.current ||
-                runtimeTaskSettleSyncGenerationRef.current.get(key) !== generation
-              )
-                return
-            }
-            const task = await refreshRuntimeTask(address)
+            const task = await refreshRuntimeTask(address, turnId)
             if (
               !runtimeTaskSettleSyncActiveRef.current ||
               runtimeTaskSettleSyncGenerationRef.current.get(key) !== generation

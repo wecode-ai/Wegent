@@ -292,7 +292,31 @@ export function createDesktopScenario({
       )
     },
   }
-  const modelFixture = createAntigravityModelFixture(workspacePath, [devices, ...desktopToolChecks])
+  const externalPath = join(executorHome, 'outside-workspace.txt')
+  const token = randomBytes(12).toString('hex')
+  const externalFiles = [
+    {
+      id: 'external_read',
+      prompt: 'Read the external file with the native file tool.',
+      completion: 'External read checked',
+      tool: 'read_file',
+      args: () => ({ Path: externalPath }),
+      verify: result => assert.ok(result.includes(token), 'Expected the external file contents'),
+    },
+    {
+      id: 'external_edit',
+      prompt: 'Edit the external file with the native file tool.',
+      completion: 'External edit checked',
+      tool: 'edit_file',
+      args: () => ({ Path: externalPath, Target: token, Replacement: 'updated' }),
+      verify: result => assert.ok(result),
+    },
+  ]
+  const modelFixture = createAntigravityModelFixture(workspacePath, [
+    devices,
+    ...desktopToolChecks,
+    ...externalFiles,
+  ])
   let modelProxy
   let cloud
   return {
@@ -664,6 +688,17 @@ export function createDesktopScenario({
       }
       await verifyFullAccessTools(control, {
         verifyCommand: mode => (mode === 'manual' ? manualCommand() : automaticCommand()),
+        beforeAutomatic: async () => {
+          await writeFile(externalPath, token)
+          for (const check of externalFiles) {
+            await verifyToolResult(control, {
+              send: () => sendTask(check.prompt),
+              completionText: check.completion,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+          }
+          assert.equal((await readFile(externalPath, 'utf8')).trimEnd(), 'updated')
+        },
         sendEdit: edit => sendTask(edit.prompt),
         sendDesktopTool: check => sendTask(check.prompt),
         timeoutMs: modelResponseTimeoutMs,
