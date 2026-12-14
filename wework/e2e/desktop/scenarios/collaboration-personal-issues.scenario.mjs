@@ -849,8 +849,9 @@ export function createDesktopScenario({
         await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]')
         const projectSection = `[data-testid="personal-home-project-${project.id}"]`
         const projectRows = `${projectSection} [data-testid^="personal-home-issue-"]`
+        const loadMore = '[data-testid="personal-home-load-more"]:not(:disabled)'
         await wait(control, projectSection)
-        await wait(control, '[data-testid="personal-home-load-more"]')
+        await wait(control, loadMore)
         const loadedCount = async () =>
           Number(
             await control.command('getAttribute', projectSection, { value: 'data-issue-count' })
@@ -862,9 +863,6 @@ export function createDesktopScenario({
         )
         await wait(control, `${projectSection} [data-virtualized="true"]`)
         const viewport = '[data-testid="personal-home"]'
-        const loadMore = '[data-testid="personal-home-load-more"]:not(:disabled)'
-        await control.command('scrollToRatioAsUser', viewport, { value: '0' })
-        await wait(control, loadMore)
         const backendLog = join(resultDir, 'cloud-backend.log')
         let logOffset = (await stat(backendLog)).size
         let partialLine = ''
@@ -890,16 +888,19 @@ export function createDesktopScenario({
           }
           return requestCount
         }
-        await control.command('clickWhenEnabled', projectRows, { timeoutMs: uiTimeoutMs })
+        // Independent issues can push every virtualized project row below the viewport.
+        await control.command('scrollIntoViewAsUser', projectSection, { value: 'start' })
+        await control.command('clickWhenEnabled', projectRows, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
         await wait(control, '[data-testid="work-item-context-panel"]', { visible: true })
-        // Establish the pre-scroll state with the real cursor still available.
-        // An in-flight or completed page caused by opening the detail fails here.
         try {
           await wait(control, loadMore)
         } catch (error) {
           try {
             console.error(
-              '[personal-home-pagination] Cursor before user scroll:',
+              '[personal-home-pagination] Cursor requests before scrolling to the end:',
               await pageRequests(),
               await control.command(
                 'getElementMetrics',
