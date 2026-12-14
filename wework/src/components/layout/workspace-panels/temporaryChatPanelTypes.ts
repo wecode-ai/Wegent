@@ -54,6 +54,7 @@ export interface TemporaryChatPanelProps {
   showModelSelector?: boolean
   hideProcessing?: boolean
   isAssistantView?: boolean
+  isDefaultAssistant?: boolean
   initialAssistantMessageMotion?: AssistantMessageMotion
   markReadWhenActive?: boolean
   nativeConversation?: boolean

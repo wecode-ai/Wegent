@@ -40,7 +40,11 @@ When you save an assistant prompt, its existing Codex conversation uses the upda
 
 For long conversations, Wework can start a new Codex execution segment with the next message when the assistant is idle and has no pending interactions. The default assistant and assistants you add continue in the original window, where you can read earlier segments still within retention. The execution device cleans up segments closed more than 90 days ago. When measured assistant history exceeds the device’s 2 GiB budget, it can reclaim the oldest eligible segments sooner. Saved assistant memories follow their own settings.
 
-After sending a message, three dots appear while you wait for the assistant's first reply. As soon as reply text arrives, it appears and the composer returns to its send button. You can send a follow-up while a subagent continues working in the background.
+Once the assistant replies, the send button returns and you can ask a follow-up.
+
+In **My assistants → Default assistant**, an icon and three animated dots appear when the assistant starts working. A magnifying glass means searching, a file means reading, a robot means delegating a task, and an hourglass means waiting for results. The thinking icon appears for other activity. The icon and dots disappear when the reply becomes visible. Short replies may appear all at once.
+
+After a brief acknowledgement, the dots return below the reply only when a new progress update arrives. They disappear after six seconds without updates, when the answer starts, when the assistant needs your input, or when the turn ends. Work can continue while the dots are hidden. To see recent tasks, open **Assistant details → Recent activity** in the upper right.
 
 This presentation applies to primary and role conversations on the **My assistants** page and the embedded primary conversation on the collaboration home. Each native AI message is displayed separately; acknowledgements before background execution and results afterward are not merged. Internal guidance blocks and execution timers are hidden here. Ordinary task and coding conversations retain their execution presentation.
 

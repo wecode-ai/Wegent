@@ -1,0 +1,157 @@
+import type { RuntimePaneMessageAction } from '@/features/workbench/runtimePaneMessages'
+import type { ProcessingBlock, RuntimeConversationTurn } from '@/types/workbench'
+import { assistantTextRepresentationContent } from '@wegent/chat-core/runtime-conversation-turns'
+import { isRequestUserInputBlock } from '@wegent/chat-core/runtime-user-input'
+import type { AssistantActivity } from '@wegent/collaboration/conversation'
+import { getToolActivityKind } from '@wegent/collaboration/conversation/blocks/toolBlockActivity'
+import {
+  getInputField,
+  isCommandToolName,
+  matchesToolName,
+} from '@wegent/collaboration/conversation/blocks/toolBlockKinds'
+
+const PROGRESS_LIFETIME_MS = 6000
+const MAX_PROGRESS_COMMAND_CHARS = 16_384
+const DELEGATE_TOOLS = new Set(['delegate_role_task', 'spawn_agent', 'spawnagent'])
+const WAIT_TOOLS = new Set(['wait', 'wait_agent', 'waitagent', 'sleep'])
+const LOOKUP_TOOLS = new Set(['list_delegate_roles', 'list_role_tasks'])
+const READ_TOOLS = new Set(['read_task', 'read_source'])
+
+function blockActivity(block: ProcessingBlock): AssistantActivity {
+  if (block.status === 'error') return 'thinking'
+  if (block.type === 'subagent') {
+    return block.agentStatus === 'running' ? 'delegate' : 'thinking'
+  }
+  if (block.type !== 'tool') return 'thinking'
+  if (matchesToolName(block.toolName, DELEGATE_TOOLS)) {
+    // The dispatch call can finish while the delegated work is still running.
+    return block.status === 'done' ? 'wait' : 'delegate'
+  }
+  if (matchesToolName(block.toolName, WAIT_TOOLS)) return 'wait'
+  if (matchesToolName(block.toolName, LOOKUP_TOOLS)) return 'search'
+  if (matchesToolName(block.toolName, READ_TOOLS)) return 'read'
+  // Avoid parsing uncached, oversized shell scripts on the streaming path.
+  const command = getInputField(block, 'command', 'cmd', 'commandLine')
+  if (command && command.length > MAX_PROGRESS_COMMAND_CHARS && isCommandToolName(block.toolName))
+    return 'thinking'
+  const kind = getToolActivityKind(block)
+  if (kind === 'file') return 'read'
+  if (kind === 'search') return 'search'
+  return 'thinking'
+}
+
+interface ProgressSnapshot {
+  turnId: string
+  activity: AssistantActivity
+}
+
+/** Only live changes to the active tail can renew the indicator. History has no action. */
+function liveActivity(
+  previous: RuntimeConversationTurn | undefined,
+  turn: RuntimeConversationTurn,
+  current: ProgressSnapshot | null,
+  action: RuntimePaneMessageAction | undefined,
+  coalesced: boolean
+): AssistantActivity | 'retain' | null {
+  if (turn.status !== 'streaming' && turn.status !== 'pending') return null
+  const tail = turn.items.at(-1)
+  if (tail?.type === 'block' && isRequestUserInputBlock(tail.block)) return null
+  const text = tail && assistantTextRepresentationContent(tail)
+  if (text !== undefined) {
+    return current?.turnId === turn.id && !text.trimStart() ? 'retain' : null
+  }
+
+  const before = previous?.items.at(-1)
+  const retained = previous?.id === turn.id && before?.id === tail?.id ? 'retain' : null
+  if (!coalesced && (!action || !('subtaskId' in action) || action.subtaskId !== turn.id))
+    return retained
+
+  if (!tail || tail.type === 'user_message') {
+    return action?.type === 'assistant_started' || action?.type === 'assistant_bound'
+      ? 'thinking'
+      : retained
+  }
+  // Streaming notifications combine deltas. An older block can change behind the latest reply.
+  if (tail === before) return retained
+  if (
+    !coalesced &&
+    action?.type !== 'assistant_chunk' &&
+    !(action?.type === 'block_created' && action.block.id === tail.id) &&
+    !(action?.type === 'block_updated' && action.blockId === tail.id)
+  )
+    return retained
+  if (tail.type !== 'block') return 'thinking'
+  const block = tail.block
+  // Output deltas refresh the deadline without reclassifying the same command.
+  if (
+    current &&
+    retained &&
+    before?.type === 'block' &&
+    before.block.type === 'tool' &&
+    block.type === 'tool' &&
+    block.toolName === before.block.toolName &&
+    block.toolInput === before.block.toolInput &&
+    block.status === before.block.status
+  )
+    return current.activity
+  return blockActivity(block)
+}
+
+export type AssistantProgress = ReturnType<typeof createAssistantProgress>
+
+/** One conversation owns one timer. Renewals move the deadline without waking the transcript. */
+export function createAssistantProgress() {
+  let current: ProgressSnapshot | null = null
+  let deadline: number | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const listeners = new Set<() => void>()
+
+  function publish(next: ProgressSnapshot | null) {
+    if (current === next) return
+    current = next
+    for (const listener of listeners) listener()
+  }
+  function cancelTimer() {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+  }
+  function clear() {
+    deadline = undefined
+    cancelTimer()
+    publish(null)
+  }
+  function checkDeadline() {
+    timer = undefined
+    if (deadline === undefined) return
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) clear()
+    else timer = setTimeout(checkDeadline, remaining)
+  }
+  return {
+    getSnapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      if (listeners.size === 1) checkDeadline()
+      return () => {
+        listeners.delete(listener)
+        if (!listeners.size) cancelTimer()
+      }
+    },
+    clear,
+    update(
+      previous: RuntimeConversationTurn | undefined,
+      turn: RuntimeConversationTurn | undefined,
+      action: RuntimePaneMessageAction | undefined,
+      coalesced: boolean
+    ) {
+      if (!turn?.id || document.hidden) return clear()
+      const activity = liveActivity(previous, turn, current, action, coalesced)
+      if (activity === null) return clear()
+      if (activity === 'retain') return
+      deadline = Date.now() + PROGRESS_LIFETIME_MS
+      if (current?.turnId !== turn.id || current.activity !== activity)
+        publish({ turnId: turn.id, activity })
+      if (timer === undefined && listeners.size) checkDeadline()
+    },
+  }
+}

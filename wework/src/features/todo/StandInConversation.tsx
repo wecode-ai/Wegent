@@ -140,8 +140,9 @@ export function StandInConversation({
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const { items: taskReminderItems } = useWorkbenchTaskReminders()
   const isSharedConversation = Boolean(scope?.startsWith('shared:'))
+  const isPrimaryConversation = !scope && !roleId
   const showModelSelector =
-    scope === 'collaboration' || isSharedConversation || (!scope && !roleId && !settings?.model)
+    scope === 'collaboration' || isSharedConversation || (isPrimaryConversation && !settings?.model)
   const devices = workbench?.state.devices
   const aliases = useMemo(() => getUnambiguousWorkbenchDeviceAliases(devices ?? []), [devices])
   const chatStream = (services ?? workbench?.services)?.chatStream
@@ -470,9 +471,10 @@ export function StandInConversation({
           </>
         }
         isAssistantView
+        isDefaultAssistant={isPrimaryConversation}
         markReadWhenActive
         nativeConversation
-        allowExecutionToolSwitch={scope === 'collaboration' || (!scope && !roleId)}
+        allowExecutionToolSwitch={scope === 'collaboration' || isPrimaryConversation}
         runtimeContext={
           definition ? { assistantPrompt: definition.ghost.spec.systemPrompt } : undefined
         }

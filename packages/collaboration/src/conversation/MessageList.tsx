@@ -380,20 +380,27 @@ export const MessageList = memo(function MessageList({
     () => findLastIndex(visibleMessages, message => message.status === 'streaming'),
     [visibleMessages]
   )
-  const sizingKey = (message: WorkbenchMessage) =>
-    message.status === 'streaming' ? undefined : measurementLayout.messages.get(message.id)
+  const sizingKey = useCallback(
+    (message: WorkbenchMessage) =>
+      message.status === 'streaming' ? undefined : measurementSignatures.get(message.id),
+    [measurementSignatures]
+  )
   const readRows = () =>
     visibleMessages.map(message => ({
       id: message.id,
       size: sizingKey(message),
     }))
   const [previousRows, setRows] = useState(readRows)
-  const rowsChanged =
-    previousRows.length !== visibleMessages.length ||
-    visibleMessages.some(
-      (message, index) =>
-        message.id !== previousRows[index].id || sizingKey(message) !== previousRows[index].size
-    )
+  // A change in footer height alone does not invalidate message geometry.
+  const rowsChanged = useMemo(
+    () =>
+      previousRows.length !== visibleMessages.length ||
+      visibleMessages.some(
+        (message, index) =>
+          message.id !== previousRows[index].id || sizingKey(message) !== previousRows[index].size
+      ),
+    [previousRows, visibleMessages, sizingKey]
+  )
   const geometryRows = rowsChanged ? readRows() : previousRows
   if (rowsChanged) setRows(geometryRows)
   // TanStack rebuilds its geometry when the key reader changes. Streamed text
