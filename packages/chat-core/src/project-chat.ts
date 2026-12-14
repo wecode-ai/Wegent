@@ -406,6 +406,8 @@ export function createProjectChatClient(
               traceState: resolved?.traceState,
               hasRuntimeAddress: Boolean(resolved?.runtimeAddress),
               hasWorkflowTitle: Boolean(resolved?.metadata.workflow_task_title),
+              resolvedStatus: resolved?.status,
+              hasPublicReply: typeof resolved?.metadata.public_execution_reply === 'string',
               liveSequence: latestMessages.get(message.messageId)?.metadata.runtime_event_sequence,
             }))
             if (superseded) return
