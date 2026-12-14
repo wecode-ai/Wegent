@@ -1,3 +1,4 @@
+import { collectWorkspaceFileBytes, MAX_WORKSPACE_FILE_BYTES } from '@/lib/workspace-file-bytes'
 import { formatOperationError } from '@/lib/operation-error'
 import { flushSync } from 'react-dom'
 import type { TFunction } from 'i18next'
@@ -89,7 +90,7 @@ interface FileWorkspaceState {
   selectedFilePath: string | null
   selectedPathIsDirectory: boolean
   attachmentPreview: WorkspaceFileOpenRequest['attachment']
-  preview: WorkspaceTextFileResponse | null
+  preview: (WorkspaceTextFileResponse & { htmlContent?: string }) | null
   editedContent: string
   loadVersion: number | undefined
   binaryPreview: WorkspaceBinaryPreview | null
@@ -228,16 +229,12 @@ export function createFileWorkspacePanelState(
   const setPreviewError = (previewError: FileWorkspaceState['previewError']) =>
     publish({ previewError })
   const setEditing = (editing: FileWorkspaceState['editing']) => publish({ editing })
-  const setPreviewMode = (previewMode: FileWorkspaceState['previewMode']) =>
-    publish({ previewMode })
   const setSaving = (saving: FileWorkspaceState['saving']) => publish({ saving })
   const setSaveError = (saveError: FileWorkspaceState['saveError']) => publish({ saveError })
   const setDirectoryTreeVisible = (
     directoryTreeVisible: FileWorkspaceState['directoryTreeVisible']
   ) => publish({ directoryTreeVisible })
   const clearDocument = () => publish({ preview: null, editedContent: '', loadVersion: undefined })
-  const acceptRead = (file: WorkspaceTextFileResponse, loadVersion: number) =>
-    publish({ preview: file, editedContent: file.content, loadVersion })
   const acceptSave = (
     path: string,
     version: number | undefined,
@@ -291,7 +288,6 @@ export function createFileWorkspacePanelState(
     flushSync(() => setPreviewTransitionVisible(true))
     publish({
       selectedFilePath: entry.path,
-      previewMode: options?.preserveView ? snapshot.previewMode : 'preview',
       selectedPathIsDirectory: false,
       previewLineTarget: nextLineTarget,
       previewLoading: true,
@@ -329,17 +325,49 @@ export function createFileWorkspacePanelState(
           stableTarget.path
         )
         if (fileRequestSequence !== requestId || !listeners.size) return
-        await preserveElectronE2EFileTransition()
-        if (fileRequestSequence !== requestId || !listeners.size) return
-        if (deferIfEdited()) return
-        setBinaryPreview(null)
-        acceptRead(file, requestId)
         const nextPreviewMode = options?.preserveView
           ? snapshot.previewMode
           : isHtmlFile(file.name) && options?.lineStart !== undefined
             ? 'source'
             : 'preview'
-        setPreviewMode(nextPreviewMode)
+        let htmlContent: string | undefined
+        if (nextPreviewMode === 'preview' && file.truncated && isHtmlFile(file.name)) {
+          const failure = t(
+            'workbench.workspace_html_read_failed',
+            '无法完整读取 HTML，请刷新重试或在浏览器中打开。'
+          )
+          if (!readWorkspaceFileChunk || file.size > MAX_WORKSPACE_FILE_BYTES)
+            throw new Error(failure)
+          const bytes = await collectWorkspaceFileBytes(async offset => {
+            const chunk = await readWorkspaceFileChunk(
+              stableTarget.deviceId,
+              entry.path,
+              offset,
+              stableTarget.path
+            )
+            if (
+              fileRequestSequence !== requestId ||
+              !listeners.size ||
+              chunk.size !== file.size ||
+              chunk.modifiedAt !== file.modifiedAt
+            )
+              throw new Error(failure)
+            return chunk
+          }, 'html').catch(() => {
+            throw new Error(failure)
+          })
+          htmlContent = new TextDecoder().decode(bytes)
+        }
+        await preserveElectronE2EFileTransition()
+        if (fileRequestSequence !== requestId || !listeners.size) return
+        if (deferIfEdited()) return
+        setBinaryPreview(null)
+        publish({
+          preview: { ...file, htmlContent },
+          editedContent: file.content,
+          loadVersion: requestId,
+          previewMode: nextPreviewMode,
+        })
         setEditing(
           Boolean(file.editable && writeWorkspaceTextFile) &&
             (!isPreviewableTextFile(file.name) || nextPreviewMode === 'source')
@@ -717,7 +745,19 @@ export function createFileWorkspacePanelState(
       publish({ editedContent: content })
     },
     toggleTree: () => setDirectoryTreeVisible(!snapshot.directoryTreeVisible),
-    setPreviewMode,
+    setPreviewMode(mode: FileWorkspaceState['previewMode']) {
+      const { preview, previewLoading } = snapshot
+      if (
+        mode === 'preview' &&
+        preview?.truncated &&
+        isHtmlFile(preview.name) &&
+        preview.htmlContent === undefined
+      ) {
+        if (!previewLoading) openFilePath(preview.path, { isDirectory: false })
+        return
+      }
+      publish({ previewMode: mode })
+    },
     setEditing,
     setSaveError,
     reload() {
