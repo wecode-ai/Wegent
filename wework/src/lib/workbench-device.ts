@@ -22,23 +22,35 @@ export {
 } from '@wegent/chat-core/runtime-device-identity'
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
-const deviceAliasIndexes = new WeakMap<DeviceInfo[], ReadonlyMap<string, number | null>>()
-const registrationIndexes = new WeakMap<DeviceInfo[], ReadonlyMap<string, number>>()
+type DeviceIndex = ReadonlyMap<string, number | null>
+const deviceAliasIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+const registrationIndexes = new WeakMap<DeviceInfo[], DeviceIndex>()
+
+function indexDevice(index: Map<string, number | null>, key: string, position: number) {
+  const previous = index.get(key)
+  index.set(key, previous === undefined || previous === position ? position : null)
+}
 
 /** Fixed policies identify a registration, never a runtime alias. */
 export function getRegisteredWorkbenchDevice(devices: DeviceInfo[], id: string) {
   let index = registrationIndexes.get(devices)
   if (!index) {
-    const positions = new Map<string, number>()
+    const positions = new Map<string, number | null>()
+    const register = (id: number | undefined, position: number) => {
+      if (id !== undefined && id > 0 && Number.isSafeInteger(id)) {
+        indexDevice(positions, String(id), position)
+      }
+    }
     devices.forEach((device, position) => {
-      const key = String(device.id)
-      if (!positions.has(key)) positions.set(key, position)
+      register(device.id, position)
+      // The preferred local executor has id 0 even when its App route is registered.
+      for (const route of device.runtime_routes ?? []) register(route.record_id, position)
     })
     registrationIndexes.set(devices, positions)
     index = positions
   }
   const position = index.get(id)
-  return position === undefined ? undefined : devices[position]
+  return position == null ? undefined : devices[position]
 }
 
 export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
@@ -48,8 +60,7 @@ export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   const index = new Map<string, number | null>()
   devices.forEach((device, position) => {
     for (const alias of getWorkbenchDeviceIds(device)) {
-      const previous = index.get(alias)
-      index.set(alias, previous === undefined || previous === position ? position : null)
+      indexDevice(index, alias, position)
     }
   })
   deviceAliasIndexes.set(devices, index)

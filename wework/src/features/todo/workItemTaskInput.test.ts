@@ -1,6 +1,8 @@
 // @vitest-environment node
 
 import { describe, expect, it, vi } from 'vitest'
+import { localDeviceSnapshot } from '@/features/workbench/workbenchDataRefreshHelpers'
+import { mergeDeviceLists } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { createIssueRunSession, resolveIssueRunTarget, selectedIssueRun } from './issueRunDraft'
@@ -51,6 +53,43 @@ describe('delegated Issue execution targets', () => {
       ).problem
     ).toBe('stale')
     expect(selectedIssueRun(run, { ...group, team_id: 22 })).toBeUndefined()
+  })
+
+  it('resolves a fixed App registration to the local executor after device discovery', () => {
+    const local: DeviceInfo = {
+      id: 0,
+      device_id: 'local-executor',
+      device_type: 'local',
+      runtime_instance_id: 'shared-runtime',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+    }
+    const app = (id: number) => ({
+      ...local,
+      id,
+      device_type: 'app',
+      device_id: 'registered-app',
+      socket_device_id: `app-record-${id}`,
+      execution_target_id: `target-${id}`,
+    })
+    const visible = mergeDeviceLists([local], [app(83)])
+    const resolve = (devices: DeviceInfo[], id: string, project?: string) =>
+      resolveIssueRunTarget(devices, id, undefined, project, 'other')
+
+    expect(resolve(visible, '83').deviceId).toBe(local.device_id)
+    expect(resolve(visible, '0').problem).toBe('unavailable')
+    expect(resolve(visible, 'registered-app').problem).toBe('unavailable')
+    const conflict = { ...app(83), runtime_instance_id: 'different-runtime' }
+    expect(resolve([...visible, conflict], '83').problem).toBe('unavailable')
+
+    const renewed = mergeDeviceLists(localDeviceSnapshot(visible), [app(84)])
+    expect(resolve(renewed, '83').problem).toBe('unavailable')
+    expect(resolve(renewed, '84').deviceId).toBe(local.device_id)
+    expect(resolve(renewed, '84', 'target-84').deviceId).toBe('target-84')
+    expect(resolve(renewed, '84', 'target-83').problem).toBe('mismatch')
+    const removed = mergeDeviceLists(localDeviceSnapshot(renewed), [])
+    expect(resolve(removed, '84').problem).toBe('unavailable')
   })
 
   it('keeps the selected project device and leaves standalone model options behind', () => {
