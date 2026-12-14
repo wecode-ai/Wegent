@@ -33,7 +33,7 @@ In a Codex conversation, select **Full access** in the permission menu. Choose h
 
 In an Antigravity conversation, open the permission menu on the left side of the composer. With **Full access**, choose **Confirm risky commands manually** or **Run risky commands automatically**. Confirm each time you switch to automatic execution. A saved Codex AI review setting uses manual confirmation in Antigravity.
 
-In a personal conversation with **Full access**, Antigravity can create and edit files in the current workspace under either command setting. Writes outside the workspace may still require confirmation. MCP tools follow their own permissions. The built-in browser also checks its browser control settings.
+In a personal conversation with **Full access**, Antigravity and Codex can use native file tools to read, search, create, and edit local files without confirmation. This includes attachments and files outside the workspace that you have not uploaded. Terminal commands still follow your risky command setting. MCP tools follow their own permissions. The built-in browser also checks its browser control settings.
 
 Wework remembers your last choice and uses it for Full access in new standalone conversations when the execution tool supports it.
 

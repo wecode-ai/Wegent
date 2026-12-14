@@ -1,6 +1,7 @@
 import { subscribeDesktopHostEvents, type DesktopHostEvent } from '@/api/dsh/desktopHost'
 import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { requestWorkspaceClose } from '@/lib/keybindings'
 import { isSettingsRoute, navigateTo } from '@/lib/navigation'
 import { APPLICATION_MENU_WORK_ROUTES, reportApplicationMenuCapabilities } from './applicationMenu'
 import {
@@ -11,6 +12,12 @@ import {
 
 // Retain consumption across bridge remounts, including StrictMode's effect replay.
 let lastWorkspaceMenuSequence = 0
+
+function isCloseAction(action: unknown): boolean {
+  return (
+    action === APPLICATION_MENU_ACTIONS.closeTab || action === APPLICATION_MENU_ACTIONS.closeCurrent
+  )
+}
 
 function isPendingWorkspaceMenuEvent(event: DesktopHostEvent): boolean {
   return (
@@ -50,7 +57,12 @@ export function createWorkspaceMenuService() {
               current.openTab('task')
             } else if (action === APPLICATION_MENU_ACTIONS.newProjectSpaceTab) {
               current.openTab('board')
-            } else if (action === APPLICATION_MENU_ACTIONS.closeTab) {
+            } else if (isCloseAction(action)) {
+              if (
+                action === APPLICATION_MENU_ACTIONS.closeCurrent &&
+                requestWorkspaceClose(current.activeTab, current.tabs.length)
+              )
+                return
               if (!current.activeTab.fixed) current.closeTab(current.activeTabId)
             } else if (
               action === APPLICATION_MENU_ACTIONS.openTasks ||
@@ -72,7 +84,11 @@ export function createWorkspaceMenuService() {
               navigateTo(route)
             }
           },
-          { replay: isPendingWorkspaceMenuEvent }
+          {
+            // A close targets the foreground at key-down, never a later workspace mount.
+            replay: event =>
+              isPendingWorkspaceMenuEvent(event) && !isCloseAction(event.payload.action),
+          }
         )
       const { tabs, pathname } = next
       const capabilities: ApplicationMenuCapabilityState = {
