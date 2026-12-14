@@ -1627,6 +1627,30 @@ describe('TemporaryChatPanel', () => {
     })
   })
 
+  it('uses the Issue draft workspace for plugins before the first send', async () => {
+    const { AiChatModal } = await import('@/features/todo/AiChatModal')
+    const draft = (workspacePath: string) => (
+      <AiChatModal
+        embedded
+        open
+        onClose={() => {}}
+        localProjects={[]}
+        task={{ id: 'issue', title: 'Issue', description: '', status: 'open' }}
+        initialTaskRequest={{ schemaVersion: 2, deviceId: 'device-1', workspacePath, message: '' }}
+      />
+    )
+    const view = render(draft('/one'))
+    await waitFor(() => expect(mocks.catalogBindings.size).toBe(1))
+    for (const workspacePath of ['/one', '/two']) {
+      view.rerender(draft(workspacePath))
+      await mocks.catalogBindings.values().next().value!.listApps!()
+      expect(mocks.readCatalog).toHaveBeenLastCalledWith(
+        expect.objectContaining({ deviceId: 'device-1', scope: 'workspace', workspacePath }),
+        true
+      )
+    }
+  })
+
   it('reads a cloud-bound local task catalog through its resolved IPC device', async () => {
     mocks.devices = [
       {
