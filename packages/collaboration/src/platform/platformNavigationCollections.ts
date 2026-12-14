@@ -136,6 +136,7 @@ export function mergeRootNavigationSnapshots(
       group => group.id
     ),
     resources: {
+      unavailableSource: snapshots[0]?.resources.unavailableSource,
       agents: mergeByKey(
         snapshots.map(snapshot => snapshot.resources.agents),
         agent => agent.id

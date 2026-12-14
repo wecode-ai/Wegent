@@ -92,6 +92,29 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('keeps a failed Agent directory visible when cold navigation completes later', async () => {
+  let deliver!: (projects: CollaborationProject[]) => void
+  const api = apiFor(cloudWorkspace, [])
+  vi.mocked(api.projects.list).mockReturnValueOnce(
+    new Promise(resolve => {
+      deliver = resolve
+    })
+  )
+  api.resources = {
+    list: async () => {
+      throw new Error('Agent directory unavailable')
+    },
+  } as NonNullable<SharedWorkspaceApi['resources']>
+  const home = { ...location, workspaceId: null, projectId: null }
+  await render([api], home)
+  await render([api], { ...home, rootView: 'agents' })
+  await act(async () => deliver([project]))
+
+  expect(currentState().navigationProjects).toEqual([project])
+  expect(currentState().loading).toBe(false)
+  expect(currentState().error).toBe('Failed')
+})
+
 it.each([
   { incomplete: false, projectId: null },
   { incomplete: true, projectId: null },

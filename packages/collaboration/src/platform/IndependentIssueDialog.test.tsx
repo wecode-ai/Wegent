@@ -745,23 +745,22 @@ it('ignores a late project grant after switching to a project without that agent
   const collaborationApi = {
     taskBindings: { list: async () => [] },
     resources: {
-      list: async () => ({
-        agents: [
-          {
-            id: 'catalog',
-            team_id: 52,
-            name: 'Editor',
-            owner_type: 'user',
-            owner_id: '7',
-            status: 'unchecked',
-            location: 'cloud',
-          },
-        ],
-      }),
-    },
-    agents: {
-      list: (id: string) =>
-        id === '41' ? first : Promise.resolve([{ id: '52', team_id: 3, status: 'active' }]),
+      list: ({ projectId }: { projectId?: string }) => {
+        if (projectId === '41') return first
+        return Promise.resolve({
+          agents: [
+            {
+              id: 'catalog',
+              team_id: projectId === '42' ? 3 : 52,
+              name: 'Editor',
+              owner_type: 'user',
+              owner_id: '7',
+              status: 'unchecked',
+              location: 'cloud',
+            },
+          ],
+        })
+      },
     },
   } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
   try {
@@ -792,7 +791,13 @@ it('ignores a late project grant after switching to a project without that agent
     expect(find('independent-issue-save')).toHaveProperty('disabled', true)
     await act(async () => find('independent-issue-project')!.click())
     await act(async () => find('independent-issue-project-option-42')!.click())
-    await act(async () => allowFirstProject([{ id: '29', team_id: 52, status: 'active' }]))
+    await act(async () =>
+      allowFirstProject({
+        agents: [
+          { name: 'Editor', team_id: 52, owner_type: 'user', owner_id: '7', status: 'available' },
+        ],
+      })
+    )
     expect(find('independent-issue-save')).toHaveProperty('disabled', true)
     expect(find('independent-issue-delegation-warning')).not.toBeNull()
     expect(find('independent-issue-title')).toHaveProperty('value', 'Copyedit')

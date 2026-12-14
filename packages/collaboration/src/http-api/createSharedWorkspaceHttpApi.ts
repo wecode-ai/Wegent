@@ -523,9 +523,15 @@ export function createSharedWorkspaceHttpApi(
         cache.invalidate("/v1/cloud-projects/");
       },
       async list(options) {
-        return mapCollaborationPlatformResourcesDto(
-          await get(options?.market ? "/v1/resources?catalog=agents" : "/v1/resources?include_readiness=false"),
-        );
+        const endpoint = options?.market
+          ? "/v1/resources?catalog=agents"
+          : "/v1/resources?include_readiness=false";
+        const data = options?.projectId
+          ? await transport.get<object>(
+              `${endpoint}&project_id=${encoded(options.projectId)}`,
+            )
+          : await get<object>(endpoint);
+        return mapCollaborationPlatformResourcesDto(data);
       },
       async listIssueGroups() {
         const response = await transport.get<{ collaboration_groups: unknown[] }>(

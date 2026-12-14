@@ -18,6 +18,7 @@ import {
 } from './issueParticipants'
 
 const emptyDirectory: IssueParticipant[] = []
+const pageSize = 50
 
 export const IssueParticipantPicker = memo(IssueParticipantDirectory)
 
@@ -57,7 +58,12 @@ function IssueParticipantDirectory({
   const pickerId = useId()
   const testId = (name: string) => (mode === 'assign' ? `delegate-${name}` : name)
   const [tab, setTab] = useState<IssueParticipant['kind']>(initialTab)
-  const [query, setQuery] = useState('')
+  const [query, updateQuery] = useState('')
+  const [limit, setLimit] = useState(pageSize)
+  const setQuery = (value: string) => {
+    updateQuery(value)
+    setLimit(pageSize)
+  }
   const searchQuery = query.trim()
   const directoryQuery = tab === 'human' ? searchQuery : ''
   const [revision, setRevision] = useState(0)
@@ -110,14 +116,22 @@ function IssueParticipantDirectory({
   }, [mode, selected, results])
   const known = useMemo(() => new Set(displayed.map(person => person.key)), [displayed])
   const normalizedQuery = searchQuery.toLocaleLowerCase()
-  const candidates = results.filter(
-    person =>
-      person.key !== `human:${userId}` &&
-      participantLabel(candidateWithIdentity(person), [])
-        .toLocaleLowerCase()
-        .includes(normalizedQuery)
+  const candidates = useMemo(
+    () =>
+      results.filter(
+        person =>
+          person.key !== `human:${userId}` &&
+          (!normalizedQuery ||
+            participantLabel(candidateWithIdentity(person), [])
+              .toLocaleLowerCase()
+              .includes(normalizedQuery))
+      ),
+    [candidateWithIdentity, normalizedQuery, results, userId]
   )
-  const unselected = candidates.filter(person => !known.has(person.key))
+  const unselected = useMemo(
+    () => candidates.filter(person => !known.has(person.key)),
+    [candidates, known]
+  )
   const personRow = (person: IssueParticipant, checked: boolean) => {
     const owner = person.key === `human:${ownerId}`
     const responsible = person.key === assigneeKey
@@ -307,7 +321,22 @@ function IssueParticipantDirectory({
               })}
             </ControlButton>
           )}
-          {!hasError && !busy && <ul>{unselected.map(person => personRow(person, false))}</ul>}
+          {!hasError && !busy && (
+            <>
+              <ul>{unselected.slice(0, limit).map(person => personRow(person, false))}</ul>
+              {unselected.length > limit && (
+                <ControlButton
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid={testId('issue-participants-more')}
+                  onClick={() => setLimit(count => count + pageSize)}
+                >
+                  {t('personalHome.loadMore')}
+                </ControlButton>
+              )}
+            </>
+          )}
         </div>
       </div>
     </section>

@@ -545,6 +545,8 @@ function CollaborationPlatformAppContent({
           cloudAccess={host.cloudAccess}
           kind={rootView}
           agents={state.resources.agents}
+          unavailableSource={state.resources.unavailableSource}
+          onRetry={commands.reload}
           groups={state.collaborationGroups}
           environments={
             rootView === 'devices' ? deviceCatalog.items : state.resources.execution_environments

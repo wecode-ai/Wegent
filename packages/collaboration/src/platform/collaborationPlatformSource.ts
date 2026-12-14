@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationGroup, CollaborationProject, CollaborationWorkspace } from '../types'
 import type { CollaborationPlatformLocation } from './types'
@@ -61,6 +62,9 @@ export function createCollaborationPlatformSource(
   initial: PlatformLocationObservation
 ) {
   const sources = [...inputSources]
+  // Share only outstanding reads across root tabs. Completed navigation stays
+  // under the platform's existing refresh and account-scope policy.
+  const rootReads = createRequestCache()
   let state: CollaborationPlatformState = {
     workspaces: [],
     workspace: null,
@@ -98,7 +102,10 @@ export function createCollaborationPlatformSource(
     const { location, loadFailedMessage } = observation
     const revision = ++loadRevision
     const isCurrent = () => listeners.size > 0 && revision === loadRevision
-    if (force) navigation.status = 'unsettled'
+    if (force) {
+      navigation.status = 'unsettled'
+      rootReads.invalidate()
+    }
     const collectNavigation = async <T>(collection: Promise<T>): Promise<T> => {
       const request = {}
       navigation.pending = request
@@ -249,6 +256,8 @@ export function createCollaborationPlatformSource(
         resources: emptyResources,
       }))
       let successfulNavigationLoads = 0
+      let marketLoading = Boolean(market)
+      let marketError: string | null = null
       let primaryNavigationSettled = false
       let navigationComplete = false
       const publish = () => {
@@ -284,8 +293,8 @@ export function createCollaborationPlatformSource(
           collaborationGroups: snapshot.collaborationGroups,
           executionEnvironments: [],
           resources: snapshot.resources,
-          loading: false,
-          error: null,
+          loading: marketLoading,
+          error: marketError,
         }))
       }
       const updateSnapshot = (index: number, update: Partial<RootNavigationSnapshot>) => {
@@ -309,9 +318,15 @@ export function createCollaborationPlatformSource(
         void api.resources
           .list(rootView === 'agents' ? { market: true } : undefined)
           .then(resources => {
+            marketLoading = false
             updateSnapshot(0, { resources })
           })
-          .catch(() => undefined)
+          .catch(() => {
+            if (!market || !isCurrent()) return
+            marketLoading = false
+            marketError = loadFailedMessage
+            if (successfulNavigationLoads) publish()
+          })
       }
       for (const [index, source] of sources.entries()) {
         if (rootView === 'inbox') {
@@ -323,44 +338,48 @@ export function createCollaborationPlatformSource(
       const navigationCollection = Promise.allSettled(
         sources.flatMap((source, index) => {
           const loads: Promise<void>[] = [
-            source.projects.list().then(projects => {
-              if (!isCurrent()) return
-              successfulNavigationLoads += 1
-              updateSnapshot(index, { projects })
-              if (rootView === 'teams' && source.projects.listCollaborationGroups) {
-                void Promise.all(
-                  projects.map(async project => {
-                    try {
-                      const groups = await source.projects.listCollaborationGroups!(project.id)
-                      return groups.filter(
-                        group => group.owner_type === 'project' && group.owner_id === project.id
-                      )
-                    } catch {
-                      return []
-                    }
-                  })
-                ).then(groups => {
-                  mergeCollaborationGroups(index, groups.flat())
-                })
-              }
-            }),
-          ]
-          if (source.workspaces) {
-            loads.push(
-              source.workspaces.list().then(workspaces => {
+            rootReads
+              .get(`projects:${index}`, () => source.projects.list(), 0)
+              .then(projects => {
                 if (!isCurrent()) return
                 successfulNavigationLoads += 1
-                updateSnapshot(index, { workspaces })
-                if (rootView === 'teams') {
+                updateSnapshot(index, { projects })
+                if (rootView === 'teams' && source.projects.listCollaborationGroups) {
                   void Promise.all(
-                    workspaces.map(workspace =>
-                      source.workspaces!.listCollaborationGroups(workspace.id).catch(() => [])
-                    )
+                    projects.map(async project => {
+                      try {
+                        const groups = await source.projects.listCollaborationGroups!(project.id)
+                        return groups.filter(
+                          group => group.owner_type === 'project' && group.owner_id === project.id
+                        )
+                      } catch {
+                        return []
+                      }
+                    })
                   ).then(groups => {
                     mergeCollaborationGroups(index, groups.flat())
                   })
                 }
-              })
+              }),
+          ]
+          if (source.workspaces) {
+            loads.push(
+              rootReads
+                .get(`workspaces:${index}`, () => source.workspaces!.list(), 0)
+                .then(workspaces => {
+                  if (!isCurrent()) return
+                  successfulNavigationLoads += 1
+                  updateSnapshot(index, { workspaces })
+                  if (rootView === 'teams') {
+                    void Promise.all(
+                      workspaces.map(workspace =>
+                        source.workspaces!.listCollaborationGroups(workspace.id).catch(() => [])
+                      )
+                    ).then(groups => {
+                      mergeCollaborationGroups(index, groups.flat())
+                    })
+                  }
+                })
             )
           }
           return loads
@@ -712,6 +731,7 @@ export function createCollaborationPlatformSource(
           if (listeners.size) return
           loadRevision++
           navigation.pending = null
+          rootReads.invalidate()
           observedKeys = undefined
         })
       }

@@ -377,6 +377,7 @@ class WorkspaceExecutionEnvironmentListResponse(BaseModel):
 
 
 class PersonalAgentResource(BaseModel):
+    example: str | None = None
     capability_description: str | None = None
     category: str | None = None
     has_fixed_device: bool = False

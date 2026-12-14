@@ -129,6 +129,10 @@ def test_market_only_projects_approved_grants_and_routing_modes(
         test_client, test_db, test_token
     )
     team = _native_team(test_db, test_user)
+    team.json = {
+        **team.json,
+        "spec": {**team.json["spec"], "quick_phrases": ["Explain this invoice"]},
+    }
     ref = team.json["spec"]["members"][0]["botRef"]
     bot = (
         test_db.query(Kind)
@@ -149,10 +153,15 @@ def test_market_only_projects_approved_grants_and_routing_modes(
     path = f"/api/v1/workspaces/{workspace['id']}"
     market = "/api/v1/resources?catalog=agents"
 
+    owner = test_client.get(market, headers=_auth(test_token))
+    mine = next(row for row in owner.json()["agents"] if row["team_id"] == team.id)
+    assert mine["example"] == "Explain this invoice"
+
     def visible():
         result = test_client.get(market, headers=_auth(token))
         assert result.status_code == 200, result.text
         assert "99135742" not in result.text
+        assert "Explain this invoice" not in result.text
         return [row for row in result.json()["agents"] if row["team_id"] == team.id]
 
     assert (

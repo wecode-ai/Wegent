@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, cast
+from sqlalchemy import Integer, and_, cast, select
 from sqlalchemy.orm import Session
 
 from app.models.cloud_project import CloudProject
@@ -313,6 +313,67 @@ class CollaborationPermissionService:
             grant.status = "approved"
             grant.role = "Developer"
         db.flush()
+
+    def project_issue_teams(
+        self, db: Session, project_id: str, user_id: int
+    ) -> set[int]:
+        """Resolve the caller's visible Team bindings in one project-scoped read."""
+        access, project = self.check_project(db, user_id, "execute", project_id)
+        if (
+            not access.allowed
+            or not project
+            or project.status != "active"
+            or not project.workspace_id
+        ):
+            return set()
+        parent = db.get(Kind, project.workspace_id)
+        if (
+            not parent
+            or parent.kind != "CollaborationWorkspace"
+            or not parent.is_active
+        ):
+            return set()
+        config = ProjectChatAgent.metadata_json
+        team_id = cast(config["wegent_team_id"].as_string(), Integer)
+        rows = db.execute(
+            select(
+                team_id.label("team_id"),
+                ProjectChatAgent.created_by_user_id,
+                config["visibility"].as_string().label("visibility"),
+                config["authorization_version"].label("version"),
+                ResourceMember.id.label("grant_id"),
+                ResourceMember.status,
+                ResourceMember.role,
+            )
+            .select_from(ProjectChatAgent)
+            .outerjoin(
+                ResourceMember,
+                and_(
+                    ResourceMember.resource_type == "Team",
+                    ResourceMember.resource_id == team_id,
+                    ResourceMember.entity_type == "workspace",
+                    ResourceMember.entity_id == str(project.workspace_id),
+                ),
+            )
+            .where(
+                ProjectChatAgent.cloud_project_id == project.id,
+                ProjectChatAgent.status == "active",
+                loop_datetime_is_unset(ProjectChatAgent.deleted_at),
+                team_id.is_not(None),
+            )
+        )
+        # The personal Issue API accepts only the caller's own Teams. An
+        # explicit grant always takes precedence over pre-versioned bindings.
+        visible, usable = set(), set()
+        for row in rows:
+            if row.visibility != "private" or row.created_by_user_id == user_id:
+                visible.add(row.team_id)
+            if row.grant_id is None:
+                if not row.version and row.created_by_user_id == user_id:
+                    usable.add(row.team_id)
+            elif row.status == "approved" and row.role in RESOURCE_USE_ROLES:
+                usable.add(row.team_id)
+        return visible & usable
 
     def require_project_team(
         self,

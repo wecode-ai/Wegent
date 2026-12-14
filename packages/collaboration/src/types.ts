@@ -344,6 +344,7 @@ export interface CollaborationExecutionEnvironment {
 }
 
 export interface CollaborationOwnedAgent extends CollaborationAgent {
+  example?: string;
   capabilityDescription?: string;
   category?: string;
   hasFixedDevice?: boolean;
@@ -363,6 +364,7 @@ export interface CollaborationOwnedAgent extends CollaborationAgent {
 }
 
 export interface CollaborationPlatformResources {
+  unavailableSource?: "local" | "cloud";
   agents: CollaborationOwnedAgent[];
   execution_environments: CollaborationExecutionEnvironment[];
 }

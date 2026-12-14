@@ -1,4 +1,6 @@
 {
+  "unavailable": { "local": "本地智能体加载失败", "cloud": "云端智能体加载失败" },
+  "retry": "重试",
   "tabs": {
     "all": "发现",
     "shared": "分享给我的",

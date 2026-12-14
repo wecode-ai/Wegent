@@ -5,7 +5,7 @@
 
 from collections import defaultdict
 
-from sqlalchemy import String, cast, select, tuple_
+from sqlalchemy import String, case, cast, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
@@ -13,7 +13,10 @@ from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.models.user import User
 from app.services.cloud_project_visibility import readable_workspace_ids
-from app.services.collaboration_permissions import RESOURCE_USE_ROLES
+from app.services.collaboration_permissions import (
+    RESOURCE_USE_ROLES,
+    collaboration_permission_service,
+)
 from app.services.workspaces.resource_mapping import agent_catalog_name
 from shared.telemetry.decorators import trace_sync
 
@@ -52,7 +55,10 @@ def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool]]:
         ).where(
             Kind.kind == "Bot",
             Kind.is_active.is_(True),
-            tuple_(Kind.user_id, Kind.namespace, Kind.name).in_(keys),
+            Kind.name.in_({name for _, _, name in keys}),
+            tuple_(Kind.name, Kind.namespace, Kind.user_id).in_(
+                (name, namespace, owner) for owner, namespace, name in keys
+            ),
         )
     )
     return {
@@ -80,13 +86,22 @@ def _grants(db: Session, user_id: int) -> dict[int, list[str]]:
 
 
 @trace_sync("workspace.agent_market", tracer_name="backend")
-def list_agent_market(db: Session, user_id: int) -> list[dict[str, object]]:
+def list_agent_market(
+    db: Session, user_id: int, project_id: str | None = None
+) -> list[dict[str, object]]:
     """Read each visible Team once, independent of how many workspaces use it."""
-    grants = _grants(db, user_id)
+    grants = _grants(db, user_id) if project_id is None else {}
     # The owner and grant lookups use different indexes. Keep them separate so
     # discovery never needs to scan every Team to evaluate a cross-column OR.
     visible = select(Kind.id).where(Kind.user_id == user_id, Kind.kind == "Team")
-    if grants:
+    if project_id is not None:
+        allowed = collaboration_permission_service.project_issue_teams(
+            db, project_id, user_id
+        )
+        if not allowed:
+            return []
+        visible = visible.where(Kind.id.in_(allowed))
+    elif grants:
         visible = visible.union_all(select(Kind.id).where(Kind.id.in_(grants)))
     spec = Kind.json["spec"]
     rows = db.execute(
@@ -97,6 +112,9 @@ def list_agent_market(db: Session, user_id: int) -> list[dict[str, object]]:
             User.user_name,
             Kind.json["metadata"]["displayName"].label("display_name"),
             spec["members"].label("members"),
+            case((Kind.user_id == user_id, spec["quick_phrases"][0].as_string())).label(
+                "example"
+            ),
             spec["description"].as_string().label("description"),
             Kind.json["metadata"]["labels"]["collaboration_category"]
             .as_string()
@@ -112,7 +130,11 @@ def list_agent_market(db: Session, user_id: int) -> list[dict[str, object]]:
         .order_by(Kind.name, Kind.id)
     ).all()
     leaders = {row.id: _leader(row.user_id, row.members) for row in rows}
-    routing = _routing(db, {key for key in leaders.values() if key})
+    routing = (
+        _routing(db, {key for key in leaders.values() if key})
+        if project_id is None
+        else {}
+    )
     agents = []
     for row in rows:
         key = leaders[row.id]
@@ -130,6 +152,7 @@ def list_agent_market(db: Session, user_id: int) -> list[dict[str, object]]:
                 "workspace_ids": grants.get(row.id, []),
                 "capability_description": row.description,
                 "category": row.category,
+                "example": row.example if isinstance(row.example, str) else None,
                 "has_fixed_device": device,
                 "has_fixed_model": model,
             }

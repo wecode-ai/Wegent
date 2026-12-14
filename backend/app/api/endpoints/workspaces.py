@@ -93,6 +93,9 @@ def _response(
     "", response_model=PersonalResourcesResponse, response_model_exclude_unset=True
 )
 async def list_personal_resources(
+    project_id: str | None = Query(
+        None, description="Restrict the Agent picker to this project."
+    ),
     catalog: Literal["agents", "groups"] | None = Query(
         None,
         description="Request only the authorized entries for a collaboration picker.",
@@ -117,7 +120,7 @@ async def list_personal_resources(
         )
     if catalog == "agents":
         agents = await run_in_threadpool_with_cleanup(
-            list_agent_market, db, current_user.id
+            list_agent_market, db, current_user.id, project_id
         )
         return PersonalResourcesResponse(agents=agents, execution_environments=[])
     return PersonalResourcesResponse.model_validate(

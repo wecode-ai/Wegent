@@ -470,11 +470,20 @@ export function createWeworkPlatformApi(
         ...cloudApi.resources?.devices,
       },
       async list(options) {
+        if (options?.projectId && cloudApi.resources) return cloudApi.resources.list(options)
         const [local, cloud] = await Promise.allSettled([
           localApi.resources?.list(options) ??
             Promise.resolve({ agents: [], execution_environments: [] }),
           cloudApi.resources?.list(options),
         ])
+        if (options?.market) {
+          if (local.status === 'rejected') {
+            if (cloud.status === 'fulfilled' && cloud.value)
+              return { ...cloud.value, unavailableSource: 'local' }
+            throw local.reason
+          }
+          if (cloud.status === 'rejected') return { ...local.value, unavailableSource: 'cloud' }
+        }
         if (local.status === 'rejected') throw local.reason
         const localResources = local.value
         if (cloud.status === 'rejected' || !cloud.value) return localResources

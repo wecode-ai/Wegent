@@ -58,6 +58,8 @@ export function ResourceCatalogPage({
   cloudAccess,
   kind,
   agents,
+  unavailableSource,
+  onRetry,
   groups,
   environments,
   deviceCatalog,
@@ -88,6 +90,8 @@ export function ResourceCatalogPage({
   kind: ResourceCatalogKind
   cloudAccess: CollaborationPlatformHostAdapter['cloudAccess']
   agents: CollaborationOwnedAgent[]
+  unavailableSource?: ResourceSource
+  onRetry?(): void
   groups: CollaborationGroup[]
   environments: CollaborationExecutionEnvironment[]
   deviceCatalog?: DeviceCatalogState
@@ -336,6 +340,8 @@ export function ResourceCatalogPage({
         <AgentMarket
           key={`${domain}:${currentUserId}`}
           agents={agents}
+          unavailableSource={unavailableSource}
+          onRetry={onRetry}
           workspaces={workspaces}
           messages={messages}
           locale={locale}

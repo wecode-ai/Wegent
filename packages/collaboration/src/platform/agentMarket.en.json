@@ -1,4 +1,9 @@
 {
+  "unavailable": {
+    "local": "Local agents could not be loaded",
+    "cloud": "Cloud agents could not be loaded"
+  },
+  "retry": "Retry",
   "tabs": {
     "all": "Discover",
     "shared": "Shared with me",

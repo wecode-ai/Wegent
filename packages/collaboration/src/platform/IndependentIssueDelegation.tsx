@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Bot,
   ChevronDown,
@@ -318,6 +318,8 @@ export function IndependentIssueDelegation({
     loadedResources,
   }
   const [more, setMore] = useState(false)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const example = !draft.title.trim() && !invalid && !checking ? assignee?.example : undefined
   const statuses = project?.board_config?.statuses
   const statusById = useMemo(
     () => new Map(statuses?.map(status => [status.id, status])),
@@ -382,6 +384,7 @@ export function IndependentIssueDelegation({
           </header>
           {draftAction}
           <Textarea
+            ref={input}
             data-testid="independent-issue-title"
             aria-label={messages.work}
             placeholder={messages.prompt}
@@ -411,6 +414,20 @@ export function IndependentIssueDelegation({
           )}
           <CollapsibleRoot open={more} onOpenChange={setMore}>
             <div className="my-2 flex min-w-0 flex-wrap items-center gap-2">
+              {example && example.length <= 255 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="independent-issue-use-example"
+                  onClick={() => {
+                    model.setField('title', example)
+                    input.current?.focus()
+                  }}
+                >
+                  {messages.useExample}
+                </Button>
+              )}
               {!personal && !checking && !invalid && (
                 <DelegationPicker context={context} label={messages.addPeople}>
                   <Plus aria-hidden="true" />

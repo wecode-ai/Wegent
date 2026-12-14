@@ -42,6 +42,8 @@ interface AgentMarketProps extends MarketActions {
   messages: PlatformMessages
   locale: string
   currentUserId?: number
+  unavailableSource?: 'local' | 'cloud'
+  onRetry?(): void
   onCreate?(): void
 }
 
@@ -202,6 +204,8 @@ export function AgentMarket({
   messages,
   locale,
   onCreate,
+  unavailableSource,
+  onRetry,
   ...actions
 }: AgentMarketProps) {
   const language = locale === 'zh-CN' ? 'zh-CN' : 'en'
@@ -392,19 +396,35 @@ export function AgentMarket({
             )}
             <MarketSearch filter={filter} scope={scope} update={update} copy={copy} />
           </div>
+          {unavailableSource && (
+            <div role="alert" className="flex items-center gap-2 py-3 text-sm text-text-secondary">
+              {copy.unavailable[unavailableSource]}
+              <Button
+                variant="ghost"
+                type="button"
+                size="sm"
+                data-testid="collaboration-agents-retry"
+                onClick={onRetry}
+              >
+                {copy.retry}
+              </Button>
+            </div>
+          )}
           {filter.query.trim() && !search.data ? (
             <p className={styles.matches} role="status">
               {messages.loading}
             </p>
           ) : !items.length ? (
-            <EmptyMarket
-              scope={scope}
-              copy={copy}
-              filter={filter}
-              total={total}
-              update={update}
-              select={select}
-            />
+            !unavailableSource && (
+              <EmptyMarket
+                scope={scope}
+                copy={copy}
+                filter={filter}
+                total={total}
+                update={update}
+                select={select}
+              />
+            )
           ) : !discover || active ? (
             <>
               {active && (

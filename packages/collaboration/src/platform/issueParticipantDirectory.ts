@@ -9,6 +9,7 @@ import { marketPermissions } from './agentMarketModel'
 
 export interface IssueResourceCandidate extends IssueParticipant {
   group?: CollaborationGroup
+  example?: string
 }
 
 export function identifyParticipants(people: IssueParticipant[]) {
@@ -33,31 +34,18 @@ export async function listIssueResources(
   groupWorkspaceId?: string
 ) {
   const candidates = new Map<string, IssueResourceCandidate>()
-  const add = (id: number, name: string, group?: CollaborationGroup) => {
+  const add = (id: number, name: string, group?: CollaborationGroup, example?: string) => {
     if (!Number.isSafeInteger(id) || id <= 0) return
     const key = participantKey({ kind, id })
-    candidates.set(key, { kind, id, key, name, group })
+    candidates.set(key, { kind, id, key, name, group, example })
   }
   if (kind === 'agent') {
-    const [resources, projectAgents] = await Promise.all([
-      api?.resources?.list({ market: true }),
-      project ? api?.agents.list(project.id) : undefined,
-    ])
-    const permitted = project
-      ? new Set(
-          projectAgents
-            ?.filter(row => !row.status || row.status === 'active' || row.status === 'available')
-            .map(row => row.team_id)
-        )
-      : undefined
+    const resources = await api?.resources?.list({ market: true, projectId: project?.id })
+    if (resources?.unavailableSource === 'cloud') throw new Error('Agent directory unavailable')
     for (const agent of resources?.agents ?? []) {
       const teamId = agent.team_id
-      if (
-        teamId !== undefined &&
-        marketPermissions(agent, userId).delegate &&
-        (!permitted || permitted.has(teamId))
-      )
-        add(teamId, agent.name)
+      if (teamId !== undefined && marketPermissions(agent, userId).delegate)
+        add(teamId, agent.name, undefined, agent.example?.trim())
     }
   } else if (api?.workspaces) {
     const workspaces = api.workspaces

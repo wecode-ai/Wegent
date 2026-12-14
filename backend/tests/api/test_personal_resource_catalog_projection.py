@@ -94,6 +94,9 @@ def test_market_work_is_independent_of_unrelated_resources(
             for i in range(start, start + count)
             for kind in ("CollaborationWorkspace", "Team", "Bot")
         )
+        test_db.add_all(
+            _kind(owner, "Bot", f"unbound-{i}", {}) for i in range(start, start + count)
+        )
         test_db.flush()
         steps = 0
 
@@ -245,6 +248,26 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
         ]
         == team.id
     )
+    picker = f"/api/v1/resources?catalog=agents&project_id={project['id']}"
+
+    def candidates():
+        response = test_client.get(picker, headers=_auth(test_token))
+        assert response.status_code == 200, response.text
+        return [row["team_id"] for row in response.json()["agents"]]
+
+    assert candidates() == [team.id]
+    removed = test_client.delete(
+        f"/api/v1/workspaces/{workspace['id']}/agents/{team.id}",
+        headers=_auth(test_token),
+    )
+    assert removed.status_code == 204, removed.text
+    assert candidates() == []
+    restored = test_client.post(
+        f"/api/v1/workspaces/{workspace['id']}/agents",
+        headers=_auth(test_token),
+        json={"team_id": team.id},
+    )
+    assert restored.status_code == 201, restored.text
     team.json = {**team.json, "spec": {}}
     test_db.commit()
     catalog = test_client.get(
