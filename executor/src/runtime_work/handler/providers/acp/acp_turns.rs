@@ -369,11 +369,11 @@ impl RuntimeWorkRpcHandler {
             && crate::agents::codex_has_full_access(request);
         let tools = if personal_full_access {
             match acp_tools::bind(request, &mut launch).await {
-                Ok(tools) => tools,
+                Ok(tools) => Some(tools),
                 Err(message) => return ExecutionOutcome::Failed { message },
             }
         } else {
-            Default::default()
+            None
         };
         trace_stage("open_session");
         let initialize = async {
@@ -409,7 +409,7 @@ impl RuntimeWorkRpcHandler {
         }
         let can_park = !scoped_capabilities && !session.can_resume();
         let contexts = if can_park {
-            tools.reserve_contexts()
+            tools.as_ref().and_then(|tools| tools.reserve_contexts())
         } else {
             None
         };
@@ -565,7 +565,9 @@ impl RuntimeWorkRpcHandler {
                         let approval_id = format!("acp-{execution_id}-{request_id}");
                         let handler = self.clone();
                         let task_id = id.to_owned();
-                        let automatic = tools.approves(&tool_call);
+                        let automatic = tools
+                            .as_ref()
+                            .is_some_and(|tools| tools.approves(&tool_call));
                         approvals.spawn(async move {
                             let allow_once =
                                 options.iter().any(|option| option.kind == "allow_once");
