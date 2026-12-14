@@ -33,6 +33,16 @@ use super::project_chat_events::{AgentFailureRequest, AgentStartRequest};
 mod authorship;
 pub(crate) use authorship::{message_view_with_actor, shared_message_payload};
 
+/// Avoid writing arbitrary request text or multiline identifiers to the log.
+pub(super) fn diagnostic_id(value: &str) -> Option<&str> {
+    (!value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')))
+    .then_some(value)
+}
+
 /// `subscribe`'s message query (`after_sequence` order, limit, task filter).
 pub(crate) async fn load_messages(
     mysql: &impl brz_mysql::Mysql,
@@ -58,7 +68,19 @@ pub(crate) async fn load_messages(
             tracing::error!(%error, project_id, "project chat message read failed");
             ack_error("INVALID_MESSAGE", "database query failed")
         })?;
-    authorship::message_views(mysql, viewer_user_id, &rows).await
+    let views = authorship::message_views(mysql, viewer_user_id, &rows).await?;
+    if let Some(id) = message_id {
+        let view = views.first();
+        tracing::info!(
+            message_id = diagnostic_id(id),
+            matched = view.is_some(),
+            completed = view.is_some_and(|row| row["status"] == "completed"),
+            public_reply =
+                view.is_some_and(|row| row["metadata"]["public_execution_reply"].is_string()),
+            "Project chat exact source read"
+        );
+    }
+    Ok(views)
 }
 
 pub(crate) enum HistoryPage {
