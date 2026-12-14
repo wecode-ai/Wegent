@@ -60,8 +60,7 @@ test('resets access drafts and ignores late old-owner saves', async () => {
   const { rerender } = render(<SiteAccessDialog api={old.api} site={site} onClose={vi.fn()} />)
   await screen.findByTestId('site-access-audience-custom')
   fireEvent.click(screen.getByTestId('site-access-audience-custom'))
-  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
-  fireEvent.change(await screen.findByTestId('site-access-search'), {
+  fireEvent.change(screen.getByTestId('site-access-search'), {
     target: { value: 'new-member' },
   })
   fireEvent.click(await screen.findByTestId('site-access-member-select-new-member'))
@@ -112,8 +111,7 @@ test('keeps site members selectable during a slow or failed department lookup an
     .mockResolvedValueOnce([{ id: 7, name: 'new-member/team' }])
   render(<SiteAccessDialog api={f.api} site={site} onClose={vi.fn()} />)
   fireEvent.click(await screen.findByTestId('site-access-audience-custom'))
-  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
-  fireEvent.change(await screen.findByTestId('site-access-search'), {
+  fireEvent.change(screen.getByTestId('site-access-search'), {
     target: { value: 'new-member' },
   })
   expect(await screen.findByTestId('site-access-member-select-new-member')).toBeVisible()
@@ -140,16 +138,15 @@ test('keeps a selected department and member across scope switches and saves the
   expect(screen.getByTestId('site-access-empty')).toBeVisible()
   expect(screen.getByTestId('site-access-save')).toBeDisabled()
 
-  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
-  fireEvent.change(await screen.findByTestId('site-access-search'), { target: { value: 'team' } })
+  fireEvent.change(screen.getByTestId('site-access-search'), { target: { value: 'team' } })
   expect(await screen.findByTestId('site-access-search-department-8')).toHaveTextContent(
     'design/team'
   )
   const engineering = screen.getByTestId('site-access-search-department-7')
   expect(engineering).toHaveTextContent('engineering/team')
   fireEvent.click(engineering)
-  fireEvent.click(screen.getByTestId('site-access-search-trigger'))
-  fireEvent.change(await screen.findByTestId('site-access-search'), {
+  expect(screen.getByTestId('site-access-search')).toHaveValue('')
+  fireEvent.change(screen.getByTestId('site-access-search'), {
     target: { value: 'new-member' },
   })
   fireEvent.click(await screen.findByTestId('site-access-member-select-new-member'))

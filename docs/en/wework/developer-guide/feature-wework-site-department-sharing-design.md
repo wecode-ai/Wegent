@@ -4,7 +4,7 @@ sidebar_position: 26
 
 # Department sharing for site access
 
-The access dialog keeps its four scopes. In **Applications → Sites → Site row … → Access permissions**, select the fourth option and open the search field to select members. When the directory is available, you can also select departments. Check the path and ID to distinguish departments with the same name. Remove a selection using its tag and save to revoke that grant. Select at least one target to save, or switch to Project members only. Department grants include all subdepartments and future members.
+The access dialog keeps its four scopes. In **Applications → Sites → Site row … → Access permissions**, select the fourth option. Type in the search field that appears below it and choose a member. When the directory is available, you can also select departments. Check the path and ID to distinguish departments with the same name. Remove a selection using its tag and save to revoke that grant. Select at least one target to save, or switch to Project members only. Department grants include all subdepartments and future members.
 
 Department grants store Wegent namespace IDs. The gateway checks active approved membership across the entire department subtree. Members who join later receive access automatically. Individually selected usernames retain their own grant. Individual and department grants apply independently. Removing one grant leaves any other applicable grant in effect. Department grants authorize site visits. The site owner and collaborators retain their management permissions.
 

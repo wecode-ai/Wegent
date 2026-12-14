@@ -398,9 +398,6 @@ async function verifySitesAccessConfiguration(control) {
     'An empty restricted scope must require a selection or a scope change'
   )
   for (const username of ['e2e-viewer-b', 'e2e-viewer-a']) {
-    await control.command('clickWhenEnabled', '[data-testid="site-access-search-trigger"]', {
-      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    })
     await control.command('waitFor', '[data-testid="site-access-search"]', {
       visible: true,
       timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
