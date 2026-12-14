@@ -21,6 +21,7 @@ import { useDesktopPaneConnectionEvents } from './useDesktopPaneConnectionEvents
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import { useDesktopPaneProjectGuide } from './useDesktopPaneProjectGuide'
 import { useDesktopPanePanelActions } from './useDesktopPanePanelActions'
+import { useTerminalMessages } from './backgroundTerminals'
 import { useDesktopPaneLayout } from './useDesktopPaneLayout'
 import { useDesktopPaneContext } from './useDesktopPaneContext'
 import type { DesktopWorkbenchPaneProps } from './desktopWorkbenchMainHelpers'
@@ -576,6 +577,10 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
   }, [panelSession.resources.activeBottomPanelContextRef])
 
   const paneMessages = paneContext.paneSession.messages
+  const terminalMessages = useTerminalMessages(
+    paneContext.paneSession,
+    paneLayout.effectiveRightPanelTabs
+  )
   const answeredRequestUserInputIds = paneContext.paneSession.answeredRequestUserInputIds
   const pendingRequestUserInputCandidate = useMemo(
     () => pendingRequestUserInputPayload(paneMessages, answeredRequestUserInputIds),
@@ -941,7 +946,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     bottomPanelOpen: workspaceTargets.bottomPanelOpen,
     bottomPanelWorkspaceKey: workspaceTargets.bottomPanelWorkspaceKey,
     rememberActiveBottomPanelContext,
-    paneMessages,
+    paneMessages: terminalMessages,
     updateBrowserState: browserActions.updateBrowserState,
     syncActiveEmbeddedBrowserLabel: browserActions.syncActiveEmbeddedBrowserLabel,
     openBrowserTab: browserActions.openBrowserTab,

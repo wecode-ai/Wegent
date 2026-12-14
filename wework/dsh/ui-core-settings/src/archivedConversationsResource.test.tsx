@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
+import { createCloudArchiveCache } from '@/api/hybrid/cloudArchiveCache'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { LocalHarnessSessionDescriptor } from '@/lib/local-terminal'
 import { createArchivedConversationsResource } from './archivedConversationsResource'
@@ -61,6 +62,57 @@ test('publishes runtime archives without waiting for the independent harness sou
   expect(result.current.loading).toBe(false)
 })
 
+test('coalesces archive notifications and retains the independent harness rows', async () => {
+  harness.mockResolvedValue([session])
+  const { resource, result, list, unmount } = setup()
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  const pending = deferred<{ items: (typeof archivedItem)[] }>()
+  const last = archivedItemAt(2)
+  list.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ items: [last] })
+  await act(async () => {
+    const refresh = resource.refreshRuntime()
+    await Promise.resolve()
+    for (let index = 0; index < 20; index++) void resource.refreshRuntime()
+    expect(list).toHaveBeenCalledTimes(2)
+    pending.resolve({ items: [] })
+    await refresh
+  })
+  expect(result.current.items.map(item => item.taskId)).toEqual([last.taskId, session.session_id])
+  expect(list).toHaveBeenCalledTimes(3)
+  expect(harness).toHaveBeenCalledOnce()
+  unmount()
+  await resource.refreshRuntime()
+  expect(list).toHaveBeenCalledTimes(3)
+})
+
+test('coalesces cloud invalidations and discards an in-flight list after deletion', async () => {
+  const notify = vi.fn()
+  const cache = createCloudArchiveCache(notify)
+  const local = { items: [archivedItem], total: 1, projectGroups: [] }
+  const pending = deferred<typeof local>()
+  const load = vi
+    .fn()
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({
+      ...local,
+      items: [archivedItemAt(3, { source: 'cloud' })],
+    })
+  const read = () => cache.read('all', local, load)
+  await read()
+  for (let i = 0; i < 20; i++) {
+    cache.invalidate()
+    expect((await read()).cloudStatus).toBe('loading')
+  }
+  expect(load).toHaveBeenCalledOnce()
+  cache.clear()
+  pending.resolve({ ...local, items: [archivedItemAt(2, { source: 'cloud' })] })
+  await waitFor(() => expect(notify).toHaveBeenCalledOnce())
+  expect((await read()).items).toEqual([archivedItem])
+  await waitFor(() => expect(notify).toHaveBeenCalledTimes(2))
+  expect((await read()).items.map(item => item.id)).toEqual([archivedItem.id, 'conversation-3'])
+  expect(load).toHaveBeenCalledTimes(2)
+})
+
 test('retains valid runtime rows when the harness read fails and recovers on retry', async () => {
   harness.mockRejectedValueOnce(new Error('Harness inventory failed'))
   const { result, resource, list } = setup()
@@ -80,6 +132,35 @@ test('keeps cached data on an all-source refresh failure rather than publishing 
   await act(async () => resource.reload())
   expect(result.current.items).toEqual([archivedItem])
   expect(result.current.failure).not.toBeNull()
+})
+
+test('a single retry refreshes cloud and harness after both reads fail', async () => {
+  const { list, resource, result } = setup()
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  const delayed = Promise.withResolvers<LocalHarnessSessionDescriptor[]>()
+  harness.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce([session])
+  const cloud = archivedItemAt(2, { source: 'cloud' })
+  list.mockImplementation(async (_, options) =>
+    options?.forceRefresh
+      ? { items: [archivedItem, cloud] }
+      : { items: [archivedItem], cloudStatus: 'failed' }
+  )
+  await act(async () => {
+    const loading = resource.reload()
+    await Promise.resolve()
+    delayed.reject(new Error('Harness unavailable'))
+    await loading
+  })
+  expect(result.current.failure?.cause).toBeInstanceOf(Error)
+  expect(result.current.cloudStatus).toBe('failed')
+  await act(async () => resource.reload())
+  expect(result.current.items.map(item => item.taskId)).toEqual([
+    archivedItem.taskId,
+    cloud.taskId,
+    session.session_id,
+  ])
+  expect(result.current.failure).toBeNull()
+  expect(result.current.cloudStatus).toBeUndefined()
 })
 
 test('ignores a superseded load before it can change source caches', async () => {
@@ -126,7 +207,7 @@ test('does not let an older verification snapshot overwrite a newer list refresh
   await waitFor(() => expect(result.current.loading).toBe(false))
   const old = deferred<{ items: (typeof archivedItem)[] }>()
   list.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ items: [archivedItemAt(2)] })
-  const verified = resource.fetchAll()
+  const verified = resource.fetchForDeletion(new Set(['local']))
   await act(async () => resource.reload())
   await act(async () => {
     old.resolve({ items: [archivedItem] })
@@ -134,6 +215,27 @@ test('does not let an older verification snapshot overwrite a newer list refresh
     resource.applyVerifiedItems(snapshot.items, snapshot)
   })
   expect(result.current.items).toEqual([archivedItemAt(2)])
+})
+
+test('local delete verification does not cancel a pending cloud refresh', async () => {
+  const { resource, result, list } = setup()
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  list.mockResolvedValueOnce({ items: [archivedItem], cloudStatus: 'loading' })
+  await act(async () => resource.refreshRuntime())
+  const merged = deferred<{ items: (typeof archivedItem)[] }>()
+  const remote = archivedItemAt(2, { source: 'cloud' })
+  list.mockReturnValueOnce(merged.promise).mockResolvedValueOnce({ items: [] })
+  await act(async () => {
+    const refresh = resource.refreshRuntime()
+    await Promise.resolve()
+    notifyArchivedBulkDeleteDeleted(new Set([itemAddressKey(archivedItem)]))
+    const local = await resource.fetchForDeletion(new Set(['local']))
+    resource.applyVerifiedItems(local.items, local)
+    merged.resolve({ items: [archivedItem, remote] })
+    await refresh
+  })
+  expect(result.current.items).toEqual([remote])
+  expect(result.current.cloudStatus).toBeUndefined()
 })
 
 test('detaches cleanup subscriptions when the last reader closes', async () => {

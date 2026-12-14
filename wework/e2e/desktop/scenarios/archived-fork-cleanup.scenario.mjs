@@ -71,6 +71,15 @@ export function createDesktopScenario({
   cloudProject,
 }) {
   return {
+    // Only the cloud checkpoint has an archive backend. The local model server cannot serve it.
+    appEnvironment: cloudProject
+      ? undefined
+      : {
+          WEWORK_E2E_CLOUD_BACKEND_URL: '',
+          VITE_WEWORK_E2E_CLOUD_BACKEND_URL: '',
+          WEWORK_E2E_CLOUD_TOKEN: '',
+          VITE_WEWORK_E2E_CLOUD_TOKEN: '',
+        },
     async handleHttp(request, response, url) {
       if (request.method !== 'POST' || !['/responses', '/v1/responses'].includes(url.pathname))
         return false
