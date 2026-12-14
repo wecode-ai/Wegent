@@ -160,7 +160,10 @@ impl RuntimeWorkRpcHandler {
         log_runtime_archive_link("runtime task archive stored link", &link, true);
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
         // Use the same worktree root as the archive list without reading other tasks.
-        let (key, name) = crate::runtime_work::response::archived_conversation_project(&link);
+        let (key, name) = crate::runtime_work::response::archived_conversation_project(
+            &link,
+            self.worktrees.archive_root_resolver(),
+        );
         let mut receipt = task_action_success(&link);
         receipt["projectKey"] = json!(key);
         receipt["projectName"] = json!(name);

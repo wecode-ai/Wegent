@@ -30,6 +30,7 @@ use super::{
 
 mod cleanup;
 mod diagnostics;
+mod paths;
 mod snapshot_retention;
 use diagnostics::measure_stage;
 
@@ -300,6 +301,7 @@ impl WorktreeState {
 #[derive(Clone)]
 pub(crate) struct WorktreeManager {
     state_path: PathBuf,
+    path_index: Arc<Mutex<Option<paths::PathIndex>>>,
     device_id: String,
     persistent_storage_verified: bool,
     mutation_lock: Arc<Mutex<()>>,
@@ -317,40 +319,6 @@ impl WorktreeManager {
             git_common_dir: PathBuf::from(record.git_common_dir?),
             reference: record.snapshot_ref?,
         })
-    }
-
-    pub(super) fn source_path_resolver(&self) -> impl Fn(&str) -> Option<String> {
-        self.path_resolver(|record| record.source_path.as_deref())
-    }
-
-    pub(super) fn archive_root_resolver(&self) -> impl Fn(&str) -> Option<String> {
-        self.path_resolver(|record| {
-            // The source may itself be a linked worktree. Match workspace_group_path
-            // even after cleanup removes the checkout's .git file.
-            record
-                .git_common_dir
-                .as_deref()
-                .map(Path::new)
-                .filter(|path| path.ends_with(".git"))
-                .and_then(Path::parent)
-                .and_then(Path::to_str)
-                .or(record.source_path.as_deref())
-        })
-    }
-
-    fn path_resolver(
-        &self,
-        select: fn(&ManagedWorktree) -> Option<&str>,
-    ) -> impl Fn(&str) -> Option<String> {
-        let state = self.load();
-        move |workspace_path| {
-            let normalized_path = normalized_path_key(Path::new(workspace_path));
-            state
-                .records
-                .get(&normalized_path)
-                .and_then(select)
-                .map(str::to_owned)
-        }
     }
 
     pub fn from_env(device_id: &str) -> Self {
@@ -380,6 +348,7 @@ impl WorktreeManager {
     ) -> Self {
         Self {
             state_path,
+            path_index: Arc::default(),
             device_id: normalize_device_id(device_id),
             persistent_storage_verified,
             mutation_lock: Arc::new(Mutex::new(())),
@@ -1846,10 +1815,15 @@ impl WorktreeManager {
         }
     }
 
-    fn load(&self) -> WorktreeState {
-        let mut state = fs::read_to_string(&self.state_path)
+    fn read_state(&self) -> Option<WorktreeState> {
+        fs::read_to_string(&self.state_path)
             .ok()
             .and_then(|content| serde_json::from_str::<WorktreeState>(&content).ok())
+    }
+
+    fn load(&self) -> WorktreeState {
+        let mut state = self
+            .read_state()
             .unwrap_or_else(|| initial_worktree_state(&self.state_path));
         state.version = STATE_VERSION;
         state.settings.resolved_worktree_root =
@@ -1864,7 +1838,9 @@ impl WorktreeManager {
 
     fn save(&self, state: &WorktreeState) -> Result<(), String> {
         let payload = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
-        atomic_write_file(&self.state_path, &payload).map_err(|error| error.to_string())
+        atomic_write_file(&self.state_path, &payload).map_err(|error| error.to_string())?;
+        *self.path_index.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(())
     }
 }
 
@@ -4519,6 +4495,36 @@ mod tests {
             manager.archive_root_resolver()(&worktree_path.display().to_string()),
             Some(main_repo.display().to_string())
         );
+        let snapshot = manager.path_records();
+        assert!(Arc::ptr_eq(&snapshot, &manager.clone().path_records()));
+        // With an external Git directory the active checkout is its own group.
+        #[cfg(unix)]
+        let modified = fs::metadata(&manager.state_path)
+            .unwrap()
+            .modified()
+            .unwrap();
+        let mut updated = manager.read_state().unwrap();
+        updated
+            .records
+            .get_mut(&normalized_path_key(&worktree_path))
+            .unwrap()
+            .git_common_dir = Some(main_repo.join("data").display().to_string());
+        WorktreeManager::new(manager.state_path.clone())
+            .save(&updated)
+            .unwrap();
+        // Simulate an atomic replacement with the same size and timestamp.
+        #[cfg(unix)]
+        fs::File::open(&manager.state_path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(
+            manager.archive_root_resolver()(&format!("{}/", worktree_path.display())),
+            Some(worktree_path.display().to_string())
+        );
+        updated.records.clear();
+        manager.save(&updated).unwrap();
+        assert!(manager.path_records().is_empty());
         let _ = fs::remove_dir_all(root);
     }
 

@@ -984,16 +984,10 @@ pub(crate) fn archived_conversations_response(
 ) -> Value {
     links.sort_by_key(|link| Reverse(link.updated_at));
     let mut items = Vec::with_capacity(links.len());
-    let mut archive_root = None;
+    let archive_root = worktrees.archive_root_resolver();
     let mut groups = std::collections::HashMap::<String, (String, u64)>::new();
-    for link in &mut links {
-        // A cleaned managed worktree no longer has a .git file. Read the existing
-        // worktree index at most once, and only for a list with missing paths.
-        if link.group_workspace_path.is_none() && !Path::new(&link.workspace_path).is_dir() {
-            let resolve = archive_root.get_or_insert_with(|| worktrees.archive_root_resolver());
-            link.group_workspace_path = resolve(&link.workspace_path);
-        }
-        let (key, name) = archived_conversation_project(link);
+    for link in &links {
+        let (key, name) = archived_conversation_project(link, &archive_root);
         items.push(archived_conversation_item(link, device_id, &key, &name));
         groups.entry(key).or_insert((name, 0)).1 += 1;
     }
@@ -1228,10 +1222,14 @@ fn archived_conversation_item(
     })
 }
 
-pub(super) fn archived_conversation_project(link: &RuntimeTaskLink) -> (String, String) {
+pub(super) fn archived_conversation_project(
+    link: &RuntimeTaskLink,
+    archive_root: impl FnOnce(&str) -> Option<String>,
+) -> (String, String) {
     let key = link
         .group_workspace_path
         .clone()
+        .or_else(|| archive_root(&link.workspace_path))
         .unwrap_or_else(|| workspace_group_path(&link.workspace_path));
     let name = workspace_label(&key);
     (key, name)
