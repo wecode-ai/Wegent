@@ -334,25 +334,18 @@ async fn dispatch_index(state: &KnowledgeJobState, value: &Value) -> Result<()> 
             .submit(super::index::NAME, value, None, None)
             .await?;
     } else {
-        let redis = state
-            .redis
-            .as_ref()
-            .context("Knowledge broker is unavailable")?;
         let id = wegent_job_runtime::client::random_id()?;
         state
             .celery
-            .dispatch(
-                redis,
-                &crate::celery_broker::CeleryTask {
-                    task_name: super::index::NAME,
-                    queue: "wegent_online",
-                    task_id: &id,
-                    kwargs: value
-                        .as_object()
-                        .context("Index dispatch payload must be an object")?,
-                    expires_at: None,
-                },
-            )
+            .dispatch(&crate::celery_broker::CeleryTask {
+                task_name: super::index::NAME,
+                queue: "wegent_online",
+                task_id: &id,
+                kwargs: value
+                    .as_object()
+                    .context("Index dispatch payload must be an object")?,
+                expires_at: None,
+            })
             .await?;
     }
     Ok(())
@@ -391,27 +384,20 @@ async fn dispatch_conversion(
     let payload = json!({"document_id":identity.id,"attachment_id":attachment,"file_extension":format!(".{extension}"),"original_filename":context.original_filename(),"knowledge_base_name":kb_name,"index_generation":generation,
         "content_download_path":format!("/api/internal/attachments/{attachment}/download"),"callback_status_path":"/api/internal/conversion/callback/status","callback_completed_path":"/api/internal/conversion/callback/completed","index_dispatch_payload":index});
     state.mysql.with_transaction(async |tx|{tx.execute("UPDATE knowledge_documents SET index_status='pending_conversion',updated_at=NOW() WHERE id=? AND index_generation=? AND index_status='queued'",(identity.id,generation)).await?;Ok(())}).await?;
-    let redis = state
-        .redis
-        .as_ref()
-        .context("Knowledge conversion broker is unavailable")?;
     let id = wegent_job_runtime::client::random_id()?;
     let queue = crate::config::env_or_dotenv("KNOWLEDGE_CONVERSION_QUEUE")
         .unwrap_or_else(|| "knowledge_conversion".into());
     state
         .celery
-        .dispatch(
-            redis,
-            &crate::celery_broker::CeleryTask {
-                task_name: "knowledge_doc_converter.convert_document",
-                queue: &queue,
-                task_id: &id,
-                kwargs: payload
-                    .as_object()
-                    .context("Conversion payload must be an object")?,
-                expires_at: None,
-            },
-        )
+        .dispatch(&crate::celery_broker::CeleryTask {
+            task_name: "knowledge_doc_converter.convert_document",
+            queue: &queue,
+            task_id: &id,
+            kwargs: payload
+                .as_object()
+                .context("Conversion payload must be an object")?,
+            expires_at: None,
+        })
         .await?;
     Ok(())
 }

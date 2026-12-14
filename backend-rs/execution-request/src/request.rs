@@ -719,6 +719,7 @@ async fn build_request_with_runtime(
     let resolved_api_key = state
         .llm_proxy_credentials
         .provider_api_key(CredentialRequest {
+            http: None,
             api_key: &api_key,
             api_key_template: model_config
                 .get("_api_key_template")

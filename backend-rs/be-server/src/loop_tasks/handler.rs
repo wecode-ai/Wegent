@@ -82,7 +82,7 @@ pub(crate) struct BindingResponse {
     unlinked_at: Option<String>,
 }
 
-fn binding_response(binding: &BindingRow) -> BindingResponse {
+pub(crate) fn binding_response(binding: &BindingRow) -> BindingResponse {
     BindingResponse {
         stand_in_pending: binding.stand_in_pending(),
         stand_in_conversation_id: binding.stand_in_conversation_id(),

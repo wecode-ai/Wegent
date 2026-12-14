@@ -7,9 +7,11 @@ license.workspace = true
 description = "Request-scoped SQL handles and task routing contracts"
 
 [dependencies]
+bytes.workspace = true
 async-trait = { workspace = true }
 brz-mysql = { workspace = true, features = ["metrics", "slow-log"] }
 chrono = { workspace = true, features = ["clock", "serde"] }
+tokio = { workspace = true, features = ["rt", "sync"] }
 tracing = { workspace = true }
 wegent-backend-config = { workspace = true }
 

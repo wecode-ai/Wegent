@@ -3,6 +3,7 @@
 //! Extracted from [`super`] to keep the module within the file-size bound.
 
 use super::*;
+use crate::cloud_projects::AccessSession;
 use serde_json::json;
 
 /// Whitespace-insensitive SQL comparison: Replay matches the statement
@@ -39,6 +40,7 @@ async fn require_cloud_project_role_runs_the_source_access_query() {
             .count(),
         2
     );
+    assert_eq!(sql.matches("AS BINARY) AS project_id").count(), 3);
     assert!(!sql.contains("loop_items.created_by_user_id = 3060"));
     assert!(sql.contains("kinds.kind = 'CollaborationWorkspace' AND kinds.is_active IS true"));
     assert!(sql.contains(
@@ -50,7 +52,7 @@ async fn require_cloud_project_role_runs_the_source_access_query() {
     assert!(sql.contains("EXISTS (SELECT users.id"));
     assert!(
         sql.contains(
-            "WHERE loop_items.id = '1712605396200092385' AND loop_items.status = 'active' AND kinds.kind = 'CollaborationWorkspace'"
+            "WHERE loop_items.status = 'active' AND kinds.kind = 'CollaborationWorkspace'"
         )
     );
     assert!(sql.ends_with("LIMIT 1"));
@@ -130,14 +132,20 @@ fn agent_visibility_defaults_to_creator_admin() {
     );
 }
 
-/// `list_project_task_bindings` selects the full labeled `loop_items`
-/// projection and inlines every id, matching the recorded execution read.
+/// `list_project_task_bindings_for_access` selects the full labeled
+/// `loop_items` projection, restricts to the caller's `task_user_id`, filters
+/// both `unlinked_at` and `deleted_at` as unset, inlines every id, and orders
+/// by item/linked/id — matching the recorded execution read.
 #[tokio::test]
 async fn list_project_task_bindings_matches_the_recorded_query() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let repository = BoardSnapshotRepository::new(&mysql);
     let bindings = repository
-        .list_project_task_bindings("8308220868516891581", &["item-b".into(), "item-a".into()])
+        .list_project_task_bindings(
+            "8308220868516891581",
+            2230,
+            &["item-b".into(), "item-a".into()],
+        )
         .await
         .expect("bindings query is captured");
     assert!(bindings.is_empty());
@@ -149,14 +157,39 @@ async fn list_project_task_bindings_matches_the_recorded_query() {
         queries[0].sql,
         normalize(&format!(
             "SELECT {LOOP_ITEMS_COLUMNS} \nFROM loop_items \n\
-             WHERE loop_items.cloud_project_id = 8308220868516891581 \
+             WHERE loop_items.cloud_project_id = '8308220868516891581' \
+             AND loop_items.task_user_id = 2230 \
              AND loop_items.loop_item_id IN ('item-b', 'item-a') \
              AND (loop_items.unlinked_at IS NULL OR loop_items.unlinked_at IN \
+                 ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
+             AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
                  ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
              AND loop_items.resource_type IN ('execution') \
              ORDER BY loop_items.loop_item_id ASC, loop_items.linked_at DESC, loop_items.id DESC",
         ))
     );
+}
+
+/// `db.get(User, id)` inside `agent_to_view`: `Session.get` renders the labeled
+/// `users_<column>` projection with the integer key inlined and no `LIMIT`.
+#[tokio::test]
+async fn creator_user_name_matches_the_recorded_query() {
+    let mysql = crate::sql_test_support::KindQueryCapture::default();
+    let name = BoardSnapshotRepository::new(&mysql)
+        .creator_user_name(297)
+        .await
+        .expect("creator query is captured");
+    assert!(name.is_none());
+
+    let queries = mysql.queries();
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0].args, 0);
+    assert_eq!(
+        queries[0].sql,
+        "SELECT users.user_name AS users_user_name FROM users WHERE users.id = 297"
+    );
+    let sql = normalize(&queries[0].sql);
+    assert!(!sql.to_uppercase().contains("LIMIT"));
 }
 
 /// `loop_item_service.list` renders the active task rows with the inlined
@@ -213,10 +246,20 @@ WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, \\
     assert!(
         sql.contains("loop_items.user_id = 52 AND loop_items.resource_type IN ('collaborator')")
     );
-    assert!(sql.contains(
-        "AND loop_items.resource_type IN ('execution')) OR loop_items.id IN (SELECT loop_items.loop_item_id"
-    ));
     assert!(sql.contains("AND loop_items.resource_type IN ('chat_agent'))"));
+    // The source flattens `issue_participation_filter` in place, so the
+    // collaborator subquery sits between `created_by_user_id` and
+    // `assignee_user_id`, and the execution subquery follows `assignee_user_id`.
+    let collaborator = sql
+        .find("loop_items.user_id = 52 AND loop_items.resource_type IN ('collaborator')")
+        .expect("collaborator branch");
+    let assignee = sql
+        .find("loop_items.assignee_user_id = 52")
+        .expect("assignee branch");
+    let execution = sql
+        .find("loop_items.task_user_id = 52")
+        .expect("execution branch");
+    assert!(collaborator < assignee && assignee < execution);
 }
 
 /// `check` resolves `project_sources` after the role query: the parent
@@ -226,17 +269,24 @@ WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, \\
 #[tokio::test]
 async fn record_project_sources_reads_the_parent_workspace_and_direct_grant() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    record_project_sources(&mysql, 4712514671486395195, 86, Some(353932), 86)
-        .await
-        .expect("source reads are captured");
+    record_project_sources(
+        &mysql,
+        4712514671486395195,
+        86,
+        Some(353932),
+        86,
+        AccessSession::Request,
+    )
+    .await
+    .expect("source reads are captured");
 
     let queries = mysql.queries();
     assert_eq!(queries.len(), 2);
     assert_eq!(
         queries[0].sql,
         normalize(
-            "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
-             kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \n\
+            "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, \
+                 kinds.kind AS kinds_kind, kinds.namespace AS kinds_namespace, kinds.is_active AS kinds_is_active \n\
              FROM kinds \n\
              WHERE kinds.id = 353932",
         )
@@ -258,23 +308,24 @@ async fn record_project_sources_reads_the_parent_workspace_and_direct_grant() {
 #[tokio::test]
 async fn record_project_sources_reads_a_non_caller_subject() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
-    record_project_sources(&mysql, 4712514671486395195, 52, Some(353932), 86)
-        .await
-        .expect("source reads are captured");
+    record_project_sources(
+        &mysql,
+        4712514671486395195,
+        52,
+        Some(353932),
+        86,
+        AccessSession::Request,
+    )
+    .await
+    .expect("source reads are captured");
 
     let queries = mysql.queries();
     assert_eq!(queries.len(), 2);
     assert_eq!(
         queries[0].sql,
-        normalize(
-            "SELECT users.id, users.user_name, users.password_hash, users.email, \
-             users.git_info, users.is_active, users.`role`, users.auth_source, \
-             users.preferences, users.created_at, users.updated_at \n\
-             FROM users \n\
-             WHERE users.id = ?",
-        )
+        "SELECT users.is_active AS users_is_active FROM users WHERE users.id = 52"
     );
-    assert_eq!(queries[0].args, 1);
+    assert_eq!(queries[0].args, 0);
     assert!(
         queries[1]
             .sql
@@ -308,7 +359,7 @@ async fn project_entity_matches_the_recorded_query() {
     ));
     assert!(sql.contains("loop_items.id AS loop_items_id"));
     assert!(sql.contains("loop_items.metadata AS loop_items_metadata"));
-    assert!(sql.contains("loop_items.deleted_at AS loop_items_deleted_at"));
+    assert!(sql.contains("loop_items.id AS loop_items_id, loop_items.name AS loop_items_name, loop_items.metadata AS loop_items_metadata FROM loop_items"));
     assert!(!sql.ends_with("LIMIT 1"));
 }
 
@@ -419,4 +470,19 @@ async fn list_agents_includes_archived_when_requested() {
     let sql = normalize(&mysql.queries()[0].sql);
     assert!(sql.contains("AND loop_items.status IN ('active', 'archived')"));
     assert!(!sql.contains("AND loop_items.status IN ('active') AND"));
+}
+
+/// `loop_datetime_value_is_unset`: NULL and both historical sentinels
+/// (`1970-01-01 00:00:00` and `1970-01-01 00:00:01`) are unset; a real
+/// timestamp is set. The recorded chat-agent row carries the `00:00:01`
+/// sentinel, so the agent authorization must not treat it as deleted.
+#[test]
+fn datetime_is_unset_matches_the_source_sentinels() {
+    let parse = |text: &str| {
+        Some(NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S").expect("datetime"))
+    };
+    assert!(datetime_is_unset(None));
+    assert!(datetime_is_unset(parse("1970-01-01 00:00:00")));
+    assert!(datetime_is_unset(parse("1970-01-01 00:00:01")));
+    assert!(!datetime_is_unset(parse("2026-12-04 03:38:41")));
 }

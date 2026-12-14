@@ -234,6 +234,32 @@ pub struct MarketplaceListResponse {
     pub items: Vec<MarketplaceItem>,
 }
 
+/// One published immutable release in `PluginReleaseListResponse`.
+///
+/// Field order and defaults mirror `PluginReleaseItem` in
+/// `app/schemas/installed_plugin.py`; `published_at` renders like pydantic's
+/// naive datetime (microseconds only when nonzero).
+#[derive(Debug, Serialize)]
+pub struct ReleaseItem {
+    pub id: i64,
+    #[serde(rename = "pluginId")]
+    pub plugin_id: i64,
+    pub version: String,
+    #[serde(rename = "releaseNotes")]
+    pub release_notes: String,
+    pub checksum: String,
+    #[serde(rename = "sizeBytes")]
+    pub size_bytes: i64,
+    #[serde(rename = "publishedAt")]
+    pub published_at: Option<String>,
+}
+
+/// Response body for `GET /api/plugins/marketplace/{plugin_id}/releases`.
+#[derive(Debug, Serialize)]
+pub struct ReleaseListResponse {
+    pub items: Vec<ReleaseItem>,
+}
+
 /// Mapping helpers from DB sentinels to API nulls.
 pub fn unset_id(value: i64) -> Option<i64> {
     if value == 0 { None } else { Some(value) }

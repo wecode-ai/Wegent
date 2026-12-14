@@ -665,6 +665,7 @@ async fn send_token_request(
         .as_reqwest()
         .post(endpoint)
         .header("accept", "application/json")
+        .header("user-agent", super::SOURCE_USER_AGENT)
         .timeout(REFRESH_TIMEOUT)
         .form(form)
         .build()

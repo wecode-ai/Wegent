@@ -223,10 +223,6 @@ async fn sync_device(
                 FastApiError::unhandled()
             })?;
 
-    // Source `db.close()` ends the pending session: SQLAlchemy rolls back the
-    // idle transaction started after the commit.
-    let _ = state.mysql.execute("ROLLBACK", ()).await;
-
     let result = sync_latest_device_capabilities(state, user_id, device_id).await?;
     record_sync_result(state, user_id, &result).await?;
 
@@ -417,7 +413,7 @@ pub(super) fn log_build_error(user_id: i64, error: &BuildError) {
 
 /// Source `sync_device_payload`: resolve the online Runtime route, fence and
 /// publish the adapter `emit`, and map the acknowledgement.
-pub(super) async fn sync_device_payload(
+pub(crate) async fn sync_device_payload(
     state: &PluginState,
     user_id: i64,
     device_id: &str,
@@ -489,7 +485,10 @@ pub(super) async fn sync_device_payload(
         )
         .with_binding(binding));
     };
-    let Some(redis) = state.redis.as_ref() else {
+    // The adapter owns its own Redis connection: publishing on the shared
+    // plugin-write session would let one flow's dispatch block another flow's
+    // lease reads.
+    let Some(redis) = state.socketio_redis.as_ref() else {
         return Ok(snapshot_failure(
             device_id,
             &snapshot,
@@ -497,10 +496,16 @@ pub(super) async fn sync_device_payload(
         )
         .with_binding(binding));
     };
-    let call = rpc.begin(socket_id, SYNC_NAMESPACE).map_err(|error| {
-        tracing::error!(%error, user_id, "sync-device callback registration failed");
-        FastApiError::unhandled()
-    })?;
+    // `sio.call` keeps waiting for the device acknowledgement after a
+    // `runtime_peer_closed` advisory in the source's Python adapter, which
+    // ignores adapter methods it does not know. Only the acknowledgement, the
+    // dispatch deadline, or a route change settles the call.
+    let call = rpc
+        .begin_ignoring_peer_close(socket_id, SYNC_NAMESPACE)
+        .map_err(|error| {
+            tracing::error!(%error, user_id, "sync-device callback registration failed");
+            FastApiError::unhandled()
+        })?;
     let data = serde_json::to_string(&Value::Array(vec![dispatch.clone()]))
         .expect("a JSON value serializes");
     let message = crate::socketio_emit::emit_message_with_callback(

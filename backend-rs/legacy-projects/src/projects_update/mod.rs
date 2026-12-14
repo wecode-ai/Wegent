@@ -217,7 +217,12 @@ async fn update_project_inner(
     // `task_store.count_active_project_tasks`.
     let task_count = state
         .task_store
-        .count_active_project_tasks(project_id, Some(refreshed.user_id), Some(client_origin))
+        .count_active_project_tasks(
+            project_id,
+            Some(refreshed.user_id),
+            Some(client_origin),
+            None,
+        )
         .await
         .map_err(update_project_error)?;
 
