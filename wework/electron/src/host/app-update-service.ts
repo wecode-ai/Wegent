@@ -23,6 +23,7 @@ import {
   ReleaseStore,
   sameReleasePath,
   type DesktopRelease,
+  type ReleasePruneFailure,
 } from '../runtime/release-store.js'
 import {
   currentCoreProfile,
@@ -106,6 +107,12 @@ export class AppUpdateService {
       .then(result => {
         if (result.status === 'skipped')
           this.log({ event: 'release-snapshot-prune-skipped', reason: result.reason })
+        else if (result.status === 'partial')
+          this.log({
+            event: 'release-snapshot-prune-partial',
+            failureCount: result.failures.length,
+            failures: summarizePruneFailures(result.failures),
+          })
       })
       .catch(error => {
         this.log({ event: 'release-snapshot-prune-failed', reason: String(error) })
@@ -353,6 +360,12 @@ export class AppUpdateService {
     const cleanup = await step('prune', () => store.prune())
     if (cleanup?.status === 'skipped')
       this.log({ event: 'release-prune-skipped', reason: cleanup.reason })
+    else if (cleanup?.status === 'partial')
+      this.log({
+        event: 'release-prune-partial',
+        failureCount: cleanup.failures.length,
+        failures: summarizePruneFailures(cleanup.failures),
+      })
     const slot = store.slot(id)
     await mkdir(slot, { recursive: true, mode: 0o700 })
     try {
@@ -418,7 +431,18 @@ export class AppUpdateService {
         durationMs: Math.round(performance.now() - started),
       })
     } catch (error) {
-      await removePhysicalRelease(slot)
+      try {
+        await removePhysicalRelease(slot)
+      } catch (cleanupError) {
+        this.log({
+          event: 'release-slot-cleanup-failed',
+          slotId: id,
+          reason:
+            cleanupError instanceof Error
+              ? cleanupError.message.replace(/https?:\/\/[^\s]+/g, '[URL removed]').slice(0, 500)
+              : String(cleanupError),
+        })
+      }
       throw error
     }
   }
@@ -709,6 +733,14 @@ export class AppUpdateService {
       console.error('[app-update] failed to persist release operation log')
     }
   }
+}
+
+function summarizePruneFailures(failures: ReleasePruneFailure[]) {
+  return failures.slice(0, 10).map(failure => ({
+    kind: failure.kind,
+    path: failure.path,
+    reason: failure.reason.replace(/https?:\/\/[^\s]+/g, '[URL removed]').slice(0, 500),
+  }))
 }
 
 function missingRelease(error: unknown): null {

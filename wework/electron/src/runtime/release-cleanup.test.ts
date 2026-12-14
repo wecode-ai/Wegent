@@ -1,11 +1,13 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
+import * as physicalRelease from './physical-release-files.js'
 import { atomicReleaseWrite, ReleaseStore, type DesktopRelease } from './release-store.js'
 
 const roots: string[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
 })
 
@@ -201,4 +203,37 @@ test.each([
   expect(await readFile(marker, 'utf8')).toBe(markerValue)
   expect(await readFile(join(snapshot, 'keep'), 'utf8')).toBe('must survive')
   expect((await store.active())?.id).toBe('current')
+})
+
+test('cleanup continues removing remaining obsolete slots and snapshots when one slot fails', async () => {
+  const { store, release } = await fixture()
+  await store.save(release('locked-old'))
+  await store.save(release('removable-old'))
+  const snapshot = join(store.root, 'snapshots', 'obsolete')
+  await mkdir(snapshot, { recursive: true })
+  await writeFile(join(snapshot, 'keep'), 'stale')
+  const lockedPath = store.slot('locked-old')
+  const originalRemove = physicalRelease.removePhysicalRelease
+  vi.spyOn(physicalRelease, 'removePhysicalRelease').mockImplementation(async path => {
+    if (path === lockedPath)
+      throw new Error(`Physical release remove failed for ${path}: EPERM: operation not permitted`)
+    return originalRemove(path)
+  })
+
+  const result = await store.prune()
+
+  expect(result).toEqual({
+    status: 'partial',
+    failures: [
+      {
+        kind: 'release',
+        path: lockedPath,
+        reason: `Physical release remove failed for ${lockedPath}: EPERM: operation not permitted`,
+      },
+    ],
+  })
+  expect((await store.read('locked-old')).id).toBe('locked-old')
+  await expect(store.read('removable-old')).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(store.read('unused')).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(readFile(join(snapshot, 'keep'))).rejects.toMatchObject({ code: 'ENOENT' })
 })

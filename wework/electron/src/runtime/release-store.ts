@@ -8,7 +8,16 @@ import { planReleaseCleanup } from './release-cleanup.js'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from './local-json.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
-export type ReleasePruneResult = { status: 'completed' } | { status: 'skipped'; reason: string }
+export interface ReleasePruneFailure {
+  kind: 'marker' | 'release' | 'snapshot'
+  path: string
+  reason: string
+}
+
+export type ReleasePruneResult =
+  | { status: 'completed' }
+  | { status: 'partial'; failures: ReleasePruneFailure[] }
+  | { status: 'skipped'; reason: string }
 
 export interface DesktopRelease {
   schemaVersion: 1
@@ -528,10 +537,33 @@ export class ReleaseStore {
         reason: error instanceof Error ? error.message : 'Release ownership is unavailable',
       }
     }
-    for (const marker of plan.markers) await rm(marker, { force: true })
-    for (const release of plan.releases) await removePhysicalRelease(release)
-    for (const snapshot of plan.snapshots) await rm(snapshot, { recursive: true, force: true })
-    return { status: 'completed' }
+    const failures: ReleasePruneFailure[] = []
+    const remove = async (
+      kind: ReleasePruneFailure['kind'],
+      path: string,
+      operation: () => Promise<void>
+    ) => {
+      try {
+        await operation()
+      } catch (error) {
+        failures.push({
+          kind,
+          path,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    for (const marker of plan.markers)
+      await remove('marker', marker, () =>
+        rm(marker, { force: true, maxRetries: 5, retryDelay: 100 })
+      )
+    for (const release of plan.releases)
+      await remove('release', release, () => removePhysicalRelease(release))
+    for (const snapshot of plan.snapshots)
+      await remove('snapshot', snapshot, () =>
+        rm(snapshot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      )
+    return failures.length > 0 ? { status: 'partial', failures } : { status: 'completed' }
   }
 
   private serial<Result>(operation: () => Promise<Result>): Promise<Result> {

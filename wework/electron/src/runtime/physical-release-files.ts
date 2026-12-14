@@ -480,7 +480,7 @@ ${WINDOWS_PROBE}
     recursive:true,
     verbatimSymlinks:true,
   })
-  else if (operation === 'remove') await fs.rm(source, {recursive:true,force:true})
+  else if (operation === 'remove') await fs.rm(source, {recursive:true,force:true,maxRetries:5,retryDelay:100})
   else if (operation === 'extract' && process.platform === 'win32') {
     const path = require('node:path')
     const systemRoot = process.env.SystemRoot
@@ -533,31 +533,67 @@ export const copyWindowsReleaseTree = (
   return compiledWindowsCopyTree(source, destination, fs, path, windowsProbe, finalDestination)
 }
 
+interface ExecFileFailure extends Error {
+  code?: number | string | null
+  signal?: NodeJS.Signals | null
+  killed?: boolean
+  stdout?: string
+  stderr?: string
+}
+
+function formatPhysicalOperationError(
+  operation: 'copy' | 'extract' | 'remove',
+  source: string,
+  destination: string,
+  error: unknown
+): Error {
+  const target = destination ? `${source} -> ${destination}` : source
+  const failure = error as ExecFileFailure | null
+  const stderr = typeof failure?.stderr === 'string' ? failure.stderr.trim() : ''
+  const stdout = typeof failure?.stdout === 'string' ? failure.stdout.trim() : ''
+  let detail = stderr || stdout
+  if (!detail) {
+    if (failure?.killed && failure.signal) detail = `process terminated (${failure.signal})`
+    else if (failure?.signal) detail = `process exited with signal ${failure.signal}`
+    else if (typeof failure?.code === 'number') detail = `process exited with code ${failure.code}`
+    else if (failure instanceof Error && !failure.message.includes('--eval'))
+      detail = failure.message
+    else detail = 'unknown error'
+  }
+  return new Error(`Physical release ${operation} failed for ${target}: ${detail}`, {
+    cause: error,
+  })
+}
+
 async function physicalOperation(
   operation: 'copy' | 'extract' | 'remove',
   source: string,
   destination = '',
   finalDestination = ''
 ): Promise<void> {
-  await execute(
-    process.execPath,
-    [
-      '--input-type=commonjs',
-      '--eval',
-      SCRIPT,
-      operation,
-      source,
-      destination,
-      require.resolve('tar'),
-      finalDestination,
-    ],
-    {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      timeout: 300_000,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-    }
-  )
+  try {
+    await execute(
+      process.execPath,
+      [
+        '--input-type=commonjs',
+        '--eval',
+        SCRIPT,
+        operation,
+        source,
+        destination,
+        require.resolve('tar'),
+        finalDestination,
+      ],
+      {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        timeout: 300_000,
+        maxBuffer: 1024 * 1024,
+        windowsHide: true,
+      }
+    )
+  } catch (error) {
+    throw formatPhysicalOperationError(operation, source, destination, error)
+  }
 }
 
 export const copyPhysicalRelease = (
