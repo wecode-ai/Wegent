@@ -6,6 +6,9 @@ async fn same_target_file_lock_waiters_leave_capacity_for_another_plugin() {
     let directory = tempfile::tempdir().unwrap();
     let locked_path = directory.path().join("attempts/42-mail.json");
     let locked = lock_attempt(&locked_path).unwrap();
+    // A concurrent fork can keep the same open file description after activation.
+    #[cfg(unix)]
+    let inherited = locked.0.try_clone().unwrap();
     let mut pending = Vec::new();
     let mut queued = Vec::new();
     for _ in 0..4 {
@@ -34,9 +37,16 @@ async fn same_target_file_lock_waiters_leave_capacity_for_another_plugin() {
     let progress =
         tokio::time::timeout(std::time::Duration::from_secs(1), disconnect(Some(other))).await;
     drop(locked);
-    for task in pending {
-        assert!(task.await.unwrap().unwrap());
-    }
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        for task in pending {
+            assert!(task.await.unwrap().unwrap());
+        }
+    })
+    .await;
+    #[cfg(unix)]
+    drop(inherited);
+    finished
+        .expect("same-target waiters must proceed when the authorization owner releases the lock");
     assert!(progress
         .expect("one plugin's file lock must not consume all disk admission")
         .unwrap());
