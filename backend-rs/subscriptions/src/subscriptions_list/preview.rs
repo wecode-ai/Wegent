@@ -38,7 +38,7 @@ use crate::subscriptions_item::truthy;
 use super::create::{self, Create};
 
 /// `PREVIEW_KEY_PREFIX` (`app.mcp_server.tools.subscription`).
-const PREVIEW_KEY_PREFIX: &str = "subscription:preview:";
+pub(crate) const PREVIEW_KEY_PREFIX: &str = "subscription:preview:";
 
 /// `POST /api/subscriptions/preview/{preview_id}/confirm`.
 #[brz_http_server::post("/api/subscriptions/preview/:preview_id/confirm")]
@@ -95,7 +95,7 @@ async fn confirm_preview(
 
 /// `client.get(f"subscription:preview:{preview_id}")` plus the source's
 /// status mapping.
-async fn load_preview<R: Redis>(
+pub(crate) async fn load_preview<R: Redis>(
     redis: &R,
     key: RedisKey2<&str, &str>,
 ) -> Result<Value, FastApiError> {
@@ -139,6 +139,14 @@ fn preview_body(preview: &Map<String, Value>, preview_id: &str) -> Result<Value,
     let name = preview_name(required_str(preview, "display_name")?, preview_id)
         .ok_or_else(FastApiError::unhandled)?;
 
+    creation_body(preview, name)
+}
+
+/// Both preview consumers persist the same fields but generate names differently.
+pub(crate) fn creation_body(
+    preview: &Map<String, Value>,
+    name: String,
+) -> Result<Value, FastApiError> {
     // `SubscriptionCreate(name=..., namespace=team_namespace or default, ...)`.
     let mut body = Map::new();
     body.insert("name".to_string(), Value::String(name));
@@ -263,7 +271,7 @@ fn expires_at(preview: &Map<String, Value>) -> Option<Value> {
 
 /// Accept the ISO-8601 shapes `datetime.fromisoformat` produces for the stored
 /// preview (`datetime.isoformat()` or a caller-supplied value).
-fn is_iso_datetime(raw: &str) -> bool {
+pub(crate) fn is_iso_datetime(raw: &str) -> bool {
     chrono::DateTime::parse_from_rfc3339(raw).is_ok()
         || chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%dT%H:%M:%S%.f").is_ok()
         || chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S%.f").is_ok()

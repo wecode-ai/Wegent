@@ -357,7 +357,7 @@ where
     M: Mysql,
 {
     let rows: Vec<TeamEntityRow> = mysql
-        .fetch_all(team_share_entity_rows_statement(), (team_id,))
+        .fetch_all(team_share_entity_rows_statement(team_id), ())
         .await?;
     Ok(rows
         .into_iter()
@@ -370,30 +370,29 @@ pub async fn team_share_entity_rows_on(
     sql: &mut dyn RequestSql,
     team_id: i64,
 ) -> MysqlResult<Vec<(String, String, Option<String>)>> {
-    let rows: Vec<TeamEntityRow> = fetch_all_as(
-        sql,
-        RouteKey::None,
-        team_share_entity_rows_statement(),
-        vec![StatementArg::Int(team_id)],
-    )
-    .await?;
+    let statement = team_share_entity_rows_statement(team_id);
+    let rows: Vec<TeamEntityRow> =
+        fetch_all_as(sql, RouteKey::None, &statement, Vec::new()).await?;
     Ok(rows
         .into_iter()
         .map(|row| (row.entity_type, row.entity_id, row.role))
         .collect())
 }
 
-/// The approved non-user Team binding statement.
-fn team_share_entity_rows_statement() -> &'static str {
-    "SELECT resource_members.entity_type AS resource_members_entity_type, \
-     resource_members.entity_id AS resource_members_entity_id, \
-     resource_members.`role` AS resource_members_role \nFROM resource_members \n\
-     WHERE resource_members.resource_type IN ('Team') \
-     AND resource_members.resource_id = ? \
-     AND resource_members.entity_type != 'user' \
-     AND resource_members.entity_type != '' \
-     AND resource_members.entity_id IS NOT NULL \
-     AND resource_members.status IN ('approved', 'APPROVED')"
+/// The approved non-user Team binding statement. The Team id is inlined so
+/// the read runs as the source's text-protocol statement.
+fn team_share_entity_rows_statement(team_id: i64) -> String {
+    format!(
+        "SELECT resource_members.entity_type AS resource_members_entity_type, \
+         resource_members.entity_id AS resource_members_entity_id, \
+         resource_members.`role` AS resource_members_role \nFROM resource_members \n\
+         WHERE resource_members.resource_type IN ('Team') \
+         AND resource_members.resource_id = {team_id} \
+         AND resource_members.entity_type != 'user' \
+         AND resource_members.entity_type != '' \
+         AND resource_members.entity_id IS NOT NULL \
+         AND resource_members.status IN ('approved', 'APPROVED')"
+    )
 }
 
 /// `TeamShareService._get_active_team`: the active Team row by id

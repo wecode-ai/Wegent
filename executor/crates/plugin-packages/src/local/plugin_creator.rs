@@ -135,6 +135,14 @@ const FILES: &[(&str, &[u8])] = &[
         )),
     ),
     (
+        "scripts/auth-sdk/wegent_plugin_auth/authorization.py",
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../sdk/plugin-auth/wegent_plugin_auth/authorization.py")),
+    ),
+    (
+        "scripts/auth-sdk/wegent_plugin_auth/diagnostics.py",
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../sdk/plugin-auth/wegent_plugin_auth/diagnostics.py")),
+    ),
+    (
         "scripts/auth-sdk/wegent_plugin_auth/runtime.py",
         include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),

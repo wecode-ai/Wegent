@@ -124,6 +124,7 @@ pub struct SocketIoTransport {
     generation: Arc<AtomicU64>,
     handlers: Arc<Mutex<Vec<(String, EventHandler)>>>,
     close_handlers: Arc<Mutex<Vec<ConnectionClosedHandler>>>,
+    auth_scope: Arc<Mutex<Option<Value>>>,
 }
 
 impl SocketIoTransport {
@@ -383,12 +384,35 @@ impl SocketIoTransport {
 }
 
 impl LocalBackendTransport for SocketIoTransport {
+    fn plugin_auth_account_scope(&self) -> Option<Value> {
+        self.auth_scope.lock().ok()?.clone()
+    }
+
     fn connect<'a>(&'a self, config: &'a LocalBackendConfig) -> TransportFuture<'a, ()> {
-        Box::pin(self.connect_authenticated(&config.socket_url, &config.auth_token))
+        Box::pin(async move {
+            let scope = config
+                .authenticated_user_id
+                .filter(|id| *id > 0)
+                .and_then(|id| {
+                    crate::local::plugin_import::PluginAccountScope::new(&config.backend_url, id)
+                        .ok()
+                })
+                .map(|scope| serde_json::json!(scope));
+            *self
+                .auth_scope
+                .lock()
+                .map_err(|_| "Plugin account scope unavailable".to_owned())? = scope;
+            self.connect_authenticated(&config.socket_url, &config.auth_token)
+                .await
+        })
     }
 
     fn disconnect<'a>(&'a self) -> TransportFuture<'a, ()> {
         Box::pin(async move {
+            *self
+                .auth_scope
+                .lock()
+                .map_err(|_| "Plugin account scope unavailable".to_owned())? = None;
             self.generation.fetch_add(1, Ordering::AcqRel);
             if let Some(connected) = self.client.lock().await.take() {
                 connected

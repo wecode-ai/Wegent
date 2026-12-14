@@ -11,6 +11,7 @@ use crate::AppState;
 pub(crate) fn transport(app: &AppState) -> RuntimeRpcServices<'_> {
     RuntimeRpcServices {
         redis: app.redis.as_ref(),
+        publish_redis: app.socketio_redis.as_ref().or(app.redis.as_ref()),
         socketio_rpc: app.socketio_rpc.as_deref(),
     }
 }
@@ -53,7 +54,7 @@ fn runtime_work_route_registration_preserves_gateway_ownership() {
     const PUT: u16 = 1 << 6;
     for (method, bit, path, selected) in [
         (Method::GET, GET, "/api/runtime-work", false),
-        (Method::POST, POST, "/api/runtime-work/transcript", false),
+        (Method::POST, POST, "/api/runtime-work/transcript", true),
         (
             Method::POST,
             POST,

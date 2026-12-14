@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! Current collaboration-group authority for queued runner diagnostics.
+
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+};
+
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use serde_json::Value;
+
+use super::{
+    executions::QueueExecution,
+    runner_annotation::{IssueMeta, integer, truthy},
+    runner_eligibility::{
+        ChatAgentRow, kind_by_id, require_agent_use, require_project_agent, require_project_team,
+        resolve_agent,
+    },
+};
+use crate::{
+    board_snapshot::repository::{ProjectAccess, datetime_is_unset},
+    cloud_projects::{LOOP_ITEMS_COLUMNS, members::active_project_participant_ids},
+    loop_tasks::loop_repository::COORDINATION_COLUMNS,
+    project_group_access::{coordination_key, member_id, participants},
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn require_current_group(
+    mysql: &impl Mysql,
+    redis: Option<&brz_redis::RedisService>,
+    execution: &QueueExecution,
+    issue: &IssueMeta,
+    access: &ProjectAccess,
+    project_id: i64,
+    retained_agent: Option<&ChatAgentRow>,
+    for_comment: bool,
+) -> MysqlResult<bool> {
+    let delegated = execution.origin["dispatch_protocol_version"] == 2;
+    let snapshot = if delegated && execution.origin["dispatch_role"] == "member" {
+        let Some(snapshot) = active_dispatch_group(mysql, execution, issue, for_comment).await?
+        else {
+            return Ok(false);
+        };
+        Cow::Owned(snapshot)
+    } else {
+        Cow::Borrowed(&execution.origin["collaboration_group"])
+    };
+    if !snapshot.is_object() {
+        return Ok(true);
+    }
+
+    let Some(group_id) = integer(&snapshot["id"]).filter(|id| *id > 0) else {
+        return Ok(false);
+    };
+    let Some(group) = kind_by_id(mysql, group_id).await? else {
+        return Ok(false);
+    };
+    if group.kind != "CollaborationGroup"
+        || group.is_active == 0
+        || !group_granted(mysql, group.id, "project", project_id).await?
+    {
+        return Ok(false);
+    }
+    if group.namespace != format!("projects/{project_id}") {
+        let Some(workspace_id) = access.workspace_id else {
+            return Ok(false);
+        };
+        if !group_granted(mysql, group.id, "workspace", workspace_id).await?
+            || group.namespace != format!("workspaces/{workspace_id}")
+        {
+            return Ok(false);
+        }
+    }
+
+    let document = &group.json.0;
+    if document["status"]["state"] == "binding_required"
+        || !personal_team_bindings_match(
+            mysql,
+            project_id,
+            &document["metadata"]["personalTeamSource"],
+        )
+        .await?
+    {
+        return Ok(false);
+    }
+
+    let Ok(current) = participants(&document["spec"]) else {
+        return Ok(false);
+    };
+    let current: HashSet<_> = current
+        .iter()
+        .map(|member| member_identity(member))
+        .collect();
+    let humans = active_project_participant_ids(
+        mysql,
+        project_id,
+        access.workspace_id,
+        access.project.membership_mode(),
+        "Developer",
+    )
+    .await?;
+    let Ok(members) = participants(&snapshot) else {
+        return Ok(false);
+    };
+    for member in members {
+        let identity = member_identity(member);
+        if !current.contains(&identity) {
+            return Ok(false);
+        }
+        let (kind, id) = identity;
+        let allowed = if kind == "human" {
+            id.parse().is_ok_and(|id| humans.contains(&id))
+        } else if delegated {
+            require_delegated_agent(mysql, execution, access.workspace_id, &id, retained_agent)
+                .await?
+        } else {
+            require_agent_use(
+                mysql,
+                redis,
+                execution,
+                access.workspace_id,
+                &id,
+                None,
+                retained_agent,
+            )
+            .await?
+        };
+        if !allowed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn member_identity(member: &Value) -> (&str, String) {
+    (
+        member["kind"].as_str().unwrap_or_default(),
+        member_id(member),
+    )
+}
+
+async fn group_granted(
+    mysql: &impl Mysql,
+    group_id: i64,
+    entity_type: &str,
+    entity_id: i64,
+) -> MysqlResult<bool> {
+    let grant: Option<(i64,)> = mysql
+        .fetch_optional(
+            format!(
+                "SELECT resource_members.id AS resource_members_id \
+                 FROM resource_members \
+                 WHERE resource_members.resource_type = 'CollaborationGroup' AND resource_members.resource_id = {group_id} \
+                 AND resource_members.entity_type = '{entity_type}' AND resource_members.entity_id = '{entity_id}' \
+                 AND resource_members.status = 'approved' AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer') LIMIT 1"
+            ),
+            (),
+        )
+        .await?;
+    Ok(grant.is_some())
+}
+
+#[derive(FromMysqlRow)]
+struct Dispatch {
+    #[mysql(rename = "project_chat_messages_status")]
+    status: String,
+    #[mysql(rename = "project_chat_messages_metadata")]
+    metadata: Json<Value>,
+}
+
+async fn active_dispatch_group(
+    mysql: &impl Mysql,
+    execution: &QueueExecution,
+    issue: &IssueMeta,
+    for_comment: bool,
+) -> MysqlResult<Option<Value>> {
+    let context = &execution.origin;
+    let Some(assignment) = context["assignment_key"]
+        .as_str()
+        .filter(|key| !key.is_empty())
+    else {
+        return Ok(None);
+    };
+    if issue.metadata["collaboration_group_assignment_key"] != assignment
+        || member_id(&issue.metadata["collaboration_group"])
+            != member_id(&serde_json::json!({ "id": context["collaboration_group_id"] }))
+    {
+        return Ok(None);
+    }
+    let Some(dispatch_id) = context["dispatch_id"].as_str() else {
+        return Ok(None);
+    };
+    let key = coordination_key(
+        "issue_coordination",
+        &[
+            &execution.cloud_project_id,
+            &execution.loop_item_id,
+            dispatch_id,
+        ],
+    );
+    let dispatch: Option<Dispatch> = mysql.fetch_optional(
+        format!(
+            "SELECT {COORDINATION_COLUMNS} FROM project_chat_messages \
+             WHERE project_chat_messages.message_id = '{key}' AND project_chat_messages.message_type = 'coordination'"
+        ),
+        (),
+    ).await?;
+    Ok(dispatch
+        .filter(|row| {
+            row.status == "active"
+                || (row.status == "completed" && (for_comment || bound_comment(execution)))
+        })
+        .map(|row| row.metadata.0["group"].clone()))
+}
+
+fn bound_comment(execution: &QueueExecution) -> bool {
+    let context = &execution.origin;
+    let task_id = &context["comment_continue_task_id"];
+    truthy(task_id)
+        && truthy(&context["comment_trigger_message_id"])
+        && (task_id
+            == &execution.selection["assignment_request"]["continuation"]["runtime_task_id"]
+            || (execution.runtime_request["newSession"] == false
+                && execution.runtime_request["origin"]["type"] == "board_comment"
+                && task_id == &execution.runtime_request["taskId"]))
+}
+
+async fn require_delegated_agent(
+    mysql: &impl Mysql,
+    execution: &QueueExecution,
+    workspace_id: Option<i64>,
+    id: &str,
+    retained_agent: Option<&ChatAgentRow>,
+) -> MysqlResult<bool> {
+    let project_id = &execution.cloud_project_id;
+    // A delegated member can refer to either a project Agent or a Team.
+    // The existence probe does not retain the ORM entity. The authorization
+    // helper then loads its own copy unless the writer is already editing it.
+    if resolve_agent(mysql, id, retained_agent).await?.is_some() {
+        let Some(agent) = resolve_agent(mysql, id, retained_agent).await? else {
+            return Ok(false);
+        };
+        return Ok(require_project_agent(
+            mysql,
+            project_id,
+            workspace_id,
+            &agent,
+            execution.assigner_user_id,
+        )
+        .await?
+        .is_some());
+    }
+    let Ok(team_id) = id.parse::<i64>() else {
+        return Ok(false);
+    };
+    Ok(
+        require_project_team(mysql, project_id, workspace_id, team_id)
+            .await?
+            .is_some(),
+    )
+}
+
+#[derive(FromMysqlRow)]
+struct PublishedAgent {
+    #[mysql(rename = "loop_items_id")]
+    id: String,
+    #[mysql(rename = "loop_items_deleted_at")]
+    deleted_at: Option<chrono::NaiveDateTime>,
+    #[mysql(rename = "loop_items_metadata")]
+    metadata: Json<Value>,
+}
+
+async fn personal_team_bindings_match(
+    mysql: &impl Mysql,
+    project_id: i64,
+    publication: &Value,
+) -> MysqlResult<bool> {
+    if !truthy(publication) {
+        return Ok(true);
+    }
+    let Some(agents) = publication["agents"].as_object() else {
+        return Ok(false);
+    };
+    let mut expected = HashMap::new();
+    let mut quoted_ids = Vec::new();
+    for entry in agents.values() {
+        let id = member_id(entry);
+        let Some(team_id) = integer(&entry["teamId"]) else {
+            return Ok(false);
+        };
+        if id.is_empty() {
+            return Ok(false);
+        }
+        let quoted = id.replace('\\', "\\\\").replace('\'', "''");
+        quoted_ids.push(format!("'{quoted}'"));
+        expected.insert(id, team_id);
+    }
+    if quoted_ids.is_empty() {
+        return Ok(true);
+    }
+    let ids = quoted_ids.join(", ");
+    let rows: Vec<PublishedAgent> = mysql
+        .fetch_all(
+            format!(
+                "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items \
+             WHERE loop_items.cloud_project_id = '{project_id}' AND loop_items.id IN ({ids}) \
+             AND loop_items.status = 'active' AND loop_items.resource_type IN ('chat_agent')"
+            ),
+            (),
+        )
+        .await?;
+    let current: HashMap<_, _> = rows
+        .into_iter()
+        .filter_map(|agent| {
+            let document = &agent.metadata.0;
+            let key = if document["runtime"] == "wegent" {
+                "wegent_team_id"
+            } else {
+                "teamRef"
+            };
+            let team_id = integer(&document[key])?;
+            datetime_is_unset(agent.deleted_at).then_some((agent.id, team_id))
+        })
+        .collect();
+    Ok(current == expected)
+}

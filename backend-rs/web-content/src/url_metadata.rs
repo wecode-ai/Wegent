@@ -59,10 +59,8 @@ struct UrlMetadataQuery {
 /// Redirect following moves into [`fetch_html`] because the client-wide policy
 /// in `brz-http` cannot reproduce the source's per-call cookie jar (each
 /// redirect chain starts empty), so this builder disables the transport's own
-/// redirect loop. The mounted Replay trust anchor joins the built-in roots
-/// like the source's system trust store (`http_trust::trust_anchor`, the same
-/// contract as the attachment storage client); `URL_METADATA_SSL_VERIFY`
-/// still mirrors the source's optional certificate verification.
+/// redirect loop. `URL_METADATA_SSL_VERIFY` controls the optional certificate
+/// verification setting.
 pub fn build_client() -> anyhow::Result<brz_http::Client> {
     let verify = wegent_backend_config::env_or_dotenv("URL_METADATA_SSL_VERIFY")
         .is_none_or(|value| value.eq_ignore_ascii_case("true"));
@@ -82,10 +80,7 @@ pub fn build_client() -> anyhow::Result<brz_http::Client> {
     let builder = builder.configure(|inner| {
         let inner = inner.redirect(brz_http::reqwest::redirect::Policy::none());
         if verify {
-            match wegent_network_policy::http_trust::trust_anchor() {
-                Some(anchor) => inner.add_root_certificate(anchor),
-                None => inner,
-            }
+            inner
         } else {
             inner.danger_accept_invalid_certs(true)
         }

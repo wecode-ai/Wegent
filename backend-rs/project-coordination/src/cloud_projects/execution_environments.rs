@@ -5,6 +5,8 @@
 //! `GET /api/v1/cloud-projects/{project_id}/execution-environments`: the
 //! execution-environments free function, injecting the process-lifetime
 //! application state.
+mod add;
+
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql};
 use chrono::NaiveDateTime;
@@ -64,9 +66,6 @@ struct ExecutionEnvironmentListResponse {
 /// recorded exchange. Only the fields consumed by the response are typed.
 #[derive(Debug, FromMysqlRow)]
 struct ExecutionEnvironmentRow {
-    #[mysql(rename = "resource_members_id")]
-    #[allow(dead_code, reason = "selected to match source column list")]
-    member_id: i32,
     #[mysql(rename = "resource_members_invited_by_user_id")]
     invited_by_user_id: i32,
     #[mysql(rename = "resource_members_created_at")]
@@ -94,6 +93,10 @@ struct DeviceEnvironmentInput {
     device_type: Option<String>,
     #[serde(rename = "displayName")]
     display_name: Option<String>,
+    #[serde(rename = "deploymentLocation")]
+    deployment_location: Option<String>,
+    #[serde(rename = "workspaceOwnerId")]
+    workspace_owner_id: Option<String>,
     #[serde(rename = "deviceId")]
     device_id: Option<String>,
     #[serde(rename = "appDeviceId")]
@@ -373,7 +376,7 @@ async fn execution_environments(
         .as_ref()
         .and_then(|m| m.0.value.as_ref());
     let authorized = super::environment_authorization::authorized_device_ids(
-        &state.mysql,
+        &mut &state.mysql,
         project_id,
         workspace_id.parse().expect("workspace IDs are numeric"),
         metadata,
@@ -412,54 +415,62 @@ async fn execution_environments(
 
     let mut items = Vec::with_capacity(rows.len());
     for (row, owner_name) in rows.iter().zip(owner_names) {
-        let spec = row.spec();
-        let device_type = execution_device_type(&spec);
-        let name = spec
-            .display_name
-            .as_deref()
-            .map(str::to_string)
-            .unwrap_or_else(|| row.name.clone());
-        let runtime_instance_id = spec
-            .runtime_instance_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-
         let can_use = row.is_active && authorized.contains(&row.id);
-        items.push(ExecutionEnvironmentItem {
-            id: row.id.to_string(),
-            workspace_id: workspace_id.clone(),
-            device_id: row.id,
-            device_key: runtime_device_route_id(row),
-            app_device_id: spec.app_device_id.clone(),
-            name,
-            kind: execution_environment_kind(&device_type),
-            device_type,
-            runtime_instance_id,
-            capabilities: spec.capabilities_values(),
-            coding_tools: coding_tools(&spec),
-            owner_type: "user".to_string(),
-            owner_id: row.device_user_id.to_string(),
-            owner_name,
-            status: if can_use {
-                status_map
-                    .get(&row.id)
-                    .cloned()
-                    .unwrap_or_else(|| "offline".to_string())
-            } else {
-                "error".to_owned()
-            },
-            can_use,
-            unavailable_reason: (!can_use).then_some("resource_authorization_revoked"),
-            owner_user_id: Some(row.device_user_id),
-            added_by_user_id: row.invited_by_user_id,
-            created_at: row.grant_created_at.map(datetime_value),
-            updated_at: row.updated_at.map(datetime_value),
-        });
+        let status = status_map.get(&row.id).map_or("offline", String::as_str);
+        items.push(row.response(&workspace_id, owner_name, status, can_use));
     }
 
     Ok(ExecutionEnvironmentListResponse { items })
+}
+
+impl ExecutionEnvironmentRow {
+    fn response(
+        &self,
+        workspace_id: &str,
+        owner_name: String,
+        status: &str,
+        can_use: bool,
+    ) -> ExecutionEnvironmentItem {
+        let spec = self.spec();
+        let device_type = execution_device_type(&spec);
+        let kind = execution_environment_kind(
+            spec.deployment_location
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .unwrap_or(&device_type),
+        );
+        ExecutionEnvironmentItem {
+            id: self.id.to_string(),
+            workspace_id: workspace_id.to_owned(),
+            device_id: self.id,
+            device_key: runtime_device_route_id(self),
+            app_device_id: spec.app_device_id.clone(),
+            name: spec
+                .display_name
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .unwrap_or(&self.name)
+                .to_owned(),
+            kind,
+            device_type,
+            runtime_instance_id: spec
+                .runtime_instance_id
+                .clone()
+                .filter(|value| !value.is_empty()),
+            capabilities: spec.capabilities_values(),
+            coding_tools: coding_tools(&spec),
+            owner_type: "user".to_string(),
+            owner_id: self.device_user_id.to_string(),
+            owner_name,
+            status: if can_use { status } else { "error" }.to_owned(),
+            can_use,
+            unavailable_reason: (!can_use).then_some("resource_authorization_revoked"),
+            owner_user_id: Some(self.device_user_id),
+            added_by_user_id: self.invited_by_user_id,
+            created_at: self.grant_created_at.map(datetime_value),
+            updated_at: self.updated_at.map(datetime_value),
+        }
+    }
 }
 
 /// `from_project`-style naive-datetime rendering: `YYYY-MM-DDTHH:MM:SS` plus

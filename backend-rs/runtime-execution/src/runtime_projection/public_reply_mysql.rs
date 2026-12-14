@@ -37,6 +37,7 @@ pub async fn verify_public_reply(mysql: &MysqlService) -> anyhow::Result<()> {
         )
         .await?;
     let message_id = inserted.last_insert_id as i64;
+    verify_live_delta(mysql, message_id, &metadata).await?;
 
     for (scenario, user, bound_turn, turn_id, native_request, is_public) in [
         ("ordinary", 7, turn.as_str(), turn.as_str(), None, true),
@@ -152,5 +153,61 @@ pub async fn verify_public_reply(mysql: &MysqlService) -> anyhow::Result<()> {
             assert!(!projected.unwrap().terminal_activity.unwrap().1);
         }
     }
+    Ok(())
+}
+
+async fn verify_live_delta(
+    mysql: &MysqlService,
+    message_id: i64,
+    metadata: &Value,
+) -> anyhow::Result<()> {
+    for (status, event) in [
+        ("pending", "response.output_text.delta"),
+        ("streaming", "response.output_text.delta"),
+        ("pending", "response.refusal.delta"),
+    ] {
+        mysql
+            .execute(
+                "UPDATE project_chat_messages SET status=?,content='',metadata=? WHERE id=?",
+                (status, Json(metadata.clone()), message_id),
+            )
+            .await?;
+        let payload = json!({"eventSeq":3,"data":{"delta":"Live progress"}});
+        let identity = RuntimeIdentity {
+            event_name: event,
+            runtime_task_id: TASK.into(),
+            payload: &payload,
+        };
+        let projected = mysql
+            .with_transaction(async |tx| {
+                super::project_runtime_event(
+                    tx,
+                    &crate::TestActivities,
+                    7,
+                    DEVICE,
+                    &identity,
+                    false,
+                    &mut Vec::new(),
+                )
+                .await
+            })
+            .await?
+            .expect("an open activity accepts live output without a start event");
+        let (stored_status, stored_content, stored_metadata): (String, String, Json<Value>) = mysql
+            .fetch_one(
+                "SELECT status,content,metadata FROM project_chat_messages WHERE id=?",
+                (message_id,),
+            )
+            .await?;
+        assert_eq!(stored_status, "streaming", "{status}: {event}");
+        assert_eq!(stored_content, "Live progress");
+        assert_eq!(stored_metadata.0["run_status"], "running");
+        assert_eq!(projected.message["status"], "streaming");
+        assert_eq!(projected.message["content"], "Live progress");
+    }
+    mysql.execute(
+        "UPDATE project_chat_messages SET status='completed',content='Snapshot text',metadata=? WHERE id=?",
+        (Json(metadata.clone()), message_id),
+    ).await?;
     Ok(())
 }

@@ -32,7 +32,7 @@ pub(super) const MAX_EVENT_BYTES: usize = 1024 * 1024;
 
 /// One open HTTP+SSE MCP session: the subscribed stream plus the message
 /// endpoint that carries every JSON-RPC request of the session.
-struct SseSession {
+pub(crate) struct SseSession {
     client: HttpClient,
     reader: SseReader,
     message_url: String,
@@ -42,7 +42,7 @@ struct SseSession {
 }
 
 impl SseSession {
-    async fn open(url: &str, headers: &[(String, String)]) -> Result<Self, McpError> {
+    pub(crate) async fn open(url: &str, headers: &[(String, String)]) -> Result<Self, McpError> {
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         let client = HttpClient::builder()
             .connect_timeout(REQUEST_TIMEOUT)
@@ -87,7 +87,11 @@ impl SseSession {
     }
 
     /// Send one request and read its reply from the event stream.
-    async fn request(&mut self, method: &str, params: Option<Value>) -> Result<Value, McpError> {
+    pub(crate) async fn request(
+        &mut self,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, McpError> {
         let id = self.next_id;
         self.next_id += 1;
         let mut body = json!({"jsonrpc": "2.0", "id": id, "method": method});
@@ -172,6 +176,7 @@ async fn open_stream(
     let mut request = endpoint
         .get()
         .header("accept", "text/event-stream")
+        .header("user-agent", super::SOURCE_USER_AGENT)
         .header("cache-control", "no-store");
     for (name, value) in headers {
         request = request.header(name, value);
@@ -263,6 +268,7 @@ async fn post_message(
     let mut request = endpoint
         .post()
         .header("accept", "application/json, text/event-stream")
+        .header("user-agent", super::SOURCE_USER_AGENT)
         .json(body);
     if let Some(version) = protocol_version {
         request = request.header("mcp-protocol-version", version);
@@ -731,8 +737,26 @@ mod tests {
         }
     }
 
+    /// Every request head the fixture received, lowercased name/value pairs.
+    type RecordedHeads = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
+    /// Lowercased name/value pairs of one request head, without its request
+    /// line.
+    fn parse_head(head: &str) -> Vec<(String, String)> {
+        head.lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_string()))
+            .collect()
+    }
+
     /// Start a fixture MCP server and return its session URL.
     async fn serve(mode: Mode) -> String {
+        serve_recording(mode, None).await
+    }
+
+    /// Start a fixture MCP server that also records every request head.
+    async fn serve_recording(mode: Mode, recorder: Option<RecordedHeads>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let feed = Arc::new(Feed::default());
@@ -742,18 +766,27 @@ mod tests {
                     return;
                 };
                 let feed = Arc::clone(&feed);
+                let recorder = recorder.clone();
                 tokio::spawn(async move {
-                    handle(stream, feed, mode).await;
+                    handle(stream, feed, mode, recorder).await;
                 });
             }
         });
         format!("http://{address}/sse")
     }
 
-    async fn handle(mut stream: TcpStream, feed: Arc<Feed>, mode: Mode) {
+    async fn handle(
+        mut stream: TcpStream,
+        feed: Arc<Feed>,
+        mode: Mode,
+        recorder: Option<RecordedHeads>,
+    ) {
         let Some((head, body)) = read_request(&mut stream).await else {
             return;
         };
+        if let Some(recorder) = &recorder {
+            recorder.lock().unwrap().push(parse_head(&head));
+        }
         let method = head
             .split_whitespace()
             .next()
@@ -891,6 +924,30 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "read_doc");
         assert_eq!(tools[0].title.as_deref(), Some("Read"));
+    }
+
+    /// The source session runs on an `httpx.AsyncClient`, so both the
+    /// subscribing `GET` and every JSON-RPC `POST` carry its default user
+    /// agent.
+    #[tokio::test]
+    async fn session_requests_carry_the_source_user_agent() {
+        let heads: RecordedHeads = Arc::new(Mutex::new(Vec::new()));
+        let url = serve_recording(Mode::Handshake, Some(Arc::clone(&heads))).await;
+        assert_eq!(list_tools_with_headers(&url, &[]).await.unwrap().len(), 1);
+
+        let heads = heads.lock().unwrap().clone();
+        assert_eq!(heads.len(), 4, "GET, initialize, initialized, tools/list");
+        for head in &heads {
+            let agent = head
+                .iter()
+                .find(|(name, _)| name == "user-agent")
+                .map(|(_, value)| value.as_str());
+            assert_eq!(
+                agent,
+                Some(crate::apps_installed::SOURCE_USER_AGENT),
+                "every SSE session request carries the Source httpx user agent"
+            );
+        }
     }
 
     #[tokio::test]

@@ -41,23 +41,10 @@ pub fn components(files: &BTreeMap<String, File>, root: &str, manifest: &Value) 
         }
         if relative.starts_with("skills/") && relative.ends_with("/SKILL.md") {
             let parent = path.parent().unwrap();
-            let mut metadata = BTreeMap::new();
-            if let Ok(source) = std::str::from_utf8(&file.bytes) {
-                let mut lines = source.lines();
-                if lines.next().is_some_and(|line| line.trim() == "---") {
-                    for line in lines.take_while(|line| line.trim() != "---") {
-                        if let Some((key, value)) = line.split_once(':')
-                            && ["name", "description"].contains(&key.trim())
-                        {
-                            metadata.insert(
-                                key.trim().to_owned(),
-                                value.trim().trim_matches(['\'', '"']).to_owned(),
-                            );
-                        }
-                    }
-                }
-            }
-            value["skills"].as_array_mut().unwrap().push(json!({"name":metadata.get("name").filter(|v|!v.is_empty()).cloned().unwrap_or_else(||parent.file_name().and_then(|v|v.to_str()).unwrap_or("").into()),"description":metadata.get("description").cloned().unwrap_or_default(),"path":parent.to_str().unwrap_or("")}));
+            let metadata = std::str::from_utf8(&file.bytes)
+                .map(skill_frontmatter)
+                .unwrap_or_default();
+            value["skills"].as_array_mut().unwrap().push(json!({"name":metadata.get("name").filter(|v|!v.is_empty()).map_or_else(||parent.file_name().and_then(|v|v.to_str()).unwrap_or("").to_owned(),|v|v.clone()),"description":metadata.get("description").cloned().unwrap_or_default(),"path":parent.to_str().unwrap_or("")}));
         }
     }
     let servers = if manifest["mcpServers"].is_object() {
@@ -95,43 +82,209 @@ pub fn components(files: &BTreeMap<String, File>, root: &str, manifest: &Value) 
     Ok(value)
 }
 
+/// Read the Skill identity fields with the Source's frontmatter rules.
+///
+/// The Source scans `name` and `description` at the frontmatter's own
+/// indentation, so nested mapping fields cannot override them, and it expands
+/// literal (`|`) and folded (`>`) block scalars plus quoted inline values.
+/// Shared with the plugin release parser so both use one Source-compatible
+/// implementation.
+pub fn skill_frontmatter(text: &str) -> BTreeMap<&'static str, String> {
+    let mut lines = text.lines();
+    let mut metadata = BTreeMap::new();
+    if lines.next().map(str::trim) != Some("---") {
+        return metadata;
+    }
+    let header = lines
+        .take_while(|line| line.trim() != "---")
+        .collect::<Vec<_>>();
+    let base_indent = header
+        .iter()
+        .filter(|line| is_mapping_line(line))
+        .map(|line| indent(line))
+        .min()
+        .unwrap_or(0);
+    let mut lines = header.into_iter().peekable();
+    while let Some(line) = lines.next() {
+        if indent(line) > base_indent || !is_mapping_line(line) {
+            continue;
+        }
+        let (key, value) = line.split_once(':').unwrap();
+        let key = match key.trim() {
+            "name" => "name",
+            "description" => "description",
+            _ => continue,
+        };
+        let value = value.trim();
+        let value = match value.as_bytes().first() {
+            Some(b'|' | b'>') => {
+                let mut block = Vec::new();
+                while lines.peek().is_some_and(|next| {
+                    next.trim().is_empty() || indent(next) > base_indent || !next.contains(':')
+                }) {
+                    block.push(lines.next().unwrap());
+                }
+                block_value(&block, value.starts_with('>'))
+            }
+            _ => inline_value(value),
+        };
+        metadata.insert(key, value);
+    }
+    metadata
+}
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+fn is_mapping_line(line: &str) -> bool {
+    !line.trim_start().starts_with('#') && line.contains(':')
+}
+
+fn block_value(lines: &[&str], folded: bool) -> String {
+    let base_indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| indent(line))
+        .min()
+        .unwrap_or(0);
+    if !folded {
+        return lines
+            .iter()
+            .map(|line| line.get(base_indent..).unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_owned();
+    }
+    let mut paragraphs = Vec::new();
+    let mut paragraph = Vec::new();
+    for line in lines
+        .iter()
+        .map(|line| line.trim())
+        .chain(std::iter::once(""))
+    {
+        if line.is_empty() {
+            if !paragraph.is_empty() {
+                paragraphs.push(paragraph.join(" "));
+                paragraph.clear();
+            }
+        } else {
+            paragraph.push(line);
+        }
+    }
+    paragraphs.join("\n")
+}
+
+fn inline_value(value: &str) -> String {
+    if let Some(unquoted) = value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+    {
+        return serde_json::from_str(value).unwrap_or_else(|_| unquoted.to_owned());
+    }
+    if let Some(unquoted) = value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+    {
+        return unquoted.replace("''", "'");
+    }
+    value.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_frontmatter_matches_shared_source_cases() {
+        let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../shared/protocol/plugin_skill_frontmatter_cases.json"
+        )))
+        .unwrap();
+        for case in cases {
+            let metadata = skill_frontmatter(case["content"].as_str().unwrap());
+            let name = metadata
+                .get("name")
+                .filter(|name| !name.is_empty())
+                .cloned()
+                .unwrap_or_else(|| "example".to_owned());
+            assert_eq!(name, case["skill_name"], "case={}", case["name"]);
+            assert_eq!(
+                metadata.get("description").cloned().unwrap_or_default(),
+                case["description"],
+                "case={}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn skill_frontmatter_expands_indented_and_chomped_block_scalars() {
+        for (content, expected) in [
+            (
+                "---\n  name: review\n  description: |\n    First line\n    second line\n---\n",
+                "First line\nsecond line",
+            ),
+            (
+                "---\n  name: review\n  description: |-\n    First line\n    second line\n---\n",
+                "First line\nsecond line",
+            ),
+            (
+                "---\n  name: review\n  description: >\n    First line\n    second line\n\n    Next paragraph\n---\n",
+                "First line second line\nNext paragraph",
+            ),
+            (
+                "---\n  name: review\n  description: >-\n    First line\n    second line\n\n    Next paragraph\n---\n",
+                "First line second line\nNext paragraph",
+            ),
+        ] {
+            assert_eq!(
+                skill_frontmatter(content)
+                    .get("description")
+                    .cloned()
+                    .unwrap_or_default(),
+                expected,
+                "content={content:?}"
+            );
+        }
+    }
+}
+
 pub fn interface(files: &BTreeMap<String, File>, root: &str, raw: &Value) -> Result<Value> {
     if !raw.is_object() {
         return Ok(json!({}));
     }
-    let mut interface = json!({"capabilities":[],"screenshots":[]});
+    // Keep the public PluginInterface order used by the Python package writer.
+    let mut interface = json!({});
     for key in [
         "displayName",
         "shortDescription",
         "longDescription",
         "developerName",
         "category",
-        "websiteUrl",
-        "privacyPolicyUrl",
-        "termsOfServiceUrl",
-        "brandColor",
-        "composerIcon",
-        "logo",
-        "logoDark",
     ] {
         if let Some(text) = text(&raw[key]) {
             interface[key] = text.into();
         }
     }
+    let items = |key: &str| {
+        raw[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(text)
+            .collect::<Vec<_>>()
+    };
+    interface["capabilities"] = json!(items("capabilities"));
     for (key, alias) in [
         ("websiteUrl", "websiteURL"),
         ("privacyPolicyUrl", "privacyPolicyURL"),
         ("termsOfServiceUrl", "termsOfServiceURL"),
     ] {
-        if interface.get(key).is_none()
-            && let Some(text) = text(&raw[alias])
-        {
+        if let Some(text) = text(&raw[key]).or_else(|| text(&raw[alias])) {
             interface[key] = text.into();
-        }
-    }
-    for key in ["capabilities", "screenshots"] {
-        if let Some(items) = raw[key].as_array() {
-            interface[key] = json!(items.iter().filter_map(text).collect::<Vec<_>>());
         }
     }
     let prompts = if let Some(prompt) = raw["defaultPrompt"].as_str() {
@@ -154,6 +307,12 @@ pub fn interface(files: &BTreeMap<String, File>, root: &str, raw: &Value) -> Res
     if !prompts.is_empty() && prompts.iter().any(|p| !p.is_empty()) {
         interface["defaultPrompt"] = json!(prompts);
     }
+    for key in ["brandColor", "composerIcon", "logo", "logoDark"] {
+        if let Some(text) = text(&raw[key]) {
+            interface[key] = text.into();
+        }
+    }
+    interface["screenshots"] = json!(items("screenshots"));
     for key in ["composerIcon", "logo", "logoDark"] {
         let Some(path) = interface[key].as_str() else {
             continue;
@@ -183,6 +342,40 @@ pub fn interface(files: &BTreeMap<String, File>, root: &str, raw: &Value) -> Res
         }
     }
     Ok(interface)
+}
+
+#[cfg(test)]
+#[test]
+fn interface_serializes_in_the_source_model_field_order() {
+    let raw = json!({
+        "screenshots": ["example.png"],
+        "defaultPrompt": "Choose a plugin",
+        "websiteURL": "https://example.test",
+        "logo": "logo.png",
+        "capabilities": ["Review"],
+        "displayName": "Example",
+        "category": "Tool",
+    });
+    let parsed = interface(&BTreeMap::new(), "", &raw).unwrap();
+    assert_eq!(
+        parsed
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "displayName",
+            "category",
+            "capabilities",
+            "websiteUrl",
+            "defaultPrompt",
+            "logo",
+            "screenshots",
+        ]
+    );
+    assert_eq!(parsed["websiteUrl"], "https://example.test");
+    assert_eq!(parsed["defaultPrompt"], json!(["Choose a plugin"]));
 }
 
 fn workbench(files: &BTreeMap<String, File>, root: &str, raw: &Value) -> Result<Value> {

@@ -17,20 +17,11 @@ use super::minio_client::MinioConfig;
 use super::storage;
 use crate::AttachmentState;
 
-/// `ContextType.ATTACHMENT`.
-const CONTEXT_TYPE_ATTACHMENT: &str = "attachment";
-
 /// Source `ATTACHMENT_STREAM_CHUNK_SIZE` (1 MiB). The target returns the
 /// buffered bytes in one body; the chunk size bounds the streaming loop in
 /// the source and is not observable in the response.
 #[allow(dead_code)]
 const ATTACHMENT_STREAM_CHUNK_SIZE: usize = 1024 * 1024;
-
-/// Image extensions (`ContextService.IMAGE_EXTENSIONS`).
-const IMAGE_EXTENSIONS: [&str; 6] = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"];
-
-/// Video extensions (`DocumentParser.VIDEO_EXTENSIONS`).
-const VIDEO_EXTENSIONS: [&str; 6] = [".mp4", ".avi", ".mkv", ".mov", ".flv", ".wmv"];
 
 /// 404 `{"detail": "Attachment not found"}`.
 fn attachment_not_found() -> crate::http_compat::FastApiError {
@@ -107,21 +98,6 @@ fn percent_encode(value: &str) -> String {
         }
     }
     out
-}
-
-/// `ContextService.is_video_context`.
-#[allow(dead_code)]
-fn is_video_context(context: &SubtaskContextRow) -> bool {
-    let extension = context.file_extension().to_lowercase();
-    context.context_type == CONTEXT_TYPE_ATTACHMENT
-        && VIDEO_EXTENSIONS.contains(&extension.as_str())
-}
-
-#[allow(dead_code)]
-fn is_image_context(context: &SubtaskContextRow) -> bool {
-    let extension = context.file_extension().to_lowercase();
-    context.context_type == CONTEXT_TYPE_ATTACHMENT
-        && IMAGE_EXTENSIONS.contains(&extension.as_str())
 }
 
 /// `download_purpose = "preview" if purpose == "preview" else "download"`:
@@ -424,7 +400,7 @@ pub(super) async fn get_attachment_context(
     let Some(context) = context else {
         return Err(attachment_not_found());
     };
-    if context.context_type != CONTEXT_TYPE_ATTACHMENT {
+    if context.context_type != context_store::CONTEXT_TYPE_ATTACHMENT {
         return Err(attachment_not_found());
     }
     let has_access = match context_store::ensure_attachment_access(

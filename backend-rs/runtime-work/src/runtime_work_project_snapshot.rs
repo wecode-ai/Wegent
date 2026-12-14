@@ -305,6 +305,14 @@ mod tests {
                     let result = if include { vec![row.clone()] } else { vec![] };
                     (row, result)
                 };
+                if sql.starts_with(
+                    "SELECT users.is_active AS users_is_active FROM users WHERE users.id = ",
+                ) {
+                    return rows(vec![("users_is_active", Column::I8(1))], true);
+                }
+                if sql.starts_with("SELECT kinds.id AS kinds_id") {
+                    return rows(vec![("kinds_id", Column::Null)], false);
+                }
                 let id = ("loop_items_id", Column::Text("9".into()));
                 if sql.contains("anon_3_priority") {
                     return rows(
@@ -331,6 +339,7 @@ mod tests {
                         vec![
                             id,
                             ("anon_1", Column::Null),
+                            ("loop_items_name", Column::Null),
                             ("loop_items_metadata", Column::Null),
                         ],
                         true,

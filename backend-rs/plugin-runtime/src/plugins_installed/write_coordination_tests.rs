@@ -39,6 +39,41 @@ fn coordination_failures_keep_the_service_unavailable_response_contract() {
 }
 
 #[test]
+fn a_vanished_installation_maps_to_the_source_not_found() {
+    let error = coordination_error("installed_plugin_not_found");
+    assert!(!is_plugin_write_error(&error));
+    let response = http_error(error).into_http_error(&EphemeralBytesArena::new(256));
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let ResponseBody::Arena(body) = response.body() else {
+        panic!("expected the source detail body")
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(body.as_ref()).unwrap(),
+        serde_json::json!({"detail": "Installed plugin not found"})
+    );
+}
+
+#[tokio::test]
+async fn an_empty_installation_scope_acquires_no_lease_key() {
+    let redis = LeaseRedis::default();
+    let mut transaction = RevisionTransaction::default();
+    let lease =
+        PluginWriteLease::acquire_installed_in(&mut transaction, Some(&redis), 23, Some(&[]))
+            .await
+            .unwrap();
+    assert_eq!(lease.installation_ids().map(<[i64]>::len), Some(0));
+    assert!(redis.owners.lock().unwrap().is_empty());
+    assert!(
+        transaction
+            .statements
+            .iter()
+            .any(|sql| sql.contains("kinds.id IN (NULL) AND (1 != 1)")),
+        "the source renders an empty IN expansion"
+    );
+    lease.verify_owned().await.unwrap();
+}
+
+#[test]
 fn database_failures_match_the_python_unhandled_exception_contract() {
     for error in [
         MysqlError::QueryTimedOut,
@@ -579,6 +614,16 @@ impl MysqlTransaction for RevisionTransaction {
         if sql.as_ref().starts_with("INSERT INTO kinds") {
             assert_eq!(args.len(), 1);
             self.inserted_user = first_argument;
+        } else if args.len() == 0 {
+            // Text-protocol writes render their values into the statement.
+            let marker = "'$.spec.writeRevision', ";
+            if let Some((_, rest)) = sql.as_ref().split_once(marker) {
+                let digits: String = rest
+                    .chars()
+                    .take_while(|character| character.is_ascii_digit())
+                    .collect();
+                self.next_revision = digits.parse().ok();
+            }
         } else {
             assert!([4, 5].contains(&args.len()));
             self.next_revision = first_argument;
@@ -789,11 +834,10 @@ async fn stale_owner_cannot_validate_or_release_the_successor_lease() {
     let lease = PluginWriteLease::acquire_token(&redis, 23, "previous-owner".into(), ACQUIRE_WAIT)
         .await
         .unwrap();
-    redis
-        .owners
-        .lock()
-        .unwrap()
-        .insert(lease.key.clone(), "successor".into());
+    redis.owners.lock().unwrap().insert(
+        lease.key.clone().expect("an acquired lease owns its key"),
+        "successor".into(),
+    );
     assert_eq!(
         redis.get::<_, String>(key).await.unwrap().as_deref(),
         Some("previous-owner")
@@ -821,7 +865,7 @@ async fn changed_parent_revision_rejects_commit_even_if_redis_still_matches() {
         revision: 6,
     };
     let error = lease
-        .commit_plugin_revision(&mut transaction, expected, "plugin-a")
+        .commit_plugin_revision(&mut transaction, &expected)
         .await
         .unwrap_err();
     assert_eq!(
@@ -831,9 +875,10 @@ async fn changed_parent_revision_rejects_commit_even_if_redis_still_matches() {
     assert_eq!(transaction.statements.len(), 1);
     let sql = &transaction.statements[0];
     assert!(sql.contains("'$.spec.writeRevision'"));
-    assert!(sql.contains("kind='InstalledPlugin'"));
-    assert!(sql.contains("namespace='default' AND name=?"));
-    assert!(sql.contains("user_id=?"));
+    assert!(sql.contains("kinds.kind = 'InstalledPlugin'"));
+    assert!(sql.contains("kinds.namespace = 'default' AND kinds.name = 'plugin-a'"));
+    assert!(sql.contains("kinds.user_id = 23"));
+    assert!(!sql.contains('?'));
     assert!(!sql.contains("ConnectorAuthPolicy"));
     assert_eq!(transaction.next_revision, Some(7));
 }
@@ -849,12 +894,11 @@ async fn current_parent_revision_accepts_commit_without_a_locking_read() {
     lease
         .commit_plugin_revision(
             &mut transaction,
-            scoped::PluginRevision {
+            &scoped::PluginRevision {
                 id: 42,
                 name: "plugin-a".into(),
                 revision: 0,
             },
-            "plugin-a",
         )
         .await
         .unwrap();
@@ -872,12 +916,11 @@ async fn operation_deadline_rejects_commit_before_any_revision_write() {
     let error = lease
         .commit_plugin_revision(
             &mut transaction,
-            scoped::PluginRevision {
+            &scoped::PluginRevision {
                 id: 42,
                 name: "plugin-a".into(),
                 revision: 0,
             },
-            "plugin-a",
         )
         .await
         .unwrap_err();

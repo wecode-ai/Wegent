@@ -29,6 +29,8 @@ from app.services.project_event_polling import PolledInput, PollPage
 from app.services.project_event_polling_service import project_event_polling_service
 from app.services.project_incoming_hooks import project_incoming_hook_service
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def _auth(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}

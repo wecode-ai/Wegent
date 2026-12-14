@@ -588,26 +588,18 @@ async fn submit(
             )
             .await?;
     } else {
-        let redis = state
-            .redis
-            .as_ref()
-            .context("External document task broker is unavailable")?;
         let id = wegent_job_runtime::client::random_id()?;
         state
             .celery
-            .dispatch(
-                redis,
-                &crate::celery_broker::CeleryTask {
-                    task_name: name,
-                    queue: "wegent_online",
-                    task_id: &id,
-                    kwargs: value
-                        .as_object()
-                        .context("External job payload is invalid")?,
-                    expires_at: expires
-                        .map(|seconds| Utc::now() + chrono::Duration::seconds(seconds)),
-                },
-            )
+            .dispatch(&crate::celery_broker::CeleryTask {
+                task_name: name,
+                queue: "wegent_online",
+                task_id: &id,
+                kwargs: value
+                    .as_object()
+                    .context("External job payload is invalid")?,
+                expires_at: expires.map(|seconds| Utc::now() + chrono::Duration::seconds(seconds)),
+            })
             .await?;
     }
     Ok(())

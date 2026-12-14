@@ -22,8 +22,9 @@
 //!    `loop_items` execution rows whose `loop_item_id` is in the item list;
 //! 4. `cloud_project_service.list_members` — approved `resource_members`
 //!    joined with `users`, plus the creator when absent;
-//! 5. `project_chat_service.list_agents` — active `loop_items` chat-agent
-//!    rows for the project, filtered by visibility against the caller.
+//! 5. `project_chat_service.list_agents_for_access` — active `loop_items`
+//!    chat-agent rows for the project, filtered by visibility against the
+//!    caller and projected with the already-resolved access.
 use serde::Serialize;
 
 pub(crate) use super::agents::{AgentView, agent_to_view, agent_visible_to_user};
@@ -42,10 +43,11 @@ use crate::loop_tasks::loop_repository::LoopItemRepository;
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/board-snapshot", group = project_coordination)]
 async fn get_project_board_snapshot(
     #[inject(state)] state: &ProjectState,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
     project_id: &str,
     #[auth] current_user: SessionUser,
 ) -> Result<ProjectBoardSnapshotResponse, FastApiError> {
-    board_snapshot(state, project_id, &current_user).await
+    board_snapshot(state, &http, project_id, &current_user).await
 }
 
 /// The `ProjectBoardSnapshotResponse` payload returned by the source.
@@ -60,6 +62,7 @@ struct ProjectBoardSnapshotResponse {
 /// Handler body for `GET /api/v1/cloud-projects/{project_id}/board-snapshot`.
 async fn board_snapshot(
     state: &ProjectState,
+    http: &brz_http::RequestHttp<'_>,
     project_id: &str,
     current_user: &SessionUser,
 ) -> Result<ProjectBoardSnapshotResponse, FastApiError> {
@@ -84,10 +87,9 @@ async fn board_snapshot(
         .await
         .map_err(internal_error)?;
 
-    // `list_item_views(db, access, user_id)`: the source threads the resolved
-    // `access` through every helper, so the whole request issues one
-    // `project_access_query` statement.
-    let items = list_item_views(state, project_number, &access, current_user).await?;
+    // Local items reuse the initial access. The external provider checks
+    // the caller again before contacting the repository.
+    let items = list_item_views(state, http, project_number, &access, current_user).await?;
 
     // `if access.is_viewer`: a bare viewer receives only the items.
     if access.role == "Viewer" {
@@ -108,7 +110,7 @@ async fn board_snapshot(
         return Err(FastApiError::forbidden("Insufficient permission"));
     }
     let bindings = repository
-        .list_project_task_bindings(&project_id, &item_ids)
+        .list_project_task_bindings(&project_id, current_user.id, &item_ids)
         .await
         .map_err(internal_error)?;
 
@@ -136,8 +138,16 @@ async fn board_snapshot(
         .iter()
         .filter(|agent| agent_visible_to_user(agent, current_user.id))
     {
-        visible_agents
-            .push(agent_to_view(state, agent, current_user.id, &current_user.user_name).await?);
+        visible_agents.push(
+            agent_to_view(
+                state,
+                agent,
+                current_user.id,
+                &current_user.user_name,
+                &access,
+            )
+            .await?,
+        );
     }
 
     Ok(ProjectBoardSnapshotResponse {
@@ -148,14 +158,10 @@ async fn board_snapshot(
     })
 }
 
-/// `project_board_snapshot_service.list_item_views(db, access, user_id)`: the
-/// project's active task rows projected through
-/// `loop_item_service.response_values`. The source resolves `access` once in
-/// `get` and threads it into this helper, `list_for_access`, and every
-/// `response_values` call, so the request issues a single
-/// `project_access_query` statement.
+/// Mirror the provider selection in `ProjectBoardSnapshotService._item_views`.
 async fn list_item_views(
     state: &ProjectState,
+    http: &brz_http::RequestHttp<'_>,
     project_number: i64,
     access: &super::repository::ProjectAccess,
     current_user: &SessionUser,
@@ -166,15 +172,20 @@ async fn list_item_views(
     // API: `external_loop_item_provider.list(db, project_id, user_id)` with no
     // assignee filter.
     if matches!(project.task_provider().as_str(), "github" | "gitlab") {
+        let external = BoardSnapshotRepository::new(&state.mysql)
+            .require_cloud_project_role(project_number, current_user.id)
+            .await
+            .map_err(internal_error)?
+            .ok_or_else(cloud_project_not_found)?;
+        if !has_permission(&external.role, "Viewer") {
+            return Err(FastApiError::forbidden("Insufficient permission"));
+        }
         return crate::loop_item_pages::list_external_items(
-            &crate::ExternalIssueReads {
-                mysql: &state.mysql,
-                attachment_http: &state.attachment_http,
-                jwt_key: &state.jwt_key,
-            },
-            project,
-            &access.role,
+            &state.external_issue_reads(http),
+            &external.project,
+            &external.role,
             current_user.id,
+            &current_user.user_name,
             None,
             None,
         )

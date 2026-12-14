@@ -39,37 +39,34 @@ mod tests {
     async fn returns_the_fastapi_default_not_found_response() {
         let error = nested_wework_notifications_probe().await.unwrap_err();
         assert_eq!(error.status(), StatusCode::NOT_FOUND);
-        // FastAPI's default 404 body rendered by the shared error mapper.
-        assert_eq!(error.validation_detail(), r#""Not Found""#);
+        // FastAPI's default unmatched-route response renders exactly
+        // `{"detail":"Not Found"}` (22 bytes, `content-type: application/json`);
+        // the shared error mapper owns the media type, and this pins the shape.
+        assert_eq!(
+            error.body_json(),
+            serde_json::json!({"detail": "Not Found"})
+        );
     }
 
-    /// Unverified cutovers keep Python ownership while their handlers stay registered.
     #[test]
-    fn registered_route_keeps_python_ownership() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
-        let config = crate::hybrid::load_routes_config(&path).unwrap();
-        assert!(
-            !config
-                .routes
-                .iter()
-                .any(|rule| rule.path == "/api/api/v1/wework-notifications"
-                    && rule.methods.iter().any(|method| method == "POST")),
-            "POST /api/api/v1/wework-notifications must remain on Python until cutover"
-        );
-        let table = crate::RouteTable::compile(config).unwrap();
-        assert!(!table.matches(&http::Method::POST, "/api/api/v1/wework-notifications"));
-        assert!(!table.matches(&http::Method::GET, "/api/api/v1/wework-notifications"));
-
+    fn route_table_defers_the_registered_doubled_prefix_post_handler() {
+        const PATH: &str = "/api/api/v1/wework-notifications";
         // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
         const POST: u16 = 1 << 5;
-        let registered = brz_http_server::__private::inventory::iter::<
-            crate::__http_registry_http_apis::Entry,
-        >()
-        .flat_map(|entry| (entry.0.routes)())
-        .any(|route| route.path == "/api/api/v1/wework-notifications" && route.methods & POST != 0);
-        assert!(
-            registered,
-            "POST /api/api/v1/wework-notifications must be registered by the router"
-        );
+
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let config = crate::hybrid::load_routes_config(&file).expect("routes file loads");
+        let table = crate::RouteTable::compile(config).expect("routes compile");
+        assert!(!table.matches(&http::Method::POST, PATH));
+        for method in [http::Method::GET, http::Method::PUT, http::Method::DELETE] {
+            assert!(!table.matches(&method, PATH));
+        }
+
+        let registered =
+            brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
+                .into_iter()
+                .flat_map(|entry| (entry.0.routes)())
+                .any(|route| route.path == PATH && route.methods & POST != 0);
+        assert!(registered, "POST {PATH} must be registered by the router");
     }
 }

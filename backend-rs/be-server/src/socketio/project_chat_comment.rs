@@ -501,7 +501,7 @@ async fn published_comment_activity(
     }))
 }
 
-async fn load_comment_attachments(
+pub(crate) async fn load_comment_attachments(
     tx: &mut impl MysqlTransaction,
     user_id: i64,
     ids: &BTreeSet<i64>,

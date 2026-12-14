@@ -5,10 +5,11 @@
 //! Common HTTP entry routes: health, chat history, and OIDC callback.
 use crate::filters::source_cors;
 use crate::http_compat::FastApiError;
-#[cfg(test)]
 use crate::shutdown_state::ShutdownState;
 use crate::state::AppState;
-use brz_redis::{Redis as _, SetExpiration, SetOptions};
+use crate::transaction_outcome::{self, Completion};
+use brz_http_server::{Bytes, StatusCode};
+use brz_mysql::{MysqlService, MysqlTransaction};
 use serde::Serialize;
 #[cfg(test)]
 use std::sync::Arc;
@@ -37,21 +38,6 @@ struct ShutdownWaitCompleted {
     waited_seconds: u32,
 }
 
-/// `SHUTDOWN_STATE_KEY` (source app/core/shutdown.py).
-const SHUTDOWN_STATE_KEY: &str = "wegent:shutdown_state";
-/// `SHUTDOWN_STATE_TTL` (source app/core/shutdown.py, 2 minutes).
-const SHUTDOWN_STATE_TTL_SECONDS: u64 = 120;
-
-/// The cross-worker marker `_notify_shutdown_via_redis` writes:
-/// `orjson.dumps({"shutting_down": True, "timestamp": time.time()})`.
-/// serde_json renders byte-identical compact output for this bool/float pair
-/// (shortest round-trip float formatting, no escaping).
-#[derive(Serialize)]
-struct ShutdownStateNotice {
-    shutting_down: bool,
-    timestamp: f64,
-}
-
 /// Fixed root response matching `root` in the source app.
 const ROOT_BODY: &[u8] = br#"{"name":"Task Manager Backend","version":"1.0.0","api_prefix":"/api","docs_url":"/api/docs","socketio_path":"/socket.io"}"#;
 
@@ -76,6 +62,74 @@ async fn startup() -> StartupStatus {
     StartupStatus { status: "started" }
 }
 
+/// The source readiness probe requires a populated users table.
+#[brz_http_server::get("/api/ready", access = public)]
+async fn readiness(#[inject(state)] state: &AppState) -> brz_http_server::Response {
+    readiness_response(&state.mysql, &state.shutdown).await
+}
+
+async fn readiness_response(
+    mysql: &MysqlService,
+    shutdown: &ShutdownState,
+) -> brz_http_server::Response {
+    if let Some(shutdown_duration) = shutdown.duration_seconds() {
+        // The Rust process does not maintain Python's local stream registry.
+        let body = serde_json::json!({
+            "status": "shutting_down",
+            "message": "Service is shutting down, not accepting new traffic",
+            "active_streams": 0,
+            "shutdown_duration": shutdown_duration,
+        });
+        return brz_http_server::Response::owned_bytes(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::to_vec(&body).unwrap_or_default(),
+        )
+        .content_type("application/json");
+    }
+
+    let (count, lease) = transaction_outcome::run_until_response(
+        mysql,
+        |tx| {
+            Box::pin(async move {
+                tx.fetch_optional(USERS_COUNT_QUERY, ())
+                    .await
+                    .map(Completion::Rollback)
+                    .map_err(|error| error.to_string())
+            })
+        },
+        readiness_transaction_error,
+    )
+    .await;
+    let (status, body) = readiness_result(count);
+    brz_http_server::Response::owned_bytes(status, lease.hold(body))
+        .content_type("application/json")
+}
+
+type ReadinessCount = Result<Option<i64>, String>;
+
+fn readiness_transaction_error() -> String {
+    "MySQL readiness transaction failed".to_owned()
+}
+
+fn readiness_result(count: ReadinessCount) -> (StatusCode, Bytes) {
+    let message = match count {
+        Ok(Some(count)) if count > 0 => {
+            return (StatusCode::OK, Bytes::from_static(br#"{"status":"ready"}"#));
+        }
+        Ok(Some(_)) => "Database not initialized yet - no users found".to_owned(),
+        Ok(None) => {
+            "Service not ready: '>' not supported between instances of 'NoneType' and 'int'"
+                .to_owned()
+        }
+        Err(error) => format!("Service not ready: {error}"),
+    };
+    let body = serde_json::json!({"status": "not_ready", "message": message});
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        serde_json::to_vec(&body).unwrap_or_default().into(),
+    )
+}
+
 /// GET /api/health. Mirrors `health_check` in source
 /// app/api/endpoints/health.py: the database-aware liveness probe. A
 /// successful `SELECT COUNT(*) FROM users` answers 200
@@ -89,9 +143,8 @@ async fn health_check(#[inject(state)] state: &AppState) -> brz_http_server::Res
     health_response(&state.mysql, state.shutdown.is_shutting_down()).await
 }
 
-/// `health_check`'s liveness statement
-/// (source app/api/endpoints/health.py: `db.execute(text(...)).scalar()`).
-const HEALTH_USERS_COUNT_QUERY: &str = "SELECT COUNT(*) FROM users";
+/// Statement shared by the source health and readiness probes.
+const USERS_COUNT_QUERY: &str = "SELECT COUNT(*) FROM users";
 
 /// Handler body for `GET /api/health`, generic over the MySQL boundary so
 /// the statement and both response branches stay testable without a database.
@@ -102,7 +155,7 @@ async fn health_response<M: brz_mysql::Mysql>(
     // Source `.scalar()` reads the first column positionally and never
     // inspects the value, so only a raised error selects the unhealthy body.
     let result = mysql
-        .fetch_optional::<_, _, i64>(HEALTH_USERS_COUNT_QUERY, ())
+        .fetch_optional::<_, _, i64>(USERS_COUNT_QUERY, ())
         .await;
     let body = match result {
         Ok(_) => healthy_body(shutting_down),
@@ -154,15 +207,29 @@ fn health_method_not_allowed_response() -> brz_http_server::Response {
 }
 
 /// GET /api/shutdown/status. Mirrors `shutdown_status` in source
-/// app/api/endpoints/health.py: 200 with `{"is_shutting_down": false}`
-/// while running; 503 with a shutdown payload once graceful shutdown has
-/// been initiated.
+/// app/api/endpoints/health.py, including the cached Socket.IO probe status.
 #[brz_http_server::get("/api/shutdown/status", access = public)]
 async fn shutdown_status(
     #[inject(state)] state: &AppState,
 ) -> Result<ShutdownRunning, FastApiError> {
-    if state.shutdown.is_shutting_down() {
+    let ack_ready = state
+        .socketio_rpc
+        .as_ref()
+        .is_none_or(|rpc| rpc.ack_ready());
+    shutdown_status_value(&state.shutdown, ack_ready)
+}
+
+fn shutdown_status_value(
+    shutdown: &ShutdownState,
+    ack_ready: bool,
+) -> Result<ShutdownRunning, FastApiError> {
+    if shutdown.is_shutting_down() {
         Err(shutdown_stopping_error())
+    } else if !ack_ready {
+        Err(FastApiError::json_body(
+            StatusCode::SERVICE_UNAVAILABLE,
+            serde_json::json!({"status": "socketio_ack_unavailable", "is_shutting_down": false}),
+        ))
     } else {
         Ok(ShutdownRunning {
             is_shutting_down: false,
@@ -177,45 +244,13 @@ async fn shutdown_status(
 /// `active_streams == 0` branch applies and the wait returns immediately.
 #[brz_http_server::post("/api/shutdown/wait", access = public)]
 async fn wait_for_shutdown(#[inject(state)] state: &AppState) -> ShutdownWaitCompleted {
-    // `initiate_shutdown` publishes the cross-worker marker and flips the
-    // process-local flag; `_notify_shutdown_via_redis` swallows every Redis
-    // failure, so a missing cache never changes the response.
-    if !state.shutdown.is_shutting_down()
-        && state.shutdown.initiate()
-        && let Some(redis) = state.redis.as_ref()
-    {
-        let notice = ShutdownStateNotice {
-            shutting_down: true,
-            timestamp: unix_now_seconds(),
-        };
-        // orjson's compact encoding; serde_json renders the same bytes for
-        // this bool/float pair (shortest round-trip float format).
-        let payload = serde_json::to_string(&notice).unwrap_or_default();
-        if let Err(error) = redis
-            .set_with(
-                SHUTDOWN_STATE_KEY,
-                payload,
-                SetOptions::default()
-                    .with_expiration(SetExpiration::Seconds(SHUTDOWN_STATE_TTL_SECONDS)),
-            )
-            .await
-        {
-            tracing::warn!(%error, "failed to publish shutdown state to Redis");
-        }
-    }
+    state.shutdown.start_and_publish(state.redis.as_ref()).await;
     ShutdownWaitCompleted {
         status: "completed",
         message: "No active streams, shutdown can proceed immediately",
         active_streams: 0,
         waited_seconds: 0,
     }
-}
-
-/// `time.time()`: Unix seconds with sub-second precision.
-fn unix_now_seconds() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |elapsed| elapsed.as_secs_f64())
 }
 
 /// GET /api/internal/chat/history/{session_id}.
@@ -246,22 +281,6 @@ fn shutdown_stopping_error() -> FastApiError {
             "message": "Service is shutting down, not accepting new traffic",
         }),
     )
-}
-
-// Mirrors `shutdown_status` in source app/api/endpoints/health.py: 200 with
-// `{"is_shutting_down": false}` while running; 503 with a shutdown payload
-// once graceful shutdown has been initiated.
-#[cfg(test)]
-async fn shutdown_status_value(
-    state: &Arc<ShutdownState>,
-) -> Result<ShutdownRunning, FastApiError> {
-    if state.is_shutting_down() {
-        Err(shutdown_stopping_error())
-    } else {
-        Ok(ShutdownRunning {
-            is_shutting_down: false,
-        })
-    }
 }
 
 // The handler body without the Redis side effect, so the response shape can
@@ -296,14 +315,36 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn shutdown_status_returns_false_while_running() {
-        let state = Arc::new(ShutdownState::default());
-        let Ok(value) = shutdown_status_value(&state).await else {
+    #[test]
+    fn shutdown_status_returns_false_while_running() {
+        let state = ShutdownState::default();
+        let Ok(value) = shutdown_status_value(&state, true) else {
             panic!("shutdown status must be Ok while running");
         };
         let body = serde_json::to_string(&value).unwrap();
         assert_eq!(body, r#"{"is_shutting_down":false}"#);
+    }
+
+    #[test]
+    fn shutdown_status_reports_ack_failure_until_shutdown_starts() {
+        let state = ShutdownState::default();
+        let Err(ack_error) = shutdown_status_value(&state, false) else {
+            panic!("shutdown status must report an unavailable acknowledgement path");
+        };
+        assert_eq!(ack_error.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            ack_error.body_json().to_string(),
+            r#"{"status":"socketio_ack_unavailable","is_shutting_down":false}"#
+        );
+        assert!(state.initiate());
+        let Err(shutdown_error) = shutdown_status_value(&state, false) else {
+            panic!("shutdown status must report graceful shutdown");
+        };
+        assert_eq!(shutdown_error.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            shutdown_error.body_json().to_string(),
+            r#"{"status":"shutting_down","message":"Service is shutting down, not accepting new traffic"}"#
+        );
     }
 
     #[tokio::test]
@@ -321,18 +362,6 @@ mod tests {
         assert_eq!(
             body,
             r#"{"status":"completed","message":"No active streams, shutdown can proceed immediately","active_streams":0,"waited_seconds":0}"#
-        );
-    }
-
-    #[test]
-    fn shutdown_notice_serializes_like_orjson() {
-        let notice = ShutdownStateNotice {
-            shutting_down: true,
-            timestamp: 1791810453.1906633,
-        };
-        assert_eq!(
-            serde_json::to_string(&notice).unwrap(),
-            r#"{"shutting_down":true,"timestamp":1791810453.1906633}"#
         );
     }
 
@@ -360,6 +389,94 @@ mod tests {
         assert_eq!(methods.len(), 2, "GET and POST /api/health are registered");
         assert!(methods.iter().any(|bits| bits & GET != 0), "GET missing");
         assert!(methods.iter().any(|bits| bits & POST != 0), "POST missing");
+    }
+
+    #[test]
+    fn readiness_route_defers_the_registered_get_handler() {
+        use brz_http_server::__private::inventory;
+        const PATH: &str = "/api/ready";
+        const GET: u16 = 1 << 1;
+        let route_file =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
+        let config = crate::load_routes_config(&route_file).unwrap();
+        let routes = crate::RouteTable::compile(config).unwrap();
+        assert!(!routes.matches(&http::Method::GET, PATH));
+        assert!(!routes.matches(&http::Method::POST, PATH));
+        assert!(
+            inventory::iter::<crate::__http_registry_http_apis::Entry>()
+                .flat_map(|entry| (entry.0.routes)())
+                .any(|route| route.path == PATH && route.methods == GET)
+        );
+    }
+
+    #[tokio::test]
+    async fn readiness_checks_the_user_count() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+        for (count, status, body) in [
+            (1, StatusCode::OK, br#"{"status":"ready"}"#.as_slice()),
+            (
+                0,
+                StatusCode::SERVICE_UNAVAILABLE,
+                br#"{"status":"not_ready","message":"Database not initialized yet - no users found"}"#,
+            ),
+        ] {
+            let fixture = MysqlRows::start(move |_| vec![("COUNT(*)", Value::I64(count))]).await;
+            let response = readiness_response(&fixture.mysql, &ShutdownState::default()).await;
+            assert_eq!(response.status(), status);
+            assert_eq!(response_body(&response), body);
+            assert_eq!(response.body().content_length(), Some(body.len() as u64));
+            assert_eq!(fixture.queries(), ["SELECT COUNT(*) FROM users"]);
+            assert_eq!(fixture.mysql.pool_stats().idle, 0);
+            drop(response);
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while fixture.mysql.pool_stats().idle == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("readiness must release the MySQL lease after the response is dropped");
+        }
+    }
+
+    #[tokio::test]
+    async fn readiness_uses_source_failure_status_and_skips_mysql_during_shutdown() {
+        use crate::sql_test_support::mysql_rows::{MysqlRows, Value};
+
+        let shutdown = ShutdownState::default();
+        let fixture = MysqlRows::start(|_| vec![("COUNT(*)", Value::Null)]).await;
+        let response = readiness_response(&fixture.mysql, &shutdown).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+        assert_eq!(body["status"], "not_ready");
+        assert!(
+            body["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Service not ready: ")
+        );
+        drop(response);
+
+        assert!(shutdown.initiate());
+        let response = readiness_response(&fixture.mysql, &shutdown).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value = serde_json::from_slice(response_body(&response)).unwrap();
+        assert_eq!(body["status"], "shutting_down");
+        assert_eq!(
+            body["message"],
+            "Service is shutting down, not accepting new traffic"
+        );
+        assert_eq!(body["active_streams"], 0);
+        assert!(body["shutdown_duration"].as_f64().unwrap() >= 0.0);
+        assert_eq!(fixture.queries(), ["SELECT COUNT(*) FROM users"]);
+    }
+
+    fn response_body(response: &brz_http_server::Response) -> &[u8] {
+        match response.body() {
+            brz_http_server::ResponseBody::Static(body) => body,
+            brz_http_server::ResponseBody::Owned(body) => body.as_ref(),
+            body => panic!("unexpected response body: {body:?}"),
+        }
     }
 
     #[test]
