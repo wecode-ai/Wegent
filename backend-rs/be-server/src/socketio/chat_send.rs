@@ -541,7 +541,7 @@ async fn resolve_first_available_bot<M: brz_mysql::Mysql, R: brz_redis::Redis>(
     Ok(None)
 }
 
-async fn pipeline_handoff(
+pub(crate) async fn pipeline_handoff(
     state: &AppState,
     sql: &mut dyn RequestSql,
     task_id: i64,
@@ -1372,6 +1372,9 @@ pub async fn handle(
                 task_id,
                 is_subscription: scope.is_subscription,
                 task_json: scope.task_json.clone(),
+                original_status: scope.task_json["status"]["status"]
+                    .as_str()
+                    .map(str::to_string),
             });
             let generation = payload.generation_options();
             let user_result = payload.image_result(generation.as_ref());
