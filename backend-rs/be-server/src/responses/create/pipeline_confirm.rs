@@ -13,10 +13,14 @@
 //! the handoff prompt reuses the shared
 //! [`crate::socketio::chat_send::pipeline_handoff`] reader.
 use brz_http_server::StatusCode;
+use brz_mysql::Json;
 use serde_json::Value;
 
 use crate::http_compat::FastApiError;
+use crate::request_sql::{RequestSql, RouteKey};
+use crate::sql_support::StatementArg;
 use crate::state::AppState;
+use wegent_task_store::projection::task_column;
 
 use super::continuation::Continuation;
 
@@ -71,9 +75,9 @@ pub(crate) struct AdvancePlan {
 pub(crate) fn plan(
     team: &Value,
     task_json: &Value,
-    original_status: Option<&str>,
+    status: Option<&str>,
 ) -> Result<AdvancePlan, FastApiError> {
-    if original_status != Some("PENDING_CONFIRMATION") {
+    if status != Some("PENDING_CONFIRMATION") {
         return Err(FastApiError::detail(
             StatusCode::BAD_REQUEST,
             "Task is not awaiting confirmation",
@@ -128,34 +132,61 @@ pub(crate) async fn advance(
     message: &mut String,
     updated_at: &str,
 ) -> Result<bool, FastApiError> {
-    let plan = plan(
-        team,
-        &continuation.task_json,
-        continuation.original_status.as_deref(),
-    )?;
+    // Re-read the Task with `FOR UPDATE` so two concurrent confirmations cannot
+    // both observe `PENDING_CONFIRMATION` and advance the same stage. The
+    // Socket.IO confirmation locks the row the same way
+    // (`socketio/chat_send/handle.rs`); the locked row is the state used for
+    // the status gate, the stage arithmetic and the write below.
+    let task_id = continuation.task_id;
+    let row = transaction
+        .fetch_optional_row(
+            RouteKey::Task(task_id as u64),
+            &crate::task_store::task_for_update_first_statement(
+                state.task_store.table_templates().tasks,
+            ),
+            vec![StatementArg::Int(task_id)],
+        )
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, task_id, "pipeline confirmation task lock failed");
+            FastApiError::internal()
+        })?;
+    let Some(task_json) = row
+        .as_ref()
+        .filter(|row| task_column::<i64>(row, "user_id") == Some(user_id))
+        .and_then(|row| task_column::<Json<Value>>(row, "json"))
+        .map(|json| json.0)
+    else {
+        return Err(FastApiError::detail(
+            StatusCode::BAD_REQUEST,
+            "Pipeline task not found",
+        ));
+    };
+    let plan = plan(team, &task_json, task_json["status"]["status"].as_str())?;
     if message.trim().is_empty() && plan.context_mode != "none" {
         *message = crate::socketio::chat_send::pipeline_handoff(
             state,
             &mut *transaction,
-            continuation.task_id,
+            task_id,
             user_id,
             &plan.context_mode,
             continuation.is_subscription,
         )
         .await
         .map_err(|error| {
-            tracing::error!(%error, task_id = continuation.task_id, "pipeline confirmation handoff read failed");
+            tracing::error!(%error, task_id, "pipeline confirmation handoff read failed");
             FastApiError::internal()
         })?;
     }
-    continuation.task_json["spec"]["currentStage"] = serde_json::json!(plan.next_stage);
+    let mut task_json = task_json;
+    task_json["spec"]["currentStage"] = serde_json::json!(plan.next_stage);
     state
         .task_store
         .update_task_json_on(
             &mut *transaction,
-            continuation.task_id,
+            task_id,
             user_id,
-            &crate::json_compat::python_json_value(&continuation.task_json),
+            &crate::json_compat::python_json_value(&task_json),
             updated_at,
         )
         .await
@@ -163,6 +194,9 @@ pub(crate) async fn advance(
             tracing::error!(%error, "pipeline confirmation stage update failed");
             FastApiError::internal()
         })?;
+    // Keep the caller's continuation snapshot in step with the locked row so
+    // the later stage-team/bot resolution reads the advanced stage.
+    continuation.task_json = task_json;
     Ok(plan.new_session)
 }
 

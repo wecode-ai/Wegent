@@ -32,9 +32,6 @@ pub struct Continuation {
     pub is_subscription: bool,
     /// The Task's stored CRD, marked `PENDING` for this turn.
     pub task_json: Value,
-    /// `status.status` read before this turn marked the Task `PENDING`.
-    /// `pipeline:confirm` needs it to require `PENDING_CONFIRMATION`.
-    pub original_status: Option<String>,
 }
 
 /// `previous_response_id` -> the Task id it names.
@@ -82,17 +79,11 @@ pub async fn resolve(
 
     let mut task_json = row.json.0.to_value();
     ensure_runnable(&task_json)?;
-    let original_status = task_json
-        .get("status")
-        .and_then(|status| status.get("status"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
     mark_pending(&mut task_json, now);
     Ok(Some(Continuation {
         task_id,
         is_subscription: false,
         task_json,
-        original_status,
     }))
 }
 

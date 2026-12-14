@@ -310,6 +310,16 @@ async fn resolve_create_scope(
         let continuation = continuation
             .as_mut()
             .expect("pipeline:confirm requires a resolved continuation");
+        // Run the managed-task authorization before the stage is committed, so
+        // a rejected turn never leaves `currentStage` advanced. The later
+        // `build_execution_request` check still covers permission changes.
+        super::request::authorize_pipeline(
+            state,
+            user_id,
+            &team,
+            Some((continuation.task_id, &continuation.task_json)),
+        )
+        .await?;
         new_session = super::pipeline_confirm::advance(
             state,
             transaction,
