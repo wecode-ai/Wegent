@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { createEmailAccounts } from './email-accounts.js'
+import { checkNotExpired, createEmailAccounts } from './email-accounts.js'
 import { createCloudEmailAccounts } from './email-cloud-accounts.js'
 import { mailError } from './email-client.js'
 import { createEmailProvider } from './email-provider.js'
@@ -11,18 +11,19 @@ export const inject = ['weworkConnections']
 
 function createAccountManager(accounts) {
   return async (input, signal, options) => {
-    signal?.throwIfAborted()
+    checkNotExpired(signal, options?.deadlineAt)
     const action = input?.action
     if (action === 'list') {
       if (input?.ids !== undefined) {
         if (input.cursor !== undefined || input.query !== undefined)
           throw mailError('email_invalid_configuration')
-        const items = await accounts.lookupByIds(input.ids, signal)
+        const items = await accounts.lookupByIds(input.ids, signal, options)
         return { items, hasMore: false }
       }
       return accounts.listPage(
         { cursor: input?.cursor, limit: input?.limit, query: input?.query },
-        signal
+        signal,
+        options
       )
     }
     if (action === 'save') return accounts.save(input?.account ?? {}, signal, options)

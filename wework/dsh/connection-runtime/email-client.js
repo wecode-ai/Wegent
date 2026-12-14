@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 
+const runtimeRequires = new Map()
+
 // Core DSH launches from the selected immutable Harness runtime, while the remote
 // connection service chdirs into its owner HOME and exports WEWORK_CONNECTION_RUNTIME_ROOT.
 // When WEWORK_CONNECTION_RUNTIME_ROOT is set, resolve strictly from that immutable root
@@ -9,10 +11,14 @@ export function loadRuntimeModule(
   specifier,
   runtimeRoot = process.env.WEWORK_CONNECTION_RUNTIME_ROOT
 ) {
-  if (runtimeRoot) {
-    return createRequire(join(runtimeRoot, 'package.json'))(specifier)
+  const packageJsonPath = join(runtimeRoot || process.cwd(), 'package.json')
+  let loader = runtimeRequires.get(packageJsonPath)
+  if (!loader) {
+    if (runtimeRequires.size >= 16) runtimeRequires.clear()
+    loader = createRequire(packageJsonPath)
+    runtimeRequires.set(packageJsonPath, loader)
   }
-  return createRequire(join(process.cwd(), 'package.json'))(specifier)
+  return loader(specifier)
 }
 
 export async function imapSession(account, action, signal) {

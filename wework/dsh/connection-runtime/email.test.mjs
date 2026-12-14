@@ -5,7 +5,7 @@ import { constants as osConstants, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { ConnectionRegistry } from '../plugin-runtime/connections.js'
-import { createEmailAccounts } from './email-accounts.js'
+import { createEmailAccounts, leapfrogSearch, selectQuerySearchGrams } from './email-accounts.js'
 import { createCloudEmailAccounts } from './email-cloud-accounts.js'
 import { createEmailProvider, EMAIL_PROVIDER } from './email-provider.js'
 import { initializeObservation } from '../plugin-runtime/connection-observations.js'
@@ -476,11 +476,24 @@ test('desktop account storage preserves the rollback-compatible accounts key, ca
     email: 'third@example.com',
     username: 'third@example.com',
   })
+  // Distinct email casing on the same username/server must create a distinct account instead of overwriting the existing sender address.
+  const { id: upperSecondId } = await accounts.save({
+    ...config,
+    email: 'Second@example.com',
+    username: 'second@example.com',
+    password: 'upper-password',
+  })
+  assert.notEqual(upperSecondId, secondId)
+  assert.equal((await accounts.get(secondId)).email, 'second@example.com')
+  assert.equal((await accounts.get(secondId)).password, config.password)
+  assert.equal((await accounts.get(upperSecondId)).email, 'Second@example.com')
+  await accounts.remove({ id: upperSecondId })
+
   // Desktop continues writing the single legacy 'accounts' key so older builds can read it after rollback.
   const rawAccounts = JSON.parse(await secret.get('accounts'))
   assert.deepEqual(Object.keys(rawAccounts).sort(), ['existing1', secondId, thirdId].sort())
 
-  // Paging across all accounts, Unicode prefix/substring search, and ID lookup reuse the cached sorted index.
+  // Paging across all accounts, Unicode short/non-prefix substring search, and ID lookup reuse the cached sorted index.
   const readsBeforePaging = storageReads
   const seen = []
   let cursor
@@ -492,7 +505,26 @@ test('desktop account storage preserves the rollback-compatible accounts key, ca
   }
   assert.deepEqual([...seen].sort(), ['existing1', secondId, thirdId].sort())
   assert.equal((await accounts.listPage({ query: 'üs', limit: 10 })).items[0].id, 'existing1')
+  assert.equal((await accounts.listPage({ query: 'U\u0308', limit: 10 })).items[0].id, 'existing1')
+  assert.equal((await accounts.listPage({ query: 'nc', limit: 10 })).items[0].id, 'existing1')
   assert.equal((await accounts.listPage({ query: 'münchen', limit: 10 })).items[0].id, 'existing1')
+  // Multi-page search pagination on desktop advances cleanly and rejects mismatched query cursors.
+  const searchPage1 = await accounts.listPage({ query: 'co', limit: 1 })
+  assert.equal(searchPage1.items.length, 1)
+  assert.equal(searchPage1.hasMore, true)
+  await assert.rejects(
+    accounts.listPage({ query: 'example.com', cursor: searchPage1.nextCursor, limit: 1 }),
+    { code: 'email_invalid_configuration' }
+  )
+  const searchPage2 = await accounts.listPage({
+    query: 'co',
+    cursor: searchPage1.nextCursor,
+    limit: 2,
+  })
+  assert.deepEqual(
+    [...searchPage1.items, ...searchPage2.items].map(item => item.id).sort(),
+    [secondId, thirdId].sort()
+  )
   const lookedUp = await accounts.lookupByIds([thirdId, 'missing-id'])
   assert.deepEqual(
     lookedUp.map(item => item.id),
@@ -598,28 +630,105 @@ test('cloud SQLite account store commits atomically, paginates with keyset curso
     assert.equal(pages, 3)
     assert.deepEqual([...seen].sort(), [...createdIds].sort())
 
-    // Query filtering respects Unicode normalization across non-ASCII emails and uses indexed lookups.
-    const { id: unicodeId } = await store.save({
+    // Distinct email/host casing or TLS mode must never overwrite an existing account or its sender address.
+    const { id: casedId } = await store.save({
       ...config,
-      email: 'Üser@München.example',
-      username: 'unicode-user',
-      password: 'unicode-secret-password',
+      email: 'User1@example.com',
+      username: 'user1@example.com',
+      password: 'cased-secret-password',
     })
+    assert.notEqual(casedId, createdIds[0])
+    assert.equal((await store.get(createdIds[0])).email, 'user1@example.com')
+    assert.equal((await store.get(createdIds[0])).password, 'secret-pass-1')
+    assert.equal((await store.get(casedId)).email, 'User1@example.com')
+    await store.remove({ id: casedId })
+
+    // Query filtering supports 1/2/3+ char substring search, non-BMP code points, Unicode case-folding, and deep cursor pagination.
+    const savedUnicodeIds = []
+    for (const [email, username, password] of [
+      ['Üser@München.example', 'unicode-user', 'unicode-secret-password'],
+      ['ΟΣΑ@example.gr', 'greek-user', 'greek-secret-password'],
+      ['İstanbul@example.tr', 'turkish-user', 'turkish-secret-password'],
+      ['𠀋a@example.jp', 'astral-user', 'astral-secret-password'],
+    ]) {
+      savedUnicodeIds.push((await store.save({ ...config, email, username, password })).id)
+    }
+    const [unicodeId, greekId, turkishId, astralId] = savedUnicodeIds
+
     const filtered = await store.listPage({ query: 'USER3@EXAMPLE.COM', limit: 10 })
     assert.equal(filtered.items.length, 1)
     assert.equal(filtered.items[0].email, 'user3@example.com')
     assert.equal(filtered.hasMore, false)
 
-    const unicodeDomain = await store.listPage({ query: 'MÜNCHEN', limit: 10 })
-    assert.deepEqual(
-      unicodeDomain.items.map(item => item.id),
-      [unicodeId]
+    for (const [query, expectedId] of [
+      ['3', createdIds[2]],
+      ['nc', unicodeId],
+      ['mU\u0308nchen', unicodeId],
+      ['üs', unicodeId],
+      ['ΟΣ', greekId],
+      ['is', turkishId],
+      ['İ', turkishId],
+      ['𠀋a', astralId],
+    ]) {
+      assert.deepEqual(
+        (await store.listPage({ query, limit: 10 })).items.map(item => item.id),
+        [expectedId]
+      )
+    }
+
+    // Multi-page search pagination for both short (<=3 code points) and long (>3 code points) queries.
+    for (const searchQuery of ['er', '@example.com']) {
+      const pagedIds = []
+      let searchCursor
+      let searchPages = 0
+      for (;;) {
+        const page = await store.listPage({ query: searchQuery, cursor: searchCursor, limit: 2 })
+        searchPages++
+        pagedIds.push(...page.items.map(item => item.id))
+        if (!page.hasMore) break
+        searchCursor = page.nextCursor
+      }
+      assert.ok(searchPages >= 3)
+      const expected = searchQuery === 'er' ? [...createdIds, unicodeId] : [...createdIds]
+      assert.deepEqual(pagedIds, expected)
+    }
+    const page1ForDigest = await store.listPage({ query: 'er', limit: 2 })
+    await assert.rejects(
+      store.listPage({ query: '@example.com', cursor: page1ForDigest.nextCursor, limit: 2 }),
+      { code: 'email_invalid_configuration' }
     )
-    const unicodeShortPrefix = await store.listPage({ query: 'üs', limit: 10 })
-    assert.deepEqual(
-      unicodeShortPrefix.items.map(item => item.id),
-      [unicodeId]
-    )
+    assert.deepEqual(await store.listPage({ query: 'x'.repeat(2050), limit: 10 }), {
+      items: [],
+      hasMore: false,
+    })
+    let leapfrogSeeks = 0
+    const realIndex = new Map()
+    for (let seq = 1; seq <= 1000; seq++) {
+      const addr = `user${String(seq).padStart(4, '0')}@example.com`
+      for (let i = 0; i <= addr.length - 3; i++) {
+        const tri = addr.slice(i, i + 3)
+        let list = realIndex.get(tri)
+        if (!list) {
+          list = []
+          realIndex.set(tri, list)
+        }
+        if (list.at(-1) !== seq) list.push(seq)
+      }
+    }
+    const missingResult = await leapfrogSearch({
+      grams: selectQuerySearchGrams('user-missing@example.com'),
+      startPos: 1,
+      limit: 10,
+      seek: (gram, minPos) => {
+        leapfrogSeeks++
+        const list = realIndex.get(gram)
+        return list?.find(seq => seq >= minPos)
+      },
+      verifyAt: () => null,
+    })
+    assert.deepEqual(missingResult, [])
+    assert.ok(leapfrogSeeks <= 10, `expected bounded seeks, got ${leapfrogSeeks}`)
+
     const exactLookup = await store.lookupByIds([createdIds[2], unicodeId, 'non-existent-id'])
     assert.deepEqual(
       exactLookup.map(item => item.id),
@@ -627,34 +736,74 @@ test('cloud SQLite account store commits atomically, paginates with keyset curso
     )
     assert.equal(exactLookup[0].password, undefined)
     await store.remove({ id: unicodeId })
+    await store.remove({ id: greekId })
+    await store.remove({ id: turkishId })
+    await store.remove({ id: astralId })
+    assert.deepEqual((await store.listPage({ query: '𠀋a', limit: 10 })).items, [])
 
-    // Verify cloud search plans use indexes rather than scanning email_accounts.
+    // Verify fresh schema has no legacy FTS table, cleans up deleted account grams, and uses PRIMARY KEY seeks without SCAN.
     const planDb = new DatabaseSync(join(root, 'email-accounts.sqlite'))
     try {
-      const ftsPlan = planDb
+      const ftsMaster = planDb
+        .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'email_accounts_fts%'")
+        .all()
+      assert.deepEqual(ftsMaster, [])
+      const orphanGrams = planDb
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM email_account_grams g
+           LEFT JOIN email_accounts a ON a.seq = g.account_seq
+           WHERE a.seq IS NULL`
+        )
+        .get()
+      assert.equal(Number(orphanGrams.cnt), 0)
+
+      const singleGramPlan = planDb
         .prepare(
           `EXPLAIN QUERY PLAN
-           SELECT a.rowid, a.id FROM email_accounts_fts f
-           JOIN email_accounts a ON a.rowid = f.rowid
-           WHERE email_accounts_fts MATCH ? AND f.rowid > 0
-           ORDER BY f.rowid ASC LIMIT 10`
+           SELECT a.seq, a.id
+           FROM email_account_grams g
+           JOIN email_accounts a ON a.seq = g.account_seq
+           WHERE g.gram = ? AND g.account_seq > ?
+           ORDER BY g.account_seq ASC LIMIT 10`
         )
-        .all('"no-such-match"')
+        .all('er', 0)
       assert.equal(
-        ftsPlan.some(row => String(row.detail).includes('SCAN email_accounts')),
+        singleGramPlan.some(row => String(row.detail).includes('SCAN')),
         false
       )
-      const prefixPlan = planDb
+      assert.ok(singleGramPlan.some(row => String(row.detail).includes('USING PRIMARY KEY')))
+
+      const seekGramPlan = planDb
         .prepare(
           `EXPLAIN QUERY PLAN
-           SELECT id FROM email_accounts
-           WHERE email_search >= ? AND email_search < ?
-           ORDER BY email_search ASC, id ASC LIMIT 10`
+           SELECT account_seq
+           FROM email_account_grams
+           WHERE gram = ? AND account_seq >= ?
+           ORDER BY account_seq ASC LIMIT 1`
         )
-        .all('us', 'ut')
-      assert.ok(
-        prefixPlan.some(row => String(row.detail).includes('idx_email_accounts_email_search'))
+        .all('exa', 1)
+      assert.equal(
+        seekGramPlan.some(row => String(row.detail).includes('SCAN')),
+        false
       )
+      assert.ok(seekGramPlan.some(row => String(row.detail).includes('USING PRIMARY KEY')))
+
+      const listAfterPlan = planDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id, created_at FROM email_accounts
+           WHERE (created_at, id) > (?, ?)
+           ORDER BY created_at ASC, id ASC LIMIT 10`
+        )
+        .all(0, '0')
+      assert.equal(
+        listAfterPlan.some(
+          row => String(row.detail).includes('SCAN') || String(row.detail).includes('TEMP B-TREE')
+        ),
+        false
+      )
+      assert.ok(listAfterPlan.some(row => String(row.detail).includes('idx_email_accounts_order')))
     } finally {
       planDb.close()
     }

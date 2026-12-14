@@ -30,12 +30,16 @@ import {
   createEmailConnectionsModel,
   EMAIL_PROVIDER,
   initialEmailForm as initialForm,
+  type EmailAccount,
 } from './standInEmailConnectionsModel'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { ConnectionScopeList, ConnectionScopeRow, PendingScopeRemoval } from './ConnectionScopeList'
 import { useConnectionScopeList, useConnectionScopeTitle } from './connectionScopeNavigation'
 import { StandInProcessingSettings } from './StandInProcessingSettings'
 export { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
+
+const EMPTY_ACCOUNTS: EmailAccount[] = []
+const EMPTY_SAVED_CONNECTIONS: readonly StandInSourceConnection[] = []
 
 interface StandInEmailConnectionsProps {
   api?: Pick<StandInExecutorApi, 'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'>
@@ -69,7 +73,7 @@ function StandInEmailConnectionsContent({
   api,
   deviceId,
   role,
-  savedConnections = [],
+  savedConnections = EMPTY_SAVED_CONNECTIONS,
   local,
   canManageAccounts = false,
   disabled,
@@ -113,25 +117,39 @@ function StandInEmailConnectionsContent({
   const requestLeave = model.requestLeave
   const connect = model.connect
   const removeAccount = model.removeAccount
-  const rows = (role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER)
-  const savedScopes = new Set(
-    savedConnections.filter(row => row.providerId === EMAIL_PROVIDER).map(row => row.profile)
+  const rows = useMemo(
+    () => (role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER),
+    [role.connections]
   )
-  const accountScopes = new Set(rows.map(row => row.profile))
-  const removedInboxes = savedConnections.filter(
-    row => row.providerId === EMAIL_PROVIDER && !accountScopes.has(row.profile)
+  const rowsByProfile = useMemo(() => new Map(rows.map(row => [row.profile, row])), [rows])
+  const savedScopes = useMemo(
+    () =>
+      new Set(
+        savedConnections.filter(row => row.providerId === EMAIL_PROVIDER).map(row => row.profile)
+      ),
+    [savedConnections]
+  )
+  const accountScopes = useMemo(() => new Set(rows.map(row => row.profile)), [rows])
+  const removedInboxes = useMemo(
+    () =>
+      savedConnections.filter(
+        row => row.providerId === EMAIL_PROVIDER && !accountScopes.has(row.profile)
+      ),
+    [savedConnections, accountScopes]
   )
   const [selectingInbox, setSelectingInbox] = useState(false)
   const [inboxId, setInboxId] = useState<string | null>(null)
   const setScopeTitle = useConnectionScopeTitle()
-  const editedInbox = rows.find(row => row.profile === inboxId)
+  const editedInbox = inboxId ? rowsByProfile.get(inboxId) : undefined
   const missingAccount = (profile: string) =>
     accountsReady && !knownAccountIds.has(profile) && (!hasMore || checkedBoundIds.has(profile))
   const editedAccountMissing = editedInbox && missingAccount(editedInbox.profile)
   const manageable = Boolean(local || (api?.emailAccounts && deviceId))
-  const availableInboxes = manageable
-    ? accounts.filter(account => !accountScopes.has(account.id))
-    : []
+  const availableInboxes = useMemo(
+    () =>
+      manageable ? accounts.filter(account => !accountScopes.has(account.id)) : EMPTY_ACCOUNTS,
+    [manageable, accounts, accountScopes]
+  )
   const openInbox = (id: string, name: string) => {
     setSelectingInbox(false)
     setInboxId(id)

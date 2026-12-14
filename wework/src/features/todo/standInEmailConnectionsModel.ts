@@ -10,6 +10,13 @@ import { getDshExtensionHost } from '@/features/dsh-runtime/dshExtensions'
 
 export const EMAIL_PROVIDER = '@wegent/dsh-connection-runtime/email'
 export type EmailAccount = StandInEmailAccount
+export interface AccountIdLookup {
+  has(id: string): boolean
+}
+
+const EMPTY_ACCOUNTS: EmailAccount[] = []
+const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>()
+
 export const initialEmailForm = {
   id: undefined as string | undefined,
   email: '',
@@ -18,6 +25,7 @@ export const initialEmailForm = {
   imap: { host: '', port: 993, secure: true },
   smtp: { host: '', port: 465, secure: true },
 }
+
 interface EmailInput {
   api?: Pick<StandInExecutorApi, 'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'>
   deviceId?: string
@@ -27,6 +35,7 @@ interface EmailInput {
   onChange(role: StandInRole): void
   onDirtyChange?(dirty: boolean): void
 }
+
 const dirtyOwners = new WeakMap<NonNullable<EmailInput['onDirtyChange']>, object>()
 
 interface EmailCatalogPage {
@@ -34,7 +43,26 @@ interface EmailCatalogPage {
   hasMore: boolean
   nextCursor?: string
   boundAccounts: EmailAccount[]
-  checkedBoundIds: string[]
+  checkedBoundIds: ReadonlySet<string>
+  listedIds: Set<string>
+  knownVersionById: Map<string, number>
+}
+
+interface ExtraCatalogState {
+  base: EmailCatalogPage
+  version: number
+  accounts: EmailAccount[]
+  hasMore: boolean
+  nextCursor?: string
+}
+
+interface CatalogProjection {
+  manageable: boolean
+  base: EmailCatalogPage | null
+  version: number
+  accounts: EmailAccount[]
+  knownAccountIds: AccountIdLookup
+  checkedBoundIds: ReadonlySet<string>
 }
 
 interface EmailState {
@@ -43,15 +71,41 @@ interface EmailState {
   adding: boolean
   busy: boolean
   loadingMore: boolean
-  extraForCatalog: EmailCatalogPage | null
-  extraItems: EmailAccount[]
-  extraHasMore: boolean
-  extraNextCursor?: string
+  extra: ExtraCatalogState | null
   error: string | null
   saved: 'connected' | 'updated' | null
   removing: EmailAccount | null
   pendingNavigation: (() => void) | null
 }
+
+function createVersionedIdLookup(
+  versionById: ReadonlyMap<string, number>,
+  maxVersion: number
+): AccountIdLookup {
+  return {
+    has(id: string): boolean {
+      const seenVersion = versionById.get(id)
+      return seenVersion !== undefined && seenVersion <= maxVersion
+    },
+  }
+}
+
+function isFormEqual(left: typeof initialEmailForm, right: typeof initialEmailForm): boolean {
+  return (
+    left === right ||
+    (left.id === right.id &&
+      left.email === right.email &&
+      left.username === right.username &&
+      left.password === right.password &&
+      left.imap.host === right.imap.host &&
+      left.imap.port === right.imap.port &&
+      left.imap.secure === right.imap.secure &&
+      left.smtp.host === right.smtp.host &&
+      left.smtp.port === right.smtp.port &&
+      left.smtp.secure === right.smtp.secure)
+  )
+}
+
 async function requestLocal<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
   const host = getDshExtensionHost()
   if (!host) throw new Error('email_unavailable')
@@ -75,10 +129,15 @@ async function fetchAccountPage(
   return { items: await requestLocal<EmailAccount[]>('emailAccounts'), hasMore: false }
 }
 
-async function lookupBoundAccounts(input: EmailInput, ids: string[]): Promise<EmailAccount[]> {
+async function lookupBoundAccounts(
+  input: EmailInput,
+  ids: string[],
+  signal?: AbortSignal
+): Promise<EmailAccount[]> {
   if (!ids.length || !input.api?.emailAccounts || !input.deviceId) return []
   const found: EmailAccount[] = []
   for (let offset = 0; offset < ids.length; offset += LOOKUP_BATCH_LIMIT) {
+    signal?.throwIfAborted()
     const batch = ids.slice(offset, offset + LOOKUP_BATCH_LIMIT)
     const page = await input.api.emailAccounts(input.deviceId, { ids: batch })
     found.push(...(page.items ?? []))
@@ -86,35 +145,53 @@ async function lookupBoundAccounts(input: EmailInput, ids: string[]): Promise<Em
   return found
 }
 
-async function loadInitialCatalog(input: EmailInput): Promise<EmailCatalogPage> {
+async function loadInitialCatalog(
+  input: EmailInput,
+  signal?: AbortSignal
+): Promise<EmailCatalogPage> {
+  signal?.throwIfAborted()
   const page = await fetchAccountPage(input)
+  signal?.throwIfAborted()
   const items = page.items ?? []
   const hasMore = Boolean(page.hasMore && page.nextCursor)
-  const boundProfileIds = [
-    ...new Set(
-      (input.role.connections ?? [])
-        .filter(row => row.providerId === EMAIL_PROVIDER)
-        .map(row => row.profile)
-    ),
-  ]
-  if (!hasMore || !boundProfileIds.length) {
+  const listedIds = new Set<string>()
+  const knownVersionById = new Map<string, number>()
+  for (const account of items) {
+    listedIds.add(account.id)
+    knownVersionById.set(account.id, 0)
+  }
+  const checkedBoundIds = new Set<string>()
+  for (const row of input.role.connections ?? []) {
+    if (row.providerId === EMAIL_PROVIDER) checkedBoundIds.add(row.profile)
+  }
+  if (!hasMore || !checkedBoundIds.size) {
     return {
       items,
       hasMore,
       nextCursor: hasMore ? page.nextCursor : undefined,
       boundAccounts: [],
-      checkedBoundIds: boundProfileIds,
+      checkedBoundIds,
+      listedIds,
+      knownVersionById,
     }
   }
-  const loadedIds = new Set(items.map(account => account.id))
-  const unverifiedBoundIds = boundProfileIds.filter(id => !loadedIds.has(id))
-  const boundAccounts = await lookupBoundAccounts(input, unverifiedBoundIds)
+  const unverifiedBoundIds: string[] = []
+  for (const id of checkedBoundIds) {
+    if (!listedIds.has(id)) unverifiedBoundIds.push(id)
+  }
+  const boundAccounts = await lookupBoundAccounts(input, unverifiedBoundIds, signal)
+  signal?.throwIfAborted()
+  for (const account of boundAccounts) {
+    knownVersionById.set(account.id, 0)
+  }
   return {
     items,
     hasMore,
     nextCursor: page.nextCursor,
     boundAccounts,
-    checkedBoundIds: boundProfileIds,
+    checkedBoundIds,
+    listedIds,
+    knownVersionById,
   }
 }
 
@@ -140,19 +217,6 @@ async function removeDeviceAccount(input: EmailInput, id: string): Promise<void>
 
 function canManageDevice(input: EmailInput): boolean {
   return Boolean(input.local || (input.api?.emailAccounts && input.deviceId))
-}
-
-function mergeAccounts(primary: EmailAccount[], extra: EmailAccount[]): EmailAccount[] {
-  if (!extra.length) return primary
-  const seen = new Set(primary.map(account => account.id))
-  const merged = primary.slice()
-  for (const account of extra) {
-    if (!seen.has(account.id)) {
-      seen.add(account.id)
-      merged.push(account)
-    }
-  }
-  return merged
 }
 
 function extractEmailError(cause: unknown): string {
@@ -183,10 +247,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     adding: false,
     busy: false,
     loadingMore: false,
-    extraForCatalog: null,
-    extraItems: [],
-    extraHasMore: false,
-    extraNextCursor: undefined,
+    extra: null,
     error: null,
     saved: null,
     removing: null,
@@ -194,34 +255,77 @@ export function createEmailConnectionsModel(initial: EmailInput) {
   }
   const accounts = createAsyncResource(
     `email-accounts:${initial.deviceId ?? 'local'}`,
-    () => loadInitialCatalog(input),
+    signal => loadInitialCatalog(input, signal),
     { refreshOnSubscribe: true }
   )
   const listeners = new Set<() => void>()
   let stopAccounts: (() => void) | undefined
+  let loadMoreController: AbortController | undefined
   let reportedDirty: boolean | undefined
   let dirtyCallback: EmailInput['onDirtyChange']
-  const dirty = () => state.adding && JSON.stringify(state.form) !== JSON.stringify(state.baseline)
+  let projectionCache: CatalogProjection = {
+    manageable: false,
+    base: null,
+    version: 0,
+    accounts: EMPTY_ACCOUNTS,
+    knownAccountIds: EMPTY_ID_SET,
+    checkedBoundIds: EMPTY_ID_SET,
+  }
+
+  const dirty = () => state.adding && !isFormEqual(state.form, state.baseline)
+
+  function resolveCatalogProjection(
+    manageable: boolean,
+    base: EmailCatalogPage | null,
+    activeExtra: ExtraCatalogState | null
+  ): CatalogProjection {
+    const effectiveBase = manageable ? base : null
+    const version = effectiveBase && activeExtra ? activeExtra.version : 0
+    if (
+      projectionCache.manageable === manageable &&
+      projectionCache.base === effectiveBase &&
+      projectionCache.version === version
+    ) {
+      return projectionCache
+    }
+    if (!effectiveBase) {
+      projectionCache = {
+        manageable,
+        base: null,
+        version: 0,
+        accounts: EMPTY_ACCOUNTS,
+        knownAccountIds: EMPTY_ID_SET,
+        checkedBoundIds: EMPTY_ID_SET,
+      }
+      return projectionCache
+    }
+    projectionCache = {
+      manageable,
+      base: effectiveBase,
+      version,
+      accounts: activeExtra ? activeExtra.accounts : effectiveBase.items,
+      knownAccountIds: createVersionedIdLookup(effectiveBase.knownVersionById, version),
+      checkedBoundIds: effectiveBase.checkedBoundIds,
+    }
+    return projectionCache
+  }
+
   const read = () => {
     const manageable = canManageDevice(input)
     const catalog = accounts.getSnapshot()
     const base = catalog.data ?? null
-    const hasExtra = Boolean(base && state.extraForCatalog === base)
-    const listedAccounts =
-      manageable && base ? mergeAccounts(base.items, hasExtra ? state.extraItems : []) : []
-    const hasMore = Boolean(manageable && base && (hasExtra ? state.extraHasMore : base.hasMore))
+    const activeExtra = base && state.extra?.base === base ? state.extra : null
+    const projection = resolveCatalogProjection(manageable, base, activeExtra)
+    const hasMore = Boolean(
+      manageable && base && (activeExtra ? activeExtra.hasMore : base.hasMore)
+    )
     const nextCursor =
-      manageable && base ? (hasExtra ? state.extraNextCursor : base.nextCursor) : undefined
-    const knownAccountIds = new Set(listedAccounts.map(account => account.id))
-    if (manageable && base) {
-      for (const account of base.boundAccounts) knownAccountIds.add(account.id)
-    }
-    const checkedBoundIds = new Set(manageable && base ? base.checkedBoundIds : [])
+      manageable && base ? (activeExtra ? activeExtra.nextCursor : base.nextCursor) : undefined
     return {
       ...state,
-      accounts: listedAccounts,
-      knownAccountIds,
-      checkedBoundIds,
+      accounts: projection.accounts,
+      knownAccountIds: projection.knownAccountIds,
+      checkedBoundIds: projection.checkedBoundIds,
       hasMore,
       nextCursor,
       accountsReady: manageable && catalog.status === 'ready',
@@ -229,7 +333,14 @@ export function createEmailConnectionsModel(initial: EmailInput) {
       error: state.error ?? (manageable && catalog.status === 'error' ? 'email_unavailable' : null),
     }
   }
+
   let snapshot = read()
+
+  function abortLoadMore() {
+    loadMoreController?.abort()
+    loadMoreController = undefined
+  }
+
   function releaseDirty() {
     if (dirtyCallback && dirtyOwners.get(dirtyCallback) === owner) {
       dirtyOwners.delete(dirtyCallback)
@@ -238,6 +349,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     dirtyCallback = undefined
     reportedDirty = undefined
   }
+
   function reportDirty() {
     if (!listeners.size) return
     // The mailbox editor has its own verification action while it is open.
@@ -251,11 +363,13 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     reportedDirty = next
     dirtyCallback?.(next)
   }
+
   function publish() {
     snapshot = read()
     listeners.forEach(listener => listener())
     reportDirty()
   }
+
   function set<K extends keyof EmailState>(
     key: K,
     value: EmailState[K] | ((current: EmailState[K]) => EmailState[K])
@@ -268,6 +382,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
     state = { ...state, [key]: next }
     publish()
   }
+
   const rows = () => (input.role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER)
   const connect = (account: Pick<EmailAccount, 'id' | 'email'>) => {
     if (!listeners.size || rows().some(row => row.profile === account.id)) return
@@ -286,18 +401,21 @@ export function createEmailConnectionsModel(initial: EmailInput) {
       ],
     })
   }
-  const resetExtraPages = () => ({
-    loadingMore: false,
-    extraForCatalog: null,
-    extraItems: [],
-    extraHasMore: false,
-    extraNextCursor: undefined,
-  })
+
+  const resetExtraPages = () => {
+    abortLoadMore()
+    return {
+      loadingMore: false,
+      extra: null,
+    }
+  }
+
   const reload = () => {
     state = { ...state, ...resetExtraPages(), error: null }
     if (canManageDevice(input)) void accounts.reload()
     else publish()
   }
+
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void, next: EmailInput) {
@@ -310,6 +428,7 @@ export function createEmailConnectionsModel(initial: EmailInput) {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
+          abortLoadMore()
           stopAccounts?.()
           stopAccounts = undefined
           releaseDirty()
@@ -323,34 +442,59 @@ export function createEmailConnectionsModel(initial: EmailInput) {
       const base = accounts.getSnapshot().data ?? null
       if (!listeners.size || !base || state.loadingMore || state.busy || !canManageDevice(input))
         return
-      const hasExtra = state.extraForCatalog === base
-      const hasMore = hasExtra ? state.extraHasMore : base.hasMore
-      const cursor = hasExtra ? state.extraNextCursor : base.nextCursor
+      const activeExtra = state.extra?.base === base ? state.extra : null
+      const hasMore = activeExtra ? activeExtra.hasMore : base.hasMore
+      const cursor = activeExtra ? activeExtra.nextCursor : base.nextCursor
       if (!hasMore || !cursor) return
+      const controller = new AbortController()
+      loadMoreController = controller
       state = { ...state, loadingMore: true, error: null }
       publish()
       try {
         const page = await fetchAccountPage(input, cursor)
-        if (!listeners.size || accounts.getSnapshot().data !== base) return
-        const currentExtra = state.extraForCatalog === base ? state.extraItems : []
+        if (controller.signal.aborted || !listeners.size || accounts.getSnapshot().data !== base) {
+          return
+        }
+        const latestExtra = state.extra?.base === base ? state.extra : null
+        const currentAccounts = latestExtra ? latestExtra.accounts : base.items
+        const nextVersion = (latestExtra?.version ?? 0) + 1
+        const appended: EmailAccount[] = []
+        for (const account of page.items ?? []) {
+          if (!base.listedIds.has(account.id)) {
+            base.listedIds.add(account.id)
+            if (!base.knownVersionById.has(account.id)) {
+              base.knownVersionById.set(account.id, nextVersion)
+            }
+            appended.push(account)
+          }
+        }
         const nextHasMore = Boolean(page.hasMore && page.nextCursor)
         state = {
           ...state,
           loadingMore: false,
-          extraForCatalog: base,
-          extraItems: mergeAccounts(currentExtra, page.items ?? []),
-          extraHasMore: nextHasMore,
-          extraNextCursor: nextHasMore ? page.nextCursor : undefined,
+          extra: {
+            base,
+            version: appended.length > 0 ? nextVersion : (latestExtra?.version ?? 0),
+            accounts: appended.length > 0 ? [...currentAccounts, ...appended] : currentAccounts,
+            hasMore: nextHasMore,
+            nextCursor: nextHasMore ? page.nextCursor : undefined,
+          },
         }
       } catch (cause) {
-        if (!listeners.size) return
+        if (controller.signal.aborted || !listeners.size) return
         state = {
           ...state,
           loadingMore: false,
           error: extractEmailError(cause),
         }
       } finally {
-        publish()
+        if (loadMoreController === controller) {
+          loadMoreController = undefined
+          if (state.loadingMore) {
+            state = { ...state, loadingMore: false }
+          }
+          publish()
+        }
       }
     },
     requestLeave(action: () => void) {

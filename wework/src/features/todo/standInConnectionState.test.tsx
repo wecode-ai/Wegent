@@ -1122,6 +1122,17 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
       ids: ['acc-2', 'acc-deleted'],
     })
 
+    // Form edits reuse the projected catalog references in O(1) without re-merging or rebuilding ID indexes.
+    model.set('adding', true)
+    model.set('form', current => ({ ...current, email: 'draft@example.com' }))
+    model.set('form', current => ({ ...current, password: 'draft-password' }))
+    const afterFormInput = model.getSnapshot()
+    expect(afterFormInput.dirty).toBe(true)
+    expect(afterFormInput.accounts).toBe(initial.accounts)
+    expect(afterFormInput.knownAccountIds).toBe(initial.knownAccountIds)
+    expect(afterFormInput.checkedBoundIds).toBe(initial.checkedBoundIds)
+    expect(emailAccounts).toHaveBeenCalledTimes(2)
+
     await model.loadMore()
     const afterLoadMore = model.getSnapshot()
     expect(afterLoadMore.accounts).toEqual([page1Account, page2Account])
@@ -1130,6 +1141,16 @@ it('paginates email accounts on demand and verifies off-page bound mailboxes by 
       cursor: 'cursor-page-2',
       limit: 50,
     })
+
+    // Subsequent keystrokes after pagination also preserve the merged catalog references.
+    model.set('form', current => ({
+      ...current,
+      imap: { ...current.imap, host: 'imap.example.com' },
+    }))
+    const afterPostPageEdit = model.getSnapshot()
+    expect(afterPostPageEdit.accounts).toBe(afterLoadMore.accounts)
+    expect(afterPostPageEdit.knownAccountIds).toBe(afterLoadMore.knownAccountIds)
+    expect(afterPostPageEdit.checkedBoundIds).toBe(afterLoadMore.checkedBoundIds)
   } finally {
     unsubscribe()
   }
