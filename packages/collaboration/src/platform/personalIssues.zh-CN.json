@@ -212,6 +212,7 @@
     "connectHint": "登录团队的 Wework 服务后即可继续分享。登录时不会上传会话内容。"
   },
   "independentIssues": {
+    "fixedDeviceUnavailable": "智能体的固定设备不可用或已变更，请检查设备或智能体设置。",
     "create": "新建事项",
     "title": "事项标题",
     "description": "描述与预期结果",

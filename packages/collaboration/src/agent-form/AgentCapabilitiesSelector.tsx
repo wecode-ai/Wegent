@@ -70,7 +70,7 @@ export function AgentCapabilitiesSelector({
   onPluginChange(pluginId: string, selected: boolean): void
   onSkillChange(skill: AgentCapabilitySkill, selected: boolean): void
   retry?: { label: string; skills(): void; plugins?(): void }
-  skillHint?: string
+  skillHint?: ReactNode
   pluginError?: string | null
   plugins: UnifiedAgentPluginRef[]
   pluginsEnabled?: boolean
@@ -235,7 +235,7 @@ function CapabilityPicker<T>({
   disabledLabel?: string
   emptyLabel: string
   error?: string | null
-  hint?: string
+  hint?: ReactNode
   onRetry?(): void
   retryLabel?: string
   getKey(item: T): string
@@ -349,7 +349,7 @@ function CapabilityPicker<T>({
           ) : !error && !hint ? (
             <span>{noneSelectedLabel}</span>
           ) : null}
-          {hint ? <p>{hint}</p> : null}
+          {hint}
         </div>
 
         {open && !disabled ? (

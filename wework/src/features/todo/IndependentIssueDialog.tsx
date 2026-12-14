@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { IssueRunSettings } from './IssueRunSettings'
-import type { IssueRunDraft } from './issueRunDraft'
+import { createIssueRunSession, type IssueRunDraft } from './issueRunDraft'
 import { createCollaborationTranslator } from '@wegent/collaboration'
 import {
   IndependentIssueDialog as SharedIndependentIssueDialog,
@@ -41,7 +41,8 @@ export function IndependentIssueDialog(
   const workbench = useWorkbench()
   const [choice, setChoice] = useState<{ issueId: string | null; draft: IssueRunDraft }>()
   const run = choice?.issueId === props.issueId ? choice?.draft : undefined
-  const taskActions = useIndependentIssueTaskActions(api, run)
+  const session = useMemo(() => createIssueRunSession(workbench.services), [workbench.services])
+  const taskActions = useIndependentIssueTaskActions(api, session, run)
   return (
     <PersonalIssueTranslation.Provider value={(key, options) => t(key, options)}>
       <SharedIndependentIssueDialog
@@ -70,7 +71,7 @@ export function IndependentIssueDialog(
             disabled={!context.editable}
           />
         )}
-        renderExecutionSettings={(projectId, busy, resource) =>
+        renderExecutionSettings={(projectId, busy, resource, fixedRouting) =>
           projectId && collaborationApi ? (
             <IssueProjectEnvironmentPicker
               key={projectId}
@@ -80,8 +81,10 @@ export function IndependentIssueDialog(
             />
           ) : resource ? (
             <IssueRunSettings
+              session={session}
               busy={busy}
               resource={resource}
+              fixedRouting={fixedRouting}
               draft={run}
               onChange={draft => setChoice({ issueId: props.issueId, draft })}
             />

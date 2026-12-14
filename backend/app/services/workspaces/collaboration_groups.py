@@ -6,7 +6,7 @@
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import String, cast, select
+from sqlalchemy import String, and_, cast, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.delivery import CloudProject, ProjectChatAgent
@@ -21,11 +21,16 @@ from app.schemas.workspace import (
     CollaborationGroupUpdate,
 )
 from app.services.cloud_project_visibility import readable_workspace_ids
+from app.services.collaboration_permissions import (
+    RESOURCE_USE_ROLES,
+    collaboration_permission_service,
+)
 from app.services.workspaces.access import require_workspace_role
 from app.services.workspaces.storage import (
     ensure_resource_grant,
     workspace_id_for_project,
 )
+from shared.telemetry.decorators import trace_sync
 
 COLLABORATION_GROUP_KIND = ResourceType.COLLABORATION_GROUP.value
 
@@ -34,31 +39,91 @@ class WorkspaceCollaborationGroupService:
     """Manage reusable collaboration groups without a dedicated table."""
 
     def list_collaboration_groups(
-        self, db: Session, workspace_id: int | None, user_id: int
+        self, db: Session, workspace_id: int, user_id: int
     ) -> list[dict[str, object]]:
-        if workspace_id is not None:
-            require_workspace_role(db, workspace_id, user_id)
-            scope = ResourceMember.entity_id == str(workspace_id)
-        else:
-            readable = readable_workspace_ids(user_id).subquery()
-            scope = ResourceMember.entity_id.in_(select(cast(readable.c.id, String)))
+        require_workspace_role(db, workspace_id, user_id)
         rows = (
-            db.query(ResourceMember.entity_id, Kind)
-            .join(Kind, Kind.id == ResourceMember.resource_id)
+            db.query(Kind)
+            .join(ResourceMember, Kind.id == ResourceMember.resource_id)
             .filter(
                 ResourceMember.resource_type == COLLABORATION_GROUP_KIND,
                 ResourceMember.entity_type == "workspace",
-                scope,
+                ResourceMember.entity_id == str(workspace_id),
                 ResourceMember.status == MemberStatus.APPROVED.value,
                 Kind.kind == COLLABORATION_GROUP_KIND,
                 Kind.is_active.is_(True),
             )
             .order_by(Kind.name, Kind.id)
-            .all()
         )
         return [
-            _group_values(int(owner), "workspace", int(owner), group)
-            for owner, group in rows
+            _group_values(workspace_id, "workspace", workspace_id, group)
+            for group in rows
+        ]
+
+    @trace_sync("workspace.issue_groups", tracer_name="backend")
+    def list_issue_groups(
+        self, db: Session, user_id: int, project_id: str | None, group_id: int | None
+    ) -> list[dict[str, object]]:
+        """Read directory entries or a single roster under the same current grants."""
+        workspace_id = None
+        if project_id is None:
+            readable = readable_workspace_ids(user_id).subquery()
+            scope = and_(
+                ResourceMember.entity_type == "workspace",
+                ResourceMember.entity_id.in_(select(cast(readable.c.id, String))),
+            )
+        else:
+            permissions = collaboration_permission_service
+            project = permissions.issue_resource_project(db, project_id, user_id)
+            if not project:
+                return []
+            workspace_id = project.workspace_id
+            scope = and_(
+                ResourceMember.entity_type == "project",
+                ResourceMember.entity_id == str(project.id),
+                Kind.namespace == f"projects/{project.id}",
+            )
+            if permissions.workspace_role(db, workspace_id, user_id):
+                scope = or_(
+                    scope,
+                    and_(
+                        ResourceMember.entity_type == "workspace",
+                        ResourceMember.entity_id == str(workspace_id),
+                        Kind.namespace == f"workspaces/{workspace_id}",
+                    ),
+                )
+        spec = Kind.json["spec"]
+        query = (
+            select(
+                ResourceMember.entity_id,
+                Kind.id,
+                Kind.name,
+                spec["leader"],
+                spec["members"] if group_id is not None else literal(None),
+            )
+            .join(ResourceMember, Kind.id == ResourceMember.resource_id)
+            .where(
+                scope,
+                ResourceMember.resource_type == COLLABORATION_GROUP_KIND,
+                ResourceMember.status == MemberStatus.APPROVED.value,
+                ResourceMember.role.in_(RESOURCE_USE_ROLES),
+                Kind.kind == COLLABORATION_GROUP_KIND,
+                Kind.is_active.is_(True),
+            )
+        )
+        if group_id is not None:
+            query = query.where(Kind.id == group_id)
+        else:
+            query = query.order_by(Kind.name, Kind.id)
+        return [
+            {
+                "id": resource_id,
+                "workspace_id": workspace_id or int(owner),
+                "name": name,
+                "leader": leader,
+                **({"members": members or []} if group_id is not None else {}),
+            }
+            for owner, resource_id, name, leader, members in db.execute(query)
         ]
 
     def create_collaboration_group(

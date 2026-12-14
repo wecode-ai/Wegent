@@ -11,6 +11,8 @@ const personal = mapCollaborationOwnedAgentDto({
   owner_type: 'user',
   owner_id: 7,
   status: 'unchecked',
+  shared: false,
+  workspace_ids: [42],
 })
 
 it('keeps project invitations scoped to workspace grants when a foreign Agent lacks a shared flag', () => {
@@ -36,6 +38,7 @@ it('restricts independent delegation to selectable personal cloud Teams', () => 
     location: 'local' as const,
     project_binding_input: { team_ref: 'local' },
   }
+  expect(personal).toMatchObject({ shared: false, workspaceIds: ['42'] })
   expect(marketPermissions(personal, 7).delegate).toBe(true)
   expect(marketPermissions({ ...personal, team_id: 0 }, 7).delegate).toBe(false)
   expect(marketPermissions({ ...personal, shared: true }, 7).delegate).toBe(false)

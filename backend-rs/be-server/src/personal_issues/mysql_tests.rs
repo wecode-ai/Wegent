@@ -905,6 +905,7 @@ async fn verify(mysql: MysqlService) {
     verify_shared_attachment_record(&state).await;
     verify_issue_attachment_without_source(&state).await;
     verify_create_with_optional_project(&state).await;
+    verify_project_group_invitations(&state).await;
     verify_shared_due_dates(&state, &mysql).await;
     verify_child_creation(&state).await;
     verify_assistant_reply_requires_execution_binding(&state).await;
@@ -1248,6 +1249,90 @@ async fn verify_create_with_optional_project(state: &AppState) {
         .unwrap();
     assert_eq!(project, "1001");
     assert!(status.is_empty());
+}
+
+async fn verify_project_group_invitations(state: &AppState) {
+    state.mysql.execute(
+        "INSERT INTO kinds (id,user_id,name,kind,namespace,is_active,json)
+         VALUES (4002,7,'Design','CollaborationGroup','projects/1001',true,JSON_OBJECT('spec',JSON_OBJECT('leader',JSON_OBJECT('kind','human','id','7'),'members',JSON_ARRAY()))),
+                (4003,7,'Sibling','CollaborationGroup','projects/1002',true,JSON_OBJECT())", (),
+    ).await.unwrap();
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
+         VALUES ('CollaborationGroup',4002,'project','1001','approved','Developer'),
+                ('CollaborationGroup',4003,'project','1002','approved','Developer')", (),
+    ).await.unwrap();
+    let request = |id| {
+        let mut issue = input("Project group assignment", None, vec![]);
+        let group = ResourceInvitation {
+            kind: "group".into(),
+            id,
+        };
+        issue.resource_participants.push(group.clone());
+        issue.assignee_resource = Some(group);
+        CreateLoopIssue {
+            issue,
+            project_id: Some("1001".into()),
+            project_status: None,
+            request_id: Some(crate::wework_auth_tokens::uuid4_hex().unwrap()),
+        }
+    };
+    let denied = |e: FastApiError| assert_eq!(e.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    denied(
+        create_issue(state, user(7), request(4002).issue)
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        create_loop_issue(state, user(7), request(4003))
+            .await
+            .unwrap_err(),
+    );
+    denied(
+        create_loop_issue(state, user(9), request(4002))
+            .await
+            .unwrap_err(),
+    );
+    // A direct project developer can use the project's group, not the workspace roster.
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role)
+         VALUES ('CloudProject',1001,'user','9','approved','Developer')", (),
+    ).await.unwrap();
+    denied(
+        create_loop_issue(state, user(9), request(4001))
+            .await
+            .unwrap_err(),
+    );
+    create_loop_issue(state, user(9), request(4002))
+        .await
+        .unwrap();
+    state.mysql.execute(
+        "DELETE FROM resource_members WHERE resource_type='CloudProject' AND resource_id=1001 AND entity_type='user' AND entity_id='9' AND role='Developer'", (),
+    ).await.unwrap();
+    for group in [4001, 4002] {
+        let created = create_loop_issue(state, user(7), request(group))
+            .await
+            .unwrap();
+        let (Json(saved),): (Json<Value>,) = state
+            .mysql
+            .fetch_one(
+                "SELECT metadata FROM loop_items WHERE id=? AND cloud_project_id='1001'",
+                (created["issue_id"].as_str().unwrap(),),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            saved["collaboration_group"]["id"],
+            group.to_string(),
+            "{saved}"
+        );
+    }
+    state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='CollaborationGroup' AND resource_id=4002", ()).await.unwrap();
+    denied(
+        create_loop_issue(state, user(7), request(4002))
+            .await
+            .unwrap_err(),
+    );
 }
 
 async fn verify_project_collaborator_removal(state: &AppState) {

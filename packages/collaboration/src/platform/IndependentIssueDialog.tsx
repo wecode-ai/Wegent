@@ -81,7 +81,8 @@ export type IndependentIssueDialogProps = {
   renderExecutionSettings?(
     projectId: string,
     busy: boolean,
-    assignee?: IssueResourceInvitation
+    assignee?: IssueResourceInvitation,
+    fixedRouting?: boolean
   ): ReactNode
   taskActions?: {
     list?: SharedWorkspaceApi['taskBindings']['list']

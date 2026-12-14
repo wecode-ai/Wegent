@@ -415,7 +415,8 @@ export function mapCollaborationOwnedAgentDto(
     ...(typeof row.example === "string" ? { example: row.example } : {}),
     ...(row.has_fixed_device === true ? { hasFixedDevice: true } : {}),
     ...(row.has_fixed_model === true ? { hasFixedModel: true } : {}),
-    ...(row.shared === true ? { shared: true, workspaceIds: Array.isArray(row.workspace_ids) ? row.workspace_ids.map(String) : [] } : {}),
+    ...(typeof row.shared === "boolean" ? { shared: row.shared } : {}),
+    ...(Array.isArray(row.workspace_ids) ? { workspaceIds: row.workspace_ids.map(String) } : {}),
     name: String(row.name ?? ""),
     ...((row.agent_id ?? row.agentId)
       ? { agent_id: String(row.agent_id ?? row.agentId) }

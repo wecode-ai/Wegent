@@ -59,6 +59,7 @@ export function ResourceCatalogPage({
   kind,
   agents,
   unavailableSource,
+  loadError,
   onRetry,
   groups,
   environments,
@@ -91,6 +92,7 @@ export function ResourceCatalogPage({
   cloudAccess: CollaborationPlatformHostAdapter['cloudAccess']
   agents: CollaborationOwnedAgent[]
   unavailableSource?: ResourceSource
+  loadError?: string | null
   onRetry?(): void
   groups: CollaborationGroup[]
   environments: CollaborationExecutionEnvironment[]
@@ -341,6 +343,7 @@ export function ResourceCatalogPage({
           key={`${domain}:${currentUserId}`}
           agents={agents}
           unavailableSource={unavailableSource}
+          loadError={loadError}
           onRetry={onRetry}
           workspaces={workspaces}
           messages={messages}

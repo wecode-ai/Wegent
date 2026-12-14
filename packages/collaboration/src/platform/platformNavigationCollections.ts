@@ -20,6 +20,7 @@ export interface CollaborationPlatformState {
   workspaceNavigationContext: CollaborationWorkspaceNavigationContext | null
   navigationProjects: CollaborationProject[]
   navigationIncomplete: boolean
+  projectsLoading?: boolean
   projects: CollaborationProject[]
   projectIssues: Record<string, WorkspaceProjectIssuesSnapshot>
   myWork: WorkspaceMyWorkItem[]
@@ -116,13 +117,11 @@ export function reconcileNavigationProjects(
   })
 }
 export function mergeRootNavigationSnapshots(
-  snapshots: RootNavigationSnapshot[]
+  snapshots: RootNavigationSnapshot[],
+  workspaces: CollaborationWorkspace[]
 ): RootNavigationSnapshot {
   return {
-    workspaces: mergeByKey(
-      snapshots.map(snapshot => snapshot.workspaces),
-      workspace => workspace.id
-    ),
+    workspaces,
     projects: mergeByKey(
       snapshots.map(snapshot => snapshot.projects),
       project => project.id

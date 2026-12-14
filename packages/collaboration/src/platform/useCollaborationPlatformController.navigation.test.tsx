@@ -92,6 +92,32 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('shows the market before navigation settles and keeps its cards on a failed refresh', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const cards = { agents: [{ id: 'agent' }], execution_environments: [] }
+  const list = vi.fn().mockResolvedValueOnce(cards).mockRejectedValue(new Error('offline'))
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  let reject!: () => void
+  vi.mocked(api.projects.list)
+    .mockRejectedValue(new Error('offline'))
+    .mockReturnValueOnce(
+      new Promise((_, fail) => {
+        reject = () => fail(new Error('offline'))
+      })
+    )
+  vi.mocked(api.workspaces!.list).mockRejectedValue(new Error('offline'))
+  await render([api], { ...location, rootView: 'agents', projectId: null, workspaceId: null })
+  expect(currentState()).toMatchObject({ resources: cards, loading: false, error: null })
+  await act(async () => reject())
+  expect(currentState()).toMatchObject({
+    resources: cards,
+    navigationIncomplete: true,
+    error: null,
+  })
+  await act(async () => commands.reload())
+  expect(currentState()).toMatchObject({ resources: cards, loading: false, error: 'Failed' })
+})
+
 it('keeps a failed Agent directory visible when cold navigation completes later', async () => {
   let deliver!: (projects: CollaborationProject[]) => void
   const api = apiFor(cloudWorkspace, [])

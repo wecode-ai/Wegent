@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationGroup, CollaborationProject } from '../types'
 import { participantKey, type IssueParticipant } from './issueParticipants'
@@ -8,8 +9,9 @@ import type { IssueResourceInvitation } from './personalIssuesApi'
 import { marketPermissions } from './agentMarketModel'
 
 export interface IssueResourceCandidate extends IssueParticipant {
-  group?: CollaborationGroup
+  group?: Pick<CollaborationGroup, 'id' | 'workspace_id' | 'name' | 'leader' | 'members'>
   example?: string
+  fixedRouting?: boolean
 }
 
 export function identifyParticipants(people: IssueParticipant[]) {
@@ -25,19 +27,40 @@ export function identifyParticipants(people: IssueParticipant[]) {
     duplicates.has(`${person.kind}:${person.name}`) ? { ...person, needsIdentifier: true } : person
 }
 
-/** Resource invitations accept cloud Team IDs and workspace-granted groups. */
+/** A picker and its assignee preview share the dialog's current permission scope. */
+export function createIssueDirectory(
+  api: SharedWorkspaceApi | undefined,
+  userId: number,
+  project?: CollaborationProject
+) {
+  const cache = createRequestCache()
+  return {
+    list(kind: IssueResourceInvitation['kind'], groupId?: number) {
+      const load = () => listIssueResources(api, kind, userId, project, groupId)
+      // Revalidate only the selected roster, without caching member lists.
+      return groupId == null ? cache.get(kind, load) : load()
+    },
+    clear: cache.invalidate,
+  }
+}
+
+/** Project-only groups are eligible only while creating an Issue in that project. */
 export async function listIssueResources(
   api: SharedWorkspaceApi | undefined,
   kind: IssueResourceInvitation['kind'],
   userId: number,
   project?: CollaborationProject,
-  groupWorkspaceId?: string
+  groupId?: number
 ) {
   const candidates = new Map<string, IssueResourceCandidate>()
-  const add = (id: number, name: string, group?: CollaborationGroup, example?: string) => {
+  const add = (
+    id: number,
+    name: string,
+    details: Partial<Pick<IssueResourceCandidate, 'group' | 'example' | 'fixedRouting'>>
+  ) => {
     if (!Number.isSafeInteger(id) || id <= 0) return
     const key = participantKey({ kind, id })
-    candidates.set(key, { kind, id, key, name, group, example })
+    candidates.set(key, { kind, id, key, name, ...details })
   }
   if (kind === 'agent') {
     const resources = await api?.resources?.list({ market: true, projectId: project?.id })
@@ -45,18 +68,14 @@ export async function listIssueResources(
     for (const agent of resources?.agents ?? []) {
       const teamId = agent.team_id
       if (teamId !== undefined && marketPermissions(agent, userId).delegate)
-        add(teamId, agent.name, undefined, agent.example?.trim())
+        add(teamId, agent.name, {
+          example: agent.example?.trim(),
+          fixedRouting: Boolean(agent.hasFixedDevice || agent.hasFixedModel),
+        })
     }
-  } else if (api?.workspaces) {
-    const workspaces = api.workspaces
-    const workspaceId = project
-      ? (project.workspace_id ?? project.workspace_context?.id)
-      : groupWorkspaceId
-    if (project && !workspaceId) return candidates
-    const groups = workspaceId
-      ? await workspaces.listCollaborationGroups(workspaceId)
-      : await api.resources?.listIssueGroups?.()
-    for (const group of groups ?? []) add(Number(group.id), group.name, group)
+  } else {
+    const groups = await api?.resources?.listIssueGroups?.(project?.id, groupId)
+    for (const group of groups ?? []) add(Number(group.id), group.name, { group })
   }
   return candidates
 }

@@ -9,7 +9,11 @@ import type { CollaborationProject } from '../types'
 import type { PersonalIssuesApi } from './personalIssuesApi'
 import { usePersonalIssueTranslation } from './personalIssueMessages'
 import { isImeComposingEvent } from '@wegent/chat-core/ime'
-import { identifyParticipants, listIssueResources } from './issueParticipantDirectory'
+import {
+  identifyParticipants,
+  listIssueResources,
+  type createIssueDirectory,
+} from './issueParticipantDirectory'
 
 import {
   participantLabel,
@@ -35,7 +39,7 @@ function IssueParticipantDirectory({
   mode = 'manage',
   initialTab = 'human',
   project,
-  loadedResources,
+  directory,
 }: {
   api: PersonalIssuesApi
   collaborationApi?: SharedWorkspaceApi
@@ -49,10 +53,7 @@ function IssueParticipantDirectory({
   mode?: 'manage' | 'assign' | 'invite'
   initialTab?: IssueParticipant['kind']
   project?: CollaborationProject
-  loadedResources?: {
-    kind: 'agent' | 'group'
-    people: Map<string, IssueParticipant>
-  }
+  directory?: ReturnType<typeof createIssueDirectory>
 }) {
   const t = usePersonalIssueTranslation()
   const pickerId = useId()
@@ -85,15 +86,13 @@ function IssueParticipantDirectory({
               name: user.user_name,
             }))
           }
-          const candidates =
-            loadedResources?.kind === tab
-              ? loadedResources.people
-              : await listIssueResources(collaborationApi, tab, userId, project)
+          const candidates = await (directory?.list(tab) ??
+            listIssueResources(collaborationApi, tab, userId, project))
           return [...candidates.values()]
         },
         { delayMs: tab === 'human' ? 200 : 0, refreshOnSubscribe: true }
       ),
-    [api, collaborationApi, directoryQuery, tab, userId, requestKey, project, loadedResources]
+    [api, collaborationApi, directoryQuery, tab, userId, requestKey, project, directory]
   )
   const response = useSyncExternalStore(
     resource.subscribe,

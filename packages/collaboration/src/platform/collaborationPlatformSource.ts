@@ -87,6 +87,7 @@ export function createCollaborationPlatformSource(
   let observedKeys: readonly unknown[] | undefined
   let observedRefresh = initial.refreshKey
   let loadRevision = 0
+  let marketResources: CollaborationPlatformState['resources'] | undefined
   const navigation: PlatformNavigationCache = {
     cache: { workspaces: [], projects: [] },
     status: 'unsettled',
@@ -118,18 +119,19 @@ export function createCollaborationPlatformSource(
       }
     }
     const rootView = location.rootView ?? 'home'
-    const market = rootView === 'agents' && api.resources
-    if (
+    const atRoot = !location.workspaceId && !location.projectId
+    const market = rootView === 'agents' && atRoot ? api.resources : undefined
+    const cachedRoot =
+      atRoot &&
       !force &&
-      !location.workspaceId &&
-      !location.projectId &&
+      navigation.status === 'complete' &&
       (market ||
         rootView === 'home' ||
         rootView === 'projects' ||
         rootView === 'devices' ||
-        rootView.startsWith('issues-')) &&
-      navigation.status === 'complete'
-    ) {
+        rootView.startsWith('issues-'))
+    if (!market) marketResources = undefined
+    if (market || cachedRoot) {
       setState(current => ({
         ...current,
         workspace: null,
@@ -140,19 +142,27 @@ export function createCollaborationPlatformSource(
         agents: [],
         collaborationGroups: [],
         executionEnvironments: [],
-        loading: Boolean(market),
+        resources: marketResources ?? emptyResources,
+        loading: Boolean(market && !marketResources),
+        projectsLoading: false,
         error: null,
       }))
+      // The market settles independently of navigation. A refresh keeps the
+      // current cards until this same account's next successful response.
       if (market) {
-        try {
-          const resources = await market.list({ market: true })
-          if (isCurrent()) setState(current => ({ ...current, resources, loading: false }))
-        } catch {
-          if (isCurrent())
-            setState(current => ({ ...current, loading: false, error: loadFailedMessage }))
-        }
+        void market.list({ market: true }).then(
+          resources => {
+            if (!isCurrent()) return
+            marketResources = resources
+            setState(current => ({ ...current, resources, loading: false }))
+          },
+          () => {
+            if (isCurrent())
+              setState(current => ({ ...current, error: loadFailedMessage, loading: false }))
+          }
+        )
       }
-      return
+      if (cachedRoot) return
     }
     let workspaceId = location.workspaceId
     let requestedProject = navigation.cache.projects.find(
@@ -233,20 +243,22 @@ export function createCollaborationPlatformSource(
       if (!isCurrent()) return
       setState(current => ({
         ...current,
-        loading: false,
-        error: loadFailedMessage,
+        navigationIncomplete: true,
+        ...(!market && { loading: false, error: loadFailedMessage }),
       }))
       return
     }
-    setState(current => ({
-      ...current,
-      workspace: workspaceId ? current.workspace : null,
-      workspaceNavigationContext: workspaceId ? current.workspaceNavigationContext : null,
-      loading: workspaceId
-        ? current.workspace?.id !== workspaceId
-        : navigation.status !== 'complete',
-      error: null,
-    }))
+    if (!market)
+      setState(current => ({
+        ...current,
+        projectsLoading: !workspaceId && rootView === 'projects',
+        workspace: workspaceId ? current.workspace : null,
+        workspaceNavigationContext: workspaceId ? current.workspaceNavigationContext : null,
+        loading: workspaceId
+          ? current.workspace?.id !== workspaceId
+          : navigation.status !== 'complete',
+        error: null,
+      }))
     if (!workspaceId) {
       const snapshots = sources.map<RootNavigationSnapshot>(() => ({
         workspaces: [],
@@ -256,13 +268,15 @@ export function createCollaborationPlatformSource(
         resources: emptyResources,
       }))
       let successfulNavigationLoads = 0
-      let marketLoading = Boolean(market)
-      let marketError: string | null = null
+      let pendingProjects = sources.length
+      let workspaces: CollaborationWorkspace[] = []
+      const initialWorkspaces = state.workspaces
+      let partialWorkspaces = initialWorkspaces
       let primaryNavigationSettled = false
       let navigationComplete = false
       const publish = () => {
         if (!isCurrent()) return
-        const snapshot = mergeRootNavigationSnapshots(snapshots)
+        const snapshot = mergeRootNavigationSnapshots(snapshots, workspaces)
         const navigationProjects = primaryNavigationSettled
           ? reconcileNavigationProjects(snapshot.projects, navigation.cache.projects)
           : undefined
@@ -274,9 +288,7 @@ export function createCollaborationPlatformSource(
         }
         setState(current => ({
           ...current,
-          workspaces: primaryNavigationSettled
-            ? snapshot.workspaces
-            : mergeByKey([current.workspaces, snapshot.workspaces], workspace => workspace.id),
+          workspaces: primaryNavigationSettled ? workspaces : partialWorkspaces,
           workspace: null,
           workspaceNavigationContext: null,
           navigationIncomplete: primaryNavigationSettled && !navigationComplete,
@@ -292,9 +304,8 @@ export function createCollaborationPlatformSource(
           agents: [],
           collaborationGroups: snapshot.collaborationGroups,
           executionEnvironments: [],
-          resources: snapshot.resources,
-          loading: marketLoading,
-          error: marketError,
+          projectsLoading: pendingProjects > 0,
+          ...(!market && { resources: snapshot.resources, loading: false, error: null }),
         }))
       }
       const updateSnapshot = (index: number, update: Partial<RootNavigationSnapshot>) => {
@@ -302,6 +313,16 @@ export function createCollaborationPlatformSource(
         snapshots[index] = {
           ...snapshots[index],
           ...update,
+        }
+        if (update.workspaces) {
+          // Project-only loads must not invalidate the market's workspace index.
+          workspaces = mergeByKey(
+            snapshots.map(source => source.workspaces),
+            workspace => workspace.id
+          )
+          partialWorkspaces = initialWorkspaces.length
+            ? mergeByKey([initialWorkspaces, workspaces], workspace => workspace.id)
+            : workspaces
         }
         if (successfulNavigationLoads > 0) publish()
       }
@@ -314,19 +335,14 @@ export function createCollaborationPlatformSource(
         })
       }
       // Navigation sources own independent storage, not resource identity.
-      if (api.resources && (rootView === 'agents' || rootView === 'teams')) {
-        void api.resources
-          .list(rootView === 'agents' ? { market: true } : undefined)
-          .then(resources => {
-            marketLoading = false
-            updateSnapshot(0, { resources })
-          })
-          .catch(() => {
-            if (!market || !isCurrent()) return
-            marketLoading = false
-            marketError = loadFailedMessage
-            if (successfulNavigationLoads) publish()
-          })
+      if (api.resources && rootView === 'teams') {
+        void api.resources.list().then(
+          resources => updateSnapshot(0, { resources }),
+          () => {
+            if (isCurrent())
+              setState(current => ({ ...current, error: loadFailedMessage, loading: false }))
+          }
+        )
       }
       for (const [index, source] of sources.entries()) {
         if (rootView === 'inbox') {
@@ -340,6 +356,9 @@ export function createCollaborationPlatformSource(
           const loads: Promise<void>[] = [
             rootReads
               .get(`projects:${index}`, () => source.projects.list(), 0)
+              .finally(() => {
+                pendingProjects -= 1
+              })
               .then(projects => {
                 if (!isCurrent()) return
                 successfulNavigationLoads += 1
@@ -401,8 +420,9 @@ export function createCollaborationPlatformSource(
       ) {
         setState(current => ({
           ...current,
-          loading: false,
-          error: loadFailedMessage,
+          navigationIncomplete: true,
+          projectsLoading: false,
+          ...(!market && { loading: false, error: loadFailedMessage }),
         }))
       }
       return

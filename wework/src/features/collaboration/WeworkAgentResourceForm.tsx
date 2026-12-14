@@ -4,6 +4,7 @@ import {
   listRuntimeProviders,
   resolveRuntimeProvider,
 } from '@/providers'
+import { Button } from '@/components/ui/button'
 import { formatOperationError } from '@/lib/operation-error'
 import { useAgentRouting } from '@/features/collaboration/useAgentRouting'
 import { AgentEnvironmentFields, AgentModelFields } from './AgentRoutingFields'
@@ -202,6 +203,8 @@ function AgentResourceFormContent({
     () => resolveAgentSkillBindings(detail?.skills ?? [], availableSkills),
     [detail, availableSkills]
   )
+  const [removedSkills, setRemovedSkills] = useState<Set<string>>(() => new Set())
+  const retainedSkills = savedSkills.retained.filter(skill => !removedSkills.has(skill.name))
   const selectedSkillIds = skillSelection ?? savedSkills.selected
   const availablePlugins = useMemo(() => {
     const merged = new Map(plugins.map(plugin => [plugin.id, plugin]))
@@ -266,7 +269,7 @@ function AgentResourceFormContent({
       skills:
         capabilityMode === 'manual'
           ? [
-              ...savedSkills.retained,
+              ...retainedSkills,
               ...availableSkills
                 .filter(skill => effectiveSelectedSkillIds.has(skillId(skill)))
                 .map(skill => ({
@@ -336,7 +339,7 @@ function AgentResourceFormContent({
     value: systemPrompt,
   }
   const followDevice = capabilityMode === 'follow_device'
-  const skillCount = effectiveSelectedSkillIds.size + savedSkills.retained.length
+  const skillCount = effectiveSelectedSkillIds.size + retainedSkills.length
   const pluginCount = supportsPlugins ? effectiveSelectedPluginSet.size : 0
 
   return (
@@ -421,9 +424,28 @@ function AgentResourceFormContent({
             requiredSkillKeys={new Set([...promptCapabilities.skillIds].map(String))}
             skillError={skillLoadError}
             skillHint={
-              skillSnapshot.status === 'ready' && savedSkills.retained.length
-                ? copy.retainedSkills
-                : undefined
+              skillSnapshot.status === 'ready' && retainedSkills.length ? (
+                <>
+                  <p>{copy.retainedSkills}</p>
+                  {retainedSkills.map(skill => (
+                    <div key={skill.name} className="flex min-w-0 items-center gap-2">
+                      <span className="flex-1 truncate">{skill.name}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid={`wework-agent-retained-skill-remove-${skill.name}`}
+                        disabled={saving}
+                        onClick={() =>
+                          setRemovedSkills(previous => new Set(previous).add(skill.name))
+                        }
+                      >
+                        {t('workbench.agent_creator_remove')}
+                      </Button>
+                    </div>
+                  ))}
+                </>
+              ) : undefined
             }
             skillKey={skillId}
             skills={availableSkills}

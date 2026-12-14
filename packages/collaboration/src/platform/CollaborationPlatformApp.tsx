@@ -71,6 +71,8 @@ function CollaborationPlatformAppContent({
 }: CollaborationPlatformAppProps) {
   const messages = platformMessages[locale]
   const translate = createCollaborationTranslator(locale)
+  const isMarketPage =
+    !host.location.projectId && !host.location.workspaceId && host.location.rootView === 'agents'
   const isDevicePage =
     !host.location.projectId && !host.location.workspaceId && host.location.rootView === 'devices'
   const isStandInPage =
@@ -403,7 +405,7 @@ function CollaborationPlatformAppContent({
         layout={host.location.projectId && host.location.projectView === 'board' ? 'board' : 'list'}
       />
     )
-  } else if (state.error && !ownsPageRequests) {
+  } else if (state.error && !ownsPageRequests && !isMarketPage) {
     content = (
       <div className="collaboration-alert" role="alert">
         {state.error}
@@ -514,6 +516,7 @@ function CollaborationPlatformAppContent({
             state.workspaces.some(workspace => workspace.location === 'local')
           )}
           navigationIncomplete={state.navigationIncomplete}
+          projectsLoading={state.projectsLoading}
           onCreateProject={startProjectCreation}
           onOpenProject={openProject}
         />
@@ -546,6 +549,7 @@ function CollaborationPlatformAppContent({
           kind={rootView}
           agents={state.resources.agents}
           unavailableSource={state.resources.unavailableSource}
+          loadError={isMarketPage ? state.error : null}
           onRetry={commands.reload}
           groups={state.collaborationGroups}
           environments={
@@ -585,9 +589,7 @@ function CollaborationPlatformAppContent({
                 }
               : undefined
           }
-          onInviteAgent={
-            host.delegateAgent && host.projectAgentConfiguration ? setInvitedAgent : undefined
-          }
+          onInviteAgent={host.projectAgentConfiguration ? setInvitedAgent : undefined}
           onCreateAgent={ownerOptions =>
             setRootAgentForm({
               mode: 'create',

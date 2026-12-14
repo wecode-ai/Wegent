@@ -838,7 +838,9 @@ export interface SharedCollaborationWorkspacesApi {
 
 export interface SharedCollaborationResourcesApi {
   list(options?: { market?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
-  listIssueGroups?(): Promise<import("../types").CollaborationGroup[]>;
+  listIssueGroups?(projectId?: string, groupId?: number): Promise<
+    Pick<import('../types').CollaborationGroup, 'id' | 'workspace_id' | 'name' | 'leader' | 'members'>[]
+  >;
   // Independent storage sources, not the devices' deployment locations.
   devices: {
     local?(): Promise<CollaborationExecutionEnvironment[]>;

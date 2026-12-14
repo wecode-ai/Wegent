@@ -31,7 +31,7 @@ export function resolveAgentSkillBindings(
     if (
       match &&
       scopedName(match) === key &&
-      (binding.skillId || match.is_public === binding.isPublic)
+      (binding.skillId || binding.legacyNameOnly || match.is_public === binding.isPublic)
     ) {
       selected.push(match.id)
     } else {

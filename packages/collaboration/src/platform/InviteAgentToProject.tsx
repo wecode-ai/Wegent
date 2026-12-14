@@ -75,8 +75,13 @@ export function InviteAgentToProject({
       )
         return false
       if (local) return true
-      if (!project.workspace_id || project.workspace_access_role === null) return false
-      return !agent.shared || granted.has(project.workspace_id)
+      if (!project.workspace_id) return false
+      if (granted.has(project.workspace_id)) return true
+      return (
+        !agent.shared &&
+        project.workspace_access_role !== null &&
+        project.workspace_access_role !== 'Viewer'
+      )
     })
     return {
       projects: new Map(eligible.map(project => [project.id, project])),
@@ -138,9 +143,12 @@ export function InviteAgentToProject({
             setProjectId(value)
           }}
         />
-        {project && !agent.shared && !local && (
-          <p className="text-sm text-text-secondary">{t.share}</p>
-        )}
+        {project &&
+          !agent.shared &&
+          !local &&
+          !agent.workspaceIds?.includes(project.workspace_id ?? '') && (
+            <p className="text-sm text-text-secondary">{t.share}</p>
+          )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}

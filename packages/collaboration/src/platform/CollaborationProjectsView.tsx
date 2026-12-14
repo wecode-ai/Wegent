@@ -23,6 +23,7 @@ interface ProjectsViewProps {
   locale: CollaborationLocale
   supportsLocalImport: boolean
   navigationIncomplete?: boolean
+  projectsLoading?: boolean
   onOpenProject(project: CollaborationProject): void
   onCreateProject(mode: 'blank' | 'folder' | 'existing'): void
 }
@@ -34,6 +35,7 @@ export function CollaborationProjectsView({
   locale,
   supportsLocalImport,
   navigationIncomplete,
+  projectsLoading,
   onOpenProject,
   onCreateProject,
 }: ProjectsViewProps) {
@@ -67,9 +69,14 @@ export function CollaborationProjectsView({
             onSelect={mode => onCreateProject(mode)}
           />
         </div>
-        {projects.length === 0 && (
-          <p className="py-4 text-text-secondary">
-            {navigationIncomplete ? messages.navigationLoadFailed : messages.noProjects}
+        {navigationIncomplete && (
+          <p role="alert" className="py-4 text-text-secondary">
+            {messages.navigationLoadFailed}
+          </p>
+        )}
+        {!projects.length && !navigationIncomplete && (
+          <p role="status" className="py-4 text-text-secondary">
+            {projectsLoading ? messages.loading : messages.noProjects}
           </p>
         )}
         <ul

@@ -13,6 +13,7 @@ export interface UnifiedAgentModelRef {
 
 export interface UnifiedAgentSkillRef {
   isPublic: boolean;
+  legacyNameOnly?: true;
   name: string;
   namespace: string;
   skillId: number;

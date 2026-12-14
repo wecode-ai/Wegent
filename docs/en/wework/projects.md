@@ -45,7 +45,7 @@ Open **… → Pin project** on a project row to move it to **Favorite projects*
 
 Personal group is the current account’s personal group. Choose **Personal group → … → New project** to create a local project when disconnected or a cloud project when connected. **Personal group → … → Group settings** opens the actual personal group owned by the account: the cloud personal group when connected, or the local personal group when disconnected. The Projects heading and individual project rows have no plus buttons. Project storage and execution devices are separate.
 
-Groups collapse and expand independently. Only the project region scrolls; personal Issue entries above it and Collaboration management pinned below remain visible. **Collaboration management** starts collapsed; expand it to access devices, templates and Teams. The home project picker fits the available window height and scrolls internally. Membership inheritance, project roles and administration permissions continue to apply. Seeing a parent group name does not grant group access.
+Groups collapse and expand independently. Only the project region scrolls. Personal Issue shortcuts and Collaboration management stay visible below it. **Collaboration management** starts collapsed; expand it to access devices, templates and Teams. The home project picker fits the available window height and scrolls internally. Membership inheritance, project roles and administration permissions continue to apply. Seeing a parent group name does not grant group access.
 
 ### Delegate an issue or invite an Agent to a project
 

@@ -123,14 +123,16 @@ function agentConfig(spec: UnifiedAgentSpec): Record<string, unknown> {
 
 function botSkillRefs(spec: UnifiedAgentSpec): Record<string, unknown> {
   return Object.fromEntries(
-    spec.skills.map(skill => [
-      skill.name,
-      {
-        skill_id: skill.skillId,
-        namespace: skill.namespace,
-        is_public: skill.isPublic,
-      },
-    ])
+    spec.skills
+      .filter(skill => skill.skillId > 0)
+      .map(skill => [
+        skill.name,
+        {
+          skill_id: skill.skillId,
+          namespace: skill.namespace,
+          is_public: skill.isPublic,
+        },
+      ])
   )
 }
 
@@ -179,12 +181,13 @@ function detailModelType(value: unknown): ModelType | undefined {
 function detailSkills(bot: TeamDetailBot): UnifiedAgentSkillRef[] {
   const refs = bot.skill_refs ?? {}
   return (bot.skills ?? []).map(name => {
-    const ref = refs[name]
+    const ref = Object.hasOwn(refs, name) ? refs[name] : undefined
     return {
       skillId: ref?.skill_id ?? 0,
       name,
       namespace: ref?.namespace || 'default',
       isPublic: Boolean(ref?.is_public),
+      ...(!ref && { legacyNameOnly: true as const }),
     }
   })
 }

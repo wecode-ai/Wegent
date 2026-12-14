@@ -183,7 +183,13 @@ class CollaborationPermissionService:
         )
 
     def check_project(
-        self, db: Session, user_id: int, action: Action, project_id: int | str
+        self,
+        db: Session,
+        user_id: int,
+        action: Action,
+        project_id: int | str,
+        *,
+        include_sources: bool = True,
     ) -> tuple[PermissionDecision, CloudProject | None]:
         """Return the project row from the same query that determines access."""
         required = ACTION_ROLES[action]
@@ -194,8 +200,8 @@ class CollaborationPermissionService:
             return PermissionDecision(False, None, reason="not_accessible"), None
         project, priority = result
         role = ROLES_BY_PRIORITY[priority]
-        sources = self.project_sources(db, project, user_id)
-        if not sources:
+        sources = self.project_sources(db, project, user_id) if include_sources else ()
+        if include_sources and not sources:
             sources = ({"type": "public", "role": BaseRole.Viewer.value},)
         allowed = has_permission(role, required)
         decision = PermissionDecision(
@@ -314,24 +320,35 @@ class CollaborationPermissionService:
             grant.role = "Developer"
         db.flush()
 
-    def project_issue_teams(
+    def issue_resource_project(
         self, db: Session, project_id: str, user_id: int
-    ) -> set[int]:
-        """Resolve the caller's visible Team bindings in one project-scoped read."""
-        access, project = self.check_project(db, user_id, "execute", project_id)
+    ) -> CloudProject | None:
+        """Validate the project and its parent before resolving Issue resources."""
+        access, project = self.check_project(
+            db, user_id, "execute", project_id, include_sources=False
+        )
         if (
             not access.allowed
             or not project
             or project.status != "active"
             or not project.workspace_id
         ):
-            return set()
+            return None
         parent = db.get(Kind, project.workspace_id)
         if (
             not parent
             or parent.kind != "CollaborationWorkspace"
             or not parent.is_active
         ):
+            return None
+        return project
+
+    def project_issue_teams(
+        self, db: Session, project_id: str, user_id: int
+    ) -> set[int]:
+        """Resolve the caller's visible Team bindings in one project-scoped read."""
+        project = self.issue_resource_project(db, project_id, user_id)
+        if not project:
             return set()
         config = ProjectChatAgent.metadata_json
         team_id = cast(config["wegent_team_id"].as_string(), Integer)

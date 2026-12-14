@@ -94,7 +94,10 @@ def _response(
 )
 async def list_personal_resources(
     project_id: str | None = Query(
-        None, description="Restrict the Agent picker to this project."
+        None, description="Restrict the resource picker to this project."
+    ),
+    group_id: int | None = Query(
+        None, gt=0, le=2**63 - 1, description="Include the selected group's roster."
     ),
     catalog: Literal["agents", "groups"] | None = Query(
         None,
@@ -113,7 +116,11 @@ async def list_personal_resources(
     """Discover the Agent market or personal resources in the current user scope."""
     if catalog == "groups":
         groups = await run_in_threadpool_with_cleanup(
-            workspace_service.list_collaboration_groups, db, None, current_user.id
+            workspace_service.list_issue_groups,
+            db,
+            current_user.id,
+            project_id,
+            group_id,
         )
         return PersonalResourcesResponse(
             agents=[], execution_environments=[], collaboration_groups=groups

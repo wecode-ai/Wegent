@@ -30,7 +30,7 @@ import { IssueParticipantPicker } from './IssueParticipantPicker'
 import { participantLabel, type IssueParticipant } from './issueParticipants'
 import {
   identifyParticipants,
-  listIssueResources,
+  createIssueDirectory,
   type IssueResourceCandidate,
 } from './issueParticipantDirectory'
 import type { IssueDelegationMessages } from './issueDelegationMessages'
@@ -66,10 +66,7 @@ type PeopleProps = Pick<
 > & {
   people: IssueParticipant[]
   assigneeKey: string
-  loadedResources?: {
-    kind: 'agent' | 'group'
-    people: Map<string, IssueResourceCandidate>
-  }
+  resources: ReturnType<typeof createIssueDirectory>
 }
 
 function DelegationPicker({
@@ -93,7 +90,7 @@ function DelegationPicker({
     people,
     assigneeKey,
     model,
-    loadedResources,
+    resources,
     messages,
   } = context
   const testId = assign ? 'independent-issue-assignee' : 'independent-issue-add-collaborator'
@@ -125,7 +122,13 @@ function DelegationPicker({
       >
         <IssueParticipantPicker
           mode={assign ? 'assign' : 'invite'}
-          initialTab={assign && collaborationApi ? (loadedResources?.kind ?? 'agent') : 'human'}
+          initialTab={
+            assign && collaborationApi
+              ? assigneeKey.startsWith('group:')
+                ? 'group'
+                : 'agent'
+              : 'human'
+          }
           api={api}
           collaborationApi={collaborationApi}
           project={project}
@@ -136,7 +139,7 @@ function DelegationPicker({
           onChange={model.setPeople}
           assigneeKey={assigneeKey}
           onAssign={choose}
-          loadedResources={loadedResources}
+          directory={resources}
         />
         {assign && (
           <Button
@@ -259,24 +262,17 @@ export function IndependentIssueDelegation({
   const assigneeKey = issueAssigneeKey(draft)
   const resource = draft.assignee_resource
   const kind = resource?.kind
-  const groupWorkspaceId = useMemo(() => {
-    if (kind !== 'group' || project) return
-    const chosen: IssueResourceCandidate | undefined = people.find(
-      person => person.key === assigneeKey
-    )
-    return chosen?.group?.workspace_id
-  }, [kind, project, people, assigneeKey])
+  const groupId = resource?.kind === 'group' ? resource.id : undefined
+  const resources = useMemo(
+    () => createIssueDirectory(collaborationApi, userId, project),
+    [collaborationApi, userId, project]
+  )
   const loadCandidates = useCallback(
-    () => listIssueResources(collaborationApi, kind!, userId, project, groupWorkspaceId),
-    [collaborationApi, kind, userId, project, groupWorkspaceId]
+    () => resources.list(kind!, groupId),
+    [resources, kind, groupId]
   )
   const resolving = Boolean(projectId && !project)
   const directory = usePanelData(loadCandidates, Boolean(kind && !resolving))
-  const loadedResources = useMemo(
-    () =>
-      kind && directory.data && !groupWorkspaceId ? { kind, people: directory.data } : undefined,
-    [kind, directory.data, groupWorkspaceId]
-  )
   const assignee: IssueResourceCandidate | undefined = useMemo(
     () =>
       resource
@@ -315,7 +311,7 @@ export function IndependentIssueDelegation({
     messages,
     people: selected,
     assigneeKey,
-    loadedResources,
+    resources,
   }
   const [more, setMore] = useState(false)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -340,8 +336,12 @@ export function IndependentIssueDelegation({
   const showLater = pending && (projectStatus || statuses?.[0]?.id) !== pending.id
   const runtime = useMemo(
     () =>
-      resource && assignee && !invalid && !checking
-        ? renderExecutionSettings?.(projectId, busy, resource)
+      resource &&
+      assignee &&
+      !invalid &&
+      !checking &&
+      (projectId || resource.kind === 'agent' || assignee.group?.leader?.kind === 'agent')
+        ? renderExecutionSettings?.(projectId, busy, resource, assignee.fixedRouting)
         : null,
     [resource, assignee, invalid, checking, renderExecutionSettings, projectId, busy]
   )
@@ -400,6 +400,7 @@ export function IndependentIssueDelegation({
               <IssueParticipantPicker
                 api={api}
                 collaborationApi={collaborationApi}
+                directory={resources}
                 project={project}
                 userId={userId}
                 ownerId={userId}
@@ -498,7 +499,10 @@ export function IndependentIssueDelegation({
                   variant="ghost"
                   size="sm"
                   data-testid="independent-issue-assignee-retry"
-                  onClick={() => void directory.refresh()}
+                  onClick={() => {
+                    resources.clear()
+                    void directory.refresh()
+                  }}
                 >
                   {t('independentIssues.retry')}
                 </Button>

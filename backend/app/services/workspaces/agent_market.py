@@ -5,7 +5,7 @@
 
 from collections import defaultdict
 
-from sqlalchemy import String, case, cast, literal, select, tuple_
+from sqlalchemy import Integer, String, case, cast, literal, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
@@ -55,8 +55,10 @@ def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool]]:
         ).where(
             Kind.kind == "Bot",
             Kind.is_active.is_(True),
+            # Keep name as the lookup key. A bare owner column lets SQLite
+            # choose the equally ranked user index and scan every unbound Bot.
             Kind.name.in_({name for _, _, name in keys}),
-            tuple_(Kind.name, Kind.namespace, Kind.user_id).in_(
+            tuple_(Kind.name, Kind.namespace, cast(Kind.user_id, Integer)).in_(
                 (name, namespace, owner) for owner, namespace, name in keys
             ),
         )

@@ -4,6 +4,8 @@ sidebar_position: 36
 
 # Collaboration permission architecture and invariants
 
+Project Issue creation checks project write access and locks eligible group grants in one transaction. A project-owned group requires the target project’s namespace and an active project grant. A workspace group requires membership in the parent workspace and an active workspace grant. Independent Issues cannot invite project-only groups. Creating an Issue grants no resource access. Execution still validates current bindings and grants under CP04, CP10, CP13, CP14 and CP15.
+
 Native subagent results bind to the original parent thread and turn. Personal assistant conversations also retain the parent turn's owner request and verify at queue admission that it has not been replaced or cancelled. The executor rechecks the parent turn and owner request before launch so a stale result cannot continue under a new request's authority. Existing source authorization, Issue task permissions and native approvals still apply. CP01–CP20 remain unchanged.
 
 The Executor skips scopes with an active run, then checks candidates in queue order until it finds the first eligible run. Each authorization check reuses the Team and legacy Agent binding it has already verified. The claim transaction independently revalidates current project, Issue, Team and device grants and execution scope, so the preflight cannot bypass revocation.

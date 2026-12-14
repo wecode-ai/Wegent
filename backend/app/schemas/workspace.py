@@ -410,7 +410,15 @@ class PersonalExecutionEnvironmentResource(BaseModel):
     updated_at: datetime
 
 
+class PersonalIssueGroupResource(BaseModel):
+    id: SnowflakeId
+    workspace_id: SnowflakeId
+    name: str
+    leader: CollaborationGroupMember
+    members: list[CollaborationGroupMember] = Field(default_factory=list)
+
+
 class PersonalResourcesResponse(BaseModel):
-    collaboration_groups: list[CollaborationGroupResponse] = Field(default_factory=list)
+    collaboration_groups: list[PersonalIssueGroupResource] = Field(default_factory=list)
     agents: list[PersonalAgentResource]
     execution_environments: list[PersonalExecutionEnvironmentResource]

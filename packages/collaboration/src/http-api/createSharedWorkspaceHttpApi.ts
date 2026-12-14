@@ -533,10 +533,13 @@ export function createSharedWorkspaceHttpApi(
           : await get<object>(endpoint);
         return mapCollaborationPlatformResourcesDto(data);
       },
-      async listIssueGroups() {
+      async listIssueGroups(projectId, groupId) {
+        const query = new URLSearchParams({ catalog: 'groups' })
+        if (projectId) query.set('project_id', projectId)
+        if (groupId != null) query.set('group_id', String(groupId))
         const response = await transport.get<{ collaboration_groups: unknown[] }>(
-          "/v1/resources?catalog=groups",
-        );
+          `/v1/resources?${query}`,
+        )
         return response.collaboration_groups.map(mapCollaborationGroupDto);
       },
       async removeAgent(agent) {

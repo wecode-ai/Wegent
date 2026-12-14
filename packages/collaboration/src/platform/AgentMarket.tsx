@@ -43,6 +43,7 @@ interface AgentMarketProps extends MarketActions {
   locale: string
   currentUserId?: number
   unavailableSource?: 'local' | 'cloud'
+  loadError?: string | null
   onRetry?(): void
   onCreate?(): void
 }
@@ -205,6 +206,7 @@ export function AgentMarket({
   locale,
   onCreate,
   unavailableSource,
+  loadError,
   onRetry,
   ...actions
 }: AgentMarketProps) {
@@ -396,9 +398,9 @@ export function AgentMarket({
             )}
             <MarketSearch filter={filter} scope={scope} update={update} copy={copy} />
           </div>
-          {unavailableSource && (
+          {(loadError || unavailableSource) && (
             <div role="alert" className="flex items-center gap-2 py-3 text-sm text-text-secondary">
-              {copy.unavailable[unavailableSource]}
+              {loadError || (unavailableSource && copy.unavailable[unavailableSource])}
               <Button
                 variant="ghost"
                 type="button"
@@ -415,6 +417,7 @@ export function AgentMarket({
               {messages.loading}
             </p>
           ) : !items.length ? (
+            !loadError &&
             !unavailableSource && (
               <EmptyMarket
                 scope={scope}

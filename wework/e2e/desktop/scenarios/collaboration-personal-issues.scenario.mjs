@@ -217,6 +217,22 @@ export function createDesktopScenario({
         timeoutMs: workbenchReadyTimeoutMs,
       })
       await click(control, 'workspace-tab-select-fixed-board')
+      await navigate(control, 'collaboration-primary-projects')
+      await wait(control, `[data-testid="collaboration-projects-board-${project.id}"]`)
+      await navigate(control, 'collaboration-primary-agents')
+      await wait(control, '[data-testid="collaboration-agents-search"]')
+      await control.command('fill', '[data-testid="collaboration-agents-search"]', {
+        value: agent.name,
+      })
+      await wait(control, `[data-testid="collaboration-agents-invite-${agent.id}"]`)
+      await click(control, `collaboration-agents-invite-${agent.id}`)
+      await wait(control, '[data-testid="agent-invite-project"]')
+      await click(control, 'agent-invite-cancel')
+      await click(control, `collaboration-agents-delegate-${agent.id}`)
+      await wait(control, '[data-testid="issue-run-device"]')
+      await wait(control, '[data-testid="issue-run-model"]')
+      await click(control, 'independent-issue-close')
+      await wait(control, '[data-testid="independent-issue-dialog"]', { visible: false })
       await navigate(control, 'collaboration-primary-home')
       const homeList = '[data-testid="personal-home-items-region"]'
       const activeHome = '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert])'
@@ -715,6 +731,8 @@ export function createDesktopScenario({
       await wait(control, `[data-testid="issue-participant-invite-group:${group.id}"]`)
       await click(control, `issue-participant-invite-group:${group.id}`)
       await click(control, `issue-participant-assignee-agent:${agent.id}`)
+      await wait(control, '[data-testid="issue-run-device"]')
+      await wait(control, '[data-testid="issue-run-model"]')
       await click(control, 'independent-issue-save')
       await wait(control, '[data-testid="independent-issue-actions"]')
       const typed = (await request('/api/v1/personal-issues?scope=created')).items.find(

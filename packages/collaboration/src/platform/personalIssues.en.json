@@ -212,6 +212,7 @@
     "connectHint": "Sign in to your team’s Wework service to continue. Signing in does not upload conversation content."
   },
   "independentIssues": {
+    "fixedDeviceUnavailable": "The Agent’s fixed device is unavailable or has changed. Check the device or Agent settings.",
     "create": "New issue",
     "title": "Title",
     "description": "Description and expected result",
