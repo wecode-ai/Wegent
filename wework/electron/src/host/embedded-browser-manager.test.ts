@@ -1068,6 +1068,27 @@ describe('EmbeddedBrowserManager lifecycle', () => {
         meta: process.platform === 'darwin',
         control: process.platform !== 'darwin',
       }
+      const closeKey = { ...key, shift: false, key: 'w', code: 'KeyW' }
+      const nativeClose = process.platform === 'darwin' || process.platform === 'win32'
+      const closeEvents = () => events.filter(event => event.type === 'close-panel-tab-request')
+      for (const event of [closeKey, { ...closeKey, isAutoRepeat: true }]) {
+        expect(emitBeforeInput(contents, event).preventDefault).toHaveBeenCalledTimes(
+          nativeClose ? 1 : 0
+        )
+      }
+      expect(closeEvents().map(event => event.payload)).toEqual(
+        nativeClose ? [{ label: input.label, nativeLabel: state.nativeLabel }] : []
+      )
+      for (const extra of [
+        { isComposing: true },
+        { shift: true },
+        { alt: true },
+        { type: 'keyUp' },
+      ]) {
+        expect(
+          emitBeforeInput(contents, { ...closeKey, ...extra }).preventDefault
+        ).not.toHaveBeenCalled()
+      }
       expect(
         emitBeforeInput(contents, { ...key, isAutoRepeat: true }).preventDefault
       ).toHaveBeenCalledOnce()
@@ -1080,9 +1101,12 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       expect(manager.state(input.label).visible).toBe(false)
       expect(emitBeforeInput(contents, key).preventDefault).toHaveBeenCalledOnce()
       contents.isFocused.mockReturnValue(false)
+      expect(emitBeforeInput(contents, closeKey).preventDefault).not.toHaveBeenCalled()
       expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
       contents.isFocused.mockReturnValue(true)
       await manager.open({ ...input, rightWorkspacePanel: false })
+      expect(emitBeforeInput(contents, closeKey).preventDefault).not.toHaveBeenCalled()
+      expect(closeEvents()).toHaveLength(nativeClose ? 1 : 0)
       expect(emitBeforeInput(contents, key).preventDefault).not.toHaveBeenCalled()
       expect(events.filter(event => event.type === 'toggle-panel-request')).toEqual([
         expect.objectContaining({
