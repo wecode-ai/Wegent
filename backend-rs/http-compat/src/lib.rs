@@ -208,12 +208,33 @@ impl FastApiError {
 
 impl IntoHttpError for FastApiError {
     fn into_http_error(self, arena: &EphemeralBytesArena) -> Response {
-        let body = serde_json::to_vec(&self.body)
-            .unwrap_or_else(|_| b"{\"detail\":\"Internal Server Error\"}".to_vec());
+        let body = self.serialized_body();
         let mut output = arena.alloc(body.len());
         output.extend_from_slice(&body);
-        let mut response =
-            Response::bytes(self.status, output.freeze()).content_type("application/json");
+        let response = Response::bytes(self.status, output.freeze());
+        self.finish_http_error(arena, response)
+    }
+}
+
+impl FastApiError {
+    /// Render the same error using owned response bytes, which may carry a
+    /// request resource that must live until the transport releases the body.
+    pub fn into_owned_http_error(
+        self,
+        arena: &EphemeralBytesArena,
+        own: impl FnOnce(Vec<u8>) -> brz_http_server::Bytes,
+    ) -> Response {
+        let response = Response::owned_bytes(self.status, own(self.serialized_body()));
+        self.finish_http_error(arena, response)
+    }
+
+    fn serialized_body(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.body)
+            .unwrap_or_else(|_| b"{\"detail\":\"Internal Server Error\"}".to_vec())
+    }
+
+    fn finish_http_error(self, arena: &EphemeralBytesArena, response: Response) -> Response {
+        let mut response = response.content_type("application/json");
         if !self.headers.is_empty() {
             let length = self
                 .headers

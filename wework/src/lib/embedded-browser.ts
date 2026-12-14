@@ -183,7 +183,7 @@ interface ElectronBrowserHostEvent {
     | 'resize-request'
     | 'page-state'
     | 'popup'
-    | 'toggle-panel-request'
+    | BrowserPanelShortcut
   payload: Record<string, unknown>
 }
 
@@ -192,8 +192,13 @@ const electronBrowserEventHandlers = new Map<
   ElectronBrowserHostEvent['type'],
   Set<ElectronBrowserEventHandler>
 >()
-type BrowserPanelToggleRequest = { label: string; nativeLabel: string }
-const browserPanelToggleHandlers = new Map<string, (request: BrowserPanelToggleRequest) => void>()
+type BrowserPanelShortcut = 'toggle-panel-request' | 'close-panel-tab-request'
+type BrowserPanelTarget = { label: string; nativeLabel: string }
+type BrowserPanelShortcutHandler = (
+  request: BrowserPanelTarget,
+  shortcut: BrowserPanelShortcut
+) => void
+const browserPanelShortcutHandlers = new Map<string, BrowserPanelShortcutHandler>()
 let electronBrowserEventUnlisten: UnlistenFn | null = null
 
 export function listenEmbeddedBrowserInvalidTlsCertificates(
@@ -211,15 +216,16 @@ export function listenEmbeddedBrowserPopupRequests(
   return listenElectronBrowserEvents('popup', handler)
 }
 
-export function listenEmbeddedBrowserPanelToggleRequests(
+export function listenEmbeddedBrowserPanelShortcuts(
   label: string,
-  handler: (request: BrowserPanelToggleRequest) => void
+  handler: BrowserPanelShortcutHandler
 ): UnlistenFn | null {
   if (!canUseEmbeddedBrowser()) return null
-  browserPanelToggleHandlers.set(label, handler)
+  browserPanelShortcutHandlers.set(label, handler)
   startElectronBrowserEventListening()
   return () => {
-    if (browserPanelToggleHandlers.get(label) === handler) browserPanelToggleHandlers.delete(label)
+    if (browserPanelShortcutHandlers.get(label) === handler)
+      browserPanelShortcutHandlers.delete(label)
     stopElectronBrowserEventListeningIfUnused()
   }
 }
@@ -347,7 +353,7 @@ function listenElectronBrowserEvents<EventPayload>(
 }
 
 function stopElectronBrowserEventListeningIfUnused(): void {
-  if (electronBrowserEventHandlers.size || browserPanelToggleHandlers.size) return
+  if (electronBrowserEventHandlers.size || browserPanelShortcutHandlers.size) return
   electronBrowserEventUnlisten?.()
   electronBrowserEventUnlisten = null
 }
@@ -358,9 +364,12 @@ function startElectronBrowserEventListening(): void {
   const stopEvents = subscribeDesktopHostEvents(event => {
     if (event.type !== 'browser.event') return
     const browserEvent = event.payload as unknown as ElectronBrowserHostEvent
-    if (browserEvent.type === 'toggle-panel-request') {
-      const request = browserEvent.payload as BrowserPanelToggleRequest
-      browserPanelToggleHandlers.get(request.label)?.(request)
+    if (
+      browserEvent.type === 'toggle-panel-request' ||
+      browserEvent.type === 'close-panel-tab-request'
+    ) {
+      const request = browserEvent.payload as BrowserPanelTarget
+      browserPanelShortcutHandlers.get(request.label)?.(request, browserEvent.type)
       return
     }
     if (browserEvent.type === 'agent-cursor' && import.meta.env.VITE_WEWORK_E2E === 'true') {

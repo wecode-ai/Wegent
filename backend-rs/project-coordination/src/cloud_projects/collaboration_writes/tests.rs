@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use super::*;
+use brz_json::OpaqueJson;
+
+fn definition() -> Value {
+    let leader = json!({"kind":"human","id":1});
+    json!({"name":"contributors","leader":leader,"members":[leader,{"kind":"agent","id":"2"}]})
+}
+
+fn create(input: Value) -> Document {
+    Input::parse(input, false)
+        .unwrap()
+        .0
+        .merge(None, &Value::Null, 0)
+        .unwrap()
+}
+
+#[test]
+fn roster_checks_compare_identity_independently_of_display_fields() {
+    let mut input = definition();
+    input["members"][1] = json!({"kind":"human","id":"1","name":"duplicate"});
+    assert_eq!(
+        identities(&create(input)).unwrap_err().detail_message(),
+        Some("Collaboration group members must be unique")
+    );
+    let mut input = definition();
+    input["stages"] = json!([{"id":"start","name":"Start","assignee":{"kind":"human","id":"1"}}]);
+    assert_eq!(
+        identities(&create(input)).unwrap_err().detail_message(),
+        Some("Collaboration group leader cannot execute a stage")
+    );
+}
+
+#[test]
+fn managed_patch_preserves_binding_and_blocks_roster_mutations() {
+    let mut payload = create(definition()).payload;
+    payload["metadata"]["personalTeamSource"] = json!({"revision":3});
+    payload["status"]["state"] = json!("binding_required");
+    let row = CollaborationGroupRow {
+        id: 9,
+        user_id: 11,
+        name: "contributors".to_owned(),
+        namespace: "projects/12".to_owned(),
+        json: Some(Json(OpaqueJson::from(payload.clone()))),
+        created_at: chrono::DateTime::UNIX_EPOCH.naive_utc(),
+        updated_at: chrono::DateTime::UNIX_EPOCH.naive_utc(),
+    };
+    let current = group_response(&row, 7, "12").unwrap();
+    let (update, version) =
+        Input::parse(json!({"version":1,"description":"revised"}), true).unwrap();
+    let result = update.merge(Some(&current), &payload, version).unwrap();
+    assert!(!result.validate_roster);
+    assert_eq!(
+        result.payload["status"],
+        json!({"state":"binding_required","version":2})
+    );
+    assert_eq!(result.payload["metadata"], payload["metadata"]);
+    assert_eq!(
+        result.payload["spec"]["leader"],
+        json!({"kind":"human","id":"1","name":"","responsibility":""})
+    );
+    assert_eq!(result.payload["spec"]["description"], "revised");
+    let (rename, version) = Input::parse(json!({"version":1,"name":"replacement"}), true).unwrap();
+    assert_eq!(
+        rename
+            .merge(Some(&current), &payload, version)
+            .err()
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+}
+
+#[test]
+fn invalid_patch_requires_an_edit_and_a_positive_version() {
+    for input in [
+        json!({"version":1}),
+        json!({"version":1,"members":[]}),
+        json!({"version":0,"description":"edit"}),
+    ] {
+        assert_eq!(
+            Input::parse(input, true).unwrap_err().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+}
+
+#[test]
+fn malformed_path_and_body_use_the_application_validation_envelope() {
+    assert_eq!(
+        parse_path_id("bad", "project_id").unwrap_err().body_json()["errors"][0]["loc"],
+        json!(["path", "project_id"])
+    );
+    let body = Input::parse(json!([]), false).unwrap_err().body_json();
+    assert_eq!(body["errors"][0]["type"], "model_attributes_type");
+    assert_eq!(body["errors"][0]["loc"], json!(["body"]));
+}

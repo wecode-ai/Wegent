@@ -112,7 +112,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
           })
           .catch(error => console.warn('[Wework] Could not refresh edited conversation', error))
       }
-      void owner.operations.syncRuntimeTaskUntilExecutorSettles(address)
+      void owner.operations.syncRuntimeTaskUntilExecutorSettles(address, turnId)
       owner.operations.syncRuntimeGoalSnapshot(address)
     },
     onContextUsageUpdated: (...args) => {

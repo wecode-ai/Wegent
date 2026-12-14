@@ -180,6 +180,15 @@ pub async fn load_subtasks_by_ids<M: brz_mysql::Mysql>(
 /// (`context_columns`): every column labelled with its own table name, in the
 /// recorded order.
 pub fn subtask_context_columns() -> String {
+    context_projection(true)
+}
+
+/// Full ORM projection for a subtask loaded through an authenticated task tool.
+pub(crate) fn full_subtask_context_columns() -> String {
+    context_projection(false)
+}
+
+fn context_projection(redact_artifacts: bool) -> String {
     [
         "id",
         "subtask_id",
@@ -199,7 +208,7 @@ pub fn subtask_context_columns() -> String {
     .iter()
     .map(|column| match *column {
         // Artifact snapshots are only read by the authorized file download endpoint.
-        "binary_data" => "CASE WHEN subtask_contexts.context_type = 'remote_workspace_artifact' \
+        "binary_data" if redact_artifacts => "CASE WHEN subtask_contexts.context_type = 'remote_workspace_artifact' \
                           THEN X'' ELSE subtask_contexts.binary_data END AS subtask_contexts_binary_data"
             .to_owned(),
         _ => format!("subtask_contexts.{column} AS subtask_contexts_{column}"),

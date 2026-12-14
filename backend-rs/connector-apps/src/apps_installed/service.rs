@@ -39,6 +39,8 @@ pub struct ConnectorApp {
     pub(crate) transport: String,
     pub(crate) mcp_url: String,
     pub tool_loading_mode: String,
+    /// `spec["keywords"]` filtered to non-empty stripped strings.
+    pub(crate) keywords: Vec<String>,
     pub(crate) tool_allowlist: Vec<String>,
     /// `spec["providerHeadersEncrypted"]`; the administrator view decrypts it.
     pub(crate) provider_headers_encrypted: Option<String>,
@@ -89,6 +91,11 @@ struct AppSpec {
         deserialize_with = "brz_json::adapters::null_as_default"
     )]
     tool_loading_mode: String,
+    /// `spec.get("keywords")`: only an array is kept; `row_to_app` filters its
+    /// entries like `[keyword.strip() for keyword in ... if isinstance(str)]`.
+    #[serde(rename = "keywords")]
+    #[json(presence, lenient)]
+    keywords: Vec<OpaqueJson>,
     #[serde(
         rename = "toolAllowlist",
         deserialize_with = "brz_json::adapters::null_as_default"
@@ -180,6 +187,15 @@ pub fn row_to_app(row: &KindRow) -> ConnectorApp {
         } else {
             "static".to_string()
         },
+        keywords: spec
+            .keywords
+            .into_value()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|keyword| keyword.project::<String>())
+            .map(|keyword| crate::json_compat::python_strip(&keyword))
+            .filter(|keyword| !keyword.is_empty())
+            .collect(),
         tool_allowlist: spec.tool_allowlist,
         provider_headers_encrypted: spec.provider_headers_encrypted.into_value(),
         forward_user_context_headers: spec
@@ -288,8 +304,7 @@ pub(crate) async fn available_app_ids<'a, M: Mysql>(
         return Ok(available);
     }
     let mut registrations = HashMap::new();
-    let rows = db::list_connector_connections(mysql, user_id, oauth_apps.keys().copied().collect())
-        .await?;
+    let rows = db::list_connector_connections(mysql, user_id, oauth_apps.keys().copied()).await?;
     for row in rows {
         let Some(app_id) = oauth_apps.remove(row.kinds_name.as_str()) else {
             continue;
@@ -687,8 +702,7 @@ where
         visible
             .iter()
             .filter(|app| app.auth_type != "none")
-            .map(|app| app.slug.as_str())
-            .collect(),
+            .map(|app| app.slug.as_str()),
     )
     .await?
     .into_iter()

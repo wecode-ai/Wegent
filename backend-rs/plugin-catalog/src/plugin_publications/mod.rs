@@ -26,6 +26,10 @@ mod sql;
 mod summary;
 mod user;
 
+/// Pydantic's naive-datetime rendering, shared with the marketplace release
+/// list (`PluginReleaseItem.publishedAt`).
+pub(crate) use summary::iso_datetime;
+
 /// `TERMINAL_PUBLICATION_STATUSES` (`plugin_publication_service.py:104`).
 pub(super) const TERMINAL_PUBLICATION_STATUSES: [&str; 3] = ["published", "withdrawn", "closed"];
 /// `ADMIN_REVIEW_STATUSES` (`:119`).

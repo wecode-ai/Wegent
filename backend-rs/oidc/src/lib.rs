@@ -15,7 +15,6 @@ pub mod oidc_service;
 pub mod state;
 use wegent_backend_persistence::sql_support;
 use wegent_identity::user_reader;
-use wegent_network_policy::http_trust;
 use wegent_python_compat::json_compat;
 
 brz_http_server::registry!(

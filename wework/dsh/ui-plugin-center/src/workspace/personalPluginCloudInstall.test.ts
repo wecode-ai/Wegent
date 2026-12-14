@@ -666,7 +666,7 @@ test.each([
           if (duringAuthorization) await authorization.promise
           if (authFails) throw new Error('Authorization cancelled')
         },
-        ensureLocalConnectorsAfterInstall: async () => {},
+        ensureLocalConnectorsAfterInstall: async () => true,
         rollbackInstalledPluginAfterAuthFailure: rollbackAfterAuthFailure,
         reconciliationBlocksActions: false,
         syncPersonalPluginInBackground: schedule,

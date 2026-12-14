@@ -1,5 +1,6 @@
 import type { StandInShareApi } from './personalStandIn'
 import {
+  enableStandInConnectionDependencies,
   installStandInConnectionDependencies,
   type ConnectionDependencyPluginApi,
 } from './standInConnectionDependencies'
@@ -17,6 +18,7 @@ import type { RuntimeTaskSummary } from '@/types/api'
 import type { Automation } from '@/types/automation'
 import { createRuntimeTaskCommandsApi, type RuntimeTaskCommandsApi } from './runtimeTaskCommands'
 import { LOCAL_USER } from './local/localSession'
+import { resolveRuntimeProviderExtension } from '@/providers'
 
 export interface StandInOnboardingResult {
   settings?: PersonalStandInSettings | null
@@ -45,6 +47,7 @@ export function isStandInBindingOwner(targetUserId: number, userId: number): boo
 
 export interface ConnectionProviderDescriptor {
   id: string
+  packageName?: string
   displayName: string
   resourceKinds: string[]
   allResourceLabel?: string
@@ -73,6 +76,12 @@ export interface ConnectionProviderDescriptor {
     alias: string
     status: string
     source?: { marketplaceId: string; pluginId: string }
+    resolved?: {
+      marketplaceId?: string
+      pluginId?: string
+      name?: string
+      version?: string | null
+    } | null
     version?: string
   }>
 }
@@ -578,6 +587,16 @@ export interface StandInExecutorApi {
     providerId: string,
     aliases: string[]
   ): Promise<unknown>
+  enableConnectionDependencies?(
+    deviceId: string,
+    providerId: string,
+    aliases: string[]
+  ): Promise<unknown>
+  enableConnectionPlugin?(
+    deviceId: string,
+    providerId: string,
+    packageName: string
+  ): Promise<unknown>
   organizeWork(
     userId: number,
     deviceId: string,
@@ -823,7 +842,14 @@ export interface StandInExecutorApi {
 
 export function createStandInExecutorApi(
   transport: Request,
-  dependencyPlugins?: ConnectionDependencyPluginApi
+  dependencyPlugins?: ConnectionDependencyPluginApi,
+  options?: {
+    enableConnectionPlugin?: (
+      deviceId: string,
+      providerId: string,
+      packageName: string
+    ) => Promise<unknown>
+  }
 ): StandInExecutorApi {
   const personalReads = new Map<string, Promise<PersonalStandInSettings>>()
   const request: Request = async (method, payload, deviceId) => {
@@ -945,6 +971,28 @@ export function createStandInExecutorApi(
             deviceId
           ),
       }),
+    enableConnectionDependencies: (deviceId, providerId, aliases) =>
+      enableStandInConnectionDependencies({
+        deviceId,
+        providerId,
+        aliases,
+        plugins: dependencyPlugins,
+        catalog: () =>
+          request(
+            'runtime.connections.catalog',
+            { providerId, catalogSource: 'device', checkAccounts: false },
+            deviceId
+          ),
+        enableNative: pluginId =>
+          resolveRuntimeProviderExtension('plugins').writeDevicePluginEnabled(
+            pluginId,
+            true,
+            (rpcMethod, rpcParams) => request(rpcMethod, rpcParams ?? {}, deviceId)
+          ),
+      }),
+    ...(options?.enableConnectionPlugin
+      ? { enableConnectionPlugin: options.enableConnectionPlugin }
+      : {}),
     memories: async (userId, deviceId) =>
       (
         await request<{ items: StandInMemory[] }>(

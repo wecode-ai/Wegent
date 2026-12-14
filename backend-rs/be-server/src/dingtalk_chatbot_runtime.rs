@@ -1,0 +1,407 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! Native delivery for explicitly configured ordinary DingTalk executor chats.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use brz_mysql::{MysqlService, MysqlTransactionService};
+use brz_redis::RedisService;
+use wegent_channel_streaming::dingtalk_card::{
+    CardCredentials, TemplateCardConfig, accept_card_follow_up,
+};
+use wegent_channel_streaming::dingtalk_card_identity::{MappedStaff, VerifiedCardActor};
+use wegent_channel_streaming::dingtalk_card_inbox::{CardActionInbox, native_delivery_id};
+use wegent_channel_streaming::dingtalk_chatbot::ChatbotUserMapper;
+use wegent_channel_streaming::dingtalk_gateway::{CallbackTopic, StreamGateway};
+use wegent_channel_streaming::dingtalk_provider::{
+    CallbackOutcome, DingTalkProviders, ProviderOwner,
+};
+use wegent_channel_streaming::dingtalk_socket::{CallbackResponse, StreamEvent};
+use wegent_channel_streaming::messager_config::{
+    ConfiguredDingTalkChannel, active_dingtalk_channel_config, active_dingtalk_streams,
+    dingtalk_credentials,
+};
+
+use crate::AppState;
+use crate::config::RedisConfig;
+use crate::dingtalk_chatbot_owner::{
+    ChatbotOutcome, DingTalkChatbotOwner, DingTalkDispatch, LegacyDingTalkDelivery,
+};
+
+mod dedup;
+mod execution;
+mod follow_up;
+mod lifecycle;
+pub use lifecycle::RunningNativeDingTalkChat;
+mod startup;
+pub use startup::{DefaultStaffMapper, serve_with_dingtalk};
+mod store;
+#[cfg(test)]
+mod tests;
+
+/// The trusted directory lookup for authenticated card actors.
+pub trait CardStaffMapper: Sync {
+    fn map_card_staff(
+        &self,
+        actor: &VerifiedCardActor<'_>,
+    ) -> impl Future<Output = Result<Option<MappedStaff>>> + Send;
+}
+
+/// Application-owned DingTalk handler and its committed delivery worker.
+pub struct NativeDingTalkChat<M> {
+    channel_id: i64,
+    state: Arc<AppState>,
+    primary_mysql: MysqlService,
+    redis: RedisService,
+    mapper: Arc<M>,
+    executor_http: brz_http::Client,
+    executor_url: String,
+}
+
+impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> NativeDingTalkChat<M> {
+    pub fn new(
+        channel_id: i64,
+        state: Arc<AppState>,
+        primary_mysql: MysqlService,
+        redis: RedisService,
+        mapper: M,
+        executor_http: brz_http::Client,
+        executor_url: String,
+    ) -> Self {
+        Self {
+            channel_id,
+            state,
+            primary_mysql,
+            redis,
+            mapper: Arc::new(mapper),
+            executor_http,
+            executor_url,
+        }
+    }
+
+    /// Start the current system-owned DingTalk channels assigned to this
+    /// application, using the active Messager settings for each.
+    pub async fn start_enabled(
+        state: Arc<AppState>,
+        primary_mysql: MysqlService,
+        redis_config: &RedisConfig,
+        mapper: M,
+        stream_http: brz_http::ClientBuilder,
+        executor_http: brz_http::Client,
+        executor_url: String,
+    ) -> Result<RunningNativeDingTalkChat> {
+        let redis = state
+            .redis
+            .clone()
+            .context("DingTalk Stream requires Redis")?;
+        lifecycle::Inventory {
+            state,
+            primary_mysql,
+            redis_config: redis_config.clone(),
+            redis,
+            gateway: Arc::new(StreamGateway::new(stream_http)?),
+            mapper: Arc::new(mapper),
+            executor_http,
+            executor_url,
+        }
+        .start()
+        .await
+    }
+
+    /// Start the opted-in channel after assigning its Stream credentials
+    /// exclusively to this native owner.
+    pub async fn start(
+        self: Arc<Self>,
+        stream_http: brz_http::ClientBuilder,
+    ) -> Result<RunningNativeDingTalkChat> {
+        let config = active_dingtalk_channel_config(&self.primary_mysql, self.channel_id).await?;
+        let (client_id, client_secret) =
+            dingtalk_credentials(&config).context("Missing DingTalk credentials")?;
+        let channel = ConfiguredDingTalkChannel {
+            id: self.channel_id,
+            credentials: CardCredentials {
+                client_id: client_id.to_owned(),
+                client_secret: client_secret.to_owned(),
+            },
+        };
+        Ok(RunningNativeDingTalkChat::single(
+            self.channel_id,
+            self.start_configured(
+                channel,
+                &self.redis,
+                Arc::new(StreamGateway::new(stream_http)?),
+            ),
+        ))
+    }
+
+    fn start_configured(
+        self: &Arc<Self>,
+        channel: ConfiguredDingTalkChannel,
+        inbox_redis: &RedisService,
+        gateway: Arc<StreamGateway>,
+    ) -> DingTalkProviders {
+        DingTalkProviders::start_on_gateway(vec![channel], inbox_redis, gateway, Arc::clone(self))
+    }
+
+    async fn active_policy(
+        &self,
+        channel_id: i64,
+    ) -> Result<(String, Option<TemplateCardConfig>, bool)> {
+        let config = active_dingtalk_channel_config(&self.primary_mysql, channel_id).await?;
+        let template = template_policy(&config)?;
+        let (client_id, _) =
+            dingtalk_credentials(&config).context("Missing DingTalk credentials")?;
+        Ok((
+            client_id.to_owned(),
+            template,
+            config["use_ai_card"] == false,
+        ))
+    }
+
+    async fn recover_delivery(&self, inbox: &CardActionInbox, id: i64) -> Result<()> {
+        let remove = match store::indexed(&self.primary_mysql, inbox.channel_id(), id).await? {
+            store::IndexedDelivery::Absent => true,
+            store::IndexedDelivery::Uncertain => false,
+            store::IndexedDelivery::Ready(mut delivery) => self.advance(&mut delivery).await?,
+        };
+        if remove {
+            inbox.remove_native_delivery(id).await?;
+        }
+        Ok(())
+    }
+
+    async fn advance(&self, intent: &mut store::Delivery) -> Result<bool> {
+        let (client_id, _, text_only) = self.active_policy(intent.plan.channel_id).await?;
+        anyhow::ensure!(
+            client_id == intent.plan.client_id,
+            "DingTalk app changed since acceptance"
+        );
+        let request = execution::build(&self.state, &self.primary_mysql, &intent.plan).await?;
+        if intent.phase() == store::Phase::Pending && text_only {
+            intent
+                .plan
+                .card
+                .register_text(
+                    &self.redis,
+                    &intent.plan.task_id.to_string(),
+                    intent.plan.assistant_id,
+                )
+                .await?;
+            if !intent
+                .advance(&self.primary_mysql, store::Progress::Registered)
+                .await?
+            {
+                return Ok(false);
+            }
+        } else if intent.phase() == store::Phase::Pending {
+            if !intent
+                .advance(&self.primary_mysql, store::Progress::OpeningCard)
+                .await?
+            {
+                return Ok(false);
+            }
+            let card = crate::internal_callback::dingtalk_card::from_process(&self.primary_mysql);
+            let delivery = card
+                .deliver_prepared_card(&intent.plan.card, Some(&intent.plan.client_id))
+                .await?;
+            if !intent
+                .advance(
+                    &self.primary_mysql,
+                    store::Progress::Delivered(Box::new(delivery)),
+                )
+                .await?
+            {
+                return Ok(false);
+            }
+        }
+        if let Some(delivered) = intent.delivered() {
+            delivered
+                .register(&self.redis, intent.plan.task_id, intent.plan.assistant_id)
+                .await?;
+            execution::announce(&self.primary_mysql, &self.redis, &intent.plan, delivered).await;
+            if !intent
+                .advance(&self.primary_mysql, store::Progress::Registered)
+                .await?
+            {
+                return Ok(false);
+            }
+        }
+        if intent.phase() == store::Phase::Registered
+            && intent
+                .advance(&self.primary_mysql, store::Progress::SendingExecution)
+                .await?
+        {
+            execution::submit(
+                &self.state,
+                &self.executor_http,
+                &self.executor_url,
+                request,
+            )
+            .await?;
+            return intent
+                .advance(&self.primary_mysql, store::Progress::Acknowledged)
+                .await;
+        }
+        Ok(false)
+    }
+}
+
+impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> ProviderOwner
+    for NativeDingTalkChat<M>
+{
+    async fn handle_callback(
+        &self,
+        channel_id: i64,
+        inbox: &CardActionInbox,
+        mut event: StreamEvent,
+    ) -> CallbackOutcome {
+        let response = if channel_id != self.channel_id || event.channel_id() != self.channel_id {
+            CallbackResponse {
+                code: 400,
+                response: "DingTalk callback channel mismatch".into(),
+            }
+        } else if let Ok((client_id, template, _)) = self.active_policy(channel_id).await {
+            let message_id = if event.topic == CallbackTopic::ChatbotMessage {
+                event.data["msgId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned)
+            } else {
+                None
+            };
+            return dedup::accept(&self.redis, message_id.as_deref(), async move {
+                if event.topic == CallbackTopic::ChatbotMessage
+                    && wegent_channel_streaming::dingtalk_card::route_quote(
+                        &self.redis,
+                        inbox,
+                        &mut event,
+                    )
+                    .await
+                    .is_err()
+                {
+                    return CallbackOutcome::Acknowledge(CallbackResponse {
+                        code: 500,
+                        response: "卡片引用暂时无法解析".into(),
+                    });
+                }
+                if event.topic == CallbackTopic::CardAction {
+                    return accept_card_follow_up(inbox, template.as_ref(), event).await;
+                }
+                let delivery = NativeDelivery {
+                    runtime: self,
+                    inbox,
+                    client_id,
+                    template,
+                };
+                let owner = DingTalkChatbotOwner {
+                    state: &self.state,
+                    primary_mysql: &self.primary_mysql,
+                    redis: &self.redis,
+                    mapper: self.mapper.as_ref(),
+                    delivery: &delivery,
+                    conversation_timeout: Duration::from_secs(
+                        crate::config::optional_env_or_dotenv(
+                            "IM_CHANNEL_CONVERSATION_TIMEOUT_MINUTES",
+                        )
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(720)
+                        .saturating_mul(60),
+                    ),
+                };
+                let response = match owner.handle(channel_id, event).await {
+                    Ok(ChatbotOutcome::Submitted { delivery_id }) => {
+                        return CallbackOutcome::DeliveryEnqueued {
+                            id: delivery_id,
+                            response: CallbackResponse {
+                                code: 200,
+                                response: "OK".into(),
+                            },
+                        };
+                    }
+                    Ok(ChatbotOutcome::Handled) => CallbackResponse {
+                        code: 200,
+                        response: "OK".into(),
+                    },
+                    Err(error) => {
+                        tracing::error!(channel_id, %error, "DingTalk chat could not be accepted");
+                        CallbackResponse {
+                            code: 500,
+                            response: "DingTalk chat could not be accepted".into(),
+                        }
+                    }
+                };
+                CallbackOutcome::Acknowledge(response)
+            })
+            .await;
+        } else {
+            CallbackResponse {
+                code: 404,
+                response: "DingTalk native executor chat is unavailable".into(),
+            }
+        };
+        CallbackOutcome::Acknowledge(response)
+    }
+
+    async fn run_card_action(
+        &self,
+        channel_id: i64,
+        inbox: &CardActionInbox,
+        event_id: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            channel_id == self.channel_id && channel_id == inbox.channel_id(),
+            "DingTalk recovery channel mismatch"
+        );
+        if let Some(id) = native_delivery_id(event_id)? {
+            self.recover_delivery(inbox, id).await
+        } else {
+            follow_up::recover(self, channel_id, inbox, event_id).await
+        }
+    }
+}
+
+struct NativeDelivery<'a, M> {
+    runtime: &'a NativeDingTalkChat<M>,
+    inbox: &'a CardActionInbox,
+    client_id: String,
+    template: Option<TemplateCardConfig>,
+}
+
+impl<M: ChatbotUserMapper + CardStaffMapper + Send + 'static> LegacyDingTalkDelivery
+    for NativeDelivery<'_, M>
+{
+    async fn validate_selection(&self, user_id: i64, bot_ids: &[i64]) -> Result<()> {
+        execution::require_executor_shell(
+            &self.runtime.state,
+            &self.runtime.primary_mysql,
+            user_id,
+            bot_ids.first().copied(),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn stage_on(
+        &self,
+        tx: &mut MysqlTransactionService,
+        turn: &DingTalkDispatch<'_>,
+    ) -> Result<Option<i64>> {
+        store::stage(tx, self.inbox, turn, &self.client_id, self.template.clone()).await
+    }
+}
+
+pub(crate) fn template_policy(value: &serde_json::Value) -> Result<Option<TemplateCardConfig>> {
+    if value.get("use_ai_card") == Some(&serde_json::Value::Bool(false)) {
+        return Ok(None);
+    }
+    let data = &value["chat_card"];
+    if data.is_null() {
+        return Ok(None);
+    }
+    let template = TemplateCardConfig::parse(data.clone())?;
+    Ok(Some(template))
+}

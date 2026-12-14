@@ -151,7 +151,7 @@ async fn teams_list(
 /// The group/namespace context resolved before the accessible-team union is
 /// built (`_build_accessible_teams_query`'s namespace prelude), shared by the
 /// team list and the default-team lookups.
-pub(super) struct NamespaceContext {
+pub struct NamespaceContext {
     pub group_namespaces: Vec<String>,
     pub authorized_namespace_ids: Vec<i64>,
     pub restricted_namespaces: Vec<String>,
@@ -195,7 +195,7 @@ fn select_group_namespaces(
 /// Resolve the group namespaces a scope expands to, the namespace-
 /// authorization ids, and the restricted group namespaces
 /// (`_build_accessible_teams_query` prelude).
-pub(super) async fn resolve_namespace_context<M: brz_mysql::Mysql, R: brz_redis::Redis>(
+pub async fn resolve_namespace_context<M: brz_mysql::Mysql, R: brz_redis::Redis>(
     mysql: &M,
     erp: &ErpContext<'_, R>,
     resolvers: &crate::permissions::EntityResolvers<R>,

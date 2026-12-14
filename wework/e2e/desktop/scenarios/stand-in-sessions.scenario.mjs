@@ -239,9 +239,14 @@ export function createDesktopScenario({
     await rm(join(oldPlugin, SKILL_REVISION_FILE))
     const browserSkill = join(oldPlugin, 'skills', 'browser', 'SKILL.md')
     await writeFile(browserSkill, `${await readFile(browserSkill, 'utf8')}\n${OLD_SKILL_SAMPLE}\n`)
+    const result = await synchronizeRuntimeFixture(control, manifest)
+    assert.deepEqual(result, { status: 'ready', updated: true })
+  }
+
+  async function synchronizeRuntimeFixture(control, manifest) {
     // A completed conversation can still have an independent native reply
     // prediction running. The idle-only synchronization defers without writing.
-    const result = await storyUntil(
+    return storyUntil(
       () =>
         requestExecutor(
           control,
@@ -258,9 +263,8 @@ export function createDesktopScenario({
         return true
       },
       uiTimeoutMs,
-      'The legacy runtime fixture was not synchronized after native turns settled'
+      'The runtime fixture was not synchronized after native turns settled'
     )
-    assert.deepEqual(result, { status: 'ready', updated: true })
   }
 
   async function readRuntimeSkillInConversation(control, editor, phase, threadId) {
@@ -835,6 +839,10 @@ export function createDesktopScenario({
       await installLegacyRuntimeFixture(control, marketplace)
       await readRuntimeSkillInConversation(control, editor, 'before', current.threadId)
       await restartDesktopApp()
+      await synchronizeRuntimeFixture(
+        control,
+        join(marketplace, '.agents', 'plugins', 'marketplace.json')
+      )
       await bundledRuntime(control)
       await openStoryPrimary(control)
       await readRuntimeSkillInConversation(control, editor, 'after', current.threadId)

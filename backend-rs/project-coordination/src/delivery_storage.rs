@@ -12,11 +12,11 @@
 //! The built client is retained for the process lifetime, so the bucket probe
 //! runs once per process rather than once per request.
 //!
-//! Only the read the loop-item attachment content path needs is ported:
-//! `get_bytes`. A missing object (`NoSuchKey`) is retried once and then
-//! reported as `DeliveryObjectNotFoundError`; an unconfigured or otherwise
-//! failing store is `DeliveryStorageUnavailableError`. The caller renders both
-//! as its unhandled 500.
+//! Only the reads the Rust-owned routes need are ported: `get_bytes` and the
+//! `download_url` presigned `GET`. A missing object (`NoSuchKey`) is retried
+//! once and then reported as `DeliveryObjectNotFoundError`; an unconfigured or
+//! otherwise failing store is `DeliveryStorageUnavailableError`. The callers
+//! render both as their unhandled 500.
 //!
 //! The storage transport is the shared process-lifetime outbound client
 //! (`AppState::attachment_http`); the source `Minio` client likewise reuses
@@ -26,10 +26,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use brz_http::Client as HttpClient;
 
 use wegent_storage::minio_client::{self, MinioConfig};
-use wegent_storage::s3_signing;
+use wegent_storage::{encode_object_path, s3_presign, s3_signing};
 
 /// `settings.DELIVERY_S3_BUCKET` default.
 const DEFAULT_BUCKET: &str = "wegent-deliveries";
+
+/// `DeliveryStorage.download_url`'s default lifetime (900 seconds).
+pub const DOWNLOAD_URL_EXPIRES_SECONDS: u64 = 900;
 
 /// The MinIO/S3 user agent the source client sends.
 const USER_AGENT: &str = "MinIO (Linux; x86_64) minio-py/7.2.20";
@@ -103,6 +106,50 @@ pub async fn read_object(client: &HttpClient, key: &str) -> Result<Vec<u8>, Deli
         }
         Err(minio_client::StorageError::Unavailable) => Err(DeliveryReadError::Unavailable),
     }
+}
+
+/// `DeliveryStorage.download_url(object_key, expires_seconds=900)`: the
+/// singleton's lazy `client` construction (bucket probe on first use), then a
+/// MinIO SigV4 presigned `GET` URL.
+pub async fn download_url(client: &HttpClient, key: &str) -> Result<String, DeliveryReadError> {
+    let config = config_from_env().ok_or(DeliveryReadError::Unavailable)?;
+    if !BUCKET_PROBED.load(Ordering::Acquire) {
+        ensure_bucket(client, &config).await?;
+        BUCKET_PROBED.store(true, Ordering::Release);
+    }
+    Ok(presigned_get_url(
+        &config,
+        key,
+        &s3_signing::amz_timestamp_now(),
+        DOWNLOAD_URL_EXPIRES_SECONDS,
+    ))
+}
+
+/// `minio-py`'s `presigned_get_object` URL for `GET /{bucket}/{key}`: the
+/// canonical path keeps a `/`-preserving object key and the SigV4 query
+/// carries the 900-second lifetime.
+pub(crate) fn presigned_get_url(
+    config: &MinioConfig,
+    object_key: &str,
+    amz_date: &str,
+    expires_seconds: u64,
+) -> String {
+    let uri = format!(
+        "/{}/{}",
+        s3_presign::uri_encode(&config.bucket, true),
+        encode_object_path(object_key)
+    );
+    s3_presign::presign(
+        config.scheme(),
+        config.host(),
+        "GET",
+        &uri,
+        &config.access_key,
+        &config.secret_key,
+        &config.region,
+        amz_date,
+        expires_seconds,
+    )
 }
 
 /// `DeliveryStorage.client`: `bucket_exists(bucket)` then `make_bucket(bucket)`

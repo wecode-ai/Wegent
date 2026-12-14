@@ -8,7 +8,7 @@ import type { PluginDetailActionError } from './pluginDetailActionError'
 
 vi.mock('@/api/local/localConnectorAuth', () => ({
   localConnectorAuthHealth: async () => ({ status: 'ok' }),
-  localQrManageActionFromHealth: () => 'logout',
+  localConnectorAuthDisplayState: () => 'connected',
   pluginLocalConnectorAuthTarget: () => ({ pluginKey: 'fixture', connectorSlug: 'health' }),
 }))
 vi.mock('@/api/local/githubCli', () => ({ isGithubCliTarget: () => false }))

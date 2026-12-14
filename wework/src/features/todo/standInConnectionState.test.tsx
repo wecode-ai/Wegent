@@ -209,6 +209,421 @@ it('keeps an install in flight when returning to the same device and provider', 
   }
 })
 
+it('enables disabled dependencies and disabled local connection plugins inline', async () => {
+  const pendingDep = Promise.withResolvers<unknown>()
+  const disabledDepProvider = {
+    id: '@wegent/dsh-connection-dingtalk/dingtalk',
+    displayName: 'DingTalk',
+    resourceKinds: ['group'],
+    availability: { status: 'dependency_disabled' },
+    dependencies: [{ alias: 'dingtalk', status: 'disabled' }],
+  }
+  const disabledPluginProvider = {
+    id: '@wegent/dsh-connection-runtime/email',
+    packageName: '@wegent/dsh-connection-runtime',
+    displayName: 'Email',
+    resourceKinds: ['inbox'],
+    availability: { status: 'plugin_disabled' },
+    dependencies: [],
+  }
+  const enableConnectionDependencies = vi.fn(() => pendingDep.promise)
+  const enableConnectionPlugin = vi.fn().mockResolvedValue({ success: true })
+  const api = {
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { providerId?: string }) => ({
+      items:
+        options?.providerId === disabledDepProvider.id
+          ? [disabledDepProvider]
+          : options?.providerId === disabledPluginProvider.id
+            ? [disabledPluginProvider]
+            : [disabledDepProvider, disabledPluginProvider],
+    })),
+    enableConnectionDependencies,
+    enableConnectionPlugin,
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'local',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    model.setView(disabledDepProvider.id)
+    const depAttempt = model.enableDependencies(disabledDepProvider)
+    expect(model.getSnapshot()).toMatchObject({ enabling: true, installing: false, loading: true })
+    expect(model.getSnapshot().pendingOperations.get(disabledDepProvider.id)).toBe('enabling')
+    pendingDep.resolve({ success: true })
+    await depAttempt
+    expect(enableConnectionDependencies).toHaveBeenCalledExactlyOnceWith(
+      'local',
+      disabledDepProvider.id,
+      ['dingtalk']
+    )
+
+    model.setView(disabledPluginProvider.id)
+    await model.enablePlugin(disabledPluginProvider)
+    expect(enableConnectionPlugin).toHaveBeenCalledExactlyOnceWith(
+      'local',
+      disabledPluginProvider.id,
+      '@wegent/dsh-connection-runtime'
+    )
+  } finally {
+    pendingDep.resolve(undefined)
+    stop()
+  }
+})
+
+it('refreshes the catalog directory when returning to the list before an enable completes', async () => {
+  const pendingEnable = Promise.withResolvers<unknown>()
+  let enabled = false
+  const makeProvider = () => ({
+    id: '@wegent/dsh-connection-runtime/email',
+    packageName: '@wegent/dsh-connection-runtime',
+    displayName: 'Email',
+    resourceKinds: ['inbox'],
+    availability: { status: enabled ? 'ready' : 'plugin_disabled' },
+    dependencies: [],
+  })
+  const api = {
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { catalogSource?: string }) => ({
+      items: options?.catalogSource === 'account' ? [] : [makeProvider()],
+    })),
+    enableConnectionPlugin: vi.fn(async () => {
+      await pendingEnable.promise
+      enabled = true
+      return { success: true }
+    }),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'local',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() =>
+      expect(model.getSnapshot().providers[0]?.availability.status).toBe('plugin_disabled')
+    )
+    const provider = model.getSnapshot().providers[0]
+    model.setView(provider.id)
+    const attempt = model.enablePlugin(provider)
+    model.setView(null)
+    expect(model.getSnapshot().pendingOperations.get(provider.id)).toBe('enabling')
+    const stopOther = model.subscribe(() => {}, { ...input, deviceId: 'cloud-1' })
+    expect(model.getSnapshot().pendingOperations.size).toBe(0)
+    stopOther()
+    const stopBack = model.subscribe(() => {}, input)
+    try {
+      expect(model.getSnapshot().pendingOperations.get(provider.id)).toBe('enabling')
+      pendingEnable.resolve(undefined)
+      await attempt
+      await waitFor(() =>
+        expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready')
+      )
+      expect(model.getSnapshot().pendingOperations.size).toBe(0)
+    } finally {
+      stopBack()
+    }
+  } finally {
+    pendingEnable.resolve(undefined)
+    stop()
+  }
+})
+
+it('reuses an in-flight cloud catalog query across quick exit/reopen and across reopened models', async () => {
+  const pendingAccount = Promise.withResolvers<{ items: unknown[] }>()
+  let accountCalls = 0
+  const provider = {
+    id: 'sync-provider',
+    displayName: 'Sync provider',
+    resourceKinds: ['group'],
+    availability: { status: 'unchecked' },
+    dependencies: [],
+  }
+  const api = {
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { checkAccounts?: boolean }) => {
+      if (options?.checkAccounts) {
+        accountCalls += 1
+        return pendingAccount.promise
+      }
+      return { items: [provider] }
+    }),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'cloud-1',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const firstModel = createConnectionSettingsModel(input, false)
+  const stopFirst = firstModel.subscribe(() => {}, input)
+  try {
+    firstModel.setView(provider.id)
+    await waitFor(() => expect(accountCalls).toBe(1))
+    // Quickly exit back to the list and reopen the same provider while the query is still in flight.
+    firstModel.setView(null)
+    firstModel.setView(provider.id)
+    await waitFor(() => expect(firstModel.getSnapshot().accountLoading).toBe(true))
+    expect(accountCalls).toBe(1)
+
+    // Even closing the entire drawer (destroying the model) and reopening must reuse the same query.
+    stopFirst()
+    const secondModel = createConnectionSettingsModel(input, false)
+    const stopSecond = secondModel.subscribe(() => {}, input)
+    try {
+      secondModel.setView(provider.id)
+      await waitFor(() => expect(secondModel.getSnapshot().accountLoading).toBe(true))
+      expect(accountCalls).toBe(1)
+
+      pendingAccount.resolve({
+        items: [{ ...provider, availability: { status: 'ready' } }],
+      })
+      await waitFor(() =>
+        expect(secondModel.getSnapshot().provider?.availability.status).toBe('ready')
+      )
+      expect(accountCalls).toBe(1)
+    } finally {
+      stopSecond()
+    }
+  } finally {
+    pendingAccount.resolve({ items: [] })
+    stopFirst()
+  }
+})
+
+it('reuses the still-running catalog query on retry after the 15s frontend timeout', async () => {
+  vi.useFakeTimers()
+  const pendingAccount = Promise.withResolvers<{ items: unknown[] }>()
+  let accountCalls = 0
+  const provider = {
+    id: 'slow-provider',
+    displayName: 'Slow provider',
+    resourceKinds: ['group'],
+    availability: { status: 'unchecked' },
+    dependencies: [],
+  }
+  const api = {
+    connectionProviders: vi.fn(async (_deviceId: string, options?: { checkAccounts?: boolean }) => {
+      if (options?.checkAccounts) {
+        accountCalls += 1
+        return pendingAccount.promise
+      }
+      return { items: [provider] }
+    }),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'cloud-1',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    model.setView(provider.id)
+    await vi.waitFor(() => expect(accountCalls).toBe(1))
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(model.getSnapshot().error).toBeTruthy()
+
+    const retry = model.reload()
+    expect(accountCalls).toBe(1)
+    pendingAccount.resolve({
+      items: [{ ...provider, availability: { status: 'ready' } }],
+    })
+    await retry
+    expect(model.getSnapshot().provider?.availability.status).toBe('ready')
+    expect(accountCalls).toBe(1)
+  } finally {
+    pendingAccount.resolve({ items: [] })
+    stop()
+    vi.useRealTimers()
+  }
+})
+
+it('invalidates a stale in-flight directory query and fetches fresh state after enabling a plugin', async () => {
+  const staleDirectory = Promise.withResolvers<{ items: unknown[] }>()
+  const pendingEnable = Promise.withResolvers<unknown>()
+  let enabled = false
+  let deviceCatalogCalls = 0
+  const makeProvider = () => ({
+    id: '@wegent/dsh-connection-runtime/email',
+    packageName: '@wegent/dsh-connection-runtime',
+    displayName: 'Email',
+    resourceKinds: ['inbox'],
+    availability: { status: enabled ? 'ready' : 'plugin_disabled' },
+    dependencies: [],
+  })
+  const api = {
+    connectionProviders: vi.fn(
+      async (_deviceId: string, options?: { catalogSource?: string; providerId?: string }) => {
+        if (options?.catalogSource === 'account') return { items: [] }
+        if (!options?.providerId) {
+          deviceCatalogCalls += 1
+          if (deviceCatalogCalls === 2) return staleDirectory.promise
+        }
+        return { items: [makeProvider()] }
+      }
+    ),
+    enableConnectionPlugin: vi.fn(async () => {
+      await pendingEnable.promise
+      enabled = true
+      return { success: true }
+    }),
+  } as unknown as StandInExecutorApi
+  const input = {
+    api,
+    deviceId: 'local',
+    locale: 'en',
+    timeTitle: 'Time',
+    projectsTitle: 'Projects',
+    unavailableTitle: 'Unavailable',
+  }
+  const model = createConnectionSettingsModel(input, false)
+  const stop = model.subscribe(() => {}, input)
+  try {
+    await waitFor(() =>
+      expect(model.getSnapshot().providers[0]?.availability.status).toBe('plugin_disabled')
+    )
+    const provider = model.getSnapshot().providers[0]
+    model.setView(provider.id)
+    const attempt = model.enablePlugin(provider)
+    model.setView(null)
+    await waitFor(() => expect(deviceCatalogCalls).toBe(2))
+
+    pendingEnable.resolve(undefined)
+    await attempt
+
+    await waitFor(() => expect(deviceCatalogCalls).toBe(3))
+    await waitFor(() => expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready'))
+    // Late settlement of the stale pre-mutation query must not overwrite the fresh state.
+    staleDirectory.resolve({
+      items: [{ ...makeProvider(), availability: { status: 'plugin_disabled' } }],
+    })
+    await Promise.resolve()
+    expect(model.getSnapshot().providers[0]?.availability.status).toBe('ready')
+  } finally {
+    staleDirectory.resolve({ items: [] })
+    pendingEnable.resolve(undefined)
+    stop()
+  }
+})
+
+it('renders inline enable and refresh actions for disabled and unavailable connection plugins', async () => {
+  const enableConnectionPlugin = vi.fn().mockResolvedValue({ success: true })
+  const connectionProviders = vi.fn(async () => ({
+    items: [
+      {
+        id: '@wegent/dsh-connection-runtime/email',
+        packageName: '@wegent/dsh-connection-runtime',
+        displayName: 'Email',
+        resourceKinds: ['inbox'],
+        availability: { status: 'plugin_disabled' },
+        dependencies: [],
+      },
+      {
+        id: '@wegent/dsh-connection-dingtalk/dingtalk',
+        displayName: 'DingTalk',
+        resourceKinds: ['group'],
+        availability: { status: 'plugin_unavailable' },
+        dependencies: [],
+      },
+    ],
+  }))
+  const api = {
+    connectionProviders,
+    enableConnectionPlugin,
+  } as unknown as StandInExecutorApi
+  const user = userEvent.setup()
+  const { rerender } = render(
+    <StandInConnectionSettings
+      role={newStandInPrimaryRole('local')}
+      projects={[]}
+      api={api}
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  await user.click(
+    await screen.findByTestId('stand-in-add-@wegent/dsh-connection-runtime/email-connection')
+  )
+  const enableButton = await screen.findByTestId(
+    'stand-in-enable-plugin-@wegent/dsh-connection-runtime/email'
+  )
+  await user.click(enableButton)
+  expect(enableConnectionPlugin).toHaveBeenCalledExactlyOnceWith(
+    'local',
+    '@wegent/dsh-connection-runtime/email',
+    '@wegent/dsh-connection-runtime'
+  )
+
+  rerender(
+    <StandInConnectionSettings
+      role={newStandInPrimaryRole('local')}
+      projects={[]}
+      api={
+        {
+          ...api,
+          connectionProviders: vi.fn(async () => ({
+            items: [
+              {
+                id: '@wegent/dsh-connection-runtime/email',
+                packageName: '@wegent/dsh-connection-runtime',
+                displayName: 'Email',
+                resourceKinds: ['inbox'],
+                availability: { status: 'plugin_unavailable' },
+                dependencies: [],
+              },
+            ],
+          })),
+        } as unknown as StandInExecutorApi
+      }
+      deviceId="local"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  expect(
+    await screen.findByTestId('stand-in-enable-plugin-@wegent/dsh-connection-runtime/email')
+  ).toBeInTheDocument()
+
+  rerender(
+    <StandInConnectionSettings
+      role={newStandInPrimaryRole('cloud')}
+      projects={[]}
+      api={api}
+      deviceId="cloud"
+      localDeviceId="local"
+      disabled={false}
+      onChange={() => {}}
+    />
+  )
+  expect(
+    screen.queryByTestId('stand-in-enable-plugin-@wegent/dsh-connection-runtime/email')
+  ).not.toBeInTheDocument()
+  const refreshButton = await screen.findByTestId(
+    'stand-in-refresh-provider-@wegent/dsh-connection-runtime/email'
+  )
+  const callsBeforeRefresh = connectionProviders.mock.calls.length
+  await user.click(refreshButton)
+  await waitFor(() =>
+    expect(connectionProviders.mock.calls.length).toBeGreaterThan(callsBeforeRefresh)
+  )
+})
+
 it('restores the saved project draft after undoing scope edits on legacy roles', () => {
   const legacy: ProjectSource = {
     enabled: false,

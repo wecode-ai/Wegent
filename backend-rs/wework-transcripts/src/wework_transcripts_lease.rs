@@ -23,19 +23,17 @@
 //! pool, exactly where the source issues it.
 
 use brz_http_server::{EphemeralBytesArena, IntoHttpError, Response, StatusCode};
-use brz_mysql::{FromMysqlRow, MysqlRouteValue, MysqlTransaction, MysqlValue, MysqlValueWriter};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlTransaction, RequestMysql};
 use chrono::{NaiveDateTime, Utc};
-#[cfg(test)]
-use serde_json::Value;
 use serde_json::json;
 
-use crate::TranscriptState;
 use crate::http_compat::FastApiError;
+use crate::text_protocol;
 use crate::wework_transcript_lease_transaction::{self as transaction, Completion};
 use crate::wework_transcripts::{
-    EPOCH_TIME, TRANSCRIPT_BY_ID_QUERY, TranscriptRow, format_datetime, transcript_error,
-    transcript_not_found,
+    EPOCH_TIME, TranscriptRow, format_datetime, transcript_error, transcript_not_found,
 };
+use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_http_compat::source_cors;
 
 /// `TranscriptLeaseRequest.ttl_seconds` default (`Field(default=60, ...)`).
@@ -66,17 +64,6 @@ pub(crate) const REFRESH_TRANSCRIPT_QUERY: &str = "SELECT wework_transcripts.id,
      wework_transcripts.writer_fencing_token, wework_transcripts.writer_lease_expires_at, \
      wework_transcripts.archived_at, wework_transcripts.created_at, \
      wework_transcripts.updated_at \nFROM wework_transcripts \nWHERE wework_transcripts.id = ?";
-
-/// `db.add(transcript); db.flush()` for a transcript that does not exist yet.
-/// SQLAlchemy renders every column that has a Python-side default, so the row
-/// is inserted with the model's `state`/sequence/writer defaults inline and
-/// the request-supplied identity columns plus the two audit timestamps bound.
-const INSERT_TRANSCRIPT_QUERY: &str = "INSERT INTO wework_transcripts \
-     (user_id, transcript_id, parent_transcript_id, forked_at_sequence, title, state, \
-     current_sequence, archived_through_sequence, writer_client_id, writer_fencing_token, \
-     writer_lease_expires_at, archived_at, created_at, updated_at) \
-     VALUES (?, ?, ?, ?, ?, 'active', 0, 0, '', 0, '1970-01-01 00:00:00.000000', \
-     '1970-01-01 00:00:00.000000', ?, ?)";
 
 /// `TranscriptLeaseRequest` (`app.schemas.wework_transcript`), camelCase wire
 /// names with the source defaults. `populate_by_name=True` only adds the
@@ -119,31 +106,6 @@ struct RefreshedRow {
     current_sequence: i64,
 }
 
-/// One SQL bind value whose concrete type varies with the dirty-column set:
-/// the fencing token is an integer column while the two audit columns bind as
-/// `'%Y-%m-%d %H:%M:%S.%f'` strings, exactly like every other migrated write.
-#[derive(Debug, PartialEq)]
-enum LeaseBind {
-    Int(i64),
-    Text(String),
-}
-
-impl MysqlValue for LeaseBind {
-    fn write(self, writer: &mut MysqlValueWriter) -> brz_mysql::MysqlResult<()> {
-        match self {
-            LeaseBind::Int(value) => writer.push(value),
-            LeaseBind::Text(value) => writer.push(value),
-        }
-    }
-
-    fn route_value(&self) -> MysqlRouteValue<'_> {
-        match self {
-            LeaseBind::Int(value) => MysqlRouteValue::I64(*value),
-            LeaseBind::Text(value) => MysqlRouteValue::String(value.as_str()),
-        }
-    }
-}
-
 /// The loaded transcript state the lease rules branch on.
 #[derive(Debug, Clone)]
 struct StoredLease {
@@ -157,11 +119,10 @@ struct StoredLease {
 }
 
 /// The write SQLAlchemy would flush for this acquire: the dirty column list in
-/// mapper order plus the corresponding bind values and the row id.
+/// mapper order, already rendered as inline literals, plus the row id.
 #[derive(Debug, PartialEq)]
 struct UpdatePlan {
     set_clause: String,
-    binds: Vec<LeaseBind>,
     row_id: i64,
 }
 
@@ -195,17 +156,17 @@ impl LeaseError {
     }
 }
 
-/// POST /api/wework-transcripts/{transcript_id}/lease: the lease free
-/// function, injecting the process-lifetime application state.
+/// POST /api/wework-transcripts/{transcript_id}/lease.
+/// The injected MySQL handle carries the request context into the lease transaction.
 #[brz_http_server::post("/api/wework-transcripts/:transcript_id/lease")]
 async fn acquire_lease(
-    #[inject(state)] state: &TranscriptState,
+    #[inject(mysql)] mysql: RequestMysql<'_>,
     transcript_id: &str,
     #[header("origin")] origin: Option<&str>,
     #[auth] user: crate::auth::TransactionSessionUser,
     body: serde_json::Value,
 ) -> Result<Response, FastApiError> {
-    let reply = acquire_lease_impl(state, &user.user_name, transcript_id, &body).await;
+    let reply = acquire_lease_impl(&mysql, &user.user_name, transcript_id, &body).await;
     lease_response(reply, origin)
 }
 
@@ -240,13 +201,13 @@ fn lease_response(
 /// `COMMIT` all run on the request's connection. The session lookup therefore
 /// runs inside this transaction, before the fork validation and the row lock.
 async fn acquire_lease_impl(
-    state: &TranscriptState,
+    mysql: &impl Mysql,
     user_name: &str,
     transcript_id: &str,
     body: &serde_json::Value,
 ) -> Result<TranscriptLeaseResponse, FastApiError> {
     let (user_id, request, first) = transaction::run(
-        &state.mysql,
+        mysql,
         async |transaction| {
             let user = crate::auth::session_user_in_transaction(transaction, user_name)
                 .await
@@ -277,7 +238,7 @@ async fn acquire_lease_impl(
         // gone, so the concurrently created row is locked again in a new one.
         LeaseAttempt::ConcurrentCreation(context) => {
             transaction::run(
-                &state.mysql,
+                mysql,
                 async |transaction| {
                     let attempt = acquire_lease_on(
                         transaction,
@@ -301,10 +262,11 @@ async fn acquire_lease_impl(
     };
 
     // `db.refresh(transcript)`: after the commit SQLAlchemy re-selects the
-    // committed row by primary key in a new implicit read transaction.
-    let refreshed: Option<RefreshedRow> = state
-        .mysql
-        .fetch_optional(REFRESH_TRANSCRIPT_QUERY, (row_id,))
+    // committed row by primary key in a new implicit read transaction. The
+    // source driver renders it as one text `COM_QUERY` with the id inlined.
+    let refresh_query = text_protocol::transcript_refresh_text_statement(row_id);
+    let refreshed: Option<RefreshedRow> = mysql
+        .fetch_optional(refresh_query.as_str(), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, "wework_transcripts database dependency failure");
@@ -348,14 +310,15 @@ async fn acquire_lease_on<T: MysqlTransaction>(
     request: &LeaseRequest,
     context: Option<LeaseContext>,
 ) -> Result<LeaseAttempt, FastApiError> {
-    let lock_query = format!("{TRANSCRIPT_BY_ID_QUERY} FOR UPDATE");
+    let lock_query =
+        text_protocol::transcript_by_id_for_update_text_statement(user_id, transcript_id);
     let stored: Option<TranscriptRow> = transaction
-        .fetch_optional(lock_query.as_str(), (user_id, transcript_id))
+        .fetch_optional(lock_query.as_str(), ())
         .await
         .map_err(|error| {
-            tracing::error!(%error, "wework_transcripts database dependency failure");
-            FastApiError::unhandled()
-        })?;
+        tracing::error!(%error, "wework_transcripts database dependency failure");
+        FastApiError::unhandled()
+    })?;
 
     let allow_create = context.is_none();
     let context = match context {
@@ -369,8 +332,10 @@ async fn acquire_lease_on<T: MysqlTransaction>(
             let parent_transcript_id = request.parent_transcript_id.clone().unwrap_or_default();
             let mut forked_at_sequence = request.forked_at_sequence.unwrap_or(0);
             if let Some(parent_id) = request.parent_transcript_id.as_deref() {
+                let parent_lock_query =
+                    text_protocol::transcript_by_id_for_update_text_statement(user_id, parent_id);
                 let parent: Option<TranscriptRow> = transaction
-                    .fetch_optional(lock_query.as_str(), (user_id, parent_id))
+                    .fetch_optional(parent_lock_query.as_str(), ())
                     .await
                     .map_err(|error| {
                         tracing::error!(%error, "wework_transcripts database dependency failure");
@@ -412,21 +377,16 @@ async fn acquire_lease_on<T: MysqlTransaction>(
             let created_at = Utc::now().naive_utc();
             let updated_at = Utc::now().naive_utc();
             let title = request.title.clone().unwrap_or_default();
-            let inserted = match transaction
-                .execute(
-                    INSERT_TRANSCRIPT_QUERY,
-                    (
-                        user_id,
-                        transcript_id,
-                        parent_transcript_id.clone(),
-                        forked_at_sequence,
-                        title.clone(),
-                        sql_datetime(created_at),
-                        sql_datetime(updated_at),
-                    ),
-                )
-                .await
-            {
+            let insert = text_protocol::transcript_insert_text_statement(
+                user_id,
+                transcript_id,
+                &parent_transcript_id,
+                forked_at_sequence,
+                &title,
+                &sql_datetime(created_at),
+                &sql_datetime(updated_at),
+            );
+            let inserted = match transaction.execute(insert.as_str(), ()).await {
                 Ok(execution) => execution,
                 // `except IntegrityError: db.rollback()` — another request
                 // created the transcript first.
@@ -463,14 +423,9 @@ async fn acquire_lease_on<T: MysqlTransaction>(
     )
     .map_err(LeaseError::into_http)?;
 
-    let update_query = format!(
-        "UPDATE wework_transcripts SET {} WHERE wework_transcripts.id = ?",
-        plan.set_clause
-    );
-    let mut binds = plan.binds;
-    binds.push(LeaseBind::Int(plan.row_id));
+    let update_query = text_protocol::lease_update_text_statement(&plan.set_clause, plan.row_id);
     transaction
-        .execute(update_query.as_str(), binds)
+        .execute(update_query.as_str(), ())
         .await
         .map_err(|error| {
             tracing::error!(%error, "wework_transcripts database dependency failure");
@@ -502,31 +457,37 @@ fn apply_lease_rules(
     }
 
     let expiry = now + chrono::Duration::seconds(request.ttl_seconds);
-    let mut columns: Vec<&str> = Vec::with_capacity(5);
-    let mut binds: Vec<LeaseBind> = Vec::with_capacity(5);
-    // SQLAlchemy emits the dirty attributes in mapper (declaration) order.
+    let mut columns: Vec<String> = Vec::with_capacity(5);
+    // SQLAlchemy emits the dirty attributes in mapper (declaration) order; the
+    // source driver inlines each literal into one text statement.
     if let Some(title) = request.title.as_ref()
         && title != &stored.title
     {
-        columns.push("title=?");
-        binds.push(LeaseBind::Text(title.clone()));
+        columns.push(format!("title={}", quote_sql_literal(title)));
     }
     if stored.writer_client_id != request.client_id {
-        columns.push("writer_client_id=?");
-        binds.push(LeaseBind::Text(request.client_id.clone()));
+        columns.push(format!(
+            "writer_client_id={}",
+            quote_sql_literal(&request.client_id)
+        ));
     }
     if stored.writer_client_id != request.client_id || !lease_active {
-        columns.push("writer_fencing_token=?");
-        binds.push(LeaseBind::Int(stored.writer_fencing_token + 1));
+        columns.push(format!(
+            "writer_fencing_token={}",
+            stored.writer_fencing_token + 1
+        ));
     }
-    columns.push("writer_lease_expires_at=?");
-    binds.push(LeaseBind::Text(sql_datetime(expiry)));
-    columns.push("updated_at=?");
-    binds.push(LeaseBind::Text(sql_datetime(now)));
+    columns.push(format!(
+        "writer_lease_expires_at={}",
+        quote_sql_literal(&sql_datetime(expiry))
+    ));
+    columns.push(format!(
+        "updated_at={}",
+        quote_sql_literal(&sql_datetime(now))
+    ));
 
     Ok(UpdatePlan {
         set_clause: columns.join(", "),
-        binds,
         row_id: stored.row_id,
     })
 }
@@ -538,10 +499,14 @@ fn sql_datetime(value: NaiveDateTime) -> String {
 }
 
 /// FastAPI validates the JSON body against `TranscriptLeaseRequest` before the
-/// endpoint body runs; failures render the pydantic v2 error array with 422.
+/// endpoint body runs; failures render the application's
+/// `validation_exception_handler` body (`app/core/exceptions.py`), which
+/// replaces FastAPI's default `detail` array with
+/// `{"error_code":422,"detail":"Request parameter validation failed",
+/// "errors":[...]}`.
 fn parse_lease_request(body: &serde_json::Value) -> Result<LeaseRequest, FastApiError> {
     let Some(object) = body.as_object() else {
-        return Err(FastApiError::validation(json!([
+        return Err(FastApiError::request_validation(json!([
             {
                 "type": "model_attributes_type",
                 "loc": ["body"],
@@ -551,49 +516,57 @@ fn parse_lease_request(body: &serde_json::Value) -> Result<LeaseRequest, FastApi
         ])));
     };
 
-    let client_id = required_string(object, "clientId", body, 1, MAX_CLIENT_ID_CHARS)?;
+    let key = |alias: &'static str, name: &'static str| {
+        if object.contains_key(alias) || !object.contains_key(name) {
+            alias
+        } else {
+            name
+        }
+    };
+    let forked_at_sequence_key = key("forkedAtSequence", "forked_at_sequence");
+    let parent_transcript_id_key = key("parentTranscriptId", "parent_transcript_id");
+    let ttl_seconds_key = key("ttlSeconds", "ttl_seconds");
+    let client_id_key = key("clientId", "client_id");
+    let client_id = required_string(object, client_id_key, body, 1, MAX_CLIENT_ID_CHARS)?;
     // `ttl_seconds: int = Field(default=60, ...)` is not optional, so a present
     // `null` is a type error while an absent field takes the default.
-    let ttl_seconds = match object.get("ttlSeconds") {
+    let ttl_seconds = match object.get(ttl_seconds_key) {
         None => DEFAULT_TTL_SECONDS,
-        Some(serde_json::Value::Null) => {
-            return Err(int_type_error("ttlSeconds", &serde_json::Value::Null));
-        }
-        Some(value) => value
-            .as_i64()
-            .ok_or_else(|| int_type_error("ttlSeconds", value))?,
+        Some(value) => lease_int(ttl_seconds_key, value)?,
     };
     if ttl_seconds < MIN_TTL_SECONDS {
         return Err(field_error(
             "greater_than_equal",
-            "ttlSeconds",
+            ttl_seconds_key,
             format!("Input should be greater than or equal to {MIN_TTL_SECONDS}"),
-            object.get("ttlSeconds").unwrap_or(&serde_json::Value::Null),
+            object
+                .get(ttl_seconds_key)
+                .unwrap_or(&serde_json::Value::Null),
         ));
     }
     if ttl_seconds > MAX_TTL_SECONDS {
         return Err(field_error(
             "less_than_equal",
-            "ttlSeconds",
+            ttl_seconds_key,
             format!("Input should be less than or equal to {MAX_TTL_SECONDS}"),
-            object.get("ttlSeconds").unwrap_or(&serde_json::Value::Null),
+            object
+                .get(ttl_seconds_key)
+                .unwrap_or(&serde_json::Value::Null),
         ));
     }
     let title = optional_string(object, "title", 0, MAX_TITLE_CHARS)?;
     let parent_transcript_id =
-        optional_string(object, "parentTranscriptId", 1, MAX_PARENT_ID_CHARS)?;
+        optional_string(object, parent_transcript_id_key, 1, MAX_PARENT_ID_CHARS)?;
     // `forked_at_sequence: int | None = Field(default=None, ge=0)` accepts an
     // explicit `null` as absent.
-    let forked_at_sequence = match object.get("forkedAtSequence") {
+    let forked_at_sequence = match object.get(forked_at_sequence_key) {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => {
-            let parsed = value
-                .as_i64()
-                .ok_or_else(|| int_type_error("forkedAtSequence", value))?;
+            let parsed = lease_int(forked_at_sequence_key, value)?;
             if parsed < 0 {
                 return Err(field_error(
                     "greater_than_equal",
-                    "forkedAtSequence",
+                    forked_at_sequence_key,
                     "Input should be greater than or equal to 0".to_string(),
                     value,
                 ));
@@ -686,24 +659,19 @@ fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
 }
 
-/// A camelCase field that is present but is not a valid integer.
-fn int_type_error(field: &str, value: &serde_json::Value) -> FastApiError {
-    field_error(
-        "int_type",
-        field,
-        "Input should be a valid integer".to_string(),
-        value,
-    )
+fn lease_int(field: &str, value: &serde_json::Value) -> Result<i64, FastApiError> {
+    crate::wework_transcript_segment_manifest::parse_int(value)
+        .map_err(|(kind, message)| field_error(kind, field, message.to_owned(), value))
 }
 
-/// One pydantic v2 validation entry.
+/// One pydantic v2 validation entry inside the application's 422 body.
 fn field_error(
     kind: &str,
     field: &str,
     message: String,
     input: &serde_json::Value,
 ) -> FastApiError {
-    FastApiError::validation(json!([
+    FastApiError::request_validation(json!([
         {"type": kind, "loc": ["body", field], "msg": message, "input": input}
     ]))
 }
