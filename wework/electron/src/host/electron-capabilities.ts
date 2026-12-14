@@ -1,3 +1,4 @@
+import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import { openInExternalBrowser } from './external-browser.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
@@ -1545,7 +1546,7 @@ export function createElectronCapabilityRouter(
         : {}),
     })
   })
-  registerRendererStorageCapabilities(router, rendererStorage)
+  registerRendererStorageCapabilities(router, rendererStorage, desktopServices.syncLocalModels)
   router.register('pluginCatalog.readOpenAi', () => desktopServices.openAiCatalog.read())
   router.register('pluginCatalog.writeOpenAi', params =>
     desktopServices.openAiCatalog.write(stringParam(params, 'snapshot'))
@@ -1845,7 +1846,8 @@ export function createElectronCapabilityRouter(
 
 export function registerRendererStorageCapabilities(
   router: HostCapabilityRouter,
-  rendererStorage: RendererStorageStore
+  rendererStorage: RendererStorageStore,
+  syncLocalModels?: () => Promise<void>
 ): void {
   router.register('rendererStorage.readRetirements', params =>
     rendererStorage.readRetirements(stringParam(params, 'scope'))
@@ -1860,10 +1862,14 @@ export function registerRendererStorageCapabilities(
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )
   router.register('rendererStorage.update', async params => {
-    await rendererStorage.update({
-      clear: requiredBooleanParam(params, 'clear'),
-      changes: nullableStringRecordParam(params, 'changes'),
-    })
+    const clear = requiredBooleanParam(params, 'clear')
+    const changes = nullableStringRecordParam(params, 'changes')
+    await rendererStorage.update({ clear, changes })
+    if (clear || Object.hasOwn(changes, LOCAL_PROXY_SETTINGS_STORAGE_KEY)) {
+      void syncLocalModels?.().catch(() => {
+        console.warn('[runtime] local model synchronization after proxy settings change failed')
+      })
+    }
     return { persisted: true }
   })
 }

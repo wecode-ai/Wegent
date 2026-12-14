@@ -227,6 +227,7 @@ async fn member_model(
             let resolved = state
                 .llm_proxy_credentials
                 .provider_api_key(CredentialRequest {
+                    http: None,
                     api_key,
                     api_key_template: env.get("_api_key_template").and_then(Value::as_str),
                     user_id: input.user_id,

@@ -72,7 +72,13 @@
     "manageMembers": "管理成员",
     "viewMembers": "查看成员",
     "deleteGroup": "删除群组",
-    "enterGroup": "进入群组"
+    "enterGroup": "进入群组",
+    "targetLoading": "正在加载目标群组…",
+    "targetForbidden": "你没有查看该群组的权限。",
+    "targetMissing": "该群组不存在或已被删除。",
+    "targetFailed": "群组加载失败，请重试。",
+    "targetRetry": "重试",
+    "targetDismiss": "关闭提示"
   },
   "groupCreate": {
     "nameImmutable": "创建后不可修改。仅使用字母、数字、短横线和下划线。",

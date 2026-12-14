@@ -40,7 +40,7 @@ assert_desktop_case "Issue navigation source changes retain existing coverage an
 wework_desktop_core_e2e=true
 wework_desktop_core_e2e_matrix={"include":[{"id":"core-1","name":"Core / shard 1","segments":"core-task-flow"},{"id":"core-2","name":"Core / shard 2","segments":"project-assignment-notification,human-interactions"},{"id":"core-5","name":"Core / shard 5","segments":"human-interactions-issue"},{"id":"core-8","name":"Core / shard 8","segments":"collaboration-issue-comment-notification"},{"id":"core-9","name":"Core / shard 9","segments":"human-interactions-hidden"}]}
 wework_desktop_cloud_e2e=true
-wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-assignment-notifications"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"stand-in-notifications,collaboration-exp"}]}
+wework_desktop_cloud_e2e_matrix={"include":[{"id":"cloud-3","name":"Cloud / shard 3","segments":"stand-in-assignment-notifications"},{"id":"cloud-4","name":"Cloud / shard 4","segments":"stand-in-assistant-messages"},{"id":"cloud-5","name":"Cloud / shard 5","segments":"stand-in-cloud"},{"id":"cloud-6","name":"Cloud / shard 6","segments":"collaboration-exp,stand-in-notifications"}]}
 wework_desktop_other_e2e=false
 wework_desktop_other_e2e_matrix={"include":[]}' \
   "wework/src/features/notifications/WeworkSchemeBridge.tsx" \

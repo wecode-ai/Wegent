@@ -230,7 +230,7 @@ Linux Core CI 的既有 OpenCode 检查点从共享构建准备独立安装，�
 
 ## Antigravity 真机检查点
 
-此协议集成检查点使用真实的 Antigravity CLI、Electron、同包 Executor、Backend、MySQL 和 Redis。独立 profile 的 Antigravity 网关经本地 HTTP 代理访问共享桌面 runner 的模拟模型端点。GitHub Linux Core 在 ACP 会话分片里运行检查点，无需 Google 账号。真供应商的兼容性仍未验证。
+此协议集成检查点使用真实的 Antigravity CLI、Electron、同包 Executor、Backend、MySQL 和 Redis。在 Wework 模型设置中保存本地模型，并从账号目录选用云端模型，检查 Antigravity 实际使用各自的 Chat Completions 接口。会话启动时，Executor 将原生 Antigravity 网关绑定到共享的本地模型代理端口，后者也处理 Responses 和 Messages。检查点验证重启续聊，并将模型请求转发到共享桌面 runner 的模拟上游。GitHub Linux Core 在 ACP 会话分片里运行检查点，无需 Google 账号。真供应商的兼容性仍未验证。
 
 ```bash
 WEWORK_PACKAGE_WITHOUT_CODEX=1 pnpm --filter wework build:desktop

@@ -555,11 +555,72 @@ async fn executor_failure_does_not_write_or_publish_after_cancellation() {
 }
 
 #[tokio::test]
+async fn pipeline_manager_waits_for_the_child_stream_lease_and_its_own_acknowledgement() {
+    use crate::internal_callback::completion::LeaseReceipt;
+    let redis = RecordingRedis::default();
+    let key = crate::internal_callback::pipeline::execution_lease_key(TASK_ID, SUBTASK_ID);
+    assert!(
+        redis
+            .set_with(&key, "stream", brz_redis::SetOptions::default().if_absent())
+            .await
+            .unwrap()
+    );
+    let stream = LeaseReceipt::new(&key, "stream".into());
+    assert!(stream.accept(&redis).await.unwrap());
+    let mut server = spawn_server(200, vec![], vec![]).await;
+    let (accepted, mut acknowledgement) = oneshot::channel();
+    let job = DispatchJob::Executor {
+        url: server.url,
+        body: ExecutorDispatchBody::Prepared(Ok(crate::executor_binding::DispatchRequest {
+            body: json!({}),
+            binding_token: "test-binding".into(),
+        })),
+        start: None,
+        consumer: Box::new(consumer(RecordingMysql::default(), redis.clone())),
+        task_id: TASK_ID,
+        subtask_id: SUBTASK_ID,
+        user_id: TASK_OWNER_ID,
+        message_id: None,
+    };
+    let worker = tokio::spawn(async move {
+        let http = HttpClient::builder().build().unwrap();
+        run(&http, DispatchJob::Pipeline(Box::new(job), accepted)).await;
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while redis.count(&format!("SET {key}")) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        server.started.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+    assert_eq!(
+        acknowledgement.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
+
+    assert!(stream.release(&redis).await.unwrap());
+    tokio::time::timeout(Duration::from_secs(2), acknowledgement)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    server.started.await.unwrap();
+    worker.await.unwrap();
+    assert_eq!(redis.count("LEASE-RELEASE"), 2);
+}
+
+#[tokio::test]
 async fn pipeline_duplicate_observes_acceptance_without_a_second_consumer_or_cleanup() {
     let redis = RecordingRedis::default();
     let mysql = RecordingMysql::default();
     let mut server = spawn_server(200, vec![CREATED], vec![COMPLETED]).await;
-    let job = chat_job(&server.url, mysql.clone(), redis.clone());
+    let mut job = chat_job(&server.url, mysql.clone(), redis.clone());
+    job.forward = true;
+    job.start_data = json!({"shell_type":"Chat", "bot_name":"child"});
     let (sender, receiver) = oneshot::channel();
     let owner = tokio::spawn(run_chat_shell(job, Some(sender)));
     tokio::time::timeout(Duration::from_secs(5), receiver)
@@ -568,6 +629,14 @@ async fn pipeline_duplicate_observes_acceptance_without_a_second_consumer_or_cle
         .unwrap()
         .unwrap();
     server.started.await.unwrap();
+    let frames = redis.calls();
+    assert!(
+        frames
+            .iter()
+            .filter_map(|call| serde_json::from_str::<Value>(call.splitn(3, ' ').nth(2)?).ok())
+            .any(|frame| frame["event"] == "chat:start" && frame["data"][0]["bot_name"] == "child"),
+        "pipeline forwards the normal child START frame: {frames:?}"
+    );
     assert!(!owner.is_finished(), "the real owner is still streaming");
     let cleanup_before = redis.count("DEL");
     let registrations_before = redis.count("EVAL chat:cancel:");

@@ -1,5 +1,5 @@
 import { formatOperationError } from '@/lib/operation-error'
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { getDesktopE2ERuntimeConfig } from '@/e2e/runtime-config'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isElectronRuntime } from '@/lib/runtime-environment'
@@ -7,7 +7,6 @@ import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import type { ReactNode } from 'react'
 import { useMemo, useSyncExternalStore } from 'react'
-import { createCodexHomeInitializationSource } from './codexHomeInitializationSource'
 
 const SHOULD_SKIP_CODEX_HOME_INITIALIZATION =
   import.meta.env.VITE_WEWORK_E2E === 'true'
@@ -119,11 +118,10 @@ function CodexHomeInitializationDialog({
 
 export function CodexHomeInitializer({ children }: { children?: ReactNode }) {
   const { t } = useTranslation('localRuntime')
-  const localPluginApi = useMemo(() => createLocalCodexPluginApi(), [])
+  const pluginService = resolveRuntimeProviderExtension('plugins')
   const source = useMemo(
-    () =>
-      createCodexHomeInitializationSource(localPluginApi, SHOULD_SKIP_CODEX_HOME_INITIALIZATION),
-    [localPluginApi]
+    () => pluginService.createHomeInitializationSource(SHOULD_SKIP_CODEX_HOME_INITIALIZATION),
+    [pluginService]
   )
   const {
     status,

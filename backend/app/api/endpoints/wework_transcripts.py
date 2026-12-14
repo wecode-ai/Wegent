@@ -40,6 +40,7 @@ from app.services.wework_transcript_storage import (
 )
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
 @router.get(
@@ -92,7 +93,8 @@ def renew_lease_endpoint(
     return _lease_response(transcript)
 
 
-@router.post(
+# @router.post('/{transcript_id}/segments')  # Public route handled by Rust.
+@reference_router.post(
     "/{transcript_id}/segments",
     response_model=TranscriptAppendResponse,
     response_model_by_alias=True,

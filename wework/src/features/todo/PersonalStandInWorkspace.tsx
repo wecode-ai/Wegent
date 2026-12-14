@@ -711,7 +711,7 @@ function AccountStandInWorkspace({
             rightWorkspaceAction={rightWorkspaceAction}
             stoppedContent={recoveryContent}
             linkedRole={independentRole?.profileId}
-            directoryError={directory?.error === failure ? undefined : directory?.error}
+            directoryErrorForDevice={directory?.errorForDevice}
             primarySettingsActions={definitionBackupAction}
             roleLifecycleActions={
               publishAccount &&

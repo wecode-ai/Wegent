@@ -43,7 +43,7 @@ export function useDesktopConversationMessageActions(
     runtimeTaskWorkspacePath,
     workbenchTitle,
     issueExecutionReadOnly,
-    currentRuntimeUsesCodex,
+    currentRuntimeProvider,
     startNewChat,
     loadTurnFileChangesDiff,
     revertTurnFileChanges,
@@ -155,7 +155,7 @@ export function useDesktopConversationMessageActions(
     onOpenFileChangesReview: openReview,
     onForkMessage:
       !issueExecutionReadOnly &&
-      currentRuntimeUsesCodex &&
+      currentRuntimeProvider.capabilities.supportsTaskFork &&
       currentRuntimeTask &&
       (currentRuntimeTask.workspacePath || runtimeTaskWorkspacePath)
         ? fork

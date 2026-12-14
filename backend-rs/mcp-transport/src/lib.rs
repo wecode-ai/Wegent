@@ -7,5 +7,6 @@
 #![forbid(unsafe_code)]
 
 pub mod protocol;
+pub mod security;
 pub mod tools;
 pub mod transport;

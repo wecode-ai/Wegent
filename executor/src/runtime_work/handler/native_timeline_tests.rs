@@ -238,15 +238,25 @@ async fn native_timeline_excludes_superseded_turns_from_both_projections() {
 #[tokio::test]
 async fn native_timeline_retries_pending_metadata() {
     let (mut handler, root) = native_handler("native-pending-metadata");
-    let error_file = root.join("thread_turns_list.error-once.json");
-    fs::write(
-        &error_file,
-        json!({"code":-32603,"message":"list_turns is not supported yet"}).to_string(),
-    )
-    .unwrap();
+    let errors = [
+        ("thread_turns_list", "list_turns is not supported yet"),
+        (
+            "thread_timeline_list",
+            "thread/timeline/list is not supported yet",
+        ),
+    ];
+    for (method, message) in errors {
+        fs::write(
+            root.join(format!("{method}.error-once.json")),
+            json!({"code":-32603,"message":message}).to_string(),
+        )
+        .unwrap();
+    }
     let response = read_and_stop(&mut handler).await.unwrap();
     assert_eq!(response["turns"].as_array().unwrap().len(), 2);
-    assert!(!error_file.exists());
+    for (method, _) in errors {
+        assert!(!root.join(format!("{method}.error-once.json")).exists());
+    }
     fs::remove_dir_all(root).unwrap();
 }
 

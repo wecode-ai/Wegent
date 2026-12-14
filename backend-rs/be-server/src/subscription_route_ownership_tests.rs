@@ -5,15 +5,17 @@
 const PATH: &str = "/api/mcp/subscription/sse";
 
 #[test]
-fn route_table_selects_only_the_registered_subscription_sse_get() {
+fn route_table_selects_registered_subscription_sse_get_and_post() {
     // `method_bit`: DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT.
     const GET: u16 = 1 << 1;
+    const POST: u16 = 1 << 5;
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
     let config = crate::hybrid::load_routes_config(&file).unwrap();
     let table = crate::RouteTable::compile(config).unwrap();
     assert!(table.matches(&http::Method::GET, PATH));
+    assert!(table.matches(&http::Method::POST, PATH));
+    assert!(!table.matches(&http::Method::POST, "/mcp/subscription/sse"));
     for method in [
-        http::Method::POST,
         http::Method::HEAD,
         http::Method::DELETE,
         http::Method::OPTIONS,
@@ -21,11 +23,13 @@ fn route_table_selects_only_the_registered_subscription_sse_get() {
         assert!(!table.matches(&method, PATH));
     }
     assert!(!table.matches(&http::Method::GET, "/mcp/subscription/sse"));
-    assert!(
-        wegent_subscriptions::registered_routes()
-            .into_iter()
-            .any(|(path, methods)| path == PATH && methods & GET != 0)
-    );
+    for bit in [GET, POST] {
+        assert!(
+            wegent_subscriptions::registered_routes()
+                .into_iter()
+                .any(|(path, methods)| path == PATH && methods & bit != 0)
+        );
+    }
 }
 
 #[tokio::test]
@@ -38,8 +42,10 @@ async fn subscription_sse_get_preserves_stream_headers_and_protocol_errors() {
     let mut auth = app.auth.clone();
     auth.legacy_jwt_keys.push(LEGACY_JWT_KEY.to_owned());
     let router = wegent_subscriptions::routes(Arc::new(wegent_subscriptions::SubscriptionState {
+        task_store: Arc::clone(&app.task_store),
         mysql: app.mysql.clone(),
         redis: None,
+        socketio_redis: None,
         auth,
         workspace_repository: Arc::clone(&app.workspace_repository),
     }))

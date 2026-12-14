@@ -18,6 +18,7 @@ tracing.workspace = true
 wegent-access.workspace = true
 wegent-backend-config.workspace = true
 wegent-backend-persistence.workspace = true
+wegent-backend-users.workspace = true
 wegent-capabilities.workspace = true
 wegent-directory.workspace = true
 wegent-http-compat.workspace = true

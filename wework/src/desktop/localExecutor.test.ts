@@ -271,11 +271,13 @@ describe('localExecutor', () => {
   })
 
   test('retains the local plugin catalog cache across record-route changes and rejects another device', async () => {
-    const {
-      clearLocalCodexPluginsReadStateCache,
-      createLocalCodexPluginApi,
-      peekLocalCodexPluginsReadState,
-    } = await import('@/api/local/codexPlugins')
+    const { resolveRuntimeProviderExtension } = await import('@/providers')
+    const pluginService = resolveRuntimeProviderExtension('plugins')
+    const clearLocalCodexPluginsReadStateCache = () => pluginService.clearReadStateCache()
+    const createLocalCodexPluginApi = () => pluginService.createLocalPluginApi()
+    const peekLocalCodexPluginsReadState = (
+      params?: Parameters<typeof pluginService.peekReadState>[0]
+    ) => pluginService.peekReadState(params)
     window.__WEWORK_RUNTIME_CONFIG__ = { desktopHost: 'electron' }
     clearLocalCodexPluginsReadStateCache()
     const description = await describeDshExecutorMock()

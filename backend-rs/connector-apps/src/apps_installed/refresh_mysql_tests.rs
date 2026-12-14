@@ -97,6 +97,7 @@ async fn assert_legacy_connector_scope(mysql: MysqlService) {
     mysql.execute("INSERT INTO users VALUES (?, 'owner', '', NULL, NULL, 1, 'user', 'local', '{}', NOW(), NOW())", (USER_ID,)).await.unwrap();
     mysql.execute("CREATE TABLE managed_tasks (id BIGINT PRIMARY KEY, user_id BIGINT, kind VARCHAR(32), json JSON)", ()).await.unwrap();
     let state = crate::ConnectorState {
+        redis: None,
         tasks_table: "managed_tasks",
         mysql,
         auth: crate::config::AuthConfig {

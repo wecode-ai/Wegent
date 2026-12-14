@@ -35,8 +35,11 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
     let oidc_config = config::OidcConfig::default();
     Arc::new(AppState {
         builtin_history: Default::default(),
+        recovery_mode: Default::default(),
         user_info_extension: Arc::new(crate::user_profile::NoUserInfoExtension),
         completion_app: std::sync::OnceLock::new(),
+        issue_page_cache: Default::default(),
+        issue_creation_notices: Default::default(),
         callback_subscriptions: None,
         background_jobs: crate::background_jobs::BackgroundJobsClient::new(
             crate::background_jobs::config::BackgroundJobsConfig {
@@ -71,8 +74,10 @@ pub(crate) fn app(mysql: brz_mysql::MysqlService) -> Arc<AppState> {
             attachment_inject_max_chars: 32_000,
         },
         mysql,
+        admin_password_setup_required_at_startup: None,
         redis: None,
-        celery: crate::celery_broker::CeleryBroker::new(None),
+        socketio_redis: None,
+        celery: crate::celery_broker::CeleryBroker::new(None, None),
         socketio_rpc: None,
         oidc: Arc::new(crate::oidc_service::OidcService::new(&oidc_config).unwrap()),
         oidc_config,

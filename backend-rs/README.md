@@ -72,6 +72,35 @@ the submitted `spec.deviceId`. If no candidate is available, or the insert hits 
 unique-key conflict, registration returns an error. A logical ID changed under another Kind
 name is not discovered by Runtime alone.
 
+## Terminal recovery ownership
+
+The Rust backend reads `WEGENT_PIPELINE_RECOVERY_OWNER` at startup. The
+default runs native Rust recovery on `wegent:terminal-delivery:pending:rust`
+while the Python backend, when running, owns its pipeline recovery.
+`rust-prepared` adds a Rust worker for already prepared Python pipeline
+handoffs and keeps native Rust recovery on its original queue.
+`rust-unified` runs one Rust worker for both kinds of work on
+`wegent:terminal-delivery:pending:python`.
+
+In unified mode, canonical `<task_id>:<subtask_id>` members identify
+legacy pipeline handoffs. Native callbacks use `rust:<task_id>:<subtask_id>`
+and native device dispatches use `rust:device-dispatch:<task_id>:<subtask_id>`.
+Their payload hash is `{wegent:terminal-delivery:pending:python}:rust-events`.
+The shared worker reserves up to four due items per poll and advances each
+reservation by five seconds.
+
+To cut over, pause recovery writes on every replica and disable legacy paths
+that can create a pipeline intent without a prepared child pair. Stop Python
+pipeline recovery. Let the old native workers drain their queue before stopping
+them, or stop them and copy the pending records offline from the old queue and
+its payload hash `{wegent:terminal-delivery:pending:rust}:events`. When copying,
+preserve each pending member's score, prefix its member and corresponding payload
+field with `rust:`, and verify the destination members, scores, and payloads.
+Then start the unified workers and writers. The application leaves historical
+keys in place. Before rolling back, quiesce unified writers and workers and use
+the remaining unified records to reconcile the historical queue with current
+pending work.
+
 ## Observability foundation
 
 MySQL migration and default-data initialization run from the Rust executable

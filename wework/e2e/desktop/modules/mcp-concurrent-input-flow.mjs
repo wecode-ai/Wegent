@@ -16,6 +16,7 @@ import {
 import { restartCodexWhenIdle } from './executor-restart-readiness.mjs'
 import {
   CONCURRENT_CASES,
+  CONCURRENT_EVIDENCE_FILENAME,
   CONCURRENT_SCENARIO,
   CONCURRENT_QUESTION_ID,
   concurrentCompletion,
@@ -40,7 +41,7 @@ const mcpOption = '[data-testid="request-user-input-option-audience-1"]'
 const ordinaryOption = `[data-testid="request-user-input-option-${CONCURRENT_QUESTION_ID}-0"]`
 const mcpCard = `[data-testid="request-user-input-card"]:has(${mcpOption})`
 const ordinaryCard = `[data-testid="request-user-input-card"]:has(${ordinaryOption})`
-const evidencePath = join(resultDir, 'mcp-elicitation-result.jsonl.concurrent')
+const evidencePath = join(resultDir, CONCURRENT_EVIDENCE_FILENAME)
 
 async function waitForEvidence(predicate, description, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
   const deadline = performance.now() + timeoutMs
@@ -169,6 +170,8 @@ async function verifyConcurrentCases(control, runtime) {
   await selectE2EModel(control, DEFAULT_MODEL_ID, DEFAULT_MODEL_LABEL, ACTIVE_WORKBENCH_SELECTOR)
   for (const [index, action] of CONCURRENT_CASES.entries()) {
     const ordinaryFirst = action === 'ordinary_first'
+    const mcpEnteredAbort = new AbortController()
+    control.concurrentMcpSignal = mcpEnteredAbort.signal
     let releaseOrdinary
     control.concurrentOrdinaryReady = new Promise(resolve => {
       releaseOrdinary = resolve
@@ -313,6 +316,8 @@ async function verifyConcurrentCases(control, runtime) {
         `permission-concurrent-${action}-settled-reloaded.png`
       )
     } finally {
+      mcpEnteredAbort.abort()
+      control.concurrentMcpSignal = null
       releaseOrdinary()
       releaseMcp()
       control.releaseScenarioResponse(CONCURRENT_SCENARIO)

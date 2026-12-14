@@ -87,7 +87,7 @@ fn supports_protected_policy(
 impl ShellRuntimeEventSink {
     pub(super) async fn run_protected_claude(
         &self,
-        proxy: &local_model_proxy::HarnessTurnListener,
+        proxy: &local_model_proxy::HarnessTurnRoute,
         builder: ResponsesEventBuilder,
         mut cancel: oneshot::Receiver<()>,
     ) -> Result<ProtectedClaudeOutcome, String> {

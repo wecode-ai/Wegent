@@ -484,7 +484,7 @@ pub(super) async fn user_row(state: &AppState, user_id: i64) -> Result<UserRow, 
 /// `touch_device_workspace_kind`: on send, refresh the existing
 /// `DeviceWorkspace` Kind's `status.lastSeenAt`. A missing mapping is a plain
 /// SELECT with no write.
-pub(super) async fn touch_workspace_mapping(
+pub(crate) async fn touch_workspace_mapping(
     state: &AppState,
     user_id: i64,
     device_id: &str,

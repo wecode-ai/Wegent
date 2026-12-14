@@ -12,34 +12,42 @@
 //!
 //! The migrated handlers that perform such a call run without a Python
 //! Socket.IO server, so this module owns the equivalent subscription for the
-//! Rust process: one startup task subscribes to `socketio`, routes `callback`
-//! messages to in-flight calls, and reconnects with a bounded budget.
+//! Rust process: one startup-owned reader task subscribes to `socketio`,
+//! routes `callback` messages to in-flight calls, and reconnects with a
+//! bounded budget.
 //!
-//! `brz-redis` exposes RESP framing (`brz_redis::resp`) but no streaming
-//! Pub/Sub consumer, so the subscription uses a dedicated Tokio TCP
-//! connection with the shared Breeze RESP codec. It never shares a pooled
+//! The subscription uses a dedicated Tokio TCP connection with the shared
+//! Breeze RESP codec. It never shares a pooled
 //! request/response session: unsolicited push frames must not be mistaken for
 //! command replies.
 
 use std::collections::HashMap;
+use std::sync::atomic::AtomicU8;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use brz_redis::RedisService;
 use brz_redis::resp::encoder::encode_command_slices;
 use brz_redis::resp::{ParseResult, parse_reply};
+
 use bytes::{Bytes, BytesMut};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::spawn;
+
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::time::timeout;
 
-use wegent_backend_config::RedisConfig;
+use wegent_backend_config::{RedisConfig, SocketIoRedisConfig};
+
+use crate::socketio_ack_probe;
 
 /// `AsyncRedisManager`'s channel (`socketio_emit::SOCKETIO_CHANNEL`).
 const CHANNEL: &[u8] = b"socketio";
-/// One inbound push frame is bounded before parsing.
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+/// Like redis-py, follow RESP lengths without imposing a client-side frame cap.
+/// The buffer grows only as bytes arrive.
+const MAX_FRAME_BYTES: usize = usize::MAX;
 /// In-flight callbacks retained per process.
 const MAX_WAITERS: usize = 1024;
 /// Per-socket ack-id counters retained per process.
@@ -94,7 +102,33 @@ impl ClosedRoutes {
 pub struct RouteGuard(broadcast::Receiver<Peer>);
 
 type CallbackKey = (String, String, u64);
-type Waiters = Mutex<HashMap<CallbackKey, oneshot::Sender<Value>>>;
+
+/// How callback registration and waiting react to a peer-close advisory.
+///
+/// The Source's `AsyncRedisManager` ignores adapter messages whose method it
+/// does not know, so a pending `sio.call` keeps waiting for its acknowledgement
+/// after a peer-close advisory. Rust runtime peers consume the advisory to
+/// fail their own calls fast; a source-mirrored call opts out instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeerClosePolicy {
+    /// Cancel the pending call when its peer closes.
+    Cancel,
+    /// Keep waiting for the acknowledgement, matching the Source adapter.
+    Ignore,
+}
+
+struct Waiter {
+    sender: oneshot::Sender<Value>,
+    peer_close: PeerClosePolicy,
+}
+
+impl Waiter {
+    fn new(sender: oneshot::Sender<Value>, peer_close: PeerClosePolicy) -> Self {
+        Self { sender, peer_close }
+    }
+}
+
+type Waiters = Mutex<HashMap<CallbackKey, Waiter>>;
 /// Receives adapter `emit` messages so the local Socket.IO sessions can deliver
 /// them to their rooms.
 pub type EmitSink = Arc<dyn Fn(Value) + Send + Sync>;
@@ -135,8 +169,9 @@ pub struct SocketIoRpc {
     /// identity plus session. The callback sequencer reads it to decide which
     /// completions are worth holding back for a locally registered earlier id.
     in_flight: Arc<crate::callback_sequencer::InFlightRegistry>,
-    /// Dropping the last sender stops the subscription worker.
-    _shutdown: watch::Sender<bool>,
+    ack_failures: Arc<AtomicU8>,
+    /// Dropping the last sender stops the subscription and probe workers.
+    shutdown: watch::Sender<bool>,
 }
 
 impl SocketIoRpc {
@@ -146,14 +181,28 @@ impl SocketIoRpc {
     /// and retries a bounded number of times before giving up.
     #[must_use]
     pub fn start(config: &RedisConfig) -> Arc<Self> {
+        Self::start_with_ack_probe(config, None)
+    }
+
+    /// Start the subscription and monitor its round-trip callback path when
+    /// a Redis publisher is installed.
+    pub fn start_with_ack_probe(
+        config: &RedisConfig,
+        probe: Option<(SocketIoRedisConfig, RedisService)>,
+    ) -> Arc<Self> {
         let waiters: Arc<Waiters> = Arc::new(Mutex::new(HashMap::new()));
         let emit_sink: Arc<Mutex<Option<EmitSink>>> = Arc::new(Mutex::new(None));
         let (shutdown, receiver) = watch::channel(false);
+        let (subscribed, subscription) = watch::channel(false);
         let endpoint = Endpoint {
             host: config.host.clone(),
             port: config.port,
             db: config.db,
             password: config.password.clone(),
+            listener_timeout: probe.as_ref().map(|(config, _)| config.socket_timeout),
+            connect_timeout: probe
+                .as_ref()
+                .map_or(CONNECT_TIMEOUT, |(config, _)| config.connect_timeout),
         };
         let (closed, _) = broadcast::channel(MAX_WAITERS);
         let worker_closed = closed.clone();
@@ -161,23 +210,49 @@ impl SocketIoRpc {
         let worker_routes = closed_routes.clone();
         let worker_waiters = Arc::clone(&waiters);
         let worker_sink = Arc::clone(&emit_sink);
-        tokio::spawn(run(
+        // Keep the reader on the shared multi-threaded runtime. A separate
+        // single-threaded reader competes for the CPU with the startup work a
+        // loaded process runs; the work-stealing runtime schedules the reader
+        // task as soon as any worker is free, so the subscription keeps
+        // draining while concurrent startup and background work executes.
+        // Subscription, callback, emit and host-filtering semantics are
+        // unchanged.
+        spawn(run(
             worker_waiters,
             worker_closed,
             worker_routes,
             worker_sink,
             endpoint,
             receiver,
+            subscribed,
         ));
-        Arc::new(Self {
+        let rpc = Arc::new(Self {
             waiters,
             closed,
             closed_routes,
             emit_sink,
             next_ids: Mutex::new(HashMap::new()),
             in_flight: crate::callback_sequencer::InFlightRegistry::shared(),
-            _shutdown: shutdown,
-        })
+            ack_failures: Arc::default(),
+            shutdown,
+        });
+        if let Some((config, redis)) = probe {
+            spawn(socketio_ack_probe::run(
+                Arc::downgrade(&rpc),
+                Arc::clone(&rpc.ack_failures),
+                redis,
+                config.ack_probe_interval,
+                subscription,
+                rpc.shutdown.subscribe(),
+            ));
+        }
+        rpc
+    }
+
+    /// The most recent callback probe state, without a Redis request.
+    #[must_use]
+    pub fn ack_ready(&self) -> bool {
+        socketio_ack_probe::is_ready(&self.ack_failures)
     }
 
     /// Installs the adapter `emit` receiver for local session delivery.
@@ -195,7 +270,20 @@ impl SocketIoRpc {
 
     /// Register one callback waiter before its `emit` is published.
     pub fn begin(&self, sid: &str, namespace: &str) -> Result<SocketIoCall, RpcError> {
-        self.begin_inner(sid, namespace, None)
+        self.begin_inner(sid, namespace, None, PeerClosePolicy::Cancel)
+    }
+
+    /// Register a call that ignores `runtime_peer_closed` advisories.
+    ///
+    /// The Python adapter ignores adapter methods it does not know, including
+    /// advisories received before `sio.call` registers the callback.
+    /// Source-compatible dispatch still publishes and waits for its acknowledgement.
+    pub fn begin_ignoring_peer_close(
+        &self,
+        sid: &str,
+        namespace: &str,
+    ) -> Result<SocketIoCall, RpcError> {
+        self.begin_inner(sid, namespace, None, PeerClosePolicy::Ignore)
     }
 
     /// Start before reading online state, so disconnect cannot race registration.
@@ -210,7 +298,7 @@ impl SocketIoRpc {
         namespace: &str,
         guard: &mut RouteGuard,
     ) -> Result<SocketIoCall, RpcError> {
-        self.begin_inner(sid, namespace, Some(guard))
+        self.begin_inner(sid, namespace, Some(guard), PeerClosePolicy::Cancel)
     }
 
     fn begin_inner(
@@ -218,6 +306,7 @@ impl SocketIoRpc {
         sid: &str,
         namespace: &str,
         guard: Option<&mut RouteGuard>,
+        peer_close: PeerClosePolicy,
     ) -> Result<SocketIoCall, RpcError> {
         let id = self.next_callback_id(sid)?;
         let key = (sid.to_string(), namespace.to_string(), id);
@@ -227,11 +316,12 @@ impl SocketIoRpc {
                 .waiters
                 .lock()
                 .map_err(|_| RpcError::Unavailable("callback waiter table is poisoned".into()))?;
-            if self
-                .closed_routes
-                .lock()
-                .map_err(|_| RpcError::Unavailable("route fence registry is poisoned".into()))?
-                .rejects(sid, namespace, Instant::now())
+            if peer_close == PeerClosePolicy::Cancel
+                && self
+                    .closed_routes
+                    .lock()
+                    .map_err(|_| RpcError::Unavailable("route fence registry is poisoned".into()))?
+                    .rejects(sid, namespace, Instant::now())
             {
                 return Err(RpcError::Closed);
             }
@@ -252,7 +342,7 @@ impl SocketIoRpc {
                     "too many pending Socket.IO callbacks".into(),
                 ));
             }
-            waiters.insert(key.clone(), sender);
+            waiters.insert(key.clone(), Waiter::new(sender, peer_close));
         }
         Ok(SocketIoCall {
             key,
@@ -274,12 +364,12 @@ impl SocketIoRpc {
             return false;
         };
         let key = (sid.to_string(), namespace.to_string(), id);
-        let Some(sender) = waiters.remove(&key) else {
+        let Some(waiter) = waiters.remove(&key) else {
             return false;
         };
         // A dropped receiver means the caller already timed out; the waiter is
         // still ours, so the frame must not be published for someone else.
-        let _ = sender.send(args.clone());
+        let _ = waiter.sender.send(args.clone());
         true
     }
 
@@ -315,7 +405,9 @@ impl SocketIoRpc {
                 .keys()
                 .map(|(waiter_sid, _, _)| waiter_sid.clone())
                 .collect::<std::collections::HashSet<_>>();
-            counters.retain(|candidate, _| active.contains(candidate));
+            counters.retain(|candidate, _| {
+                candidate == socketio_ack_probe::sid() || active.contains(candidate)
+            });
             if counters.len() >= MAX_SID_COUNTERS {
                 return Err(RpcError::Unavailable(
                     "too many Socket.IO callback id counters".into(),
@@ -346,7 +438,7 @@ impl SocketIoCall {
 
     /// Await the acknowledgement's positional arguments.
     pub async fn wait(mut self, deadline: Duration) -> Result<Value, RpcError> {
-        match timeout(deadline, &mut self.receiver).await {
+        match tokio::time::timeout(deadline, &mut self.receiver).await {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(_)) => Err(RpcError::Closed),
             Err(_) => Err(RpcError::Timeout),
@@ -367,6 +459,8 @@ struct Endpoint {
     port: u16,
     db: i64,
     password: Option<String>,
+    listener_timeout: Option<Duration>,
+    connect_timeout: Duration,
 }
 
 fn close_peer(
@@ -378,7 +472,12 @@ fn close_peer(
     retention: Duration,
 ) {
     if let Ok(mut waiters) = waiters.lock() {
-        waiters.retain(|(peer, scope, _), _| peer != sid || scope != namespace);
+        // Source-mirrored calls ignore the advisory and keep waiting for their
+        // acknowledgement, exactly like the Python adapter ignoring an unknown
+        // adapter method.
+        waiters.retain(|(peer, scope, _), waiter| {
+            peer != sid || scope != namespace || waiter.peer_close == PeerClosePolicy::Ignore
+        });
         if let Ok(mut routes) = closed_routes.lock() {
             routes.remember(
                 (sid.to_owned(), namespace.to_owned()),
@@ -397,6 +496,7 @@ async fn run(
     emit_sink: Arc<Mutex<Option<EmitSink>>>,
     endpoint: Endpoint,
     mut shutdown: watch::Receiver<bool>,
+    subscribed: watch::Sender<bool>,
 ) {
     let mut attempts = 0_u32;
     loop {
@@ -407,8 +507,12 @@ async fn run(
                 }
                 continue;
             }
-            outcome = subscribe_and_read(&endpoint, &waiters, &closed, &closed_routes, &emit_sink) => outcome,
+            outcome = subscribe_and_read(&endpoint, &waiters, &closed, &closed_routes, &emit_sink, &subscribed) => outcome,
         };
+        let was_subscribed = subscribed.send_replace(false);
+        if was_subscribed && endpoint.listener_timeout.is_some() {
+            attempts = 0;
+        }
         match outcome {
             Ok(()) => attempts = 0,
             Err(error) => {
@@ -417,7 +521,9 @@ async fn run(
             }
         }
         fail_waiters(&waiters);
-        if *shutdown.borrow() || attempts >= MAX_RECONNECT_ATTEMPTS {
+        if *shutdown.borrow()
+            || (endpoint.listener_timeout.is_none() && attempts >= MAX_RECONNECT_ATTEMPTS)
+        {
             if attempts >= MAX_RECONNECT_ATTEMPTS {
                 tracing::error!(
                     attempts,
@@ -427,7 +533,7 @@ async fn run(
             return;
         }
         let delay = RECONNECT_BASE_DELAY
-            .saturating_mul(1_u32 << (attempts - 1).min(5))
+            .saturating_mul(1_u32 << attempts.saturating_sub(1).min(5))
             .min(MAX_RECONNECT_DELAY);
         tokio::select! {
             changed = shutdown.changed() => {
@@ -454,55 +560,105 @@ async fn subscribe_and_read(
     closed: &broadcast::Sender<Peer>,
     closed_routes: &Mutex<ClosedRoutes>,
     emit_sink: &Mutex<Option<EmitSink>>,
+    subscribed: &watch::Sender<bool>,
 ) -> anyhow::Result<()> {
     let mut stream = timeout(
-        CONNECT_TIMEOUT,
+        endpoint.connect_timeout,
         TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
     )
     .await
     .map_err(|_| anyhow::anyhow!("Redis subscription connect timed out"))??;
     stream.set_nodelay(true).ok();
 
-    if let Some(password) = endpoint.password.as_deref() {
-        write_command(&mut stream, &[b"AUTH", password.as_bytes()]).await?;
-        expect_ok(&mut stream).await?;
+    match endpoint.listener_timeout {
+        Some(limit) => timeout(limit, subscribe(&mut stream, endpoint)).await??,
+        None => subscribe(&mut stream, endpoint).await?,
     }
-    if endpoint.db != 0 {
-        let database = endpoint.db.to_string();
-        write_command(&mut stream, &[b"SELECT", database.as_bytes()]).await?;
-        expect_ok(&mut stream).await?;
-    }
-    write_command(&mut stream, &[b"SUBSCRIBE", CHANNEL]).await?;
 
     let mut buffer = BytesMut::with_capacity(8 * 1024);
     let mut chunk = [0_u8; 8 * 1024];
     loop {
-        let read = stream.read(&mut chunk).await?;
+        let read = match endpoint.listener_timeout {
+            Some(limit) => timeout(limit, stream.read(&mut chunk)).await??,
+            None => stream.read(&mut chunk).await?,
+        };
         if read == 0 {
             return Err(anyhow::anyhow!("Redis subscription connection closed"));
         }
         buffer.extend_from_slice(&chunk[..read]);
-        loop {
-            let pending = Bytes::copy_from_slice(&buffer);
-            match parse_reply(&pending) {
-                Ok(ParseResult::Complete { value, consumed }) => {
-                    let _ = buffer.split_to(consumed);
-                    dispatch(value, waiters, closed, closed_routes, emit_sink);
-                }
-                Ok(ParseResult::Incomplete) => break,
-                Err(error) => return Err(anyhow::Error::from(error)),
+        drain_subscription(&mut buffer, MAX_FRAME_BYTES, |value| {
+            if is_subscription_confirmation(&value) {
+                subscribed.send_replace(true);
+            } else {
+                dispatch(value, waiters, closed, closed_routes, emit_sink);
+            }
+        })?;
+    }
+}
+
+/// Parse directly from the accumulated allocation. A fragmented bulk string
+/// can span thousands of reads, so copying the pending prefix on each read
+/// would make the cost quadratic in the payload size.
+fn drain_subscription(
+    buffer: &mut BytesMut,
+    limit: usize,
+    mut receive: impl FnMut(brz_redis::types::Value),
+) -> anyhow::Result<()> {
+    use bytes::Buf;
+    let original_capacity = buffer.capacity();
+    let mut pending = std::mem::take(buffer).freeze();
+    while !pending.is_empty() {
+        match parse_reply(&pending)? {
+            ParseResult::Complete { value, consumed } => {
+                anyhow::ensure!(
+                    consumed <= limit,
+                    "Redis subscription frame exceeded {limit} bytes"
+                );
+                pending.advance(consumed);
+                receive(value);
+            }
+            ParseResult::Incomplete => {
+                anyhow::ensure!(
+                    pending.len() < limit,
+                    "Redis subscription frame exceeded {limit} bytes"
+                );
+                break;
             }
         }
-        if buffer.len() > MAX_FRAME_BYTES {
-            return Err(anyhow::anyhow!(
-                "Redis subscription frame exceeded {MAX_FRAME_BYTES} bytes"
-            ));
-        }
     }
+    let remaining = BytesMut::from(pending);
+    // Release a large backing allocation once only a small tail remains.
+    *buffer = if original_capacity > 1024 * 1024 && remaining.len() <= 8192 {
+        BytesMut::from(remaining.as_ref())
+    } else {
+        remaining
+    };
+    Ok(())
+}
+
+async fn subscribe(stream: &mut TcpStream, endpoint: &Endpoint) -> anyhow::Result<()> {
+    if let Some(password) = endpoint.password.as_deref() {
+        write_command(stream, &[b"AUTH", password.as_bytes()]).await?;
+        expect_ok(stream).await?;
+    }
+    if endpoint.db != 0 {
+        let database = endpoint.db.to_string();
+        write_command(stream, &[b"SELECT", database.as_bytes()]).await?;
+        expect_ok(stream).await?;
+    }
+    write_command(stream, &[b"SUBSCRIBE", CHANNEL]).await
+}
+
+fn is_subscription_confirmation(value: &brz_redis::types::Value) -> bool {
+    use brz_redis::types::Value;
+    matches!(value, Value::Array(items) if matches!(items.as_slice(),
+        [Value::BulkString(action), Value::BulkString(channel), Value::Int(1)]
+            if action.as_ref() == b"subscribe" && channel.as_ref() == CHANNEL))
 }
 
 async fn write_command(stream: &mut TcpStream, arguments: &[&[u8]]) -> anyhow::Result<()> {
     let mut frame = Vec::with_capacity(64);
+
     encode_command_slices(arguments.iter().copied(), arguments.len(), &mut frame);
     stream.write_all(&frame).await?;
     stream.flush().await?;
@@ -601,289 +757,14 @@ fn dispatch(
         return;
     };
     let key = (sid.to_string(), namespace.to_string(), id);
-    let sender = waiters
+    let waiter = waiters
         .lock()
         .ok()
         .and_then(|mut waiters| waiters.remove(&key));
-    if let Some(sender) = sender {
-        let _ = sender.send(args.clone());
+    if let Some(waiter) = waiter {
+        let _ = waiter.sender.send(args.clone());
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use brz_redis::types::Value;
-
-    fn registry() -> SocketIoRpc {
-        SocketIoRpc {
-            waiters: Arc::new(Mutex::new(HashMap::new())),
-            closed: broadcast::channel(MAX_WAITERS).0,
-            closed_routes: Arc::new(Mutex::new(ClosedRoutes::default())),
-            emit_sink: Arc::new(Mutex::new(None)),
-            next_ids: Mutex::new(HashMap::new()),
-            in_flight: crate::callback_sequencer::InFlightRegistry::shared(),
-            _shutdown: watch::channel(false).0,
-        }
-    }
-
-    fn push(json: &str) -> Value {
-        Value::Array(vec![
-            Value::BulkString(Bytes::from_static(b"message")),
-            Value::BulkString(Bytes::from_static(b"socketio")),
-            Value::BulkString(Bytes::from(json.to_owned())),
-        ])
-    }
-
-    fn no_sink() -> Mutex<Option<EmitSink>> {
-        Mutex::new(None)
-    }
-
-    #[test]
-    fn adapter_emits_reach_the_registered_sink() {
-        let waiters: Waiters = Mutex::new(HashMap::new());
-        let seen: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let captured = Arc::clone(&seen);
-        let sink: Mutex<Option<EmitSink>> = Mutex::new(Some(Arc::new(move |message| {
-            captured.lock().unwrap().push(message)
-        })));
-        dispatch(
-            push(
-                r#"{"method":"emit","event":"device:online","data":[{"device_id":"d"}],"namespace":"/chat","room":"user:1"}"#,
-            ),
-            &waiters,
-            &broadcast::channel(MAX_WAITERS).0,
-            &Mutex::new(ClosedRoutes::default()),
-            &sink,
-        );
-        assert_eq!(seen.lock().unwrap().len(), 1);
-        assert_eq!(seen.lock().unwrap()[0]["event"], "device:online");
-    }
-
-    #[test]
-    fn callback_frames_are_routed_to_the_matching_waiter() {
-        let waiters: Waiters = Mutex::new(HashMap::new());
-        let (sender, mut receiver) = oneshot::channel();
-        waiters
-            .lock()
-            .unwrap()
-            .insert(("sid".into(), "/local-executor".into(), 7), sender);
-        dispatch(
-            push(&format!(
-                r#"{{"method":"callback","host_id":"{}","sid":"sid","namespace":"/local-executor","id":7,"args":[{{"success":false}}]}}"#,
-                crate::socketio_emit::host_id()
-            )),
-            &waiters,
-            &broadcast::channel(MAX_WAITERS).0,
-            &Mutex::new(ClosedRoutes::default()),
-            &no_sink(),
-        );
-        assert_eq!(
-            receiver.try_recv().unwrap(),
-            serde_json::json!([{"success": false}])
-        );
-        assert!(waiters.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn foreign_callbacks_and_other_channels_are_ignored() {
-        let waiters: Waiters = Mutex::new(HashMap::new());
-        let (sender, mut receiver) = oneshot::channel();
-        waiters
-            .lock()
-            .unwrap()
-            .insert(("sid".into(), "/local-executor".into(), 1), sender);
-        dispatch(
-            push(
-                r#"{"method":"callback","host_id":"00000000000000000000000000000000","sid":"sid","namespace":"/local-executor","id":1,"args":[]}"#,
-            ),
-            &waiters,
-            &broadcast::channel(MAX_WAITERS).0,
-            &Mutex::new(ClosedRoutes::default()),
-            &no_sink(),
-        );
-        assert!(receiver.try_recv().is_err());
-        assert_eq!(waiters.lock().unwrap().len(), 1);
-        dispatch(
-            Value::Array(vec![
-                Value::BulkString(Bytes::from_static(b"message")),
-                Value::BulkString(Bytes::from_static(b"other")),
-                Value::BulkString(Bytes::from_static(b"{}")),
-            ]),
-            &waiters,
-            &broadcast::channel(MAX_WAITERS).0,
-            &Mutex::new(ClosedRoutes::default()),
-            &no_sink(),
-        );
-        assert_eq!(waiters.lock().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn dropping_a_call_removes_its_waiter() {
-        let rpc = registry();
-        let call = rpc.begin("sid", "/local-executor").unwrap();
-        assert_eq!(call.id(), 1);
-        assert_eq!(rpc.waiters.lock().unwrap().len(), 1);
-        drop(call);
-        assert!(rpc.waiters.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_local_ack_resolves_the_waiter() {
-        let rpc = registry();
-        let call = rpc.begin("sid-1", "/local-executor").unwrap();
-        let id = call.id();
-        assert!(rpc.deliver_local("sid-1", "/local-executor", id, &serde_json::json!(["ok"])));
-        assert_eq!(
-            call.wait(Duration::from_secs(1)).await.unwrap(),
-            serde_json::json!(["ok"])
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unknown_callback_is_not_delivered_locally() {
-        let rpc = registry();
-        assert!(!rpc.deliver_local("sid-1", "/local-executor", 1, &serde_json::json!([])));
-    }
-
-    #[tokio::test]
-    async fn disconnect_closes_only_old_session_calls_and_rejects_late_ack() {
-        let rpc = registry();
-        let old = rpc.begin("old", "/local-executor").unwrap();
-        let old_id = old.id();
-        let replacement = rpc.begin("new", "/local-executor").unwrap();
-        let other_namespace = rpc.begin("old", "/chat").unwrap();
-        rpc.disconnect("old", "/local-executor", Duration::from_secs(90));
-        assert_eq!(rpc.waiters.lock().unwrap().len(), 2);
-        assert!(matches!(
-            old.wait(Duration::from_secs(1)).await,
-            Err(RpcError::Closed)
-        ));
-        assert!(!rpc.deliver_local(
-            "old",
-            "/local-executor",
-            old_id,
-            &serde_json::json!(["late"])
-        ));
-        for (sid, namespace, call) in [
-            ("new", "/local-executor", replacement),
-            ("old", "/chat", other_namespace),
-        ] {
-            assert!(rpc.deliver_local(sid, namespace, call.id(), &serde_json::json!(["ok"])));
-            assert_eq!(
-                call.wait(Duration::from_secs(1)).await.unwrap(),
-                serde_json::json!(["ok"])
-            );
-        }
-    }
-
-    #[test]
-    fn disconnected_route_cannot_register_a_late_waiter() {
-        let rpc = registry();
-        let mut route = rpc.route_guard();
-        let old = rpc.begin("old", "/local-executor").unwrap();
-        rpc.disconnect("old", "/local-executor", Duration::from_secs(90));
-        drop(old);
-        assert!(matches!(
-            rpc.begin_for_route("old", "/local-executor", &mut route),
-            Err(RpcError::Closed)
-        ));
-        assert!(rpc.begin("replacement", "/local-executor").is_ok());
-    }
-
-    #[tokio::test]
-    async fn adapter_disconnect_reaches_a_different_process_registry() {
-        let caller = registry();
-        let socket_host = registry();
-        let old = caller.begin("old", "/local-executor").unwrap();
-        let old_id = old.id();
-        let replacement = caller.begin("new", "/local-executor").unwrap();
-        socket_host.disconnect("old", "/local-executor", Duration::from_secs(90));
-        assert_eq!(caller.waiters.lock().unwrap().len(), 2);
-        dispatch(
-            push(
-                r#"{"method":"runtime_peer_closed","sid":"old","namespace":"/local-executor","host_id":"another-process","retain_ms":90000}"#,
-            ),
-            &caller.waiters,
-            &caller.closed,
-            &caller.closed_routes,
-            &no_sink(),
-        );
-        assert!(matches!(
-            old.wait(Duration::from_secs(1)).await,
-            Err(RpcError::Closed)
-        ));
-        assert!(!caller.deliver_local(
-            "old",
-            "/local-executor",
-            old_id,
-            &serde_json::json!(["late"])
-        ));
-        assert!(caller.deliver_local(
-            "new",
-            "/local-executor",
-            replacement.id(),
-            &serde_json::json!(["ok"])
-        ));
-        assert!(replacement.wait(Duration::from_secs(1)).await.is_ok());
-    }
-
-    #[test]
-    fn closed_peer_rejects_a_lookup_started_after_the_notification() {
-        let rpc = registry();
-        rpc.disconnect("old", "/local-executor", Duration::from_secs(90));
-        let mut late_route = rpc.route_guard();
-        assert!(matches!(
-            rpc.begin_for_route("old", "/local-executor", &mut late_route),
-            Err(RpcError::Closed)
-        ));
-        assert!(
-            rpc.begin_for_route("new", "/local-executor", &mut late_route)
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn a_route_read_spanning_fence_expiry_keeps_its_disconnect_event() {
-        let rpc = registry();
-        let mut route = rpc.route_guard();
-        rpc.disconnect("old", "/local-executor", Duration::from_secs(90));
-        rpc.closed_routes
-            .lock()
-            .unwrap()
-            .prune(Instant::now() + Duration::from_secs(91));
-        assert!(matches!(
-            rpc.begin_for_route("old", "/local-executor", &mut route),
-            Err(RpcError::Closed)
-        ));
-    }
-
-    #[test]
-    fn route_fences_are_bounded_without_evicting_live_fences() {
-        let now = Instant::now();
-        let mut routes = ClosedRoutes::default();
-        for index in 0..=MAX_SID_COUNTERS {
-            routes.remember(
-                (index.to_string(), "/local-executor".into()),
-                Duration::from_secs(90),
-                now,
-            );
-        }
-        assert_eq!(routes.peers.len(), MAX_SID_COUNTERS);
-        assert!(routes.rejects("0", "/local-executor", now));
-        assert!(routes.rejects("overflow", "/local-executor", now));
-        assert!(!routes.rejects("new", "/local-executor", now + Duration::from_secs(91)));
-    }
-
-    #[test]
-    fn callback_ids_are_allocated_per_socket() {
-        let rpc = registry();
-        // Every fresh socket starts at 1, independent of the calls other
-        // sockets already made in this process.
-        assert_eq!(rpc.begin("a", "/n").unwrap().id(), 1);
-        assert_eq!(rpc.begin("a", "/n").unwrap().id(), 2);
-        assert_eq!(rpc.begin("b", "/n").unwrap().id(), 1);
-        assert_eq!(rpc.begin("a", "/n").unwrap().id(), 3);
-        assert_eq!(rpc.begin("b", "/n").unwrap().id(), 2);
-    }
-}
+mod tests;
