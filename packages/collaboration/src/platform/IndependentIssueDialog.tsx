@@ -12,6 +12,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import type {
   IndependentIssue,
   IssueResourceInvitation,
+  IssueResourceParticipant,
   PersonalIssuesApi,
   TaskIssueShareDraft,
 } from './personalIssuesApi'
@@ -81,7 +82,7 @@ export type IndependentIssueDialogProps = {
   renderExecutionSettings?(
     projectId: string,
     busy: boolean,
-    assignee?: IssueResourceInvitation,
+    assignee?: IssueResourceParticipant,
     fixedRouting?: boolean
   ): ReactNode
   taskActions?: {

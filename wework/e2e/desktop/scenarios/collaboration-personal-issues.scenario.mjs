@@ -2,6 +2,7 @@ import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
   verifyIndependentIssueDraft,
+  verifyAgentLedIssue,
   verifyIssueConflictRecovery,
   verifyIssueCreationColumns,
   verifyIssueDeviceLayout,
@@ -804,6 +805,12 @@ export function createDesktopScenario({
       assert.ok(
         selectedProjectIssues.items.some(item => item.title === `Project selection ${process.pid}`)
       )
+      await verifyAgentLedIssue(control, agent, project, appDevice, {
+        request,
+        navigate,
+        click,
+        wait,
+      })
       await verifyLocalProjectMigration(control, request, uiTimeoutMs)
       // Story: narrow viewport (< lg) Personal Home auto-paginates when scrolled with detail open.
       for (let index = 0; index < 32; index += 1) {

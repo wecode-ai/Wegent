@@ -23,6 +23,23 @@ export {
 export type WorkbenchDeviceResolver = SharedWorkbenchDeviceResolver<DeviceInfo>
 
 const deviceAliasIndexes = new WeakMap<DeviceInfo[], ReadonlyMap<string, number | null>>()
+const registrationIndexes = new WeakMap<DeviceInfo[], ReadonlyMap<string, number>>()
+
+/** Fixed policies identify a registration, never a runtime alias. */
+export function getRegisteredWorkbenchDevice(devices: DeviceInfo[], id: string) {
+  let index = registrationIndexes.get(devices)
+  if (!index) {
+    const positions = new Map<string, number>()
+    devices.forEach((device, position) => {
+      const key = String(device.id)
+      if (!positions.has(key)) positions.set(key, position)
+    })
+    registrationIndexes.set(devices, positions)
+    index = positions
+  }
+  const position = index.get(id)
+  return position === undefined ? undefined : devices[position]
+}
 
 export function getWorkbenchDeviceAliasIndex(devices: DeviceInfo[]) {
   const existing = deviceAliasIndexes.get(devices)
@@ -47,6 +64,8 @@ export function mapWorkbenchDeviceMetadata(
   const next = devices.map(update)
   const index = deviceAliasIndexes.get(devices)
   if (index) deviceAliasIndexes.set(next, index)
+  const registrations = registrationIndexes.get(devices)
+  if (registrations) registrationIndexes.set(next, registrations)
   return next
 }
 

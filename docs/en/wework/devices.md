@@ -111,7 +111,9 @@ Open **Settings → Personal → Cloud connection → Personal default environme
 
 When you start a standalone task from the task sidebar, the default device is preselected if it is online and supports standalone tasks. You can still choose a different device. When connected to the cloud, private bot chats such as DingTalk use the account default if no device was specified. A manual collaboration Agent run also tries the personal default if the Agent lets the user choose a device and neither the run nor the Issue specifies one.
 
-Select an Agent in **Collaboration → New issue**. For an independent issue, choose the device and a compatible local, cloud or configured custom model. The choice applies when starting a new task from the current issue details and leaves personal defaults unchanged. Select again after closing the details or restoring a draft.
+In **Collaboration → New issue**, delegate an independent issue to an Agent or an Agent-led group. Groups use their leader’s device and model settings. You can change any setting the Agent leaves open, including the device and compatible local, cloud or custom models. If the app cannot identify your computer, select **Retry** or choose another available device.
+
+These choices apply to new tasks started from the current issue details and leave personal defaults unchanged. If the group leader changes before you send, check the new leader’s device and model and send again. Select again after closing the details or restoring a draft.
 
 When you select a project workspace in a new conversation, the task runs on that workspace’s device and the model list updates to match. If the Agent requires a specific device, choose a workspace on that device. If an independent issue still has an earlier device selection, choose **Use the new fixed device** to continue.
 

@@ -2,7 +2,8 @@
 
 import { describe, expect, it, vi } from 'vitest'
 import type { DeviceInfo } from '@/types/api'
-import { resolveIssueRunTarget } from './issueRunDraft'
+import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { createIssueRunSession, resolveIssueRunTarget, selectedIssueRun } from './issueRunDraft'
 import { prepareIssueStartStatus, workItemAssociationUpdate } from './workItemTaskInput'
 
 describe('delegated Issue execution targets', () => {
@@ -16,6 +17,41 @@ describe('delegated Issue execution targets', () => {
     executionDeviceId: 'personal',
     modelOptions: { reasoning: 'high' },
   }
+
+  it('rechecks fixed settings at launch and never transfers the draft to another group leader', async () => {
+    const group = { kind: 'group' as const, id: 8, team_id: 21, name: 'Design' }
+    const run = { resource: group, settings: draft }
+    const model = { runtime: 'codex', provider: 'openai', model_id: 'fixed' }
+    const getAgent = vi
+      .fn()
+      .mockResolvedValueOnce({})
+      .mockResolvedValue({
+        executionPolicy: { mode: 'fixed', environment_id: '7' },
+        modelPolicy: { mode: 'fixed', model },
+      })
+    const session = createIssueRunSession({
+      agentResourceApi: { getAgent },
+    } as unknown as WorkbenchServices)
+    const [first, , concurrent] = await Promise.all([
+      session.routing(group.team_id),
+      session.routing(22),
+      session.routing(group.team_id),
+    ])
+    expect(first.environment).toBeUndefined()
+    expect(concurrent).toBe(first)
+    const policy = await session.routing(group.team_id)
+    expect(policy).toEqual({ environment: '7', model })
+    expect(
+      resolveIssueRunTarget(
+        devices,
+        policy.environment,
+        selectedIssueRun(run, group),
+        undefined,
+        ''
+      ).problem
+    ).toBe('stale')
+    expect(selectedIssueRun(run, { ...group, team_id: 22 })).toBeUndefined()
+  })
 
   it('keeps the selected project device and leaves standalone model options behind', () => {
     const project = 'app-alias'

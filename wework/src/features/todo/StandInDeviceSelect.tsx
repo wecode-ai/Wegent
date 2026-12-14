@@ -34,7 +34,7 @@ export function StandInDeviceSelect({
   const selectedDevice = findWorkbenchDevice(devices, value)
   if (readOnly) {
     return (
-      <span className="px-2 text-sm text-text-secondary">
+      <span data-testid={`${testId}-readonly`} className="px-2 text-sm text-text-secondary">
         {selectedDevice?.name ?? (value === currentDeviceId ? t('standIn.current_device') : value)}
       </span>
     )

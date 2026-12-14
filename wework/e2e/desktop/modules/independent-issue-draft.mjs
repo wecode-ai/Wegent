@@ -4,6 +4,61 @@ import { waitForAttribute } from './workspace-flows.mjs'
 
 const testId = id => `[data-testid="${id}"]`
 
+/** Delegate to a group after its leader has changed from selectable to fixed routing. */
+export async function verifyAgentLedIssue(
+  control,
+  agent,
+  project,
+  device,
+  { request, navigate, click, wait }
+) {
+  const catalog = await request(`/api/v1/resources/execution-environments?project_id=${project.id}`)
+  const runner = catalog.find(item => item.id === String(device.id))
+  const model = runner?.models.find(entry => entry.runtime === 'codex')
+  assert.ok(model, 'The connected device must advertise a Codex model for the group leader')
+  await request(`/api/bots/${agent.bots[0].bot_id}`, 'PUT', {
+    execution_policy: { mode: 'fixed', environment_id: runner.id },
+    model_policy: {
+      mode: 'fixed',
+      model: { runtime: model.runtime, provider: model.provider, model_id: model.model_id },
+    },
+  })
+  const workspace = `/api/v1/workspaces/${project.workspace_id}`
+  await request(`${workspace}/agents`, 'POST', { team_id: agent.id }, undefined, 201)
+  const leader = { kind: 'agent', id: String(agent.id) }
+  const group = await request(
+    `${workspace}/collaboration-groups`,
+    'POST',
+    {
+      name: 'Issue group with fixed routing',
+      leader,
+      members: [leader],
+    },
+    undefined,
+    201
+  )
+
+  await navigate(control, 'collaboration-primary-create-issue')
+  await control.command('fill', testId('independent-issue-title'), { value: group.name })
+  await click(control, 'issue-participant-tab-group')
+  await wait(control, testId(`issue-participant-invite-group:${group.id}`))
+  await click(control, `issue-participant-invite-group:${group.id}`)
+  await click(control, `issue-participant-assignee-group:${group.id}`)
+  await wait(control, testId('issue-run-device-readonly'))
+  await wait(control, `${testId('issue-run-model')}[disabled]`)
+  await click(control, 'independent-issue-save')
+  await wait(control, testId('independent-issue-actions'))
+  const issue = (await request('/api/v1/personal-issues?scope=created')).items.find(
+    item => item.title === group.name
+  )
+  assert.deepEqual(issue.metadata.assignee_resource, { kind: 'group', id: Number(group.id) })
+  const processing = await request(
+    `/api/v1/personal-issues/${issue.id}/resources/group/${group.id}`
+  )
+  assert.equal(processing.team_id, agent.id)
+  await click(control, 'independent-issue-close')
+}
+
 export async function verifyIssueCreationColumns(control) {
   const metric = async id => JSON.parse(await control.command('getElementMetrics', testId(id)))[0]
   const people = await metric('independent-issue-search-people')

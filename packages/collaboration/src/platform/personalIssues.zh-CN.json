@@ -212,6 +212,8 @@
     "connectHint": "登录团队的 Wework 服务后即可继续分享。登录时不会上传会话内容。"
   },
   "independentIssues": {
+    "localDeviceLoadFailed": "无法获取本机信息。",
+    "groupLeaderChanged": "小组负责人已变更，请确认设备和模型后重新发送。",
     "routingLoadFailed": "无法加载智能体的设备和模型设置。",
     "selectWorkspace": "请选择项目工作区。",
     "workspaceDeviceMismatch": "请选择智能体固定设备上的工作区。",

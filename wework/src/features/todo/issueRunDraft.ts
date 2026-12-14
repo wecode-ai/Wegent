@@ -1,18 +1,17 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { createRequestCache } from '@wegent/chat-core/request-cache'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
+import { getRegisteredWorkbenchDevice, getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { WorkspaceStandInSettings } from '@wegent/collaboration'
-import type { IssueResourceInvitation } from '@wegent/collaboration/platform'
+import type { IssueResourceParticipant } from '@wegent/collaboration/platform'
 
 export interface IssueRunDraft {
-  resource: IssueResourceInvitation
+  resource: IssueResourceParticipant
   settings: WorkspaceStandInSettings
 }
 
 export interface IssueConversationRun {
-  resource: IssueResourceInvitation
+  resource: IssueResourceParticipant
   session: IssueRunSession
   draft?: WorkspaceStandInSettings
   reset(): void
@@ -33,7 +32,7 @@ export function resolveIssueRunTarget(
   projectDevice: string | null | undefined,
   fallback: string
 ) {
-  const fixed = environment ? devices.find(device => String(device.id) === environment) : undefined
+  const fixed = environment ? getRegisteredWorkbenchDevice(devices, environment) : undefined
   if (environment && (!fixed || fixed.status === 'offline')) {
     return { problem: 'unavailable', fixed } as const
   }
@@ -50,38 +49,40 @@ export function resolveIssueRunTarget(
 
 export function selectedIssueRun(
   draft: IssueRunDraft | undefined,
-  resource?: IssueResourceInvitation | null
+  resource: IssueResourceParticipant
 ) {
-  return draft && draft.resource.kind === resource?.kind && draft.resource.id === resource.id
+  return draft &&
+    draft.resource.kind === resource.kind &&
+    draft.resource.id === resource.id &&
+    draft.resource.team_id === resource.team_id
     ? draft.settings
     : undefined
 }
 
-/** Share only the current assignee's policy between the picker and the new conversation. */
+/** Coalesce in-flight reads, but always recheck the Agent when starting a conversation. */
 export function createIssueRunSession(services: WorkbenchServices) {
-  let currentTeam: number | undefined
-  const policy = createRequestCache()
   const api = services.agentResourceApi
+  async function readRouting(team: number) {
+    if (!api) throw new Error('Agent configuration unavailable')
+    const { executionPolicy, modelPolicy } = await api.getAgent(team)
+    return {
+      environment: executionPolicy?.mode === 'fixed' ? executionPolicy.environment_id : undefined,
+      model: modelPolicy?.mode === 'fixed' ? modelPolicy.model : undefined,
+    }
+  }
+  const pending = new Map<number, ReturnType<typeof readRouting>>()
   return {
     local: createAsyncResource(
       'issue-local-device',
       async () => (await services.getLocalRuntimeSidebarIdentity?.())?.deviceId ?? ''
     ),
-    routing(team: number, fixedRouting?: boolean) {
-      if (team !== currentTeam || fixedRouting !== undefined) policy.invalidate()
-      currentTeam = team
-      return policy.get('routing', async () => {
-        if (fixedRouting === false) return { environment: undefined, model: undefined }
-        if (!api) throw new Error('Agent configuration unavailable')
-        const { executionPolicy, modelPolicy } = await api.getAgent(team)
-        return {
-          environment:
-            executionPolicy?.mode === 'fixed' ? executionPolicy.environment_id : undefined,
-          model: modelPolicy?.mode === 'fixed' ? modelPolicy.model : undefined,
-        }
-      })
+    routing(team: number) {
+      const current = pending.get(team)
+      if (current) return current
+      const request = readRouting(team).finally(() => pending.delete(team))
+      pending.set(team, request)
+      return request
     },
-    invalidate: policy.invalidate,
   }
 }
 

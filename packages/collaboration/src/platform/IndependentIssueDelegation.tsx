@@ -334,17 +334,19 @@ export function IndependentIssueDelegation({
   const ready = canSave && !checking && !invalid && !resolving
   const pending = statusById.get('pending')
   const showLater = pending && (projectStatus || statuses?.[0]?.id) !== pending.id
-  const runtime = useMemo(
-    () =>
-      resource &&
-      assignee &&
-      !invalid &&
-      !checking &&
-      (projectId || resource.kind === 'agent' || assignee.group?.leader?.kind === 'agent')
-        ? renderExecutionSettings?.(projectId, busy, resource, assignee.fixedRouting)
-        : null,
-    [resource, assignee, invalid, checking, renderExecutionSettings, projectId, busy]
-  )
+  const runtime = useMemo(() => {
+    if (!resource || !assignee || invalid || checking) return null
+    const leader = assignee.group?.leader
+    const teamId =
+      resource.kind === 'agent' ? resource.id : leader?.kind === 'agent' ? Number(leader.id) : null
+    if (!projectId && !teamId) return null
+    return renderExecutionSettings?.(
+      projectId,
+      busy,
+      { ...resource, name: assignee.name, team_id: teamId },
+      assignee.fixedRouting
+    )
+  }, [resource, assignee, invalid, checking, renderExecutionSettings, projectId, busy])
   return (
     <DialogForm
       className={`flex min-h-0 min-w-0 flex-col overflow-hidden px-4 md:px-6 ${personal ? 'h-[min(532px,calc(100dvh-2rem-2px))]' : ''}`}
