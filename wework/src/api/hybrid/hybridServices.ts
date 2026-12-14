@@ -1412,7 +1412,7 @@ export function createHybridWorkbenchServices(
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
         if (response.accepted) cloudArchives.invalidate()
-        return response
+        return { ...response, source: 'cloud' as const }
       })
     },
     archiveProjectConversations(data) {

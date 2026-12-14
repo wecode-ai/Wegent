@@ -242,7 +242,7 @@ function ArchivedConversationsSettingsContent({
   const { t } = useTranslation('common')
   const [resource] = useState(() => createArchivedConversationsResource(api))
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
-  const { items, cloudStatus } = snapshot
+  const { baseItems = snapshot.items, receipts, cloudStatus } = snapshot
   const loading = snapshot.loading || cloudStatus === 'loading'
   const cloudError = cloudStatus === 'failed' ? t('workbench.archived_cloud_refresh_failed') : null
   const [actionError, setError] = useState<string | null>(null)
@@ -286,9 +286,9 @@ function ArchivedConversationsSettingsContent({
     () => archiveGroups(source, search, projectKey, sort, fallback),
     [source, search, projectKey, sort, fallback]
   )
-  const { projectGroups, cloudProjects } = getProjects(items, snapshot.baseItems)
-  const groupedItems = getGroups(items, snapshot.baseItems)
-  const hasArchivedItems = items.length > 0
+  const { byKey, projectGroups, cloudProjects } = getProjects(baseItems, receipts)
+  const { groups: groupedItems } = getGroups(baseItems, receipts)
+  const hasArchivedItems = baseItems.length > 0 || !!receipts?.size
   const bulkDeleteRunning = bulkDeleteProgress?.running === true
 
   const handleUnarchive = async (item: ArchivedConversationItem) => {
@@ -685,6 +685,7 @@ function ArchivedConversationsSettingsContent({
           sort={sort}
           projectKey={projectKey}
           projects={projectGroups}
+          selectedProject={byKey.get(projectKey)}
           onSearchChange={setSearch}
           onSourceChange={setSource}
           onSortChange={setSort}
@@ -692,8 +693,8 @@ function ArchivedConversationsSettingsContent({
         />
       )}
 
-      {error && (groupedItems.length > 0 || loading) && errorIndicator}
-      {loading && groupedItems.length > 0 && loadingIndicator}
+      {error && (groupedItems.size > 0 || loading) && errorIndicator}
+      {loading && groupedItems.size > 0 && loadingIndicator}
       {(loadError || cloudError) && (
         <ControlButton
           variant="unstyled"
@@ -709,11 +710,11 @@ function ArchivedConversationsSettingsContent({
         </ControlButton>
       )}
       <div className="mt-3">
-        {loading && groupedItems.length === 0 ? (
+        {loading && groupedItems.size === 0 ? (
           loadingIndicator
-        ) : error && groupedItems.length === 0 ? (
+        ) : error && groupedItems.size === 0 ? (
           errorIndicator
-        ) : groupedItems.length === 0 ? (
+        ) : groupedItems.size === 0 ? (
           <div
             data-testid="archived-empty"
             className="rounded-xl border border-border bg-surface/40 px-5 py-6 text-sm text-text-primary"

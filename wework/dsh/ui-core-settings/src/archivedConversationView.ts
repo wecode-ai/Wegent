@@ -1,3 +1,4 @@
+import { BTreeEx } from 'sorted-btree/extended/index.js'
 import type { ArchivedConversationItem } from '@/types/api'
 import type {
   ArchivedProjectGroup,
@@ -40,67 +41,56 @@ function archivedTimestamp(value?: string | number | null) {
   return Number.isNaN(timestamp) ? 0 : timestamp
 }
 
-function mergeSorted<T>(
-  existing: T[],
-  incoming: T[],
-  compare: (left: T, right: T) => number,
-  sorted = false
+// Receipts append between authoritative reads. A render can observe several at once.
+function incremental<T>(
+  initial: T,
+  append: (previous: T, batch: Iterable<ArchivedConversationItem>, offset: number) => T
 ) {
-  if (!incoming.length) return existing
-  if (!sorted && incoming.length > 1) incoming.sort(compare)
-  if (!existing.length) return incoming
-  if (compare(incoming[incoming.length - 1], existing[0]) < 0) return incoming.concat(existing)
-  if (compare(existing[existing.length - 1], incoming[0]) <= 0) return existing.concat(incoming)
-  const merged: T[] = []
-  let index = 0
-  for (const item of incoming) {
-    while (index < existing.length && compare(existing[index], item) <= 0) {
-      merged.push(existing[index++])
-    }
-    merged.push(item)
-  }
-  return merged.concat(existing.slice(index))
-}
-
-// A new list read replaces the base. Between reads the resource only appends
-// confirmed rows. React may consume several receipts in a single render.
-function incremental<T>(initial: T, append: (previous: T, batch: ArchivedConversationItem[]) => T) {
   let base: ArchivedConversationItem[] | undefined
   let length = 0
   let result = initial
-  return (items: ArchivedConversationItem[], baseItems?: ArchivedConversationItem[]) => {
-    if (base !== baseItems || items.length < length) {
-      result = initial
+  return (
+    items: ArchivedConversationItem[],
+    receipts?: BTreeEx<number, ArchivedConversationItem>
+  ) => {
+    if (base !== items || (receipts?.size ?? 0) < length) {
+      result = append(initial, items, 0)
       length = 0
-      base = baseItems
+      base = items
     }
-    if (length < items.length) {
-      result = append(result, length ? items.slice(length) : items)
-      length = items.length
+    if (receipts && length < receipts.size) {
+      result = append(result, receipts.values(length), items.length + length)
+      length = receipts.size
     }
     return result
   }
 }
 
-type ProjectOption = { key: string; name: string }
+export type ProjectOption = { key: string; name: string; order: number }
+export type ArchiveOrder = { item: ArchivedConversationItem; order: number }
 
 export function archiveProjects(fallback: string) {
-  const empty = { projectGroups: [] as ProjectOption[], cloudProjects: new Set<string>() }
-  return incremental(empty, ({ projectGroups, cloudProjects }, batch) => {
-    const existing = new Set(projectGroups.map(group => group.key))
-    const incoming: ProjectOption[] = []
-    const cloud = new Set(cloudProjects)
+  const empty = {
+    byKey: new BTreeEx<string, ProjectOption>(),
+    projectGroups: new BTreeEx<ProjectOption, ProjectOption>(
+      undefined,
+      (a, b) => a.name.localeCompare(b.name) || a.order - b.order
+    ),
+    cloudProjects: new BTreeEx<string, boolean>(),
+  }
+  return incremental(empty, (previous, batch, offset) => {
+    const byKey = previous.byKey.clone()
+    const projectGroups = previous.projectGroups.clone()
+    const cloudProjects = previous.cloudProjects.clone()
     for (const item of batch) {
       const key = itemProjectKey(item)
-      if (item.source === 'cloud') cloud.add(key)
-      if (existing.has(key)) continue
-      existing.add(key)
-      incoming.push({ key, name: projectDisplayName(item, fallback) })
+      if (item.source === 'cloud') cloudProjects.set(key, true)
+      if (byKey.has(key)) continue
+      const project = { key, name: projectDisplayName(item, fallback), order: offset++ }
+      byKey.set(key, project)
+      projectGroups.set(project, project)
     }
-    return {
-      projectGroups: mergeSorted(projectGroups, incoming, (a, b) => a.name.localeCompare(b.name)),
-      cloudProjects: cloud,
-    }
+    return { byKey, projectGroups, cloudProjects }
   })
 }
 
@@ -121,31 +111,48 @@ export function archiveGroups(
     )
   }
 
-  return incremental<ArchivedProjectGroup[]>([], (groups, batch) => {
-    const changed = new Map<string, ArchivedProjectGroup>()
+  const compareRows = (a: ArchiveOrder, b: ArchiveOrder) =>
+    compare(a.item, b.item) || a.order - b.order
+  const empty = {
+    byKey: new BTreeEx<string, ArchivedProjectGroup>(),
+    groups: new BTreeEx<ArchiveOrder, ArchivedProjectGroup>(undefined, compareRows),
+  }
+  return incremental(empty, (previous, batch, offset) => {
+    const byKey = previous.byKey.clone()
+    const groups = previous.groups.clone()
+    const incoming = new Map<string, ArchiveOrder[]>()
     for (const item of batch) {
       if (source !== 'all' && item.source !== source) continue
       const key = itemProjectKey(item)
       if (projectKey !== 'all' && key !== projectKey) continue
       if (!matchesSearch(item, search)) continue
-      const group = changed.get(key)
-      if (group) group.items.push(item)
-      else changed.set(key, { key, name: projectDisplayName(item, fallback), items: [item] })
+      const row = { item, order: offset++ }
+      const bucket = incoming.get(key)
+      if (bucket) bucket.push(row)
+      else incoming.set(key, [row])
     }
-    if (!changed.size) return groups
-    for (const group of changed.values()) group.items.sort(compare)
-    const unchanged: ArchivedProjectGroup[] = []
-    for (const group of groups) {
-      const delta = changed.get(group.key)
-      if (!delta) unchanged.push(group)
-      else
-        changed.set(group.key, {
-          ...group,
-          items: mergeSorted(group.items, delta.items, compare, true),
-        })
+    for (const [key, rows] of incoming) {
+      const prior = byKey.get(key)
+      const name = prior?.name ?? projectDisplayName(rows[0].item, fallback)
+      let items
+      if (prior) {
+        groups.delete(prior.first)
+        items = prior.items.clone()
+        for (const row of rows) items.set(row, row.item)
+      } else {
+        rows.sort(compareRows)
+        items = BTreeEx.bulkLoad(
+          rows,
+          rows.map(row => row.item),
+          32,
+          compareRows
+        )
+      }
+      const first = items.minKey()!
+      const group = { key, name, first, items }
+      byKey.set(key, group)
+      groups.set(first, group)
     }
-    return mergeSorted(unchanged, Array.from(changed.values()), (a, b) =>
-      compare(a.items[0], b.items[0])
-    )
+    return { byKey, groups }
   })
 }

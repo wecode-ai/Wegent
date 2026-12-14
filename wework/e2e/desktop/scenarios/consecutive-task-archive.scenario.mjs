@@ -30,12 +30,17 @@ async function verifyMountedArchiveRefresh(control, gates, existing, pending) {
   await control.command('waitFor', testId('archived-loading'), { visible: false })
   assert.equal(await visibleCount(incoming), 0, 'The held archive appeared before completion')
 
-  // Any unexpected full read stays blocked. The receipt must suffice to render the new row.
+  // Observe requests through stable rendering, independent of list response latency.
   const refresh = 'mounted-archive-refresh'
-  await gates.arm({ id: refresh, kind: 'response', name: 'runtime.archived_conversations.list' })
+  await gates.arm({
+    id: refresh,
+    kind: 'request',
+    hold: false,
+    name: 'runtime.archived_conversations.list',
+  })
   await gates.release(pending.taskId)
   assert.equal(await visibleCount(current), 1, 'Archiving hid the previous row')
-  await control.command('waitFor', incoming, { visible: true, timeoutMs: 10000 })
+  await control.command('waitFor', incoming, { visible: true, stableMs: 300, timeoutMs: 10000 })
   assert.equal(await visibleCount(current), 1, 'Archiving replaced the previous row')
   assert.ok(!(await gates.read(refresh)), 'Archiving reloaded the full archive list')
   await control.command('navigate', 'body', { value: '/' })

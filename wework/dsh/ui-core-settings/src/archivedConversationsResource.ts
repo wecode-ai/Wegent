@@ -1,3 +1,4 @@
+import { BTreeEx } from 'sorted-btree/extended/index.js'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { ArchiveReadResult } from '@/api/runtimeWork'
 import { createRuntimeWorkRefreshQueue } from '@/features/workbench/workbenchDataRefreshHelpers'
@@ -14,6 +15,7 @@ import {
 
 interface ArchivedSnapshot {
   items: ArchivedConversationItem[]
+  receipts?: BTreeEx<number, ArchivedConversationItem>
   baseItems?: ArchivedConversationItem[]
   loading: boolean
   failure: { cause: unknown } | null
@@ -46,7 +48,7 @@ export function createArchivedConversationsResource(
     }
     const items = next.items.filter(visible)
     for (const { item } of additions.values()) if (visible(item)) items.push(item)
-    state = { ...next, items, baseItems: items }
+    state = { ...next, items, baseItems: items, receipts: undefined }
     listeners.forEach(listener => listener())
   }
   const appendArchives = (items: ArchivedConversationItem[]) => {
@@ -60,7 +62,22 @@ export function createArchivedConversationsResource(
     })
     if (!added.length) return
     version += 1
-    state = { ...state, items: state.items.concat(added) }
+    const { loading, failure, cloudStatus } = state
+    const baseItems = state.baseItems ?? state.items
+    const receipts = state.receipts?.clone() ?? new BTreeEx<number, ArchivedConversationItem>()
+    for (const item of added) receipts.set(receipts.size, item)
+    // Only full refreshes and explicit bulk operations need a flat list.
+    let flat: ArchivedConversationItem[] | undefined
+    state = {
+      loading,
+      failure,
+      cloudStatus,
+      baseItems,
+      receipts,
+      get items() {
+        return (flat ??= baseItems.concat(Array.from(receipts.values())))
+      },
+    }
     listeners.forEach(listener => listener())
   }
   let forceCloudRefresh = true

@@ -1,3 +1,5 @@
+import type { BTreeEx } from 'sorted-btree/extended/index.js'
+import type { ArchiveOrder, ProjectOption } from './archivedConversationView'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -26,12 +28,8 @@ export type ArchivedSortFilter = NonNullable<ArchivedConversationsListRequest['s
 export interface ArchivedProjectGroup {
   key: string
   name: string
-  items: ArchivedConversationItem[]
-}
-
-interface ArchivedProjectOption {
-  key: string
-  name: string
+  first: ArchiveOrder
+  items: BTreeEx<ArchiveOrder, ArchivedConversationItem>
 }
 
 interface ArchivedConversationsFiltersProps {
@@ -39,7 +37,8 @@ interface ArchivedConversationsFiltersProps {
   source: ArchivedSourceFilter
   sort: ArchivedSortFilter
   projectKey: string
-  projects: ArchivedProjectOption[]
+  projects: BTreeEx<ProjectOption, ProjectOption>
+  selectedProject?: ProjectOption
   onSearchChange: (value: string) => void
   onSourceChange: (value: ArchivedSourceFilter) => void
   onSortChange: (value: ArchivedSortFilter) => void
@@ -48,7 +47,7 @@ interface ArchivedConversationsFiltersProps {
 
 interface ArchivedConversationGroupsProps {
   canDeleteProject: (key: string) => boolean
-  groups: ArchivedProjectGroup[]
+  groups: BTreeEx<ArchiveOrder, ArchivedProjectGroup>
   showHeaders: boolean
   busyKey: string | null
   onDelete: (item: ArchivedConversationItem) => void
@@ -150,6 +149,7 @@ export function ArchivedConversationsFilters({
   sort,
   projectKey,
   projects,
+  selectedProject,
   onSearchChange,
   onSourceChange,
   onSortChange,
@@ -167,7 +167,6 @@ export function ArchivedConversationsFilters({
     { value: 'alphabetical', label: t('workbench.archived_sort_alpha', '按字母顺序') },
   ]
   const selectedSource = sourceOptions.find(option => option.value === source) ?? sourceOptions[0]
-  const selectedProject = projects.find(project => project.key === projectKey)
 
   return (
     <div
@@ -265,8 +264,8 @@ export function ArchivedConversationsFilters({
             >
               {t('workbench.archived_project_all', '所有项目')}
             </MenuOption>
-            {projects.length > 0 && <MenuSeparator />}
-            {projects.map(project => (
+            {projects.size > 0 && <MenuSeparator />}
+            {Array.from(projects.values(), project => (
               <MenuOption
                 key={project.key}
                 value={project.key}
@@ -297,7 +296,7 @@ export function ArchivedConversationGroups({
 
   return (
     <div className="space-y-7">
-      {groups.map(group => (
+      {Array.from(groups.values(), group => (
         <section key={group.key} data-testid={`archived-group-${sanitizeTestId(group.key)}`}>
           {showHeaders && (
             <div className="mb-2 flex h-8 items-center justify-between gap-3 px-0.5 text-sm">
@@ -308,7 +307,7 @@ export function ArchivedConversationGroups({
               <div className="flex shrink-0 items-center gap-1 text-text-muted">
                 <span data-testid={`archived-group-count-${sanitizeTestId(group.key)}`}>
                   {t('workbench.archived_group_count', '{{count}} 个任务', {
-                    count: group.items.length,
+                    count: group.items.size,
                   })}
                 </span>
                 <ActionMenu
@@ -333,7 +332,7 @@ export function ArchivedConversationGroups({
           )}
 
           <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-surface/45">
-            {group.items.map(item => {
+            {Array.from(group.items.values(), item => {
               const suffix = itemTestId(item)
               const rowBusy = busyKey === `delete:${item.id}` || busyKey === `unarchive:${item.id}`
               const deleteLabel = t('workbench.archived_delete_tooltip', '删除已归档任务')
