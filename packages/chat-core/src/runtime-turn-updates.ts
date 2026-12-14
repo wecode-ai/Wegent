@@ -521,9 +521,10 @@ export function upsertReasoningChunk(
 ): RuntimeConversationItem[] {
   if (!subtaskId || !reasoningChunk) return items;
   const itemId = `runtime-reasoning:${subtaskId}`;
-  const index = items.findIndex(
-    (item) => item.type === "block" && item.id === itemId,
-  );
+  const tail = items.at(-1);
+  const index = tail?.type === "block" && tail.id === itemId
+    ? items.length - 1
+    : items.findIndex((item) => item.type === "block" && item.id === itemId);
   if (index < 0) {
     const reasoningBlock: ProcessingBlock = {
       id: itemId,
