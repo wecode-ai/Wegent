@@ -107,7 +107,7 @@ describe("native positions mixed with streamed turns", () => {
       id,
       position,
       status: 'done',
-      items: [{ type: 'assistant_text', id: itemId, position, content: itemId }],
+      items: [{ type: 'assistant_text', id: itemId, position, content: itemId, createdAt: '' }],
     })
     const current = [reply('middle', 22), reply('latest', 30)]
     indexRuntimeHistorySnapshot(current)
@@ -128,7 +128,7 @@ describe("native positions mixed with streamed turns", () => {
       id: String(position),
       position,
       status: 'streaming',
-      items: [{ type: 'assistant_text', id: 'a' + position, content: String(position) }],
+      items: [{ type: 'assistant_text', id: 'a' + position, content: String(position), createdAt: '' }],
     })
     const initial = hydrateRuntimeConversationTurns([], [reply(5), reply(6), reply(7)], [])
     const live = reduceRuntimeConversationTurns(initial, {
@@ -153,7 +153,7 @@ describe("native positions mixed with streamed turns", () => {
     }
     const alias = {
       ...reply(1),
-      items: [{ type: 'assistant_text' as const, id: 'new', content: 'live' }],
+      items: [{ type: 'assistant_text' as const, id: 'new', content: 'live', createdAt: '' }],
     }
     const merge = (turns: RuntimeConversationTurn[]) =>
       hydrateRuntimeConversationTurns(turns, [alias], []).map(turn => turn.id)
@@ -161,10 +161,62 @@ describe("native positions mixed with streamed turns", () => {
     expect(merge(initial)).toEqual(['1', '5', '6', '7'])
   })
 
+  it('reuses tool identities on output changes and reindexes reclassified interactions', () => {
+    const tool = (toolName: string, toolOutput: string) => ({
+      type: 'tool' as const,
+      id: 'tool',
+      subtaskId: 'live',
+      toolName,
+      toolOutput,
+      status: 'streaming' as const,
+      createdAt: 1,
+    })
+    const current = hydrateRuntimeConversationTurns([], [
+      { ...older, position: 5 },
+      {
+        id: 'live',
+        position: 6,
+        status: 'streaming',
+        items: [
+          { type: 'block', id: 'tool', position: 1, block: tool('shell', 'old') },
+          { type: 'assistant_text', id: 'other', position: 2, content: 'other', createdAt: '' },
+        ],
+      },
+    ], [])
+    let reads = 0
+    Object.defineProperty(current[1].items[1], 'id', {
+      get() {
+        reads++
+        return 'other'
+      },
+    })
+    const update = (turns: RuntimeConversationTurn[], toolName: string) =>
+      reduceRuntimeConversationTurns(turns, {
+        type: 'assistant_chunk',
+        subtaskId: 'live',
+        content: '',
+        blocks: [tool(toolName, 'updated')],
+      })
+    const changed = update(current, 'shell')
+    expect(reads).toBe(0)
+    expect(changed[1].items[0]).toMatchObject({ block: { toolOutput: 'updated' } })
+    const page: RuntimeConversationTurn = {
+      ...latest,
+      position: 2,
+      items: [{ type: 'assistant_text', id: 'tool', content: 'prior', createdAt: '' }],
+    }
+    const ids = (turns: RuntimeConversationTurn[]) =>
+      hydrateRuntimeConversationTurns(turns, [page], []).map(turn => turn.id)
+    const scoped = update(changed, 'request_user_input')
+    expect(ids(scoped)).toEqual(['latest', 'older', 'live'])
+    expect(ids(update(scoped, 'shell'))).toEqual(['latest', 'older'])
+    expect(ids(changed)).toEqual(['latest', 'older'])
+  })
+
   const streamed = (id: string): RuntimeConversationTurn => ({
     id,
     status: "streaming",
-    items: [{ id: `${id}-text`, type: "assistant_text", content: id }],
+    items: [{ id: `${id}-text`, type: 'assistant_text', content: id, createdAt: '' }],
   });
 
   it("keeps turns distinct when the same child agent is resumed across history pages", () => {
@@ -173,6 +225,7 @@ describe("native positions mixed with streamed turns", () => {
       type: "block" as const,
       block: {
         id: "subagent-reused-child",
+        subtaskId: 'parent',
         type: "subagent" as const,
         status: "done" as const,
         createdAt: 1,
@@ -195,6 +248,8 @@ describe("native positions mixed with streamed turns", () => {
             id: "follow-up",
             role: "user" as const,
             content: "New request",
+            status: 'done' as const,
+            createdAt: '',
           },
         },
         activity,

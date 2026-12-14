@@ -8,7 +8,11 @@ import {
 } from "./runtime-turn-merge";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
 import { copyHistory, lastHistoryIndex as findLastIndex } from './runtime-history-pages'
-import { retainHistoryForReplacement, retainTurnAliases } from './runtime-history-index'
+import {
+  preservesBlockAlias,
+  retainHistoryForReplacement,
+  retainTurnAliases,
+} from './runtime-history-index'
 
 import type { TurnFileChangesSummary } from "./runtime";
 import {
@@ -563,26 +567,32 @@ export function upsertReasoningChunk(
   }));
 }
 
+interface BlockUpdate {
+  items: RuntimeConversationItem[]
+  aliasesChanged: boolean
+}
+
 export function upsertBlocks(
   items: RuntimeConversationItem[],
-  blocks: ProcessingBlock[] | undefined,
-): RuntimeConversationItem[] {
-  if (!blocks?.length) return items;
-  let next = items;
+  blocks: ProcessingBlock[]
+): BlockUpdate {
+  let aliasesChanged = false
   for (const block of blocks) {
-    const exactIndex = next.findIndex((item) => item.id === block.id);
-    next = upsertBlock(next, block, exactIndex);
+    const exactIndex = items.findIndex(item => item.id === block.id)
+    const update = upsertBlock(items, block, exactIndex)
+    aliasesChanged ||= update.aliasesChanged
+    items = update.items
   }
-  return next;
+  return { items, aliasesChanged }
 }
 
 function upsertBlock(
   items: RuntimeConversationItem[],
   block: ProcessingBlock,
-  exactIndex: number,
-): RuntimeConversationItem[] {
-  if (items[exactIndex]?.type === "assistant_text" && block.type === "text")
-    return items;
+  exactIndex: number
+): BlockUpdate {
+  if (items[exactIndex]?.type === 'assistant_text' && block.type === 'text')
+    return { items, aliasesChanged: false }
   const index =
     exactIndex < 0 && isContextCompactionBlock(block)
       ? items.findIndex(
@@ -602,9 +612,23 @@ function upsertBlock(
     },
     false,
   );
-  return index < 0
-    ? insertRuntimeBlockBeforeLaterGuidance(items, canonicalItem)
-    : replaceAt(items, index, canonicalItem);
+  if (index < 0)
+    return {
+      items: insertRuntimeBlockBeforeLaterGuidance(items, canonicalItem),
+      aliasesChanged: true,
+    }
+  return replaceBlock(items, index, canonicalItem)
+}
+
+function replaceBlock(
+  items: RuntimeConversationItem[],
+  index: number,
+  item: Extract<RuntimeConversationItem, { type: 'block' }>
+): BlockUpdate {
+  return {
+    items: replaceAt(items, index, item),
+    aliasesChanged: !preservesBlockAlias(items[index], item),
+  }
 }
 
 export function insertRuntimeBlockBeforeLaterGuidance(
@@ -633,14 +657,14 @@ export function isContextCompactionBlock(block: ProcessingBlock): boolean {
 export function replaceAssistantTextWithBlock(
   items: RuntimeConversationItem[],
   assistantTextItemId: string | undefined,
-  block: ProcessingBlock,
-): RuntimeConversationItem[] {
-  if (!assistantTextItemId) return upsertBlocks(items, [block]);
+  block: ProcessingBlock
+): BlockUpdate {
+  if (!assistantTextItemId) return upsertBlocks(items, [block])
   const index = items.findIndex(
     (item) => item.type === "assistant_text" && item.id === assistantTextItemId,
   );
-  if (index < 0) return upsertBlocks(items, [block]);
-  return replaceAt(items, index, {
+  if (index < 0) return upsertBlocks(items, [block])
+  return replaceBlock(items, index, {
     id: block.id,
     position: items[index].position,
     type: "block",
@@ -653,7 +677,7 @@ export function upsertRuntimeBlock(
   assistantTextItemId: string | undefined,
   block: ProcessingBlock,
   turnStatus: RuntimeConversationTurn["status"],
-): RuntimeConversationItem[] {
+): BlockUpdate {
   if (assistantTextItemId) {
     return replaceAssistantTextWithBlock(items, assistantTextItemId, block);
   }
@@ -664,14 +688,14 @@ export function upsertRuntimeBlock(
       items[existingIndex]?.type === "assistant_text" &&
       turnStatus === "done"
     ) {
-      return items;
+      return { items, aliasesChanged: false }
     }
     return upsertBlock(items, block, existingIndex);
   }
   if (turnStatus !== "done") {
     return block.type === "subagent"
-      ? insertDelayedSubagentBlock(items, block)
-      : upsertBlock(items, block, existingIndex);
+      ? { items: insertDelayedSubagentBlock(items, block), aliasesChanged: true }
+      : upsertBlock(items, block, existingIndex)
   }
 
   const terminalTextIndex = findLastIndex(
@@ -685,7 +709,7 @@ export function upsertRuntimeBlock(
     type: "block",
     block: limitWorkbenchProcessingBlock(block),
   });
-  return nextItems;
+  return { items: nextItems, aliasesChanged: true }
 }
 
 export function insertDelayedSubagentBlock(

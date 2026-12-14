@@ -1,6 +1,9 @@
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
-import type { RuntimeConversationTurn as Turn } from './runtime-conversation'
+import type {
+  RuntimeConversationItem as Item,
+  RuntimeConversationTurn as Turn,
+} from './runtime-conversation'
 
 interface Aliases {
   users: string[]
@@ -8,6 +11,24 @@ interface Aliases {
 }
 
 const identities = new WeakMap<Turn, Aliases>()
+
+// Interaction IDs are turn-scoped and child agents can resume across turns.
+function hasAssistantAlias(item: Item) {
+  return (
+    item.type === 'assistant_text' ||
+    (item.type === 'block' &&
+      item.block.type !== 'subagent' &&
+      !(item.block.type === 'tool' && item.block.toolName === 'request_user_input'))
+  )
+}
+
+export function preservesBlockAlias(before: Item, after: Extract<Item, { type: 'block' }>) {
+  return (
+    before.type !== 'user_message' &&
+    before.id === after.id &&
+    hasAssistantAlias(before) === hasAssistantAlias(after)
+  )
+}
 
 function aliases(turn: Turn): Aliases {
   const cached = identities.get(turn)
@@ -19,12 +40,7 @@ function aliases(turn: Turn): Aliases {
     if (item.type === 'user_message') {
       users.add(item.id)
       users.add(item.message.id)
-    } else if (
-      // Interaction IDs are turn-scoped and child agents can resume across turns.
-      item.type !== 'block' ||
-      (item.block.type !== 'subagent' &&
-        !(item.block.type === 'tool' && item.block.toolName === 'request_user_input'))
-    ) {
+    } else if (hasAssistantAlias(item)) {
       assistants.push(item.id)
     }
   }

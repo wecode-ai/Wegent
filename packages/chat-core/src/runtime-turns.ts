@@ -283,7 +283,7 @@ function preserveLiveClassifications(
       items =
         live.id !== previousId && items.some((item) => item.id === live.id)
           ? items.filter((item) => item.id !== previousId)
-          : replaceAssistantTextWithBlock(items, previousId, live.block);
+          : replaceAssistantTextWithBlock(items, previousId, live.block).items
     }
     return items === turn.items ? turn : { ...turn, items };
   });
@@ -439,6 +439,18 @@ export function uniqueSnapshotIndexByAssistantItemId(
   return indexes;
 }
 
+function retainUnchangedAliases(
+  turn: RuntimeConversationTurn,
+  next: RuntimeConversationTurn,
+  items: RuntimeConversationItem[],
+  aliasesChanged: boolean
+) {
+  // Text and reasoning can append items, and the visibility limit can remove them.
+  if (!aliasesChanged && items.length === turn.items.length && next.items === items)
+    retainTurnAliases(turn, next)
+  return next
+}
+
 function applyRuntimeBlockSnapshot(
   turn: RuntimeConversationTurn,
   block: ProcessingBlock,
@@ -447,13 +459,13 @@ function applyRuntimeBlockSnapshot(
   const currentItems = isRuntimeReconnectingBlock(block)
     ? turn.items
     : settleRuntimeReconnectingBlocks(turn.items);
-  const items = upsertRuntimeBlock(
+  const { items, aliasesChanged } = upsertRuntimeBlock(
     currentItems,
     replaceAssistantTextItemId,
     block,
     turn.status,
   );
-  return {
+  const next = {
     ...turn,
     ...boundVisibleRuntimeProcessingBlocks(turn, items),
     ...(!block.parentToolUseId &&
@@ -472,7 +484,8 @@ function applyRuntimeBlockSnapshot(
         : block.type === "text" || block.type === "plan"
           ? undefined
           : turn.streamingThinkingContent,
-  };
+  }
+  return retainUnchangedAliases(turn, next, items, aliasesChanged)
 }
 
 export function reduceRuntimeConversationTurns(
@@ -493,12 +506,13 @@ export function reduceRuntimeConversationTurns(
         const settledItems = hasAssistantChunkProgress(action)
           ? settleRuntimeReconnectingBlocks(turn.items)
           : turn.items;
-        let items = upsertReasoningChunk(
+        const reasoning = upsertReasoningChunk(
           settledItems,
           action.subtaskId,
           action.reasoningChunk,
         );
-        items = upsertBlocks(items, action.blocks);
+        const blocks = action.blocks?.length ? upsertBlocks(reasoning, action.blocks) : undefined
+        let items = blocks?.items ?? reasoning
         const previousTail = turn.items.at(-1);
         const replacesTailText =
           items === turn.items &&
@@ -540,8 +554,6 @@ export function reduceRuntimeConversationTurns(
             items,
           ),
         };
-        if (!action.blocks?.length && items.length === turn.items.length && next.items === items)
-          retainTurnAliases(turn, next)
         if (
           (replacesTailText || replacesTailReasoning) &&
           next.items.at(-1) !== previousTail &&
@@ -553,7 +565,7 @@ export function reduceRuntimeConversationTurns(
         ) {
           retainProjectionForTailItem(turn, next);
         }
-        return next;
+        return retainUnchangedAliases(turn, next, items, blocks?.aliasesChanged ?? false)
       });
     case "assistant_items_discarded": {
       const discarded = new Set(action.itemIds);
@@ -569,18 +581,15 @@ export function reduceRuntimeConversationTurns(
     }
     case "assistant_done":
       return updateTurn(turns, action.subtaskId, (turn) => {
+        const settled = settleRuntimeReconnectingBlocks(turn.items)
+        const blocks = action.blocks?.length ? upsertBlocks(settled, action.blocks) : undefined
         const items = applyCompletedAssistantContent(
-          settleProcessingBlocks(
-            upsertBlocks(
-              settleRuntimeReconnectingBlocks(turn.items),
-              action.blocks,
-            ),
-          ),
+          settleProcessingBlocks(blocks?.items ?? settled),
           turn.id,
           action.itemId,
           action.content,
         );
-        return {
+        const next: RuntimeConversationTurn = {
           ...turn,
           ...boundVisibleRuntimeProcessingBlocks(turn, items),
           status: "done",
@@ -590,7 +599,8 @@ export function reduceRuntimeConversationTurns(
           error: undefined,
           errorType: undefined,
           errorInfo: undefined,
-        };
+        }
+        return retainUnchangedAliases(turn, next, items, blocks?.aliasesChanged ?? false)
       });
     case "assistant_cancelled":
       return updateTurn(turns, action.subtaskId, (turn) => {
@@ -694,7 +704,7 @@ export function reduceRuntimeConversationTurns(
                 ? undefined
                 : turn.streamingThinkingContent,
         };
-        if (!snapshot) retainTurnAliases(turn, next)
+        retainTurnAliases(turn, next)
         if (
           !snapshot &&
           action.updates.parentToolUseId === undefined &&
