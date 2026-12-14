@@ -44,6 +44,7 @@ rust-version = "1.100.1"
 
 [dependencies]
 wegent-claude-harness = { path = "crates/claude-harness" }
+wegent-acp-harness = { path = "crates/acp-harness" }
 wegent-mcp-runtime = { path = "crates/mcp-runtime" }
 wegent-native-home = { path = "crates/native-home" }
 wegent-multimodal = { path = "crates/multimodal" }

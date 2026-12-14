@@ -81,6 +81,7 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
         name: string
         prompt: string
         executionDeviceId?: string
+        model?: NonNullable<PersonalStandInSettings['primary']>['model'] | null
         taskPermissions?: PersonalAssistantAccount['definitions'][number]['taskPermissions']
         settings?: PersonalAssistantAccount['definitions'][number]['settings']
       }>
@@ -100,7 +101,10 @@ function createMultiDeviceHarness(initialAccount = makeAccount('mac')) {
           },
           bot: {
             metadata: { name: item.roleId, namespace: 'personal-assistant' },
-            spec: { execution_policy: { mode: 'fixed', environment_id: item.executionDeviceId } },
+            spec: {
+              execution_policy: { mode: 'fixed', environment_id: item.executionDeviceId },
+              ...(item.model && { model_policy: { mode: 'fixed', model: item.model } }),
+            },
           },
           ghost: { spec: { systemPrompt: item.prompt } },
           ...(item.taskPermissions !== undefined ? { taskPermissions: item.taskPermissions } : {}),
@@ -2083,6 +2087,12 @@ describe('resolveStandInProposal cross-device transfers', () => {
     }
     harness.profiles.set('mac', { ...macInitial, roles: [...macInitial.roles, peerRole] })
     const rawMac = harness.profiles.get('mac')!
+    const nativeModel = {
+      runtime: 'acp',
+      provider: 'opencode',
+      model_id: 'opencode-test',
+      source: 'native',
+    } as const
     harness.setPendingProposal({
       id: 'prop-local-cloud-sync-repair',
       roleId: null,
@@ -2091,7 +2101,7 @@ describe('resolveStandInProposal cross-device transfers', () => {
       baseSettings: structuredClone(rawMac),
       settings: {
         ...rawMac,
-        primary: { ...rawMac.primary!, prompt: 'Primary v2 from proposal' },
+        primary: { ...rawMac.primary!, prompt: 'Primary v2 from proposal', model: nativeModel },
         roles: rawMac.roles.map(row =>
           row.id === 'knowledge' ? { ...row, executionDeviceId: 'cloud-1' } : row
         ),
@@ -2188,6 +2198,11 @@ describe('resolveStandInProposal cross-device transfers', () => {
     // Device SQLite version MUST NOT have bumped to N+2, and cloud MUST have BOTH primary v2 AND peer v2!
     expect(harness.rawSave).toHaveBeenCalledTimes(rawSavesBeforeRepair)
     expect(harness.profiles.get('mac')!.version).toBe(versionAfterLocalPrimary)
+    expect(
+      harness.getAccount().definitions.find(entry => entry.roleId === '@primary')?.bot.spec
+        ?.model_policy
+    ).toEqual({ mode: 'fixed', model: nativeModel })
+
     expect(
       harness.getAccount().definitions.find(entry => entry.roleId === '@primary')?.ghost.spec
         .systemPrompt

@@ -1,6 +1,11 @@
 import type { PersonalStandInSettings } from '@/api/personalStandIn'
 import type { ChatInputHandle } from '@/components/chat/ChatInput'
 import {
+  ComposerCatalogContext,
+  useComposerCatalogBinding,
+} from '@/components/chat/composer/ComposerCatalogContext'
+import { useAssistantExecutionMentionCatalog } from '@/components/chat/composer/assistantExecutionMentions'
+import {
   assistantMessageOrigin,
   createAssistantMessageMotion,
 } from '@/components/layout/workspace-panels/assistantMessageMotion'
@@ -14,12 +19,13 @@ import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttach
 import { workbenchOwnershipKey } from '@/features/workbench/workbenchOwnership'
 import { useTranslation } from '@/hooks/useTranslation'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { appendAssistantExecutionMentionContext } from '@/lib/assistant-execution-mention-context'
 import { localRuntimeAttachments } from '@/lib/runtime-attachments'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { SearchableSelect } from '@wegent/collaboration'
 import { ChevronDown } from 'lucide-react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useExperienceDraftInput } from '../useExperienceDraftInput'
 import { recordAcceptedAssistantConversation } from './acceptedAssistantConversations'
 
@@ -73,6 +79,15 @@ function AssistantComposerSession({
   const { t: common } = useTranslation('common')
   const remindOnUse = useCloudDeviceUpgradeReminder()
   const { services, state, projectChat, refreshWorkLists } = useWorkbench()
+  const parentCatalog = useComposerCatalogBinding()
+  const getExecutionMentionCatalog = useAssistantExecutionMentionCatalog(
+    state.devices,
+    state.runtimeWork?.projects
+  )
+  const composerCatalog = useMemo(
+    () => ({ ...parentCatalog, getExecutionMentionCatalog }),
+    [parentCatalog, getExecutionMentionCatalog]
+  )
   const role = settings.roles.find(item => item.id === roleId)
   const deviceId = role?.executionDeviceId || settings.executionDeviceId
   const scopeKey = JSON.stringify([
@@ -136,7 +151,10 @@ function AssistantComposerSession({
     try {
       const origin = assistantMessageOrigin(editorRef.current?.element)
       submission = draft.beginSubmission(content)
-      const additionalContext = appendConversationMentionContext(content, undefined)
+      const additionalContext = appendAssistantExecutionMentionContext(
+        content,
+        appendConversationMentionContext(content, undefined)
+      )
       remindOnUse?.(deviceId)
       const address = await services.standInApi!.conversation(
         settings.userId,
@@ -176,75 +194,77 @@ function AssistantComposerSession({
   }
 
   return (
-    <BufferedChatInput
-      inputRef={editorRef}
-      value={value}
-      onChange={next => {
-        setValue(next)
-        setError(null)
-        return { appliedSynchronously: true }
-      }}
-      onDraftEdit={setValue}
-      onSubmit={submit}
-      disabled={!active || submitting}
-      submitDisabled={
-        unavailable || !attachments.isAttachmentReadyToSend || attachments.errors.size > 0
-      }
-      error={
-        stopped
-          ? common('standIn.errors.stand_in_role_stopped')
-          : (error ??
-            (draft.persistenceError ? t('assistant.draftPersistenceFailed') : controls.error))
-      }
-      placeholder={t('assistant.placeholder')}
-      inputTestId="collaboration-exp-assistant-input"
-      submitButtonTestId="collaboration-exp-assistant-send"
-      conversationMentionSource={{ runtimeWork: state.runtimeWork }}
-      showExecutionTools={false}
-      showModelSelector
-      toolbarLeadingContext={
-        <>
-          <SearchableSelect
-            value={role ? JSON.stringify([role.id]) : 'auto'}
-            options={[
-              { value: 'auto', label: t('assistant.automatic') },
-              ...settings.roles.map(item => ({
-                value: JSON.stringify([item.id]),
-                label: item.name || t('assistant.unnamedAssistant'),
-              })),
-            ]}
-            accessibleLabel={t('assistant.chooseRole')}
-            searchPlaceholder={t('assistant.chooseRole')}
-            emptyLabel={t('tasks.noMatches')}
-            testId="collaboration-exp-assistant-role-select"
-            className="assistant-role-select text-xs"
-            triggerContent={
-              <>
-                <span>
-                  {role ? role.name || t('assistant.unnamedAssistant') : t('assistant.automatic')}
-                </span>
-                <ChevronDown size={14} aria-hidden="true" />
-              </>
-            }
-            disabled={!active || submitting}
-            onChange={value =>
-              onRoleChange(
-                settings.roles.find(item => JSON.stringify([item.id]) === value)?.id ?? ''
-              )
-            }
-          />
-          <small className="assistant-private-label">{t('assistant.privateScope')}</small>
-        </>
-      }
-      variant="desktop"
-      requireText
-      projectChat={{
-        ...projectChat,
-        ...attachments,
-        ...controls,
-        scopeKey,
-        isOptionsLocked: false,
-      }}
-    />
+    <ComposerCatalogContext.Provider value={composerCatalog}>
+      <BufferedChatInput
+        inputRef={editorRef}
+        value={value}
+        onChange={next => {
+          setValue(next)
+          setError(null)
+          return { appliedSynchronously: true }
+        }}
+        onDraftEdit={setValue}
+        onSubmit={submit}
+        disabled={!active || submitting}
+        submitDisabled={
+          unavailable || !attachments.isAttachmentReadyToSend || attachments.errors.size > 0
+        }
+        error={
+          stopped
+            ? common('standIn.errors.stand_in_role_stopped')
+            : (error ??
+              (draft.persistenceError ? t('assistant.draftPersistenceFailed') : controls.error))
+        }
+        placeholder={t('assistant.placeholder')}
+        inputTestId="collaboration-exp-assistant-input"
+        submitButtonTestId="collaboration-exp-assistant-send"
+        conversationMentionSource={{ runtimeWork: state.runtimeWork }}
+        showExecutionTools={false}
+        showModelSelector
+        toolbarLeadingContext={
+          <>
+            <SearchableSelect
+              value={role ? JSON.stringify([role.id]) : 'auto'}
+              options={[
+                { value: 'auto', label: t('assistant.automatic') },
+                ...settings.roles.map(item => ({
+                  value: JSON.stringify([item.id]),
+                  label: item.name || t('assistant.unnamedAssistant'),
+                })),
+              ]}
+              accessibleLabel={t('assistant.chooseRole')}
+              searchPlaceholder={t('assistant.chooseRole')}
+              emptyLabel={t('tasks.noMatches')}
+              testId="collaboration-exp-assistant-role-select"
+              className="assistant-role-select text-xs"
+              triggerContent={
+                <>
+                  <span>
+                    {role ? role.name || t('assistant.unnamedAssistant') : t('assistant.automatic')}
+                  </span>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </>
+              }
+              disabled={!active || submitting}
+              onChange={value =>
+                onRoleChange(
+                  settings.roles.find(item => JSON.stringify([item.id]) === value)?.id ?? ''
+                )
+              }
+            />
+            <small className="assistant-private-label">{t('assistant.privateScope')}</small>
+          </>
+        }
+        variant="desktop"
+        requireText
+        projectChat={{
+          ...projectChat,
+          ...attachments,
+          ...controls,
+          scopeKey,
+          isOptionsLocked: false,
+        }}
+      />
+    </ComposerCatalogContext.Provider>
   )
 }

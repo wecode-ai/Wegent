@@ -1,3 +1,4 @@
+import { getRuntimeProviderByShell, listRuntimeProviders } from '@/providers'
 import type { HttpClient } from './http'
 import { createModelApi } from '@wegent/chat-core/model-api'
 import { getClientRequestCache } from '@wegent/chat-core/request-cache'
@@ -14,6 +15,7 @@ import {
   parseAgentCapabilityMode,
   type AgentExecutionPolicy,
   type AgentModelPolicy,
+  type RunnerModelIdentity,
 } from '@wegent/collaboration'
 
 export type {
@@ -152,9 +154,16 @@ function leaderBot(team: TeamDetailResponse): TeamDetailBot {
   return leader.bot
 }
 
+export const agentRuntimeByShell = Object.fromEntries(
+  listRuntimeProviders().map(provider => [provider.shellType, provider.id])
+) as Record<UnifiedAgentRuntime, RunnerModelIdentity['runtime']>
+
+export const agentShellByRuntime = Object.fromEntries(
+  listRuntimeProviders().map(provider => [provider.id, provider.shellType])
+) as Record<RunnerModelIdentity['runtime'], UnifiedAgentRuntime>
+
 function detailRuntime(shellName: string): UnifiedAgentRuntime | null {
-  if (shellName === 'ClaudeCode') return 'ClaudeCode'
-  return shellName === 'Codex' ? 'Codex' : null
+  return getRuntimeProviderByShell(shellName)?.shellType ?? null
 }
 
 const MODEL_TYPES: ModelType[] = ['public', 'user', 'group', 'runtime']

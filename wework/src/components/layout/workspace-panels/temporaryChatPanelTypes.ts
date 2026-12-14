@@ -13,6 +13,7 @@ import type { AssistantMessageMotion } from './assistantMessageMotion'
 export interface TemporaryChatPanelProps {
   currentProject: ProjectWithTasks | null
   source: RuntimeTaskAddress | null
+  catalogWorkspaceDeviceId?: string
   instanceId: string
   testId?: string
   initialInput?: string
@@ -56,6 +57,7 @@ export interface TemporaryChatPanelProps {
   initialAssistantMessageMotion?: AssistantMessageMotion
   markReadWhenActive?: boolean
   nativeConversation?: boolean
+  allowExecutionToolSwitch?: boolean
   allowMessagesDuringApproval?: boolean
   modelControls?: ConversationModelControls
   allowInitialGoal?: boolean

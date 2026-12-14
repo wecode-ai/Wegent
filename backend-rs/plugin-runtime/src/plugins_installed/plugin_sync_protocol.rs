@@ -398,6 +398,11 @@ pub(crate) struct VersionedSnapshot {
     pub generation: i64,
 }
 
+pub(crate) struct BoundPluginSnapshot {
+    pub payload: Value,
+    pub binding: crate::device_identity::DeviceBinding,
+}
+
 /// The desired-state shape a versioned snapshot carries.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum VersionedSnapshotKind {
@@ -420,7 +425,14 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
     device_id: &str,
     kind: VersionedSnapshotKind,
     guard: Option<&dyn wegent_plugin_store::LeaseCheck>,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<VersionedSnapshot, BuildError> {
+    if matches!(kind, VersionedSnapshotKind::Plugins) {
+        let binding = binding.ok_or_else(|| coordination_error("device_binding_required"))?;
+        if !binding.validate_on(query, user_id).await? {
+            return Err(coordination_error("device_binding_changed").into());
+        }
+    }
     let snapshot_state = lock_plugin_sync_state(query, user_id).await?;
     let generation = next_generation(&snapshot_state.json);
     let payload = match kind {
@@ -430,11 +442,15 @@ pub(crate) async fn build_versioned_snapshot<Q: MysqlQuery>(
                 user_id,
                 device_id,
                 include_plugins,
+                binding,
             )
             .await?
         }
         VersionedSnapshotKind::Plugins => {
-            super::desired_capabilities::build_desired_plugins_on(query, user_id, device_id).await?
+            super::desired_capabilities::build_desired_plugins_on(
+                query, user_id, device_id, binding,
+            )
+            .await?
         }
     };
     let mut document = snapshot_state.json.clone();
@@ -456,6 +472,7 @@ pub(crate) async fn load_versioned_registration_payload(
     device_id: &str,
     include_plugins: bool,
     complete: bool,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<Value, BuildError> {
     load_versioned_payload(
         state,
@@ -463,6 +480,7 @@ pub(crate) async fn load_versioned_registration_payload(
         device_id,
         VersionedSnapshotKind::Registration { include_plugins },
         complete,
+        binding,
     )
     .await
 }
@@ -471,16 +489,21 @@ pub(crate) async fn load_versioned_registration_payload(
 pub(crate) async fn load_versioned_plugins_payload(
     state: &PluginState,
     user_id: i64,
-    device_id: &str,
-) -> Result<Value, BuildError> {
-    load_versioned_payload(
+    binding: &crate::device_identity::DeviceBinding,
+) -> Result<BoundPluginSnapshot, BuildError> {
+    let payload = load_versioned_payload(
         state,
         user_id,
-        device_id,
+        binding.canonical_id(),
         VersionedSnapshotKind::Plugins,
         true,
+        Some(binding),
     )
-    .await
+    .await?;
+    Ok(BoundPluginSnapshot {
+        payload,
+        binding: binding.clone(),
+    })
 }
 
 /// `load_versioned_plugin_payload`: commit the snapshot's sequence before
@@ -493,6 +516,7 @@ async fn load_versioned_payload(
     device_id: &str,
     kind: VersionedSnapshotKind,
     complete: bool,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<Value, BuildError> {
     with_sync_write_budget(async {
         ensure_sync_state(&state.mysql, state.redis.as_ref(), user_id)
@@ -509,16 +533,17 @@ async fn load_versioned_payload(
                         .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                     async |tx| {
                         let mut query = &mut *tx;
-                        let snapshot =
-                            build_versioned_snapshot(&mut query, user_id, device_id, kind, None)
-                                .await
-                                .map_err(|error| match error {
-                                    BuildError::Mysql(error) => error,
-                                    error => {
-                                        build_error = Some(error);
-                                        coordination_error("plugin_snapshot_build_failed")
-                                    }
-                                })?;
+                        let snapshot = build_versioned_snapshot(
+                            &mut query, user_id, device_id, kind, None, binding,
+                        )
+                        .await
+                        .map_err(|error| match error {
+                            BuildError::Mysql(error) => error,
+                            error => {
+                                build_error = Some(error);
+                                coordination_error("plugin_snapshot_build_failed")
+                            }
+                        })?;
                         generation = snapshot.generation;
                         Ok(snapshot.payload)
                     },
@@ -567,6 +592,7 @@ pub async fn register_plugin_snapshot_intent(
     user_id: i64,
     device_id: &str,
     payload: &Value,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> MysqlResult<()> {
     with_sync_write_budget(async {
         let Some(metadata) = payload.get("plugin_sync") else {
@@ -586,8 +612,15 @@ pub async fn register_plugin_snapshot_intent(
                     async |tx| {
                         let mut query = &mut *tx;
                         let snapshot_state = lock_plugin_sync_state(&mut query, user_id).await?;
-                        let canonical_device_id =
-                            plugin_device_id_on(&mut query, user_id, device_id).await?;
+                        let canonical_device_id = match binding {
+                            Some(binding) => {
+                                if !binding.validate_on(&mut query, user_id).await? {
+                                    return Err(coordination_error("device_binding_changed"));
+                                }
+                                binding.canonical_id().to_owned()
+                            }
+                            None => plugin_device_id_on(&mut query, user_id, device_id).await?,
+                        };
                         let mut document = snapshot_state.json.clone();
                         advance_plugin_snapshot_watermark(
                             &mut document,
@@ -909,6 +942,7 @@ mod tests {
             VersionedSnapshotKind::Registration {
                 include_plugins: true,
             },
+            None,
             None,
         )
         .await

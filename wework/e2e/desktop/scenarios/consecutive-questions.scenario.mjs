@@ -166,6 +166,13 @@ export function createDesktopScenario({
           'The question-producing task must be offscreen before its response is released',
           workbenchReadyTimeoutMs
         )
+        await control.command('focusMainWindow', 'body')
+        const focus = JSON.parse(await control.command('getWindowFocusSnapshot', 'body'))
+        assert.equal(
+          focus.mainFocused,
+          true,
+          'The offscreen question must target a focused main window'
+        )
         releaseFirst()
         await control.command('waitFor', '[data-testid="runtime-interaction-notice"]', {
           visible: true,

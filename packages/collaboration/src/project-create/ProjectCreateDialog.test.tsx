@@ -53,7 +53,7 @@ const changeInput = async (id: string, value: string) => {
 }
 const changeName = (value: string) => changeInput('cloud-project-name', value)
 
-it.each(['result', 'failure', 'result-back', 'failure-back'])(
+it.each(['result', 'failure', 'result-back', 'failure-back', 'result-unfocused-click'])(
   'preserves generation focus through the real deferred composer lifecycle (%s)',
   async outcome => {
     let resolve!: (value: ProjectCreateCollaborationGroupDraft) => void
@@ -108,16 +108,26 @@ it.each(['result', 'failure', 'result-back', 'failure-back'])(
     expect(document.activeElement).toBe(editor)
     const scheduledTimers = vi.spyOn(globalThis, 'setTimeout')
     const cancelTimer = vi.spyOn(globalThis, 'clearTimeout')
-    await act(async () =>
-      editor.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Enter',
-          keyCode: 13,
-          bubbles: true,
-          cancelable: true,
-        })
+    if (outcome === 'result-unfocused-click') {
+      // Lose focus from a control that stays mounted, then click without moving the caret
+      // on pointer-down. The previous editor is no longer the panel's last focused control.
+      const back = get('collaboration-project-create-configuration-back')
+      back.focus()
+      back.blur()
+      expect(document.activeElement).toBe(document.body)
+      await click('collaboration-project-create-generate-group')
+    } else {
+      await act(async () =>
+        editor.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            keyCode: 13,
+            bubbles: true,
+            cancelable: true,
+          })
+        )
       )
-    )
+    }
     expect(generate).toHaveBeenCalledOnce()
     expect(editor.isConnected).toBe(false)
     const configuration = get('collaboration-project-create-model-picker')
@@ -158,9 +168,11 @@ it.each(['result', 'failure', 'result-back', 'failure-back'])(
       )
       expect(target).not.toBeNull()
       expect(document.activeElement).toBe(outcome.endsWith('-back') ? back : target)
-      expect(target.getAttribute(outcome.startsWith('failure') ? 'aria-label' : 'role')).toBe(
-        outcome.startsWith('failure') ? projectCreateLabels.en.generationRequest : 'button'
-      )
+      if (outcome.startsWith('failure')) {
+        expect(target.getAttribute('aria-label')).toBe(projectCreateLabels.en.generationRequest)
+      } else {
+        expect(target).toBeInstanceOf(HTMLButtonElement)
+      }
     })
     // The shared clock schedules its named tick; composer and test timeouts have separate owners.
     const clockTimers = scheduledTimers.mock.calls.flatMap(([callback], index) =>

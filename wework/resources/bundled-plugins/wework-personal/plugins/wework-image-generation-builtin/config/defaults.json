@@ -15,6 +15,13 @@
       "model": "doubao-seedream-5-0-pro-260628",
       "api_key_env": "ARK_API_KEY",
       "defaults": { "size": "2K", "watermark": true }
+    },
+    "minimax-h3": {
+      "adapter": "minimax-h3",
+      "base_url": "https://api.minimax.io/v1",
+      "model": "MiniMax-H3-Image",
+      "api_key_env": "MINIMAX_API_KEY",
+      "defaults": { "n": 1 }
     }
   }
 }

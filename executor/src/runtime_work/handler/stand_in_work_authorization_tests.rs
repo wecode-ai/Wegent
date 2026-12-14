@@ -390,6 +390,18 @@ fn source_confirmation_uses_only_the_current_work_and_live_authorization() {
         .refresh_stand_in_confirmation(&request_b.task_id.clone(), &mut request_b)
         .unwrap();
     assert_eq!(request_b.extra["origin"]["askBeforeAct"], true);
+
+    let mut foreign_binding = request_b.clone();
+    foreign_binding.extra.get_mut("origin").unwrap()["workId"] =
+        request.extra["origin"]["workId"].clone();
+    assert_eq!(
+        handler
+            .refresh_stand_in_confirmation(&request.task_id.clone(), &mut foreign_binding)
+            .unwrap_err()
+            .code,
+        "source_removed"
+    );
+
     settings["roles"][0]["connections"][0]["policy"]["askBeforeAct"] = json!(true);
     settings = store.save_personal_stand_in(7, "mac", settings).unwrap();
     handler
@@ -436,6 +448,22 @@ fn source_confirmation_rejects_removed_or_paused_sources_before_resuming() {
 fn source_confirmation_cannot_be_downgraded_using_forged_or_missing_binding_fields() {
     let (_root, handler, _store, settings, mut request) = source_confirmation_fixture();
     let original = request.extra["standInSourceBindings"].clone();
+    let id = request.task_id.clone();
+    request.extra.insert(
+        "standInSourceBindings".into(),
+        json!([original[0], original[0]]),
+    );
+    assert_eq!(
+        handler
+            .refresh_stand_in_confirmation(&id, &mut request)
+            .unwrap_err()
+            .code,
+        "source_removed"
+    );
+    request
+        .extra
+        .insert("standInSourceBindings".into(), original.clone());
+
     request.extra.get_mut("standInSourceBindings").unwrap()[0]["source"] =
         settings["roles"][0]["connections"][1].clone();
     assert_eq!(

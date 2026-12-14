@@ -1,3 +1,4 @@
+import { findHarnessLaunchPolicy } from '@/providers'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
@@ -413,8 +414,11 @@ export function useDesktopWorkbenchLayoutModel({
   const closeLocalHarnessSession = useCallback(
     async (sessionId: string) => {
       const session = localHarnessSessions.find(candidate => candidate.sessionId === sessionId)
-      if (!session || (session.isPrimary && session.harnessId !== 'opencode')) return
-      if (session.harnessId === 'opencode') {
+      const supportsArchive = Boolean(
+        session && findHarnessLaunchPolicy(session.harnessId)?.supportsArchiveSessionButton
+      )
+      if (!session || (session.isPrimary && !supportsArchive)) return
+      if (supportsArchive) {
         await archiveLocalHarnessSession(sessionId)
       } else {
         await closeLocalTerminal(sessionId)

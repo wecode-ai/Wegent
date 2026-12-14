@@ -311,6 +311,10 @@ export function createWorkbenchPaneSessionSource(
       if (!isActive()) return Promise.resolve(undefined)
       return bind().commands.loadMoreTranscriptBefore(...args)
     },
+    loadTurnNavigation: () => {
+      if (!isActive()) return Promise.resolve(undefined)
+      return bind().commands.loadTurnNavigation()
+    },
     loadTranscriptTurnNavigationItem: (
       ...args: Parameters<PaneCommands['loadTranscriptTurnNavigationItem']>
     ) => {

@@ -96,10 +96,16 @@ pub(super) fn replayed_command<'a>(
 impl RuntimeCommand {
     pub(super) fn require_confirmed_delivery(&self) -> Result<(), AppIpcError> {
         if self.is_owner_abandoned() {
-            return Err(AppIpcError::new("command_abandoned", "The owner abandoned this unconfirmed command. Its outcome remains unknown and the original command cannot be replayed."));
+            return Err(AppIpcError::new(
+                "command_abandoned",
+                "The owner abandoned this unconfirmed command. Its outcome remains unknown and the original command cannot be replayed.",
+            ));
         }
         if self.state == CommandState::RecoveryRequired {
-            return Err(AppIpcError::new("command_recovery_required", "The command was accepted before the Runtime stopped, but native execution cannot be confirmed. Review the original task before retrying; it will not be resent automatically."));
+            return Err(AppIpcError::new(
+                "command_recovery_required",
+                "The command was accepted before the Runtime stopped, but native execution cannot be confirmed. Review the original task before retrying; it will not be resent automatically.",
+            ));
         }
         Ok(())
     }
@@ -243,6 +249,7 @@ impl RuntimeCommand {
             ..Default::default()
         };
         self.turn.send_payload = None;
+        self.turn.claude_edit = None;
         self.turn.fork_thread_path = None;
         self.turn.initial_thread_goal = None;
     }
@@ -478,6 +485,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required with commandId"))?;
         let runtime = string_field(payload, "runtime").unwrap_or_else(|| "codex".to_owned());
         let turn = SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,
@@ -642,6 +650,32 @@ impl RuntimeWorkRpcHandler {
         thread: &str,
         turn: &str,
     ) {
+        self.record_command_started(
+            task,
+            request,
+            generation,
+            Some((generation, thread.to_owned(), turn.to_owned())),
+        );
+    }
+
+    pub(super) fn record_sequence_shell_started(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        generation: u64,
+    ) {
+        if self.has_pending_message_sequence(task) {
+            self.record_command_started(task, request, generation, None);
+        }
+    }
+
+    fn record_command_started(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        generation: u64,
+        native: Option<(u64, String, String)>,
+    ) {
         let Some(id) = request
             .extra
             .get("runtime_command_id")
@@ -649,47 +683,51 @@ impl RuntimeWorkRpcHandler {
         else {
             return;
         };
-        let (id, task, thread, turn) = (
-            id.to_owned(),
-            task.to_owned(),
-            thread.to_owned(),
-            turn.to_owned(),
-        );
+        let task = task.to_owned();
+        let id = id.to_owned();
         let handler = self.clone();
         tokio::spawn(async move {
             let _operation = handler.turn_queue_operation.lock().await;
             if !handler.is_current_local_task_execution(&task, generation) {
                 return;
             }
-            let previous = {
-                let mut commands = handler
+            let key = key(&task, &id);
+            let mut command = {
+                let commands = handler
                     .command_journal
                     .lock()
                     .expect("command journal poisoned");
-                let Some(command) = commands.get_mut(&key(&task, &id)) else {
+                let Some(command) = commands.get(&key) else {
                     return;
                 };
-                if command.is_owner_abandoned()
-                    || !matches!(
-                        command.state,
-                        CommandState::Dispatching | CommandState::RecoveryRequired
-                    )
-                {
+                let may_start = command.state == CommandState::Dispatching
+                    || (native.is_some() && command.state == CommandState::RecoveryRequired);
+                if command.is_owner_abandoned() || !may_start {
                     return;
                 }
-                let previous = command.clone();
-                command.state = CommandState::Started;
-                command.native = Some((generation, thread, turn));
-                previous
+                command.clone()
             };
-            if let Err(error) = handler.persist_changed_command_locked(previous).await {
+            command.state = CommandState::Started;
+            command.native = native;
+            if let Err(error) = handler
+                .commit_queue_changes(super::turn_queue_store::Changes {
+                    commands: vec![(key.clone(), Some(command.clone()))],
+                    ..Default::default()
+                })
+                .await
+            {
                 log_executor_event(
                     "runtime command binding persistence failed",
                     &[("task_id", task), ("code", error.code)],
                 );
-            } else {
-                handler.publish_sequence_turn_started(&task, &id);
+                return;
             }
+            handler
+                .command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .insert(key, command);
+            handler.publish_sequence_turn_started(&task, &id);
         });
     }
 
@@ -748,7 +786,7 @@ impl RuntimeWorkRpcHandler {
                                 *recorded != 0 && *recorded != generation
                             }) =>
                         {
-                            return
+                            return;
                         }
                         Some(command)
                             if matches!(
@@ -817,7 +855,8 @@ impl RuntimeWorkRpcHandler {
                                 Some((link.thread_id.clone()?, turn.to_owned()))
                             })
                     });
-                if let Some((thread, turn)) = native {
+                let is_codex = is_codex_runtime(&command.turn.runtime);
+                if let Some((thread, turn)) = native.filter(|_| is_codex) {
                     // Binding proves acceptance, not the terminal outcome. Verify the
                     // exact native turn asynchronously when its receipt is requested.
                     command.native = Some((0, thread, turn));
@@ -844,16 +883,20 @@ impl RuntimeWorkRpcHandler {
                                 .push(operation.to_owned());
                         }
                     }
-                    if link.as_ref().is_some_and(|link| {
-                        link.runtime_handle["origin"]["type"] == "issue_dispatch"
-                            && super::super::conversation_sessions::is_identity_conversation(link)
-                            && link.thread_id.is_none()
-                            && link.interaction_status.is_none()
-                            && link.status == "active"
-                            && link.runtime_handle["executionRequest"]["runtime_command_id"]
-                                == command.id
-                            && !self.is_busy_local_task(&command.turn.local_task_id)
-                    }) {
+                    if is_codex
+                        && link.as_ref().is_some_and(|link| {
+                            link.runtime_handle["origin"]["type"] == "issue_dispatch"
+                                && super::super::conversation_sessions::is_identity_conversation(
+                                    link,
+                                )
+                                && link.thread_id.is_none()
+                                && link.interaction_status.is_none()
+                                && link.status == "active"
+                                && link.runtime_handle["executionRequest"]["runtime_command_id"]
+                                    == command.id
+                                && !self.is_busy_local_task(&command.turn.local_task_id)
+                        })
+                    {
                         if let Err(error) = command.require_confirmed_delivery() {
                             self.retain_failed_runtime_task(&command.turn.local_task_id, &error);
                         }
@@ -886,6 +929,10 @@ impl RuntimeWorkRpcHandler {
         }) else {
             return Ok(());
         };
+        if !is_codex_runtime(&command.turn.runtime) {
+            self.reconcile_shell_command(&command.turn).await?;
+            return Ok(());
+        }
         let Some((_, thread, turn)) = command.native.as_ref() else {
             if self.local_task_link(task).is_some_and(|link| {
                 link.runtime_handle["executionRequest"]["runtime_command_id"] == command.id
@@ -945,6 +992,146 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let _operation = self.turn_queue_operation.lock().await;
+        self.persist_reconciled_command(&command, outcome).await
+    }
+
+    pub(super) fn reconcile_shell_command<'a>(
+        &'a self,
+        turn: &'a SpawnTurnRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, AppIpcError>> + Send + 'a>>
+    {
+        // Recovered pipeline progress can schedule the next handoff through this same path.
+        Box::pin(async move {
+            if !(turn.runtime == "acp" || is_claude_runtime(&turn.runtime)) {
+                return Ok(false);
+            }
+            let Some(incoming) = RuntimeCommand::from_turn(turn, CommandState::Queued)? else {
+                return Ok(false);
+            };
+            let _operation = self.turn_queue_operation.lock().await;
+            let Some(command) = self
+                .command_journal
+                .lock()
+                .expect("command journal poisoned")
+                .get(&incoming.key())
+                .cloned()
+            else {
+                return Ok(false);
+            };
+            command.validate_replay(&incoming)?;
+            if command.is_owner_abandoned()
+                || !matches!(
+                    command.state,
+                    CommandState::RecoveryRequired
+                        | CommandState::Settled
+                        | CommandState::Failed
+                        | CommandState::Cancelled
+                )
+            {
+                return Ok(false);
+            }
+            let task = &turn.local_task_id;
+            let request = &turn.request;
+            if let Some(edit) = &command.turn.claude_edit {
+                let replacement = self
+                    .store
+                    .shell_turn_replacement(task, &edit.source_turn)
+                    .map_err(|error| {
+                        AppIpcError::new("runtime_storage_unavailable", error.to_string())
+                    })?;
+                if replacement.as_deref() != Some(request.subtask_id.as_str()) {
+                    return Ok(false);
+                }
+            }
+            let Some(outcome) = self
+                .store
+                .portable_turn(task, &request.subtask_id)
+                .ok()
+                .flatten()
+                .as_ref()
+                .and_then(shell_terminal_outcome)
+            else {
+                return Ok(false);
+            };
+            if let Some(settlement) =
+                super::turn_settlement::TurnSettlement::from_outcome(Ok(&outcome))
+            {
+                self.reconcile_shell_task(task, request, &outcome, settlement)?;
+            }
+            self.persist_reconciled_command(&command, CommandState::from_execution(&outcome))
+                .await?;
+            Ok(true)
+        })
+    }
+
+    fn reconcile_shell_task(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        outcome: &ExecutionOutcome,
+        settlement: super::turn_settlement::TurnSettlement,
+    ) -> Result<(), AppIpcError> {
+        use super::personal_pipeline::{current_pipeline_stage, is_pipeline_turn};
+        if self.is_active_local_task(task) {
+            return Ok(());
+        }
+        let pipeline = is_pipeline_turn(request);
+        let owns_stage = pipeline
+            && self
+                .store
+                .read_task(task, |link| current_pipeline_stage(link, request))
+                == Some(true);
+        if owns_stage && self.settle_personal_pipeline(task, request, outcome) {
+            return Ok(());
+        }
+
+        let command_id = request.extra.get("runtime_command_id");
+        let mut settled = false;
+        let updated = self.store.settle_task(
+            task,
+            |link| {
+                let saved = &link.runtime_handle["executionRequest"];
+                // The task may already have advanced to another command or been closed by the owner.
+                settled = !matches!(
+                    link.status.as_str(),
+                    "done" | "failed" | "archived" | "cancelled"
+                ) && (if pipeline {
+                    super::personal_pipeline::finished_pipeline_stage(link, request)
+                } else {
+                    command_id.is_some() && saved.get("runtime_command_id") == command_id
+                });
+                if !settled {
+                    return (false, None);
+                }
+                super::execution_control::apply_shell_terminal_state(link, settlement.status);
+                (
+                    false,
+                    super::stand_in_task_results::stage_stand_in_completion_outbox(
+                        link,
+                        settlement.status,
+                    ),
+                )
+            },
+            || (),
+        );
+        if settled {
+            if updated.is_none() {
+                return Err(AppIpcError::new(
+                    "command_recovery_unavailable",
+                    "Could not save the recovered task result",
+                ));
+            }
+            self.project_persisted_task_status_now(task);
+            settlement.deliver(self, task, request);
+        }
+        Ok(())
+    }
+
+    async fn persist_reconciled_command(
+        &self,
+        command: &RuntimeCommand,
+        outcome: CommandState,
+    ) -> Result<(), AppIpcError> {
         let previous = {
             let mut commands = self
                 .command_journal
@@ -1038,6 +1225,22 @@ impl CommandState {
             ExecutionOutcome::Failed { .. } => Self::Failed,
             ExecutionOutcome::Running => Self::RecoveryRequired,
         }
+    }
+}
+
+fn shell_terminal_outcome(receipt: &Value) -> Option<ExecutionOutcome> {
+    let text = receipt["text"].as_str()?;
+    match receipt["status"].as_str()? {
+        "completed" => Some(ExecutionOutcome::Completed {
+            content: text.to_owned(),
+        }),
+        "failed" => Some(ExecutionOutcome::Failed {
+            message: "The native execution failed".into(),
+        }),
+        "cancelled" => Some(ExecutionOutcome::Cancelled {
+            message: "The native execution was cancelled".into(),
+        }),
+        _ => None,
     }
 }
 

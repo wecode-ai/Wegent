@@ -8,6 +8,9 @@
   },
   "order": 129000,
   "paths": [
+    "wework/e2e/desktop/modules/desktop-tool-checks.mjs",
+    "wework/e2e/desktop/modules/risky-command-approval-flow.mjs",
+    "wework/e2e/desktop/modules/workspace-edit.mjs",
     "executor/src/agents/codex/elicitation.rs",
     "executor/src/agents/codex/url_elicitation.rs",
     "wework/e2e/desktop/modules/mcp-concurrent-input-flow.mjs",

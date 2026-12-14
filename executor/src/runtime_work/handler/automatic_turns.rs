@@ -402,7 +402,7 @@ impl RuntimeWorkRpcHandler {
             scheduler.enqueue_queued_first(turn.clone());
             scheduler.refresh_automatic_waits(&self.store, None);
             let ready = scheduler.take_available();
-            (previous, ready, scheduler.queued_turns.clone())
+            (previous, ready, scheduler.queued_turns.snapshot())
         };
         if let Err(error) = self
             .persist_turn_queue(queued, Some(&previous), &ready)
@@ -457,6 +457,7 @@ mod tests {
         request.extra.insert("user_id".into(), json!(7));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,

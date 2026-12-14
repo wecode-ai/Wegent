@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react'
 import { modelFromTaskSnapshot } from '@wegent/chat-core/runtime-model-selection'
-import { runnerModelKey, type WorkspaceStandInSettings } from '@wegent/collaboration'
+import {
+  runnerModelKey,
+  type RunnerModelIdentity,
+  type WorkspaceStandInSettings,
+} from '@wegent/collaboration'
 import {
   getDefaultModelOptions,
   inferModelFamily,
-  modelSelectionKey,
   normalizeModelOptionAliases,
   normalizeModelOptions,
 } from '@wegent/collaboration/controls/model-ui'
@@ -32,29 +35,18 @@ export function useStandInConversationModel(
   settings: WorkspaceStandInSettings,
   active = true,
   persisted?: StandInConversationPersistedModel
-): ConversationModelControls & { refreshModelCatalog(): void } {
+): ConversationModelControls & {
+  refreshModelCatalog(): void
+  selectedIdentity: RunnerModelIdentity | null
+} {
   const persistedSelection = persisted?.selection
   const persistedModelName = persistedSelection?.modelName?.trim() || null
   const catalogSettings = persistedModelName
     ? { ...settings, model: undefined, modelOptions: undefined }
     : settings
-  // Stand-in conversations require the Codex approval path. Other profile uses
-  // retain their saved runtime catalog through useStandInModels's default.
-  const catalog = useStandInModels(services, catalogSettings, 'codex', active)
-  const catalogIndex = useMemo(() => {
-    const byKey = new Map<string, UnifiedModel>()
-    for (const candidate of catalog.models) {
-      const selectionKey = modelSelectionKey(candidate)
-      if (!byKey.has(selectionKey)) byKey.set(selectionKey, candidate)
-    }
-    return {
-      selection: createModelSelectionIndex(catalog.models),
-      byKey,
-    }
-  }, [catalog.models])
-  const matchedPersistedModel = persistedModelName
-    ? catalogIndex.selection.find(persistedSelection)
-    : null
+  const catalog = useStandInModels(services, catalogSettings, active)
+  const catalogIndex = useMemo(() => createModelSelectionIndex(catalog.models), [catalog.models])
+  const matchedPersistedModel = persistedModelName ? catalogIndex.find(persistedSelection) : null
   const persistedFallbackModel = persistedModelName
     ? (modelFromTaskSnapshot(persistedSelection) ?? {
         name: persistedModelName,
@@ -77,7 +69,7 @@ export function useStandInConversationModel(
       }
   const inheritedOptions = {
     ...(baseModel ? getDefaultModelOptions(baseModel) : {}),
-    ...savedOptions,
+    ...(persistedModelName ? savedOptions : standInPickerOptions(baseModel, savedOptions)),
   }
   // Persisted-conversation overrides stay scoped to [device, conversation] so delayed writebacks
   // from an earlier send never discard a newer local model or option edit. Profile-backed chats
@@ -104,10 +96,8 @@ export function useStandInConversationModel(
   const model = usingPersistedModel
     ? (matchedPersistedModel ?? persistedFallbackModel)
     : requestedModel
-      ? (catalogIndex.byKey.get(modelSelectionKey(requestedModel)) ?? requestedModel)
+      ? catalog.displayModel(requestedModel)
       : null
-  const selectedIdentity =
-    usingPersistedModel && !matchedPersistedModel ? null : catalog.resolve(model)
   const loading =
     usingPersistedModel && !matchedPersistedModel
       ? persistedSelection?.modelType === 'runtime'
@@ -116,25 +106,28 @@ export function useStandInConversationModel(
           ? catalog.isSourceLoading('cloud')
           : catalog.isSourceLoading('native') || catalog.isSourceLoading('cloud')
       : catalog.isLoadingModel(model)
-  const unsupported = (selectedIdentity?.runtime ?? model?.runtime?.family) === 'claude_code'
   const options =
     selection?.model === undefined
       ? { ...inheritedOptions, ...selection?.options }
       : selection.options
+  const selectedIdentity =
+    usingPersistedModel && !matchedPersistedModel
+      ? null
+      : catalog.resolve(model, selection || usingPersistedModel ? options : undefined)
   const select = (model: UnifiedModel | null, options: ModelOptions) =>
     setOverride({ key, model, options })
   return {
     models: catalog.models,
-    findModel: catalogIndex.selection.find,
+    findModel: catalogIndex.find,
     selectedModel: model,
+    selectedIdentity,
     selectedModelOptions: options,
     loading,
-    unavailable: unsupported || (!loading && !selectedIdentity),
+    unavailable: !loading && !selectedIdentity,
     error: catalog.error,
     refreshModelCatalog: catalog.refresh,
-    unavailableReason: unsupported ? 'conversation_runtime_unsupported' : undefined,
     onModelSelectorOpenChange: open => {
-      if (open) catalog.refresh()
+      if (open) catalog.openPicker(!selectedIdentity || selectedIdentity.source === 'cloud')
     },
     setSelectedModel: next =>
       select(
@@ -154,6 +147,16 @@ export function useStandInConversationModel(
         options: { ...(current?.key === key ? current.options : {}), [optionId]: value },
       })),
   }
+}
+
+export function standInPickerOptions(
+  model: UnifiedModel | null,
+  options: ModelOptions
+): ModelOptions {
+  const saved = standInModelOptions(options)
+  const variant = model?.config?.providerModelByReasoning
+  const reasoning = variant && model ? getDefaultModelOptions(model).reasoning : undefined
+  return reasoning ? { ...saved, reasoning } : saved
 }
 
 function conversationBehavioralOptions(options: ModelOptions): ModelOptions {

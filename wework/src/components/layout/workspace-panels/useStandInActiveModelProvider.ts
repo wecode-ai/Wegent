@@ -4,6 +4,7 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
+import { resolveRuntimeProvider } from '@/providers'
 import type { StandInExecutorApi } from '@/api/standIn'
 import { savedConversationProvider } from '@/features/workbench/runtimeModelSelection'
 import type { ModelSelectionConfig, RuntimeTaskAddress } from '@/types/api'
@@ -36,10 +37,19 @@ export function useStandInActiveModelProvider({
   selection: ModelSelectionConfig | null | undefined
   runtimeHandle: Record<string, unknown> | null | undefined
 }) {
-  const storedProvider = activeModelProviderFromHandle(runtimeHandle, threadId)
+  const instance = runtimeHandle?.providerInstanceId ?? selection?.options?.providerInstanceId
+  const storedProvider =
+    (typeof instance === 'string' && instance.trim()) ||
+    activeModelProviderFromHandle(runtimeHandle, threadId)
   const savedProvider = storedProvider ?? savedConversationProvider(selection)
+  const runtime =
+    typeof (address?.runtime ?? runtimeHandle?.runtime) === 'string'
+      ? String(address?.runtime ?? runtimeHandle?.runtime)
+      : undefined
+  const needsLegacyLookup =
+    resolveRuntimeProvider(runtime).modelPolicy.usesLegacyActiveProviderLookup
   const key =
-    enabled && address && threadId
+    enabled && needsLegacyLookup && address && threadId
       ? JSON.stringify([address.deviceId, address.taskId, threadId])
       : ''
   const deviceId = address?.deviceId

@@ -10,10 +10,29 @@ import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject } from '../types'
 import type { ProjectAgentConfigurationHost } from './types'
+import type { ProjectAgentConfigurationRecord } from './model'
 import styles from './ProjectAgentConfiguration.module.css'
 import { ProjectAgentPicker } from './ProjectAgentPicker'
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { createProjectAgentConfigurationState } from './projectAgentConfigurationState'
+
+function executorLabel(
+  executorType: ProjectAgentConfigurationRecord['executorType'],
+  translate: CollaborationTranslate
+) {
+  switch (executorType) {
+    case 'codex':
+      return translate('todo.codex_agent', 'Codex')
+    case 'claude_code':
+      return 'Claude Code'
+    case 'acp':
+      return 'ACP'
+    case 'external':
+      return translate('todo.external_agent', '外部智能体')
+    case null:
+      return translate('todo.agent_executor_from_definition', '执行器由智能体定义')
+  }
+}
 
 type ProjectAgentConfigurationProps = {
   api: SharedWorkspaceApi
@@ -305,13 +324,7 @@ export function ProjectAgentConfiguration({
                     <span className={styles.agentName}>{agent.displayName}</span>
                     <span className={styles.agentDetails}>
                       <span className={styles.runtimeBadge}>
-                        {agent.executorType === 'external'
-                          ? translate('todo.external_agent', '外部智能体')
-                          : agent.executorType === null
-                          ? translate('todo.agent_executor_from_definition', '执行器由智能体定义')
-                          : agent.executorType === 'claude_code'
-                            ? 'Claude Code'
-                            : translate('todo.codex_agent', 'Codex')}
+                        {executorLabel(agent.executorType, translate)}
                       </span>
                       <span className={styles.metadata}>
                         {agent.definitionSource === 'shared_agent'

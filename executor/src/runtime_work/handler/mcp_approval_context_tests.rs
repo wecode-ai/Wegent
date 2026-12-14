@@ -44,7 +44,7 @@ fn real_native_approval_shape_binds_one_exact_live_call_in_events_and_history() 
     let active = handler.active_codex_transcript_items.lock().unwrap();
     let item = active["task-1"]
         .items
-        .iter()
+        .values()
         .find(|item| item["type"] == "mcpElicitation")
         .unwrap();
     assert_eq!(item["renderPayload"]["toolName"], "perform_operation");

@@ -811,8 +811,10 @@ mod primary_task_tests {
             .invalidate_stand_in_owner_request(source_id)
             .unwrap();
         let latest = next_owner(&mut execution, "after-stop-command");
-        handler.store = crate::runtime_work::store::RuntimeWorkStore::new(
+        handler.store = crate::runtime_work::store::RuntimeWorkStore::open_device(
             handler.store.index_path().to_path_buf(),
+            handler.task_store_path.as_ref(),
+            false,
         );
         assert!(admitted_primary_followup(&owner, &latest));
         assert_eq!(

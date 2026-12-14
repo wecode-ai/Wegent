@@ -197,6 +197,29 @@ export class CloudCredentialService {
     return Promise.resolve()
   }
 
+  async verifyCredentialOwner(apiBaseUrl: string, expectedUserId: number): Promise<void> {
+    requireUserId(expectedUserId)
+    const revision = this.activeRevision
+    const owner = await this.serial(async () => {
+      this.requireActiveRevision(revision)
+      const credential = await this.readCredential()
+      this.requireActiveRevision(revision)
+      if (!credential?.refreshToken || credential.apiBaseUrl !== normalizeApiBaseUrl(apiBaseUrl)) {
+        throw new CloudCredentialError(
+          'credentials_unavailable',
+          'Desktop cloud credentials are unavailable'
+        )
+      }
+      return credential.ownerUserId
+    })
+    this.requireActiveRevision(revision)
+    if (owner === undefined) {
+      await this.refreshAccessToken(apiBaseUrl, expectedUserId)
+    } else if (owner !== expectedUserId) {
+      throw new CloudCredentialError('cloud_auth_expired', 'Cloud credential owner changed')
+    }
+  }
+
   refreshAccessToken(apiBaseUrl: string, expectedUserId: number): Promise<RefreshedAccessToken> {
     requireUserId(expectedUserId)
     const revision = this.activeRevision

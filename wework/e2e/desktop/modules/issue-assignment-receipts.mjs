@@ -6,7 +6,7 @@ import { waitForLocalStandInTask } from './stand-in-status-flows.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const RECEIPTS = `${CONTENT} [data-testid="issue-assignment-receipts"]`
-const STAND_IN_RECEIPT = `${RECEIPTS} [title^="助理已接收"]`
+const STAND_IN_RECEIPT = `${RECEIPTS} [title*="助理已接收"]`
 
 export async function verifyIssueAssignmentReceipts(
   control,

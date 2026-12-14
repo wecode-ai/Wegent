@@ -232,8 +232,24 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
 
   function queueNativeEvent(event: LocalExecutorEvent): void {
     if (!isBatchableRuntimeStreamEvent(event)) {
+      const measureTurn =
+        import.meta.env.VITE_WEWORK_E2E === 'true' && event.event === 'runtime.turn.updated'
+      const pendingEvent = measureTurn ? pendingStreamEvent?.event : undefined
+      const startedAt = measureTurn ? performance.now() : 0
       flushPendingStreamEvent()
+      const flushedAt = measureTurn ? performance.now() : 0
       processNativeEvent(event)
+      if (measureTurn) {
+        const endedAt = performance.now()
+        if (endedAt - startedAt >= 50) {
+          logRuntimeTaskCreateStage('runtime-slow-native-turn', {
+            sequence: event.sequence,
+            pendingEvent,
+            flushMs: flushedAt - startedAt,
+            dispatchMs: endedAt - flushedAt,
+          })
+        }
+      }
       return
     }
 

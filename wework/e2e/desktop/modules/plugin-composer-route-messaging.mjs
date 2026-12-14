@@ -3,7 +3,13 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import { inputUserMessageTexts, requestContainsSkillLocator } from './desktop-server.mjs'
-import { inventory, materializedPlugin, testId, until } from './plugin-regression-fixture.mjs'
+import {
+  assertComposerPluginPickerEntry,
+  inventory,
+  materializedPlugin,
+  testId,
+  until,
+} from './plugin-regression-fixture.mjs'
 import {
   assistantMessage,
   createSse,
@@ -304,21 +310,13 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
         )
       )
       const reads = assertReadsTargetCurrentRuntime(transport, recoveryOffset, routeId)
-      await control.command('fill', testId('composer-plugin-picker-search'), {
-        value: fixture.slug,
-      })
-      await control.command(
-        'waitFor',
-        testId(`composer-plugin-picker-item-plugin:${fixture.slug}`),
-        { timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
-      )
+      await assertComposerPluginPickerEntry(control, fixture.slug, true, DEFAULT_STEP_TIMEOUT_MS)
       const state = await until(
         () => inventory(control),
         value =>
           value.sharedInventory.deviceId === stableDeviceId &&
           value.sharedInventory.installedPlugins.find(plugin => plugin.pluginKey === fixture.slug)
-            ?.enabled === true &&
-          value.composerApps.find(plugin => plugin.pluginKey === fixture.slug)?.isEnabled === true,
+            ?.enabled === true,
         'The recovered real inventory did not reach shared membership and Composer',
         DEFAULT_STEP_TIMEOUT_MS
       )
@@ -330,10 +328,6 @@ export function createPluginComposerRouteMessaging({ executorHome, executorLogPa
       assert.equal(
         state.sharedInventory.installedPlugins.find(plugin => plugin.pluginKey === fixture.slug)
           ?.enabled,
-        true
-      )
-      assert.equal(
-        state.composerApps.find(plugin => plugin.pluginKey === fixture.slug)?.isEnabled,
         true
       )
       evidence.push({

@@ -109,7 +109,7 @@ export function createDesktopScenario({
       await access(fixture)
       await control.command(
         'clickWhenEnabled',
-        `${CARD} [data-testid="request-user-input-submit-button"]`
+        `${CARD} [data-testid="request-user-input-option-__codex_approval-0"]`
       )
       await control.command(
         'waitFor',

@@ -170,13 +170,14 @@ export function terminalExecution(execution) {
   return ['completed', 'succeeded'].includes(execution.status)
 }
 
-export async function verifyRecordedMemberTranscript({
+export async function verifyRecordedMemberAccess({
   request,
   backendUrl,
   projectId,
   issueId,
   memberMessageId,
   memberBinding,
+  memberResult,
   timeoutMs,
 }) {
   const userName = 'collaboration-viewer-' + process.pid
@@ -212,24 +213,35 @@ export async function verifyRecordedMemberTranscript({
   const address = memberActivity.runtimeAddress
   assert.equal(address?.deviceId, memberBinding.device_id, '查看者获得的入口应指向成员执行设备')
   assert.equal(address?.taskId, memberBinding.task_id, '查看者获得的入口应指向实际成员会话')
+  const body = JSON.stringify({
+    deviceId: address.deviceId,
+    taskId: address.taskId,
+    projectSession: { projectId: String(projectId), issueId },
+  })
+  const options = { method: 'POST', body }
+  const transcriptPath = '/api/runtime-work/transcript'
+  await assert.rejects(
+    read(transcriptPath, options),
+    /HTTP 404: \{"detail":"Project session binding not found"\}/,
+    'Viewing an Issue must not grant the member’s private native transcript'
+  )
+  const snapshot = await read('/api/runtime-work/project-task-snapshot', options)
+  assert.equal(snapshot.task?.taskId, address.taskId, 'Viewer must see the published member state')
+  assert.equal(snapshot.task.executionState.phase, 'idle')
+  assert.equal(
+    JSON.stringify(snapshot).includes(memberResult),
+    false,
+    'Status exposes no turn content'
+  )
+
   const transcript = await waitForValue(
-    () =>
-      read(
-        '/api/runtime-work/transcript',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            ...address,
-            projectSession: { projectId: String(projectId), issueId },
-          }),
-        },
-        true
-      ),
+    () => request(transcriptPath, options, true),
     Boolean,
-    '项目查看者无法读取 Issue 内登记的成员会话',
+    'The member task owner could not read the exact native transcript',
     timeoutMs
   )
   assert.equal(transcript.taskId, address.taskId)
+  assert.ok(JSON.stringify(transcript.turns).includes(memberResult))
 }
 
 export async function assertManagerContinuedOnOriginalTask(runtimeLogPath, roundId) {

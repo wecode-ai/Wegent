@@ -225,6 +225,7 @@ export function DesktopWorkbenchLayoutView({
       standaloneWorkspacePath={state.standaloneWorkspacePath}
       imNotificationSettings={imNotificationSettings}
       unreadRuntimeTaskKeys={taskReminders.unreadTaskKeys}
+      unreadKeySource={taskReminders.unreadKeySource}
       standInUnreadCount={[...(taskReminders.unreadMessageCounts?.values() ?? [])].reduce(
         (sum, count) => sum + count,
         0
@@ -344,7 +345,11 @@ export function DesktopWorkbenchLayoutView({
             }}
           />
         )}
-        <div style={{ display: settingsOpen ? 'none' : 'contents' }} aria-hidden={settingsOpen}>
+        <div
+          style={{ display: settingsOpen ? 'none' : 'contents' }}
+          aria-hidden={settingsOpen}
+          inert={settingsOpen}
+        >
           {taskBoardOpen && routeActive && !settingsOpen ? (
             <TitlebarActionsPortal>
               <TaskBoardCreateButton

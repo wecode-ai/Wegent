@@ -1868,6 +1868,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
             self._sync_global_capabilities_to_registered_device(
                 user_id=user_id,
                 device_id=route_id,
+                device_type=payload.device_type,
             ),
             "sync global capabilities after device registration",
         )
@@ -1891,6 +1892,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
             "success": True,
             "device_id": payload.device_id,
             "device_route_id": route_id,
+            "device_type": payload.device_type.value,
         }
 
     @trace_async("device.register.capability_sync", tracer_name="backend.device")
@@ -1899,6 +1901,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
         *,
         user_id: int,
         device_id: str,
+        device_type: DeviceType | None = None,
     ) -> None:
         """Best-effort desired-state sync when a device comes online."""
         try:
@@ -1907,6 +1910,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
                     self._prepare_plugins_for_registered_device,
                     user_id=user_id,
                     device_id=device_id,
+                    device_type=device_type,
                 )
             )
             result = (
@@ -1915,6 +1919,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
                     device_id=device_id,
                     timeout_seconds=REGISTER_CAPABILITY_SYNC_TIMEOUT_SECONDS,
                     include_plugins=include_plugins,
+                    device_type=device_type,
                 )
             )
             if include_plugins:
@@ -1938,7 +1943,11 @@ class DeviceNamespace(socketio.AsyncNamespace):
             )
 
     def _prepare_plugins_for_registered_device(
-        self, *, user_id: int, device_id: str
+        self,
+        *,
+        user_id: int,
+        device_id: str,
+        device_type: DeviceType | None = None,
     ) -> bool:
         """Keep plugin coordination failures outside Skills/MCP synchronization."""
         try:
@@ -1948,7 +1957,7 @@ class DeviceNamespace(socketio.AsyncNamespace):
                     db, user_id=user_id
                 )
                 plugin_device_installation_service.ensure_pending_for_device(
-                    db, user_id=user_id, device_id=device_id
+                    db, user_id=user_id, device_id=device_id, device_type=device_type
                 )
             return True
         except PluginWriteError as exc:

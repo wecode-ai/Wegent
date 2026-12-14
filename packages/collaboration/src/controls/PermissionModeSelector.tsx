@@ -19,6 +19,8 @@ import { Radio, RadioGroup, RadioIndicator } from './RadioGroup'
 export interface PermissionModeSelectorProps {
   translate: CollaborationTranslate
   value?: RuntimePermissionMode
+  supportedModes?: readonly RuntimePermissionMode[]
+  supportedCommandApprovals?: readonly RuntimeCommandApprovalMode[]
   commandApproval?: RuntimeCommandApprovalMode
   defaultFullAccessCommandApproval?: RuntimeCommandApprovalMode
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
@@ -31,14 +33,16 @@ export interface PermissionModeSelectorProps {
 
 export type ComposerPermissionControls = Pick<
   PermissionModeSelectorProps,
-  'value' | 'commandApproval' | 'onChange' | 'onCommandApprovalChange' | 'disabled'
+  'value' | 'supportedModes' | 'commandApproval' | 'onChange' | 'onCommandApprovalChange' | 'disabled'
 >
 
 export function PermissionModeSelector({
   translate: t,
   value = DEFAULT_RUNTIME_PERMISSION_MODE,
-  commandApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
-  defaultFullAccessCommandApproval = commandApproval,
+  supportedModes,
+  supportedCommandApprovals = RUNTIME_COMMAND_APPROVAL_MODES,
+  commandApproval: requestedApproval = DEFAULT_RUNTIME_COMMAND_APPROVAL_MODE,
+  defaultFullAccessCommandApproval: requestedFullAccessApproval = requestedApproval,
   onCommandApprovalChange,
   disabled = false,
   iconOnly = false,
@@ -65,6 +69,14 @@ export function PermissionModeSelector({
     ai: t('workbench.command_approval_ai', 'AI 审核高危命令'),
     automatic: t('workbench.command_approval_automatic', '自动执行高危命令'),
   }
+  const commandApproval = supportedCommandApprovals.includes(requestedApproval)
+    ? requestedApproval
+    : 'manual'
+  const defaultFullAccessCommandApproval = supportedCommandApprovals.includes(
+    requestedFullAccessApproval
+  )
+    ? requestedFullAccessApproval
+    : commandApproval
   const showCommandApproval = value === 'full-access' && onCommandApprovalChange
   const label = showCommandApproval
     ? `${labels[value]} · ${approvalLabels[commandApproval]}`
@@ -72,7 +84,9 @@ export function PermissionModeSelector({
   const ariaLabel = `${t('workbench.permission_mode', '权限模式')}: ${label}`
   const triggerLabel = iconOnly ? undefined : labels[value]
 
+  const modeAvailable = (mode: RuntimePermissionMode) => supportedModes?.includes(mode) ?? true
   const choose = (mode: RuntimePermissionMode) => {
+    if (!modeAvailable(mode)) return
     if (
       mode === 'full-access' &&
       (value !== 'full-access' || defaultFullAccessCommandApproval !== commandApproval)
@@ -111,6 +125,10 @@ export function PermissionModeSelector({
           items={[
             ...(['read-only', 'workspace-write', 'full-access'] as const).map(mode => ({
               label: labels[mode],
+              disabled: !modeAvailable(mode),
+              description: modeAvailable(mode)
+                ? undefined
+                : t('workbench.permission_mode_unsupported', '当前执行工具无法保障此模式。'),
               checked: value === mode,
               icon: mode === 'read-only' ? Eye : mode === 'full-access' ? ShieldAlert : FolderPen,
               testId: `permission-mode-${mode}`,
@@ -124,7 +142,7 @@ export function PermissionModeSelector({
                     separator: true,
                     testId: 'command-approval-separator',
                   },
-                  ...RUNTIME_COMMAND_APPROVAL_MODES.map(mode => ({
+                  ...supportedCommandApprovals.map(mode => ({
                     label: approvalLabels[mode],
                     checked: commandApproval === mode,
                     testId: `command-approval-${mode}`,
@@ -151,6 +169,7 @@ export function PermissionModeSelector({
             onCommandApprovalChange
               ? {
                   labels: approvalLabels,
+                  modes: supportedCommandApprovals,
                   initial:
                     confirmation === 'automatic' ? 'automatic' : defaultFullAccessCommandApproval,
                 }
@@ -161,6 +180,7 @@ export function PermissionModeSelector({
             if (confirmation === 'automatic') {
               if (mode !== undefined) onCommandApprovalChange?.(mode)
             } else {
+              if (!modeAvailable('full-access')) return
               if (mode === undefined) onChange('full-access')
               else onChange('full-access', mode)
             }
@@ -186,6 +206,7 @@ function FullAccessConfirmDialog({
   onCancel: () => void
   commandOptions?: {
     labels: Record<RuntimeCommandApprovalMode, string>
+    modes: readonly RuntimeCommandApprovalMode[]
     initial: RuntimeCommandApprovalMode
   }
   onConfirm: (mode?: RuntimeCommandApprovalMode) => void
@@ -233,7 +254,7 @@ function FullAccessConfirmDialog({
           <p className="mt-3 text-sm leading-5 text-text-secondary">
             {t(
               'workbench.permission_full_access_confirm_description',
-              'Codex 可以运行命令、访问网络，并读写或删除工作区外的文件。'
+              '执行工具可以运行命令、访问网络，并读写或删除工作区外的文件。'
             )}
           </p>
         )}
@@ -246,12 +267,12 @@ function FullAccessConfirmDialog({
               aria-labelledby={approvalTitleId}
               value={approval}
               onValueChange={value => {
-                const next = RUNTIME_COMMAND_APPROVAL_MODES.find(mode => mode === value)
+                const next = commandOptions.modes.find(mode => mode === value)
                 if (next) setApproval(next)
               }}
               className="divide-y divide-border overflow-hidden rounded-xl border border-border"
             >
-              {RUNTIME_COMMAND_APPROVAL_MODES.map(mode => (
+              {commandOptions.modes.map(mode => (
                 <Radio
                   key={mode}
                   value={mode}
@@ -274,7 +295,7 @@ function FullAccessConfirmDialog({
           <p className="mt-3 text-sm leading-5 text-text-secondary">
             {t(
               'workbench.command_approval_confirm_description',
-              'Codex 识别出的高危命令（例如强制删除文件）可以直接运行，可能造成不可恢复的数据丢失。'
+              '符合自动执行条件的高危命令（例如强制删除文件）可以直接运行，可能造成不可恢复的数据丢失。'
             )}
           </p>
         )}

@@ -15,53 +15,78 @@ use crate::{
 /// Preserve the task/Bot binding before cancellation can discard process output.
 #[derive(Clone)]
 pub(super) struct SessionRecorder {
-    request: Arc<Mutex<Option<ExecutionRequest>>>,
+    target: Arc<Mutex<Option<SessionTarget>>>,
+}
+
+#[derive(Clone)]
+enum SessionTarget {
+    Ordinary(Box<ExecutionRequest>),
+    Protected(Arc<Mutex<Option<String>>>),
 }
 
 impl SessionRecorder {
     pub(super) fn new(request: &ExecutionRequest) -> Self {
-        let request =
-            (request.resolved_agent_kind() == AgentKind::ClaudeCode).then(|| ExecutionRequest {
-                task_id: request.task_id.clone(),
-                bot: request.bot.clone(),
-                ..ExecutionRequest::default()
-            });
+        let request = (request.resolved_agent_kind() == AgentKind::ClaudeCode
+            && request.claude_edit.is_none())
+        .then(|| ExecutionRequest {
+            task_id: request.task_id.clone(),
+            bot: request.bot.clone(),
+            bound_claude_session_id: request.bound_claude_session_id.clone(),
+            ..ExecutionRequest::default()
+        });
         Self {
-            request: Arc::new(Mutex::new(request)),
+            target: Arc::new(Mutex::new(
+                request.map(Box::new).map(SessionTarget::Ordinary),
+            )),
+        }
+    }
+
+    pub(super) fn protected(observed: Arc<Mutex<Option<String>>>) -> Self {
+        Self {
+            target: Arc::new(Mutex::new(Some(SessionTarget::Protected(observed)))),
         }
     }
 
     /// Retries have independent reader lifetimes within the same execution.
     pub(super) fn for_reader(&self) -> Self {
         Self {
-            request: Arc::new(Mutex::new(self.request.lock().unwrap().clone())),
+            target: Arc::new(Mutex::new(self.target.lock().unwrap().clone())),
         }
     }
 
-    pub(super) fn observe(&self, value: &Value) {
+    pub(super) fn observe<'a>(&self, value: &'a Value) -> Option<&'a str> {
         if value["type"] != "system"
             || value["subtype"] != "init"
-            || !value["parent_tool_use_id"].is_null()
+            || crate::stream::is_child_agent_event(value)
         {
-            return;
+            return None;
         }
-        let Some(id) = value["session_id"].as_str().filter(|id| {
+        let id = value["session_id"].as_str().filter(|id| {
             !id.is_empty()
                 && id
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-        }) else {
-            return;
-        };
+        })?;
         // Cancellation takes this same lock before releasing the parent task.
         // An old reader can never finish a write after its parent has stopped.
-        if let Some(request) = self.request.lock().unwrap().as_ref() {
-            agent_session::save_session_id(request, id);
+        match self.target.lock().unwrap().as_ref() {
+            Some(SessionTarget::Ordinary(request)) => {
+                agent_session::save_session_id(request, id);
+                Some(id)
+            }
+            Some(SessionTarget::Protected(observed)) if super::valid_native_uuid(id) => {
+                observed
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(|| id.to_owned());
+                None
+            }
+            _ => None,
         }
     }
 
     fn stop(&self) {
-        let _ = self.request.lock().unwrap().take();
+        let _ = self.target.lock().unwrap().take();
     }
 }
 

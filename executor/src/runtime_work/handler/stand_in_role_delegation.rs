@@ -68,6 +68,70 @@ pub(super) fn owned_role_task(link: &RuntimeTaskLink, user: i64, device: &str) -
         && link.runtime_handle["executionRequest"]["user_id"] == user
 }
 
+fn matches_saved_role_delegation(task: &RuntimeTaskLink, request: &ExecutionRequest) -> bool {
+    use crate::runtime_work::stand_in_task_permissions::task_permissions;
+
+    let saved_origin = &task.runtime_handle["origin"];
+    let Some(origin) = request.extra.get("origin") else {
+        return false;
+    };
+    let Some(delegation) = request.extra.get("standInDelegation") else {
+        return false;
+    };
+    let role = &saved_origin["roleDelegation"];
+    role.is_object()
+        && task_permissions(task)
+            .is_some_and(|saved| Some(saved) == request.stand_in_task_permissions)
+        && origin["roleDelegation"] == *role
+        && delegation["roleDelegation"] == *role
+        && ["userId", "sourceTaskId"]
+            .into_iter()
+            .all(|key| origin[key] == saved_origin[key] && delegation[key] == saved_origin[key])
+        && origin["deviceId"] == saved_origin["deviceId"]
+        && origin["standInId"] == saved_origin["standInId"]
+        && ["sourceProvider", "workId", "cloudProjectId", "loopItemId"]
+            .into_iter()
+            .all(|key| origin[key].is_null())
+        && delegation["sourceMessageId"].is_null()
+        && crate::runtime_work::util::cloud_project_id(request).is_none()
+}
+
+pub(super) fn automatic_role_binding_matches(
+    task: &RuntimeTaskLink,
+    request: &ExecutionRequest,
+) -> bool {
+    use super::turns::StandInPermissionSource;
+    use crate::runtime_work::stand_in_task_permissions::{
+        task_permission_revision, TASK_PERMISSION_REVISION,
+    };
+
+    let queued_revision = request
+        .extra
+        .get(TASK_PERMISSION_REVISION)
+        .and_then(Value::as_str)
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    queued_revision.is_some()
+        && queued_revision == task_permission_revision(task)
+        && matches!(
+            StandInPermissionSource::from_queued_request(request),
+            StandInPermissionSource::SavedTask
+        )
+        && !request.extra.contains_key("resource_event_keys")
+        && request.extra.get("enable_tools") != Some(&Value::Bool(false))
+        && request
+            .extra
+            .get("standInDelegation")
+            .and_then(|delegation| delegation.get("readSources"))
+            .is_none_or(|sources| sources.as_array().is_some_and(Vec::is_empty))
+        && task.runtime_handle.get("standInTaskPermissionsAccount")
+            == request.extra.get(super::turns::SAVED_TASK_GRANT_ACCOUNT)
+        && (task.runtime_handle["origin"]["userId"] == 0
+            || request
+                .extra
+                .contains_key(super::turns::SAVED_TASK_GRANT_ACCOUNT))
+        && matches_saved_role_delegation(task, request)
+}
+
 pub(super) fn remote_role_intent_matches_link(link: &RuntimeTaskLink, intent: &Value) -> bool {
     role_intent_matches_link(link, intent)
         && link.runtime_handle["origin"]["sourceDeviceId"] == intent["sourceDevice"]
@@ -82,6 +146,78 @@ pub(super) fn role_intent_matches_link(link: &RuntimeTaskLink, intent: &Value) -
 }
 
 impl RuntimeWorkRpcHandler {
+    pub(super) fn validate_automatic_role_launch(
+        &self,
+        task: &str,
+        request: &ExecutionRequest,
+        permission_revision: Option<uuid::Uuid>,
+    ) -> Result<(), AppIpcError> {
+        use super::stand_in_tasks::role_attempt_command;
+        use crate::runtime_work::stand_in_task_permissions::task_permission_revision;
+
+        let delegation = request.extra.get("standInDelegation").ok_or_else(denied)?;
+        let user = delegation["userId"].as_i64().ok_or_else(denied)?;
+        let attempt = delegation["attempt"].as_u64().unwrap_or_default();
+        if request
+            .extra
+            .get("runtime_command_id")
+            .and_then(Value::as_str)
+            != Some(role_attempt_command(task, attempt).as_str())
+        {
+            return Err(denied());
+        }
+        self.validate_stand_in_lifecycle(request, task)?;
+        let account = self.validate_saved_task_grant_account(task, request)?;
+        let store = LocalTaskStore::open(self.task_store_path.as_ref())
+            .map_err(super::stand_in::settings_error)?;
+        let row = store
+            .stand_in_role_request(task, user)
+            .map_err(super::stand_in::settings_error)?
+            .filter(|row| {
+                let intent = &row["intent"];
+                row["attempt"].as_u64().unwrap_or_default() == attempt
+                    && row["cancelRequested"] != true
+                    && row["cancelGroup"] != true
+                    && row["terminalError"].is_null()
+                    && row["resultReceipt"].is_null()
+                    && intent["targetDevice"] == self.device_id
+                    && intent["followupSourcePolicy"] != true
+                    && intent["followupRequestId"] == delegation["followupRequestId"]
+            })
+            .ok_or_else(denied)?;
+        let intent = &row["intent"];
+        let local = intent["sourceRoute"].is_null();
+        if local {
+            if intent["sourceDevice"] != self.device_id {
+                return Err(denied());
+            }
+            self.validate_local_primary_followup(intent)?;
+        } else if !account.as_ref().is_some_and(|connection| {
+            intent["backendUrl"] == connection.backend_url
+                && intent["backendUrl"] == delegation["sourceBackendUrl"]
+                && intent["sourceRoute"] == delegation["sourceRoute"]
+                && intent["sourceDevice"] == delegation["sourceDeviceId"]
+        }) {
+            return Err(denied());
+        }
+        self.store
+            .read_task(task, |link| {
+                owned_role_task(link, user, &self.device_id)
+                    && !matches!(link.status.as_str(), "archived" | "cancelled")
+                    && permission_revision.is_some()
+                    && task_permission_revision(link) == permission_revision
+                    && automatic_role_binding_matches(link, request)
+                    && if local {
+                        role_intent_matches_link(link, intent)
+                    } else {
+                        remote_role_intent_matches_link(link, intent)
+                    }
+            })
+            .filter(|allowed| *allowed)
+            .map(|_| ())
+            .ok_or_else(denied)
+    }
+
     pub(super) fn issue_delegation_grant(
         &self,
         user: i64,

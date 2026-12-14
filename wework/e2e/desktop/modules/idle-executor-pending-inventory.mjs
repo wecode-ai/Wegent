@@ -1,15 +1,58 @@
 import assert from 'node:assert/strict'
+import { statSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { waitForValue } from './collaboration-cloud-story-checks.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 
-export async function verifyPendingInventoryProjection(control, { executorHome, resultDir }) {
+function seedMigratedInventory(executorHome, tasks) {
+  const databasePath = join(executorHome, 'data', 'tasks.sqlite')
+  if (!statSync(databasePath, { throwIfNoEntry: false })) return false
+  const database = new DatabaseSync(databasePath)
+  try {
+    if (
+      !database
+        .prepare(
+          "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_work_import'"
+        )
+        .get()
+    )
+      return false
+    database.exec('PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE')
+    assert.equal(
+      database.prepare('SELECT 1 FROM runtime_work_tasks LIMIT 1').get(),
+      undefined,
+      'The pending inventory fixture must be isolated'
+    )
+    // The running Executor reads the affected task IDs from the generation journal.
+    const marker = database
+      .prepare(
+        'UPDATE runtime_work_import SET generation = generation + 1 WHERE version = 1 RETURNING generation'
+      )
+      .get()
+    assert.ok(marker, 'The owning Executor has an incomplete runtime-work migration')
+    const insert = database.prepare(
+      'INSERT INTO runtime_work_tasks (task_id, metadata) VALUES (?, ?)'
+    )
+    for (const [id, task] of Object.entries(tasks))
+      insert.run(id, Buffer.from(JSON.stringify(task)))
+    database
+      .prepare(
+        'INSERT INTO runtime_work_changes (generation, task_ids, metadata_changed) VALUES (?, ?, 0)'
+      )
+      .run(marker.generation, Buffer.from(JSON.stringify(Object.keys(tasks))))
+    database.exec('COMMIT')
+    return true
+  } finally {
+    database.close()
+  }
+}
+
+async function seedLegacyInventory(executorHome, tasks) {
   const runtimeWork = join(executorHome, 'runtime-work')
   const indexPath = join(runtimeWork, 'index.json')
-  const workspacePath = join(executorHome, 'pending-inventory-workspace')
   await mkdir(runtimeWork, { recursive: true })
-  await mkdir(workspacePath, { recursive: true })
   const index = await readFile(indexPath, 'utf8').then(JSON.parse, error => {
     if (error.code !== 'ENOENT') throw error
     return { version: 1 }
@@ -19,7 +62,14 @@ export async function verifyPendingInventoryProjection(control, { executorHome, 
     [],
     'The pending inventory fixture must be isolated'
   )
+  const temporaryIndex = join(runtimeWork, 'pending-inventory-fixture.json')
+  await writeFile(temporaryIndex, JSON.stringify({ ...index, tasks }))
+  await rename(temporaryIndex, indexPath)
+}
 
+export async function verifyPendingInventoryProjection(control, { executorHome, resultDir }) {
+  const workspacePath = join(executorHome, 'pending-inventory-workspace')
+  await mkdir(workspacePath, { recursive: true })
   const entries = [
     ['inventory-ordinary', null, false],
     ['inventory-waiting', 'waitingForUserInput', false],
@@ -27,7 +77,7 @@ export async function verifyPendingInventoryProjection(control, { executorHome, 
     ['inventory-archived', 'awaitingUserReply', true],
     ['inventory-ephemeral', 'awaitingUserReply', false, true],
   ]
-  index.tasks = Object.fromEntries(
+  const tasks = Object.fromEntries(
     entries.map(([id, status, archived, ephemeral = false]) => [
       id,
       {
@@ -41,9 +91,7 @@ export async function verifyPendingInventoryProjection(control, { executorHome, 
       },
     ])
   )
-  const temporaryIndex = join(runtimeWork, 'pending-inventory-fixture.json')
-  await writeFile(temporaryIndex, JSON.stringify(index))
-  await rename(temporaryIndex, indexPath)
+  if (!seedMigratedInventory(executorHome, tasks)) await seedLegacyInventory(executorHome, tasks)
 
   const logPath = join(resultDir, 'executor.log')
   const logOffset = (await readFile(logPath, 'utf8')).length

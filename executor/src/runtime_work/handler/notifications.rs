@@ -47,6 +47,9 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn ensure_notification_router(&self) {
+        if !self.codex_app_server.binary_available().await {
+            return;
+        }
         if let Err(error) = self.try_ensure_notification_router().await {
             log_executor_event(
                 "runtime work notification router subscribe failed",
@@ -66,6 +69,9 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
 
+        if !self.codex_app_server.binary_available().await {
+            return Err("Codex is not installed on this device".to_owned());
+        }
         let notification_rx = self
             .codex_app_server
             .subscribe_runtime_notifications()
@@ -383,6 +389,20 @@ impl RuntimeWorkRpcHandler {
                 }
                 let root_turn =
                     !route_nested && is_root_codex_turn_event(codex_notification(&message).params);
+                if codex_notification_requires_user_input(&message)
+                    || method == "mcpServer/elicitation/request"
+                {
+                    let turn = notification_turn_id.as_deref().filter(|_| root_turn);
+                    if let Err(error) =
+                        self.invalidate_portable_codex_provenance(&local_task_id, turn)
+                    {
+                        log_executor_event(
+                            "could not preserve native input provenance",
+                            &[("error", error.code)],
+                        );
+                        return;
+                    }
+                }
                 if method == "item/commandExecution/requestApproval"
                     && (parent_allows_command_approval
                         || (root_turn
@@ -825,7 +845,11 @@ impl RuntimeWorkRpcHandler {
                     return false;
                 }
             }
-        } else if self.store.update_task(local_task_id, update).is_none() {
+        } else if self
+            .store
+            .update_task_thread(local_task_id, update)
+            .is_none()
+        {
             return false;
         }
         accepted

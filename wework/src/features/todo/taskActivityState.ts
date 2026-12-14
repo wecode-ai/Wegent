@@ -1,4 +1,5 @@
 import { createE2ELifecycleTrace } from '@/e2e/lifecycleTrace'
+import { ApiError } from '@/api/http'
 import type { ProjectChatClient, ProjectChatMessage } from '@/api/backend/projectChatSocket'
 import type {
   CloudLoopItem,
@@ -11,7 +12,12 @@ import type { useNotificationEntity } from '@/features/notifications/Notificatio
 import { notificationCommentFocus } from '@/features/notifications/notificationCommentFocus'
 import { isVersionConflict } from './taskActivityHelpers'
 import { isExecutionTerminal } from './executionStatus'
-import { mergeProjectChatMessages } from './taskAiExecution'
+import { TaskActivityMessages } from './taskActivityMessages'
+import { issueActivityTimestamp } from '@wegent/collaboration'
+import {
+  mergeVerifiedProjectChatSource,
+  type ProjectChatVerifiedMessageKind,
+} from '@wegent/chat-core'
 
 type DeliveryApi = ReturnType<typeof createDeliveryApi> | undefined
 type AgentApi = ReturnType<typeof createProjectChatAgentApi> | undefined
@@ -24,18 +30,22 @@ export interface TaskActivityInput {
   store: CloudProject['project_store']
   onTaskRead?(task: CloudLoopItem): void
   onTaskUpdated?(task: CloudLoopItem): void
-  onRefreshExecutionArtifacts?(): void | Promise<void>
+  onRefreshExecutionArtifacts?(propagateFailure?: boolean): void | Promise<void>
   t(key: string): string
 }
 interface ActivitySnapshot {
   messages: ProjectChatMessage[]
+  discussionStructureMessages: ProjectChatMessage[]
+  discussionOrderMessages: ProjectChatMessage[]
   projectChatAgents: ProjectChatAgent[]
   chatCurrentUserId: string | null
   loading: boolean
   sending: boolean
   loadedVersion: number | null
   error: string | null
+  refreshError: string | null
   readError: string | null
+  notificationFocus: { requestId: string; commentId: string | null } | null
 }
 
 export function createTaskActivityState(
@@ -46,16 +56,43 @@ export function createTaskActivityState(
   issueId: string
 ) {
   const lifecycleTrace = createE2ELifecycleTrace('TaskActivityView')
-  let snapshot: ActivitySnapshot = {
-    messages: [],
+  const messageStore = new TaskActivityMessages()
+  let messageView = messageStore.snapshot()
+  let structureView = messageView
+  let orderView = messageView
+  type ActivityFields = Omit<
+    ActivitySnapshot,
+    'messages' | 'discussionStructureMessages' | 'discussionOrderMessages'
+  >
+  let fields: ActivityFields = {
     projectChatAgents: [],
     chatCurrentUserId: null,
     sending: false,
     loading: Boolean(client),
     loadedVersion: null,
     error: null,
+    refreshError: null,
     readError: null,
+    notificationFocus: null,
   }
+  const createSnapshot = (): ActivitySnapshot => {
+    const messages = messageView
+    const structure = structureView
+    const order = orderView
+    return {
+      ...fields,
+      get messages() {
+        return messages()
+      },
+      get discussionStructureMessages() {
+        return structure()
+      },
+      get discussionOrderMessages() {
+        return order()
+      },
+    }
+  }
+  let snapshot = createSnapshot()
   const observers = new Map<() => void, TaskActivityInput>()
   let input: TaskActivityInput | undefined
   let generation = 0
@@ -66,11 +103,29 @@ export function createTaskActivityState(
   let notificationKey: string | undefined
   let notificationCallback: ((messageId: string) => void) | undefined
   const pendingSends = new Set<object>()
-  const refreshedRuns = new Set<string>()
+  const seenTerminalMessages = new Set<string>()
+  let pendingTerminalRefresh: ProjectChatMessage | undefined
+  let terminalRefreshAttempt = 0
+  let terminalRecoveryRequired = false
+  const bindingAddressFirstSeen = new Map<string, number>()
+  let bindingAddressSequence = 0
+  let terminalCoverageThrough: number | undefined
+  let failedTerminalInput:
+    | {
+        generation: number
+        version: number
+        status: CloudLoopItem['status']
+        devices: TaskActivityInput['devices']
+        refresh: TaskActivityInput['onRefreshExecutionArtifacts']
+      }
+    | undefined
   const requestedBindings = new Set<string>()
+  let indexedBindings: TaskActivityInput['bindings'] | undefined
+  let boundTasks = new Map<string, Set<string>>()
   const active = () => observers.size > 0
-  const publish = (next: Partial<ActivitySnapshot>) => {
-    snapshot = { ...snapshot, ...next }
+  const publish = (next: Partial<ActivityFields>) => {
+    fields = { ...fields, ...next }
+    snapshot = createSnapshot()
     observers.forEach((_, listener) => listener())
   }
   const reportError = (error: string | null) => {
@@ -88,10 +143,11 @@ export function createTaskActivityState(
     ) {
       notificationKey = undefined
       notificationCallback = undefined
+      if (snapshot.notificationFocus) publish({ notificationFocus: null })
       return
     }
     const commentId = notificationCommentFocus(
-      snapshot.messages.filter(message => message.taskId === issueId),
+      messageStore.notificationCandidates(notification.sourceMessageIds, issueId),
       notification.address,
       notification.sourceMessageIds,
       current.devices
@@ -100,6 +156,11 @@ export function createTaskActivityState(
     if (key === notificationKey && notification.onFocusedMessage === notificationCallback) return
     notificationKey = key
     notificationCallback = notification.onFocusedMessage
+    const previous = snapshot.notificationFocus
+    if (previous?.requestId !== notification.id || previous.commentId !== commentId) {
+      // Reveal the public Issue comment without giving the renderer a native execution address.
+      publish({ notificationFocus: { requestId: notification.id, commentId } })
+    }
     console.debug('[Wework] Notification comment location resolved', {
       requestId: notification.id,
       sourceMessageIds: JSON.stringify(notification.sourceMessageIds ?? []),
@@ -107,55 +168,137 @@ export function createTaskActivityState(
     })
     if (commentId) notification.onFocusedMessage?.(commentId)
   }
+  function observeMessageBatch(messages: ProjectChatMessage[]) {
+    for (const message of messages) {
+      if (message.taskId !== issueId || message.sender.type !== 'agent') continue
+      if (message.runtimeAddress) {
+        const { deviceId, taskId } = message.runtimeAddress
+        const key = `${deviceId}:${taskId}`
+        if (!bindingAddressFirstSeen.has(key))
+          bindingAddressFirstSeen.set(key, ++bindingAddressSequence)
+      }
+      if (isExecutionTerminal(message.status) && !seenTerminalMessages.has(message.messageId)) {
+        seenTerminalMessages.add(message.messageId)
+        pendingTerminalRefresh = message
+        failedTerminalInput = undefined
+      }
+    }
+  }
+  const canRetryTerminal = (current: TaskActivityInput) =>
+    !failedTerminalInput ||
+    failedTerminalInput.generation !== generation ||
+    failedTerminalInput.version !== current.task.version ||
+    failedTerminalInput.status !== current.task.status ||
+    failedTerminalInput.devices !== current.devices ||
+    failedTerminalInput.refresh !== current.onRefreshExecutionArtifacts
   function refreshExecutionFacts() {
     const current = input
     if (!current || !active()) return
     const epoch = generation
-    if (api?.getLoopItem && current.task.status !== 'completed') {
-      const terminal = snapshot.messages.find(
-        message =>
-          message.taskId === issueId &&
-          message.sender.type === 'agent' &&
-          isExecutionTerminal(message.status) &&
-          !refreshedRuns.has(message.messageId)
-      )
-      if (terminal) {
-        refreshedRuns.add(terminal.messageId)
-        console.info('[Wework] Task activity terminal AI message received; refreshing task', {
-          taskId: issueId,
-          messageId: terminal.messageId,
-          messageStatus: terminal.status,
-          runtimeDeviceId: terminal.runtimeAddress?.deviceId,
-          runtimeTaskId: terminal.runtimeAddress?.taskId,
+    if (
+      api?.getLoopItem &&
+      (current.task.status !== 'completed' || terminalRecoveryRequired) &&
+      pendingTerminalRefresh &&
+      canRetryTerminal(current)
+    ) {
+      // The issue and artifact endpoints return the whole current state. A
+      // history batch needs one refresh, even when several messages completed.
+      const terminal = pendingTerminalRefresh
+      pendingTerminalRefresh = undefined
+      failedTerminalInput = undefined
+      const attempt = ++terminalRefreshAttempt
+      const refresh = current.onRefreshExecutionArtifacts
+      const isCurrent = () => active() && generation === epoch && terminalRefreshAttempt === attempt
+      // This full artifact read covers bindings known when the request starts.
+      // A distinct runtime address arriving later may still need its own read.
+      terminalCoverageThrough = bindingAddressSequence
+      console.info('[Wework] Task activity terminal AI message received; refreshing task', {
+        taskId: issueId,
+        messageId: terminal.messageId,
+        messageStatus: terminal.status,
+        runtimeDeviceId: terminal.runtimeAddress?.deviceId,
+        runtimeTaskId: terminal.runtimeAddress?.taskId,
+      })
+      void Promise.all([
+        api.getLoopItem(issueId).then(updated => {
+          if (isCurrent() && input?.onRefreshExecutionArtifacts === refresh)
+            input?.onTaskUpdated?.(updated)
+        }),
+        Promise.resolve().then(() => {
+          if (isCurrent()) return refresh?.(true)
+        }),
+      ])
+        .then(() => {
+          if (isCurrent()) {
+            if (input?.onRefreshExecutionArtifacts !== refresh)
+              throw new DOMException('Execution artifact read scope changed', 'AbortError')
+            terminalRecoveryRequired = false
+            terminalCoverageThrough = undefined
+            if (snapshot.refreshError) publish({ refreshError: null })
+          }
         })
-        void Promise.all([
-          api.getLoopItem(issueId).then(updated => {
-            if (active() && generation === epoch) input?.onTaskUpdated?.(updated)
-          }),
-          Promise.resolve().then(() => {
-            if (active() && generation === epoch) return input?.onRefreshExecutionArtifacts?.()
-          }),
-        ]).catch(cause => {
-          if (active() && generation === epoch)
-            reportError(
-              cause instanceof Error
-                ? cause.message
-                : current.t('workbench.project_chat_load_failed')
-            )
+        .catch(cause => {
+          // A newer whole-state refresh supersedes older failures. Binding and
+          // delivery refreshes can resubscribe on their own, so wait for a new
+          // terminal message or a changed task, device list or observation.
+          if (terminalRefreshAttempt !== attempt) return
+          terminalCoverageThrough = undefined
+          terminalRecoveryRequired = true
+          if (!pendingTerminalRefresh) {
+            pendingTerminalRefresh = terminal
+            failedTerminalInput = {
+              generation: epoch,
+              version: current.task.version,
+              status: current.task.status,
+              devices: current.devices,
+              refresh,
+            }
+          }
+          if (isCurrent()) {
+            console.warn('[Wework] Task activity execution refresh failed', {
+              taskId: issueId,
+              messageId: terminal.messageId,
+              errorName: cause instanceof Error ? cause.name : typeof cause,
+              ...(cause instanceof ApiError ? { status: cause.status } : {}),
+            })
+            publish({ refreshError: current.t('workbench.project_chat_execution_refresh_failed') })
+            // The issue response may already have changed the observation
+            // before the other read failed. Retry on that changed input once.
+            if (input && canRetryTerminal(input))
+              queueMicrotask(() => {
+                if (isCurrent() && input && canRetryTerminal(input)) refreshExecutionFacts()
+              })
+          }
         })
-      }
+      return
     }
     if (!current.onRefreshExecutionArtifacts) return
-    const missing = snapshot.messages
-      .flatMap(message =>
-        message.sender.type === 'agent' && message.runtimeAddress ? [message.runtimeAddress] : []
-      )
-      .find(
-        address =>
-          !current.bindings.some(
-            binding => binding.device_id === address.deviceId && binding.task_id === address.taskId
-          ) && !requestedBindings.has(`${address.deviceId}:${address.taskId}`)
-      )
+    let missing: ProjectChatMessage['runtimeAddress']
+    if (indexedBindings !== current.bindings) {
+      indexedBindings = current.bindings
+      boundTasks = new Map()
+      for (const binding of current.bindings) {
+        const tasks = boundTasks.get(binding.device_id) ?? new Set<string>()
+        tasks.add(binding.task_id)
+        boundTasks.set(binding.device_id, tasks)
+      }
+    }
+    for (const address of messageStore.runtimeAddresses()) {
+      const key = address.deviceId + ':' + address.taskId
+      const firstSeen = bindingAddressFirstSeen.get(key)
+      if (
+        !boundTasks.get(address.deviceId)?.has(address.taskId) &&
+        !requestedBindings.has(key) &&
+        !(
+          terminalCoverageThrough !== undefined &&
+          firstSeen !== undefined &&
+          firstSeen <= terminalCoverageThrough
+        )
+      ) {
+        missing = address
+        break
+      }
+    }
     if (!missing) return
     const key = `${missing.deviceId}:${missing.taskId}`
     requestedBindings.add(key)
@@ -166,9 +309,33 @@ export function createTaskActivityState(
       })
       .catch(() => requestedBindings.delete(key))
   }
-  function receiveMessages(incoming: ProjectChatMessage[]) {
+  function receiveMessages(
+    incoming: ProjectChatMessage[],
+    previousChunkMessage?: ProjectChatMessage,
+    verifiedKind?: ProjectChatVerifiedMessageKind
+  ) {
     if (!active()) return
-    publish({ messages: mergeProjectChatMessages(snapshot.messages, incoming) })
+    const previous = verifiedKind === 'source' ? messageStore.get(incoming[0].messageId) : undefined
+    const verified = previous && mergeVerifiedProjectChatSource(previous, incoming[0])
+    if (previous && verified === previous) return
+    observeMessageBatch(verified ? [verified] : incoming)
+    if (verified) messageStore.set(verified)
+    else
+      messageStore.merge(
+        incoming,
+        verifiedKind === 'page' ? new Set(incoming.map(message => message.messageId)) : undefined
+      )
+    messageView = messageStore.snapshot()
+    // Existing streaming content retains its discussion membership and
+    // invalidates ordering only when its displayed activity time changes.
+    if (previousChunkMessage?.status === 'streaming') {
+      if (issueActivityTimestamp(previousChunkMessage) !== issueActivityTimestamp(incoming[0]))
+        orderView = messageView
+    } else {
+      structureView = messageView
+      orderView = messageView
+    }
+    publish({})
     locateNotification()
     refreshExecutionFacts()
   }
@@ -193,20 +360,30 @@ export function createTaskActivityState(
         chunk => {
           if (epoch !== feedGeneration || !active()) return
           if (!unsubscribeFeed) liveMessageIds.add(chunk.messageId)
-          const existing = snapshot.messages.find(message => message.messageId === chunk.messageId)
-          receiveMessages([
+          const existing = messageStore.get(chunk.messageId)
+          receiveMessages(
+            [
+              existing
+                ? {
+                    ...existing,
+                    content:
+                      chunk.metadata.contentMode === 'snapshot'
+                        ? chunk.content
+                        : `${existing.content}${chunk.content}`,
+                    status: 'streaming',
+                    updatedAt: chunk.updatedAt,
+                  }
+                : chunk,
+            ],
             existing
-              ? {
-                  ...existing,
-                  content:
-                    chunk.metadata.contentMode === 'snapshot'
-                      ? chunk.content
-                      : `${existing.content}${chunk.content}`,
-                  status: 'streaming',
-                  updatedAt: chunk.updatedAt,
-                }
-              : chunk,
-          ])
+          )
+        },
+        {
+          onVerifiedMessage: (message, kind) => {
+            if (epoch !== feedGeneration || !active()) return
+            if (!unsubscribeFeed) liveMessageIds.add(message.messageId)
+            receiveMessages([message], undefined, kind)
+          },
         }
       )
       .then(subscription => {
@@ -215,14 +392,21 @@ export function createTaskActivityState(
           return
         }
         unsubscribeFeed = subscription.unsubscribe
-        const incoming = subscription.snapshot.messages
+        const supersededIds = new Set(subscription.snapshot.supersededMessageIds)
+        const incoming = subscription.snapshot.messages.filter(
+          message => !supersededIds.has(message.messageId) || !liveMessageIds.has(message.messageId)
+        )
         const verifiedSourceIds = new Set(
           incoming.map(message => message.messageId).filter(id => !liveMessageIds.has(id))
         )
         liveMessageIds.clear()
+        observeMessageBatch(incoming)
+        messageStore.merge(incoming, verifiedSourceIds)
+        messageView = messageStore.snapshot()
+        structureView = messageView
+        orderView = messageView
         publish({
           chatCurrentUserId: subscription.snapshot.currentUserId,
-          messages: mergeProjectChatMessages(snapshot.messages, incoming, verifiedSourceIds),
           loading: false,
           loadedVersion: version,
         })

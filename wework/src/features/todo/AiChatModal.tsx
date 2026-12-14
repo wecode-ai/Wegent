@@ -1,3 +1,4 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import { IssueTaskConversationPanel } from '@wegent/collaboration'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
@@ -6,7 +7,6 @@ import { ArrowUpRight, Bot, MessageSquare, Plus, Undo2, X } from 'lucide-react'
 import { useCallback, useMemo, useRef, useState } from 'react'
 
 import type { CloudLoopItem, CloudProject } from '@/api/deliveries'
-import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
 import { TemporaryChatPanel } from '@/components/layout/workspace-panels/TemporaryChatPanel'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -43,7 +43,7 @@ type AiChatModalProps = {
   initialAddress?: RuntimeTaskAddress | null
   initialLocalProjectId?: number | null
   initialDeviceWorkspaceId?: number | null
-  initialTaskRequest?: RuntimeTaskCreateRequest | null
+  initialTaskRequest?: ProjectRuntimeTaskDraft | null
   inheritFromTask?: RuntimeTaskAddress | null
   taskTitle?: string | null
   initialTaskInput?: string
@@ -74,7 +74,7 @@ interface AutomaticIssueTaskComposerProps {
   onExecutionModeChange: (mode: ProjectExecutionMode) => void
   onWorktreeBranchChange: (branch: string | null) => void
   inheritFromTask: RuntimeTaskAddress | null
-  taskRequest: RuntimeTaskCreateRequest | null
+  taskRequest: ProjectRuntimeTaskDraft | null
   runtimeContext: Pick<RuntimeSendRequest, 'cloudProjectId' | 'origin' | 'additionalContext'>
   prepareTask?: AiChatModalProps['prepareTask']
   onTaskCreated?: AiChatModalProps['onTaskCreated']
@@ -224,7 +224,9 @@ export function AiChatModal({
     address: RuntimeTaskAddress | null
   }>(() => ({
     initialAddressKey,
-    address: initialAddress ?? storedLastAddress(storageKey),
+    address:
+      initialAddress ??
+      (project?.project_store === 'backend' ? null : storedLastAddress(storageKey)),
   }))
   const currentAddress =
     addressState.initialAddressKey === initialAddressKey
@@ -313,9 +315,10 @@ export function AiChatModal({
     const deviceId = initialAddress?.deviceId ?? null
     return getWorkbenchDeviceDisplayName(
       findWorkbenchDevice(state?.devices ?? [], deviceId),
-      deviceId
+      deviceId,
+      t('workbench.runtime_config_current_device_source')
     )
-  }, [initialAddress?.deviceId, state?.devices])
+  }, [initialAddress?.deviceId, state?.devices, t])
 
   const taskRequest = useMemo(() => {
     if (!initialTaskRequest) return null
@@ -337,7 +340,8 @@ export function AiChatModal({
   const rememberAddress = useCallback(
     (address: RuntimeTaskAddress | null) => {
       if (!address) return
-      window.localStorage.setItem(storageKey, JSON.stringify(address))
+      if (project?.project_store !== 'backend')
+        window.localStorage.setItem(storageKey, JSON.stringify(address))
       setAddressState({ initialAddressKey, address })
       setComposeNew(false)
       if (!notifiedInitialAddressRef.current) {
@@ -345,7 +349,7 @@ export function AiChatModal({
         if (!hasInitialAddress) onAddressChange?.(address)
       }
     },
-    [hasInitialAddress, initialAddressKey, onAddressChange, storageKey]
+    [hasInitialAddress, initialAddressKey, onAddressChange, project?.project_store, storageKey]
   )
 
   const startNewConversation = useCallback(() => {
@@ -393,16 +397,6 @@ export function AiChatModal({
           projectWorkBarMiddleContext: project ? (
             <WorkItemComposerGuide integrated toolbar project={project} />
           ) : undefined,
-          projectWorkBarTrailingContext: (
-            <WorkbenchHarnessSelector
-              runtime="codex"
-              harnesses={[]}
-              enabledHarnesses={[]}
-              loading={false}
-              detectionFailed={false}
-              onRuntimeChange={() => undefined}
-            />
-          ),
         }}
       />
     )

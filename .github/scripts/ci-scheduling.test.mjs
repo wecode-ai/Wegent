@@ -25,11 +25,11 @@ const context = (action, label = '') => ({
   workflow: 'Wework E2E', event_name: 'pull_request', run_id: 1, ref: 'refs/pull/1/merge',
   event: { action, label: { name: label }, pull_request: { number: 1 } },
 })
-const evaluate = (expression, github) => runInNewContext(expression, {
-  github, always: () => true, cancelled: () => false,
+const evaluate = (expression, github, inputs = {}) => runInNewContext(expression, {
+  github, inputs, always: () => true, cancelled: () => false,
 })
-const group = github => desktop.concurrency.group.replace(/\$\{\{(.*?)\}\}/g,
-  (_, expression) => String(evaluate(expression, github)))
+const group = (github, inputs) => desktop.concurrency.group.replace(/\$\{\{(.*?)\}\}/g,
+  (_, expression) => String(evaluate(expression, github, inputs)))
 
 test('ci:all supersedes ordinary work for the same PR; unrelated labels cannot cancel it', () => {
   assert.equal(group(context('synchronize')), group(context('labeled', 'ci:all')))
@@ -38,6 +38,13 @@ test('ci:all supersedes ordinary work for the same PR; unrelated labels cannot c
   another.event.pull_request.number = 2
   assert.notEqual(group(context('synchronize')), group(another))
   assert.equal(desktop.concurrency['cancel-in-progress'], true)
+})
+
+test('macOS native catalog dispatches do not cancel a full desktop dispatch', () => {
+  const github = { ...context(), event_name: 'workflow_dispatch', ref: 'refs/heads/main' }
+  const full = group(github, { macos_codex_native_catalog_only: false })
+  const catalogOnly = group(github, { macos_codex_native_catalog_only: true })
+  assert.notEqual(full, catalogOnly)
 })
 
 test('unrelated labels execute neither desktop builds nor a replacement success summary', () => {

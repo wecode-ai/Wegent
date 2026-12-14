@@ -30,6 +30,7 @@ export interface CommandEnvironment {
   messages: CollaborationWorkspaceControllerMessages
   myWorkEnabled: boolean
   preloadHomeSnapshots: boolean
+  loadDefaultIssueCollections?: boolean
   dispatch(action: CollaborationWorkspaceControllerAction): void
   getProjects(): CollaborationProject[]
   getProjectSnapshot(projectId: string): WorkspaceBoardSnapshot | null
@@ -60,6 +61,7 @@ export function createCollaborationWorkspaceControllerCommands(
     messages,
     myWorkEnabled,
     preloadHomeSnapshots = true,
+    loadDefaultIssueCollections = true,
     getProjects,
     getProjectSnapshot,
     getSelectedIssue,
@@ -76,7 +78,6 @@ export function createCollaborationWorkspaceControllerCommands(
   let catalogProjects = getProjects()
   let projectLoadRevision = 0
   let selectedIssueLoadRevision = 0
-  const selectedIssueAttachmentsRevisions = new Map<string, number>()
   const selectedIssueCommentsRevisions = new Map<string, number>()
   const selectedIssueAssignmentsRevisions = new Map<string, number>()
   const projectMutationGenerations = new Map<string, number>()
@@ -549,7 +550,6 @@ export function createCollaborationWorkspaceControllerCommands(
     async loadSelectedIssue(issueId) {
       if (!ownerIsCurrent()) return null
       const revision = ++selectedIssueLoadRevision
-      const attachmentsRevision = collectionRevision(selectedIssueAttachmentsRevisions, issueId)
       const commentsRevision = collectionRevision(selectedIssueCommentsRevisions, issueId)
       const assignmentsRevision = collectionRevision(selectedIssueAssignmentsRevisions, issueId)
       const snapshot = getExternalBoardState()
@@ -557,7 +557,8 @@ export function createCollaborationWorkspaceControllerCommands(
       dispatch({ type: 'issue-load-started', issueId, summary })
 
       const isCurrent = () => ownerIsCurrent() && revision === selectedIssueLoadRevision
-      const activity = Promise.allSettled([api.attachments.list(issueId), api.comments.list(issueId)])
+      const loadActivity = () => Promise.allSettled([api.comments.list(issueId)])
+      const activity = loadDefaultIssueCollections || summary?.invited_only ? loadActivity() : null
       let issue: CollaborationIssue
       try {
         const detail = await api.issues.get(issueId)
@@ -576,28 +577,23 @@ export function createCollaborationWorkspaceControllerCommands(
       }
 
       try {
-        const [attachments, comments] = await activity
+        const needsCollections = loadDefaultIssueCollections || issue.invited_only === true
+        const [comments] = needsCollections ? await (activity ?? loadActivity()) : []
         if (!isCurrent()) return null
-        if (attachments.status === 'rejected') throw attachments.reason
-        if (comments.status === 'rejected') throw comments.reason
+        if (comments?.status === 'rejected') throw comments.reason
         const [loadedAssignments, executions] = await Promise.all([
           api.assignments ? api.assignments.list(issueId) : Promise.resolve([]),
-          api.executions && !issue.invited_only
-            ? api.executions
-                .list(issue.cloud_project_id, { includeTerminal: true })
-                .then(items => items.filter(execution => execution.loop_item_id === issueId))
+          needsCollections && api.executions && !issue.invited_only
+            ? api.executions.list(issue.cloud_project_id, { includeTerminal: true, issueId })
             : Promise.resolve([]),
         ])
         if (!isCurrent()) return null
         dispatch({
           type: 'issue-collections-loaded',
           issueId,
-          attachments: attachments.value,
-          comments: comments.value,
+          comments: comments?.value ?? [],
           assignments: loadedAssignments,
           executions,
-          preserveAttachments:
-            attachmentsRevision !== collectionRevision(selectedIssueAttachmentsRevisions, issueId),
           preserveComments:
             commentsRevision !== collectionRevision(selectedIssueCommentsRevisions, issueId),
           preserveAssignments:
@@ -776,12 +772,6 @@ export function createCollaborationWorkspaceControllerCommands(
       })
       markProjectMutated(issue.cloud_project_id)
       dispatch({ type: 'replace-issue', issue })
-    },
-    replaceAttachments: (issueId, attachments) => {
-      if (!ownerIsCurrent()) return
-      if (getSelectedIssue()?.id !== issueId) return
-      incrementCollectionRevision(selectedIssueAttachmentsRevisions, issueId)
-      dispatch({ type: 'replace-attachments', attachments })
     },
     replaceComments: (issueId, comments) => {
       if (!ownerIsCurrent()) return

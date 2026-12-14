@@ -8,7 +8,13 @@ import { ArrowRight, LoaderCircle, X } from 'lucide-react'
 import { useId, type ReactNode } from 'react'
 import type { ProjectCreateModalProps } from './types'
 
-export function DefaultModal({ title, closeLabel, children, onClose }: ProjectCreateModalProps) {
+export function DefaultModal({
+  title,
+  closeLabel,
+  children,
+  onClose,
+  returnFocus,
+}: ProjectCreateModalProps) {
   const titleId = useId()
   const dialogRef = useRef<HTMLElement>(null)
   const lastDialogFocus = useRef<HTMLElement | null>(null)
@@ -16,6 +22,7 @@ export function DefaultModal({ title, closeLabel, children, onClose }: ProjectCr
     <div className="collaboration-dialog-backdrop">
       <DialogSurface
         onClose={onClose}
+        finalFocus={returnFocus ? () => returnFocus : undefined}
         initialFocus={() => {
           const dialog = dialogRef.current
           const focused = dialog?.ownerDocument.activeElement
@@ -40,7 +47,10 @@ export function DefaultModal({ title, closeLabel, children, onClose }: ProjectCr
           <section
             ref={dialogRef}
             onFocusCapture={event => {
-              if (event.target instanceof HTMLElement) lastDialogFocus.current = event.target
+              // The layer may focus the container while opening or restoring a popup.
+              if (event.target instanceof HTMLElement && event.target !== event.currentTarget) {
+                lastDialogFocus.current = event.target
+              }
             }}
             className="collaboration-dialog collaboration-project-create-dialog"
             aria-labelledby={titleId}

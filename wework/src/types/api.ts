@@ -502,7 +502,6 @@ export interface RuntimeSupervisorResponse {
 export interface RuntimeWorkspaceOpenRequest {
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
   label?: string | null
 }
 
@@ -510,7 +509,7 @@ export interface RuntimeWorkspaceOpenResponse {
   accepted: boolean
   deviceId: string
   workspacePath: string
-  runtime: RuntimeName
+  runtime?: RuntimeName | null
   threadId?: string | null
   error?: string | null
 }
@@ -821,6 +820,7 @@ export interface RuntimeTaskMaterializeResponse {
 
 export interface RuntimeModelPrepareRequest {
   deviceId: string
+  runtime?: RuntimeName
   modelId?: string
 }
 
@@ -1434,6 +1434,8 @@ export interface PluginMarketplaceItem {
   featured: boolean
   installed: boolean
   installedPluginId?: string | number | null
+  /** Server-owned cloud default; this desktop uses its bundled copy. */
+  builtinCloud?: boolean
   installedLocally?: boolean
   /** Materialized package version on this device (may lag catalog `version`). */
   installedVersion?: string | null

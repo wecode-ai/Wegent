@@ -194,19 +194,12 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
-        let settings = store
-            .personal_stand_in(user, &self.device_id)
-            .map_err(settings_error)?;
-        let identities = stand_in_identities(&settings);
-        let role = identities
-            .iter()
-            .find(|role| role["id"] == origin["standInId"]);
         if matches!(
             origin["type"].as_str(),
             Some("dingtalk_work" | "connection_work")
         ) {
             let confirm =
-                self.connection_work_confirmation(&store, user, role, local_task_id, request)?;
+                self.connection_work_confirmation(&store, user, local_task_id, request)?;
             let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
             request.extra.get_mut("origin").unwrap()["askBeforeAct"] = json!(confirm);
             request.extra.get_mut("origin").unwrap()["manual"] = json!(manual);
@@ -220,6 +213,13 @@ impl RuntimeWorkRpcHandler {
             }
             return Ok(());
         }
+        let settings = store
+            .personal_stand_in(user, &self.device_id)
+            .map_err(settings_error)?;
+        let identities = stand_in_identities(&settings);
+        let role = identities
+            .iter()
+            .find(|role| role["id"] == origin["standInId"]);
         let confirm = role.is_none_or(|role| {
             crate::task_runtime::personal_stand_in::project_policy(
                 role,
@@ -238,7 +238,6 @@ impl RuntimeWorkRpcHandler {
         &self,
         store: &LocalTaskStore,
         user: i64,
-        role: Option<&Value>,
         local_task_id: &str,
         request: &ExecutionRequest,
     ) -> Result<bool, AppIpcError> {
@@ -246,7 +245,6 @@ impl RuntimeWorkRpcHandler {
             AppIpcError::new("source_removed", "The work's verified source binding is unavailable; start it again from its work entry")
         };
         let origin = &request.extra["origin"];
-        let role = role.ok_or_else(unavailable)?;
         let work_id = origin["workId"].as_str().ok_or_else(unavailable)?;
         let work = store.stand_in_work(user, work_id).map_err(settings_error)?;
         let bindings = request
@@ -258,41 +256,44 @@ impl RuntimeWorkRpcHandler {
         // Work entries bind to the host's local task, not a backend execution ID.
         if origin["deviceId"] != self.device_id
             || work["taskId"] != local_task_id
-            || work["roleId"] != role["id"]
-            || role["id"] != origin["standInId"]
+            || work["roleId"] != origin["standInId"]
         {
             return Err(unavailable());
         }
+        let mut seen = std::collections::HashSet::with_capacity(bindings.len());
+        let record_ids = bindings
+            .iter()
+            .map(|binding| {
+                binding["recordId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && seen.insert(*id))
+                    .ok_or_else(unavailable)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let messages = store
-            .stand_in_messages(user, work_id)
+            .stand_in_bound_messages(user, work_id, &record_ids)
             .map_err(settings_error)?;
+        if messages.len() != record_ids.len() {
+            return Err(unavailable());
+        }
         let settings = store
             .personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
-        let Some(messages) =
-            project_visible_work(&settings, work, messages).map(|work| work.messages)
-        else {
-            return Err(unavailable());
-        };
+        let identities = stand_in_identities(&settings);
+        let role = identities
+            .iter()
+            .find(|role| role["id"] == work["roleId"])
+            .ok_or_else(unavailable)?;
         let manual = request.extra.get("standInManualConfirmation") == Some(&Value::Bool(true));
         let mut confirm = manual;
-        let mut seen = std::collections::HashSet::new();
-        for binding in bindings {
-            let record = binding["recordId"]
-                .as_str()
-                .filter(|id| !id.is_empty())
-                .ok_or_else(unavailable)?;
-            if !seen.insert(record) {
+        for (binding, message) in bindings.iter().zip(&messages) {
+            if message["recordId"] != binding["recordId"]
+                || !message_visible_to_account(&settings, &work["roleId"], message)
+                || connection_source_identity(&message["source"])
+                    != connection_source_identity(&binding["source"])
+            {
                 return Err(unavailable());
             }
-            let message = messages
-                .iter()
-                .find(|message| message["recordId"] == record)
-                .filter(|message| {
-                    connection_source_identity(&message["source"])
-                        == connection_source_identity(&binding["source"])
-                })
-                .ok_or_else(unavailable)?;
             // The binding selects only records in this work; live settings, not
             // its captured source policy, determine the native reviewer.
             let source = stand_in_connection(role, &message["source"]).ok_or_else(unavailable)?;

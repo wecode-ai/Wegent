@@ -1,6 +1,82 @@
 use super::super::tests::{context, seed, EnvGuard};
 use super::*;
 
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Keep the test Executor home isolated through snapshot reads.
+async fn only_empty_connection_snapshots_are_portable() {
+    let _guard = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    let mut request = ExecutionRequest::default();
+    let context_key = "wework.connection-events.waiting";
+
+    assert!(
+        !handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
+    assert_eq!(
+        request.extra["additionalContext"][context_key]["value"],
+        "[]"
+    );
+
+    let path = handler.event_subscription_path();
+    event_store::transact(&path, |state| {
+        state["operations"]["wait"] = json!({
+            "task_id": "task", "status": "armed", "subscription_key": "wait",
+            "session": {"engine": "Codex", "id": "thread"}
+        });
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
+    assert!(request.extra["additionalContext"][context_key]["value"]
+        .as_str()
+        .unwrap()
+        .contains("\"subscription_key\":\"wait\""));
+
+    let pr = "https://github.com/example/example/pull/42";
+    seed(&handler, "task");
+    handler.store.update_task("task", |link| {
+        link.runtime_handle["changeRequests"] = json!([pr]);
+    });
+    assert!(
+        handler
+            .append_connection_event_context("task", "other-thread", &mut request)
+            .await
+    );
+    assert_eq!(
+        request.extra["additionalContext"][context_key]["value"],
+        "[]"
+    );
+    assert!(
+        request.extra["additionalContext"]["wework.connection-events.change-requests"]["value"]
+            .as_str()
+            .unwrap()
+            .contains(pr)
+    );
+
+    handler.store.update_task("task", |link| {
+        link.runtime_handle["changeRequests"] = json!([]);
+    });
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(
+        handler
+            .append_connection_event_context("task", "thread", &mut request)
+            .await
+    );
+    assert!(request.extra["additionalContext"][context_key]["value"]
+        .as_str()
+        .unwrap()
+        .contains("unavailable"));
+}
+
 #[test]
 fn connection_provider_discovery_exposes_details_only_for_the_selected_provider() {
     let github = json!({"id": "github", "displayName": "GitHub", "resourceKinds": ["repository"],
@@ -82,6 +158,7 @@ fn event_receipts_validate_host_facts_and_do_not_restart_accepted_execution() {
         request.extra.insert("user_id".into(), json!(user));
         apply_runtime_payload_metadata(&mut request, &payload);
         SpawnTurnRequest {
+            claude_edit: None,
             scoped_followup: None,
             platform_command: None,
             task_kind: None,
@@ -729,4 +806,86 @@ fn subscriptions_collect_without_models_and_preserve_pending_events_across_resta
         assert!(restored.control_operation(&context("other"),"cancel_connection_event_subscription",json!({"subscription_key":"document-v2"})).await.is_err());
         server.abort();
     });
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)] // Isolate the executor home throughout dispatch.
+async fn timer_wait_uses_the_original_deadline_without_a_collector() {
+    let _guard = crate::test_env::lock();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::home(root.path().to_str().unwrap());
+    let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+    seed(&handler, "caller");
+    handler.store.update_task("caller", |link| {
+        link.interaction_status = Some("waitingForUserInput".into())
+    });
+    let caller = context("caller");
+    let query = json!({"provider_id":timer::ID,"kind":"delay","query":"45"});
+    let resources = handler
+        .control_operation(&caller, "list_connection_event_resources", query)
+        .await
+        .unwrap();
+    let mut args = json!({"subscription_key":"delay","source":resources["items"][0],"continuation":"Continue work"});
+    let subscribe = "subscribe_connection_events";
+    let first = handler
+        .control_operation(&caller, subscribe, args.clone())
+        .await
+        .unwrap();
+    assert_eq!(first["subscription"]["timeout_seconds"], 2700);
+    assert_eq!(
+        handler
+            .control_operation(&caller, subscribe, args.clone())
+            .await
+            .unwrap(),
+        first
+    );
+    args["subscription_key"] = json!("cancel");
+    handler
+        .control_operation(&caller, subscribe, args)
+        .await
+        .unwrap();
+    handler
+        .control_operation(
+            &caller,
+            "cancel_connection_event_subscription",
+            json!({"subscription_key":"cancel"}),
+        )
+        .await
+        .unwrap();
+    event_store::read(
+        &handler.event_subscription_path(),
+        event_store::Scope::ActiveOperations,
+        |state| {
+            assert!(state["operations"].as_object().unwrap().is_empty());
+            Ok(())
+        },
+    )
+    .unwrap();
+    let id = handler.subscription_id("caller", "delay");
+    let cancelled = handler.subscription_id("caller", "cancel");
+    event_store::transact(&handler.event_subscription_path(), |state| {
+        assert!(state["observations"].as_object().unwrap().is_empty());
+        let record = &state["operations"][&id];
+        let deadline = subscription_deadline(record).unwrap();
+        assert!(!local_timeout_due(record, deadline - 1));
+        assert!(local_timeout_due(record, deadline));
+        for key in [&id, &cancelled] {
+            state["operations"][key]["source"]["enabledAfter"] = json!("2020-01-01T00:00:00Z");
+        }
+        Ok(())
+    })
+    .unwrap();
+    handler
+        .dispatch_conversation_connection_events(false, false)
+        .await
+        .unwrap();
+    event_store::transact(&handler.event_subscription_path(), |state| {
+        let record = &state["operations"][&id];
+        assert_eq!(record["status"], "pending");
+        assert_eq!(record["events"][0]["eventType"], "timer.elapsed");
+        assert!(!local_timeout_due(record, now_ms()));
+        assert_eq!(state["operations"][&cancelled]["status"], "cancelled");
+        Ok(())
+    })
+    .unwrap();
 }

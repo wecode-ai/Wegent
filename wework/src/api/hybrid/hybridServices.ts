@@ -18,10 +18,10 @@ import {
   type LocalRuntimeSidebarIdentity,
 } from '@/lib/local-runtime-sidebar-identity'
 import {
-  createLocalProjectDevicePluginApi,
-  createRemoteProjectDevicePluginApi,
+  listRuntimeProviders,
+  resolveRuntimeProviderExtension,
   type ProjectDevicePluginApi,
-} from '@/api/projectDevicePlugins'
+} from '@/providers'
 import {
   createWorkbenchDeviceResolver,
   getWorkbenchDeviceIds,
@@ -155,15 +155,8 @@ function runtimeAddressDebug(address: RuntimeTaskAddress): Record<string, unknow
 }
 
 function isRuntimeCodexModel(model: UnifiedModel): boolean {
-  const config = recordValue(model.config)
-  const ui = recordValue(config.ui)
-  return (
-    model.type === 'runtime' &&
-    (config.weworkModelKind === 'codex-official' ||
-      config.weworkModelKind === 'codex-provider' ||
-      ui.family === 'codex-official' ||
-      ui.family === 'codex-provider' ||
-      (typeof ui.family === 'string' && ui.family.startsWith('codex-provider:')))
+  return listRuntimeProviders().some(provider =>
+    provider.modelPolicy.isManagedRuntimeModel?.(model)
   )
 }
 
@@ -455,16 +448,7 @@ export function createHybridWorkbenchServices(
   const localServices = createLocalAppServices({
     connectionDependencyPlugins,
     listCloudInstalledPlugins: deviceId =>
-      createPluginApi(
-        createHttpClient({
-          baseUrl: options.apiBaseUrl,
-          getToken: () => options.token,
-          redirectOnUnauthorized: false,
-        }),
-        options.apiBaseUrl
-      )
-        .listInstalledPlugins(deviceId)
-        .then(response => response.items),
+      connectionDependencyPlugins.listInstalledPlugins(deviceId).then(response => response.items),
     cloudModelGateway,
     listCloudModels: () => cloudServices.agentResourceApi!.listModels(),
     resolveCloudModel: (name, type) =>
@@ -839,9 +823,11 @@ export function createHybridWorkbenchServices(
   const projectDevicePluginApi = (deviceId: string): ProjectDevicePluginApi => {
     const cached = projectDevicePluginApis.get(deviceId)
     if (cached) return cached
-    const local = createLocalProjectDevicePluginApi()
-    const remote = createRemoteProjectDevicePluginApi(deviceId, (method, params) =>
-      cloudRuntimeIpc.request('runtime.codex.app_server.request', { method, params }, deviceId)
+    const pluginService = resolveRuntimeProviderExtension('plugins')
+    const local = pluginService.createLocalProjectDevicePluginApi()
+    const remote = pluginService.createRemoteProjectDevicePluginApi(
+      deviceId,
+      (rpcMethod, rpcParams) => cloudRuntimeIpc.request(rpcMethod, rpcParams, deviceId)
     )
     const resolve = async () =>
       (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi ? local : remote
@@ -1683,7 +1669,7 @@ export function createHybridWorkbenchServices(
       cloudAutomationRequests.set(deviceId, request)
     })
   }
-  const automationMutationDeviceId = (data: { taskRequest?: RuntimeTaskCreateRequest }) => {
+  const automationMutationDeviceId = (data: { taskRequest: { deviceId?: string } }) => {
     const deviceId = data.taskRequest?.deviceId?.trim()
     if (!deviceId) throw new Error('Automation target device is required')
     return deviceId
@@ -1913,11 +1899,17 @@ export function createHybridWorkbenchServices(
         }
       },
       refresh(options) {
-        localModels.refresh({ invalidate: options?.invalidateLocal })
-        cloudModels.refresh()
+        const scope = options?.scope
+        if (scope !== 'cloud') {
+          localModels.refresh({ invalidate: scope === 'local' })
+        }
+        if (scope !== 'local') cloudModels.refresh()
       },
       getModel: cloudServices.modelApi.getModel,
-      async listModels(): Promise<UnifiedModelListResponse> {
+      async listModels(options): Promise<UnifiedModelListResponse> {
+        if (options?.cloudOnly) {
+          return { data: await cloudModels.read(options.forceRefresh) }
+        }
         // Each source publishes independently; native startup cannot hold a
         // ready cloud catalog, and cloud connectivity cannot hold local models.
         await Promise.race([localModels.loadIfNeeded(), cloudModels.loadIfNeeded()])
@@ -2263,8 +2255,8 @@ export function createHybridWorkbenchServices(
       async assignmentTasks(userId, deviceId, assignments) {
         return (await standInApiForDevice(deviceId)).assignmentTasks(userId, deviceId, assignments)
       },
-      async catalog(deviceId) {
-        return (await standInApiForDevice(deviceId)).catalog(deviceId)
+      async catalog(deviceId, options) {
+        return (await standInApiForDevice(deviceId)).catalog(deviceId, options)
       },
       async run(projectId, issueId, userId, projectStore, deviceId, standInId) {
         return (await standInApiForDevice(deviceId)).run(
@@ -2308,6 +2300,7 @@ export function createHybridWorkbenchServices(
         uploadLocalAttachmentToCloud(attachment, cloudServices.attachmentApi!.uploadAttachment),
     },
     userApi: cloudServices.userApi,
+    readProjectRuntimeTaskSnapshot: cloudServices.readProjectRuntimeTaskSnapshot,
     cloudBackgroundApi: {
       listTeams: cloudServices.teamApi.listTeams,
       listDevices: async requestOptions =>

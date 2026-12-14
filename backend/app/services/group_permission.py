@@ -257,7 +257,11 @@ def is_restricted_analyst(db: Session, user_id: int, group_name: str) -> bool:
 
 
 def get_effective_roles_in_groups(
-    db: Session, user_id: int, group_names: list[str]
+    db: Session,
+    user_id: int,
+    group_names: list[str],
+    *,
+    memberships: list[tuple[str, str, Optional[str], Optional[str]]] | None = None,
 ) -> dict[str, GroupRole]:
     """Get effective roles for multiple groups with a single membership fetch.
 
@@ -271,7 +275,11 @@ def get_effective_roles_in_groups(
     from app.schemas.base_role import get_highest_role
 
     # Batch fetch all user memberships (direct + entity)
-    all_memberships = iter_user_groups_with_roles(db, user_id)
+    all_memberships = (
+        memberships
+        if memberships is not None
+        else iter_user_groups_with_roles(db, user_id)
+    )
 
     # group_name -> list of role strings
     role_map: dict[str, list[str]] = {}

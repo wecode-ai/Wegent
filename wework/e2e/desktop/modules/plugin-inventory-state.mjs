@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import {
   accountPlugin,
-  inventory,
+  assertComposerPluginPickerEntry,
+  assertSharedPluginInventory,
+  openComposerPluginPicker,
   openPlugin,
   testId,
   until,
@@ -43,43 +45,14 @@ export async function verifyPluginEnabledState(control, fixture, enabled, timeou
   // A fresh renderer loads the composer catalog only when the real picker is
   // requested, so trigger that path before comparing its projection.
   await control.command('click', testId('new-chat-button'))
-  await control.command('clickWhenEnabled', testId('composer-plugin-picker-button'))
-  await control.command('waitFor', testId('composer-plugin-picker'), { timeoutMs })
-  let state
-  try {
-    state = await until(
-      async () => {
-        state = await inventory(control)
-        return state
-      },
-      value => {
-        const member = value.sharedInventory.installedPlugins.find(
-          plugin => plugin.pluginKey === fixture.slug
-        )
-        const app = value.composerApps.find(plugin => plugin.pluginKey === fixture.slug)
-        return (
-          member?.enabled === enabled &&
-          (enabled ? app?.isEnabled === true : !app || !app.isEnabled)
-        )
-      },
-      'Shared membership and composer did not settle to the enabled state',
-      timeoutMs
-    )
-  } catch (error) {
-    throw new Error(`${error.message}; inventory=${JSON.stringify(state ?? null)}`)
-  }
-  const app = state.composerApps.find(plugin => plugin.pluginKey === fixture.slug)
-  assert.ok(
-    state.sharedInventory.installedPlugins.some(plugin => plugin.pluginKey === fixture.slug)
+  await openComposerPluginPicker(control)
+  await assertSharedPluginInventory(
+    control,
+    fixture.slug,
+    member => member?.enabled === enabled,
+    timeoutMs
   )
-  assert.equal(Boolean(app?.isEnabled), enabled, 'Composer disagrees with shared enabled state')
-  await control.command('fill', testId('composer-plugin-picker-search'), { value: fixture.slug })
-  const picker = JSON.parse(await control.command('snapshot', testId('composer-plugin-picker')))
-  assert.equal(
-    picker.testIds.includes('composer-plugin-picker-item-plugin:' + fixture.slug),
-    enabled,
-    'Picker disagrees with shared enabled state'
-  )
+  await assertComposerPluginPickerEntry(control, fixture.slug, enabled, timeoutMs)
   await control.command('click', testId('composer-plugin-picker-button'))
 }
 

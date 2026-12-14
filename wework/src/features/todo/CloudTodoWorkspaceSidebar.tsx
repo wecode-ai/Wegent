@@ -45,7 +45,7 @@ export function CloudTodoWorkspaceSidebar({ model }: { model: CloudTodoWorkspace
       {!embedded ? (
         <aside
           className={cn(
-            'relative shrink-0 overflow-hidden border-r border-border bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200 wework:border-black/[0.08]',
+            'relative shrink-0 select-none overflow-hidden border-r border-border bg-[rgb(var(--color-sidebar))] transition-[width,background-color] duration-200 wework:border-black/[0.08]',
             sidebarCollapsed ? 'w-0 border-r-0' : 'w-[240px]'
           )}
         >

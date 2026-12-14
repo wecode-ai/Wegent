@@ -646,11 +646,14 @@ export function GroupMembersDialog({
     <Modal
       isOpen={isOpen}
       onClose={handleDialogClose}
-      title={
+      title={[
+        group?.display_name || group?.name,
         hasMemberManagementPermission
           ? t('groups:groups.actions.manageMembers')
-          : t('groups:groups.members')
-      }
+          : t('groups:groups.members'),
+      ]
+        .filter(Boolean)
+        .join(' · ')}
       maxWidth="3xl"
     >
       <div className="space-y-4">

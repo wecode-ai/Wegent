@@ -21,6 +21,7 @@ import {
   FileText,
   Folder,
   Hash,
+  Laptop,
   LibraryBig,
   ListTodo,
   MessageCircle,
@@ -796,6 +797,21 @@ function renderUserContent(
         const skill = composerSkillName(text)
         const mentionName =
           mentionKind === 'skill' ? skill.name : text.replace(/^[@$]/, '')
+        if (mentionKind === 'device' || mentionKind === 'project') {
+          const Icon = mentionKind === 'device' ? Laptop : Folder
+          return (
+            <span
+              className="composer-mention-node composer-mention-link"
+              data-testid={`sent-${mentionKind}-token-${codexMentionTokenTestId(mentionName)}`}
+              data-composer-reference-kind={mentionKind}
+            >
+              <span className="composer-mention-icon-slot" aria-hidden="true">
+                <Icon className="composer-mention-icon" />
+              </span>
+              <span className="composer-mention-label">{mentionName}</span>
+            </span>
+          )
+        }
         const href = linkHref
         const skillFilePath =
           mentionKind === 'skill' ? linkHref.replace(/^skill:\/\//, '') : null

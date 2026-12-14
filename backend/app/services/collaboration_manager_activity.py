@@ -130,6 +130,7 @@ def project_collaboration_manager_activity(
         user_id=dispatch.assigner_user_id,
         manager=manager,
     )
+    db.flush()
     db.commit()
     publish_loop_item_changed(
         db, item=item, reason="collaboration_manager_resume", actor_user_id=user_id

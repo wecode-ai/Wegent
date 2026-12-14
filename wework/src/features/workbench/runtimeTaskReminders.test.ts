@@ -49,6 +49,50 @@ function reminderItem(key: string): RuntimeTaskReminderItem {
 }
 
 describe('runtime task reminders', () => {
+  test('publishes only keys whose visible unread membership changes', () => {
+    const store = new RuntimeTaskLifecycleStore('reminder-unread-key-changes')
+    const source = createRuntimeTaskReminderSource(store)
+    const changes: string[][] = []
+    const stopChanges = source.subscribeKeyChanges(keys => changes.push([...keys].sort()))
+    const input = {
+      items: [],
+      listedItems: [],
+      preferences: defaultAppPreferences,
+      notificationPreferences: defaultNotificationPreferences,
+    }
+    let stop = () => {}
+    const update = (counts: [string, number][]) => {
+      stop()
+      stop = source.subscribe(() => {}, { ...input, unreadMessageCounts: new Map(counts) })
+    }
+    try {
+      update([
+        ['first', 1],
+        ['second', 1],
+      ])
+      expect(changes).toEqual([['first', 'second']])
+      const unread = source.getSnapshot()
+      update([
+        ['first', 2],
+        ['second', 1],
+      ])
+      expect(source.getSnapshot()).toBe(unread)
+      expect(changes).toHaveLength(1)
+      update([
+        ['second', 1],
+        ['third', 1],
+      ])
+      expect(changes).toEqual([
+        ['first', 'second'],
+        ['first', 'third'],
+      ])
+      expect(source.getSnapshot()).toEqual(new Set(['second', 'third']))
+    } finally {
+      stop()
+      stopChanges()
+    }
+  })
+
   test('keeps the read action stable when another task starts', () => {
     const store = new RuntimeTaskLifecycleStore('reminder-read-action-identity')
     const { result, rerender } = renderHook(
@@ -81,7 +125,7 @@ describe('runtime task reminders', () => {
     for (const item of items) store.syncRuntimeTask(item.address, item.task)
     store.syncRuntimeTask(hidden.address, hiddenTask)
     const { result, rerender } = renderHook(
-      snapshot => useUnlistedStandInTasks(items, snapshot, reader),
+      snapshot => useUnlistedStandInTasks(items, snapshot, store, reader),
       { initialProps: store.getSnapshot() }
     )
     await waitFor(() => expect(result.current).toHaveLength(3))
@@ -116,7 +160,7 @@ describe('runtime task reminders', () => {
     store.syncRuntimeTask(hidden.address, hidden.task)
     const readTask = vi.fn().mockRejectedValue(new Error('unavailable'))
     const reader = { readTask }
-    const hook = renderHook(snapshot => useUnlistedStandInTasks(items, snapshot, reader), {
+    const hook = renderHook(snapshot => useUnlistedStandInTasks(items, snapshot, store, reader), {
       initialProps: store.getSnapshot(),
     })
     try {
@@ -151,16 +195,20 @@ describe('runtime task reminders', () => {
       { ...reminderItem('first-listed'), key: firstSnapshot.key },
       { ...reminderItem('second-listed'), key: secondSnapshot.key },
     ]
-    const initial = new RuntimeTaskLifecycleStore('listed-reminder-update-test').getSnapshot()
-    const { result, rerender } = renderHook(snapshot => useUnlistedStandInTasks(items, snapshot), {
-      initialProps: {
-        ...initial,
-        tasks: new Map([
-          [firstSnapshot.key, firstSnapshot],
-          [secondSnapshot.key, secondSnapshot],
-        ]),
-      },
-    })
+    const store = new RuntimeTaskLifecycleStore('listed-reminder-update-test')
+    const initial = store.getSnapshot()
+    const { result, rerender } = renderHook(
+      snapshot => useUnlistedStandInTasks(items, snapshot, store),
+      {
+        initialProps: {
+          ...initial,
+          tasks: new Map([
+            [firstSnapshot.key, firstSnapshot],
+            [secondSnapshot.key, secondSnapshot],
+          ]),
+        },
+      }
+    )
     const [firstRow, secondRow] = result.current
     expect(firstRow.lifecycle).toBe(firstSnapshot)
     expect(secondRow.lifecycle).toBe(secondSnapshot)
@@ -226,9 +274,12 @@ describe('runtime task reminders', () => {
     }
     store.syncRuntimeWork(runtimeWork)
     const items = collectRuntimeTaskReminderItems(runtimeWork)
-    const { result, rerender } = renderHook(snapshot => useUnlistedStandInTasks(items, snapshot), {
-      initialProps: store.getSnapshot(),
-    })
+    const { result, rerender } = renderHook(
+      snapshot => useUnlistedStandInTasks(items, snapshot, store),
+      {
+        initialProps: store.getSnapshot(),
+      }
+    )
     const [first, second] = result.current
     expect(second.lifecycle).toBeDefined()
 
@@ -288,7 +339,9 @@ describe('runtime task reminders', () => {
           : { success: true, task: cached.task }
       },
     }
-    const { result } = renderHook(() => useUnlistedStandInTasks([], store.getSnapshot(), reader))
+    const { result } = renderHook(() =>
+      useUnlistedStandInTasks([], store.getSnapshot(), store, reader)
+    )
     await waitFor(() =>
       expect(result.current.map(item => item.task.taskId)).toEqual([standIn.task.taskId])
     )
@@ -297,30 +350,30 @@ describe('runtime task reminders', () => {
 
   test('discovers hidden pending work without adding it to visible unread badges', () => {
     const item = reminderItem('hidden-pending')
-    const machine = new RuntimeTaskMachine(item.address)
-    machine.dispatch({
-      type: 'executor_snapshot_received',
-      address: item.address,
-      task: { ...item.task, interactionStatus: 'awaitingUserReply' },
-    })
-    const hidden = machine.getSnapshot()
+    const older = reminderItem('older-hidden')
+    const work = { projects: [], chats: [], totalTasks: 0 }
     const store = new RuntimeTaskLifecycleStore('hidden-pending-reminder-test')
+    store.syncRuntimeTask(older.address, older.task)
+    store.syncRuntimeTask(item.address, { ...item.task, interactionStatus: 'awaitingUserReply' })
     const { result } = renderHook(() =>
       useRuntimeTaskReminders({
-        runtimeWork: { projects: [], chats: [], totalTasks: 0 },
+        runtimeWork: work,
         lifecycleStore: store,
-        lifecycleSnapshot: {
-          version: 1,
-          tasks: new Map([[hidden.key, hidden]]),
-          runningTaskKeys: new Set(),
-          queuedTaskKeys: new Set(),
-          unreadTaskKeys: new Set([hidden.key]),
-        },
+        lifecycleSnapshot: store.getSnapshot(),
       })
     )
     expect(result.current.items.map(row => row.address.taskId)).toEqual(['hidden-pending'])
     expect(result.current.unreadCount).toBe(0)
     expect(result.current.unreadTaskKeys.size).toBe(0)
+
+    act(() => store.userInputRequested(older.address, 'async'))
+    expect(result.current.items.map(row => row.address.taskId)).toEqual([
+      'older-hidden',
+      'hidden-pending',
+    ])
+
+    act(() => store.userInputResponded(item.address))
+    expect(result.current.items.map(row => row.address.taskId)).toEqual(['older-hidden'])
   })
 })
 

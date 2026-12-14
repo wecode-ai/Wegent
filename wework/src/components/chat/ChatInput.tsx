@@ -54,6 +54,7 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import { PluginTrialSelectionContext } from '@wegent/collaboration/composer/PluginTrialSelectionContext'
 import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginTrialTemplateStrip'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
 import type {
   ModelSelectorCloseReason,
@@ -81,11 +82,16 @@ import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type { ComposerCloudMentionCandidate } from './composer/composerMentionCandidates'
 import type { ComposerExternalMentionCandidate } from './composer/composerTextareaTypes'
+import {
+  restrictedRuntimePermissionModes,
+  runtimePermissionMode,
+} from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
 
 export type ChatInputHandle = ComposerTextareaHandle
+const emptyConversationQueue = { queuedMessages: [], guidanceMessages: [] }
 
 export interface ProjectChatControls {
   scopeKey?: string
@@ -95,6 +101,7 @@ export interface ProjectChatControls {
   activeModel?: UnifiedModel | null
   activeModelSelection?: ModelSelectionConfig | null
   activeModelProvider?: string | null
+  fixedModelName?: string
   supportsModelProviderSwitch?: boolean
   modelSwitchMode?: 'session'
   requiresNewSession?: boolean
@@ -214,6 +221,7 @@ export interface ChatInputProps {
   projectPhrases?: QuickPhrase[]
   onSelectQuickPhraseGroup?: (group: QuickPhraseGroup) => void
   messageSequenceTarget?: ComposerMessageSequenceTarget
+  sequenceQueueOnly?: boolean
   projectChat?: ProjectChatControls
   projectWork?: ProjectWorkControls
   conversationMentionSource?: {
@@ -262,6 +270,7 @@ export interface ChatInputProps {
   hideDraftEditor?: boolean
   onDismissInputLeadingContext?: () => void
   toolbarLeadingContext?: ReactNode
+  renderConversationToolSelector?: (selectModel: (model: UnifiedModel) => boolean) => ReactNode
   projectWorkBarMiddleContext?: ReactNode
   projectWorkBarTrailingContext?: ReactNode
   projectWorkBarEndContext?: ReactNode
@@ -369,6 +378,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     projectPhrases,
     onSelectQuickPhraseGroup,
     messageSequenceTarget,
+    sequenceQueueOnly = false,
     projectChat,
     projectWork,
     showProjectWorkBar = true,
@@ -410,6 +420,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     hideDraftEditor,
     onDismissInputLeadingContext,
     toolbarLeadingContext,
+    renderConversationToolSelector,
     projectWorkBarMiddleContext,
     projectWorkBar,
     projectWorkBarTrailingContext,
@@ -455,6 +466,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     saving?: boolean
     error?: string
   } | null>(null)
+  const sequenceSteps = messageSequenceTarget?.queue?.snapshot.steps
+  const sequencePositions = useMemo(
+    () => new Map(sequenceSteps?.map((step, index) => [step.id, index])),
+    [sequenceSteps]
+  )
   const activeQueuedEdit = queuedEdit?.scope === messageSequenceTarget?.scope ? queuedEdit : null
   const changeComposerValue = activeQueuedEdit
     ? (value: string) => setQueuedEdit(edit => (edit && !edit.saving ? { ...edit, value } : edit))
@@ -464,6 +480,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   )
 
   const composerRef = useRef<ComposerTextareaHandle>(null)
+  const sequenceEditContainer = useRef<HTMLDivElement>(null)
+  useFocusRequest(sequenceEditContainer, activeQueuedEdit?.step.id, {
+    enabled: sequenceQueueOnly && Boolean(activeQueuedEdit),
+    selector: '[data-testid="pending-sequence-message-input"]',
+  })
 
   useImperativeHandle(
     ref,
@@ -504,7 +525,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     if (!activeQueuedEdit || activeQueuedEdit.saving || !content) return
     const edit = { ...activeQueuedEdit, value: content }
     const queue = messageSequenceTarget?.queue
-    const current = queue?.snapshot.steps.find(step => step.id === edit.step.id)
+    const index = sequencePositions.get(edit.step.id)
+    const current = index === undefined ? undefined : sequenceSteps?.[index]
     if (
       !queue ||
       !current ||
@@ -517,16 +539,17 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     const pending = { ...edit, saving: true, error: undefined }
     setQueuedEdit(pending)
     try {
-      const additionalContext = { ...current.additionalContext }
-      delete additionalContext.referencedConversations
+      const { additionalContext: previousContext, ...step } = current
+      const retainedContext = { ...previousContext }
+      delete retainedContext.referencedConversations
+      const additionalContext = appendConversationMentionContext(
+        content,
+        Object.keys(retainedContext).length ? retainedContext : undefined
+      )
       await queue.change(
         {
           action: 'edit',
-          step: {
-            ...current,
-            content,
-            additionalContext: appendConversationMentionContext(content, additionalContext),
-          },
+          step: { ...step, content, ...(additionalContext && { additionalContext }) },
         },
         queue.snapshot.revision
       )
@@ -635,6 +658,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
 
   const sequenceEditorContext = useMemo(
     () => ({
+      nativeEmptyCaret,
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
@@ -650,6 +674,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       onListLocalApps: controls.listLocalApps,
     }),
     [
+      nativeEmptyCaret,
       onOpenSkillFile,
       workspaceTarget,
       workspaceFileApi,
@@ -698,7 +723,21 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.setSelectedModel(model)
   }
 
+  const selectableModels = controls.fixedModelName ? [] : controls.models
+  const fixedModel = controls.fixedModelName ? (
+    <span
+      className="min-w-0 truncate text-chat text-text-secondary"
+      data-testid="fixed-task-model"
+      title={t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+    >
+      <span className="sr-only">
+        {t('workbench.fixed_task_model', { model: controls.fixedModelName })}
+      </span>
+      <span aria-hidden="true">{controls.fixedModelName}</span>
+    </span>
+  ) : undefined
   const requestModelSelection = (model: UnifiedModel | null, options?: ModelOptions) => {
+    if (controls.fixedModelName) return false
     const selectionChangesModel = !isSameModel(controls.selectedModel, model)
     const continueInNewConversation =
       (controls.modelSwitchMode === 'session' && Boolean(controls.requiresNewSession && model)) ||
@@ -707,7 +746,8 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
         model,
         controls.activeModelSelection,
         controls.activeModelProvider,
-        controls.supportsModelProviderSwitch
+        controls.supportsModelProviderSwitch,
+        projectWork?.currentRuntimeTask?.runtime
       )
     if (
       (controls.modelSwitchMode === 'session' && continueInNewConversation) ||
@@ -755,12 +795,19 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.onModelSelectorOpenChange?.(false, 'dismiss')
   }
 
+  const supportedPermissionModes = restrictedRuntimePermissionModes(
+    controls.selectedModel ?? controls.activeModel
+  )
+  const permissionMode =
+    controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
+  const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
+
   const handleSubmit = (valueOverride?: string, options?: ChatSubmitOptions) => {
     if (activeQueuedEdit) {
       void saveSequenceStep((valueOverride ?? activeQueuedEdit.value).trim())
       return
     }
-    if (messageSequence?.draftOpen) return
+    if (sequenceQueueOnly || unsupportedPermission || messageSequence?.draftOpen) return
     const submittedValue = (valueOverride ?? value).trim()
     if (queuePaused && queuedMessages.length > 0 && submittedValue) {
       setPendingQueuedSend({ valueOverride, options })
@@ -774,7 +821,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   }
 
   const sendWithQueue = (clearQueue: boolean) => {
-    if (!pendingQueuedSend) return
+    if (!pendingQueuedSend || unsupportedPermission) return
     const { valueOverride, options } = pendingQueuedSend
     setPendingQueuedSend(null)
     if (clearQueue) {
@@ -802,13 +849,14 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     disabled: disabled || Boolean(activeQueuedEdit?.saving),
     submitDisabled: activeQueuedEdit
       ? Boolean(activeQueuedEdit.saving || !activeQueuedEdit.value.trim())
-      : messageSequence?.draftOpen || (submitDisabled && !messageSequence?.pending),
+      : unsupportedPermission ||
+        messageSequence?.draftOpen ||
+        (submitDisabled && !messageSequence?.pending),
     requireText: activeQueuedEdit ? true : requireText,
     allowEmptySubmit: activeQueuedEdit ? false : allowEmptySubmit,
     disabledReason,
     placeholder: disabledReason ? '' : inputPlaceholder,
     inputTestId,
-    nativeEmptyCaret,
     submitButtonTestId,
     submitLabel: activeQueuedEdit ? t('common.save', '保存') : submitLabel,
     showSubmitButton: activeQueuedEdit
@@ -822,10 +870,16 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     followUpBehavior,
     isStreaming,
   }
-  const dismissError = controls.permissionError?.dismiss ?? onDismissError
+  const dismissError = unsupportedPermission
+    ? undefined
+    : (controls.permissionError?.dismiss ?? onDismissError)
   const errorBanner = (
     <ComposerErrorBanner
-      error={controls.permissionError?.message ?? error}
+      error={
+        unsupportedPermission
+          ? t('workbench.permission_mode_choose_supported')
+          : (controls.permissionError?.message ?? error)
+      }
       action={
         dismissError && (
           <Button
@@ -862,14 +916,67 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     variant === 'desktop' ? (
       <ComposerMessageSequenceQueue
         key={controls.scopeKey}
-        conversation={queue}
+        conversation={sequenceQueueOnly ? emptyConversationQueue : queue}
         sequence={messageSequenceTarget?.queue}
-        admission={messageSequence?.pending}
+        positions={sequencePositions}
+        admission={sequenceQueueOnly ? undefined : messageSequence?.pending}
         onEditStep={editSequenceStep}
       />
     ) : (
       <ConversationQueuePanel {...queue} />
     )
+  const sequenceEditContext = activeQueuedEdit && (
+    <div className="px-2">
+      <div className="flex items-center justify-between gap-2 text-sm text-text-secondary">
+        <span>{t('workbench.message_sequence_edit_pending')}</span>
+        <Button
+          data-testid="cancel-sequence-composer-edit"
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={activeQueuedEdit.saving}
+          onClick={() => setQueuedEdit(null)}
+        >
+          {t('workbench.cancel', 'Cancel')}
+        </Button>
+      </div>
+      <ComposerErrorBanner error={activeQueuedEdit.error} />
+    </div>
+  )
+  if (sequenceQueueOnly) {
+    return (
+      <>
+        {queuePanel}
+        {activeQueuedEdit && (
+          <div ref={sequenceEditContainer}>
+            <ProjectChatComposer
+              {...composerProps}
+              ref={composerRef}
+              inputTestId="pending-sequence-message-input"
+              submitButtonTestId="save-pending-sequence-message"
+              inputLeadingContext={sequenceEditContext}
+              showPluginPicker={false}
+              showExecutionTools={false}
+              showModelSelector={false}
+              showWorkspaceMenu={false}
+              isStreaming={false}
+              models={[]}
+              selectedModel={null}
+              selectedModelOptions={{}}
+              attachments={[]}
+              uploadingFiles={controls.uploadingFiles}
+              attachmentErrors={controls.errors}
+              isModelSelectionReady
+              onSelectModel={() => {}}
+              onSelectModelOption={() => {}}
+              onFileSelect={() => {}}
+              onRemoveAttachment={() => {}}
+            />
+          </div>
+        )}
+      </>
+    )
+  }
   const queueResumeDialog = pendingQueuedSend ? (
     <QueueResumeDialog
       t={tChat}
@@ -898,6 +1005,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
   ) : null
 
   if (variant === 'desktop') {
+    const conversationToolSelector = renderConversationToolSelector?.(requestModelSelection)
     const hasExecutionContext = hasEventSubscriptions || Boolean(displayedGoal && !goalDraftActive)
     return (
       <PluginTrialSelectionContext.Provider value={controls.showTrialGuide}>
@@ -935,7 +1043,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             {...composerProps}
             showPluginPicker={showPluginPicker}
             pluginPickerIconOnly={pluginPickerIconOnly}
-            models={controls.models}
+            models={selectableModels}
             selectedModel={controls.selectedModel}
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
@@ -1005,7 +1113,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             projectWorkBar={projectWorkBar}
             projectWorkBarTrailingContext={projectWorkBarTrailingContext}
             projectWorkBarEndContext={projectWorkBarEndContext}
-            modelSelectorOverride={modelSelectorOverride}
+            modelSelectorOverride={fixedModel ?? modelSelectorOverride}
             isStreaming={isStreaming}
             showPauseButton={showPauseButton}
             onPause={onPause}
@@ -1052,22 +1160,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
               activeQueuedEdit ? (
                 <div className="w-full min-w-0 space-y-1">
                   {inputLeadingContext}
-                  <div className="px-2">
-                    <div className="flex items-center justify-between gap-2 text-sm text-text-secondary">
-                      <span>{t('workbench.message_sequence_edit_pending')}</span>
-                      <Button
-                        data-testid="cancel-sequence-composer-edit"
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={activeQueuedEdit.saving}
-                        onClick={() => setQueuedEdit(null)}
-                      >
-                        {t('workbench.cancel', 'Cancel')}
-                      </Button>
-                    </div>
-                    <ComposerErrorBanner error={activeQueuedEdit.error} />
-                  </div>
+                  {sequenceEditContext}
                 </div>
               ) : messageSequence?.panel || messageSequence?.cancelFailedAdmission ? (
                 <div className="w-full min-w-0 space-y-1">
@@ -1081,6 +1174,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             }
             onDismissInputLeadingContext={onDismissInputLeadingContext}
             toolbarLeadingContext={toolbarLeadingContext}
+            conversationToolSelector={conversationToolSelector}
             messageSequenceAction={activeQueuedEdit ? undefined : messageSequence?.action}
           />
           {queueResumeDialog}
@@ -1159,7 +1253,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           onClearCodeComments={onClearCodeComments}
           onListLocalSkills={controls.listLocalSkills}
           onListLocalApps={controls.listLocalApps}
-          models={controls.models}
+          models={selectableModels}
           selectedModel={controls.selectedModel}
           activeModel={controls.activeModel}
           selectedModelOptions={controls.selectedModelOptions}
@@ -1168,7 +1262,7 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
           onSelectModelOption={controls.setSelectedModelOption}
           onBlockedModelSelect={controls.onBlockedModelSelect}
           isModelSelectionReady={controls.isModelSelectionReady ?? true}
-          modelSelectorOverride={modelSelectorOverride}
+          modelSelectorOverride={fixedModel ?? modelSelectorOverride}
           isStreaming={isStreaming}
           showPauseButton={showPauseButton}
           onPause={onPause}
@@ -1322,7 +1416,7 @@ function ModelSwitchWarningDialog({
           {continueInNewConversation || startNewSession
             ? t(
                 'workbench.model_switch_new_conversation_description',
-                '{{model}} uses a different model provider, so it cannot continue this Codex thread directly.',
+                'The current session cannot continue with {{model}}.',
                 { model: targetModelLabel }
               )
             : t(
@@ -1340,7 +1434,7 @@ function ModelSwitchWarningDialog({
             : continueInNewConversation
               ? t(
                   'workbench.model_switch_new_conversation_effect',
-                  'Wework will open a new conversation, reference this conversation, and preserve the current draft.'
+                  'The new conversation will include the reference and text draft. Attachments stay in this conversation.'
                 )
               : t(
                   'workbench.model_switch_warning_effect',

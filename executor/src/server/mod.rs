@@ -121,20 +121,6 @@ where
         .route("/envs", get(envd_envs))
         .route("/v1/responses", post(openai_responses::<R>))
         .route("/api/tasks/cancel", post(cancel_task::<R>))
-        .route(codex_model_catalog::ROUTE, get(codex_model_catalog::handle))
-        .route(local_model_proxy::ROUTE, local_model_proxy::route())
-        .route(
-            local_model_proxy::TOKEN_ROUTE,
-            local_model_proxy::token_route(),
-        )
-        .route(
-            local_model_proxy::OFFICIAL_HTTP_ROUTE,
-            local_model_proxy::official_http_route(),
-        )
-        .route(
-            local_model_proxy::HARNESS_MESSAGES_ROUTE,
-            local_model_proxy::harness_messages_route(),
-        )
         .route(harness_context::USER_ROUTE, harness_context::user_route())
         .route(harness_context::MODEL_ROUTE, harness_context::model_route())
         .route(

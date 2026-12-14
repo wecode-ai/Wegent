@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod cli;
+mod maintenance;
 mod shutdown;
 #[cfg(all(test, windows))]
 mod windows_plugin_recovery_tests;
@@ -20,6 +21,7 @@ use crate::server::{self, ServerConfig};
 use crate::services::updater::UpdaterService;
 use crate::version::get_version;
 use cli::CliArgs;
+use futures_util::future::BoxFuture;
 use std::env;
 use std::fmt;
 use std::net::SocketAddr;
@@ -177,6 +179,14 @@ pub async fn run_with_shell_environment(
         None
     };
     let python_prewarm = crate::python_runtime::prewarm::start();
+    if plan.local_sidecar.as_ref().is_some_and(|sidecar| {
+        matches!(
+            sidecar.transport,
+            LocalSidecarTransport::LocalEndpoint | LocalSidecarTransport::Stdio
+        )
+    }) {
+        tokio::spawn(maintenance::maintain_desktop_home());
+    }
     if plan
         .local_sidecar
         .as_ref()
@@ -287,15 +297,17 @@ fn log_shell_environment_load(result: Option<Result<Option<ShellEnvironmentLoad>
     }
 }
 
-async fn serve_local_sidecar(
+fn serve_local_sidecar(
     config: crate::config::device::DeviceConfig,
     plan: LocalSidecarPlan,
     desktop_recovery: Option<RwLockWriteGuard<'static, ()>>,
-) -> Result<(), String> {
+) -> BoxFuture<'static, Result<(), String>> {
+    // Select the transport before allocating its future so the startup poll
+    // does not carry the stack frames of all transport implementations.
     match plan.transport {
-        LocalSidecarTransport::RemoteBackend => serve_remote_local_backend(config).await,
-        LocalSidecarTransport::Stdio => serve_local_app_sidecar(config).await,
-        LocalSidecarTransport::LocalEndpoint => {
+        LocalSidecarTransport::RemoteBackend => Box::pin(serve_remote_local_backend(config)),
+        LocalSidecarTransport::Stdio => Box::pin(serve_local_app_sidecar(config)),
+        LocalSidecarTransport::LocalEndpoint => Box::pin(async move {
             let endpoint = required_environment("WEGENT_APP_IPC_ENDPOINT")?;
             let owner_token = required_environment("WEGENT_APP_IPC_OWNER_TOKEN")?;
             let token = required_environment("WEGENT_APP_IPC_TOKEN")?;
@@ -309,7 +321,7 @@ async fn serve_local_sidecar(
                 recover_plugin_runtimes,
             )
             .await
-        }
+        }),
     }
 }
 

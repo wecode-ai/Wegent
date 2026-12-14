@@ -260,7 +260,7 @@ impl RuntimeWorkRpcHandler {
         session: &str,
         generation: u64,
         request: &ExecutionRequest,
-        transcript: Arc<Mutex<super::claude_turns::TurnTranscript>>,
+        transcript: Arc<Mutex<super::response_blocks::ResponseBlocks>>,
     ) -> TurnObserver {
         let handler = self.clone();
         let task = session.to_owned();
@@ -347,7 +347,7 @@ impl RuntimeWorkRpcHandler {
                     handler.request_execution_generation_stop(&control, generation);
                 }
                 let transcript =
-                    Arc::new(Mutex::new(super::claude_turns::TurnTranscript::default()));
+                    Arc::new(Mutex::new(super::response_blocks::ResponseBlocks::default()));
                 let observer = local_session.as_deref().map(|local| {
                     handler.platform_session_observer(
                         local,
@@ -400,21 +400,26 @@ impl RuntimeWorkRpcHandler {
                                 .lock()
                                 .expect("turn transcript poisoned")
                                 .blocks();
-                            let updated = handler.store.update_task(&control, |link| {
-                                super::execution_control::settle_local_execution_link(
-                                    link,
-                                    None,
-                                    settlement.status,
-                                );
-                                if matches!(
-                                    outcome,
-                                    crate::runner::ExecutionOutcome::WaitingForUserInput { .. }
-                                ) {
-                                    link.interaction_status =
-                                        Some(INTERACTION_AWAITING_USER_REPLY.into());
-                                }
-                                settlement.project_assistant_message(link, &request, blocks);
-                            });
+                            let updated = handler.store.append_completed_codex_messages(
+                                &control,
+                                |link| {
+                                    super::execution_control::settle_local_execution_link(
+                                        link,
+                                        None,
+                                        settlement.status,
+                                    );
+                                    if matches!(
+                                        outcome,
+                                        crate::runner::ExecutionOutcome::WaitingForUserInput { .. }
+                                    ) {
+                                        link.interaction_status =
+                                            Some(INTERACTION_AWAITING_USER_REPLY.into());
+                                    }
+                                    settlement.project_assistant_message(link, &request, blocks)
+                                },
+                                |_, _| {},
+                                Clone::clone,
+                            );
                             if let Some(link) = updated {
                                 if link.runtime != "codex"
                                     && matches!(&outcome, crate::runner::ExecutionOutcome::Completed {content} if !content.trim().is_empty())

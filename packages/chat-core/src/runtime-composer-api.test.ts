@@ -79,6 +79,36 @@ describe('addressed composer catalogs', () => {
       warning.mockRestore()
     }
   })
+  it('uses the selected workspace runtime and surfaces provider-native capabilities', async () => {
+    const target = {
+      deviceId: 'remote-device',
+      scope: 'workspace' as const,
+      workspacePath: '/repo',
+      runtime: 'claude_code',
+    }
+    const request = vi.fn().mockResolvedValue({
+      ...snapshot,
+      taskId: null,
+      scope: 'workspace',
+      workspacePath: '/repo',
+      runtime: 'claude_code',
+      localSkills: [
+        { name: 'review', path: '/repo/.claude/skills/review/SKILL.md', source: 'claude_code' },
+      ],
+    })
+    const listCloud = vi.fn()
+    const api = createRuntimeComposerApi({ request }, listCloud)
+    expect(await api.readCatalog(target)).toMatchObject({
+      runtime: 'claude_code',
+      skills: [{ name: 'review', source: 'claude_code' }],
+    })
+    expect(request).toHaveBeenCalledWith(
+      'runtime.composer.catalog.read',
+      { scope: 'workspace', workspacePath: '/repo', runtime: 'claude_code', forceRefresh: false },
+      target.deviceId
+    )
+    expect(listCloud).not.toHaveBeenCalled()
+  })
   it('uses the selected device and task, leaving workspace resolution to the executor', async () => {
     const request = vi.fn().mockResolvedValue(snapshot)
     const api = createRuntimeComposerApi({ request }, async () => [])

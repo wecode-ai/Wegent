@@ -11,6 +11,7 @@ import type {
   WorkspaceStandInSettings,
   WorkspaceRuntimeTaskAddress,
   RunnerModel,
+  RunnerModelIdentity,
 } from '@wegent/collaboration'
 import type { RuntimeTaskSummary } from '@/types/api'
 import type { Automation } from '@/types/automation'
@@ -287,19 +288,25 @@ export interface StandInLearningDimension {
   notApplicableCount: number
 }
 
+export interface StandInLearningResult {
+  status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
+  evaluatedAt: string
+  baselineScore: number | null
+  candidateScore: number | null
+}
+
 export interface StandInLearningReport {
+  history?: Array<StandInLearningResult & { id: string; iteration: number }>
   independentCases?: number
   iterations: number
-  latest: {
-    status: 'pending' | 'accepted' | 'rejected' | 'reverted' | 'obsolete' | 'unchanged'
-    evaluatedAt: string
-    currentScore: number | null
-    baselineScore: number | null
-    candidateScore: number | null
-    sampleCount: number | null
-    dimensions?: StandInLearningDimension[] | null
-    pendingProposalId?: string | null
-  } | null
+  latest:
+    | (StandInLearningResult & {
+        currentScore: number | null
+        sampleCount: number | null
+        dimensions?: StandInLearningDimension[] | null
+        pendingProposalId?: string | null
+      })
+    | null
   revision: StandInGhostRevision | null
 }
 
@@ -425,6 +432,7 @@ export interface ProjectCoordinationProcessing {
   running: boolean
   questions: Record<string, { issueId: string; question: string; batchId: string }>
   error: string | null
+  dispatchFailed?: boolean
 }
 export type StandInProjectSettings = WorkspaceStandInSettings & {
   projectId: string
@@ -741,6 +749,7 @@ export interface StandInExecutorApi {
       settingsChanged?: boolean
       executionDeviceOnly?: boolean
       cloudOnly?: boolean
+      recoveredModel?: { before?: RunnerModelIdentity; after?: RunnerModelIdentity }
     },
     portableTeam?: PersonalStandInSettings['portableTeam']
   ): Promise<PersonalStandInSettings>
@@ -768,7 +777,21 @@ export interface StandInExecutorApi {
     deviceId: string,
     assignments: Array<{ projectId: string; itemId: string; humanAssignmentId: string }>
   ): Promise<{ items: RuntimeTaskSummary[] }>
-  catalog(deviceId: string): Promise<{ models: RunnerModel[]; errors?: string[] }>
+  catalog(
+    deviceId: string,
+    options?: { includeCodex?: boolean; inventoryOnly?: boolean }
+  ): Promise<{
+    models: RunnerModel[]
+    provider_instances?: {
+      id: string
+      label: string
+      runtime: RunnerModel['runtime']
+      available: boolean
+      managed_model_available?: boolean
+    }[]
+    runtimes?: RunnerModel['runtime'][]
+    errors?: string[]
+  }>
   run(
     projectId: string,
     issueId: string,
@@ -1241,11 +1264,13 @@ export function createStandInExecutorApi(
     },
     readTask: async (deviceId, taskId, options) => {
       try {
-        return await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
+        const result = await request<Awaited<ReturnType<StandInExecutorApi['readTask']>>>(
           'runtime.tasks.get',
           { taskId, ...options },
           deviceId
         )
+        // The selected transport route owns this read. Runtime-local IDs are not routable aliases.
+        return { ...result, deviceId }
       } catch (error) {
         // A missing first conversation is an empty lookup on both transports.
         if (
@@ -1260,7 +1285,7 @@ export function createStandInExecutorApi(
     },
     assignmentTasks: (userId, deviceId, assignments) =>
       request('runtime.stand_in.assignment_tasks', { userId, assignments }, deviceId),
-    catalog: deviceId => request('runtime.runner.catalog', {}, deviceId),
+    catalog: (deviceId, options) => request('runtime.runner.catalog', options ?? {}, deviceId),
     run: (projectId, issueId, userId, projectStore, deviceId, standInId) =>
       request(
         'runtime.stand_in.run',

@@ -1,14 +1,13 @@
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import {
+  resolveRuntimeProviderExtension,
+  type RuntimeLocalPluginApi as LocalCodexPluginApi,
+} from '@/providers'
 import type { createPluginApi } from '@/api/plugins'
 import type { CloudConnectionContextValue } from '@/features/cloud-connection/CloudConnectionContext'
 // Keep memoized callbacks in independent scopes so they cannot retain prior provider renders.
 import { listWegentInstalledConnectorApps } from '@/api/cloud/connectorApps'
-import {
-  peekLocalCodexPluginsReadState,
-  readLocalInstalledInventoryFromDisk,
-} from '@/api/local/codexPlugins'
 import { notifyComposerAppsListeners } from '@/components/chat/composer/composerAppsSnapshot'
-import { ensureLocalExecutorStarted, requestLocalExecutor } from '@/desktop/localExecutor'
+import { getLocalExecutorStatus, requestLocalExecutor } from '@/desktop/localExecutor'
 import { isSystemApplicationConnectorSlug } from '@/features/plugins/builtinPlugins'
 import {
   hydratePluginInventoryLogos,
@@ -69,10 +68,12 @@ export function useListLocalApps({
       const generation = localAppsLoadGenerationRef.current
       const isCurrent = () => generation === localAppsLoadGenerationRef.current
       const loadPromise = (async () => {
+        const status = await getLocalExecutorStatus()
+        const pluginService = resolveRuntimeProviderExtension('plugins')
         const deviceId =
-          peekLocalCodexPluginsReadState({ mergeAllMarketplaces: true })?.deviceId?.trim() ||
-          peekLocalCodexPluginsReadState()?.deviceId?.trim() ||
-          (await ensureLocalExecutorStarted()).deviceId?.trim()
+          pluginService.peekReadState({ mergeAllMarketplaces: true })?.deviceId?.trim() ||
+          pluginService.peekReadState()?.deviceId?.trim() ||
+          status.deviceId?.trim()
         if (!deviceId) throw new Error('Composer plugin inventory requires a device ID')
         if (!isCurrent()) return []
         const cached = getPluginMarketplaceCache(cacheKey)
@@ -85,7 +86,7 @@ export function useListLocalApps({
           )
         // Disk membership is cheap and can change outside this renderer (ZIP
         // import, CLI, restart). Presentation freshness never replaces this read.
-        const localInstalled = readLocalInstalledInventoryFromDisk()
+        const localInstalled = pluginService.readLocalInstalledInventoryFromDisk()
         const cloudInstalled = (async () => {
           if (!cloudConnection.isConnected) return undefined
           if (hasFreshInventory) {
@@ -115,6 +116,12 @@ export function useListLocalApps({
         })
         if (!snapshot || !isCurrent()) return []
         const apps = projectSnapshot(snapshot)
+        if (
+          !resolveRuntimeProviderExtension('lifecycle').isRuntimeFeatureAvailable(
+            status.runtimeFeatures
+          )
+        )
+          return apps
 
         // Enrich the same domain cache asynchronously. Remote catalogs must not
         // block locally installed plugins or overwrite a newer installation.

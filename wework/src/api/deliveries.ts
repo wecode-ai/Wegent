@@ -877,12 +877,18 @@ export function createDeliveryApi(client: HttpClient) {
     },
     listLoopItemExecutions(
       projectId: CloudProjectIdInput,
-      options: { agent_id?: string; status?: string; include_terminal?: boolean } = {}
+      options: {
+        agent_id?: string
+        status?: string
+        include_terminal?: boolean
+        loop_item_id?: string
+      } = {}
     ): Promise<{ items: CloudLoopItemExecution[] }> {
       const query = new URLSearchParams()
       if (options.agent_id) query.set('agent_id', options.agent_id)
       if (options.status) query.set('status', options.status)
       if (options.include_terminal) query.set('include_terminal', 'true')
+      if (options.loop_item_id) query.set('loop_item_id', options.loop_item_id)
       const suffix = query.toString() ? `?${query.toString()}` : ''
       return client
         .get<{
@@ -983,14 +989,17 @@ export function createDeliveryApi(client: HttpClient) {
       activitySequence?: number,
       contentRevision?: number
     ): Promise<CloudLoopItem> {
-      const item = await client.post<CloudLoopItem>(
-        `/v1/loop-items/${encodeURIComponent(itemId)}/read`,
-        {
-          activity_sequence: activitySequence ?? null,
-          content_revision: contentRevision ?? null,
-        }
+      const { notifications_marked_read: marked, ...item } = await client.post<
+        CloudLoopItem & { notifications_marked_read?: number }
+      >(`/v1/loop-items/${encodeURIComponent(itemId)}/read`, {
+        activity_sequence: activitySequence ?? null,
+        content_revision: contentRevision ?? null,
+      })
+      window.dispatchEvent(
+        new CustomEvent('wework-notifications-changed', {
+          detail: { issueId: itemId, notificationsMarkedRead: marked },
+        })
       )
-      window.dispatchEvent(new Event('wework-notifications-changed'))
       return item
     },
     findLoopItemForTask(task: RuntimeTaskAddress): Promise<CloudLoopItem> {

@@ -20,6 +20,9 @@ from app.schemas.runtime_transcript_transport import TRANSCRIPT_CHUNK_BYTES
 from app.schemas.runtime_work import RuntimeTranscriptRequest
 from app.services import runtime_work_service
 from tests.services.test_project_comment_execution import scenario  # noqa: F401
+from tests.services.test_project_comment_execution import (
+    move_transcript_to_project_member,
+)
 
 SNAPSHOT_ID = "a" * 64
 
@@ -98,7 +101,7 @@ async def test_legacy_http_read_uses_device_chunks_and_preserves_json(
 
     with caplog.at_level("INFO", logger=runtime_work_service.__name__):
         result = await runtime_work_service.get_runtime_transcript(
-            db=scenario.db, user_id=scenario.member.id, address=request
+            db=scenario.db, user_id=scenario.owner.id, address=request
         )
 
     body = result.model_dump(by_alias=True)
@@ -131,7 +134,7 @@ async def test_project_receipt_query_survives_authorized_chunk_assembly(
     request.transcript_protocol_version = None
 
     result = await runtime_work_service.get_runtime_transcript(
-        db=scenario.db, user_id=scenario.member.id, address=request
+        db=scenario.db, user_id=scenario.owner.id, address=request
     )
 
     body = result.model_dump(by_alias=True)
@@ -202,7 +205,7 @@ async def test_packet_authorization_sessions_end_before_rpc(
     request = bound_request(scenario)
     request.transcript_protocol_version = None
     await runtime_work_service.get_runtime_transcript(
-        db=scenario.db, user_id=scenario.member.id, address=request
+        db=scenario.db, user_id=scenario.owner.id, address=request
     )
 
     assert len(runtime_transcript_sessions) == len(chunks)
@@ -213,6 +216,7 @@ async def test_packet_authorization_sessions_end_before_rpc(
 @pytest.mark.asyncio
 async def test_legacy_transfer_rechecks_access_before_reading_next_chunk(scenario):
     """Stop assembly when the original caller loses access after the first chunk."""
+    move_transcript_to_project_member(scenario)
     _, chunks = packed_transcript_chunks()
 
     async def revoke_access(**_values):
@@ -257,7 +261,7 @@ async def test_legacy_transfer_rejects_inconsistent_or_corrupt_packets(
 
     with pytest.raises(HTTPException) as error:
         await runtime_work_service.get_runtime_transcript(
-            db=scenario.db, user_id=scenario.member.id, address=request
+            db=scenario.db, user_id=scenario.owner.id, address=request
         )
 
     assert error.value.status_code == 502
@@ -286,7 +290,7 @@ async def test_legacy_transfer_has_one_end_to_end_timeout(scenario, monkeypatch)
 
     with pytest.raises(HTTPException) as error:
         await runtime_work_service.get_runtime_transcript(
-            db=scenario.db, user_id=scenario.member.id, address=request
+            db=scenario.db, user_id=scenario.owner.id, address=request
         )
 
     assert error.value.status_code == 502
@@ -344,13 +348,13 @@ async def test_project_transcript_resolves_binding_for_each_chunk(scenario):
 
     initial = await runtime_work_service.get_runtime_transcript(
         db=scenario.db,
-        user_id=scenario.member.id,
+        user_id=scenario.owner.id,
         address=bound_request(scenario, **options),
     )
     cursor = {"snapshotId": SNAPSHOT_ID, "offset": TRANSCRIPT_CHUNK_BYTES}
     continued = await runtime_work_service.get_runtime_transcript(
         db=scenario.db,
-        user_id=scenario.member.id,
+        user_id=scenario.owner.id,
         address=bound_request(scenario, **options, transcriptTransfer=cursor),
     )
 
@@ -381,7 +385,7 @@ async def test_project_transcript_resolves_binding_for_each_chunk(scenario):
     request.project_session.issue_id = "unbound-issue"
     with pytest.raises(HTTPException) as error:
         await runtime_work_service.get_runtime_transcript(
-            db=scenario.db, user_id=scenario.member.id, address=request
+            db=scenario.db, user_id=scenario.owner.id, address=request
         )
     assert error.value.status_code == 404
     assert scenario.rpc.await_count == 2
@@ -408,7 +412,7 @@ async def test_invalid_versioned_transcript_returns_gateway_error(
     with pytest.raises(HTTPException) as error:
         await runtime_work_service.get_runtime_transcript(
             db=scenario.db,
-            user_id=scenario.member.id,
+            user_id=scenario.owner.id,
             address=bound_request(scenario),
         )
 

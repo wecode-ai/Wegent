@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
 import {
@@ -42,6 +43,7 @@ import type {
 } from '@/types/api'
 
 import type { RuntimePaneQueuedMessage, WorkbenchMessage } from '@/types/workbench'
+import { isFailedClaudeEdit } from '@wegent/chat-core/runtime-conversation'
 
 import {
   applyRuntimeConversationAction,
@@ -454,6 +456,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       setError('未找到可重试的失败消息')
       return false
     }
+    if (isFailedClaudeEdit(failedMessage)) return false
     track('failed_message_retry_requested', { surface: 'workbench' })
     debugRuntimePaneMessageFlow('retry-failed-message', {
       address: runtimeAddressDebug(currentRuntimeTask),
@@ -547,10 +550,15 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       ...(additionalContext ? { additionalContext } : {}),
     }
 
-    replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
-      ...editedMessage,
-      role: 'user',
-    })
+    if (
+      resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy
+        .optimisticReplaceOnMessageEdit
+    ) {
+      replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
+        ...editedMessage,
+        role: 'user',
+      })
+    }
     try {
       const sent = await editLastUserMessage(request)
       if (sent) {
@@ -662,7 +670,9 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       )
       return false
     }
-    if (currentRuntime && currentRuntime !== 'codex') return false
+    if (currentRuntime && !supportsRuntimeCapability(currentRuntime, 'supportsQueuedGuidance')) {
+      return false
+    }
 
     if (queuedMessage.status === 'sending') return false
 

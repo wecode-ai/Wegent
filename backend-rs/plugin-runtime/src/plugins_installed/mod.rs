@@ -15,6 +15,10 @@
 
 pub mod auth;
 mod auto_update;
+mod builtin_cloud;
+pub use builtin_cloud::{
+    builtin_plugin_names, reconcile_builtin_for_device, refresh_builtin_history,
+};
 mod catalog_reconcile;
 mod catalog_write;
 mod desired_capabilities;
@@ -24,6 +28,7 @@ mod item;
 mod list;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
 pub use list::enrich_installed_list;
 pub(crate) mod local_sync;
 
@@ -48,7 +53,8 @@ use serde_json::{Map, Value};
 
 pub use registration_sync::{
     CapabilityDispatch, DispatchOutcome, PluginPreparation, prepare_plugins_for_registered_device,
-    record_registration_sync_result, sync_registration_capabilities,
+    prepare_plugins_for_registered_device_bound, record_registration_sync_result,
+    sync_registration_capabilities, sync_registration_capabilities_bound,
 };
 
 use wegent_plugin_store::DeviceRow;

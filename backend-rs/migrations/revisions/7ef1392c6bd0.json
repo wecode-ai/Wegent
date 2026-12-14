@@ -1,0 +1,21 @@
+{
+  "revision": "7ef1392c6bd0",
+  "parents": [
+    "c83a91d6e427"
+  ],
+  "source": "20261204_7ef1392c6bd0_seed_acp_public_shell.py",
+  "upgrade": [
+    {
+      "sql": [
+        "INSERT INTO kinds (user_id,kind,name,namespace,json,is_active,created_at,updated_at) SELECT 0,'Shell','ACP','default','{\"apiVersion\":\"agent.wecode.io/v1\",\"kind\":\"Shell\",\"metadata\":{\"name\":\"ACP\",\"namespace\":\"default\",\"labels\":{\"type\":\"local_engine\"},\"migrationSource\":\"7ef1392c6bd0\"},\"spec\":{\"shellType\":\"ACP\",\"supportModel\":[],\"baseImage\":\"ghcr.io/wecode-ai/wegent-executor:latest\"},\"status\":{\"state\":\"Available\"}}',1,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP WHERE NOT EXISTS (SELECT 1 FROM kinds WHERE user_id=0 AND kind='Shell' AND name='ACP' AND namespace='default')"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "DELETE FROM kinds WHERE user_id=0 AND kind='Shell' AND name='ACP' AND namespace='default' AND JSON_UNQUOTE(JSON_EXTRACT(json,'$.metadata.migrationSource'))='7ef1392c6bd0'"
+      ]
+    }
+  ]
+}

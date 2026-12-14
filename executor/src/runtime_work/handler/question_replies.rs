@@ -39,8 +39,12 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         };
         let task = runtime_task_id(payload)
-            .map(|id| self.canonical_local_task_id(&id))
             .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+        self.require_device_task_address(
+            &task,
+            runtime_session_id_from_payload(payload).as_deref(),
+        )?;
+        let task = self.canonical_local_task_id(&task);
         if response["delivery"] == "async" {
             self.unanswered_async_question_reply(payload)?;
             return self
@@ -184,7 +188,7 @@ impl RuntimeWorkRpcHandler {
                 items.get(local_task_id).map(|active| {
                     active
                         .items
-                        .iter()
+                        .values()
                         .find_map(|item| {
                             super::super::mcp_elicitation::accepts_response(item, response)
                         })
@@ -202,7 +206,7 @@ impl RuntimeWorkRpcHandler {
                                     .unwrap_or(false);
                             }
                             super::super::mcp_elicitation::response_id(response).is_none()
-                                && active.items.iter().any(|item| {
+                                && active.items.values().any(|item| {
                                     item["type"] == "mcpElicitation"
                                         && item["renderPayload"]["interactionStatus"] == "pending"
                                 })
@@ -294,7 +298,7 @@ impl RuntimeWorkRpcHandler {
                 _ => {
                     return Ok(
                         json!({"success":false,"code":"stale_request_user_input","error":"The question changed while preparing attachments"}),
-                    )
+                    );
                 }
             }
         } else {

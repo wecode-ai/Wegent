@@ -333,9 +333,48 @@ export function dependencySources(dependency) {
   return [dependency.source, ...(dependency.alternateSources ?? [])]
 }
 
-function providerDependencySources(entry) {
-  return entry.provider.uses.flatMap(alias =>
-    dependencySources(entry.definition.dependencies[alias])
+export function dependencyReferences(providerId, alias, dependency, transport) {
+  return dependencySources(dependency).map(({ marketplaceId, pluginId }) => ({
+    providerId,
+    alias,
+    marketplaceId,
+    pluginId,
+    transport,
+  }))
+}
+
+export function resolveProviderDependencies(entry, inventory, satisfies) {
+  return Promise.all(
+    entry.provider.uses.map(async alias => {
+      const declared = entry.definition.dependencies[alias]
+      const cli = !!entry.provider.cliReadTools?.[alias]
+      const mcp = !!entry.provider.mcpReadTools?.[alias]
+      const transports = cli && mcp ? ['cli', 'mcp'] : [cli ? 'cli' : 'mcp']
+      const resolutions = await Promise.all(
+        transports.map(
+          async transport =>
+            dependencyPlan(
+              { dependencies: { [alias]: declared } },
+              await inventory({
+                references: dependencyReferences(entry.id, alias, declared, transport),
+              }),
+              satisfies
+            )[0]
+        )
+      )
+      const blocked = resolutions.find(item => item.status !== 'ready')
+      const [first, second] = resolutions
+      if (blocked) return blocked
+      if (
+        second &&
+        (first.resolved.marketplaceId !== second.resolved.marketplaceId ||
+          first.resolved.pluginId !== second.resolved.pluginId ||
+          first.resolved.version !== second.resolved.version)
+      ) {
+        return { ...first, status: 'incompatible', resolved: null }
+      }
+      return first
+    })
   )
 }
 
@@ -372,6 +411,7 @@ export class ConnectionRegistry {
     this.context = context
     this.entries = new Map()
     this.accountChecks = new WeakMap()
+    this.revision = 0
   }
 
   async register(owner, manifestUrl, implementations) {
@@ -397,11 +437,17 @@ export class ConnectionRegistry {
       return { id, definition, provider, implementation, controller: new AbortController() }
     })
     for (const entry of entries) this.entries.set(entry.id, entry)
+    this.revision++
     const dispose = () => {
+      let changed = false
       for (const entry of entries) {
-        entry.controller.abort()
-        if (this.entries.get(entry.id) === entry) this.entries.delete(entry.id)
+        if (this.entries.get(entry.id) === entry) {
+          this.entries.delete(entry.id)
+          changed = true
+        }
       }
+      if (changed) this.revision++
+      for (const entry of entries) entry.controller.abort()
     }
     try {
       owner.effect(() => dispose, `wework connections: ${definition.packageName}`)
@@ -426,21 +472,12 @@ export class ConnectionRegistry {
     const entries = providerId
       ? [this.entries.get(providerId)].filter(Boolean)
       : [...this.entries.values()]
-    let inventory = []
-    let inventoryError = false
-    if (entries.some(entry => entry.provider.uses.length)) {
-      try {
-        inventory = await this.inventory({
-          localOnly: true,
-          sources: providerId ? providerDependencySources(entries[0]) : undefined,
-        })
-      } catch {
-        inventoryError = true
-      }
-    }
     return Promise.all(
       entries.map(async entry => {
-        if (inventoryError && entry.provider.uses.length) {
+        let dependencies
+        try {
+          dependencies = await resolveProviderDependencies(entry, this.inventory, this.satisfies)
+        } catch {
           return {
             ...entry.provider,
             id: entry.id,
@@ -456,9 +493,6 @@ export class ConnectionRegistry {
             availability: { status: 'dependency_unavailable' },
           }
         }
-        const dependencies = dependencyPlan(entry.definition, inventory, this.satisfies).filter(
-          item => entry.provider.uses.includes(item.alias)
-        )
         const blocked = dependencies.find(item => item.status !== 'ready')
         let availability = { status: blocked ? `dependency_${blocked.status}` : 'unchecked' }
         if (!blocked && checkAccounts) {
@@ -505,13 +539,7 @@ export class ConnectionRegistry {
           ? 'This provider does not support connection actions'
           : 'This provider does not support source reads'
       )
-    const dependencies = dependencyPlan(
-      entry.definition,
-      entry.provider.uses.length
-        ? await this.inventory({ localOnly: true, sources: providerDependencySources(entry) })
-        : [],
-      this.satisfies
-    ).filter(item => entry.provider.uses.includes(item.alias))
+    const dependencies = await resolveProviderDependencies(entry, this.inventory, this.satisfies)
     const blocked = dependencies.find(item => item.status !== 'ready')
     if (blocked)
       throw new ConnectionError(
@@ -652,6 +680,7 @@ export class ConnectionRegistry {
   }
 
   dispose() {
+    if (this.entries.size) this.revision++
     for (const entry of this.entries.values()) entry.controller.abort()
     this.entries.clear()
   }

@@ -1,3 +1,4 @@
+import { findRuntimeProvider } from '@/providers'
 import { SupersededConversationRead } from '@/features/workbench/runtimeConversationSynchronization'
 
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
@@ -176,30 +177,14 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
           nextMessages: summarizeWorkbenchMessages(nextMessages),
         })
         if (
-          transcript.runtime === 'codex' &&
+          findRuntimeProvider(transcript.runtime)?.conversationPolicy
+            .preloadTurnNavigationOnPartialTranscript &&
           transcript.fullContent !== true &&
           runtimeTranscriptHasMoreBefore(transcript) &&
           (!transcript.turnNavigation || transcript.turnNavigation.length === 0)
         ) {
           cancelNavigationLoad = scheduleRuntimeTurnNavigationLoad(() => {
-            void loadRuntimeTranscriptForPane(address, { navigationOnly: true })
-              .then(navigationTranscript => {
-                if (
-                  !signal.aborted &&
-                  isTranscriptScopeCurrent() &&
-                  navigationTranscript.turnNavigation
-                ) {
-                  setTurnNavigation(navigationTranscript.turnNavigation)
-                }
-              })
-              .catch(error => {
-                if (!signal.aborted && isTranscriptScopeCurrent()) {
-                  console.error('[Wework] Runtime turn navigation load failed', {
-                    address,
-                    error,
-                  })
-                }
-              })
+            void context.commands.loadTurnNavigation(signal)
           })
         }
       }

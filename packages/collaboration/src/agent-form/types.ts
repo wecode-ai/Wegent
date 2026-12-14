@@ -3,7 +3,7 @@ import type { AgentExecutionPolicy, AgentModelPolicy } from "./runnerRouting";
 //
 // SPDX-License-Identifier: Apache-2.0
 
-export type UnifiedAgentRuntime = "Codex" | "ClaudeCode";
+export type UnifiedAgentRuntime = "Codex" | "ClaudeCode" | "ACP";
 
 export interface UnifiedAgentModelRef {
   name: string;

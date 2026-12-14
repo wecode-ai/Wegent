@@ -91,12 +91,16 @@ impl std::fmt::Debug for ControlContext {
 }
 
 impl ControlContext {
-    pub fn from_request(request: &ExecutionRequest) -> Option<Self> {
+    pub(crate) fn authorized_address(request: &ExecutionRequest) -> Option<(&str, &str)> {
         // Restricted executions retain their own managed tools and approval boundaries.
         if restricted_request(request) {
             return None;
         }
-        let (device_id, task_id) = Self::address(request)?;
+        Self::address(request)
+    }
+
+    pub fn from_request(request: &ExecutionRequest) -> Option<Self> {
+        let (device_id, task_id) = Self::authorized_address(request)?;
         Some(Self {
             request: request.clone(),
             device_id: device_id.to_owned(),
@@ -167,11 +171,12 @@ pub(crate) fn origin_restriction(origin: Option<&Value>) -> Option<&'static str>
     if crate::task_runtime::mcp::is_independent_issue_origin(origin) {
         return Some("projectStore");
     }
-    // A stand-in chat is the owner talking to their own assistant, so it keeps
-    // personal control. Work triggered by external sources stays restricted.
+    // Owner-initiated stand-in chats retain personal control. Connected work and
+    // project dispatches stay in their own scope, including local queue jobs
+    // that have no dispatch ID or role.
     if matches!(
         origin["type"].as_str(),
-        Some("connection_work" | "dingtalk_work")
+        Some("connection_work" | "dingtalk_work" | "project_automation")
     ) {
         return Some("type");
     }
@@ -474,6 +479,10 @@ mod tests {
             (json!({"type":"stand_in_identity"}), None),
             (json!({"type":"connection_work"}), Some("type")),
             (json!({"type":"dingtalk_work"}), Some("type")),
+            (
+                json!({"type":"project_automation","projectStore":"local","executionId":1}),
+                Some("type"),
+            ),
             (json!({"dispatchRole":"executor"}), Some("dispatchRole")),
             (json!({"dispatch_role":"manager"}), Some("dispatch_role")),
             (json!({"dispatchId":"delegated"}), Some("dispatchId")),

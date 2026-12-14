@@ -99,7 +99,7 @@ export function StandInOverviewPage({
   rightWorkspaceAction,
   primarySettingsActions,
   roleLifecycleActions,
-  directoryError,
+  directoryErrorForDevice,
   isKnownAssistantDevice,
   localDeviceId,
   entryRequestKey,
@@ -130,7 +130,7 @@ export function StandInOverviewPage({
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
   roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
-  directoryError?: string
+  directoryErrorForDevice?: (deviceId: string) => string | undefined
   isKnownAssistantDevice?: (id: string) => boolean
   localDeviceId?: string
   entryRequestKey?: number
@@ -626,6 +626,7 @@ export function StandInOverviewPage({
   const visibleOverviewError = detailsAnchor ? overviewError : undefined
   const visibleProposalError =
     state.saved && !team && !shared && !viewedProposalId ? proposalFailureMessage : undefined
+  const directoryError = deviceId ? directoryErrorForDevice?.(deviceId) : undefined
   const showDirectoryError =
     directoryError &&
     directoryError !== visibleProfileError &&
@@ -732,7 +733,8 @@ export function StandInOverviewPage({
             version={saved.version}
             currentPrompt={savedRole?.prompt ?? saved.primary?.prompt ?? ''}
             teamRef={savedRole?.teamRef ?? (roleId ? undefined : saved.primary?.teamRef)}
-            onApply={async (before, after) => {
+            onUndo={reload}
+            onApply={async (before, after, expectedVersion) => {
               const linked = (savedRole ?? saved.primary)?.teamRef?.startsWith('LA-')
               const latest = await api.personalGet(
                 saved.userId,
@@ -744,6 +746,7 @@ export function StandInOverviewPage({
               if (
                 !identity ||
                 identity.teamRef !== (savedRole ?? saved.primary)?.teamRef ||
+                (expectedVersion !== undefined && latest.version !== expectedVersion) ||
                 actual !== before
               )
                 throw new Error(t('standIn.workspace.learning_report.stale'))
@@ -1295,7 +1298,7 @@ export function StandInOverviewPage({
                 onOpenTask
                   ? taskId => {
                       setReview(null)
-                      void onOpenTask({ taskId, deviceId, runtime: 'codex' })
+                      void onOpenTask({ taskId, deviceId })
                     }
                   : undefined
               }

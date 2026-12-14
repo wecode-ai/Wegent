@@ -535,11 +535,11 @@ def test_delayed_read_acknowledges_only_the_observed_public_content(
     test_db.commit()
     observed = content_revision(issue.metadata_json)
     publish(test_db, test_user, scope)
-    notify_read = MagicMock()
+    notify_read = MagicMock(return_value=1)
     monkeypatch.setattr(
         "app.services.wework_notifications.mark_issue_notifications_read", notify_read
     )
-    updated = loop_item_service.mark_read(
+    updated, notifications_marked_read = loop_item_service.mark_read(
         test_db,
         issue.id,
         test_user.id,
@@ -547,18 +547,21 @@ def test_delayed_read_acknowledges_only_the_observed_public_content(
         observed_content_revision=observed,
     )
     assert is_unread(updated.metadata_json, test_user.id)
+    assert notifications_marked_read == 0
     notify_read.assert_not_called()
     current = content_revision(updated.metadata_json)
-    updated = loop_item_service.mark_read(
+    updated, notifications_marked_read = loop_item_service.mark_read(
         test_db, issue.id, test_user.id, observed_content_revision=current
     )
     assert not is_unread(updated.metadata_json, test_user.id)
+    assert notifications_marked_read == 1
     notify_read.assert_called_once()
     notify_read.reset_mock()
-    updated = loop_item_service.mark_read(
+    updated, notifications_marked_read = loop_item_service.mark_read(
         test_db, issue.id, test_user.id, observed_content_revision=observed
     )
     assert updated.metadata_json["read_revisions"][str(test_user.id)] == current
+    assert notifications_marked_read == 0
     notify_read.assert_not_called()
 
 
@@ -568,7 +571,7 @@ def test_future_read_revision_cannot_acknowledge_later_public_results(
     publish(test_db, test_user, scope)
     issue = scope[1]
     current = content_revision(issue.metadata_json)
-    updated = loop_item_service.mark_read(
+    updated, _ = loop_item_service.mark_read(
         test_db, issue.id, test_user.id, observed_content_revision=current + 100
     )
     assert updated.metadata_json["read_revisions"][str(test_user.id)] == current

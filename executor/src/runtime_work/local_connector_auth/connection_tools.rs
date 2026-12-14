@@ -1,4 +1,5 @@
 //! Execute plugin-declared tool binaries with isolated JSON output handling.
+use super::super::connection_managed_plugins::ManagedInstallation;
 use super::*;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -117,61 +118,111 @@ pub(crate) fn connection_auth_target(
 pub(crate) async fn run_declared_plugin_tool(
     plugin_key: &str,
     tool_id: &str,
+    user: i64,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
-    run_declared_plugin_tool_checked(plugin_key, tool_id, args, &|| Ok(())).await
+    run_declared_plugin_tool_checked(plugin_key, tool_id, user, args, &|| Ok(())).await
 }
 
 pub(crate) async fn run_declared_plugin_tool_checked(
     plugin_key: &str,
     tool_id: &str,
+    user: i64,
     args: &[String],
     admit: &ToolAdmission<'_>,
 ) -> Result<Value, AppIpcError> {
-    let (root, connector_slug) = resolve_declared_plugin_target(plugin_key, tool_id).await?;
-    run_connection_tool_checked(&root, plugin_key, &connector_slug, args, admit).await
+    let (root, connector_slug, installed_id) =
+        resolve_declared_plugin_target(plugin_key, tool_id).await?;
+    if user > 0
+        && installed_id
+            .as_ref()
+            .is_some_and(|installation| installation.account["userId"].as_i64() != Some(user))
+    {
+        return Err(super::super::connection_managed_plugins::unavailable());
+    }
+    run_connection_tool_checked(
+        &root,
+        plugin_key,
+        &connector_slug,
+        args,
+        installed_id,
+        None,
+        admit,
+    )
+    .await
 }
+
+type DeclaredPluginTarget = (PathBuf, String, Option<ManagedInstallation>);
 
 fn resolve_declared_plugin_target<'a>(
     plugin_key: &'a str,
     tool_id: &'a str,
-) -> futures_util::future::BoxFuture<'a, Result<(PathBuf, String), AppIpcError>> {
+) -> futures_util::future::BoxFuture<'a, Result<DeclaredPluginTarget, AppIpcError>> {
     // Erase the MCP-handler/app-server startup future cycle without changing execution.
     Box::pin(async move {
-        let client =
-            crate::agents::CodexAppServerClient::new(crate::agents::resolve_codex_binary());
-        let installed = client
-            .request("plugin/installed", json!({"cwds":[]}))
-            .await
-            .map_err(|_| {
-                AppIpcError::new(
-                    "dependency_unavailable",
-                    "Cannot read Codex dependency inventory",
-                )
-            })?;
-        let (plugin, source) =
-            super::super::connection_dependencies::installed_plugin_by_key(&installed, plugin_key)?;
-        let root = super::super::connection_cli::dependency_root(
-            &plugin,
-            &source,
-            &crate::agents::wework_codex_home(),
-        )?;
+        let root = if plugin_key == "dingtalk" {
+            super::super::connection_managed_plugins::ManagedPlugins::load(None)
+                .await?
+                .dingtalk_reply_root()?
+        } else {
+            None
+        };
+        let (root, installed_id) = match root {
+            Some((root, installed_id)) => (root, Some(installed_id)),
+            None => {
+                let client =
+                    crate::agents::CodexAppServerClient::new(crate::agents::resolve_codex_binary());
+                let installed =
+                    super::super::connection_dependencies::legacy_inventory(&client).await?;
+                let (plugin, source) =
+                    super::super::connection_dependencies::installed_plugin_by_key(
+                        &installed, plugin_key,
+                    )?;
+                let root = super::super::connection_cli::dependency_root(
+                    &plugin,
+                    &source,
+                    &crate::agents::wework_codex_home(),
+                )?;
+                (root, None)
+            }
+        };
         let target = connection_auth_target(&root, plugin_key, &json!({"toolId":tool_id}))?;
         let connector_slug = target["connectorSlug"]
             .as_str()
             .ok_or_else(|| AppIpcError::new("local_auth_invalid", "Missing connector identity"))?
             .to_owned();
-        Ok((root, connector_slug))
+        Ok((root, connector_slug, installed_id))
     })
 }
 
+#[cfg(test)]
 pub(crate) async fn run_connection_tool(
     root: &Path,
     plugin_key: &str,
     connector_slug: &str,
     args: &[String],
 ) -> Result<Value, AppIpcError> {
-    run_connection_tool_checked(root, plugin_key, connector_slug, args, &|| Ok(())).await
+    run_connection_tool_with_installation(root, plugin_key, connector_slug, args, None, None).await
+}
+
+pub(in crate::runtime_work) async fn run_connection_tool_with_installation(
+    root: &Path,
+    plugin_key: &str,
+    connector_slug: &str,
+    args: &[String],
+    installation: Option<ManagedInstallation>,
+    output: Option<&mut tempfile::NamedTempFile>,
+) -> Result<Value, AppIpcError> {
+    run_connection_tool_checked(
+        root,
+        plugin_key,
+        connector_slug,
+        args,
+        installation,
+        output,
+        &|| Ok(()),
+    )
+    .await
 }
 
 async fn run_connection_tool_checked(
@@ -179,6 +230,8 @@ async fn run_connection_tool_checked(
     plugin_key: &str,
     connector_slug: &str,
     args: &[String],
+    installation: Option<ManagedInstallation>,
+    output: Option<&mut tempfile::NamedTempFile>,
     admit: &ToolAdmission<'_>,
 ) -> Result<Value, AppIpcError> {
     let manifest = read_plugin_manifest(root)?;
@@ -189,7 +242,20 @@ async fn run_connection_tool_checked(
         ));
     }
     if plugin_key == "dingtalk" {
-        if let Some(result) =
+        if let Some(installation) = installation {
+            if super::dingtalk_account_auth::has_account_auth(&manifest, connector_slug) {
+                return super::dingtalk_account_auth::run_registered(
+                    root,
+                    &manifest,
+                    connector_slug,
+                    installation,
+                    args,
+                    output,
+                    admit,
+                )
+                .await;
+            }
+        } else if let Some(result) =
             super::dingtalk_account_auth::try_run(root, &manifest, connector_slug, args, admit)
                 .await
         {

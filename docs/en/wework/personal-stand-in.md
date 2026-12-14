@@ -28,6 +28,10 @@ Live and previously posted stand-in replies on an Issue show the owning user fol
 
 ## Stand-in chat and desktop notifications
 
+<a id="assistant-execution-mentions"></a>
+
+Type `@` in an assistant conversation and open **Device projects** to browse projects or search by name. Each project shows its device. Open **Online devices** and select a device to choose **Use this device** or browse its projects. Your selection inserts a reference chip in the draft. Project chips also show the device name. When the same message asks to create a task, the assistant uses the selected device and project. If the project binding fails, the assistant reports why. You can then ask it to create a task using only the directory.
+
 From **Collaboration → My work**, the right-hand **Stand-in** tab lists work by role. Select work to continue its original task conversation inline. The home only lists Issue-related work and exposes **Assistant settings**. Select **Chat** to talk with the stand-in about collaboration. Board connection guidance remains until an enabled identity connects an accessible board. The home keeps the assistant tab and one Issue detail tab; opening another Issue replaces the current detail, while reopening preserves drafts and private chat is not automatically published to Issues.
 
 Keep sending requests when the previous reply ends or a background result starts another reply. Messages are delivered into the original conversation according to the current turn state.
@@ -186,7 +190,7 @@ Assess related events together and consult recent notifications across batches; 
 
 Under **Default assistant → Assistant details → Manage assistant → Execution environment → Review model**, select an available Codex model and save. The next background memory review and learning evaluations for the default assistant when it has no separate learning model use this model. Select the default option to use the assistant’s model.
 
-On desktop and mobile, choose a learning model in each assistant’s learning settings. Once saved, the next manual or scheduled evaluation uses that model. Restoring the default uses the review model settings for the default assistant and the assistant’s own runtime model for other assistants. Turning learning off retains the selection. On desktop, click outside the model menu to close it. Your selection stays in the settings draft until you select **Save settings**.
+On desktop and mobile, choose a learning model in each assistant’s learning settings. Once saved, the next manual or scheduled evaluation uses that model. Selecting a cloud model listed under Claude Code runs learning evaluations through the cloud text API without launching Codex or Claude Code. Restoring the default uses the review model settings for the default assistant and the assistant’s own runtime model for other assistants. Turning learning off retains the selection. On desktop, click outside the model menu to close it. Your selection stays in the settings draft until you select **Save settings**.
 
 **Assistant learning** is an experimental setting for each identity and is off by default. Show experimental features in **Settings → General → Experimental features**, then open **My assistants → select an assistant → Assistant details → Manage assistant**. The **Assistant learning** section at the bottom contains the switch and **Assistant learning report**. Save after changing the switch. You can view existing reports after turning learning off. Hiding experimental features hides the whole section and keeps the saved learning setting. Manage source scope, automatic replies and send approvals in connection settings.
 
@@ -206,7 +210,9 @@ Once independent examples are available, the execution device compares trial ans
 
 Open **Manage assistant → Assistant learning report** to see completed iterations on the identity’s execution device, its current instructions score, the latest before and after scores, and the improvement status. Scores weight wins and ties across independent cases on a 100-point scale. The after score describes the candidate. The current score reflects that candidate once you accept it. Scores are unavailable without comparable results.
 
-After enabling and saving learning for the assistant, select **Run one learning round** in the report to start an evaluation using that assistant's collected examples. Select **Refresh report** later to see the result. Background review continues collecting new examples. The report tells you if there are too few examples, the available examples have already been evaluated, or a round is already running. Suggested changes still require acceptance.
+The report lists the last 10 evaluations, newest first, with round numbers, dates, statuses and before and after scores. Review the changes below the list and choose **Confirm undo**. Each undo restores the instructions before the most recent applicable adoption, even if that round has dropped out of the last 10. Repeat while the instructions still match. Conversation reviews for insufficient examples appear separately and do not count as evaluations. You can also undo the latest conversation review applied from this device while the instructions and saved version both match and the assistant is not linked to a shared agent.
+
+After enabling and saving learning for the assistant, select **Review now** in the report to start an evaluation using that assistant's collected examples. Select **Refresh report** later to see the result. Background review continues collecting new examples. The report tells you if there are too few examples, the available examples have already been evaluated, or a round is already running. Suggested changes still require acceptance.
 
 Capability retest shows intent, verification, judgment, actionability, and clarity on a 100-point scale. Each dimension uses its own set of comparable cases. The report uses a radar chart for three or more scored dimensions and comparison tracks for one or two. Insufficient evidence and not applicable appear as separate states, and a measured zero appears as a score. The overall blind verdict determines whether the assistant proposes an improvement. When the proposal is available for review, select **Review improvement** in the report. You can also review pending changes in order from **Assistant details → Pending configuration**.
 
@@ -257,7 +263,7 @@ In **My assistants → select an assistant → Assistant details → Manage assi
 
 In **Collaboration → My work → Stand-in**, select **Chat** and use the composer’s model selector to switch models temporarily. Before the first message, the selection applies directly. Execution devices that support thread-based routing switch providers in the original session, preserving its identity, history and draft. Older devices may show a compatibility prompt and start a new session on the next message. Finish the active turn before switching. Temporary selections apply only to that chat.
 
-Stand-in chats currently require the Codex runtime for operation approvals. If the profile uses a Claude Code model, select an available Codex model in the execution settings and save before continuing the chat.
+Assistant conversations use a tool and model on the selected execution device. When the default assistant has no saved model, choose the tool and model in the composer before sending the first message. If the tool cannot satisfy the task’s operation approval policy, choose an available tool in the execution settings.
 
 Archiving an assistant conversation and then messaging the assistant creates a separate conversation. You can restore and continue the old conversation with its original history and delegated tasks. The assistant entry continues to open the new conversation.
 
@@ -494,3 +500,9 @@ After you send a template, the assistant checks the required material and scope 
 The DingTalk support template asks you to confirm the account, group, execution device, and local handbook. Review the proposed intake scope and reply rules in the conversation. The assistant can reply in the group when the handbook has a clear answer. It brings uncertain questions and draft replies to you privately.
 
 Request weekly reviews in chat or use the template under **Stand-in settings → Connections → Calendar**. The default is Monday at 09:00 Asia/Shanghai, reviewing the preceding seven days of work and conversations on this device. Edit, pause, or delete it at any time. Deleted arrangements are not restored automatically.
+
+<a id="assistant-notification-links"></a>
+
+## Open an assistant from a notification
+
+Click the Wework assistant link in a notification to open the corresponding assistant page under My assistants. Sign in to the recipient account; use the existing recovery controls if the device or assistant is unavailable.

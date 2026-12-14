@@ -135,7 +135,7 @@ pub(crate) fn installed_document(id: i64) -> Value {
 }
 
 pub(crate) const CATALOG_SCHEMA: &[&str] = &[
-    r#"CREATE TABLE kinds (`id` BIGINT NOT NULL AUTO_INCREMENT, `user_id` BIGINT NOT NULL DEFAULT 0, `kind` VARCHAR(1000) NOT NULL DEFAULT '', `name` VARCHAR(1000) NOT NULL DEFAULT '', `namespace` VARCHAR(1000) NOT NULL DEFAULT '', `json` JSON NOT NULL DEFAULT (JSON_OBJECT()), `is_active` BOOLEAN NOT NULL DEFAULT 0, `created_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `updated_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', PRIMARY KEY (`id`)) ENGINE=InnoDB"#,
+    r#"CREATE TABLE kinds (`id` BIGINT NOT NULL AUTO_INCREMENT, `user_id` BIGINT NOT NULL DEFAULT 0, `kind` VARCHAR(50) NOT NULL DEFAULT '', `name` VARCHAR(100) NOT NULL DEFAULT '', `namespace` VARCHAR(100) NOT NULL DEFAULT '', `json` JSON NOT NULL DEFAULT (JSON_OBJECT()), `is_active` TINYINT NULL DEFAULT 0, `created_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `updated_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', PRIMARY KEY (`id`), INDEX ix_kinds_user_kind_ns_active(user_id,kind,namespace,is_active)) ENGINE=InnoDB"#,
     r#"CREATE TABLE plugins (`id` BIGINT NOT NULL DEFAULT 0, `catalog_namespace` VARCHAR(1000) NOT NULL DEFAULT '', `slug` VARCHAR(1000) NOT NULL DEFAULT '', `name` VARCHAR(1000) NOT NULL DEFAULT '', `display_name` VARCHAR(1000) NOT NULL DEFAULT '', `summary` VARCHAR(1000) NOT NULL DEFAULT '', `description_md` VARCHAR(1000) NOT NULL DEFAULT '', `listing_type` VARCHAR(1000) NOT NULL DEFAULT '', `source_type` VARCHAR(1000) NOT NULL DEFAULT '', `source_provider` VARCHAR(1000) NOT NULL DEFAULT '', `owner_user_id` BIGINT NOT NULL DEFAULT 0, `origin_plugin_id` BIGINT NOT NULL DEFAULT 0, `category` VARCHAR(1000) NOT NULL DEFAULT '', `keywords_json` JSON NOT NULL DEFAULT (JSON_OBJECT()), `interface_json` JSON NOT NULL DEFAULT (JSON_OBJECT()), `visibility` VARCHAR(1000) NOT NULL DEFAULT '', `allow_copy` BOOLEAN NOT NULL DEFAULT 0, `status` VARCHAR(1000) NOT NULL DEFAULT '', `latest_release_id` BIGINT NOT NULL DEFAULT 0, `featured_rank` BIGINT NOT NULL DEFAULT 0, `created_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `updated_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `published_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', PRIMARY KEY (`id`)) ENGINE=InnoDB"#,
     r#"CREATE TABLE plugin_releases (`id` BIGINT NOT NULL DEFAULT 0, `plugin_id` BIGINT NOT NULL DEFAULT 0, `version` VARCHAR(1000) NOT NULL DEFAULT '', `manifest_json` JSON NOT NULL DEFAULT (JSON_OBJECT()), `interface_json` JSON NOT NULL DEFAULT (JSON_OBJECT()), `release_notes` VARCHAR(1000) NOT NULL DEFAULT '', `storage_key` VARCHAR(1000) NOT NULL DEFAULT '', `sha256` VARCHAR(1000) NOT NULL DEFAULT '', `size_bytes` BIGINT NOT NULL DEFAULT 0, `status` VARCHAR(1000) NOT NULL DEFAULT '', `scan_status` VARCHAR(1000) NOT NULL DEFAULT '', `scan_report_json` JSON NOT NULL DEFAULT (JSON_OBJECT()), `created_by_user_id` BIGINT NOT NULL DEFAULT 0, `publication_revision_id` BIGINT NOT NULL DEFAULT 0, `source_commit_sha` VARCHAR(1000) NOT NULL DEFAULT '', `created_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `published_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', PRIMARY KEY (`id`)) ENGINE=InnoDB"#,
     r#"CREATE TABLE resource_members (`id` BIGINT NOT NULL DEFAULT 0, `resource_type` VARCHAR(1000) NOT NULL DEFAULT '', `resource_id` BIGINT NOT NULL DEFAULT 0, `entity_type` VARCHAR(1000) NOT NULL DEFAULT '', `entity_id` VARCHAR(1000) NOT NULL DEFAULT '', `entity_display_name` VARCHAR(1000) NOT NULL DEFAULT '', `user_id` BIGINT NOT NULL DEFAULT 0, `role` VARCHAR(1000) NOT NULL DEFAULT '', `status` VARCHAR(1000) NOT NULL DEFAULT '', `invited_by_user_id` BIGINT NOT NULL DEFAULT 0, `share_link_id` BIGINT NOT NULL DEFAULT 0, `reviewed_by_user_id` BIGINT NOT NULL DEFAULT 0, `reviewed_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `copied_resource_id` BIGINT NOT NULL DEFAULT 0, `requested_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `created_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', `updated_at` DATETIME NOT NULL DEFAULT '2026-01-01 00:00:00', PRIMARY KEY (`id`)) ENGINE=InnoDB"#,
@@ -154,7 +154,20 @@ where
     let address = std::env::var("WEGENT_TEST_MYSQL_ADDRESS")
         .expect("set WEGENT_TEST_MYSQL_ADDRESS to the disposable fixture");
     assert!(address.starts_with("127.0.0.1:"), "use a loopback fixture");
-    let url = |name: &str| format!("mysql://root@{address}/{name}?ssl-mode=disabled");
+    let admin_url = std::env::var("WEGENT_TEST_MYSQL_ADMIN_URL")
+        .unwrap_or_else(|_| format!("mysql://root@{address}/mysql?ssl-mode=disabled"));
+    assert!(
+        admin_url
+            .rsplit('@')
+            .next()
+            .is_some_and(|target| target.starts_with(&format!("{address}/"))),
+        "admin credentials must use the same isolated loopback fixture"
+    );
+    let base = admin_url
+        .rsplit_once('/')
+        .expect("MySQL fixture URL has a database")
+        .0;
+    let url = |name: &str| format!("{base}/{name}?ssl-mode=disabled");
     let admin = MysqlService::connect(&url("mysql")).await.unwrap();
     let name = unique_database_name("installed_list");
     admin

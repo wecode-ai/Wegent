@@ -20,6 +20,7 @@ import {
 } from '@/features/workbench/runtimeConversationCache'
 import { localRuntimeAttachments, remoteAttachmentIds } from '@/lib/runtime-attachments'
 import { appendConversationMentionContext } from '@/lib/conversation-mentions'
+import { appendAssistantExecutionMentionContext } from '@/lib/assistant-execution-mention-context'
 import { formatOperationError } from '@/lib/operation-error'
 import { persistAttachmentReferences } from '@/lib/attachments'
 import { runtimeGoalCreateInput } from '@/lib/runtime-goal'
@@ -47,6 +48,7 @@ interface TemporaryChatSendContext extends Pick<
   active: boolean
   readOnly: boolean
   nativeConversation: boolean
+  isAssistantView?: boolean
   draft: TemporaryChatPanelProps['draft']
   historySource: TemporaryChatPanelProps['historySource']
   scopedHistory: { available: boolean }
@@ -83,6 +85,7 @@ interface TemporaryChatSendContext extends Pick<
   sendEphemeral: boolean
   canSendWithCurrentModel(): boolean
   sessionStartFields: Pick<RuntimeSendRequest, 'startNewSession' | 'expectedThreadId'>
+  replaceConversation?: RuntimeTaskAddress
   updateAddress(address: RuntimeTaskAddress | null): void
   setInput: TemporaryChatSessionCommands['setInput']
   setError: TemporaryChatSessionCommands['setError']
@@ -109,6 +112,7 @@ export async function sendTemporaryChatMessage(
     active,
     readOnly,
     nativeConversation,
+    isAssistantView,
     draft,
     historySource,
     scopedHistory,
@@ -137,6 +141,7 @@ export async function sendTemporaryChatMessage(
     sendEphemeral,
     canSendWithCurrentModel,
     sessionStartFields,
+    replaceConversation,
     updateAddress,
     setInput,
     setError,
@@ -176,7 +181,9 @@ export async function sendTemporaryChatMessage(
   if (!standalone) context.onValidSubmit?.()
   setError(null)
   const transactionalDraft =
-    !standalone && nativeConversation && address ? draft?.beginSubmission : undefined
+    !standalone && nativeConversation && address && !replaceConversation
+      ? draft?.beginSubmission
+      : undefined
   if (!standalone && !transactionalDraft) setInput('')
   if (!standalone) setTrialGuide(null)
 
@@ -211,10 +218,13 @@ export async function sendTemporaryChatMessage(
           tokenBudget: null,
         })
       : undefined
-  const additionalContext = appendConversationMentionContext(
+  const referenceContext = appendConversationMentionContext(
     draftText,
     runtimeContext?.additionalContext
   )
+  const additionalContext = isAssistantView
+    ? appendAssistantExecutionMentionContext(draftText, referenceContext)
+    : referenceContext
   const submissionContext = {
     ...runtimeContext,
     ...(additionalContext ? { additionalContext } : {}),
@@ -230,7 +240,7 @@ export async function sendTemporaryChatMessage(
     ...sessionStartFields,
     ...submissionContext,
   }
-  if (nativeConversation && address) {
+  if (nativeConversation && address && !replaceConversation) {
     sessionCommands.setNativeSubmissionPending(true)
     setSending(true)
     let submission: ReturnType<NonNullable<typeof transactionalDraft>> | undefined
@@ -273,7 +283,7 @@ export async function sendTemporaryChatMessage(
       setSending(false)
     }
   }
-  if (address && busy && !options.interruptWhenBusy) {
+  if (address && !replaceConversation && busy && !options.interruptWhenBusy) {
     conversationQueue.enqueue(queuedMessage)
     if (options.guideWhenBusy) {
       return sendQueuedMessageAsGuidance(queuedMessage)
@@ -289,7 +299,7 @@ export async function sendTemporaryChatMessage(
     setSending(false)
   }
 
-  let targetAddress: RuntimeTaskAddress | false | null = address
+  let targetAddress: RuntimeTaskAddress | false | null = replaceConversation ? null : address
   let optimisticAddress: RuntimeTaskAddress | null = null
   if (targetAddress && !sessionCommands.isCurrent()) return true
   if (!targetAddress) {
@@ -305,26 +315,32 @@ export async function sendTemporaryChatMessage(
       setMessages(getRuntimeConversationMessages(nextAddress))
       setAddress(nextAddress)
     }
-    targetAddress = createTask
-      ? await createTask(message, {
-          attachments: messageAttachments,
-          ...(additionalContext ? { additionalContext } : {}),
-          initialGoal,
-          executionModel: selectedModelFields,
-          optimisticUserMessage,
-          onError: handleError,
-          onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
-        })
-      : await createTemporaryRuntimeTask(message, {
-          project: currentProject,
-          source,
-          executionModel: temporaryExecutionModel,
-          attachments: messageAttachments,
-          ...(additionalContext ? { additionalContext } : {}),
-          optimisticUserMessage,
-          onError: handleError,
-          onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
-        })
+    if (replaceConversation) sessionCommands.setNativeSubmissionPending(true)
+    try {
+      targetAddress = createTask
+        ? await createTask(message, {
+            attachments: messageAttachments,
+            ...(additionalContext ? { additionalContext } : {}),
+            initialGoal,
+            executionModel: selectedModelFields,
+            optimisticUserMessage,
+            replaceConversation,
+            onError: handleError,
+            onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
+          })
+        : await createTemporaryRuntimeTask(message, {
+            project: currentProject,
+            source,
+            executionModel: temporaryExecutionModel,
+            attachments: messageAttachments,
+            ...(additionalContext ? { additionalContext } : {}),
+            optimisticUserMessage,
+            onError: handleError,
+            onRuntimeTaskOptimisticOpen: handleOptimisticOpen,
+          })
+    } finally {
+      if (replaceConversation) sessionCommands.setNativeSubmissionPending(false)
+    }
   }
 
   if (!targetAddress) {
@@ -335,13 +351,13 @@ export async function sendTemporaryChatMessage(
           })
         : current => current.filter(currentMessage => currentMessage.id !== queuedMessage.id)
     )
-    updateAddress(null)
+    updateAddress(replaceConversation ? address : null)
     if (nativeConversation) restoreInput()
     setSending(false)
     restoreAttachments()
     return false
   }
-  if (!address) {
+  if (!address || replaceConversation) {
     if (!sessionCommands.isCurrent()) return true
     setMessages(getRuntimeConversationMessages(targetAddress))
     updateAddress(targetAddress)

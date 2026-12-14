@@ -88,11 +88,11 @@ impl RuntimeWorkRpcHandler {
                 "The calendar entry changed or is no longer pending",
             )
         };
+        let run_id = event["runId"].as_str().ok_or_else(invalid)?;
         let run = self
             .automation_store
-            .list_runs(None)
-            .into_iter()
-            .find(|run| run.id == event["runId"] && run.status == AutomationRunStatus::Pending)
+            .get_run(run_id)
+            .filter(|run| run.status == AutomationRunStatus::Pending)
             .ok_or_else(invalid)?;
         let automation = self.current_arrangement(&run).map_err(|_| invalid())?;
         if !automation.task_request["standInCalendar"].is_object()

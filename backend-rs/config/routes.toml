@@ -78,6 +78,12 @@ path = "/api/v1/wework-notifications"
 methods = ["GET", "POST"]
 path = "/api/v1/stand-in-issue-events"
 [[routes]]
+methods = ["GET", "POST"]
+path = "/api/v1/assistant-messages"
+[[routes]]
+methods = ["POST"]
+path = "/api/v1/assistant-messages/ack"
+[[routes]]
 methods = ["GET", "POST", "PATCH"]
 path = "/api/v1/personal-assistant"
 [[routes]]
@@ -153,6 +159,9 @@ path = "/api/quota"
 [[routes]]
 methods = ["GET"]
 path = "/api/wework-transcripts"
+[[routes]]
+methods = ["GET"]
+path = "/api/wework-transcripts/portable-history/page"
 [[routes]]
 methods = ["GET"]
 path = "/api/wework-transcripts/:transcript_id/encryption-key"
@@ -1187,6 +1196,10 @@ path = "/api/runtime-work/transcript/search"
 
 [[routes]]
 methods = ["POST"]
+path = "/api/runtime-work/project-task-snapshot"
+
+[[routes]]
+methods = ["POST"]
 path = "/api/runtime-work/goal/get"
 
 [[routes]]
@@ -1276,6 +1289,10 @@ methods = ["PUT"]
 path = "/api/im/private-sessions/:session_key/stand-in"
 
 # Account HTTP local plugin execution; independent of Device registration.
+[[routes]]
+methods = ["POST"]
+path = "/api/plugins/builtin/reconcile"
+
 [[routes]]
 methods = ["POST"]
 path = "/api/plugins/local-sync"

@@ -18,9 +18,12 @@ import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { access, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   createLocalCollaborationProject,
@@ -125,6 +128,13 @@ export async function createDesktopScenario({
   modelResponseTimeoutMs,
   captureScreenshot,
 }) {
+  const claudeBinary = localHarnessCliPath(
+    fileURLToPath(
+      new URL('../../../../.github/claude-code-cli/node_modules/.bin/', import.meta.url)
+    ),
+    'claude'
+  )
+  await access(claudeBinary, constants.X_OK)
   const claudeHome = join(executorHome, 'claude')
   await mkdir(claudeHome, { recursive: true })
   await writeFile(
@@ -146,7 +156,7 @@ export async function createDesktopScenario({
   let userMcpReviewCount = 0
   const tagRequests = { review: 0, docs: 0 }
   return {
-    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome },
+    appEnvironment: { WEGENT_CLAUDE_HOME: claudeHome, CLAUDE_BINARY_PATH: claudeBinary },
     codexConfigToml: toolDetailsMcpConfigToml('approve'),
     reviewApproval(body) {
       const action = JSON.stringify(body.input?.at(-1))
@@ -410,21 +420,16 @@ export async function createDesktopScenario({
       assert.equal(saved.prompt, MARKER)
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)
-      // The project header reloads after saving; the sidebar can already be visible.
-      await control.command('waitFor', `${CONTENT} [data-testid="stand-in-enabled"]`)
-      const enabledIcon = `${CONTENT} [data-testid="stand-in-open"] svg[data-state="enabled"]`
-      await control.command(
-        'waitFor',
-        `${enabledIcon}:has(> use):has(.stand-in-icon-shadow > use)`,
-        { timeoutMs: uiTimeoutMs }
-      )
-      assert.equal(
-        await control.command(
-          'getElementCount',
-          `${enabledIcon} > use, ${enabledIcon} .stand-in-icon-shadow > use`
-        ),
-        '2'
-      )
+      // Wait for the status dot and both figures together in the refreshed project header.
+      const standInButton = `${CONTENT} [data-testid="stand-in-open"]`
+      const enabledIcon = 'svg[data-state="enabled"]'
+      const enabledHeader = [
+        standInButton,
+        ':has([data-testid="stand-in-enabled"])',
+        `:has(${enabledIcon} > use:only-of-type)`,
+        `:has(${enabledIcon} .stand-in-icon-shadow > use:only-of-type)`,
+      ].join('')
+      await control.command('waitFor', enabledHeader, { visible: true })
       await captureScreenshot(control, 'stand-in-05-saved-project-status.png')
       await reloadMainWindow(control, 'Stand-in settings did not survive renderer reload')
       await control.command('waitFor', `${CONTENT} [data-testid="stand-in-project-${project.id}"]`)

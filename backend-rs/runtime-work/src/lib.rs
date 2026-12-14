@@ -27,6 +27,7 @@ mod runtime_work;
 mod runtime_work_goal;
 mod runtime_work_im_notification_sessions;
 mod runtime_work_im_notifications;
+mod runtime_work_project_snapshot;
 mod runtime_work_projection;
 mod runtime_work_transcript;
 mod runtime_work_transcript_access;

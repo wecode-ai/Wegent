@@ -7,21 +7,25 @@ impl RuntimeWorkStore {
         link: RuntimeTaskLink,
     ) -> io::Result<Option<RuntimeTaskLink>> {
         let mut current = None;
-        self.change_index(|index| {
-            if index
-                .deleted_archived_task_ids
-                .contains_key(&link.local_task_id)
-            {
-                return Ok(false);
-            }
-            if let Some(existing) = index.tasks.get(&link.local_task_id) {
-                current = Some(existing.clone());
-                return Ok(false);
-            }
-            current = Some(link.clone());
-            index.insert_task(link);
-            Ok(true)
-        })?;
+        let key = link.local_task_id.clone();
+        self.change_index(
+            |_| vec![key],
+            |index| {
+                if index
+                    .deleted_archived_task_ids
+                    .contains_key(&link.local_task_id)
+                {
+                    return Ok(false);
+                }
+                if let Some(existing) = index.tasks.get(&link.local_task_id) {
+                    current = Some(existing.clone());
+                    return Ok(false);
+                }
+                current = Some(link.clone());
+                index.insert_task(link);
+                Ok(true)
+            },
+        )?;
         Ok(current)
     }
 }

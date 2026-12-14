@@ -27,6 +27,7 @@ export function createBoardTaskBindings({
           device_id: binding.device_id,
           task_id: binding.task_id,
           task_title: binding.task_title,
+          canReadNativeHistory: true,
           modelSelection: binding.modelSelection,
           executionContext: binding.executionContext,
           runtimeAddress: addressForBinding(binding),

@@ -75,7 +75,7 @@ function createSse(events) {
 // Script only the model: task-result delivery and its history read stay native.
 function delegatedTaskResultEvents(
   body,
-  { includeExecutionMetadata = true, matchCompletedTurn = false } = {}
+  { includeExecutionMetadata = true, matchCompletedTurn = false, onReadResult } = {}
 ) {
   const latestUser = (Array.isArray(body.input) ? body.input : [])
     .filter(item => item.role === 'user')
@@ -99,13 +99,15 @@ function delegatedTaskResultEvents(
       toolCallId: callId,
     }).events
   }
-  const rawOutput = readMcpToolOutput(body, callId)
+  const output = readMcpToolOutput(body, callId)
   let history
   try {
-    history = JSON.parse(rawOutput)
-  } catch {
-    assert.fail(
-      `Completion reporting read_task(${taskId}) for ${resultId} returned non-JSON output: ${JSON.stringify(rawOutput)}`
+    history = JSON.parse(output)
+  } catch (cause) {
+    const failure = /^permission[ _]denied\b/.test(output) ? ' (permission denied)' : ''
+    throw new Error(
+      `Completion reporting read_task(${taskId}) for ${resultId} returned non-JSON output${failure}: ${JSON.stringify(output)}`,
+      { cause }
     )
   }
   assert.equal(history.taskId, taskId, 'Completion reporting must read the exact child task')
@@ -123,6 +125,7 @@ function delegatedTaskResultEvents(
     .filter(Boolean)
     .at(-1)
   if (status === 'done') assert.ok(answer, 'A completed task must provide its actual result')
+  onReadResult?.({ taskId, status, answer })
   const outcome = answer ?? '本次执行未产出回答。'
   return [
     assistantMessage(

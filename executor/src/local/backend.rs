@@ -16,7 +16,7 @@ use std::{
 use futures_util::{stream, StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 use tokio::{
-    sync::{broadcast, Mutex as AsyncMutex, Notify},
+    sync::{broadcast, Mutex as AsyncMutex, Notify, OnceCell},
     task::JoinHandle,
     time::{sleep, sleep_until, Instant},
 };
@@ -29,6 +29,7 @@ use crate::{
         command::{CommandHandler, CommandRequest, DeviceCommandHandler},
         environment_prepare::execute_environment_prepare,
         event_stream::{event_sequence, ExecutorEventHub},
+        plugin_import::PluginAccountScope,
         session::{LocalSessionHandler, SessionType, TerminalEvent},
         session_gateway::start_session_gateway,
         workspace_files::{execute_workspace_file_command, is_workspace_file_command},
@@ -50,6 +51,7 @@ mod connection_service;
 mod connector_sync;
 mod extension;
 mod handlers;
+mod reconcile_diagnostics;
 mod runtime_events;
 pub(crate) mod runtime_rpc_encoding;
 mod session_events;
@@ -61,7 +63,9 @@ mod tests;
 mod upgrade;
 
 pub use capability::{CapabilityReportProvider, CapabilitySyncRpcHandler, HttpPackageProvider};
-pub use client::{build_runtime_auth_file_report, LocalBackendClient, LocalBackendEventSink};
+pub use client::{
+    build_runtime_auth_file_report, LocalBackendClient, LocalBackendEventSink, RegisteredDevice,
+};
 pub use config::{is_usable_device_ip, LocalBackendConfig};
 pub use connection_controller::LocalBackendConnectionController;
 pub use extension::{DeviceExtensionHandler, DeviceExtensionRunner};
@@ -101,29 +105,6 @@ const RUNTIME_EVENT_EVENT: &str = "runtime:event";
 const RUNTIME_TASKS_AVAILABLE_EVENT: &str = "runtime.tasks.available";
 const RUNTIME_EVENT_CONNECTION_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Low-frequency plugin drift fallback. Registration sync and change
-/// notifications carry the common paths; this only covers missed signals.
-const PLUGIN_RECONCILE_INTERVAL: Duration = Duration::from_secs(600);
-/// Extra per-runtime spread so fleets do not reconcile in lockstep.
-const PLUGIN_RECONCILE_JITTER_SECS: u64 = 120;
-
-/// Stable per-runtime offset for the plugin reconcile fallback.
-fn plugin_reconcile_delay(runtime_instance_id: &str) -> Duration {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in runtime_instance_id.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    let interval = config::duration_from_env(
-        "LOCAL_PLUGIN_RECONCILE_INTERVAL",
-        PLUGIN_RECONCILE_INTERVAL.as_secs(),
-    );
-    let jitter = config::duration_from_env(
-        "LOCAL_PLUGIN_RECONCILE_JITTER",
-        PLUGIN_RECONCILE_JITTER_SECS,
-    );
-    interval + Duration::from_secs(hash % jitter.as_secs())
-}
 const DEVICE_UPGRADE_EVENT: &str = "device:upgrade";
 const DEVICE_RUN_EXTENSION_EVENT: &str = "device:run_extension";
 const APP_IPC_DEVICE_ID_ENV: &str = "WEGENT_APP_IPC_DEVICE_ID";
@@ -179,6 +160,7 @@ pub struct LocalBackendRunner<
     device_role_relay: Option<Arc<wegent_execution_contracts::ipc::DeviceRoleRelay>>,
     task_controller: Option<Arc<dyn LocalTaskController>>,
     capability_sync_handler: Option<Arc<dyn CapabilitySyncRpcHandler>>,
+    verified_capability_scope: Arc<OnceCell<PluginAccountScope>>,
     session_handler: Option<Arc<Mutex<LocalSessionHandler>>>,
     start_session_gateway: bool,
     upgrade_handler: Option<Arc<dyn DeviceUpgradeHandler>>,
@@ -191,8 +173,13 @@ pub struct LocalBackendRunner<
     connection_epoch: Arc<Mutex<u64>>,
     runtime_pull_lock: Arc<AsyncMutex<()>>,
     runtime_pull_pending: Arc<AtomicBool>,
+    plugin_reconcile_lock: Arc<AsyncMutex<()>>,
+    plugin_reconcile_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    plugin_reconcile_clock: Arc<reconcile_diagnostics::ClockDomain>,
+    plugin_reconcile_pending_registration: Arc<Mutex<Option<RegisteredDevice>>>,
     /// Latest backend-assigned record route id for this Runtime registration.
     device_route_id: Arc<Mutex<Option<String>>>,
+    registered_device: Arc<Mutex<Option<RegisteredDevice>>>,
     external_plugin_auth_broker: bool,
     connector_sync_trigger: Arc<Notify>,
 }
@@ -206,6 +193,14 @@ where
         self.connection_status.store(false, Ordering::Release);
         if let Some(forwarder) = self.runtime_event_forwarder.take() {
             forwarder.abort();
+        }
+        if let Some(task) = self
+            .plugin_reconcile_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            task.abort();
         }
     }
 }
@@ -239,8 +234,6 @@ where
         connection_snapshot: Option<crate::agents::model_gateway::ConnectionSnapshot>,
     ) -> Self {
         let (runtime_event_tx, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
-        let event_hub = ExecutorEventHub::new(runtime_event_tx.clone());
-        event_hub.ensure_started();
         let device_route_id = Arc::new(Mutex::new(None));
         let connection_snapshot = connection_snapshot
             .unwrap_or_else(|| Arc::new(Mutex::new(connection_snapshot_from_config(&config))));
@@ -248,12 +241,15 @@ where
             RuntimeWorkRpcHandler::with_event_sender_and_backend_connection(
                 config.device_id.clone(),
                 resolve_codex_binary(),
-                runtime_event_tx,
+                runtime_event_tx.clone(),
                 Some(Arc::clone(&connection_snapshot)),
                 Some(device_route_id.clone()),
             )
             .with_connection_observation_device_type(&config.device_type),
         );
+        let event_hub = ExecutorEventHub::new(runtime_event_tx)
+            .with_runtime_work_handler(runtime_work_handler.clone());
+        event_hub.ensure_started();
         Self::new_with_runtime_work_handler(
             config,
             transport,
@@ -271,11 +267,13 @@ where
         runtime_work_handler: Arc<dyn RuntimeWorkHandler>,
         runtime_event_rx: broadcast::Receiver<Value>,
     ) -> Self {
+        let event_hub =
+            ExecutorEventHub::from_receiver(runtime_event_rx, runtime_work_handler.clone());
         Self::new_for_app_sidecar_with_event_hub(
             config,
             transport,
             runtime_work_handler,
-            ExecutorEventHub::from_receiver(runtime_event_rx),
+            event_hub,
             None,
         )
     }
@@ -404,6 +402,7 @@ where
             device_role_relay: None,
             task_controller: None,
             capability_sync_handler: None,
+            verified_capability_scope: Arc::new(OnceCell::new()),
             session_handler: None,
             start_session_gateway: false,
             upgrade_handler: None,
@@ -416,7 +415,12 @@ where
             connection_epoch: Arc::new(Mutex::new(0)),
             runtime_pull_lock: Arc::new(AsyncMutex::new(())),
             runtime_pull_pending: Arc::new(AtomicBool::new(false)),
+            plugin_reconcile_lock: Arc::new(AsyncMutex::new(())),
+            plugin_reconcile_task: Arc::new(Mutex::new(None)),
+            plugin_reconcile_clock: Arc::new(reconcile_diagnostics::ClockDomain::default()),
+            plugin_reconcile_pending_registration: Arc::new(Mutex::new(None)),
             device_route_id: Arc::new(Mutex::new(None)),
+            registered_device: Arc::new(Mutex::new(None)),
             external_plugin_auth_broker: false,
             connector_sync_trigger: Arc::new(Notify::new()),
         }
@@ -662,7 +666,7 @@ async fn drain_available_runtime_work<T>(
     }
     let catalog = match handler
         .handle_runtime_rpc(json!({
-            "method": "runtime.runner.catalog", "payload": {},
+            "method": "runtime.runner.catalog", "payload": {"backendReport": true},
         }))
         .await
     {
@@ -874,8 +878,6 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
     let app_ipc_device_id = app_ipc_sidecar_device_id(&backend_config);
     let runtime_instance_id = backend_config.runtime_instance_id.clone();
     let (runtime_event_tx, _) = broadcast::channel(super::RUNTIME_EVENT_BUFFER_CAPACITY);
-    let event_hub = ExecutorEventHub::new(runtime_event_tx.clone());
-    event_hub.ensure_started();
     let backend_connection_snapshot: Arc<Mutex<Option<ConnectionConfig>>> =
         Arc::new(Mutex::new(None));
     let device_route_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -888,6 +890,9 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
             Some(device_route_id.clone()),
         ),
     );
+    let event_hub = ExecutorEventHub::new(runtime_event_tx.clone())
+        .with_runtime_work_handler(runtime_work_handler.clone());
+    event_hub.ensure_started();
     log_executor_event(
         "app IPC local endpoint startup",
         &[
@@ -929,8 +934,8 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
 pub async fn serve_remote_local_backend(config: DeviceConfig) -> Result<(), String> {
     let backend_config = LocalBackendConfig::from_device_config(config);
     let runner = LocalBackendRunner::new(backend_config, SocketIoTransport::default());
-    let service = connection_service::supervise(&runner);
-    tokio::pin!(service);
+    // Keep the connection supervisor out of the nested startup futures.
+    let mut service = Box::pin(connection_service::supervise(&runner));
     tokio::select! {
         result = runner.run_forever() => result,
         _ = &mut service => unreachable!("connection supervision stays available for retries"),

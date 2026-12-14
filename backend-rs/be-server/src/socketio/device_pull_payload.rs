@@ -538,6 +538,24 @@ pub(super) fn wire_request(
             .expect("compiled execution object")
             .shift_remove("system_prompt");
     }
+    if request["origin"]["type"] == "board_task"
+        && execution["prompt"]
+            .as_str()
+            .is_some_and(|prompt| !prompt.trim().is_empty())
+        && let Some(title) = request["title"]
+            .as_str()
+            .filter(|title| !title.trim().is_empty())
+        && let Some(execution_id) = request["origin"]["executionId"].as_i64()
+    {
+        let client_id = payload["clientUserMessageId"]
+            .as_str()
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("project-execution:{execution_id}"));
+        payload["clientUserMessageId"] = json!(client_id);
+        payload["userMessagePresentation"] = json!({"content": title});
+        execution["client_user_message_id"] = json!(client_id);
+    }
     payload["executionRequest"] = execution;
     payload
 }
@@ -545,6 +563,24 @@ pub(super) fn wire_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_issue_presents_the_issue_title_without_replacing_the_execution_prompt() {
+        let prepared = ClaimPreparation::profile_template("task".into(), 1);
+        for runtime in ["codex", "claude_code", "acp"] {
+            let request = json!({"runtime":runtime, "message":"Issue context JSON", "title":"Issue title",
+                "origin":{"type":"board_task", "executionId":7}});
+            let payload = wire_request(request, json!({"prompt":"Issue context JSON"}), &prepared);
+
+            assert_eq!(payload["userMessagePresentation"]["content"], "Issue title");
+            assert_eq!(payload["executionRequest"]["prompt"], "Issue context JSON");
+            assert_eq!(payload["clientUserMessageId"], "project-execution:7");
+            assert_eq!(
+                payload["executionRequest"]["client_user_message_id"],
+                "project-execution:7"
+            );
+        }
+    }
 
     #[test]
     fn personal_codex_issue_does_not_inherit_the_single_agent_rpc_default() {

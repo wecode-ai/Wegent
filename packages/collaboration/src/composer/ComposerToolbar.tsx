@@ -21,8 +21,10 @@ import type { ModelSelectorCloseReason, ParallelModelSelection } from '../contro
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import {
   PermissionModeSelector,
@@ -171,6 +173,9 @@ export function ComposerToolbar({
     return () => observer.disconnect()
   }, [])
 
+  const permissionModel = selectedModel ?? activeModel
+  const supportedPermissionModes = restrictedRuntimePermissionModes(permissionModel)
+  const commandApprovals = supportedRuntimeCommandApprovals(permissionModel)
   const selectedPermissionControls: ComposerPermissionControls | null =
     permissionControls === undefined
       ? {
@@ -198,6 +203,11 @@ export function ComposerToolbar({
         iconOnly
         density="dense"
         {...selectedPermissionControls}
+        supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
+        supportedCommandApprovals={commandApprovals}
+        onCommandApprovalChange={
+          commandApprovals?.length === 0 ? undefined : selectedPermissionControls.onCommandApprovalChange
+        }
         disabled={disabled || selectedPermissionControls.disabled}
       />
     ) : null

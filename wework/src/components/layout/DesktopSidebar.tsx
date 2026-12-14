@@ -120,6 +120,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
     isArchivingPriority,
     splitGroupMemberships,
     visibleUnreadRuntimeTaskKeys,
+    getRuntimeProjectStatus,
     imNotificationSettings,
     onOpenRuntimeTask,
     onRenameRuntimeTask,
@@ -186,7 +187,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
       onPointerLeave={onPointerLeave}
       onResizeStart={hideResizeHandle ? undefined : handleResizeStart}
     >
-      <div className="h-full overflow-hidden">
+      <div className="h-full select-none overflow-hidden">
         <div
           className={cn(
             'relative flex h-full flex-col px-1.5 max-md:max-w-[calc(100dvw-3rem)]',
@@ -570,6 +571,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                             activeLocalHarnessSessionId={activeLocalHarnessSessionId}
                             devices={devices}
                             runtimeProjectWork={runtimeProjectWork}
+                            runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
                             currentRuntimeTask={currentRuntimeTask}
                             splitGroupMemberships={splitGroupMemberships}
                             unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
@@ -711,6 +713,7 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                               activeLocalHarnessSessionId={activeLocalHarnessSessionId}
                               devices={devices}
                               runtimeProjectWork={runtimeProjectWork}
+                              runtimeProjectStatus={getRuntimeProjectStatus(runtimeProjectWork)}
                               currentRuntimeTask={currentRuntimeTask}
                               splitGroupMemberships={splitGroupMemberships}
                               unreadTaskKeys={visibleUnreadRuntimeTaskKeys}

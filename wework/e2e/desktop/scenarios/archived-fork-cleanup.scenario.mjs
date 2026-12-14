@@ -8,6 +8,7 @@ import {
   findRuntimeWorkTask,
   waitForCompletedOwnerTask,
 } from '../modules/runtime-task-evidence.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 
 const ACTIVE = '[data-workspace-tab-content][aria-hidden="false"]'
 const INPUT = `${ACTIVE} [data-testid="chat-message-input"]`
@@ -264,15 +265,16 @@ export function createDesktopScenario({
         timeoutMs: uiTimeoutMs,
       })
       // Reopening settings can render cached rows before the cloud archive refresh completes.
-      const chainDelete = deleteSelectors.join(', ')
-      await control.command('waitFor', chainDelete, {
-        visible: false,
-        timeoutMs: uiTimeoutMs,
-      })
-      assert.equal(
-        Number(await control.command('getElementCount', chainDelete)),
-        0,
-        'The complete fork chain must be removed after batch cleanup'
+      const staleArchiveSelectors = [
+        ...deleteSelectors,
+        '[data-testid="archived-loading"]',
+        '[data-testid="archived-error"]',
+      ].join(', ')
+      await waitForValue(
+        async () => Number(await control.command('getElementCount', staleArchiveSelectors)),
+        count => count === 0,
+        'The reopened archive list must load successfully without any of the five fork chain rows',
+        uiTimeoutMs
       )
     },
   }

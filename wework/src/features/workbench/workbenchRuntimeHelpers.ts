@@ -1,19 +1,33 @@
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
+import { hasSameTrayTaskEntry, reuseTrayTaskIndex } from '@/desktop/trayMenuState'
+import {
+  reuseRuntimeSidebarWorkspaceInventory,
+  reuseRuntimeSidebarWorkInventories,
+} from '@/components/layout/runtimeSidebarWorkspaceInventory'
 import { normalizeProjectPluginNames } from '@wegent/chat-core/composer-plugin-scope'
-import { findRuntimeTask, findRuntimeTaskWorkspace } from '@wegent/chat-core/runtime-task-lookup'
-export { findRuntimeTask, findRuntimeTaskWorkspace } from '@wegent/chat-core/runtime-task-lookup'
+import {
+  findRuntimeTask,
+  findRuntimeTaskProjectWork,
+  findRuntimeTaskWorkspace,
+  replaceRuntimeTaskSummaries,
+} from '@wegent/chat-core/runtime-task-lookup'
+export {
+  findRuntimeTask,
+  findRuntimeTaskProjectWork,
+  findRuntimeTaskWorkspace,
+} from '@wegent/chat-core/runtime-task-lookup'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import {
   normalizeRuntimeWorkspacePath,
   runtimeProjectToProject,
   runtimeProjectUiId,
 } from '@/lib/runtime-project'
+import { findRuntimeProvider, taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeTaskSummary,
   ProjectWithTasks,
   RuntimeDeviceWorkspace,
-  RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeTaskPinRequest,
   RuntimeWorkListResponse,
@@ -29,23 +43,6 @@ export {
   truncateRuntimeTaskTitle,
   MAX_RUNTIME_TASK_TITLE_LENGTH,
 } from '@wegent/chat-core/runtime-task-title'
-
-export function findRuntimeTaskProjectWork(
-  runtimeWork: RuntimeWorkListResponse | null | undefined,
-  address: RuntimeTaskAddress | null | undefined
-): RuntimeProjectWork | null {
-  if (!address) return null
-  return (
-    runtimeWork?.projects.find(project =>
-      project.deviceWorkspaces.some(
-        workspace =>
-          (workspace.deviceId === address.deviceId ||
-            workspace.remoteHostId === address.deviceId) &&
-          workspace.tasks.some(task => task.taskId === address.taskId)
-      )
-    ) ?? null
-  )
-}
 
 export function getRuntimeTaskRouteKey(route: RuntimeTaskRoute): string {
   return `${route.deviceId}:${route.taskId}:${route.workspacePath ?? ''}`
@@ -152,7 +149,7 @@ function runtimeTaskAddressFromWorkspace(
   return {
     deviceId: workspace.deviceId,
     taskId: task.taskId,
-    ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+    ...taskAddressRuntimeField(task.runtime),
     workspacePath: getRuntimeTaskWorkspacePath(workspace, task),
     ...(task.taskId ? { taskId: task.taskId } : {}),
     ...(task.threadId ? { threadId: task.threadId } : {}),
@@ -222,35 +219,15 @@ export function updateRuntimeWorkTask(
 ): RuntimeWorkListResponse | null {
   if (!runtimeWork) return null
 
-  const updateWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
-    if (workspace.deviceId !== address.deviceId && workspace.remoteHostId !== address.deviceId) {
-      return workspace
-    }
-
-    const tasks = workspace.tasks.map(task =>
-      task.taskId === address.taskId ? normalizeRuntimeTaskSummary({ ...task, ...updates }) : task
-    )
-    if (tasks.every((task, index) => task === workspace.tasks[index])) return workspace
-    return { ...workspace, tasks }
-  }
-
-  const projects = runtimeWork.projects.map(project => {
-    const deviceWorkspaces = project.deviceWorkspaces.map(updateWorkspace)
-    return deviceWorkspaces.every(
-      (workspace, index) => workspace === project.deviceWorkspaces[index]
-    )
-      ? project
-      : { ...project, deviceWorkspaces }
+  let trayEntriesUnchanged = true
+  const next = replaceRuntimeTaskSummaries(runtimeWork, address, task => {
+    const updated = normalizeRuntimeTaskSummary({ ...task, ...updates })
+    trayEntriesUnchanged &&= hasSameTrayTaskEntry(task, updated)
+    return updated
   })
-  const chats = runtimeWork.chats.map(updateWorkspace)
-  const projectsChanged = projects.some((project, index) => project !== runtimeWork.projects[index])
-  const chatsChanged = chats.some((workspace, index) => workspace !== runtimeWork.chats[index])
-  if (!projectsChanged && !chatsChanged) return runtimeWork
-  return {
-    ...runtimeWork,
-    projects: projectsChanged ? projects : runtimeWork.projects,
-    chats: chatsChanged ? chats : runtimeWork.chats,
-  }
+  reuseRuntimeSidebarWorkInventories(runtimeWork, next, address.taskId)
+  if (trayEntriesUnchanged) reuseTrayTaskIndex(runtimeWork, next)
+  return next
 }
 
 export function getRuntimeTaskThreadId(task: RuntimeTaskSummary): string | null {
@@ -262,8 +239,7 @@ export function getRuntimeTaskThreadId(task: RuntimeTaskSummary): string | null 
   )
   if (typeof runtimeHandleThreadId === 'string') return runtimeHandleThreadId.trim()
 
-  const taskId = task.taskId.trim()
-  return task.runtime === 'codex' && !task.optimistic && taskId ? taskId : null
+  return findRuntimeProvider(task.runtime)?.conversationPolicy.resolveImplicitThreadId(task) ?? null
 }
 
 function runtimeWorkspaceMatchesTaskPinRequest(
@@ -307,6 +283,10 @@ export function findRuntimeTaskForPinRequest(
   return null
 }
 
+export function runtimeTaskPinPatch(pinned: boolean): Partial<RuntimeTaskSummary> {
+  return { pinned, ...(!pinned ? { pinnedOrder: undefined } : {}) }
+}
+
 export function updateRuntimeWorkTaskPinned(
   runtimeWork: RuntimeWorkListResponse | null | undefined,
   request: RuntimeTaskPinRequest
@@ -321,16 +301,19 @@ export function updateRuntimeWorkTaskPinned(
       return workspace
     }
 
-    const tasks = workspace.tasks.map(task => {
+    const changedPositions: number[] = []
+    const tasks = workspace.tasks.map((task, index) => {
       if (getRuntimeTaskThreadId(task) !== request.threadId) return task
+      changedPositions.push(index)
       return normalizeRuntimeTaskSummary({
         ...task,
-        pinned: request.pinned,
-        ...(!request.pinned ? { pinnedOrder: undefined } : {}),
+        ...runtimeTaskPinPatch(request.pinned),
       })
     })
-    if (tasks.every((task, index) => task === workspace.tasks[index])) return workspace
-    return { ...workspace, tasks }
+    if (!changedPositions.length) return workspace
+    const next = { ...workspace, tasks }
+    reuseRuntimeSidebarWorkspaceInventory(workspace, next, changedPositions)
+    return next
   }
 
   return {
@@ -438,16 +421,7 @@ export function resolveComposerProjectPluginNames(
   }
 
   if (!runtimeWork) return null
-  const taskProject = currentRuntimeTask
-    ? runtimeWork.projects.find(project =>
-        project.deviceWorkspaces.some(
-          workspace =>
-            (workspace.deviceId === currentRuntimeTask.deviceId ||
-              workspace.remoteHostId === currentRuntimeTask.deviceId) &&
-            workspace.tasks.some(item => item.taskId === currentRuntimeTask.taskId)
-        )
-      )
-    : null
+  const taskProject = findRuntimeTaskProjectWork(runtimeWork, currentRuntimeTask)
   const project =
     taskProject ??
     (currentProjectId == null
@@ -464,7 +438,7 @@ export function hydrateRuntimeTaskAddress(
   address: RuntimeTaskAddress
 ): RuntimeTaskAddress {
   const workspace = findRuntimeTaskWorkspace(runtimeWork, address)
-  const task = workspace?.tasks.find(item => item.taskId === address.taskId)
+  const task = findRuntimeTask(runtimeWork, address)
   if (!workspace || !task) return address
   return {
     ...address,

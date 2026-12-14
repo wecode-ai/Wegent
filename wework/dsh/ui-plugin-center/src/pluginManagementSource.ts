@@ -3,10 +3,10 @@ import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
 import { gt, valid } from 'semver'
 import type { SetStateAction } from 'react'
 import type {
-  ConfiguredCodexMarketplace,
-  CodexMarketplacePluginVersion,
-  createLocalCodexPluginApi,
-} from '@/api/local/codexPlugins'
+  ConfiguredRuntimeMarketplace as ConfiguredCodexMarketplace,
+  RuntimeMarketplacePluginVersion as CodexMarketplacePluginVersion,
+  RuntimeLocalPluginApi,
+} from '@/providers'
 import type { createLocalDevicePluginApi } from '@/features/plugins/pluginDeviceApi'
 import type { InstalledPlugin, PluginMarketplaceItem } from '@/types/api'
 import {
@@ -71,7 +71,7 @@ export type PluginManagementTab = 'codex' | 'core-dsh' | 'marketplaces'
 interface SourceOptions {
   cacheKey: string
   knownDeviceId: string
-  localPluginApi: ReturnType<typeof createLocalCodexPluginApi>
+  localPluginApi: RuntimeLocalPluginApi
   cloudPluginApi: ReturnType<typeof createLocalDevicePluginApi> & {
     updatePublishedRelease: ReturnType<typeof createLocalDevicePluginApi>['updateInstalledPlugin']
   }

@@ -120,7 +120,9 @@ export async function assertModelAccessibilityIsolation(phase, popupOpen) {
   assert.ok(accessibleControls.length > 0, 'The model dialog must expose its real controls')
 }
 
-export async function assertCollaboratorSearchLayout() {
+export async function assertCollaboratorSearchLayout(control) {
+  // Chromium retains activeElement but clears :focus-within and its outline in a background window.
+  await control.command('focusMainWindow', 'body')
   const metrics = await withProjectRenderer(async (client, target) => {
     const value = await client({
       action: 'command',

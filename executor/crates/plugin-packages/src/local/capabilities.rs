@@ -26,8 +26,10 @@ use super::personal_marketplace_lock::acquire_personal_marketplace_lock;
 
 mod transaction;
 use transaction::LocalPluginStateTransaction;
+mod file_stamp;
 mod manifest;
 use manifest::write_plugin_manifest_atomic;
+pub use manifest::ManagedCapabilitySnapshot;
 mod store;
 use store::legacy_plugin_store_root;
 mod cleanup;
@@ -50,6 +52,9 @@ mod plugin_preparation;
 mod plugin_skills;
 mod plugin_sync_protocol;
 mod python_mcp;
+pub use python_mcp::{
+    is_managed_plugin_python_mcp, managed_plugin_mcp_config, managed_plugin_mcp_path,
+};
 mod runtime_recovery;
 mod runtime_skill_config;
 mod shared_packages;
@@ -60,6 +65,54 @@ pub use runtime_recovery::PluginRuntimeRecoveryReport;
 use support::*;
 
 pub(super) const PLUGIN_MANIFEST_PATHS: [&str; 2] = support::PLUGIN_MANIFEST_PATHS;
+
+/// Inspect effective Claude plugin registrations without repairing or installing packages.
+pub fn enabled_claude_plugin_keys(
+    config: &Path,
+    workspace: Option<&Path>,
+) -> Result<Vec<String>, CapabilitySyncError> {
+    let mut settings_paths = vec![config.join("settings.json")];
+    if let Some(workspace) = workspace {
+        settings_paths.push(workspace.join(".claude/settings.json"));
+        settings_paths.push(workspace.join(".claude/settings.local.json"));
+    }
+    let mut enabled = BTreeMap::new();
+    for path in settings_paths {
+        let settings = read_json_or_default(&path, || json!({}))?;
+        enabled.extend(object_map(settings.get("enabledPlugins")).unwrap_or_default());
+    }
+    let installed = read_installed_plugins(&config.join("plugins"))?;
+    let Some(installed) = installed["plugins"].as_object() else {
+        return Ok(Vec::new());
+    };
+    Ok(enabled
+        .into_iter()
+        .filter_map(|(key, enabled)| {
+            (enabled == true
+                && installed
+                    .get(&key)
+                    .and_then(Value::as_array)
+                    .is_some_and(|entries| {
+                        entries.iter().any(|entry| {
+                            let applies = match entry["scope"].as_str() {
+                                Some("user") => true,
+                                Some("project" | "local") => {
+                                    workspace.zip(entry["projectPath"].as_str()).is_some_and(
+                                        |(workspace, project)| workspace == Path::new(project),
+                                    )
+                                }
+                                _ => false,
+                            };
+                            applies
+                                && entry["installPath"].as_str().is_some_and(|path| {
+                                    Path::new(path).join(CLAUDE_PLUGIN_MANIFEST_PATH).is_file()
+                                })
+                        })
+                    }))
+            .then_some(key)
+        })
+        .collect())
+}
 
 const MANIFEST_VERSION: i64 = 1;
 const DEFAULT_NAMESPACE: &str = "default";

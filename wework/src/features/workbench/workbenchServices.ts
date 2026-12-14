@@ -1,4 +1,4 @@
-import type { ProjectDevicePluginApi } from '@/api/projectDevicePlugins'
+import type { ProjectDevicePluginApi } from '@/providers'
 import type { LocalRuntimeSidebarIdentity } from '@/lib/local-runtime-sidebar-identity'
 import { createDeviceApi } from '@/api/devices'
 import type { createRuntimeComposerApi } from '@wegent/chat-core/runtime-composer-api'
@@ -24,7 +24,10 @@ import type {
   createLocalLoopItemExecutionApi,
   createLocalProjectChatAgentApi,
 } from '@/api/local/localDelivery'
-import { createRuntimeWorkApi } from '@/api/runtimeWork'
+import {
+  createRuntimeWorkApi,
+  type createProjectRuntimeTaskSnapshotReader,
+} from '@/api/runtimeWork'
 import type { RuntimeBackgroundTerminalsApi } from '@/api/runtimeBackgroundTerminals'
 import type { RuntimeMcpAppsApi } from '@/api/mcpApps'
 import { createSkillApi } from '@/api/skills'
@@ -257,6 +260,7 @@ export interface WorkbenchServices {
       ) => Promise<{ taskId: string }>
       getRuntimeTask?: ExecutorClient['runtime']['getRuntimeTask']
     }
+  readProjectRuntimeTaskSnapshot?: ReturnType<typeof createProjectRuntimeTaskSnapshotReader>
   /** Backend-free execution ports for locally owned projects in a connected workbench. */
   localExecutionServices?: Pick<WorkbenchServices, 'runtimeWorkApi' | 'deviceApi'>
   composerCatalogApi?: Pick<ReturnType<typeof createRuntimeComposerApi>, 'readCatalog'>

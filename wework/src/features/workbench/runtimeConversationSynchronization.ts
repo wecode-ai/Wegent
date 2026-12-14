@@ -3,7 +3,11 @@ import type {
   RuntimeTranscriptRequest,
   RuntimeTranscriptResponse,
 } from '@/types/api'
-import { projectRuntimePaneTranscript } from '@wegent/chat-core/runtime-transcript-page'
+import {
+  projectRuntimePaneTranscript,
+  supersededTurnReconciliationOptions,
+  transcriptRangeFromPage,
+} from '@wegent/chat-core/runtime-transcript-page'
 import type { RuntimePaneTranscript } from '@/types/workbench'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import {
@@ -19,6 +23,7 @@ import {
   beginRuntimeConversationHydration,
   beginRuntimeConversationOperation,
   completeRuntimeConversationHydration,
+  getRuntimeConversationTurns,
   runtimeConversationKey,
 } from './runtimeConversationCache'
 
@@ -34,7 +39,7 @@ type Reader = (
 ) => Promise<RuntimeTranscriptResponse>
 type ReadOptions = Omit<RuntimeTranscriptRequest, keyof RuntimeTaskAddress>
 type SynchronizationOptions = ReadOptions &
-  RuntimeReadOptions & { isolated?: boolean; authorityScope?: string }
+  RuntimeReadOptions & { isolated?: boolean; authorityScope?: string; refreshAfterTurnId?: string }
 interface Writer {
   threadId?: string | null
   generation: number
@@ -66,7 +71,7 @@ async function readRuntimeConversation(
 export function synchronizeRuntimeConversation(
   read: Reader,
   address: RuntimeTaskAddress,
-  { isolated, signal, authorityScope, ...options }: SynchronizationOptions = {}
+  { isolated, signal, authorityScope, refreshAfterTurnId, ...options }: SynchronizationOptions = {}
 ): Promise<RuntimePaneTranscript> {
   if (signal?.aborted) return Promise.reject(cancelledRuntimeRead())
   if (isolated) return readRuntimeConversation(read, address, options, signal)
@@ -98,6 +103,7 @@ export function synchronizeRuntimeConversation(
     options.conversationContextOnly ?? false,
     options.navigationOnly ?? false,
     options.reconcileClientUserMessageIds?.slice().sort() ?? null,
+    refreshAfterTurnId ?? null,
   ])
   const existing = requests.get(requestKey)
   if (existing && !existing.controller.signal.aborted) {
@@ -117,12 +123,22 @@ export function synchronizeRuntimeConversation(
       )
     if (controller.signal.aborted) throw cancelledRuntimeRead()
     if (writer.generation !== generation) throw new SupersededConversationRead()
+    const pageOptions = options.navigationOnly
+      ? options
+      : {
+          ...options,
+          ...supersededTurnReconciliationOptions(
+            address,
+            options,
+            getRuntimeConversationTurns(address)
+          ),
+        }
     if (!options.navigationOnly) adoptRuntimeConversationThread(address, address.threadId)
     const token = options.navigationOnly ? null : beginRuntimeConversationHydration(address)
     try {
       diagnoseRead('start', address, options)
       const transcript = await abortableRuntimeRead(
-        readRuntimeConversation(read, address, options, controller.signal),
+        readRuntimeConversation(read, address, pageOptions, controller.signal),
         controller.signal
       )
       diagnoseRead('resolved', address, options)
@@ -141,7 +157,8 @@ export function synchronizeRuntimeConversation(
           token,
           transcript.turns,
           transcript.threadId,
-          transcript.supersededTurnIds
+          transcript.supersededTurnIds,
+          transcriptRangeFromPage(transcript)
         )
         if (operation.isCurrent() && !controller.signal.aborted)
           recordRuntimeTranscriptAuthority(

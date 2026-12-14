@@ -1,3 +1,4 @@
+import { isKnownRuntimeProviderId } from '@/providers'
 import { getClientRequestCache } from '@wegent/chat-core/request-cache'
 import {
   createSharedWorkspaceHttpApi,
@@ -9,8 +10,12 @@ import type { DeviceListResponse } from '@/types/devices'
 import { filterClaudeCodeDevices } from '@/lib/device-capabilities'
 import type { HttpClient } from './http'
 
-type NativeCatalog = Pick<RunnerEnvironment, 'models' | 'catalog_error'>
-type ReadCatalog = (deviceId: string) => Promise<{ models: RunnerModel[]; errors?: string[] }>
+type NativeCatalog = Pick<RunnerEnvironment, 'models' | 'catalog_error' | 'runtimes'>
+type ReadCatalog = (deviceId: string) => Promise<{
+  models: RunnerModel[]
+  runtimes?: RunnerEnvironment['runtimes']
+  errors?: string[]
+}>
 
 /** Device inventory never starts model discovery. All transports retain their existing permissions. */
 export function createAgentRoutingCatalog(client: HttpClient, readCatalog?: ReadCatalog) {
@@ -31,10 +36,7 @@ export function createAgentRoutingCatalog(client: HttpClient, readCatalog?: Read
       device.status === 'online' ? 'online' : device.status === 'offline' ? 'offline' : 'unknown',
     project_authorized: authorized,
     models: [],
-    runtimes: device.coding_tools.filter(
-      (runtime): runtime is 'codex' | 'claude_code' =>
-        runtime === 'codex' || runtime === 'claude_code'
-    ),
+    runtimes: device.coding_tools.filter(isKnownRuntimeProviderId),
   })
 
   return {
@@ -79,7 +81,6 @@ export function createAgentRoutingCatalog(client: HttpClient, readCatalog?: Read
               owner_id: '',
               status: device.status === 'offline' ? 'offline' : 'online',
               project_authorized: authorized.has(String(device.id)),
-              runtimes: ['codex', 'claude_code'],
               models: [],
             })
           }
@@ -101,7 +102,11 @@ export function createAgentRoutingCatalog(client: HttpClient, readCatalog?: Read
           if (deviceType && deviceType !== 'app' && target.status === 'online' && readCatalog) {
             const result = await readCatalog(target.device_key)
             if (!Array.isArray(result.models)) throw new Error('Invalid runner model catalog')
-            return { models: result.models, catalog_error: result.errors?.join(', ') || null }
+            return {
+              models: result.models,
+              ...(result.runtimes === undefined ? {} : { runtimes: result.runtimes }),
+              catalog_error: result.errors?.join(', ') || null,
+            }
           }
           // Preserve APP/shared access and the server's last reported offline catalogs.
           const key = `/v1/resources/execution-environments:catalog:${projectId ?? ''}:${target.id}`
@@ -115,7 +120,11 @@ export function createAgentRoutingCatalog(client: HttpClient, readCatalog?: Read
           })
           const row = rows.find(row => row.id === target.id)
           if (!row) throw new Error('Runner is no longer available')
-          return { models: row.models, catalog_error: row.catalog_error }
+          return {
+            models: row.models,
+            ...(row.runtimes === undefined ? {} : { runtimes: row.runtimes }),
+            catalog_error: row.catalog_error,
+          }
         }
       )
     },

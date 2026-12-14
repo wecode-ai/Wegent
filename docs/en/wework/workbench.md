@@ -23,6 +23,12 @@ The menu contains only unambiguous, genuinely useful items: Application (About, 
 
 **Clean up component cache** measures the managed component copies that the installed version no longer uses, shows how many copies and how much space that is, and removes them only after you confirm. It is always visible and reports the space it actually reclaimed. Conversations, sign-in state, settings and project files are never part of that cache, so they are unaffected; when nothing is reclaimable it says so instead of prompting. The app also reclaims these copies on its own as it updates, so this entry is only needed to recover space without waiting for an update.
 
+### Managing local storage
+
+Open **Settings → Archived → Archived tasks** to restore or delete conversations. In **Settings → Coding → Worktrees**, review linked tasks, configure automatic removal or delete worktrees manually. Check for uncommitted changes first. The component cache preview measures managed components only. It does not report total usage under `~/.wegent`.
+
+The desktop executor starts background maintenance one minute after launch and waits one day between passes. It compares older managed plugin archives in batches and removes unreferenced copies only when their contents and permissions match a retained copy. Temporary clones, marketplace backups, transcript restore staging directories and empty queue scratch files expire after 14 days. Temporary build directories in the default workspace must contain only one Cargo cache and optional log files. Cleanup requires a valid cache tag, expired build metadata and available build locks. Projects, archived conversations and worktrees do not expire under this policy.
+
 Menu items follow the current workbench state: when an action is not available on the current surface — for example there is no closable tab, or the active surface is not a task workspace — the item is hidden instead of remaining as a clickable entry that does nothing. Menu actions reuse the controls that already exist in the interface; they never introduce a second navigation path.
 
 The Developer tools submenu also offers a **Process Explorer**. It opens a separate window that shows a collapsible tree grouped by the object that owns each process: the application, its windows (including embedded browser views), local runtimes (core runtime, executor, workbench runtimes, plugin development, and their children), and Chromium helpers. Each row shows the process name, process ID, CPU, memory, and uptime; selecting a row shows its launch details in the footer. Column widths can be adjusted by dragging a header edge and reset by double-clicking it. A filter matches names, PIDs, and launch details. The selected row detail is shown in full in the footer, can be scrolled when long, and can be copied with a small icon; there is no diagnostics export. The window follows the current WeWork language and theme, and can be pinned on top. The explorer is read-only and never terminates a process; a full WeWork restart remains the reliable recovery path.
@@ -33,7 +39,11 @@ Process attribution and collection have the following limits:
 - Executor children are grouped under the executor, without mapping them to individual tasks. Orphaned processes from a previous launch that have left the current process tree are outside the collection scope.
 - The explorer does not start periodic process collection until its window opens, although the application still loads the related modules and initializes the collection service. The open window refreshes every two seconds, including while minimized. Closing it stops periodic refreshes; an outstanding collection may still finish.
 
+<a id="workspace-top-tabs"></a>
+
 ## Use top-level tabs
+
+The Tasks sidebar no longer includes Cross-device history. Updating Wework also removes any pinned Cross-device history tab from the top tab bar.
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
 
@@ -93,7 +103,7 @@ If the conversation goal fails to load, the progress panel shows an error and a 
 
 <!-- ui-source: src/features/todo/WorkItemComposerGuide.tsx -->
 
-The work-item summary above the composer shows the current project or linked Issue. Click its title to open the current work-item details; when no Issue-details action is available, it opens the matching board. The details icon opens Issue details, and the board icon focuses the current work item in its project-space board. Opening the board preserves the original Task tab and reuses an already-open board tab for the same project instead of loading a duplicate. Reference chips in the composer and sent messages open a conversation or Issue according to their type; see [Working with AI](./tasks.md).
+The work-item summary above the composer shows the current project or linked Issue. Click the Issue title or the details icon to open the panel. Click either one again to hide it, then click to reopen it. If the panel shows a different Issue, the first click switches to the Issue linked to the current task. When no Issue is linked, click the project name with a chevron to open the project picker. The board icon focuses the current work item in its project-space board. Opening the board preserves the original Task tab and reuses an already-open board tab for the same project instead of loading a duplicate. Reference chips in the composer and sent messages open a conversation or Issue according to their type; see [Working with AI](./tasks.md).
 
 The work-item summary loads task counts and Issue content independently. If one read fails, loaded content remains available; use **Retry** beside the summary to reload only the failed part.
 
@@ -252,6 +262,8 @@ Click a file in the **Files** sidebar to open it in the current preview. To open
 1. Open **Files** in the right workspace. Search names/paths in the tree toolbar, refresh the directory or retry a failed load.
 2. Select a file and right-click its path/path-toolbar region for supported actions.
 
+After an assistant or another app changes a file, click **Refresh preview** in the toolbar above the preview to reread the current file while keeping its source or preview mode.
+
 | Action                         | Result and conditions                                                                                 |
 | ------------------------------ | ----------------------------------------------------------------------------------------------------- |
 | Open with                      | Choose an available local application for the file/directory; requires a local target and application |
@@ -300,6 +312,8 @@ When diagnosing a terminal that does not repaint after a task switch, frontend l
 To diagnose `[Terminal connection failed]`, correlate `Local terminal start`, `Local terminal connection`, ` Electron local terminal attach`, and `Local terminal close` logs by session identifier. The logs include the host process, child process, task, workspace path, connection stage, and close reason so output-listener, exit-listener, native-attach, missing-session, and intentional-close cases can be distinguished. They never include terminal input, output, executed commands, or environment-variable contents.
 
 ## Expand the right workspace
+
+When the conversation and right workspace are side by side, drag the divider or focus it with Tab and use the Left and Right Arrow keys to resize the right workspace. Home and End reach the current minimum and maximum widths.
 
 ### Create a temporary chat directly
 

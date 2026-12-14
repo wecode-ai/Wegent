@@ -384,6 +384,16 @@ pub fn cleanup_personal_plugin_package(
     remove_personal_package_artifact(&artifact_root, cleanup_token)
 }
 
+pub fn personal_plugin_source_exists(marketplace_path: &Path, plugin_name: &str) -> bool {
+    marketplace_path.is_absolute()
+        && validate_plugin_name(plugin_name).is_ok()
+        && resolve_managed_personal_plugin(
+            &marketplace_root_from_path(marketplace_path),
+            plugin_name,
+        )
+        .is_ok()
+}
+
 pub fn list_personal_plugins(
     request: ListPersonalPluginsRequest,
 ) -> Result<PersonalMarketplaceListResult, String> {

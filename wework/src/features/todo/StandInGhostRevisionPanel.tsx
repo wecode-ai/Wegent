@@ -1,4 +1,3 @@
-import { StandInPromptDiff } from './StandInPromptDiff'
 import { AssistantMarkdown } from '@/components/chat/AssistantMarkdown'
 import { useRuntimeConversationSnapshot } from '@/features/workbench/useRuntimeConversationSnapshot'
 import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
@@ -8,7 +7,7 @@ import type { StandInExecutorApi, StandInGhostRevision, StandInLearningReport } 
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { StandInReviewAdoption } from './StandInReviewAdoption'
+import { StandInReviewAdoption, StandInReviewUndo } from './StandInReviewAdoption'
 import { standInReviewCandidate, standInReviewSummary } from './standInReviewText'
 import { useReferencedTeamPrompt } from './useReferencedTeamPrompt'
 import { StandInLearningDimensions } from './StandInLearningDimensions'
@@ -183,6 +182,41 @@ function LearningSummary({
               })}
         </p>
       )}
+      {!!report.history?.length && (
+        <section data-testid="stand-in-learning-history">
+          <h3 className="font-medium">{t('standIn.workspace.learning_report.history')}</h3>
+          <ol className="divide-y divide-border">
+            {report.history.map(round => (
+              <li
+                key={round.id}
+                className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2"
+                data-testid={`stand-in-learning-round-${round.iteration}`}
+              >
+                <div>
+                  <p>
+                    {t('standIn.workspace.learning_report.round', { number: round.iteration })} ·{' '}
+                    {t(`standIn.workspace.learning_report.status.${round.status}`)}
+                  </p>
+                  <time className="text-xs text-text-secondary" dateTime={round.evaluatedAt}>
+                    {date.format(new Date(round.evaluatedAt))}
+                  </time>
+                </div>
+                <div className="text-text-secondary tabular-nums">
+                  {round.baselineScore == null && round.candidateScore == null
+                    ? t('standIn.workspace.learning_report.unscored')
+                    : t('standIn.workspace.learning_report.scores', {
+                        before: formatScore(round.baselineScore),
+                        after: formatScore(round.candidateScore),
+                      })}
+                  {report.revision?.id === round.id && (
+                    <p className="text-xs">{t('standIn.workspace.learning_report.can_undo')}</p>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
     </section>
   )
 }
@@ -200,6 +234,7 @@ export function StandInGhostRevisionPanel({
   version,
   teamRef,
   onApply,
+  onUndo,
   onOpenConversation,
   conversationTaskId,
 }: {
@@ -213,7 +248,8 @@ export function StandInGhostRevisionPanel({
   version: number
   currentPrompt: string
   teamRef?: string | null
-  onApply(before: string, after: string): Promise<number>
+  onUndo(): void
+  onApply(before: string, after: string, expectedVersion?: number): Promise<number>
   onOpenConversation(): void
   requestLeave(action: () => void): void
   pendingProposal?: { id: string; open(): void }
@@ -259,9 +295,11 @@ export function StandInGhostRevisionPanel({
       ),
     [api, userId, deviceId, roleId]
   )
+  const [restoredVersion, setRestoredVersion] = useState(0)
+  const reportVersion = Math.max(version, restoredVersion)
   const subscribe = useCallback(
-    (listener: () => void) => resource.subscribe(listener, version),
-    [resource, version]
+    (listener: () => void) => resource.subscribe(listener, reportVersion),
+    [resource, reportVersion]
   )
   const {
     data: report,
@@ -269,10 +307,17 @@ export function StandInGhostRevisionPanel({
     error: loadError,
   } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
   const revision = report?.revision
+  const evaluatedAt = report?.latest?.evaluatedAt
+  const showHistoryReview =
+    !evaluatedAt ||
+    reviewTurn?.startedAt == null ||
+    reviewTurn.startedAt > Date.parse(evaluatedAt) ||
+    (candidate != null && candidate !== request?.baseline)
   const [busy, setBusy] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
+  const [runNotice, setRunNotice] = useState<string | null>(null)
   const [previousTurn, setPreviousTurn] = useState<string | null | undefined>()
   const awaitingTurn = previousTurn !== undefined && previousTurn === (reviewTurn?.id ?? null)
   const reviewing =
@@ -281,17 +326,19 @@ export function StandInGhostRevisionPanel({
     reviewTurn?.status === 'pending' ||
     reviewTurn?.status === 'streaming'
   const runLearning = async () => {
-    setPreviousTurn(reviewTurn?.id ?? null)
     setStarting(true)
     setRunError(null)
+    setRunNotice(null)
     try {
-      const result = await api.runLearning(userId, deviceId, roleId)
-      if (result.status !== 'disabled') {
+      const { status } = await api.runLearning(userId, deviceId, roleId)
+      if (status === 'insufficient') {
+        setPreviousTurn(reviewTurn?.id ?? null)
         await onReviewHistory(effectivePrompt ?? currentPrompt)
-      } else {
-        setRunError(t('standIn.workspace.learning_report.run_status.disabled'))
-        setPreviousTurn(undefined)
+        return
       }
+      const message = t(`standIn.workspace.learning_report.run_status.${status}`)
+      if (status === 'disabled') setRunError(message)
+      else setRunNotice(message)
     } catch (cause) {
       setPreviousTurn(undefined)
       setRunError(getStandInErrorMessage(cause))
@@ -303,8 +350,15 @@ export function StandInGhostRevisionPanel({
     setBusy(true)
     setUndoError(null)
     try {
-      await api.resolveProposal(userId, deviceId, reviewed.id, true, reviewed.version)
-      await resource.reload()
+      const restored = await api.resolveProposal(
+        userId,
+        deviceId,
+        reviewed.id,
+        true,
+        reviewed.version
+      )
+      setRestoredVersion(restored.version)
+      onUndo()
     } catch (cause) {
       setUndoError(getStandInErrorMessage(cause))
     } finally {
@@ -324,6 +378,15 @@ export function StandInGhostRevisionPanel({
       />
       <StandInSettingsError error={undoError} />
       <StandInSettingsError error={runError} />
+      {runNotice && (
+        <p
+          role="status"
+          className="text-sm text-text-secondary"
+          data-testid="stand-in-learning-run-notice"
+        >
+          {runNotice}
+        </p>
+      )}
       {reviewing && (
         <div
           className="flex items-center gap-2 py-2 text-sm"
@@ -371,13 +434,15 @@ export function StandInGhostRevisionPanel({
             request.message.id,
           ])}
           linked={teamPrompt.linked}
+          requestLeave={requestLeave}
+          reload={onUndo}
           save={onApply}
         />
       )}
       {candidate === null && (
         <StandInSettingsError error={t('standIn.workspace.learning_report.invalid_patch')} />
       )}
-      {!awaitingTurn && review?.content && (
+      {!awaitingTurn && showHistoryReview && review?.content && (
         <section data-testid="stand-in-history-review" className="mt-3">
           <AssistantMarkdown
             content={standInReviewSummary(review.content)}
@@ -419,6 +484,7 @@ export function StandInGhostRevisionPanel({
                 data-testid="stand-in-learning-report-refresh"
                 disabled={busy || status === 'loading'}
                 onClick={() => {
+                  setRunNotice(null)
                   void resource.reload()
                 }}
               >
@@ -435,19 +501,13 @@ export function StandInGhostRevisionPanel({
           data-testid="stand-in-ghost-revision"
         >
           <h3 className="font-medium">{t('standIn.workspace.ghost_revision')}</h3>
-          <p className="text-xs text-text-muted">{t('standIn.workspace.ghost_restore_to')}</p>
-          <StandInPromptDiff before={revision.after} after={revision.before} />
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="min-h-11 md:min-h-8"
-            data-testid="stand-in-ghost-revision-undo"
+          <StandInReviewUndo
+            current={revision.after}
+            previous={revision.before}
+            testId="stand-in-ghost-revision-undo"
             disabled={busy}
-            onClick={() => requestLeave(() => void undo(revision))}
-          >
-            {t('standIn.workspace.ghost_undo')}
-          </Button>
+            onConfirm={() => requestLeave(() => void undo(revision))}
+          />
         </div>
       )}
     </div>

@@ -7,6 +7,7 @@ import {
 import {
   policyEnvironments,
   policyModels,
+  runnerModelIdentity,
   runnerModelKey,
   cloudRunnerModels,
   runnerSupportsModel,
@@ -21,7 +22,7 @@ import { createModelLoadingTrace, logModelLoading } from '@/lib/model-loading-di
 const EMPTY_ENVIRONMENTS: RunnerEnvironment[] = []
 const EMPTY_MODELS: UnifiedModel[] = []
 
-type NativeCatalog = Pick<RunnerEnvironment, 'models' | 'catalog_error'>
+type NativeCatalog = Pick<RunnerEnvironment, 'models' | 'catalog_error' | 'runtimes'>
 
 export interface RunnerCatalogApi {
   listEnvironments(projectId?: string): Promise<RunnerEnvironment[]>
@@ -234,20 +235,17 @@ export function useAgentRouting(
       initializedDraft = {
         ...initializedDraft,
         initializeModel: false,
-        model: {
-          runtime: defaultModel.runtime,
-          provider: defaultModel.provider,
-          model_id: defaultModel.model_id,
-          source: defaultModel.source ?? 'native',
-          ...(defaultModel.cloud_model ? { cloud_model: defaultModel.cloud_model } : {}),
-        },
+        model: runnerModelIdentity({ ...defaultModel, source: defaultModel.source ?? 'native' }),
       }
     }
   }
   if (initializedDraft !== draft) setDraft(initializedDraft)
   const { modelMode, model } = initializedDraft
-  const modelAvailable =
-    model !== null && models.some(item => runnerModelKey(item) === runnerModelKey(model))
+  const modelsByKey = useMemo(
+    () => new Map(models.map(item => [runnerModelKey(item), item])),
+    [models]
+  )
+  const modelAvailable = model !== null && modelsByKey.has(runnerModelKey(model))
   // A saved cloud model is supported when any merged candidate for the policy
   // supports its runtime. For fixed policies the inventory may omit runtimes
   // that the native catalog reveals, so validate against the merged candidates
@@ -284,6 +282,7 @@ export function useAgentRouting(
     changed: !initializedDraft.unchanged,
     activated,
     activate,
+    runtime,
     hasProject: Boolean(projectId),
     environments,
     environmentPickerOpen,
@@ -297,6 +296,7 @@ export function useAgentRouting(
     setModel,
     modelPolicy,
     models,
+    modelsByKey,
     cloudModels,
     loading,
     environmentLoading,

@@ -20,7 +20,9 @@ use wegent_runtime_work::require_project_chat_scope;
 
 use super::device_reconcile::apply_snapshot;
 use super::execution_aggregate::ExecutionRow;
-use super::runtime_projection::{execution_for_runtime, owned_identity_ids, reload_execution};
+use super::runtime_projection::{
+    execution_for_runtime, is_collaboration_member, owned_identity_ids, reload_execution,
+};
 
 /// Snapshot turn statuses accepted by the schema.
 const TURN_STATUSES: [&str; 5] = ["done", "failed", "cancelled", "running", "unknown"];
@@ -504,6 +506,23 @@ async fn persist_outcome(
         if mismatched {
             return Ok(None);
         }
+        if status == "completed"
+            && execution.status.as_deref() != Some("completed")
+            && is_collaboration_member(execution)
+        {
+            // Desktop snapshots carry status but omit the member report. Leave
+            // the activity identity intact for the authoritative completion.
+            apply_snapshot(
+                transaction,
+                &super::runtime_projection::ProjectActivities,
+                execution,
+                status,
+                false,
+                Some(turn_status),
+            )
+            .await?;
+            return Ok(None);
+        }
     }
     let Some(mut row) = reload_message(transaction, row_id).await? else {
         return Ok(None);
@@ -975,7 +994,10 @@ pub(crate) async fn handle(
 
 #[path = "project_chat_snapshot_publication.rs"]
 mod publication;
-pub(super) use publication::{publish_item_change, publish_item_change_with_reason};
+pub(crate) use publication::publish_committed_item_change;
+pub(super) use publication::{
+    publish_item_change, publish_item_change_with_reason, publish_transcript_change,
+};
 
 #[cfg(test)]
 #[path = "project_chat_snapshot_tests.rs"]

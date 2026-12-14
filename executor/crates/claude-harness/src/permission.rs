@@ -1,15 +1,24 @@
 //! Claude stream-json tool permissions for one live Shell invocation.
 mod mcp;
 
-use std::{collections::HashMap, future::Future, pin::Pin, sync::Arc};
+use std::{collections::HashMap, future::Future, io, pin::Pin, sync::Arc};
 
 use serde_json::{json, Value};
 use tokio::{
+    process::Command,
     sync::{mpsc, oneshot},
     task::{AbortHandle, JoinSet},
 };
+use wegent_subprocess::GroupedChild;
 
 pub trait ToolApproval: Send + Sync {
+    fn spawn<'a>(
+        &'a self,
+        command: &'a mut Command,
+    ) -> Pin<Box<dyn Future<Output = io::Result<GroupedChild>> + Send + 'a>> {
+        Box::pin(async move { GroupedChild::spawn(command) })
+    }
+
     fn native_mcp_policy(&self, _server: &str, _tool: &str) -> bool {
         false
     }
@@ -93,10 +102,10 @@ impl PermissionSession {
             send(
                 &self.writer,
                 key,
-                if source.is_object() {
-                    mcp::ask()
-                } else {
+                if source.is_null() && matches!(name, "Read" | "Grep" | "Glob") {
                     json!({})
+                } else {
+                    mcp::ask()
                 },
             );
             return;
@@ -200,6 +209,32 @@ mod tests {
                 self.0.send((id, tool, input, send)).unwrap();
                 recv.await.unwrap_or(false)
             })
+        }
+    }
+
+    #[tokio::test]
+    async fn confirmation_covers_native_tools_and_keeps_read_only_calls_under_cli_policy() {
+        let (approver, _requests) = mpsc::unbounded_channel();
+        let (writer, mut responses) = mpsc::unbounded_channel();
+        let mut session = PermissionSession::new(Arc::new(Handler(approver)), writer);
+        for (tool, decision) in [
+            ("Read", Value::Null),
+            ("Glob", Value::Null),
+            ("Grep", Value::Null),
+            ("Bash", json!("ask")),
+            ("Write", json!("ask")),
+            ("Edit", json!("ask")),
+            ("Task", json!("ask")),
+        ] {
+            session.observe(&json!({"type":"control_request", "request_id":tool, "request":{
+                "subtype":"hook_callback", "callback_id":mcp::CALLBACK, "input":{"tool_name":tool}
+            }}));
+            let response = responses.recv().await.unwrap();
+            assert_eq!(response["response"]["request_id"], tool);
+            assert_eq!(
+                response["response"]["response"]["hookSpecificOutput"]["permissionDecision"],
+                decision
+            );
         }
     }
 
