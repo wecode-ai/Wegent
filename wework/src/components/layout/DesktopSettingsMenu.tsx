@@ -32,7 +32,6 @@ import {
   Gauge,
   Info,
   Loader2,
-  LogIn,
   LogOut,
   Settings,
   TriangleAlert,
@@ -59,7 +58,6 @@ interface DesktopSettingsMenuProps {
   onOpenAbout: () => void
   onLogout: () => void
   onShowUpdateError: (error: AppUpdateError, retry: () => Promise<void>) => void
-  onLogin?: () => void
   showLogout?: boolean
 }
 
@@ -68,7 +66,6 @@ export function DesktopSettingsMenu({
   onOpenAbout,
   onLogout,
   onShowUpdateError,
-  onLogin,
   showLogout,
 }: DesktopSettingsMenuProps) {
   const { t } = useTranslation('common')
@@ -265,18 +262,6 @@ export function DesktopSettingsMenu({
       data-antigravity-quota-state={antigravityAvailabilitySnapshot.status}
       className="contents"
     >
-      {onLogin ? (
-        <>
-          <SettingsMenuItem
-            testId="login-menu-button"
-            icon={<LogIn className="h-4 w-4 shrink-0 text-text-secondary" />}
-            label={t('workbench.account_cloud_login', '登录 Wegent')}
-            description={t('workbench.account_cloud_login_description', '连接云端模型、设备和同步')}
-            onClick={onLogin}
-          />
-          <div className="mx-2 my-1 border-t border-border/70" />
-        </>
-      ) : null}
       <SettingsMenuItem
         testId="settings-menu-button"
         icon={<Settings className="h-4 w-4 shrink-0 text-text-secondary" />}
@@ -378,7 +363,7 @@ export function DesktopSettingsMenu({
         <div
           id="codex-remaining-usage-panel"
           data-testid="usage-detail-panel"
-          className="pb-2 pl-8 pr-3 pt-1"
+          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
         >
           {codexQuotaLoading ? (
             <div className="py-1 text-sm leading-[18px] text-text-secondary">
@@ -414,7 +399,7 @@ export function DesktopSettingsMenu({
         <div
           id="antigravity-remaining-usage-panel"
           data-testid="antigravity-usage-detail-panel"
-          className="pb-2 pl-8 pr-3 pt-1"
+          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
         >
           {antigravityQuotaLoading ? (
             <div className="py-1 text-sm leading-[18px] text-text-secondary">
@@ -459,7 +444,7 @@ export function DesktopSettingsMenu({
         <div
           id="wegent-remaining-usage-panel"
           data-testid="wegent-usage-detail-panel"
-          className="pb-2 pl-8 pr-3 pt-1"
+          className="mb-1 ml-7 mr-1 rounded-lg bg-text-primary/[0.04] px-2.5 py-1.5"
         >
           {wegentQuotaLoading ? (
             <div className="py-1 text-sm leading-[18px] text-text-secondary">
@@ -486,7 +471,7 @@ export function DesktopSettingsMenu({
               <div className="py-1 text-sm leading-[18px] text-text-secondary">
                 {cloudConnection.isConnected
                   ? t('workbench.quota_load_failed', '额度信息获取失败')
-                  : t('workbench.account_cloud_login', '登录 Wegent')}
+                  : t('workbench.cloud_quota_signed_out', '登录后可查看云端额度')}
               </div>
             )
           ) : null}
@@ -560,27 +545,32 @@ function UsageWindowRow({
   const normalizedLabel = window.label.trim().toLowerCase()
   const title =
     normalizedLabel === '5h'
-      ? t('workbench.quota_window_5h', window.title)
+      ? t('workbench.quota_five_hour', window.title)
       : normalizedLabel === 'weekly' || normalizedLabel === '7d'
-        ? t('workbench.quota_window_7d', window.title)
+        ? t('workbench.quota_seven_day', window.title)
         : window.title
   const resetTime = formatResetTime(window.resetsAt, undefined, i18n.language)
   return (
-    <div className="flex items-start justify-between gap-3">
-      <div className="min-w-0">
-        <div className="whitespace-nowrap">{title}</div>
-        {resetTime ? (
-          <div className="mt-0.5 whitespace-nowrap text-xs leading-4 text-text-muted">
-            {t('workbench.quota_resets_at', {
-              defaultValue: '{{time}} 重置',
-              time: resetTime,
-            })}
-          </div>
-        ) : null}
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <span>{title}</span>
+        <span className="shrink-0 font-medium tabular-nums text-text-primary">
+          {window.percent === null ? t('workbench.quota_unavailable') : window.value}
+        </span>
       </div>
-      <span className="shrink-0 whitespace-nowrap font-semibold text-text-primary">
-        {window.value}
-      </span>
+      {window.percent !== null && (
+        <div aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-text-primary/10">
+          <div
+            className="h-full rounded-full bg-text-primary/70"
+            style={{ width: `${window.percent}%` }}
+          />
+        </div>
+      )}
+      {resetTime && (
+        <div className="text-xs leading-4 text-text-secondary">
+          {t('workbench.quota_reset_time', { time: resetTime })}
+        </div>
+      )}
     </div>
   )
 }
@@ -589,7 +579,6 @@ interface SettingsMenuItemProps {
   testId: string
   icon: ReactNode
   label: string
-  description?: string
   shortcut?: string
   trailing?: ReactNode
   active?: boolean
@@ -603,7 +592,6 @@ function SettingsMenuItem({
   testId,
   icon,
   label,
-  description,
   shortcut,
   trailing,
   active = false,
@@ -621,23 +609,14 @@ function SettingsMenuItem({
       disabled={disabled}
       aria-expanded={ariaExpanded}
       aria-controls={ariaControls}
-      className={`flex w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-normal leading-[18px] text-text-primary transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60 ${
-        description ? 'min-h-12 py-2' : 'h-8'
-      } ${active ? 'bg-hover' : ''}`}
+      className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-2 text-left text-sm font-normal leading-[18px] text-text-primary transition-colors hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-60 md:min-h-8 ${active ? 'bg-muted' : ''}`}
     >
       {icon}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{label}</span>
-        {description ? (
-          <span className="block truncate text-xs font-normal leading-4 text-text-muted">
-            {description}
-          </span>
-        ) : null}
-      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
       {shortcut ? (
         <KeyboardShortcut
           value={shortcut}
-          className="h-6 bg-muted px-2 text-sm text-text-secondary"
+          className="h-5 rounded-md bg-muted px-1.5 text-xs text-text-secondary"
         />
       ) : null}
       {trailing}

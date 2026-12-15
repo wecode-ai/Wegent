@@ -26,6 +26,7 @@ export interface PermissionModeSelectorProps {
   onCommandApprovalChange?: (mode: RuntimeCommandApprovalMode) => void
   disabled?: boolean
   iconOnly?: boolean
+  showSummary?: boolean
   showChevron?: boolean
   density?: ControlDensity
   onChange: (mode: RuntimePermissionMode, approval?: RuntimeCommandApprovalMode) => void
@@ -46,6 +47,7 @@ export function PermissionModeSelector({
   onCommandApprovalChange,
   disabled = false,
   iconOnly = false,
+  showSummary = false,
   showChevron = false,
   density = 'compact',
   onChange,
@@ -82,6 +84,7 @@ export function PermissionModeSelector({
     ? `${labels[value]} · ${approvalLabels[commandApproval]}`
     : labels[value]
   const ariaLabel = `${t('workbench.permission_mode', '权限模式')}: ${label}`
+  const ModeIcon = value === 'read-only' ? Eye : value === 'full-access' ? ShieldAlert : FolderPen
   const triggerLabel = iconOnly ? undefined : labels[value]
 
   const modeAvailable = (mode: RuntimePermissionMode) => supportedModes?.includes(mode) ?? true
@@ -104,9 +107,19 @@ export function PermissionModeSelector({
           density={density}
           ariaLabel={ariaLabel}
           testId="permission-mode-menu-button"
-          icon={value === 'read-only' ? Eye : value === 'full-access' ? ShieldAlert : FolderPen}
+          icon={ModeIcon}
+          showTriggerTooltip={showSummary || iconOnly}
           triggerLabel={
-            triggerLabel && showChevron ? (
+            showSummary ? (
+              <>
+                <ModeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span data-permission-summary="" className="hidden truncate">
+                  {labels[value]}
+                  {showCommandApproval &&
+                    ` · ${t(`workbench.command_approval_${commandApproval}_short`)}`}
+                </span>
+              </>
+            ) : triggerLabel && showChevron ? (
               <>
                 <span>{triggerLabel}</span>
                 <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -118,9 +131,11 @@ export function PermissionModeSelector({
           disabled={disabled}
           placement="bottom-end"
           triggerClassName={
-            iconOnly
-              ? 'flex items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-muted hover:text-text-primary'
-              : 'flex max-w-32 items-center gap-1.5 rounded-lg px-2 text-xs text-text-secondary transition-colors hover:bg-muted hover:text-text-primary'
+            showSummary
+              ? 'max-w-44 shrink-0 rounded-full px-1.5 text-xs text-text-secondary hover:text-text-primary'
+              : iconOnly
+                ? 'flex items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-muted hover:text-text-primary'
+                : 'flex max-w-32 items-center gap-1.5 rounded-lg px-2 text-xs text-text-secondary transition-colors hover:bg-muted hover:text-text-primary'
           }
           items={[
             ...(['read-only', 'workspace-write', 'full-access'] as const).map(mode => ({

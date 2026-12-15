@@ -561,6 +561,14 @@ export function createDesktopScenario({
       await control.command('waitFor', APPROVAL, { visible: false })
       await assert.rejects(access(artifact), { code: 'ENOENT' })
 
+      const partial = 'ANTIGRAVITY_INTERRUPTED_' + nonce
+      await sendTask(replyPrompt(partial))
+      await control.command('waitFor', ASSISTANT, {
+        text: partial,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+
       const reply = `ANTIGRAVITY_RESUME_${nonce}`
       await restartDesktopApp()
       await reopenRuntimeConversation(control, {
@@ -568,6 +576,24 @@ export function createDesktopScenario({
         row: testId(`runtime-local-task-open-${taskId}`),
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', ASSISTANT, { text: partial })
+      const address = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.equal(address?.taskId, taskId)
+      const restored = JSON.parse(
+        await control.command('getRuntimeConversationMessages', 'body', {
+          value: JSON.stringify(address),
+        })
+      )
+      const interrupted = restored.findLast(
+        message => message.role === 'assistant' && message.content?.includes(partial)
+      )
+      assert.equal(
+        interrupted?.runtimeStatus,
+        'failed',
+        'The interrupted reply must reopen as failed'
+      )
       await sendTask(replyPrompt(reply))
       await control.command('waitFor', ASSISTANT, {
         text: reply,

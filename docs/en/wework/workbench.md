@@ -43,6 +43,8 @@ Process attribution and collection have the following limits:
 
 ## Use top-level tabs
 
+Click **+** in the tab bar. **Workspace** groups Task, Collaboration and Agent. **Workbenches** lists the tools available to you. A pin marks a fixed tab.
+
 Press `⌘W` on macOS or `Ctrl+W` on Windows to close one layer at a time. A focused dialog gets the first chance to close. When the right workspace is open, the shortcut closes its active tab even if the cursor is in the conversation or bottom terminal. The tab to its right becomes active, or the one to its left if there is no tab to the right. Closing the last tab or using the shortcut in the launcher hides the right workspace.
 
 With the right workspace hidden and the bottom terminal open, the shortcut ends the active terminal session just like clicking **×** on its tab. This can interrupt a running command. Other terminals keep running. Closing the last terminal hides the bottom panel.
@@ -72,6 +74,8 @@ On macOS, after switching to another app, clicking the Wework icon in the Dock r
 In a separate window, right-click a tab and choose **Move to main window** to return it with its current page and unsent draft. Fixed tabs remain fixed and restore in the main window after restarting. Moving the last tab closes the separate window; a window with other tabs stays open. If the main window cannot accept the tab, it remains in the separate window.
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
+
+If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.
 
 Desktop Tasks, Collaboration and Needs your input share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar on the current page; each page provides its own sidebar controls. At desktop widths (1024px and above), the cloud Agent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
 
@@ -247,7 +251,13 @@ A split is saved as a conversation group. Tasks in the same group show the same 
 
 When a split pane has limited height, an idle composer automatically collapses to a single text line and a smaller send button, hiding attachment, quick-phrase, model, and other feature controls. Selecting or focusing the composer animates it back to the complete input surface; selecting outside collapses it again. The composer remains expanded when attachments, code comments, mode settings, or other pending context must stay visible.
 
+<a id="task-project-picker"></a>
+
 ## Start a new task
+
+Open the project menu in the composer to search by project name, path or device. Use the local device label to find projects on this computer. Check the folder and device when names match. Expand a project with multiple device workspaces to see its options.
+
+Click the magnifying glass in the sidebar to search conversations. Use the arrow keys to select a result and press Enter to open it. Esc clears any search text first. Press Esc again to close the dialog, or use the close button.
 
 The new-task page uses compact suggestion buttons to help choose a task direction. Selecting a direction reveals more specific prompts. Selecting a prompt writes it into the composer, where it can still be edited before sending.
 
@@ -289,7 +299,9 @@ On macOS, **Open** uses the system default app for the local file in the preview
 
 <!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
 
-Use **Open location → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
+In a local task, click **Open** in the title bar to open the folder with the displayed app. The arrow lists available apps and marks the current one with a check. Wework remembers your choice for this folder after the app opens successfully.
+
+Use **the arrow beside Open → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
 
 Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
 
@@ -365,7 +377,11 @@ After restoring a conversation, you can answer an existing MCP form or another r
 
 ## Use selected response text
 
-Hover a message for its copy action. The latest ordinary user message shows a pencil when editing is supported. If the latest user message was sent as guidance, wait for the response to finish, hover the guidance, and choose **Revise and continue**. Update the text and choose **Send correction** to update that guidance in place and continue the next turn from the revised content. No duplicate user message is added below it, and the earlier response remains in chronological order. An attachment-only guidance message also opens the edit form so you can add text or send the attachments again.
+Hover over a message or press Tab to focus **Copy**. The copy icon changes to a checkmark after a successful copy.
+
+If the latest ordinary user message supports editing, select the pencil below the message. After editing, select the **Send** up arrow at the lower right or press Esc to cancel.
+
+If the latest user message was sent as guidance, wait for the response to finish, hover over the guidance, and choose **Revise and continue**. Update the text and select the **Send correction** up arrow to update that guidance in place and continue the next turn from the revised content. No duplicate user message is added below it, and the earlier response remains in chronological order. An attachment-only guidance message also opens the edit form so you can add text or send the attachments again.
 
 Select text in an assistant response to add it to the current conversation composer or ask a follow-up question in the sidebar. These actions remain available while the response is streaming; later content updates do not dismiss an action menu that is already open.
 

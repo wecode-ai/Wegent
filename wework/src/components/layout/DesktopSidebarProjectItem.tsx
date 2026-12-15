@@ -487,6 +487,7 @@ export function ProjectItem({
           {showProjectDeviceStatus && (
             <ProjectDeviceInlineStatus
               deviceState={projectDeviceState}
+              workspaceDeviceName={runtimeWorkspaces?.[0]?.deviceName}
               testId={`project-device-status-${project.id}`}
               className="pointer-events-auto absolute right-2 top-1/2 max-w-[124px] -translate-y-1/2 justify-end text-right transition-opacity group-hover/project:opacity-0 group-focus-within/project:opacity-0"
             />

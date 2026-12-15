@@ -257,6 +257,15 @@ export function orderRuntimeConversationTurns(
   turns: RuntimeConversationTurn[],
   sources: RuntimeConversationTurn[][] = [turns],
 ): RuntimeConversationTurn[] {
+  // Native pages already in position order need no timestamp or gap reconstruction.
+  let previous = -Infinity
+  const ordered = turns.every(({ id, position }) => {
+    if (id === null || position === undefined || !Number.isSafeInteger(position) || position <= previous)
+      return false
+    previous = position
+    return true
+  })
+  if (ordered) return turns.slice()
   const pendingOptimisticTurns = turns.filter((turn) => turn.id === null);
   const indexedTurns = turns
     .filter((turn) => turn.id !== null)

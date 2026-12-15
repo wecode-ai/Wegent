@@ -801,6 +801,20 @@ async function verifyTaskSupervisorLifecycle({
   await control.command('waitFor', '[data-testid="task-supervisor-toggle-button"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
+  const menu = await control.command('getText', '[data-testid="add-context-menu"]')
+  assert.match(
+    menu,
+    /让另一个 AI 定时检查并纠正任务|Have another AI periodically review and correct the task/
+  )
+  const plan = await control.command('getText', '[data-testid="set-plan-mode-button"]')
+  assert.ok(plan.includes('/plan'), 'Plan mode must show its slash command')
+  assert.match(plan, /开启计划模式|Enable plan mode/)
+  const goal = await control.command('getText', '[data-testid="set-goal-button"]')
+  assert.ok(goal.includes('/goal'), 'Set a goal must show its slash command')
+  assert.match(
+    goal,
+    /设置 WeWork 将持续努力实现的目标|Set a goal for WeWork to keep working toward/
+  )
   await control.command('click', '[data-testid="task-supervisor-toggle-button"]')
   await control.command('waitFor', '[data-testid="task-supervisor-model"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1247,7 +1261,8 @@ async function verifyGoalRestartRecoveryLifecycle({
           `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
             {
               currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
-              lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
+              lifecycleCurrentTaskRunning:
+                debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
               goal: debugSnapshot.pane?.goal ?? null,
               goalContinuing: debugSnapshot.pane?.goalContinuing ?? null,
               goalDraftActive: debugSnapshot.pane?.goalDraftActive ?? null,
@@ -1321,7 +1336,8 @@ async function verifyGoalRestartRecoveryLifecycle({
           `${error instanceof Error ? error.message : String(error)}; workbench debug: ${JSON.stringify(
             {
               currentRuntimeTask: debugSnapshot.workbench?.currentRuntimeTask ?? null,
-              lifecycleCurrentTaskRunning: debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
+              lifecycleCurrentTaskRunning:
+                debugSnapshot.workbench?.lifecycleCurrentTaskRunning ?? null,
               runningState: debugSnapshot.workbench?.runningState ?? null,
               activeTask: debugSnapshot.workbench?.activeTask ?? null,
               goal: debugSnapshot.pane?.goal ?? null,
@@ -1375,14 +1391,18 @@ async function verifyGoalRestartRecoveryLifecycle({
         'active',
         'Restarting Wework discarded the persisted Goal'
       )
-      await captureVerificationScreenshot(control, 'goal-restart-03-opened-automatically-running.png')
+      await captureVerificationScreenshot(
+        control,
+        'goal-restart-03-opened-automatically-running.png'
+      )
       return {
         ...recovered,
         completionText: recoveringCompletionText,
         release: () => releaseGoalRestartTask(control, recoveringTaskId, blockerTaskId),
       }
     },
-    afterUnread: () => captureVerificationScreenshot(control, 'goal-restart-04-completed-unread.png'),
+    afterUnread: () =>
+      captureVerificationScreenshot(control, 'goal-restart-04-completed-unread.png'),
     async verifySettlement(recovered) {
       await waitForSnapshot(
         control,
@@ -1483,7 +1503,8 @@ async function verifyCloudGoalRestartRecoveryLifecycle({
     newChatSelector,
     verifyTaskOwner,
     scenario: 'cloud_goal_restart',
-    continuationMissing: 'The cloud Goal did not enter automatic continuation before Wework restarted',
+    continuationMissing:
+      'The cloud Goal did not enter automatic continuation before Wework restarted',
     runningMissing: 'The cloud Goal was not visibly running before Wework restarted',
     async beforeRestart() {
       await control.command('fill', composerSelector, { value: draft })

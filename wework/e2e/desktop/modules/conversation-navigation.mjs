@@ -1842,19 +1842,23 @@ async function verifyLastUserMessageEdit({
   })
   await selectE2EModel(control)
 
-  await control.command(
-    'hover',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"] [data-testid="message-hover-region"]`
-  )
-  await control.command('waitFor', '[data-testid="edit-message-button"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('click', '[data-testid="edit-message-button"]')
-  await control.command('waitFor', '[data-testid="edit-user-message-textarea"]', {
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  const openMessageEditor = async () => {
+    await control.command(
+      'hover',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-user"] [data-testid="message-hover-region"]`
+    )
+    await control.command('waitFor', '[data-testid="edit-message-button"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+    await control.command('click', '[data-testid="edit-message-button"]')
+    await control.command('waitFor', '[data-testid="edit-user-message-textarea"]', {
+      timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    })
+  }
+  await openMessageEditor()
+  const editedPrompt = '    ' + MESSAGE_EDIT_UPDATED_PROMPT + '\n        run()  '
   await control.command('fill', '[data-testid="edit-user-message-textarea"]', {
-    value: MESSAGE_EDIT_UPDATED_PROMPT,
+    value: editedPrompt,
   })
   await control.command('clickWhenEnabled', '[data-testid="submit-edit-user-message-button"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
@@ -1909,6 +1913,12 @@ async function verifyLastUserMessageEdit({
   )
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_PROMPT), false)
   assert.equal(restoredText.includes(MESSAGE_EDIT_ORIGINAL_COMPLETION_TEXT), false)
+  await openMessageEditor()
+  assert.equal(
+    await control.command('getValue', '[data-testid="edit-user-message-textarea"]'),
+    editedPrompt
+  )
+  await control.command('click', '[data-testid="cancel-edit-user-message-button"]')
   return taskId
 }
 

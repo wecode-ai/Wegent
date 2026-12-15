@@ -1,0 +1,240 @@
+import { EmptyBTree } from 'sorted-btree'
+import type BTree from 'sorted-btree'
+import type {
+  RuntimeConversationItem as Item,
+  RuntimeConversationTurn as Turn,
+} from './runtime-conversation'
+
+interface Aliases {
+  users: string[]
+  assistants: string[]
+}
+
+const identities = new WeakMap<Turn, Aliases>()
+
+// Interaction IDs are turn-scoped and child agents can resume across turns.
+function hasAssistantAlias(item: Item) {
+  return (
+    item.type === 'assistant_text' ||
+    (item.type === 'block' &&
+      item.block.type !== 'subagent' &&
+      !(item.block.type === 'tool' && item.block.toolName === 'request_user_input'))
+  )
+}
+
+function aliases(turn: Turn): Aliases {
+  const cached = identities.get(turn)
+  if (cached) return cached
+  const users = new Set<string>()
+  const assistants: string[] = []
+  if (turn.clientUserMessageId) users.add(turn.clientUserMessageId)
+  for (const item of turn.items) {
+    if (item.type === 'user_message') {
+      users.add(item.id)
+      users.add(item.message.id)
+    } else if (hasAssistantAlias(item)) {
+      assistants.push(item.id)
+    }
+  }
+  const ids = { users: Array.from(users), assistants }
+  identities.set(turn, ids)
+  return ids
+}
+
+export function runtimeConversationTurnClientUserMessageIds(turn: Turn) {
+  return aliases(turn).users
+}
+
+export function runtimeConversationTurnAssistantItemIds(turn: Turn) {
+  return aliases(turn).assistants
+}
+
+function retainTurnAliases(before: Turn, after: Turn) {
+  const ids = identities.get(before)
+  if (ids) identities.set(after, ids)
+}
+
+// An action may insert, reclassify and trim items in the same turn. Only the
+// final count difference belongs in the persistent index. Keep the ordered
+// alias arrays lazy until a full reconciliation actually needs them.
+export class TurnAliasChanges {
+  private deltas?: Map<string, number>
+  private userChanged = false
+
+  get unchanged() {
+    // A zero net count can still reorder IDs. Only share an untouched list.
+    return !this.userChanged && !this.deltas
+  }
+
+  private change(id: string, amount: number) {
+    const deltas = (this.deltas ??= new Map<string, number>())
+    const delta = (deltas.get(id) ?? 0) + amount
+    if (delta) deltas.set(id, delta)
+    else deltas.delete(id)
+  }
+
+  record(before: Item | undefined, after?: Item) {
+    if (before?.type === 'user_message' || after?.type === 'user_message') this.userChanged = true
+    const removed = before && hasAssistantAlias(before) ? before.id : undefined
+    const added = after && hasAssistantAlias(after) ? after.id : undefined
+    if (removed === added) return
+    if (removed !== undefined) this.change(removed, -1)
+    if (added !== undefined) this.change(added, 1)
+  }
+
+  private compare(before: string[], after: string[]) {
+    if (before === after) return
+    const length = Math.max(before.length, after.length)
+    for (let i = 0; i < length; i++) {
+      if (before[i] === after[i]) continue
+      if (i < before.length) this.change(before[i], -1)
+      if (i < after.length) this.change(after[i], 1)
+    }
+  }
+
+  static between(before: Turn, after: Turn, edits?: TurnAliasChanges) {
+    // User aliases are deduplicated across the client ID and user messages.
+    // Only whole snapshots and user edits need to compare the materialized IDs.
+    if (edits && !edits.userChanged && before.clientUserMessageId === after.clientUserMessageId)
+      return edits.deltas
+    const a = aliases(before)
+    const b = aliases(after)
+    const changes = new TurnAliasChanges()
+    changes.compare(a.users, b.users)
+    changes.compare(a.assistants, b.assistants)
+    return changes.deltas
+  }
+}
+
+// Build the base once during full hydration. Changed counts live in a
+// copy-on-write tree, so branching an older snapshot never copies its base.
+class Counts {
+  private readonly base: Map<string, number>
+  private readonly changes?: BTree<string, number>
+
+  constructor(base = new Map<string, number>(), changes?: BTree<string, number>) {
+    this.base = base
+    this.changes = changes
+  }
+
+  fork() {
+    return new Counts(this.base, this.changes?.clone() ?? EmptyBTree.clone())
+  }
+
+  count(id: string) {
+    return this.changes?.get(id) ?? this.base.get(id) ?? 0
+  }
+
+  private change(id: string, delta: number) {
+    const count = this.count(id) + delta
+    if (!this.changes) this.base.set(id, count)
+    else if ((this.base.get(id) ?? 0) === count) this.changes.delete(id)
+    else this.changes.set(id, count)
+  }
+
+  addTurn(turn: Turn) {
+    const ids = aliases(turn)
+    if (turn.id) this.change(turn.id, 1)
+    for (const id of ids.users) this.change(id, 1)
+    for (const id of ids.assistants) this.change(id, 1)
+  }
+
+  apply(deltas: ReadonlyMap<string, number>) {
+    for (const [id, delta] of deltas) this.change(id, delta)
+  }
+}
+
+// Only the first turn can overlap an older page without a full reconciliation.
+const tails = new WeakMap<Turn[], Counts>()
+
+function positioned(turn: Turn): turn is Turn & { position: number; id: string } {
+  return Boolean(turn.id) && Number.isSafeInteger(turn.position)
+}
+
+function extendTail(turns: Turn[], suffix?: Counts) {
+  if (!positioned(turns[0]) || !positioned(turns[turns.length - 1])) return
+  let previous = turns[0].position
+  const ids = suffix?.fork() ?? new Counts()
+  for (let index = 1; index < turns.length; index++) {
+    const turn = turns[index]
+    if (!positioned(turn) || turn.position <= previous || ids.count(turn.id)) return
+    previous = turn.position
+    ids.addTurn(turn)
+  }
+  return ids
+}
+
+// A refresh can replace just a few turns. Reuse all unchanged identities
+// while checking that the original native order still describes the result.
+function refreshTail(before: Turn[], after: Turn[]) {
+  const ids = tails.get(before)
+  if (!ids || before.length !== after.length) return
+  let next = ids
+  const reordered = before.some((old, index) => {
+    const turn = after[index]
+    if (old === turn) return false
+    if (turn.id !== old.id || turn.position !== old.position) return true
+    const deltas = index ? TurnAliasChanges.between(old, turn) : undefined
+    if (deltas?.size) {
+      if (next === ids) next = ids.fork()
+      next.apply(deltas)
+    }
+    return false
+  })
+  if (!reordered) return next
+}
+
+export function indexRuntimeHistorySnapshot(turns: Turn[], before?: Turn[]) {
+  if (turns.length < 2 || tails.has(turns)) return
+  const ids = (before && refreshTail(before, turns)) ?? extendTail(turns)
+  if (ids) tails.set(turns, ids)
+}
+
+export function independentHistoryTail(local: Turn[], snapshot: Turn[]) {
+  const ids = tails.get(local)
+  if (!ids) return
+  const first = local[0]
+  if (!positioned(first) || ids.count(first.id)) return
+  for (const turn of snapshot) {
+    if (
+      !positioned(turn) ||
+      turn.position > first.position ||
+      (turn.position === first.position && turn.id !== first.id) ||
+      ids.count(turn.id) ||
+      aliases(turn).users.some(id => ids.count(id)) ||
+      aliases(turn).assistants.some(id => ids.count(id))
+    )
+      return
+  }
+  return ids
+}
+
+export function retainHistoryForPrepend(next: Turn[], prefix: Turn[], suffix: Counts) {
+  const ids = prefix.length === 1 ? suffix : extendTail(prefix, suffix)
+  if (ids) tails.set(next, ids)
+}
+
+export function retainHistoryForReplacement(
+  before: Turn[],
+  after: Turn[],
+  index: number,
+  edits?: TurnAliasChanges
+) {
+  const old = before[index]
+  const turn = after[index]
+  // The first turn and unpositioned histories still cache aliases for hydration.
+  const unchanged =
+    old.clientUserMessageId === turn.clientUserMessageId &&
+    (old.items === turn.items || edits?.unchanged)
+  if (unchanged) retainTurnAliases(old, turn)
+  const ids = tails.get(before)
+  if (!ids || turn.position !== old.position || turn.id !== old.id) return
+  const deltas = index && !unchanged ? TurnAliasChanges.between(old, turn, edits) : undefined
+  if (!deltas?.size) {
+    tails.set(after, ids)
+    return
+  }
+  const next = ids.fork()
+  next.apply(deltas)
+  tails.set(after, next)
+}
