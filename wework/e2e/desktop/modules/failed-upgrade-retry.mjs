@@ -216,17 +216,38 @@ export async function seedObsoleteSlotCleanupObstruction(root) {
   await mkdir(removableSnapshot, { recursive: true })
   await writeFile(join(removableSnapshot, 'snapshot.json'), '{}')
 
+  const waitForExit = (child, timeoutMs) => {
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined)
+      return Promise.resolve(true)
+    return new Promise(resolveWait => {
+      const finish = settled => {
+        clearTimeout(timer)
+        child.off('exit', onEnd)
+        child.off('error', onEnd)
+        resolveWait(settled)
+      }
+      const onEnd = () => finish(true)
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      child.once('exit', onEnd)
+      child.once('error', onEnd)
+    })
+  }
+
   let lockHolder = null
   const release = async () => {
     if (lockHolder) {
-      const exited = new Promise(resolveExit => lockHolder.once('exit', resolveExit))
-      if (lockHolder.exitCode === null && !lockHolder.killed) lockHolder.kill()
-      await Promise.race([exited, new Promise(resolveWait => setTimeout(resolveWait, 5_000))])
-      if (lockHolder.exitCode === null) {
-        lockHolder.kill('SIGKILL')
-        await exited
-      }
+      const child = lockHolder
       lockHolder = null
+      const terminated =
+        child.exitCode !== null || child.signalCode !== null || child.pid === undefined
+      if (!terminated) {
+        if (!child.killed) child.kill()
+        const exited = await waitForExit(child, 5_000)
+        if (!exited && child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL')
+          await waitForExit(child, 5_000)
+        }
+      }
     } else {
       await chmod(lockedHostDir, 0o700).catch(() => undefined)
       await chmod(lockedAppDir, 0o700).catch(() => undefined)
