@@ -316,7 +316,9 @@ impl RuntimeWorkRpcHandler {
         let existing = marketplace_entry(&available, marketplace_id);
         let configured = {
             let home = crate::agents::wework_codex_home();
-            let _config_read = crate::agents::read_codex_config_file_gate(&home).await;
+            let _config_read = crate::agents::read_codex_config_file_gate(&home)
+                .await
+                .map_err(plugin_marketplace_reconciliation_error)?;
             configured_marketplace(marketplace_id)
                 .map_err(plugin_marketplace_reconciliation_error)?
         };

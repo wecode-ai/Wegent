@@ -516,11 +516,11 @@ function networkHost(value?: string | null): string | null {
   return label
 }
 
-function indexDevicesByAlias(devices: DeviceInfo[]): Map<string, DeviceInfo> {
-  const byAlias = new Map<string, DeviceInfo>()
-  for (const device of devices) {
-    for (const alias of getWorkbenchDeviceIds(device)) {
-      if (!byAlias.has(alias)) byAlias.set(alias, device)
+function indexDeviceIndicesByAlias(devices: readonly DeviceInfo[]): Map<string, number> {
+  const byAlias = new Map<string, number>()
+  for (let index = 0; index < devices.length; index += 1) {
+    for (const alias of getWorkbenchDeviceIds(devices[index])) {
+      if (!byAlias.has(alias)) byAlias.set(alias, index)
     }
   }
   return byAlias
@@ -528,13 +528,17 @@ function indexDevicesByAlias(devices: DeviceInfo[]): Map<string, DeviceInfo> {
 
 function findDeviceByWorkspaceAliases(
   workspace: RuntimeDeviceWorkspace,
-  devicesByAlias: ReadonlyMap<string, DeviceInfo>
+  devices: readonly DeviceInfo[],
+  deviceIndicesByAlias: ReadonlyMap<string, number>
 ): DeviceInfo | undefined {
+  let bestIndex = Number.POSITIVE_INFINITY
   for (const alias of workspaceAliases(workspace)) {
-    const device = devicesByAlias.get(alias)
-    if (device) return device
+    const index = deviceIndicesByAlias.get(alias)
+    if (index !== undefined && index < bestIndex) {
+      bestIndex = index
+    }
   }
-  return undefined
+  return bestIndex < devices.length ? devices[bestIndex] : undefined
 }
 
 function withCachedDeviceLabels(
@@ -542,9 +546,9 @@ function withCachedDeviceLabels(
   devices?: DeviceInfo[]
 ): RuntimeWorkListResponse {
   if (!devices) return runtimeWork
-  const devicesByAlias = indexDevicesByAlias(devices)
+  const deviceIndicesByAlias = indexDeviceIndicesByAlias(devices)
   const annotateWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => {
-    const device = findDeviceByWorkspaceAliases(workspace, devicesByAlias)
+    const device = findDeviceByWorkspaceAliases(workspace, devices, deviceIndicesByAlias)
     const deviceName =
       networkHost(device?.client_ip) ??
       networkHost(device?.runtime_transfer_host) ??
@@ -594,9 +598,9 @@ export function reconcileCachedRemoteRuntimeWork(
   devices?: DeviceInfo[]
 ): RuntimeWorkListResponse {
   const cachedSnapshot = createRemoteRuntimeWorkCacheSnapshot(cachedRuntimeWork)
-  const devicesByAlias = devices ? indexDevicesByAlias(devices) : null
+  const deviceIndicesByAlias = devices ? indexDeviceIndicesByAlias(devices) : null
   let liveAliases: Set<string> | null = null
-  if (!devicesByAlias) {
+  if (!deviceIndicesByAlias) {
     liveAliases = new Set<string>()
     for (const workspace of runtimeWorkspaces(liveRuntimeWork)) {
       for (const alias of workspaceAliases(workspace)) liveAliases.add(alias)
@@ -604,8 +608,8 @@ export function reconcileCachedRemoteRuntimeWork(
   }
 
   const preservedCache = filterRuntimeWorkspaces(cachedSnapshot, workspace => {
-    if (devicesByAlias) {
-      const device = findDeviceByWorkspaceAliases(workspace, devicesByAlias)
+    if (devices && deviceIndicesByAlias) {
+      const device = findDeviceByWorkspaceAliases(workspace, devices, deviceIndicesByAlias)
       return Boolean(device && !isUsableDevice(device))
     }
     for (const alias of workspaceAliases(workspace)) {

@@ -292,7 +292,9 @@ impl ConnectorRuntime {
         };
         let path = self.codex_home.join("config.toml");
         let already_matches = {
-            let _config_read = crate::agents::read_codex_config_file_gate(&self.codex_home).await;
+            let _config_read = crate::agents::read_codex_config_file_gate(&self.codex_home)
+                .await
+                .map_err(|error| AppIpcError::new("connector_mcp_config_failed", error))?;
             connector_mcp_config_matches(&path, &value)?
         };
         if already_matches {

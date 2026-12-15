@@ -63,6 +63,10 @@ pub(super) struct CodexAppServerStates {
 }
 
 impl CodexAppServerStates {
+    pub(super) fn shutdown_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.shutdown_requested)
+    }
+
     pub(super) fn state(&self, binary: &str, home: Option<PathBuf>) -> SharedState {
         self.states
             .lock()

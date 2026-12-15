@@ -159,7 +159,9 @@ impl RuntimeWorkRpcHandler {
             .map_err(|error| AppIpcError::new("codex_models_unavailable", error))?;
         let provider = {
             let home = crate::agents::wework_codex_home();
-            let _config_read = crate::agents::read_codex_config_file_gate(&home).await;
+            let _config_read = crate::agents::read_codex_config_file_gate(&home)
+                .await
+                .map_err(|error| AppIpcError::new("codex_models_unavailable", error))?;
             current_codex_model_provider_from_config(&config)
         };
         let (available, error, mut models, native_default) = match self
@@ -273,7 +275,9 @@ impl RuntimeWorkRpcHandler {
         // A failed probe also leaves the native config error on its original path.
         let (retired_default, inference_provider) = {
             let home = crate::agents::wework_codex_home();
-            let _config_read = crate::agents::read_codex_config_file_gate(&home).await;
+            let _config_read = crate::agents::read_codex_config_file_gate(&home)
+                .await
+                .map_err(|error| AppIpcError::new("codex_models_unavailable", error))?;
             let retired = fs::read_to_string(home.join("config.toml"))
                 .ok()
                 .and_then(|content| content.parse::<toml_edit::DocumentMut>().ok())

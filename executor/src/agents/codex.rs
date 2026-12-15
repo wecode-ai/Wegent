@@ -168,7 +168,10 @@ mod process_exit;
 mod startup;
 mod state_registry;
 pub(crate) use config_file_gate::read_codex_config_file_gate;
-use config_file_gate::{codex_config_file_gate, request_mutates_codex_config_file};
+use config_file_gate::{
+    codex_config_file_gate, read_codex_config_file_gate_for_client,
+    request_mutates_codex_config_file, CodexConfigFileGate,
+};
 #[cfg(test)]
 use state_registry::SharedCodexState;
 use state_registry::{CodexAppServerStates, SharedState};
@@ -865,7 +868,7 @@ impl CodexAppServerClient {
         // guard to the process lifecycle so it stays held until the server
         // finishes and replies or exits.
         let had_config_write = config_write.is_some();
-        if let Some(guard) = config_write {
+        let mut config_write_guard = if let Some(guard) = config_write {
             if !handle.notifications.track_config_write(request_id, guard) {
                 if let Some(pending) = pending_guard.take() {
                     handle.remove_pending(request_id).await;
@@ -875,7 +878,13 @@ impl CodexAppServerClient {
                     "codex app-server closed before writing config mutation".to_owned(),
                 ));
             }
-        }
+            Some(ConfigWriteOutcomeGuard::new(
+                request_id,
+                handle.notifications.clone(),
+            ))
+        } else {
+            None
+        };
         if !keep_guard_after_write {
             if let Some(guard) = pending_guard.take() {
                 guard.disarm();
@@ -917,6 +926,11 @@ impl CodexAppServerClient {
         )
         .await;
 
+        if result.is_ok() {
+            if let Some(guard) = config_write_guard.take() {
+                guard.disarm();
+            }
+        }
         if let Some(guard) = pending_guard.take() {
             if result.is_err() {
                 handle.remove_pending(request_id).await;
@@ -1280,6 +1294,10 @@ impl CodexAppServerClient {
                 let (process, next_id) =
                     start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
                         .await?;
+                process
+                    .notifications
+                    .config_file_gate
+                    .register_owner(&self.state);
                 state.thread_context_configurations.clear();
                 state.process = Some(process);
                 state.process_environment = process_environment;
@@ -1788,6 +1806,10 @@ impl CodexAppServerClient {
             let initialize_started_at = Instant::now();
             let (process, next_id) =
                 start_persistent_codex_app_server(&self.binary, &state, &launch_config).await?;
+            process
+                .notifications
+                .config_file_gate
+                .register_owner(&self.state);
             initialize_elapsed = Some(initialize_started_at.elapsed());
             state.thread_context_configurations.clear();
             state.process = Some(process);
@@ -1834,6 +1856,10 @@ impl CodexAppServerClient {
             let (process, next_id) =
                 start_persistent_codex_app_server(&self.binary, &state, &process_launch_config)
                     .await?;
+            process
+                .notifications
+                .config_file_gate
+                .register_owner(&self.state);
             state.thread_context_configurations.clear();
             state.process = Some(process);
             state.process_environment = process_environment;
@@ -2064,6 +2090,20 @@ struct PendingServerInteraction {
 
 type RuntimeNotificationSubscribers = Arc<StdMutex<Vec<mpsc::Sender<CodexNotification>>>>;
 
+struct ActiveConfigWrite {
+    _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
+    gate: Arc<CodexConfigFileGate>,
+    timed_out: bool,
+}
+
+impl Drop for ActiveConfigWrite {
+    fn drop(&mut self) {
+        if self.timed_out {
+            self.gate.unmark_stalled_write();
+        }
+    }
+}
+
 #[derive(Clone)]
 struct CodexNotificationHub {
     process_generation: u64,
@@ -2076,8 +2116,8 @@ struct CodexNotificationHub {
     pending_server_interactions: Arc<StdMutex<HashMap<String, PendingServerInteraction>>>,
     thread_activity_changed: Arc<tokio::sync::Notify>,
     executor_shutdown_requested: Arc<AtomicBool>,
-    config_file_gate: Arc<tokio::sync::RwLock<()>>,
-    active_config_writes: Arc<StdMutex<HashMap<u64, tokio::sync::OwnedRwLockWriteGuard<()>>>>,
+    config_file_gate: Arc<CodexConfigFileGate>,
+    active_config_writes: Arc<StdMutex<HashMap<u64, ActiveConfigWrite>>>,
     closed: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -2109,13 +2149,13 @@ impl CodexNotificationHub {
             pending_server_interactions: Arc::default(),
             thread_activity_changed,
             executor_shutdown_requested,
-            config_file_gate: Arc::new(tokio::sync::RwLock::new(())),
+            config_file_gate: CodexConfigFileGate::new(),
             active_config_writes: Arc::new(StdMutex::new(HashMap::new())),
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
-    fn with_config_file_gate(mut self, config_file_gate: Arc<tokio::sync::RwLock<()>>) -> Self {
+    fn with_config_file_gate(mut self, config_file_gate: Arc<CodexConfigFileGate>) -> Self {
         self.config_file_gate = config_file_gate;
         self
     }
@@ -2134,8 +2174,46 @@ impl CodexNotificationHub {
             drop(guard);
             return false;
         }
-        active.insert(request_id, guard);
+        active.insert(
+            request_id,
+            ActiveConfigWrite {
+                _guard: guard,
+                gate: Arc::clone(&self.config_file_gate),
+                timed_out: false,
+            },
+        );
         true
+    }
+
+    fn mark_config_write_timed_out(&self, request_id: u64) {
+        let marked = {
+            let mut active = self
+                .active_config_writes
+                .lock()
+                .expect("Codex active config writes registry should not be poisoned");
+            active.get_mut(&request_id).is_some_and(|entry| {
+                if entry.timed_out {
+                    false
+                } else {
+                    entry.timed_out = true;
+                    // Increment while still holding `active_config_writes` so a concurrent
+                    // `release_config_write` / `ActiveConfigWrite::drop` can never underflow.
+                    self.config_file_gate.increment_stalled_writes();
+                    true
+                }
+            })
+        };
+        if marked {
+            self.config_file_gate.notify_stalled_writes();
+        }
+    }
+
+    fn has_timed_out_config_writes(&self) -> bool {
+        self.active_config_writes
+            .lock()
+            .expect("Codex active config writes registry should not be poisoned")
+            .values()
+            .any(|entry| entry.timed_out)
     }
 
     fn release_config_write(&self, request_id: u64) {
@@ -2336,6 +2414,35 @@ impl Drop for CodexAppServerProcess {
     }
 }
 
+struct ConfigWriteOutcomeGuard {
+    request_id: u64,
+    notifications: CodexNotificationHub,
+    armed: bool,
+}
+
+impl ConfigWriteOutcomeGuard {
+    fn new(request_id: u64, notifications: CodexNotificationHub) -> Self {
+        Self {
+            request_id,
+            notifications,
+            armed: true,
+        }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ConfigWriteOutcomeGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.notifications
+                .mark_config_write_timed_out(self.request_id);
+        }
+    }
+}
+
 struct PendingCodexRequest {
     request_id: u64,
     handle: CodexAppServerHandle,
@@ -2382,7 +2489,7 @@ async fn acquire_codex_config_write_gate(
     handle: &CodexAppServerHandle,
     shutdown_requested: &AtomicBool,
 ) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, String> {
-    let gate = Arc::clone(&handle.notifications.config_file_gate);
+    let gate = handle.notifications.config_file_gate.lock();
     let write_fut = gate.write_owned();
     tokio::pin!(write_fut);
     loop {
@@ -3256,7 +3363,9 @@ async fn drive_codex_turn(
     let config_home =
         super::instance_home::request_home(&prepared.request).unwrap_or_else(wework_codex_home);
     let mut launch_config = {
-        let _config_read = read_codex_config_file_gate(&config_home).await;
+        let _config_read =
+            read_codex_config_file_gate_for_client(&config_home, client, cancellation.as_mut())
+                .await?;
         build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?
     };
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);
