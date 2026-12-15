@@ -69,7 +69,7 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot,
     observation.getSnapshot
   )
-  const projectIssues = usePendingProjectIssues(snapshot.value)
+  const projectIssues = usePendingProjectIssues(snapshot.value, snapshot.questionIssues)
   const refreshInteractions = snapshot.value.refresh
   const refreshProjectIssues = projectIssues.refresh
   const refresh = useCallback(async () => {

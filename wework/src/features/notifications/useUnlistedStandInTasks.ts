@@ -5,6 +5,13 @@ import {
 } from './unlistedStandInTasksSource'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
+import {
+  createIssueChanges,
+  EMPTY_ISSUES,
+  indexRunningIssues,
+  runningIssueKey,
+  runningIssuesFor,
+} from './projectIssueIndex'
 import type {
   RuntimeTaskLifecycleStore,
   RuntimeTaskLifecycleStoreSnapshot,
@@ -38,10 +45,23 @@ function createReminderProjection() {
     tasks: RuntimeTaskLifecycleStoreSnapshot['tasks'],
     visible: ReadonlySet<string>
   ) => {
+    const previous = previousRows
+    const issues = createIssueChanges(
+      previous ? runningIssuesFor(previous).listed : EMPTY_ISSUES,
+      runningIssueKey
+    )
+    let unchanged = true
+    function track(index: number, row: RuntimeTaskReminderItem) {
+      const old = previous?.[index]
+      if (row === old) return
+      unchanged = false
+      issues.replace(old?.task, row.task)
+    }
     let next: RuntimeTaskReminderItem[] | undefined
     for (let index = 0; index < items.length; index++) {
       const item = items[index]
       const row = projectRow(item, tasks.get(item.key))
+      track(index, row)
       if (row === item) continue
       next ??= items.slice()
       next[index] = row
@@ -51,16 +71,17 @@ function createReminderProjection() {
       const lifecycle = tasks.get(item.key)
       if (!lifecycle) continue
       next ??= items.slice()
-      next.push(projectRow(item, lifecycle))
+      const row = projectRow(item, lifecycle)
+      track(next.length, row)
+      next.push(row)
     }
     const rows = next ?? items
-    const previous = previousRows
-    if (
-      previous &&
-      previous.length === rows.length &&
-      rows.every((row, index) => row === previous[index])
-    )
-      return previous
+    if (previous) {
+      if (unchanged && previous.length === rows.length) return previous
+      for (let i = rows.length; i < previous.length; i++)
+        issues.replace(previous[i].task, undefined)
+    }
+    indexRunningIssues(rows, issues.finish())
     previousRows = rows
     return rows
   }

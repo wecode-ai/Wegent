@@ -4467,6 +4467,9 @@ describe('TemporaryChatPanel', () => {
     emit(reasoning, true)
     expect(progress()).toHaveTextContent(/正在思考|Thinking/)
     const answer = { type: 'assistant_chunk', subtaskId, itemId: 'result' } as const
+    emit({ ...answer, content: '\n' }, true)
+    emit({ ...answer, content: '\u3000' }, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
     emit({ ...answer, content: 'Here' }, true)
     expect(progress()).toBeNull()
     const bubble = screen.getByText('Here')

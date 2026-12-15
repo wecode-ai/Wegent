@@ -215,6 +215,7 @@ describe('cross-device human input', () => {
     expect(visible()).toEqual(['one'])
     await update('two', false)
     await waitFor(() => expect(visible()).toEqual(['one', 'two']))
+    expect(Array.from(before!.projectIssues!.items.values(), row => row.item.id)).toEqual(['two'])
   })
 
   it('shows in-app reminders for local and remote questions absent from the sidebar', async () => {

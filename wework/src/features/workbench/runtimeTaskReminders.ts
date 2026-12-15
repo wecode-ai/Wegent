@@ -20,6 +20,12 @@ import {
 } from '@/components/layout/runtimeTaskSidebarHelpers'
 import { useStandInMessageReminders } from './useStandInMessageReminders'
 import { useUnlistedStandInTasks } from '@/features/notifications/useUnlistedStandInTasks'
+import {
+  createIssueProjection,
+  indexRunningIssues,
+  runningIssueKey,
+  runningIssuesFor,
+} from '@/features/notifications/projectIssueIndex'
 import type { StandInExecutorApi } from '@/api/standIn'
 import type { WorkbenchServices } from './workbenchServices'
 import { RuntimeTaskRemindersContext, WorkbenchSidebarRemindersContext } from './workbenchContexts'
@@ -145,29 +151,38 @@ export function useRuntimeTaskReminders({
     lifecycleStore.subscribe,
     lifecycleStore.getPendingInteractions
   )
+  const projectExtraIssues = useMemo(() => createIssueProjection(runningIssueKey), [])
   const items = useMemo(() => {
-    if (!interactions.size) return listedItems
+    const issues = projectExtraIssues()
+    if (!interactions.size) {
+      issues.finish()
+      return listedItems
+    }
     const visible = new Set(listedItems.map(item => item.key))
-    const unlisted = [...interactions.values()].flatMap(snapshot => {
-      if (visible.has(snapshot.key) || !snapshot.interactionStatus || !snapshot.task) return []
-      return [
-        {
-          key: snapshot.key,
-          address: snapshot.address,
-          task: snapshot.task,
-          lifecycle: snapshot,
-          workspace: {
-            deviceId: snapshot.address.deviceId,
-            available: true,
-            workspacePath: snapshot.task.workspacePath,
-            tasks: [snapshot.task],
-          },
-          projectName: '',
+    const unlisted: RuntimeTaskReminderItem[] = []
+    for (const snapshot of interactions.values()) {
+      if (visible.has(snapshot.key) || !snapshot.interactionStatus || !snapshot.task) continue
+      issues.visit(snapshot.task)
+      unlisted.push({
+        key: snapshot.key,
+        address: snapshot.address,
+        task: snapshot.task,
+        lifecycle: snapshot,
+        workspace: {
+          deviceId: snapshot.address.deviceId,
+          available: true,
+          workspacePath: snapshot.task.workspacePath,
+          tasks: [snapshot.task],
         },
-      ]
-    })
-    return unlisted.length ? [...listedItems, ...unlisted] : listedItems
-  }, [listedItems, interactions])
+        projectName: '',
+      })
+    }
+    const extra = issues.finish()
+    if (!unlisted.length) return listedItems
+    const rows = [...listedItems, ...unlisted]
+    indexRunningIssues(rows, runningIssuesFor(listedItems).listed, extra)
+    return rows
+  }, [listedItems, interactions, projectExtraIssues])
   const unreadMessageCounts = useStandInMessageReminders(
     items,
     lifecycleStore,

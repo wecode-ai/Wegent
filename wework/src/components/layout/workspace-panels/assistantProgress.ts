@@ -1,6 +1,9 @@
 import type { RuntimePaneMessageAction } from '@/features/workbench/runtimePaneMessages'
 import type { ProcessingBlock, RuntimeConversationTurn, ToolBlock } from '@/types/workbench'
-import { assistantTextRepresentationContent } from '@wegent/chat-core/runtime-conversation-turns'
+import {
+  assistantTextRepresentationContent,
+  hasVisibleAssistantText,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import {
   isPendingRequestUserInputBlock,
   isRequestUserInputBlock,
@@ -78,9 +81,8 @@ function liveActivity(
       return 'thinking'
     return 'retain'
   }
-  const text = assistantTextRepresentationContent(tail)
-  if (text !== undefined) {
-    return current?.turnId === turn.id && !text.trimStart() ? 'retain' : null
+  if (assistantTextRepresentationContent(tail) !== undefined) {
+    return current?.turnId === turn.id && !hasVisibleAssistantText(tail) ? 'retain' : null
   }
 
   const retained = sameTurn && before?.id === tail.id ? 'retain' : null

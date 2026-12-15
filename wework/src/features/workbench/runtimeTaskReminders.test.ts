@@ -10,6 +10,7 @@ import { defaultAppPreferences } from '@/desktop/appPreferences'
 import { defaultNotificationPreferences } from '@/features/notifications/notificationPreferences'
 import { createUnlistedStandInTasksSource } from '@/features/notifications/unlistedStandInTasksSource'
 import { useUnlistedStandInTasks } from '@/features/notifications/useUnlistedStandInTasks'
+import { issueKey, runningIssuesFor } from '@/features/notifications/projectIssueIndex'
 import { createNotificationCenterSummary } from '@/features/notifications/notificationCenterSummary'
 import { readCachedRemoteRuntimeWork, writeCachedRemoteRuntimeWork } from './remoteRuntimeWorkCache'
 import { serializeTaskKeys } from './runtimeTaskLifecycle/taskKeyStorage'
@@ -351,20 +352,39 @@ describe('runtime task reminders', () => {
   test('discovers hidden pending work without adding it to visible unread badges', () => {
     const item = reminderItem('hidden-pending')
     const older = reminderItem('older-hidden')
-    const work = { projects: [], chats: [], totalTasks: 0 }
+    const work: RuntimeWorkListResponse = { projects: [], chats: [], totalTasks: 0 }
     const store = new RuntimeTaskLifecycleStore('hidden-pending-reminder-test')
+    const origin = {
+      type: 'board_task',
+      projectStore: 'local',
+      cloudProjectId: 'p',
+      loopItemId: 'a',
+    }
+    const key = issueKey('local', 'p', 'a')
+    const task = { ...item.task, running: true, runtimeHandle: { origin } }
     store.syncRuntimeTask(older.address, older.task)
-    store.syncRuntimeTask(item.address, { ...item.task, interactionStatus: 'awaitingUserReply' })
-    const { result } = renderHook(() =>
-      useRuntimeTaskReminders({
-        runtimeWork: work,
-        lifecycleStore: store,
-        lifecycleSnapshot: store.getSnapshot(),
-      })
+    store.syncRuntimeTask(item.address, { ...task, interactionStatus: 'awaitingUserReply' })
+    const { result, rerender } = renderHook(
+      (runtimeWork: RuntimeWorkListResponse) =>
+        useRuntimeTaskReminders({
+          runtimeWork,
+          lifecycleStore: store,
+          lifecycleSnapshot: store.getSnapshot(),
+        }),
+      { initialProps: work }
     )
     expect(result.current.items.map(row => row.address.taskId)).toEqual(['hidden-pending'])
     expect(result.current.unreadCount).toBe(0)
     expect(result.current.unreadTaskKeys.size).toBe(0)
+    const hidden = runningIssuesFor(result.current.items)
+    expect(hidden.extra.get(key)).toBe(1)
+    const listed = { ...work, chats: [{ ...item.workspace, tasks: [task] }], totalTasks: 1 }
+    rerender(listed)
+    const shown = runningIssuesFor(result.current.items)
+    expect(shown.listed.get(key)).toBe(1)
+    expect(shown.extra.has(key)).toBe(false)
+    rerender(work)
+    expect(runningIssuesFor(result.current.items).listed.has(key)).toBe(false)
 
     act(() => store.userInputRequested(older.address, 'async'))
     expect(result.current.items.map(row => row.address.taskId)).toEqual([
@@ -374,6 +394,9 @@ describe('runtime task reminders', () => {
 
     act(() => store.userInputResponded(item.address))
     expect(result.current.items.map(row => row.address.taskId)).toEqual(['older-hidden'])
+    expect(runningIssuesFor(result.current.items).extra.has(key)).toBe(false)
+    expect(hidden.extra.get(key)).toBe(1)
+    expect(shown.listed.get(key)).toBe(1)
   })
 })
 
