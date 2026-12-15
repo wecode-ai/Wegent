@@ -2561,7 +2561,7 @@ describe('ChatInput', () => {
     const menu = within(screen.getByTestId('add-context-menu'))
     expect(menu.getByText('添加照片和文件')).toBeInTheDocument()
     expect(menu.getByText('计划模式')).toBeInTheDocument()
-    expect(menu.getByText('目标')).toBeInTheDocument()
+    expect(menu.getByText('设置目标')).toBeInTheDocument()
     expect(screen.getByTestId('attachment-file-input')).toBeInTheDocument()
 
     await userEvent.click(menu.getByTestId('set-plan-mode-button'))

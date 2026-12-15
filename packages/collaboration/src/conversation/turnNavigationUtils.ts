@@ -471,12 +471,12 @@ function buildMessageTimelinePositions(messages: NavigationMessage[]): Map<strin
     segmentStart = segmentEnd
   }
 
-  return new Map(
-    messages.flatMap((message, index) => {
-      const position = positions[index]
-      return position === null ? [] : [[message.id, position] as const]
-    })
-  )
+  const byId = new Map<string, number>()
+  messages.forEach((message, index) => {
+    const position = positions[index]
+    if (position !== null) byId.set(message.id, position)
+  })
+  return byId
 }
 
 function findTurnForMessagePosition(turns: UserTurn[], messagePosition: number): UserTurn | null {

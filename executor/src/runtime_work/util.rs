@@ -1108,12 +1108,16 @@ pub(crate) fn path_is_within(root: &str, path: &str) -> bool {
 
 fn git_common_workspace_root(path: &str) -> Option<String> {
     let (workspace, _, common_dir) = git_metadata_directories(Path::new(path))?;
-    let root = if common_dir.file_name().and_then(|name| name.to_str()) == Some(".git") {
-        common_dir.parent()?
-    } else {
-        &workspace
-    };
+    let root = git_workspace_root(&workspace, &common_dir);
     Some(root.to_string_lossy().into_owned())
+}
+
+pub(super) fn git_workspace_root<'a>(workspace: &'a Path, common_dir: &'a Path) -> &'a Path {
+    if common_dir.ends_with(".git") {
+        common_dir.parent().unwrap_or(workspace)
+    } else {
+        workspace
+    }
 }
 
 pub(crate) fn git_metadata_directories(path: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {

@@ -37,7 +37,6 @@ interface MeasurementSnapshot {
   key: string
   layout: VirtualMeasurementLayout
   width: number
-  rows: VirtualItem[]
 }
 
 interface RowMeasurement {
@@ -73,18 +72,19 @@ export function createMessageListViewportPort() {
   let pendingResize: symbol | null = null
   let previousScrollHeight: number | undefined
   let measurements: MeasurementSnapshot | null = null
+  const measuredItems = new Map<string, VirtualItem>()
   const recordedRows = new Map<string, RowMeasurement>()
   const uncacheable = new Set<string>()
   const pending = new Map<MarkdownWindowingScope, Map<HTMLElement, boolean>>()
   const attached = () => lease !== null && element !== null
   function persist() {
     if (!measurements) return
-    const { key, layout, width, rows } = measurements
+    const { key, layout, width } = measurements
     // Measurement eligibility can change without a virtual size delta or a
     // parent commit. Revalidate the last snapshot against current provenance.
     cacheConversationVirtualMeasurements(
       key,
-      rows.filter(item => {
+      Array.from(measuredItems.values()).filter(item => {
         const id = String(item.key)
         const recorded = recordedRows.get(id)
         return (
@@ -104,6 +104,7 @@ export function createMessageListViewportPort() {
     restored?.forEach(item => {
       const id = String(item.key)
       const signature = next.measurementLayout.messages.get(id)
+      measuredItems.set(id, item)
       if (signature === undefined || recordedRows.has(id)) return
       recordedRows.set(id, {
         layoutKey: next.layoutKey,
@@ -126,14 +127,14 @@ export function createMessageListViewportPort() {
     })
     if (!input.virtual || !input.virtualizer.options.enabled || input.measurementKey === null)
       return
-    const { measurementLayout, measurementKey, virtualizer } = input
+    const { measurementLayout, measurementKey, rows } = input
+    // Restoring the virtualizer uses keyed sizes, not old row positions.
+    // Keep the committed window instead of walking the entire timeline on scroll.
+    for (const row of rows) measuredItems.set(String(row.key), row)
     measurements = {
       key: measurementKey,
       layout: measurementLayout,
       width: layoutWidth,
-      // Live virtual geometry may still include offscreen sizes from the old
-      // width. Persist only rows whose measurements remain verified.
-      rows: virtualizer.takeSnapshot(),
     }
   }
   function chunkLayout(scope: MarkdownWindowingScope, chunk: HTMLElement, materialized = false) {
@@ -215,6 +216,7 @@ export function createMessageListViewportPort() {
           element = null
           input = null
           pendingResize = null
+          measuredItems.clear()
           recordedRows.clear()
           pending.clear()
         })
@@ -258,6 +260,7 @@ export function createMessageListViewportPort() {
       ) {
         persist()
         measurements = null
+        measuredItems.clear()
       }
       if (ownerChanged) {
         recordedRows.clear()

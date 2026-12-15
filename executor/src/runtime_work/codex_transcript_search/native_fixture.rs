@@ -93,10 +93,13 @@ done
         "needle",
         250,
         &HashSet::from(["reverted-turn".to_owned()]),
-        &HashMap::from([
-            ("hidden-client".to_owned(), "shown".to_owned()),
-            ("body-client".to_owned(), "needle **needle**".to_owned()),
-        ]),
+        &SearchUserPresentations {
+            restored: HashMap::from([
+                ("hidden-client".to_owned(), "shown".to_owned()),
+                ("body-client".to_owned(), "needle **needle**".to_owned()),
+            ]),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -233,7 +236,7 @@ done
         "foo bar & baz",
         250,
         &HashSet::from(["reverted-turn".to_owned()]),
-        &HashMap::new(),
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -252,7 +255,7 @@ done
         "late match",
         250,
         &HashSet::from(["reverted-turn".to_owned()]),
-        &HashMap::new(),
+        &Default::default(),
     )
     .await
     .unwrap();
@@ -271,7 +274,10 @@ done
         "needle",
         1,
         &HashSet::from(["reverted-turn".to_owned()]),
-        &HashMap::from([("hidden-client".to_owned(), "shown".to_owned())]),
+        &SearchUserPresentations {
+            restored: HashMap::from([("hidden-client".to_owned(), "shown".to_owned())]),
+            ..Default::default()
+        },
     )
     .await
     .unwrap();
@@ -314,7 +320,7 @@ done
             "absent query",
             250,
             &HashSet::from(["reverted-turn".to_owned()]),
-            &HashMap::new(),
+            &Default::default(),
         )
         .await
         .unwrap_err();
@@ -413,7 +419,7 @@ done
             query,
             250,
             &HashSet::new(),
-            &HashMap::new(),
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -452,7 +458,7 @@ done
             .flat_map(|turn| {
                 codex_turn_search_sources(
                     turn,
-                    &HashMap::new(),
+                    &Default::default(),
                     Some("thread-async"),
                     &mut projection,
                 )
@@ -723,7 +729,7 @@ done
             query,
             250,
             &HashSet::new(),
-            &HashMap::new(),
+            &Default::default(),
         )
         .await
         .unwrap();
@@ -761,7 +767,7 @@ done
             assert!(page.before_cursor.is_none() && page.after_cursor.is_none());
             let hydrated_sources = codex_turn_search_sources(
                 &page.thread["turns"][0],
-                &HashMap::new(),
+                &Default::default(),
                 Some(thread_id),
                 &mut AsyncReplySearchProjection::default(),
             );
@@ -770,7 +776,7 @@ done
                 codex_turn_search_sources(
                     &json!({"id":"turn-visible", "status":status,
                     "error":{"message":error}, "items":items}),
-                    &HashMap::new(),
+                    &Default::default(),
                     Some(thread_id),
                     &mut AsyncReplySearchProjection::default(),
                 ),
@@ -862,7 +868,7 @@ done
         "needle",
         250,
         &HashSet::new(),
-        &HashMap::new(),
+        &Default::default(),
     )
     .await
     .unwrap();

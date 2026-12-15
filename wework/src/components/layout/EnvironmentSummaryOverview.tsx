@@ -145,7 +145,7 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
                 onClick={() => void handleCopyWorkspacePath(workspacePath)}
                 title={`${workspacePath}${failureLabel}`}
                 aria-label={`${t('workbench.environment_workspace_path')} · ${workspacePath}${failureLabel}`}
-                className="flex min-h-11 min-w-0 flex-1 items-start gap-1 rounded text-left hover:text-text-primary md:min-h-0"
+                className="-mx-1.5 -my-1 flex min-h-11 min-w-0 flex-1 items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-7"
               >
                 <span className="sr-only">{t('workbench.environment_workspace_path')}</span>
                 <span
@@ -154,7 +154,7 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
                       ? 'environment-workspace-path'
                       : `environment-workspace-root-${index}`
                   }
-                  className="min-w-0 flex-1 truncate text-sm font-medium text-text-primary"
+                  className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-text-primary"
                 >
                   {compactWorkspacePath(workspacePath)}
                 </span>
@@ -165,7 +165,7 @@ export const EnvironmentSummaryOverview = memo(function EnvironmentSummaryOvervi
                       : `environment-workspace-root-copy-icon-${index}`
                   }
                   className={cn(
-                    'mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center',
+                    'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center',
                     copied ? 'text-success wework:text-green-500' : 'text-text-muted'
                   )}
                   aria-hidden="true"

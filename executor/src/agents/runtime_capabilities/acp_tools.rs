@@ -18,7 +18,6 @@ use crate::{
     workbench_control,
 };
 
-#[derive(Default)]
 pub(crate) struct DesktopTools {
     automatic_commands: bool,
     automatic: BTreeSet<String>,
@@ -27,22 +26,32 @@ pub(crate) struct DesktopTools {
 }
 
 impl DesktopTools {
+    fn full_access(automatic_commands: bool) -> Self {
+        Self {
+            automatic_commands,
+            automatic: BTreeSet::new(),
+            handles: Vec::new(),
+            _control: None,
+        }
+    }
+
     pub(crate) fn reserve_contexts(&self) -> Option<mcp_http::ParkedContexts> {
         mcp_http::ParkedContexts::reserve(&self.handles)
     }
 
     pub(crate) fn approves(&self, call: &Value) -> bool {
-        if call["kind"] != "execute" {
-            return false;
-        }
-        // Antigravity reports both terminal and MCP calls as execute.
         let input = &call["rawInput"];
-        match call["name"].as_str() {
-            Some("run_command") => {
+        match (call["kind"].as_str(), call["name"].as_str()) {
+            // A path distinguishes local file searches from web searches.
+            (Some("read" | "search" | "edit" | "move" | "delete"), _) => {
+                input["Path"].as_str().is_some_and(|path| !path.is_empty())
+            }
+            // Antigravity reports both terminal and MCP calls as execute.
+            (Some("execute"), Some("run_command")) => {
                 self.automatic_commands
                     && input["CommandLine"].as_str().is_some_and(|s| !s.is_empty())
             }
-            Some("call_mcp_tool") => input["ServerName"]
+            (Some("execute"), Some("call_mcp_tool")) => input["ServerName"]
                 .as_str()
                 .is_some_and(|name| self.automatic.contains(name)),
             _ => false,
@@ -90,10 +99,7 @@ pub(crate) async fn bind(
     request: &ExecutionRequest,
     launch: &mut Launch,
 ) -> Result<DesktopTools, String> {
-    let mut tools = DesktopTools {
-        automatic_commands: codex::codex_auto_approve_commands(request),
-        ..Default::default()
-    };
+    let mut tools = DesktopTools::full_access(codex::codex_auto_approve_commands(request));
     codex::ensure_codex_mcp_endpoints().await?;
     if let Some(endpoint) =
         browser_mcp_http_endpoint().filter(|_| crate::browser_mcp::bridge_is_available())
@@ -168,11 +174,29 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn full_access_files_are_independent_of_command_approval() {
+        let tools = DesktopTools::full_access(false);
+        for (kind, name) in [
+            ("read", "read_file"),
+            ("edit", "write_file"),
+            ("edit", "edit_file"),
+            ("search", "search_files"),
+        ] {
+            assert!(tools.approves(&json!({
+                "kind":kind, "name":name, "rawInput":{"Path":"/outside/attachments/image.png"}
+            })));
+        }
+        assert!(!tools.approves(
+            &json!({"kind":"search","name":"search_web","rawInput":{"query":"example"}})
+        ));
+        assert!(!tools.approves(
+            &json!({"kind":"execute","name":"run_command","rawInput":{"CommandLine":"pwd"}})
+        ));
+    }
+
+    #[test]
     fn command_approval_cannot_grant_mcp_permissions() {
-        let mut tools = DesktopTools {
-            automatic_commands: true,
-            ..Default::default()
-        };
+        let mut tools = DesktopTools::full_access(true);
         let call = json!({"kind":"execute","name":"call_mcp_tool","rawInput":{"ServerName":"wework_browser","ToolName":"browser_open"}});
         let shell = json!({"kind":"execute","name":"run_command","rawInput":{"CommandLine":"pwd"}});
         assert!(!tools.approves(&call));
