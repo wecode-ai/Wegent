@@ -219,7 +219,7 @@ function StandInSourceConnectionsContent({
     LOCAL_CONNECTOR_AUTH_CHANGED_EVENT,
     () => {
       if (authorizationRequired && isRemoteDevice && !authOpen && !syncing && !preparingLocalAuth) {
-        model.refreshAuthorization()
+        model.refreshAuthorization({ allowRuntimePrepare: false })
       }
     },
     { enabled: authorizationRequired && isRemoteDevice }

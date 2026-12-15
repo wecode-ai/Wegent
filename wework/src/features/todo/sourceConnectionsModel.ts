@@ -1,10 +1,6 @@
-import {
-  isPythonRuntimeUnavailableError,
-  localConnectorAuthDisplayState,
-  localConnectorAuthHealth,
-  type LocalConnectorAuthResult,
-  type LocalConnectorAuthTarget,
-  type PluginConnectorAuthState,
+import type {
+  LocalConnectorAuthResult,
+  LocalConnectorAuthTarget,
 } from '@/api/local/localConnectorAuth'
 import {
   STAND_IN_DINGTALK_PROVIDER,
@@ -14,158 +10,28 @@ import {
 import type { StandInExecutorApi, ConnectionProviderDescriptor } from '@/api/standIn'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { ConnectionScopeRule } from './ConnectionScopeFields'
-import { invalidateDeviceCatalog, providerPackageName } from './standInConnectionSettingsModel'
+import {
+  buildManagedAuthDialogTarget,
+  isManagedCloudAuthInProgress,
+  nextManagedAuthAfterSuccess,
+  prepareLocalRemoteDependencies,
+  probeSourceManagedAuth,
+  readCachedManagedAuth,
+  readCachedManagedAuthState,
+  remoteAuthOpenDecision,
+  sameManagedAuthSnapshot,
+  shouldPrepareRuntimeForProbe,
+  writeCachedManagedAuth,
+  type ManagedAuthHealthChecker,
+  type ManagedAuthProbeOptions,
+  type ManagedCloudAuthSnapshot,
+} from './sourceManagedCloudAuth'
 
-export type ManagedCloudAuthSnapshot =
-  | {
-      kind: 'managed'
-      state: PluginConnectorAuthState
-      actionScope: 'managed'
-      accountId?: string | null
-      connectionId?: string | null
-    }
-  | {
-      kind: 'local'
-      state: PluginConnectorAuthState
-      actionScope: 'local'
-    }
-  | {
-      kind: 'needs_local_prepare'
-    }
-  | {
-      kind: 'probe_failed'
-      pythonUnavailable?: boolean
-    }
-
-export function isManagedCloudAuthInProgress(
-  state: PluginConnectorAuthState | null | undefined
-): state is 'refresh_required' | 'refreshing' | 'recovering' | 'waiting_source' {
-  return (
-    state === 'refresh_required' ||
-    state === 'refreshing' ||
-    state === 'recovering' ||
-    state === 'waiting_source'
-  )
-}
-
-function isMissingLocalPluginError(error: unknown): boolean {
-  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
-  return code === 'plugin_not_installed' || code === 'plugin_root_missing'
-}
-
-function sameManagedAuthSnapshot(
-  left: ManagedCloudAuthSnapshot | null,
-  right: ManagedCloudAuthSnapshot | null
-): boolean {
-  if (left === right) return true
-  if (!left || !right || left.kind !== right.kind) return false
-  if (left.kind === 'needs_local_prepare') return true
-  if (left.kind === 'probe_failed' && right.kind === 'probe_failed') {
-    return Boolean(left.pythonUnavailable) === Boolean(right.pythonUnavailable)
-  }
-  if (left.kind === 'local' && right.kind === 'local') {
-    return left.state === right.state
-  }
-  if (left.kind === 'managed' && right.kind === 'managed') {
-    return (
-      left.state === right.state &&
-      left.accountId === right.accountId &&
-      left.connectionId === right.connectionId
-    )
-  }
-  return false
-}
-
-const MAX_MANAGED_AUTH_CACHE_ENTRIES = 64
-const managedAuthCacheByApi = new WeakMap<
-  StandInExecutorApi,
-  Map<string, ManagedCloudAuthSnapshot>
->()
-
-function managedAuthCacheKey(
-  deviceId: string,
-  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>
-): string | null {
-  if (!provider.authTarget) return null
-  return JSON.stringify([
-    deviceId,
-    provider.id,
-    provider.authTarget.pluginKey,
-    provider.authTarget.connectorSlug,
-    provider.authTarget.marketplaceId ?? null,
-  ])
-}
-
-export function readCachedManagedAuthState(
-  api: StandInExecutorApi | undefined,
-  deviceId: string,
-  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>
-): PluginConnectorAuthState | null {
-  const cached = readCachedManagedAuth(api, deviceId, provider)
-  return cached?.kind === 'managed' ? cached.state : null
-}
-
-function readCachedManagedAuth(
-  api: StandInExecutorApi | undefined,
-  deviceId: string,
-  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>
-): ManagedCloudAuthSnapshot | null {
-  if (!api) return null
-  const key = managedAuthCacheKey(deviceId, provider)
-  if (!key) return null
-  return managedAuthCacheByApi.get(api)?.get(key) ?? null
-}
-
-function writeCachedManagedAuth(
-  api: StandInExecutorApi | undefined,
-  deviceId: string,
-  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>,
-  snapshot: ManagedCloudAuthSnapshot | null
-) {
-  if (!api) return
-  const key = managedAuthCacheKey(deviceId, provider)
-  if (!key) return
-  let cache = managedAuthCacheByApi.get(api)
-  if (!snapshot || (snapshot.kind !== 'managed' && snapshot.kind !== 'local')) {
-    cache?.delete(key)
-    return
-  }
-  if (!cache) {
-    cache = new Map()
-    managedAuthCacheByApi.set(api, cache)
-  }
-  cache.delete(key)
-  cache.set(key, snapshot)
-  if (cache.size > MAX_MANAGED_AUTH_CACHE_ENTRIES) {
-    const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
-  }
-}
-
-export function buildManagedAuthDialogTarget(
-  target: NonNullable<ConnectionProviderDescriptor['authTarget']>,
-  isRemote: boolean,
-  managedAuth: ManagedCloudAuthSnapshot | null
-): LocalConnectorAuthTarget {
-  if (!isRemote) return target
-  if (managedAuth?.kind === 'local') {
-    return {
-      ...target,
-      purpose: 'local',
-      actionScope: 'local',
-    }
-  }
-  return {
-    ...target,
-    purpose: 'managed_recovery',
-    actionScope: 'managed',
-    ...(managedAuth?.kind === 'managed' && managedAuth.accountId
-      ? { accountId: managedAuth.accountId }
-      : {}),
-    ...(managedAuth?.kind === 'managed' && managedAuth.connectionId
-      ? { connectionId: managedAuth.connectionId }
-      : {}),
-  }
+export {
+  buildManagedAuthDialogTarget,
+  isManagedCloudAuthInProgress,
+  readCachedManagedAuthState,
+  type ManagedCloudAuthSnapshot,
 }
 export type SourceConnection = Pick<
   StandInSourceConnection,
@@ -193,10 +59,7 @@ export interface SourceConnectionsInput {
   allResourcesLabel: string
   allMessagesLabel: string
   cliUnavailableLabel?: string
-  checkManagedAuth?: (
-    target: LocalConnectorAuthTarget,
-    options?: { bypassCache?: boolean; prepareRuntime?: boolean }
-  ) => Promise<LocalConnectorAuthResult>
+  checkManagedAuth?: ManagedAuthHealthChecker
   remoteSyncIntervalMs?: number
   remoteSyncMaxAttempts?: number
   remoteSyncTimeoutMs?: number
@@ -324,11 +187,10 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     Boolean(input.localDeviceId) && input.deviceId !== input.localDeviceId
   const probeManagedAuth = async (
     bypassCache = false,
-    options: { allowMissingLocalPlugin?: boolean } = {}
+    options: Omit<ManagedAuthProbeOptions, 'bypassCache' | 'hasDependencies'> = {}
   ): Promise<ManagedCloudAuthSnapshot | null> => {
     const authTarget = input.provider.authTarget
     if (!listeners.size || !isRemoteDevice() || !authTarget) return null
-    const allowMissingLocalPlugin = options.allowMissingLocalPlugin ?? true
     const ownerApi = input.api
     const ownerDeviceId = input.deviceId
     const ownerProvider = input.provider
@@ -339,55 +201,16 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       input.api === ownerApi &&
       input.deviceId === ownerDeviceId &&
       input.provider.id === ownerProvider.id
-    const healthCheck = input.checkManagedAuth ?? localConnectorAuthHealth
     if (state.managedAuth === null && !state.checkingManagedAuth) setCheckingManagedAuth(true)
     try {
-      const health = await healthCheck(
-        { ...authTarget, purpose: 'managed_recovery' },
-        { bypassCache, prepareRuntime: false }
-      )
+      const next = await probeSourceManagedAuth(authTarget, input.checkManagedAuth, {
+        ...options,
+        bypassCache,
+        hasDependencies: ownerProvider.dependencies.length > 0,
+      })
       if (!isCurrentProbe()) return null
-      const displayState = localConnectorAuthDisplayState(health)
-      if (displayState === null) {
-        const failed: ManagedCloudAuthSnapshot = { kind: 'probe_failed' }
-        settleManagedAuth(failed, true)
-        return failed
-      }
-      if (health.actionScope === 'local') {
-        const localSnapshot: ManagedCloudAuthSnapshot = {
-          kind: 'local',
-          state: displayState,
-          actionScope: 'local',
-        }
-        settleManagedAuth(localSnapshot, true)
-        return localSnapshot
-      }
-      const next: ManagedCloudAuthSnapshot = {
-        kind: 'managed',
-        state: displayState,
-        actionScope: 'managed',
-        accountId: health.accountId ?? null,
-        connectionId: health.connectionId ?? null,
-      }
       settleManagedAuth(next, true)
       return next
-    } catch (cause) {
-      if (!isCurrentProbe()) return null
-      if (
-        allowMissingLocalPlugin &&
-        ownerProvider.dependencies.length > 0 &&
-        isMissingLocalPluginError(cause)
-      ) {
-        const pendingPrep: ManagedCloudAuthSnapshot = { kind: 'needs_local_prepare' }
-        settleManagedAuth(pendingPrep, true)
-        return pendingPrep
-      }
-      const failed: ManagedCloudAuthSnapshot = {
-        kind: 'probe_failed',
-        pythonUnavailable: isPythonRuntimeUnavailableError(cause),
-      }
-      settleManagedAuth(failed, true)
-      return failed
     } finally {
       if (isCurrentProbe() && state.checkingManagedAuth) setCheckingManagedAuth(false)
     }
@@ -493,137 +316,53 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       }
     })()
   }
-  const fetchLocalProvider = async (
-    api: StandInExecutorApi,
-    localDeviceId: string,
-    providerId: string
-  ) => {
-    const localCatalog = await api.connectionProviders(localDeviceId, {
-      providerId,
-      catalogSource: 'device',
-      checkAccounts: false,
-    })
-    const localProvider = localCatalog.items.find(item => item.id === providerId)
-    if (!localProvider) {
-      throw Object.assign(new Error('connection_unavailable'), { code: 'connection_unavailable' })
-    }
-    return localProvider
-  }
   const openAuth = async () => {
     if (!listeners.size || input.disabled || state.syncing || state.preparingLocalAuth) return
     setError(null)
     const ownerApi = input.api
     const ownerLocalDeviceId = input.localDeviceId
     const ownerProviderId = input.provider.id
-    const isRemote = isRemoteDevice()
-    if (!isRemote) {
+    if (!isRemoteDevice()) {
       setAuthOpen(true)
       return
     }
-    const currentManaged = state.managedAuth
-    if (currentManaged?.kind === 'probe_failed') return
-    if (
-      currentManaged?.kind === 'managed' &&
-      (currentManaged.state === 'disabled' || isManagedCloudAuthInProgress(currentManaged.state))
-    )
-      return
-    if (currentManaged?.kind === 'managed' && currentManaged.state === 'connected') {
+    const preDecision = remoteAuthOpenDecision(state.managedAuth)
+    if (preDecision === 'block') return
+    if (preDecision === 'sync') {
       if (input.onReady) startRemoteSync()
       return
     }
-    if (
-      currentManaged?.kind === 'local' &&
-      (currentManaged.state === 'connected' || currentManaged.state === 'disabled')
-    )
-      return
     const needsLocalPrep =
       input.provider.dependencies.length > 0 && typeof ownerApi.connectionProviders === 'function'
     if (!needsLocalPrep && !input.provider.authTarget) {
       setAuthOpen(true)
       return
     }
+    const prepareRuntime = shouldPrepareRuntimeForProbe(state.managedAuth)
     setPreparingLocalAuth(true)
     try {
       if (needsLocalPrep) {
-        let localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-        if (!listeners.size) return
-        if (
-          localProvider.availability.status === 'plugin_disabled' ||
-          localProvider.availability.status === 'plugin_unavailable'
-        ) {
-          const packageName = providerPackageName(localProvider)
-          if (!packageName || !ownerApi.enableConnectionPlugin) {
-            throw Object.assign(new Error('connection_unavailable'), {
-              code: 'connection_unavailable',
-            })
-          }
-          await ownerApi.enableConnectionPlugin(ownerLocalDeviceId, ownerProviderId, packageName)
-          invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
-          if (!listeners.size) return
-          localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-          if (!listeners.size) return
-        }
-        const missing = localProvider.dependencies
-          .filter(dependency => dependency.status === 'missing')
-          .map(dependency => dependency.alias)
-        if (missing.length) {
-          await ownerApi.installConnectionDependencies(ownerLocalDeviceId, ownerProviderId, missing)
-          invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
-          if (!listeners.size) return
-          localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-          if (!listeners.size) return
-        }
-        const disabledDependencies = localProvider.dependencies
-          .filter(dependency => dependency.status === 'disabled')
-          .map(dependency => dependency.alias)
-        if (disabledDependencies.length) {
-          if (!ownerApi.enableConnectionDependencies) {
-            throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
-          }
-          await ownerApi.enableConnectionDependencies(
-            ownerLocalDeviceId,
-            ownerProviderId,
-            disabledDependencies
-          )
-          invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
-          if (!listeners.size) return
-          localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-          if (!listeners.size) return
-        }
-        const unreadyDependency = localProvider.dependencies.find(
-          dependency => dependency.status !== 'ready'
+        const ready = await prepareLocalRemoteDependencies(
+          ownerApi,
+          ownerLocalDeviceId,
+          ownerProviderId,
+          () => listeners.size > 0
         )
-        if (
-          unreadyDependency ||
-          !['unchecked', 'ready', 'auth_required'].includes(localProvider.availability.status)
-        ) {
-          const code =
-            localProvider.availability.code ??
-            (unreadyDependency?.status === 'disabled'
-              ? 'dependency_conflict'
-              : unreadyDependency?.status === 'missing'
-                ? 'dependency_not_ready'
-                : 'connection_unavailable')
-          throw Object.assign(new Error(code), { code })
-        }
+        if (!ready) return
       }
       if (input.provider.authTarget) {
-        const refreshed = await probeManagedAuth(true, { allowMissingLocalPlugin: false })
+        const refreshed = await probeManagedAuth(true, {
+          allowMissingLocalPlugin: false,
+          allowDeferredRuntimePrepare: false,
+          prepareRuntime,
+        })
         if (!listeners.size) return
-        if (!refreshed || refreshed.kind === 'probe_failed') return
-        if (refreshed.kind === 'managed') {
-          if (refreshed.state === 'connected') {
-            if (input.onReady) startRemoteSync()
-            return
-          }
-          if (refreshed.state !== 'local_only' && refreshed.state !== 'disconnected') return
-        }
-        if (
-          refreshed.kind === 'local' &&
-          (refreshed.state === 'connected' || refreshed.state === 'disabled')
-        ) {
+        const decision = remoteAuthOpenDecision(refreshed, { requireResolved: true })
+        if (decision === 'sync') {
+          if (input.onReady) startRemoteSync()
           return
         }
+        if (decision !== 'open') return
       }
       if (listeners.size) setAuthOpen(true)
     } catch (cause) {
@@ -948,30 +687,7 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       setAuthOpen(false)
       setError(null)
       if (isRemoteDevice()) {
-        const nextState = result ? localConnectorAuthDisplayState(result) : null
-        if (nextState) {
-          if (result?.actionScope === 'local' || state.managedAuth?.kind === 'local') {
-            setManagedAuth({
-              kind: 'local',
-              state: nextState,
-              actionScope: 'local',
-            })
-          } else {
-            const currentManaged = state.managedAuth?.kind === 'managed' ? state.managedAuth : null
-            setManagedAuth({
-              kind: 'managed',
-              state: nextState,
-              actionScope: 'managed',
-              accountId: result?.accountId ?? currentManaged?.accountId ?? null,
-              connectionId: result?.connectionId ?? currentManaged?.connectionId ?? null,
-            })
-          }
-        } else if (
-          state.managedAuth?.kind === 'managed' &&
-          state.managedAuth.state === 'local_only'
-        ) {
-          setManagedAuth(null)
-        }
+        setManagedAuth(nextManagedAuthAfterSuccess(state.managedAuth, result))
         if (input.onReady) {
           startRemoteSync()
         }
@@ -980,12 +696,16 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         input.onReady?.()
       }
     },
-    refreshAuthorization() {
+    refreshAuthorization(options?: { allowRuntimePrepare?: boolean }) {
       if (!listeners.size) return
       invalidateSearch()
       setError(null)
       if (isRemoteDevice() && input.provider.authTarget) {
-        void probeManagedAuth(true)
+        const allowRuntimePrepare = options?.allowRuntimePrepare ?? true
+        void probeManagedAuth(true, {
+          allowDeferredRuntimePrepare: !allowRuntimePrepare,
+          prepareRuntime: allowRuntimePrepare && shouldPrepareRuntimeForProbe(state.managedAuth),
+        })
       }
       if (state.syncing) {
         if (!syncInFlight) clearSyncSleep()
