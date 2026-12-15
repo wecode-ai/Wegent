@@ -619,6 +619,31 @@ fn windows_powershell_reports_clear_error_when_unavailable() {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_system_powershell_runs_local_auth_lifecycle_without_pwsh() {
+    let system_root = env::var_os("SystemRoot")
+        .or_else(|| env::var_os("WINDIR"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    // The final run_plugin_command probe resolves PowerShell from the real PATH.
+    // Isolate that lookup without changing the environment of parallel tests.
+    const CHILD: &str = "WEGENT_TEST_SYSTEM_POWERSHELL_CHILD";
+    if env::var_os(CHILD).is_none() {
+        let module = module_path!().split_once("::").unwrap().1;
+        let test =
+            format!("{module}::windows_system_powershell_runs_local_auth_lifecycle_without_pwsh");
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(CHILD, "1")
+            .env("PATH", system_root.join("System32"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let temp = tempfile::tempdir().unwrap();
     let plugin_root = temp.path().join("plugin");
     let scripts = plugin_root.join("scripts");
@@ -648,6 +673,7 @@ switch ($Action) {
     Write-Output '{"status":"ok"}'
   }
   'probe' {
+    if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Expected Windows PowerShell' }
     Write-Output '{"status":"ok"}'
   }
 }
@@ -665,10 +691,6 @@ $marker = if ($Action -eq 'probe') { '' } else { Join-Path $env:WEGENT_EXECUTOR_
     )
     .unwrap();
 
-    let system_root = env::var_os("SystemRoot")
-        .or_else(|| env::var_os("WINDIR"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let program =
         resolve_program_for_platform(&plugin_root, "scripts/local-auth.sh", true).unwrap();
 
