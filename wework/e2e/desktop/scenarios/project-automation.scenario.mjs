@@ -654,7 +654,19 @@ export function createDesktopScenario({
           '[data-testid="wework-agent-resource-creator-advanced-toggle"]'
         )
         await control.command('click', '[data-testid="wework-agent-capability-mode-manual"]')
+        await control.command('clickWhenEnabled', '[data-testid="wework-agent-mcp-add"]')
+        await control.command('clickWhenEnabled', '[data-testid="wework-agent-mcp-mode-json"]')
         await control.command('fill', '[data-testid="wework-agent-mcp"]', { value: '{}' })
+        await control.command('clickWhenEnabled', '[data-testid="wework-agent-mcp-apply"]')
+        await control.command('waitFor', '[data-testid="wework-agent-mcp-editor"] [role="alert"]', {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+        await control.command('clickWhenEnabled', '[data-testid="wework-agent-mcp-cancel"]')
+        await control.command('waitFor', '[data-testid="wework-agent-mcp-editor"]', {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        })
         await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
           timeoutMs: uiTimeoutMs,
         })

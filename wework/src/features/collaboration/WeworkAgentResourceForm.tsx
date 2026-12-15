@@ -646,18 +646,13 @@ function AgentResourceFormContent({
           ? {
               label: t('workbench.agent_creator_owner', '保存位置'),
               onChange: setSelectedNamespace,
-              options: ownerOptions.map(option => ({
-                label: option.label,
-                value: option.namespace,
-              })),
+              options: ownerOptions,
               testId: 'wework-agent-owner',
               value: selectedNamespace,
             }
           : undefined
       }
-      ownerLabel={
-        ownerOptions?.find(option => option.namespace === selectedNamespace)?.label ?? workspaceName
-      }
+      ownerLabel={workspaceName}
       prompt={prompt}
       promptEditor={
         <>

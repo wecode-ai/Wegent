@@ -389,10 +389,7 @@ export function WebAgentResourceForm({
           ? {
               label: t('agent_form.owner'),
               onChange: setSelectedNamespace,
-              options: ownerOptions.map(option => ({
-                label: option.label,
-                value: option.namespace,
-              })),
+              options: ownerOptions,
               testId: 'web-agent-owner',
               value: selectedNamespace,
             }
@@ -424,9 +421,7 @@ export function WebAgentResourceForm({
       namespace={selectedNamespace}
       onClose={onClose}
       onSave={() => void save()}
-      ownerLabel={
-        ownerOptions?.find(option => option.namespace === selectedNamespace)?.label ?? workspaceName
-      }
+      ownerLabel={workspaceName}
       prompt={{
         label: t('agent_form.prompt'),
         onChange: value => {

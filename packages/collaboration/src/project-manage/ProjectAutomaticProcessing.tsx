@@ -489,9 +489,10 @@ export function ProjectAutomaticProcessing({
         canManage ? (
           <div className="flex items-center gap-2">
             <ControlButton
-              variant="unstyled"
+              variant="primary"
+              size="sm"
               type="button"
-              className="collaboration-primary-button inline-flex shrink-0 items-center gap-1.5"
+              className="shrink-0 gap-1.5"
               data-testid="automatic-processing-create"
               disabled={optionsLoading || Boolean(optionsError)}
               onClick={openCreate}
@@ -553,7 +554,7 @@ export function ProjectAutomaticProcessing({
             ) : null}
 
             {rules.length ? (
-              <div className="divide-y divide-border overflow-hidden rounded-2xl border border-border bg-background">
+              <div className="grid min-w-0 gap-2">
                 {rules.map(rule => {
                   const ruleDraft = draftFromRule(rule)
                   const triggerLabel =
@@ -569,13 +570,14 @@ export function ProjectAutomaticProcessing({
                   const targetName = rule.targetName
                   return (
                     <article
-                      className="flex min-h-14 items-center gap-4 px-4 py-3"
+                      className="flex min-h-16 min-w-0 flex-wrap items-center gap-3 rounded-lg border border-border px-4 py-3"
                       data-testid={`automatic-processing-rule-${rule.id}`}
                       key={rule.id}
                     >
                       <ControlButton
                         variant="unstyled"
-                        className="min-w-0 flex-1 text-left"
+                        className="min-w-0 flex-1 basis-44 text-left"
+                        data-testid={`automatic-processing-rule-name-${rule.id}`}
                         onClick={() => {
                           setDraft(ruleDraft)
                           setEditing(true)

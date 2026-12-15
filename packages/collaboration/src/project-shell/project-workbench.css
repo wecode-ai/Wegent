@@ -173,16 +173,16 @@
     font-size: var(--text-sm);
   }
 
-  .collaboration-project-settings > aside {
+  .collaboration-project-settings > .collaboration-workspace-menu {
     background: rgb(var(--color-text-primary) / 2%);
   }
 
-  .collaboration-project-settings > aside button {
+  .collaboration-project-settings > .collaboration-workspace-menu button {
     border-radius: 10px;
     font-size: var(--text-base);
   }
 
-  .collaboration-project-settings > aside [aria-current='page'] {
+  .collaboration-project-settings > .collaboration-workspace-menu [aria-current='page'] {
     font-weight: 500;
     background: rgb(var(--color-text-primary) / 8%);
   }

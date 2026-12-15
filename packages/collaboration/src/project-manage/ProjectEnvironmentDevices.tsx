@@ -85,7 +85,7 @@ export function ProjectEnvironmentDevices({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-medium">
+            <h2 className="text-base font-medium">
               {translate(
                 isWorkspaceScope
                   ? 'todo.configured_workspace_execution_environments'

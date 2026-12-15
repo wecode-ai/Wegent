@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { agentOwnership } from '../project-agent-config/agentInvitation'
 import { isSelectableAgentResource } from '../project-agent-config/model'
 import type { CollaborationOwnedAgent, CollaborationWorkspace } from '../types'
 import type { ResourceScope } from './resourceCatalogModel'
@@ -17,14 +18,7 @@ export type MarketCopy = typeof en & { categories: Record<string, string> }
 export type MarketFilter = { query: string; device: boolean; model: boolean }
 
 export function marketPermissions(agent: CollaborationOwnedAgent, currentUserId?: number) {
-  const personal =
-    agent.owner_type === 'user' &&
-    (currentUserId == null || agent.owner_id === String(currentUserId))
-  const shared =
-    agent.shared === true ||
-    (agent.location !== 'local' &&
-      !personal &&
-      (agent.owner_type === 'user' || agent.can_edit === false))
+  const { personal, shared } = agentOwnership(agent, currentUserId)
   // A project binding and a personal grant are independent. Only the owner
   // can delete or grant access, including when a maintainer edits the profile.
   const owner = !shared && (personal || agent.can_edit !== false)

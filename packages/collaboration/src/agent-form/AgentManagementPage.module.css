@@ -78,17 +78,29 @@
 .actions {
   gap: 0.4em;
 }
-.page .tabs {
+:is(.page, .settingsMenu) .tabs {
   column-gap: 1.56em;
   overflow-x: auto;
   margin-bottom: 1.08em;
 }
-.page .tabs button {
+:is(.page, .settingsMenu) .tabs button {
   padding: 0.41em 0.04em 0.78em;
   font-size: 0.969em;
   line-height: 1.47;
   letter-spacing: 0;
   white-space: nowrap;
+}
+.settingsMenu {
+  flex: none;
+  min-width: 0;
+  padding: 1.1em 1.25rem 0;
+  font-size: 14.5px;
+  container: studio / inline-size;
+  scrollbar-gutter: stable;
+  overflow-y: hidden;
+}
+.settingsMenu .tabs {
+  margin-bottom: 0;
 }
 .tabs button[aria-selected='true'] {
   font-weight: 580;
@@ -172,7 +184,7 @@
   padding-inline-start: 1.68em;
 }
 @container studio (max-width: 730px) {
-  .page .tabs {
+  :is(.page, .settingsMenu) .tabs {
     column-gap: 1.2em;
   }
 }
@@ -188,10 +200,10 @@
   }
 }
 @container studio (max-width: 536px) {
-  .page .tabs {
+  :is(.page, .settingsMenu) .tabs {
     column-gap: 0.6em;
   }
-  .page .tabs button {
+  :is(.page, .settingsMenu) .tabs button {
     font-size: 0.91em;
   }
 }
@@ -206,4 +218,35 @@
     width: 100%;
     justify-content: flex-end;
   }
+}
+
+.invitation {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 48em);
+  min-height: 0;
+  margin: 0 auto;
+  padding: 1.5em 0;
+  overflow-y: auto;
+}
+@media (max-height: 520px) {
+  .invitation > div {
+    flex-shrink: 0;
+  }
+}
+
+.origin,
+.subpage {
+  height: 100%;
+  min-height: 0;
+}
+.origin > :global(.collaboration-app) {
+  height: 100%;
+}
+.origin:has(> :global(.collaboration-platform-page)) {
+  overflow-y: auto;
+}
+.origin:has(+ .subpage:not(:empty)),
+.subpage:empty {
+  display: none;
 }

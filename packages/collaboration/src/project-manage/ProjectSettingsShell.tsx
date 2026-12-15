@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState, type ComponentType, type ReactNode } from 'react'
+import { TabsList, TabsRoot, TabsTab } from '../controls/Tabs'
+import studio from '../agent-form/AgentManagementPage.module.css'
 import { Button as ControlButton } from '../markdown/Button'
 import { ActiveProjectSettingsPages, type ProjectSettingsPagesProps } from './ProjectSettingsPages'
 import { ProjectRosterContext } from './projectRunSettingsContext'
@@ -55,6 +57,7 @@ function SettingsPages({
 
 export function ProjectSettingsShell({
   ariaLabel,
+  layout = 'tabs',
   onSectionChange,
   selectedSectionId,
   sections,
@@ -63,6 +66,7 @@ export function ProjectSettingsShell({
   scopeKey,
 }: {
   ariaLabel: string
+  layout?: 'tabs' | 'sidebar'
   onSectionChange?(sectionId: string): void
   selectedSectionId?: string
   sections: ProjectSettingsSection[]
@@ -95,32 +99,65 @@ export function ProjectSettingsShell({
 
   return (
     <div
-      className="collaboration-project-settings flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background [--color-text-muted:var(--color-text-secondary)] md:flex-row"
+      className={`collaboration-project-settings flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background [--color-text-muted:var(--color-text-secondary)] ${layout === 'sidebar' ? 'md:flex-row' : ''}`}
       data-testid={testId}
     >
-      <aside className="w-full shrink-0 overflow-x-auto border-b border-border px-3 py-2 md:w-44 md:overflow-y-auto md:border-b-0 md:border-r md:py-5">
-        <h2
-          className="sr-only px-2 pb-2 text-xs font-medium text-text-secondary md:not-sr-only"
-          data-testid={`${testId}-group-settings`}
-        >
-          {ariaLabel}
-        </h2>
-        <nav aria-label={ariaLabel} className="flex gap-1 md:block md:space-y-0.5">
-          {[...navigation].map(([id, entry]) => (
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              aria-current={activeId === id ? 'page' : undefined}
-              className="flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-left text-sm text-text-secondary hover:bg-muted hover:text-text-primary aria-[current=page]:bg-muted aria-[current=page]:font-medium aria-[current=page]:text-text-primary keyboard:focus-visible:ring-inset md:min-h-8 md:w-full md:whitespace-normal md:px-2.5"
-              data-testid={entry.testId}
-              key={id}
-              onClick={() => navigate(id)}
+      {layout === 'tabs' ? (
+        <aside className={studio.settingsMenu}>
+          <h2 className="sr-only" data-testid={testId + '-group-settings'}>
+            {ariaLabel}
+          </h2>
+          <nav aria-label={ariaLabel} className="mx-auto max-w-4xl">
+            <TabsRoot
+              value={activeId}
+              onValueChange={value => {
+                if (typeof value === 'string') navigate(value)
+              }}
             >
-              {entry.label}
-            </ControlButton>
-          ))}
-        </nav>
-      </aside>
+              <TabsList className={studio.tabs} aria-label={ariaLabel}>
+                {[...navigation].map(([id, entry]) => (
+                  <TabsTab
+                    type="button"
+                    key={id}
+                    value={id}
+                    aria-current={activeId === id ? 'page' : undefined}
+                    data-testid={entry.testId}
+                    onClick={() => {
+                      if (activeId === id && selected.id === 'groups') navigate(id)
+                    }}
+                  >
+                    {entry.label}
+                  </TabsTab>
+                ))}
+              </TabsList>
+            </TabsRoot>
+          </nav>
+        </aside>
+      ) : (
+        <aside className="collaboration-workspace-menu w-full shrink-0 overflow-x-auto border-b border-border px-3 py-2 md:w-44 md:overflow-y-auto md:border-b-0 md:border-r md:py-5">
+          <h2
+            className="sr-only px-2 pb-2 text-xs font-medium text-text-secondary md:not-sr-only"
+            data-testid={`${testId}-group-settings`}
+          >
+            {ariaLabel}
+          </h2>
+          <nav aria-label={ariaLabel} className="flex gap-1 md:block md:space-y-0.5">
+            {[...navigation].map(([id, entry]) => (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                aria-current={activeId === id ? 'page' : undefined}
+                className="flex min-h-11 shrink-0 items-center whitespace-nowrap rounded-md px-3 text-left text-sm text-text-secondary hover:bg-muted hover:text-text-primary aria-[current=page]:bg-muted aria-[current=page]:font-medium aria-[current=page]:text-text-primary keyboard:focus-visible:ring-inset md:min-h-8 md:w-full md:whitespace-normal md:px-2.5"
+                data-testid={entry.testId}
+                key={id}
+                onClick={() => navigate(id)}
+              >
+                {entry.label}
+              </ControlButton>
+            ))}
+          </nav>
+        </aside>
+      )}
       <main
         className="h-full min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-gutter:stable]"
         data-testid={`${testId}-content`}

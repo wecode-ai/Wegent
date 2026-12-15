@@ -113,7 +113,7 @@ export function ProjectMembersSection<
               <h2
                 className={
                   inRoster
-                    ? 'text-sm font-medium text-text-primary'
+                    ? 'text-base font-medium text-text-primary'
                     : 'heading-base text-text-primary'
                 }
               >
@@ -244,7 +244,7 @@ export function ProjectMembersSection<
         </header>
 
         {project.membership_mode !== undefined && (
-          <div className="mt-3 flex flex-col gap-3 rounded-lg bg-muted/40 px-4 py-3 md:flex-row md:items-center md:justify-between">
+          <div className="mt-3 flex flex-col gap-3 rounded-lg border border-border px-4 py-3 md:flex-row md:items-center md:justify-between">
             <div className="min-w-0">
               <label
                 htmlFor="cloud-project-membership-mode"

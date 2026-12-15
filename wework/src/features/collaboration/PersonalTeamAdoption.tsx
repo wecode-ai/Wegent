@@ -241,11 +241,18 @@ export function PersonalTeamAdoption({
   }
 
   return (
-    <div className="grid gap-2">
+    <div
+      className={
+        teams === null
+          ? 'mb-4 flex flex-wrap items-center gap-2'
+          : 'mb-5 grid gap-3 rounded-lg border border-border p-4'
+      }
+    >
       {error && <p role="alert">{error}</p>}
       {teams === null ? (
         <Button
           variant="outline"
+          size="sm"
           disabled={busy}
           data-testid="project-personal-team-open"
           onClick={() => void open()}

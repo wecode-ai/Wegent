@@ -4,6 +4,21 @@
 
 export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = {
   en: {
+    'todo.invite_choose_project': 'Choose a project',
+    'todo.invite_search_project': 'Search projects',
+    'todo.invite_loading_projects': 'Loading projects…',
+    'todo.invite_load_failed': 'Unable to load projects',
+    'todo.invite_no_match': 'No matching projects',
+    'todo.invite_no_projects': 'No eligible projects',
+    'todo.invite_previous': 'Previous',
+    'todo.invite_next': 'Next',
+    'todo.invite_project_hint': 'Choose a project to send the invitation',
+    'todo.invite_back_agents': 'Back to agents',
+    'todo.invite_back_members': 'Back to project members',
+    'todo.agent_back_to_routing': 'Back to run settings',
+    'todo.invite_to_project': 'Invite to project',
+    'todo.invite_bind_failed':
+      'The agent was created but could not join this project. Select it to invite it again.',
     'todo.invalid_cron_expression':
       'Invalid Cron expression. Check its fields, value ranges and format, then try again.',
     'todo.enable_rule': 'Enable rule',
@@ -132,6 +147,20 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.no_project_agents': 'No project Agents yet',
   },
   'zh-CN': {
+    'todo.invite_choose_project': '选择一个项目',
+    'todo.invite_search_project': '搜索项目',
+    'todo.invite_loading_projects': '正在加载项目…',
+    'todo.invite_load_failed': '无法加载项目',
+    'todo.invite_no_match': '没有匹配的项目',
+    'todo.invite_no_projects': '暂无可邀请的项目',
+    'todo.invite_previous': '上一页',
+    'todo.invite_next': '下一页',
+    'todo.invite_project_hint': '选择项目后即可邀请',
+    'todo.invite_back_agents': '返回智能体',
+    'todo.invite_back_members': '返回项目成员',
+    'todo.agent_back_to_routing': '返回运行安排',
+    'todo.invite_to_project': '邀请到项目',
+    'todo.invite_bind_failed': '智能体已创建，但未能加入项目。请在列表中选择它重新邀请。',
     'todo.invalid_cron_expression': 'Cron 表达式无效。请检查字段、取值范围和格式后重试。',
     'todo.enable_rule': '启用规则',
     'todo.enable_after_creation': '创建后立即启用',

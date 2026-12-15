@@ -10,6 +10,7 @@ import {
   type ProjectAgentConfigurationRecord,
 } from './model'
 import type { ProjectAgentMode } from './types'
+import { canInviteAgent, canShareWithProject } from './agentInvitation'
 
 export interface ProjectAgentConfigurationScope {
   api: SharedWorkspaceApi
@@ -20,6 +21,7 @@ export interface ProjectAgentConfigurationScope {
   role: CollaborationProject['workspace_access_role']
   canManage: boolean
   allowInvitations?: boolean
+  currentUserId?: number
   scope: 'project' | 'workspace'
 }
 export interface ProjectAgentConfigurationInput {
@@ -47,6 +49,7 @@ interface Snapshot {
   busy: boolean
   archivingId: string | null
   error: string | null
+  sourceRole: CollaborationProject['workspace_access_role']
   canBrowseSources: boolean
   legacySourceAccessPending: boolean
 }
@@ -84,6 +87,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     busy: false,
     archivingId: null,
     error: null,
+    sourceRole: role,
     canBrowseSources:
       canInvite && (scope === 'workspace' || projectStore === 'local' || Boolean(role)),
     legacySourceAccessPending: requiresLegacyAccess,
@@ -103,8 +107,12 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
   >()
   const consumedComposerRequests = new Set<number>()
   const owned = (owner = generation) => owner === generation && observers.size > 0
+  const canCreate = () =>
+    scope === 'workspace' ||
+    projectStore === 'local' ||
+    (Boolean(workspaceId) && canShareWithProject(state.sourceRole))
   const defaultMode = (): ProjectAgentMode =>
-    input?.supportsExisting === false ? 'create' : 'existing'
+    input?.supportsExisting === false && canCreate() ? 'create' : 'existing'
   function publish(change: Partial<Snapshot>) {
     if (Object.entries(change).every(([key, value]) => state[key as keyof Snapshot] === value))
       return
@@ -192,8 +200,10 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     try {
       const workspaces = await api.workspaces.list()
       if (!current()) return
+      const source = workspaces.find(workspace => workspace.id === workspaceId)
       publish({
-        canBrowseSources: workspaces.some(workspace => workspace.id === workspaceId),
+        sourceRole: source?.access_role,
+        canBrowseSources: Boolean(source),
         legacySourceAccessPending: false,
       })
     } catch (cause) {
@@ -237,23 +247,28 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
           projectStore === 'local'
             ? new Set(state.agents.map(agent => agent.teamRef ?? agent.id))
             : null
-        // A personal use grant does not let the recipient invite the agent
-        // elsewhere. The workspace catalog supplies its own authorized entries.
-        const resources = personal.agents.filter(
-          agent => !agent.shared || (workspaceId && agent.workspaceIds?.includes(workspaceId))
-        )
-        for (const agent of [...resources, ...workspace]) {
-          const locationMatches =
-            projectStore === 'local' ? agent.location === 'local' : agent.location !== 'local'
-          const teamRef = agent.project_binding_input?.team_ref
-          if (typeof teamRef === 'string' && localBindings?.has(teamRef)) continue
-          if (
-            locationMatches &&
-            isSelectableAgentResource(agent) &&
-            (agent.team_id || agent.project_binding_input)
-          )
-            selectable.set(String(agent.team_id ?? agent.id), agent)
+        const destination = {
+          project_store: projectStore,
+          workspace_id: workspaceId,
+          workspace_access_role: state.sourceRole,
         }
+        function include(agent: CollaborationOwnedAgent, sharedHere: boolean) {
+          if (scope === 'project') {
+            if (!canInviteAgent(agent, destination, sharedHere, identity.currentUserId)) return
+          } else if (
+            (projectStore === 'local') !== (agent.location === 'local') ||
+            !isSelectableAgentResource(agent) ||
+            (!agent.team_id && !agent.project_binding_input) ||
+            (agent.shared && !sharedHere)
+          )
+            return
+          const teamRef = agent.project_binding_input?.team_ref
+          if (typeof teamRef === 'string' && localBindings?.has(teamRef)) return
+          selectable.set(String(agent.team_id ?? agent.id), agent)
+        }
+        for (const agent of personal.agents)
+          include(agent, Boolean(workspaceId && agent.workspaceIds?.includes(workspaceId)))
+        for (const agent of workspace) include(agent, true)
         publish({ workspaceAgents: [...selectable.values()] })
       })
       .catch(cause => {
@@ -271,7 +286,8 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       })
   }
   function openComposer() {
-    if (!owned() || !state.canBrowseSources) return
+    if (!owned() || !state.canBrowseSources || (input?.supportsExisting === false && !canCreate()))
+      return
     cancelCandidates()
     publish({
       mode: defaultMode(),
@@ -371,14 +387,15 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       }
     },
     retryList,
+    canCreate,
     openComposer,
     closeComposer: (expectedVersion?: number) => closeComposer(false, expectedVersion),
     cancelCreation: (expectedVersion?: number) => closeComposer(true, expectedVersion),
     selectTeam(selectedTeamId: string) {
-      if (owned() && state.canBrowseSources) publish({ selectedTeamId })
+      if (owned() && state.canBrowseSources) publish({ selectedTeamId, error: null })
     },
     createAgent() {
-      if (owned() && state.canBrowseSources) {
+      if (owned() && state.canBrowseSources && canCreate()) {
         cancelCandidates()
         publish({ mode: 'create' })
       }
@@ -401,6 +418,9 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     },
     async addExistingAgent(expectedVersion = state.composerVersion) {
       if (
+        !state.composerOpen ||
+        state.mode !== 'existing' ||
+        state.busy ||
         expectedVersion !== state.composerVersion ||
         state.candidateLoading ||
         state.candidateError
@@ -422,19 +442,35 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         closeComposer(false, expectedVersion)
       }
     },
-    async createAndAddAgent(
+    async bindCreatedAgent(
       agent: { name: string; teamId: number },
       expectedVersion = state.composerVersion
     ) {
-      const owner = generation
-      if (
-        (await addAgent(
-          createSharedAgentBindingInput({ name: agent.name, team_id: agent.teamId }),
-          true
-        )) &&
-        owned(owner)
-      )
-        closeComposer(true, expectedVersion)
+      const current = () =>
+        owned() && state.composerOpen && expectedVersion === state.composerVersion
+      if (!current() || state.busy || state.mode !== 'create') return false
+      try {
+        return (
+          (await addAgent(
+            createSharedAgentBindingInput({ name: agent.name, team_id: agent.teamId }),
+            true
+          )) && current()
+        )
+      } catch (cause) {
+        if (!current()) return false
+        if (!input?.supportsExisting) throw cause
+        // Resource creation succeeded. Retry the invitation, never the create request.
+        publish({
+          mode: 'existing',
+          selectedTeamId: String(agent.teamId),
+          error: translate(
+            'todo.invite_bind_failed',
+            '智能体已创建，但未能加入项目。请在列表中选择它重新邀请。'
+          ),
+        })
+        loadCandidates()
+        return false
+      }
     },
     async finishProjectAgentCreation(expectedVersion = state.composerVersion, close = true) {
       if (!owned() || !canManage || !state.canBrowseSources) return

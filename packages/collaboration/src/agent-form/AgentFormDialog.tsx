@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Bot, ChevronRight, LoaderCircle, X } from 'lucide-react'
-import { useContext, useRef, useState, type ReactNode } from 'react'
+import { memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DialogForm } from '../controls/DialogForm'
 import { DialogSurface } from '../controls/DialogSurface'
 import { SelectField } from '../controls/SelectField'
 import { Button as ControlButton } from '../markdown/Button'
 
+import type { ProjectAgentOwnerOption } from '../project-agent-config/types'
 import { TextInput, TextareaInput } from './AgentFormInputs'
 import { AgentManagementPage, AgentStudioContext } from './AgentManagementPage'
 import type { AgentMcpDraft } from './types'
@@ -124,7 +125,7 @@ export function AgentFormDialog({
   onClose(): void
   onAdvancedOpen?(): void
   onSave(): void
-  owner?: AgentFormSelectField
+  owner?: AgentFormField & { options: readonly ProjectAgentOwnerOption[] }
   ownerLabel: string
   prompt: AgentFormField
   promptEditor?: ReactNode
@@ -304,7 +305,7 @@ export function AgentFormDialog({
         savingLabel={savingLabel}
         identity={identityField ? <TextInput busy={busy} field={identityField} /> : null}
         category={category ? <SelectInput busy={busy} field={category} /> : null}
-        owner={owner ? <SelectInput busy={busy} field={owner} /> : null}
+        owner={owner ? <OwnerSelect busy={busy} {...owner} /> : null}
         about={introduction ? <TextareaInput busy={busy} field={introduction} /> : null}
         instructions={
           <>
@@ -394,7 +395,7 @@ export function AgentFormDialog({
               <div className={labels.profile && owner ? 'grid gap-3 md:grid-cols-2' : 'space-y-2'}>
                 {identityField ? <TextInput busy={busy} field={identityField} /> : null}
                 {owner ? (
-                  <SelectInput busy={busy} field={owner} />
+                  <OwnerSelect busy={busy} {...owner} />
                 ) : (
                   <dl className="flex min-w-0 flex-wrap gap-x-2 text-sm text-text-secondary">
                     <dt>{labels.owner}</dt>
@@ -529,3 +530,15 @@ function SelectInput({ busy, field }: { busy: boolean; field: AgentFormSelectFie
     </label>
   )
 }
+
+const OwnerSelect = memo(function OwnerSelect({
+  options,
+  busy,
+  ...field
+}: AgentFormField & { options: readonly ProjectAgentOwnerOption[]; busy: boolean }) {
+  const choices = useMemo(
+    () => options.map(({ label, namespace }) => ({ label, value: namespace })),
+    [options]
+  )
+  return <SelectInput busy={busy} field={{ ...field, options: choices }} />
+})

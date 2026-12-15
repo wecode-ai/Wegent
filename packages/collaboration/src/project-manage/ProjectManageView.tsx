@@ -269,8 +269,7 @@ export function ProjectManageView<
   const tagLoadFailed = host.translate('todo.load_tag_catalog_failed', '加载标签目录失败')
   const tagLoadState = {
     loading: tagSnapshot.status === 'idle' || tagSnapshot.status === 'loading',
-    error:
-      tagSnapshot.status === 'error' ? tagLoadFailed : null,
+    error: tagSnapshot.status === 'error' ? tagLoadFailed : null,
   }
 
   const allTags = useMemo(
@@ -621,7 +620,7 @@ export function ProjectManageView<
             <h2 className="text-base font-medium">
               {host.translate('todo.project_information', '项目信息')}
             </h2>
-            <dl className="mt-4 grid gap-4 rounded-xl bg-muted px-4 py-4 sm:grid-cols-2">
+            <dl className="mt-4 grid gap-4 break-words sm:grid-cols-2">
               <div>
                 <dt className="text-xs text-text-muted">
                   {host.translate('todo.project_name', '项目名称')}
@@ -662,7 +661,7 @@ export function ProjectManageView<
               role="group"
               aria-label={host.translate('todo.project_access', '项目访问范围')}
               className={classNames(
-                'mt-4 grid gap-1 rounded-lg bg-muted p-1',
+                'mt-4 grid gap-0.5 rounded-lg border border-border bg-muted p-0.5',
                 'max-w-md grid-cols-2'
               )}
             >
@@ -766,10 +765,10 @@ export function ProjectManageView<
             }}
           >
             <CollapsibleTrigger
-              className="cursor-pointer text-heading-md font-semibold"
+              className="cursor-pointer text-base font-medium"
               data-testid="cloud-project-manage-tags-toggle"
             >
-              <h2 className="inline text-heading-md font-semibold">
+              <h2 className="inline text-base font-medium">
                 {host.translate('todo.project_tags', '标签')}
               </h2>
             </CollapsibleTrigger>
@@ -834,13 +833,13 @@ export function ProjectManageView<
 
         {(section === 'all' || section === 'overview') && externalProvider && (
           <section className="border-t border-border py-6">
-            <h2 className="text-heading-md font-semibold">
+            <h2 className="text-base font-medium">
               {host.translate('todo.task_source', '任务来源')}
             </h2>
             <p className="mt-1 text-sm text-text-muted">
               {host.translate('todo.task_source_description', '连接并同步外部 Issue 仓库。')}
             </p>
-            <div className="mt-4 grid gap-2 rounded-xl bg-muted p-3 sm:grid-cols-[1fr_1fr_auto]">
+            <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_1fr_auto]">
               <label className="flex h-9 items-center gap-2 rounded-lg border border-border bg-background px-3">
                 <GitBranch className="h-4 w-4 text-text-muted" />
                 <ControlInput

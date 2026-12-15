@@ -39,7 +39,11 @@ interface AccessProps {
   savingAgent?: boolean
   onSavingChange?(saving: boolean): void
   onDirtyChange?(dirty: boolean): void
-  onDraftChange?(getChanges: () => AgentGrantChange[], dirty: boolean): void
+  onDraftChange?(
+    getChanges: () => AgentGrantChange[],
+    dirty: boolean,
+    maintainers: AccessDraft['Maintainer']['entries']
+  ): void
 }
 
 function AccessSection({ title, children }: { title: string; children: ReactNode }) {
@@ -252,7 +256,7 @@ function AccessEditor({
     setStatus('idle')
     const nextDirty = hasAccessChanges(baseline, next)
     if (teamId === undefined) {
-      onDraftChange?.(() => accessChanges(saved, next), nextDirty)
+      onDraftChange?.(() => accessChanges(saved, next), nextDirty, next.Maintainer.entries)
     } else if (nextDirty !== dirty) {
       onDirtyChange?.(nextDirty)
     }

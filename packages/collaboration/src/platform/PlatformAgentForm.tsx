@@ -18,6 +18,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { MaintainedAgentForm } from './MaintainedAgentForm'
 import { agentAccessMessages } from './agentAccessMessages'
 import { marketPermissions } from './agentMarketModel'
+import type { CreationProject } from './ProjectAgentPages'
 import type { PlatformMessages } from './platformMessages'
 import type { CollaborationPlatformHostAdapter } from './types'
 
@@ -67,28 +68,33 @@ interface Props {
   onSaved(): Promise<void>
   onRefresh(): Promise<void>
   onEdit(agent: CollaborationOwnedAgent): void
-  onInvite(agent: CollaborationOwnedAgent): void
+  project?: CreationProject
+  onInvite?(agent: CollaborationOwnedAgent): void
   isCurrent(): boolean
 }
 
 const messages = {
   'zh-CN': {
+    me: '我',
     groups: '已关联分组',
     invite: '邀请到项目',
     version: '当前版本',
     saveFirst: '保存智能体后即可邀请到项目。',
     noGroups: '暂未关联分组',
     partial: '智能体已创建，共享权限未保存。',
+    pendingProject: '智能体已创建，共享权限未保存。重试成功后将自动加入项目。',
     discard: '放弃更改',
     leave: '权限变更尚未保存，确定放弃吗？',
   },
   en: {
+    me: 'Me',
     groups: 'Linked workspaces',
     invite: 'Invite to project',
     version: 'Current version',
     saveFirst: 'Save your agent to invite it to a project.',
     noGroups: 'No linked workspaces',
     partial: 'The agent was created but the access changes could not be saved.',
+    pendingProject: 'Agent created. Retry saving access to finish inviting it to the project.',
     discard: 'Discard',
     leave: 'Discard unsaved access changes?',
   },
@@ -129,7 +135,7 @@ function AgentProjects({ form: { agent }, locale, host, workspaces, onInvite }: 
     <section className="space-y-4 py-4" data-testid="agent-studio-projects">
       <div className="flex items-center justify-between gap-2">
         <h3 className="font-medium">{copy.groups}</h3>
-        {marketPermissions(agent, host.currentUser?.id).invite && (
+        {onInvite && marketPermissions(agent, host.currentUser?.id).invite && (
           <Button
             type="button"
             size="sm"
@@ -164,6 +170,7 @@ function AgentProjects({ form: { agent }, locale, host, workspaces, onInvite }: 
 export function PlatformAgentForm(props: Props) {
   const { form, host, api, workspaces, locale, onSaved, onClose, onRefresh, onEdit, isCurrent } =
     props
+  const { project } = props
   const { agent } = form
   const [tab, select] = useState<StudioTab>('basics')
   const [dirtyAccess, setDirtyAccess] = useState(false)
@@ -171,14 +178,17 @@ export function PlatformAgentForm(props: Props) {
   const [adding, setAdding] = useState(false)
   const [savingAccess, setSavingAccess] = useState(false)
   const [pending, setPending] = useState<AgentGrantChange[]>([])
+  const [additionalMaintainers, setAdditionalMaintainers] = useState('')
   const staged = useRef<(() => AgentGrantChange[]) | null>(null)
   const configuration = host.projectAgentConfiguration
   const user = host.currentUser
   const access = api.resources?.agentAccess
   const teamId = agent?.team_id
-  const local = agent?.location === 'local'
+  const local = project?.local ?? agent?.location === 'local'
   const permissions = agent && marketPermissions(agent, user?.id)
   const creating = form.mode === 'create'
+  // A storage destination such as "Personal resource" is not an access principal.
+  const ownerName = creating || local ? user?.name.trim() || messages[locale].me : form.ownerLabel
   const shared = permissions?.shared
   if (!configuration || (permissions && !permissions.manage)) return null
   const close = () => {
@@ -190,6 +200,7 @@ export function PlatformAgentForm(props: Props) {
   async function created({ name, teamId }: { name: string; teamId: number }) {
     if (!isCurrent()) return
     const changes = staged.current?.() ?? []
+    let accessFailed = false
     let nextTab = tab
     if (access && teamId && changes.length) {
       try {
@@ -201,9 +212,13 @@ export function PlatformAgentForm(props: Props) {
         if (!isCurrent()) return
         setPending(changes)
         setDirtyAccess(true)
+        accessFailed = true
         nextTab = 'access'
       }
     }
+    if (!isCurrent()) return
+    // Complete access before binding. A failed binding replaces this page with the picker.
+    if (project && !accessFailed && !(await project.bind({ name, teamId }))) return
     if (!isCurrent()) return
     if (nextTab === 'basics') return onSaved()
     setAdding(nextTab === 'team')
@@ -214,12 +229,12 @@ export function PlatformAgentForm(props: Props) {
       team_id: teamId,
       owner_type: 'user',
       owner_id: String(user?.id ?? ''),
-      owner_name: form.ownerLabel,
+      owner_name: ownerName,
       location: 'cloud',
       execution_environment_ids: [],
       status: 'unchecked',
     })
-    await onRefresh()
+    if (!project) await onRefresh()
   }
   async function retryAccess() {
     if (!access || !teamId || savingAccess) return
@@ -232,8 +247,18 @@ export function PlatformAgentForm(props: Props) {
       setDirtyAccess(false)
     } catch {
       host.notify?.(agentAccessMessages[locale].failedAccess, 'error')
+      return
     } finally {
       setSavingAccess(false)
+    }
+    if (
+      project &&
+      agent &&
+      isCurrent() &&
+      (await project.bind({ name: agent.name, teamId })) &&
+      isCurrent()
+    ) {
+      await onSaved()
     }
   }
   const studio: AgentStudio = {
@@ -241,68 +266,76 @@ export function PlatformAgentForm(props: Props) {
     tab,
     select,
     creating,
+    projectName: project?.name,
     dirtyAccess,
     savingAccess,
-    maintainer: form.ownerLabel,
+    maintainer: creating ? ownerName + additionalMaintainers : ownerName,
     delegate:
       permissions?.delegate && teamId && host.delegateAgent
         ? () => host.delegateAgent?.(teamId)
         : undefined,
-    team: shared
-      ? undefined
-      : (name, save) => (
-          <AgentTeamPanel
-            api={api}
-            host={host}
-            agent={agent}
-            locale={locale}
-            draftName={name}
-            startAdding={adding}
-            onCreateAgent={save}
-            onEditBasics={() => select('basics')}
-            workspaces={workspaces}
-            onSaved={onRefresh}
-          />
-        ),
-    projects: shared ? undefined : <AgentProjects {...props} />,
-    access: local
-      ? () => <LocalAgentAccess {...props} />
-      : !shared &&
-          access &&
-          user &&
-          (!agent || (agent.owner_type === 'user' && agent.owner_id === String(user.id)))
-        ? busy =>
-            pending.length ? (
-              <div className="flex items-center gap-3 py-4" role="alert">
-                {messages[locale].partial}
-                <Button
-                  type="button"
-                  size="sm"
-                  data-testid="agent-studio-retry-access"
-                  disabled={savingAccess}
-                  onClick={() => void retryAccess()}
-                >
-                  {agentAccessMessages[locale].retry}
-                </Button>
-              </div>
-            ) : (
-              <AgentAccessPanel
-                teamId={teamId}
-                ownerId={user.id}
-                ownerLabel={user.name}
-                access={access}
-                members={api.members}
-                locale={locale}
-                savingAgent={busy}
-                onSavingChange={setSavingAccess}
-                onDirtyChange={setDirtyAccess}
-                onDraftChange={(getChanges, dirty) => {
-                  staged.current = dirty ? getChanges : null
-                  setDirtyAccess(dirty)
-                }}
-              />
-            )
-        : undefined,
+    team:
+      shared || (local && creating)
+        ? undefined
+        : (name, save) => (
+            <AgentTeamPanel
+              api={api}
+              host={host}
+              agent={agent}
+              locale={locale}
+              draftName={name}
+              startAdding={adding}
+              onCreateAgent={save}
+              onEditBasics={() => select('basics')}
+              workspaces={workspaces}
+              onSaved={onRefresh}
+            />
+          ),
+    projects: shared || project ? undefined : <AgentProjects {...props} />,
+    access:
+      local && !creating
+        ? () => <LocalAgentAccess {...props} />
+        : !shared &&
+            !local &&
+            access &&
+            user &&
+            (!agent || (agent.owner_type === 'user' && agent.owner_id === String(user.id)))
+          ? busy =>
+              pending.length ? (
+                <div className="flex items-center gap-3 py-4" role="alert">
+                  {project ? messages[locale].pendingProject : messages[locale].partial}
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="agent-studio-retry-access"
+                    disabled={savingAccess}
+                    onClick={() => void retryAccess()}
+                  >
+                    {agentAccessMessages[locale].retry}
+                  </Button>
+                </div>
+              ) : (
+                <AgentAccessPanel
+                  teamId={teamId}
+                  ownerId={user.id}
+                  ownerLabel={ownerName}
+                  access={access}
+                  members={api.members}
+                  locale={locale}
+                  savingAgent={busy}
+                  onSavingChange={setSavingAccess}
+                  onDirtyChange={setDirtyAccess}
+                  onDraftChange={(getChanges, dirty, maintainers) => {
+                    staged.current = dirty ? getChanges : null
+                    setDirtyAccess(dirty)
+                    const [first] = maintainers.slice(0, 1)
+                    const separator = locale === 'zh-CN' ? '、' : ', '
+                    const more = maintainers.size > 1 ? ` +${maintainers.size - 1}` : ''
+                    setAdditionalMaintainers(first ? separator + first.display_name + more : '')
+                  }}
+                />
+              )
+          : undefined,
   }
   const saved = async () => {
     if (!dirtyAccess) return onSaved()
@@ -321,7 +354,14 @@ export function PlatformAgentForm(props: Props) {
           onSaved={saved}
         />
       ) : null
-    if (local) {
+    if (local && creating) {
+      return configuration?.renderLocalAgentCreator?.({
+        projectId: project?.id,
+        onCreated: onSaved,
+        onClose: close,
+      })
+    }
+    if (agent && local) {
       return configuration?.renderProjectAgentEditor?.({
         resourceId: agent.id,
         onClose: close,
@@ -329,6 +369,7 @@ export function PlatformAgentForm(props: Props) {
       })
     }
     const base = {
+      projectId: project?.id,
       namespace: form.namespace,
       workspaceName: form.ownerLabel,
       onClose: close,

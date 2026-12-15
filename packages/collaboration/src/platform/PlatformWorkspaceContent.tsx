@@ -227,6 +227,7 @@ export function renderPlatformWorkspaceContent({
         pageRenderer={host.settingsPages}
         scopeKey={workspace.id}
         ariaLabel={`${messages.settings} · ${workspaceDisplayName}`}
+        layout="sidebar"
         testId="workspace-settings-shell"
         selectedSectionId={workspaceSettingsView}
         onSectionChange={sectionId =>
@@ -287,7 +288,9 @@ export function renderPlatformWorkspaceContent({
                 <ProjectCreationAction
                   className="collaboration-primary-button"
                   messages={messages}
-                  onSelect={(mode, opener) => openWorkspaceProjectCreator(workspace.id, mode, opener)}
+                  onSelect={(mode, opener) =>
+                    openWorkspaceProjectCreator(workspace.id, mode, opener)
+                  }
                   supportsLocalImport={usesProjectImporter}
                   testId="collaboration-workspace-starter-create-project"
                 />

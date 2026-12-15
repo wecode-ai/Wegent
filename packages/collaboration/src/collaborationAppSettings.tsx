@@ -91,29 +91,6 @@ export function renderCollaborationAppSettings({
             />
           ),
         },
-        ...(templateStore
-          ? [
-              {
-                id: 'configuration-sharing',
-                label: templateMessages[locale].configuration,
-                testId: 'collaboration-project-settings-sharing',
-                content: (
-                  <ProjectTemplateSettings
-                    agentConfiguration={host.projectAgentConfiguration}
-                    key={project.id}
-                    onChange={commands.replaceProject}
-                    api={api}
-                    project={project}
-                    locale={locale}
-                    currentUserId={templateStore.library.ownerId}
-                    canManage={
-                      project.access_role === 'Owner' || project.access_role === 'Maintainer'
-                    }
-                  />
-                ),
-              },
-            ]
-          : []),
         ...createProjectParticipantSections({
           translate: translate,
           membersContent: (
@@ -201,6 +178,29 @@ export function renderCollaborationAppSettings({
                     agents={agents}
                     locale={locale}
                     translate={translate}
+                  />
+                ),
+              },
+            ]
+          : []),
+        ...(templateStore
+          ? [
+              {
+                id: 'configuration-sharing',
+                label: templateMessages[locale].configuration,
+                testId: 'collaboration-project-settings-sharing',
+                content: (
+                  <ProjectTemplateSettings
+                    agentConfiguration={host.projectAgentConfiguration}
+                    key={project.id}
+                    onChange={commands.replaceProject}
+                    api={api}
+                    project={project}
+                    locale={locale}
+                    currentUserId={templateStore.library.ownerId}
+                    canManage={
+                      project.access_role === 'Owner' || project.access_role === 'Maintainer'
+                    }
                   />
                 ),
               },

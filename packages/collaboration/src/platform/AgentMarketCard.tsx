@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { pluginNameInitial } from '@wegent/chat-core/plugin-reference'
+import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { ChevronLeft, ChevronRight, FolderPlus, Layers, Monitor, Trash2 } from 'lucide-react'
 import { useRef } from 'react'
 import { useFocusRequest } from '../dom-events'
@@ -29,11 +29,7 @@ interface AgentProps {
 }
 
 export function MarketAvatar({ item }: Pick<AgentProps, 'item'>) {
-  return (
-    <span className={styles.avatar} data-owner={item.agent.owner_type} aria-hidden="true">
-      {pluginNameInitial(item.name)}
-    </span>
-  )
+  return <AgentAvatar name={item.name} ownerType={item.agent.owner_type} />
 }
 
 function ResourceFlags({ item: { agent }, copy }: Pick<AgentProps, 'item' | 'copy'>) {

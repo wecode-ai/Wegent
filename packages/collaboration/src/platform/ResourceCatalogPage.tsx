@@ -28,6 +28,7 @@ import {
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { ProjectAgentOwnerOption } from '../project-agent-config'
+import { agentOwnerOptions } from './agentOwnerOptions'
 import type {
   CollaborationExecutionEnvironment,
   CollaborationGroup,
@@ -167,17 +168,9 @@ export function ResourceCatalogPage({
   const cloudGroupWorkspaces = cloudWorkspaces.filter(
     workspace => workspace.namespace !== 'default'
   )
-  const resourceOwners = Array.from(
-    new Map([
-      ['default', { namespace: 'default', label: messages.cloudPersonal }],
-      ...cloudGroupWorkspaces.map(
-        workspace =>
-          [workspace.namespace, { namespace: workspace.namespace, label: workspace.name }] as const
-      ),
-      ...(ownerOptions ?? [])
-        .filter(owner => owner.namespace !== 'default')
-        .map(owner => [owner.namespace, owner] as const),
-    ]).values()
+  const resourceOwners = useMemo(
+    () => agentOwnerOptions(messages, workspaces, ownerOptions),
+    [messages, workspaces, ownerOptions]
   )
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const createOptions: ResourceDestinationOption[] = []

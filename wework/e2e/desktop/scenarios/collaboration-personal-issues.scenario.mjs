@@ -827,12 +827,14 @@ export function createDesktopScenario({
       })
       await verifyLocalProjectMigration(control, request, uiTimeoutMs)
       // Story: narrow viewport (< lg) Personal Home auto-paginates when scrolled with detail open.
+      // Workbench Following excludes issues assigned to the viewer. Seed and page the same scope.
       for (let index = 0; index < 32; index += 1) {
         await request(
           `/api/v1/cloud-projects/${project.id}/loop-items`,
           'POST',
           {
             title: `Narrow pagination item ${index + 1} ${process.pid}`,
+            assignee_user_id: owner.id,
             notify_assignee: false,
           },
           cloud.authToken,
@@ -840,7 +842,7 @@ export function createDesktopScenario({
         )
       }
       const query =
-        '/api/v1/cloud-work-items/my-work?scope=participating&order=attention&include_completed=false&limit=30'
+        '/api/v1/cloud-work-items/my-work?scope=assigned&order=attention&include_completed=false&limit=30'
       const firstPage = await request(query)
       assert.ok(firstPage.next_cursor, 'Narrow pagination fixture must span two pages')
       const secondPage = await request(
@@ -859,7 +861,8 @@ export function createDesktopScenario({
         value: JSON.stringify({ width: 960, height: 760 }),
       })
       try {
-        await click(control, 'personal-home-scope-participating')
+        await click(control, 'personal-home-scope-assigned')
+        await wait(control, '[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
         await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]')
         const projectSection = `[data-testid="personal-home-project-${project.id}"]`
         const projectRows = `${projectSection} [data-testid^="personal-home-issue-"]`
@@ -895,7 +898,7 @@ export function createDesktopScenario({
             requestCount += lines.filter(
               line =>
                 line.includes('request : GET /api/v1/cloud-work-items/my-work ') &&
-                line.includes('scope=participating') &&
+                line.includes('scope=assigned') &&
                 line.includes('limit=30') &&
                 line.includes('cursor=')
             ).length

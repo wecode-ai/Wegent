@@ -115,9 +115,10 @@ export function ProjectTemplateSettings({
             <h2 className="text-base font-medium">{m.importProject}</h2>
             <p className="mt-1 text-sm text-text-secondary">{m.importProjectHint}</p>
           </div>
-          <ControlButton variant="unstyled"
+          <ControlButton
+            variant="outline"
+            size="sm"
             type="button"
-            className="collaboration-template-choice"
             data-testid="project-template-import"
             disabled={loading || !!error}
             onClick={() => setChoosing(true)}
@@ -131,9 +132,10 @@ export function ProjectTemplateSettings({
           <h2 className="text-base font-medium">{m.saveTitle}</h2>
           <p className="mt-1 text-sm text-text-secondary">{m.saveHint}</p>
         </div>
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="outline"
+          size="sm"
           type="button"
-          className="collaboration-template-choice"
           data-testid="project-template-save"
           disabled={loading || !!error}
           onClick={async () => {
@@ -157,9 +159,10 @@ export function ProjectTemplateSettings({
           <h2 className="text-base font-medium">{m.export}</h2>
           <p className="mt-1 text-sm text-text-secondary">{m.exportHint}</p>
         </div>
-        <ControlButton variant="unstyled"
+        <ControlButton
+          variant="outline"
+          size="sm"
           type="button"
-          className="collaboration-template-choice"
           data-testid="project-template-export"
           disabled={loading || !!error}
           onClick={async () => {

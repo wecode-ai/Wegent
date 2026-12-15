@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ArrowLeft, Bot, ChevronRight, LoaderCircle } from 'lucide-react'
-import { createContext, type ReactNode, useState } from 'react'
+import { isImeComposingEvent } from '@wegent/chat-core/ime'
+import { useFocusRequest } from '../dom-events'
+import { createContext, type ReactNode, useRef, useState } from 'react'
 import { DialogForm } from '../controls/DialogForm'
 import { TabsList, TabsPanel, TabsRoot, TabsTab } from '../controls/Tabs'
 import { Button } from '../markdown/Button'
@@ -45,6 +47,8 @@ export interface AgentStudio {
   select(tab: StudioTab): void
   creating: boolean
   maintainer: string
+  projectName?: string
+  backLabel?: string
   dirtyAccess: boolean
   team?(name: string, save?: () => void): ReactNode
   access?(busy: boolean): ReactNode
@@ -69,6 +73,37 @@ function StudioPanel({
     <TabsPanel value={value} keepMounted>
       {visited && children}
     </TabsPanel>
+  )
+}
+
+export function AgentPageHeader({
+  back,
+  title,
+  busy,
+  testId,
+  onBack,
+}: {
+  back: string
+  title: string
+  busy: boolean
+  testId: string
+  onBack(): void
+}) {
+  return (
+    <header className={styles.bar}>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        data-testid={testId}
+        onClick={onBack}
+        disabled={busy}
+      >
+        <ArrowLeft aria-hidden />
+        {back}
+      </Button>
+      <span>{title}</span>
+    </header>
   )
 }
 
@@ -111,6 +146,13 @@ export function AgentManagementPage({
   instructions: ReactNode
   controls: ReactNode
 }) {
+  const page = useRef<HTMLElement>(null)
+  useFocusRequest(page, undefined, {
+    enabled: Boolean(studio.projectName),
+    selector: 'header button',
+    restoreFocus: true,
+    preventScroll: true,
+  })
   const copy = messages[studio.locale]
   const { tab, select, creating } = studio
   const tabs: StudioTab[] = ['basics']
@@ -130,22 +172,37 @@ export function AgentManagementPage({
         className={styles.page}
         aria-label={title}
         data-testid={testIds.dialog}
+        ref={page}
         data-agent-form="shared"
+        onKeyDown={event => {
+          if (
+            event.key !== 'Escape' ||
+            !studio.projectName ||
+            busy ||
+            studio.savingAccess ||
+            event.defaultPrevented ||
+            isImeComposingEvent(event) ||
+            !event.currentTarget.contains(event.target as Node)
+          )
+            return
+          event.stopPropagation()
+          onClose()
+        }}
       >
-        <header className={styles.bar}>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid={testIds.close}
-            onClick={onClose}
-            disabled={busy || studio.savingAccess}
-          >
-            <ArrowLeft aria-hidden />
-            {copy.back}
-          </Button>
-          <span>{title}</span>
-        </header>
+        <AgentPageHeader
+          back={
+            studio.backLabel ??
+            (studio.projectName
+              ? studio.locale === 'zh-CN'
+                ? '返回项目成员'
+                : 'Back to project members'
+              : copy.back)
+          }
+          title={title}
+          busy={busy || studio.savingAccess}
+          testId={testIds.close}
+          onBack={onClose}
+        />
         <div className={styles.scroll}>
           <div className={styles.body}>
             <div className={styles.hero}>
@@ -154,7 +211,15 @@ export function AgentManagementPage({
               </span>
               <div className={styles.heading}>
                 <h1>{name.trim() || copy.unnamed}</h1>
-                <span>{creating ? copy.draft : studio.maintainer}</span>
+                <span>
+                  {creating && studio.projectName
+                    ? studio.locale === 'zh-CN'
+                      ? `创建后加入「${studio.projectName}」`
+                      : `Will join “${studio.projectName}” when created`
+                    : creating
+                      ? copy.draft
+                      : studio.maintainer}
+                </span>
               </div>
               <div className={styles.actions}>
                 {studio.delegate && !creating && (

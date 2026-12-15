@@ -31,7 +31,7 @@ export function ProjectSettingsPage({
             : projectSettingsContentClassName
         }
       >
-        <header className="mb-6 flex items-start justify-between gap-4">
+        <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <h1 className="heading-base tracking-normal text-text-primary">
               {title}

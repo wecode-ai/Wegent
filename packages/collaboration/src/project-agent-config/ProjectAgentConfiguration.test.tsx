@@ -346,6 +346,7 @@ describe("ProjectAgentConfiguration", () => {
     api: SharedWorkspaceApi,
     options: {
       onAgentsChange?(): void;
+      host?: ProjectAgentConfigurationHost;
       scope?: "project" | "workspace";
       target?: CollaborationProject;
     } = {},
@@ -354,7 +355,7 @@ describe("ProjectAgentConfiguration", () => {
       root.render(
         <ProjectAgentConfiguration
           api={api}
-          host={hostedCreationHost}
+          host={options.host ?? hostedCreationHost}
           project={options.target ?? project}
           resourceContext={{
             name: "研发空间",
@@ -415,6 +416,21 @@ describe("ProjectAgentConfiguration", () => {
       document.querySelector('[data-testid="project-agent-add"]'),
     ).toBeNull();
   });
+
+  it('limits project managers with Viewer workspace access to already shared agents', async () => {
+    const { api } = createApi({
+      agents: [],
+      resourceAgents: [{ ...workspaceAgent, team_id: 91, owner_type: 'user', name: '私人助手' }],
+    })
+    await renderHosted(api, {
+      host: { ...hostedCreationHost, supportsExistingAgentSelection: true },
+      target: { ...project, access_role: 'Maintainer', workspace_access_role: 'Viewer' },
+    })
+    await click('project-agent-add')
+    expect(element('project-agent-wegent-team').textContent).toContain(workspaceAgent.name)
+    expect(container.textContent).not.toContain('私人助手')
+    expect(container.querySelector('[data-testid="project-agent-mode-create"]')).toBeNull()
+  })
 
   it("checks actual space membership when v1 project responses omit permission sources", async () => {
     const { api } = createApi();
@@ -666,6 +682,25 @@ describe("ProjectAgentConfiguration", () => {
     });
     expect(element("project-agent-row-created-wegent")).toBeTruthy();
   });
+
+  it('retries only the invitation when creation succeeded but project binding failed', async () => {
+    const resources: CollaborationOwnedAgent[] = []
+    const { api, create } = createApi({ workspaceAgents: [], resourceAgents: resources })
+    const host = { ...hostedCreationHost, supportsExistingAgentSelection: true }
+    await renderHosted(api, { host })
+    await click('project-agent-add')
+    await click('project-agent-mode-create')
+    resources.push({ ...workspaceAgent, name: '空间新智能体', team_id: 91, owner_type: 'user' })
+    create.mockRejectedValueOnce(new Error('Project unavailable'))
+    await click('hosted-agent-create')
+    expect(element('project-agent-dialog-error').textContent).toContain('智能体已创建')
+    expect(container.querySelector('[data-testid="hosted-agent-create"]')).toBeNull()
+    const selected = element('project-agent-wegent-team').querySelector('[aria-checked="true"]')
+    expect(selected?.getAttribute('aria-label')).toBe('空间新智能体')
+    await click('project-agent-wegent-create')
+    expect(element('project-agent-row-created-wegent').textContent).toContain('空间新智能体')
+    expect(container.querySelector('[data-testid="project-agent-dialog"]')).toBeNull()
+  })
 
   it("reuses the root local-Agent creator in local workspace settings", async () => {
     const onAgentsChange = vi.fn();

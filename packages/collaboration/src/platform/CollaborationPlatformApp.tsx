@@ -20,6 +20,7 @@ import { useDeviceCatalog } from './useDeviceCatalog'
 import { platformMessages } from './platformMessages'
 import { projectsLoading } from './platformNavigationCollections'
 import { CollaborationProjectsView } from './CollaborationProjectsView'
+import { ProjectAgentPages } from './ProjectAgentPages'
 import { InviteAgentToProject } from './InviteAgentToProject'
 import {
   createRootAgent,
@@ -78,25 +79,13 @@ function CollaborationPlatformAppContent({
 }: CollaborationPlatformAppProps) {
   const messages = platformMessages[locale]
   const translate = createCollaborationTranslator(locale)
-  const isMarketPage =
-    !host.location.projectId && !host.location.workspaceId && host.location.rootView === 'agents'
-  const isDevicePage =
-    !host.location.projectId && !host.location.workspaceId && host.location.rootView === 'devices'
-  const isStandInPage =
-    !host.location.projectId &&
-    !host.location.workspaceId &&
-    host.location.rootView === 'stand-in' &&
-    Boolean(host.renderStandInPage)
-  const isTemplatePage =
-    !host.location.projectId &&
-    !host.location.workspaceId &&
-    host.location.rootView === 'templates' &&
-    Boolean(host.templateStore)
-  const isPersonalIssuesPage =
-    !host.location.projectId &&
-    !host.location.workspaceId &&
-    Boolean(host.renderIssueList) &&
-    Boolean(host.location.rootView?.startsWith('issues-'))
+  const rootPage =
+    host.location.projectId || host.location.workspaceId ? undefined : host.location.rootView
+  const isMarketPage = rootPage === 'agents'
+  const isDevicePage = rootPage === 'devices'
+  const isStandInPage = rootPage === 'stand-in' && Boolean(host.renderStandInPage)
+  const isTemplatePage = rootPage === 'templates' && Boolean(host.templateStore)
+  const isPersonalIssuesPage = Boolean(host.renderIssueList && rootPage?.startsWith('issues-'))
   const isIssuePage = Boolean(host.location.projectId && host.location.issueId)
   const ownsPageRequests =
     isDevicePage || isStandInPage || isTemplatePage || isPersonalIssuesPage || isIssuePage
@@ -133,6 +122,7 @@ function CollaborationPlatformAppContent({
   const [rootAgentForm, setRootAgentForm] = useState<RootAgentForm | null>(null)
   if (rootAgentForm && !isMarketPage) setRootAgentForm(null)
   const [invitedAgent, setInvitedAgent] = useState<CollaborationOwnedAgent | null>(null)
+  if (invitedAgent && !isMarketPage) setInvitedAgent(null)
   const [rootDeviceCreator, setRootDeviceCreator] = useState<{
     source: ResourceSource
     workspaceId?: string
@@ -794,7 +784,7 @@ function CollaborationPlatformAppContent({
           className="flex items-center gap-2 p-3 text-sm text-text-secondary"
         >
           <span>
-            {createCollaborationTranslator(locale)('standIn.start_failed')} {standInRetry.error}
+            {translate('standIn.start_failed')} {standInRetry.error}
           </span>
           <ControlButton
             variant="unstyled"
@@ -804,35 +794,66 @@ function CollaborationPlatformAppContent({
             onClick={() => void issueCreation.retryStandIn()}
             className="shrink-0 rounded-md px-2 py-1 hover:bg-muted"
           >
-            {createCollaborationTranslator(locale)('standIn.retry')}
+            {translate('standIn.retry')}
           </ControlButton>
         </div>
       )}
       {isMarketPage ? (
-        <div className="h-full min-h-0" hidden={Boolean(rootAgentForm)}>
-          {content}
-        </div>
-      ) : (
-        content
-      )}
-      {rootAgentForm && isMarketPage && (
-        <PlatformAgentForm
-          form={rootAgentForm}
+        <>
+          <div className="h-full min-h-0" hidden={Boolean(rootAgentForm || invitedAgent)}>
+            {content}
+          </div>
+          {rootAgentForm && (
+            <div className="h-full min-h-0" hidden={Boolean(invitedAgent)}>
+              <PlatformAgentForm
+                form={rootAgentForm}
+                api={api}
+                locale={locale}
+                workspaces={state.workspaces}
+                host={host}
+                onEdit={agent => setRootAgentForm(editRootAgent(agent, host))}
+                onRefresh={commands.reload}
+                onInvite={setInvitedAgent}
+                isCurrent={creation.isAccountCurrent}
+                onClose={() => setRootAgentForm(null)}
+                onSaved={async () => {
+                  if (!creation.isAccountCurrent()) return
+                  setRootAgentForm(null)
+                  await creation.resourceSaved(rootAgentForm.mode === 'create')
+                }}
+              />
+            </div>
+          )}
+          {invitedAgent && (
+            <InviteAgentToProject
+              api={api}
+              agent={invitedAgent}
+              currentUserId={host.currentUser?.id}
+              projects={state.navigationProjects}
+              projectsStatus={state.projectLists[invitedAgent.location ?? 'cloud'] ?? 'ready'}
+              onRetry={() => commands.retryProjects(invitedAgent.location ?? 'cloud')}
+              locale={locale}
+              onClose={() => setInvitedAgent(null)}
+              onInvited={project => {
+                if (!creation.isAccountCurrent()) return
+                setInvitedAgent(null)
+                openProject(project)
+              }}
+            />
+          )}
+        </>
+      ) : host.location.projectId ? (
+        <ProjectAgentPages
           api={api}
+          host={host}
           locale={locale}
           workspaces={state.workspaces}
-          host={host}
-          onEdit={agent => setRootAgentForm(editRootAgent(agent, host))}
-          onRefresh={commands.reload}
-          onInvite={setInvitedAgent}
           isCurrent={creation.isAccountCurrent}
-          onClose={() => setRootAgentForm(null)}
-          onSaved={async () => {
-            if (!creation.isAccountCurrent()) return
-            setRootAgentForm(null)
-            await creation.resourceSaved(rootAgentForm.mode === 'create')
-          }}
-        />
+        >
+          {content}
+        </ProjectAgentPages>
+      ) : (
+        content
       )}
       {archiveProject && (
         <ProjectArchiveDialog
@@ -924,23 +945,6 @@ function CollaborationPlatformAppContent({
         projectEnvironmentLoading,
         projectEnvironmentError,
       })}
-      {invitedAgent && host.projectAgentConfiguration && (
-        <InviteAgentToProject
-          api={api}
-          configuration={host.projectAgentConfiguration}
-          agent={invitedAgent}
-          projects={state.navigationProjects}
-          projectsStatus={state.projectLists[invitedAgent.location ?? 'cloud'] ?? 'ready'}
-          onRetry={() => commands.retryProjects(invitedAgent.location ?? 'cloud')}
-          locale={locale}
-          onClose={() => setInvitedAgent(null)}
-          onInvited={project => {
-            if (!creation.isAccountCurrent()) return
-            setInvitedAgent(null)
-            openProject(project)
-          }}
-        />
-      )}
       {rootDeviceCreator && host.renderDeviceCreator
         ? host.renderDeviceCreator({
             source: rootDeviceCreator.source,
