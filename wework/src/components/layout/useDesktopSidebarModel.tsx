@@ -21,8 +21,10 @@ import {
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
+  getRuntimeTaskLifecycleKey,
+  useRuntimeTaskLifecycleReadStore,
   useRuntimeTaskLifecycleStore,
-  type useRuntimeTaskSidebarSnapshot,
+  useRuntimeTaskSidebarSnapshot,
 } from '@/features/workbench/runtimeTaskLifecycle'
 
 import { useExperimentalFeaturesEnabled } from '@/features/experimental-features/useExperimentalFeaturesEnabled'
@@ -77,82 +79,80 @@ import {
   getRuntimeTaskPriorityRank,
   getRuntimeTaskSortableId,
   getRuntimeNotificationKey,
+  isRuntimeTaskWaiting,
 } from './desktopSidebarHelpers'
 
-export function useDesktopSidebarModel(
-  {
-    user,
-    projects,
-    devices,
-    cloudWorkStatus,
-    runtimeWork,
-    runtimeWorkLoad,
-    onRetryRuntimeWork,
-    currentRuntimeTask,
-    splitGroupMemberships = EMPTY_SPLIT_GROUP_MEMBERSHIPS,
-    standaloneDeviceId,
-    standaloneWorkspacePath,
-    imNotificationSettings,
-    unreadRuntimeTaskKeys,
-    unreadKeySource,
-    standInUnreadCount = 0,
-    preferredDeviceId,
-    activeItem = 'chat',
-    taskView = 'workbench',
-    localHarnessSessions = [],
-    activeLocalHarnessSessionId = null,
-    onNewChat,
-    onOpenStandIn,
-    onStartStandaloneChat,
-    onOpenLocalHarnessSession,
-    onCloseLocalHarnessSession,
-    onOpenSearch,
-    onToggleMyWork,
-    onStartNewProjectChat,
-    onOpenRuntimeTask,
-    onMarkRuntimeTaskRead,
-    onRenameRuntimeTask,
-    onArchiveRuntimeTask,
-    onArchiveProjectConversations,
-    onArchiveProjectsConversations,
-    onArchiveChatConversations,
-    onToggleRuntimeTaskNotification,
-    onRefreshDevices,
-    onOpenStandaloneFolderProject,
-    onOpenStandaloneWorkspace,
-    onCreatePermanentWorktree,
-    onSelectStandaloneDevice,
-    onUpdateProjectName,
-    onUpdateLocalRuntimeProject,
-    onRemoveProject,
-    onReorderRuntimeProjects,
-    onSetRuntimeProjectPinned,
-    onSetRuntimeProjectAppearance,
-    onReorderRuntimeProjectTasks,
-    onSetRuntimeTaskPinned,
-    onGetDeviceHomeDirectory,
-    onListDeviceDirectories,
-    onCreateDeviceDirectory,
-    onCloneGitRepository,
-    projectSpaceApis,
-    projectDevicePluginApi,
-    models = [],
-    onOpenSettings,
-    onLogout,
-    collapsed = false,
-    containerTestId = 'desktop-sidebar',
-    hideResizeHandle = false,
-    sidebarWidth: sidebarWidthProp,
-    resizing: resizingProp,
-    onResizeStart: onResizeStartProp,
-    onResizeCollapse,
-    onResizeStateChange,
-    onPointerEnter,
-    onPointerLeave,
-    onToggleSidebar,
-  }: DesktopSidebarProps,
-  lifecycleSidebar: ReturnType<typeof useRuntimeTaskSidebarSnapshot>
-) {
+export function useDesktopSidebarModel({
+  user,
+  projects,
+  devices,
+  cloudWorkStatus,
+  runtimeWork,
+  runtimeWorkLoad,
+  onRetryRuntimeWork,
+  currentRuntimeTask,
+  splitGroupMemberships = EMPTY_SPLIT_GROUP_MEMBERSHIPS,
+  standaloneDeviceId,
+  standaloneWorkspacePath,
+  imNotificationSettings,
+  unreadRuntimeTaskKeys,
+  unreadKeySource,
+  standInUnreadCount = 0,
+  preferredDeviceId,
+  activeItem = 'chat',
+  taskView = 'workbench',
+  localHarnessSessions = [],
+  activeLocalHarnessSessionId = null,
+  onNewChat,
+  onOpenStandIn,
+  onStartStandaloneChat,
+  onOpenLocalHarnessSession,
+  onCloseLocalHarnessSession,
+  onOpenSearch,
+  onToggleMyWork,
+  onStartNewProjectChat,
+  onOpenRuntimeTask,
+  onMarkRuntimeTaskRead,
+  onRenameRuntimeTask,
+  onArchiveRuntimeTask,
+  onArchiveProjectConversations,
+  onArchiveProjectsConversations,
+  onArchiveChatConversations,
+  onToggleRuntimeTaskNotification,
+  onRefreshDevices,
+  onOpenStandaloneFolderProject,
+  onOpenStandaloneWorkspace,
+  onCreatePermanentWorktree,
+  onSelectStandaloneDevice,
+  onUpdateProjectName,
+  onUpdateLocalRuntimeProject,
+  onRemoveProject,
+  onReorderRuntimeProjects,
+  onSetRuntimeProjectPinned,
+  onSetRuntimeProjectAppearance,
+  onReorderRuntimeProjectTasks,
+  onSetRuntimeTaskPinned,
+  onGetDeviceHomeDirectory,
+  onListDeviceDirectories,
+  onCreateDeviceDirectory,
+  onCloneGitRepository,
+  projectSpaceApis,
+  projectDevicePluginApi,
+  models = [],
+  onOpenSettings,
+  onLogout,
+  collapsed = false,
+  containerTestId = 'desktop-sidebar',
+  hideResizeHandle = false,
+  sidebarWidth: sidebarWidthProp,
+  resizing: resizingProp,
+  onResizeStart: onResizeStartProp,
+  onResizeCollapse,
+  onResizeStateChange,
+  onPointerEnter,
+  onPointerLeave,
+  onToggleSidebar,
+}: DesktopSidebarProps) {
   const nowMs = useSidebarRelativeTimeRefresh()
   const { t } = useTranslation('common')
   const internalResizable = useResizableSidebar({
@@ -255,7 +255,8 @@ export function useDesktopSidebarModel(
     preserveLockedScrollPosition,
   } = useSidebarPaneDragScrollLock()
   const visibleUnreadRuntimeTaskKeys = unreadRuntimeTaskKeys ?? EMPTY_RUNTIME_TASK_KEYS
-  const { runningTaskKeys, waitingTaskKeys, busyTaskKeys } = lifecycleSidebar
+  const lifecycleReadStore = useRuntimeTaskLifecycleReadStore()
+  const { runningTaskKeys, waitingTaskKeys } = useRuntimeTaskSidebarSnapshot(priorityFilterActive)
   const {
     sidebarStateDeviceId,
     sidebarRuntimeProjectSource,
@@ -289,8 +290,6 @@ export function useDesktopSidebarModel(
     localHarnessSessions,
     visibleUnreadRuntimeTaskKeys,
     currentRuntimeTask,
-    busyTaskKeys,
-    waitingTaskKeys,
     storageScope,
   })
   const getRuntimeProjectStatus = useRuntimeSidebarProjectStatuses(
@@ -317,21 +316,19 @@ export function useDesktopSidebarModel(
     }))
     return [...projectTasks, ...standaloneChatTasks]
   }, [chatTaskItemsWithPinState, sidebarRuntimeProjects])
-  const priorityReason = useCallback(
-    ({ workspace, task }: Pick<RuntimePriorityTaskItem, 'workspace' | 'task'>) =>
-      getRuntimeTaskPriorityReason(
-        workspace,
-        task,
-        visibleUnreadRuntimeTaskKeys,
-        runningTaskKeys,
-        waitingTaskKeys
-      ),
-    [runningTaskKeys, visibleUnreadRuntimeTaskKeys, waitingTaskKeys]
-  )
   const readPrioritySources = useCallback(
-    (): DesktopSidebarPrioritySource<RuntimePriorityTaskItem>[] =>
+    (
+      runningKeys: ReadonlySet<string>,
+      waitingKeys: ReadonlySet<string>
+    ): DesktopSidebarPrioritySource<RuntimePriorityTaskItem>[] =>
       priorityInventory.map(task => {
-        const reason = priorityReason(task)
+        const reason = getRuntimeTaskPriorityReason(
+          task.workspace,
+          task.task,
+          visibleUnreadRuntimeTaskKeys,
+          runningKeys,
+          waitingKeys
+        )
         return {
           key: getRuntimeTaskSortableId(task.workspace, task.task),
           item: { ...task, reason },
@@ -341,16 +338,23 @@ export function useDesktopSidebarModel(
           recencyAt: getRuntimeTaskActivityTime(task.task),
         }
       }),
-    [priorityInventory, priorityReason]
+    [priorityInventory, visibleUnreadRuntimeTaskKeys]
   )
   const priorityViewSources = useMemo(
-    () => (priorityFilterActive ? readPrioritySources() : []),
-    [priorityFilterActive, readPrioritySources]
+    () => (priorityFilterActive ? readPrioritySources(runningTaskKeys, waitingTaskKeys) : []),
+    [priorityFilterActive, readPrioritySources, runningTaskKeys, waitingTaskKeys]
   )
-  const priorityNeedsAttention = useMemo(
-    () => priorityInventory.some(task => priorityReason(task) !== null),
-    [priorityInventory, priorityReason]
-  )
+  const priorityAttentionIndex = useMemo(() => {
+    let hasNativeWaiting = false
+    const reminderKeys = new Set<string>()
+    const lifecycleKeys = new Set<string>()
+    for (const { workspace, task } of priorityInventory) {
+      if (isRuntimeTaskWaiting(task)) hasNativeWaiting = true
+      reminderKeys.add(getRuntimeTaskReminderItemKey(workspace, task))
+      lifecycleKeys.add(getRuntimeTaskLifecycleKey(getRuntimeTaskAddress(workspace, task)))
+    }
+    return { hasNativeWaiting, reminderKeys, lifecycleKeys }
+  }, [priorityInventory])
   let currentPrioritySession = prioritySession
   if (currentPrioritySession) {
     const reconciledSession = reconcileDesktopSidebarPrioritySession(
@@ -380,11 +384,15 @@ export function useDesktopSidebarModel(
         setPrioritySession(null)
         return
       }
+      const liveSidebar = lifecycleReadStore.getSidebarSnapshot()
       setPrioritySession(
-        createDesktopSidebarPrioritySession(readPrioritySources(), priorityShowPinned)
+        createDesktopSidebarPrioritySession(
+          readPrioritySources(liveSidebar.runningTaskKeys, liveSidebar.waitingTaskKeys),
+          priorityShowPinned
+        )
       )
     },
-    [priorityShowPinned, readPrioritySources, setPrioritySession]
+    [lifecycleReadStore, priorityShowPinned, readPrioritySources, setPrioritySession]
   )
   const selectedTaskViewAction =
     taskViewAction === 'board' && !onToggleMyWork ? 'priority' : taskViewAction
@@ -787,7 +795,7 @@ export function useDesktopSidebarModel(
     onToggleMyWork,
     taskView,
     priorityFilterActive,
-    priorityNeedsAttention,
+    priorityAttentionIndex,
     priorityFilterShortcut,
     collapseReadShortcut,
     collapsedReadTaskKeys,

@@ -1,13 +1,22 @@
+import { memo, useCallback, useSyncExternalStore } from 'react'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
+import { useRuntimeTaskLifecycleReadStore } from '@/features/workbench/runtimeTaskLifecycle'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
+import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown, Columns3, ListTodo, RotateCw } from 'lucide-react'
 
 export type DesktopSidebarTaskViewAction = 'priority' | 'board' | 'collapse-read'
 
-interface DesktopSidebarTaskViewControlProps {
+export interface DesktopSidebarPriorityAttentionIndex {
+  hasNativeWaiting: boolean
+  reminderKeys: ReadonlySet<string>
+  lifecycleKeys: ReadonlySet<string>
+}
+
+export interface DesktopSidebarTaskViewControlProps {
   action: DesktopSidebarTaskViewAction
   boardAvailable: boolean
   boardActive: boolean
@@ -140,3 +149,53 @@ export function DesktopSidebarTaskViewControl({
     </span>
   )
 }
+
+function setIntersects(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left]
+  for (const key of smaller) {
+    if (larger.has(key)) return true
+  }
+  return false
+}
+
+// Keep sidebar lifecycle attention subscription scoped to this control instead of the full sidebar.
+export const DesktopSidebarTaskViewControlWithAttention = memo(
+  function DesktopSidebarTaskViewControlWithAttention({
+    attentionIndex,
+    unreadTaskKeys,
+    ...props
+  }: Omit<DesktopSidebarTaskViewControlProps, 'priorityNeedsAttention'> & {
+    attentionIndex: DesktopSidebarPriorityAttentionIndex
+    unreadTaskKeys: ReadonlySet<string>
+  }) {
+    const lifecycleStore = useRuntimeTaskLifecycleReadStore()
+    const canShowAttention = props.action === 'priority' && !props.priorityActive
+    const getNeedsAttention = useCallback(() => {
+      if (!canShowAttention) return false
+      if (
+        attentionIndex.hasNativeWaiting ||
+        setIntersects(unreadTaskKeys, attentionIndex.reminderKeys)
+      ) {
+        return true
+      }
+      const { runningTaskKeys, waitingTaskKeys } = lifecycleStore.getSidebarSnapshot()
+      return (
+        setIntersects(waitingTaskKeys, attentionIndex.lifecycleKeys) ||
+        setIntersects(runningTaskKeys, attentionIndex.lifecycleKeys)
+      )
+    }, [attentionIndex, canShowAttention, lifecycleStore, unreadTaskKeys])
+    const subscribe = useCallback(
+      (listener: () => void) =>
+        canShowAttention ? lifecycleStore.subscribe(listener) : subscribeIdleResource(),
+      [canShowAttention, lifecycleStore]
+    )
+    const priorityNeedsAttention = useSyncExternalStore(
+      subscribe,
+      getNeedsAttention,
+      getNeedsAttention
+    )
+    return (
+      <DesktopSidebarTaskViewControl {...props} priorityNeedsAttention={priorityNeedsAttention} />
+    )
+  }
+)

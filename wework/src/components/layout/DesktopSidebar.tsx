@@ -1,6 +1,6 @@
 import { BetaBadge } from '@/components/common/BetaBadge'
 import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
-import { memo, useDeferredValue } from 'react'
+import { memo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, MessageSquarePlus, Plus, Search, UserRound } from 'lucide-react'
 import {
@@ -17,7 +17,6 @@ import { Tooltip } from '@/components/ui/tooltip'
 
 import { DshIcon } from '@/features/dsh-runtime/DshIcon'
 
-import { useRuntimeTaskSidebarSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
 import { getRuntimeTaskReminderItemKey } from '@/features/workbench/runtimeTaskReminders'
 import { getRuntimeTaskThreadId } from '@/features/workbench/workbenchRuntimeHelpers'
 
@@ -43,7 +42,7 @@ import {
   DesktopSidebarSectionHeader,
 } from './DesktopSidebarPrimitives'
 import { DesktopSidebarPrioritySection } from './DesktopSidebarPrioritySection'
-import { DesktopSidebarTaskViewControl } from './DesktopSidebarTaskViewControl'
+import { DesktopSidebarTaskViewControlWithAttention } from './DesktopSidebarTaskViewControl'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
 import { SidebarSortableList } from './SidebarSortableList'
@@ -62,20 +61,8 @@ import { RuntimeTaskRow } from './DesktopSidebarTaskRow'
 import type { DesktopSidebarProps, OpenSettingsOptions } from './desktopSidebarTypes'
 import { LocalHarnessSessionRow, SidebarReleaseNotesCard } from './DesktopSidebarWidgets'
 import { useDesktopSidebarModel } from './useDesktopSidebarModel'
-type RuntimeTaskSidebarSnapshot = ReturnType<typeof useRuntimeTaskSidebarSnapshot>
-
 export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebarProps) {
-  const lifecycleSidebar = useDeferredValue(useRuntimeTaskSidebarSnapshot())
-  return <DesktopSidebarContent {...props} lifecycleSidebar={lifecycleSidebar} />
-})
-
-// The urgent pass of a deferred lifecycle update still has the old sidebar snapshot.
-// Keep sidebar catalog and task-row reconciliation out of the synchronous turn-delivery microtask.
-const DesktopSidebarContent = memo(function DesktopSidebarContent({
-  lifecycleSidebar,
-  ...props
-}: DesktopSidebarProps & { lifecycleSidebar: RuntimeTaskSidebarSnapshot }) {
-  const model = useDesktopSidebarModel(props, lifecycleSidebar)
+  const model = useDesktopSidebarModel(props)
   const {
     nowMs,
     containerTestId,
@@ -92,7 +79,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     onToggleMyWork,
     taskView,
     priorityFilterActive,
-    priorityNeedsAttention,
+    priorityAttentionIndex,
     priorityFilterShortcut,
     collapseReadShortcut,
     collapsedReadTaskKeys,
@@ -258,12 +245,13 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                     </ControlButton>
                   </Tooltip>
                 )}
-                <DesktopSidebarTaskViewControl
+                <DesktopSidebarTaskViewControlWithAttention
                   action={selectedTaskViewAction}
                   boardAvailable={Boolean(onToggleMyWork)}
                   boardActive={taskView === 'default-work-items'}
                   priorityActive={priorityFilterActive}
-                  priorityNeedsAttention={priorityNeedsAttention}
+                  attentionIndex={priorityAttentionIndex}
+                  unreadTaskKeys={visibleUnreadRuntimeTaskKeys}
                   priorityShortcut={priorityFilterShortcut}
                   collapseReadShortcut={collapseReadShortcut}
                   hasCollapsedReadConversations={collapsedReadTaskKeys.size > 0}
