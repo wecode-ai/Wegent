@@ -32,7 +32,8 @@ const RESUME_CHAT = 'STAND_IN_MODEL_INTERFACE_CHAT_RESUME'
 const RESUME_WORK = 'STAND_IN_MODEL_INTERFACE_WORK_RESUME'
 const RESUMED = 'STAND_IN_MODEL_INTERFACE_RESUMED'
 const RETRY_PROMPT = '请整理 0.7.0 的发布说明，我要发微博'
-const DISCARDED_DRAFT = '废弃的发布说明草稿，写到这个'
+const DRAFT_START = '废弃的发布说明草稿'
+const DISCARDED_DRAFT = `${DRAFT_START}，写到这个`
 const RETRY_RESULT = '0.7.0 发布说明，完整版本'
 const MODEL = 'stand-in-interface-upstream'
 export const INTERFACE_KEY = 'stand-in-alternate-model-key'
@@ -48,6 +49,7 @@ export function createDesktopScenario(options) {
   let resolvePrimaryAddress
   let modelCalls = 0
   let retryAttempts = 0
+  const appendDraft = Promise.withResolvers()
   const disconnect = Promise.withResolvers()
   const interfaceRequests = []
   return {
@@ -140,8 +142,13 @@ export function createDesktopScenario(options) {
         const text = first ? DISCARDED_DRAFT : RETRY_RESULT
         const stream = streamingEvents('stand-in-retry-' + retryAttempts, text)
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-        response.write(createSse([...stream.start, ...textDeltaEvents(stream.itemId, text)]))
+        const initial = first ? DRAFT_START : text
+        response.write(createSse([...stream.start, ...textDeltaEvents(stream.itemId, initial)]))
         if (first) {
+          await appendDraft.promise
+          response.write(
+            createSse(textDeltaEvents(stream.itemId, text.slice(initial.length), initial.length))
+          )
           // Finish the HTTP body without completing the Codex response.
           await disconnect.promise
           response.end()
@@ -332,10 +339,28 @@ export function createDesktopScenario(options) {
           'clickWhenEnabled',
           assistantChat + ' ' + selector('send-message-button')
         )
+        const draftBubble = `${assistantChat} [data-runtime-item-id="stand-in-retry-1-message"]`
+        await control.command('waitFor', draftBubble, {
+          text: DRAFT_START,
+          visible: true,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        assert.equal(await control.command('getText', draftBubble), DRAFT_START)
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `${assistantChat} :is([data-testid="message-assistant-waiting"], [data-testid="assistant-progress"])`
+          ),
+          '0',
+          'The first visible answer replaces the thinking dots while the stream is open'
+        )
+        appendDraft.resolve()
         await control.command('waitFor', assistantReply, {
           text: DISCARDED_DRAFT,
           timeoutMs: options.modelResponseTimeoutMs,
         })
+        assert.equal(await control.command('getText', draftBubble), DISCARDED_DRAFT)
+        assert.equal(await control.command('getElementCount', draftBubble), '1')
         disconnect.resolve()
         await control.command('waitFor', assistantReply, {
           text: RETRY_RESULT,
@@ -372,6 +397,7 @@ export function createDesktopScenario(options) {
           'Continuation must retain the original work conversation'
         )
       } finally {
+        appendDraft.resolve()
         disconnect.resolve()
         const latest = await rpc('runtime.stand_in.personal.get', { userId })
         await rpc('runtime.stand_in.personal.save', {

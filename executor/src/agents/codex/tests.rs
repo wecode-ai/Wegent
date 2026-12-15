@@ -3141,6 +3141,9 @@ fn persistent_codex_app_server_launch_config_keeps_only_process_settings() {
     assert!(launch_config
         .config_overrides
         .contains(&"features.multi_agent_v2.non_code_mode_only=false".to_owned()));
+    assert!(launch_config.config_overrides.contains(
+        &r#"features.code_mode.direct_only_tool_namespaces=["message_user"]"#.to_owned()
+    ));
 
     assert_eq!(
         launch_config.env.get("HTTP_PROXY").map(String::as_str),

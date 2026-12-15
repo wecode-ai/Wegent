@@ -3,14 +3,52 @@ import type { StandInInboxWork } from '@/api/standIn'
 import { STAND_IN_DINGTALK_PROVIDER } from '@/api/personalStandIn'
 import type { CollaborationProject } from '@wegent/collaboration'
 import { standInOrigin } from '@/features/notifications/standInNotifications'
-import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
+import {
+  isPersonalStandInConversation,
+  isStandInMemoryReviewTask,
+} from '@/lib/runtime-task-visibility'
+import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import type { DeviceInfo } from '@/types/api'
 import { inboxRuntimeItem } from './useStandInInbox'
+
+/** Index direct chats during the work list pass, retaining the actual key after session changes. */
+export function collectStandInOverview(
+  items: RuntimeTaskReminderItem[],
+  inbox: StandInInboxWork[],
+  deviceId: string | undefined,
+  projects: CollaborationProject[],
+  devices: DeviceInfo[],
+  userId: number
+) {
+  const aliases = getUnambiguousWorkbenchDeviceAliases(devices)
+  const byDevice = new Map<string, Map<string, RuntimeTaskReminderItem>>()
+  const work = mergeStandInWorkItems(items, inbox, deviceId, projects, (item, origin) => {
+    if (
+      origin.userId !== userId ||
+      origin.conversationScope != null ||
+      !isPersonalStandInConversation(item.task)
+    )
+      return
+    const device = aliases.get(item.address.deviceId) ?? item.address.deviceId
+    const roles = byDevice.get(device) ?? new Map<string, RuntimeTaskReminderItem>()
+    const role = typeof origin.standInId === 'string' ? origin.standInId : '@primary'
+    if (!roles.has(role)) roles.set(role, item)
+    byDevice.set(device, roles)
+  })
+  return {
+    work,
+    findConversation(device?: string, roleId = '@primary') {
+      return device ? byDevice.get(aliases.get(device) ?? device)?.get(roleId) : undefined
+    },
+  }
+}
 
 export function mergeStandInWorkItems(
   items: RuntimeTaskReminderItem[],
   inbox: StandInInboxWork[],
   deviceId: string | undefined,
-  projects: CollaborationProject[] = []
+  projects: CollaborationProject[] = [],
+  onConversation?: (item: RuntimeTaskReminderItem, origin: Record<string, unknown>) => void
 ) {
   const inboxTaskIds = new Set(inbox.map(work => work.taskId))
   const hiddenMemoryReviewKeys = new Set<string>()
@@ -20,6 +58,7 @@ export function mergeStandInWorkItems(
       return false
     }
     const origin = item.task.runtimeHandle?.origin as Record<string, unknown> | undefined
+    if (origin?.type === 'stand_in_identity') onConversation?.(item, origin)
     const primaryDingTalk =
       origin?.standInId === '@primary' &&
       (origin.type === 'dingtalk_work' ||

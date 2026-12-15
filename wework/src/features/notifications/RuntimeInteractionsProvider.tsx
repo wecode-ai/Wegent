@@ -69,7 +69,7 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot,
     observation.getSnapshot
   )
-  const projectIssues = usePendingProjectIssues(snapshot.value)
+  const projectIssues = usePendingProjectIssues(snapshot.value, snapshot.questionIssues)
   const refreshInteractions = snapshot.value.refresh
   const refreshProjectIssues = projectIssues.refresh
   const refresh = useCallback(async () => {
@@ -85,7 +85,7 @@ export function RuntimeInteractionsProvider({
       projectIssues,
       refresh,
       projectItemsSupported: projectIssues.supported,
-      pendingProjectCount: projectIssues.ready ? projectIssues.items.length : null,
+      pendingProjectCount: projectIssues.ready ? projectIssues.count : null,
     }),
     [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
   )

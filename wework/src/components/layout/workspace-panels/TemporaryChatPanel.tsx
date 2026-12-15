@@ -17,6 +17,8 @@ import {
 } from './assistantMessageMotion'
 import './AssistantConversation.css'
 import { createTemporaryChatSession } from './temporaryChatSession'
+import { createAssistantProgress } from './assistantProgress'
+import { AssistantProgressIndicator } from './AssistantProgressIndicator'
 import { useEditorFocusRequest } from '@wegent/collaboration/dom-events'
 import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComposer'
 import { Button } from '@/components/ui/button'
@@ -73,7 +75,10 @@ import {
 import type { ChatInputHandle, ChatSubmitOptions } from '@/components/chat/ChatInput'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { retryRuntimeConversation } from '@wegent/collaboration/execution/retryRuntimeConversation'
-import { DESKTOP_MESSAGE_LIST_CLASS } from '@/components/layout/desktopChatLayout'
+import {
+  DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS,
+  DESKTOP_MESSAGE_LIST_CLASS,
+} from '@/components/layout/desktopChatLayout'
 import { DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS } from '@/components/layout/desktopWorkbenchMainHelpers'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
@@ -159,6 +164,7 @@ export function TemporaryChatPanel({
   showModelSelector = true,
   hideProcessing: hideProcessingRequested = false,
   isAssistantView = false,
+  isDefaultAssistant = false,
   initialAssistantMessageMotion,
   markReadWhenActive = false,
   nativeConversation = false,
@@ -549,6 +555,19 @@ export function TemporaryChatPanel({
   const messageViewId = useId()
   const [chatSession] = useState(createTemporaryChatSession)
   const storedDraft = useScopedDraft(projectChat.draftStore, `pane:${instanceId}`)
+  const progressKey =
+    isDefaultAssistant &&
+    active &&
+    address &&
+    !readOnly &&
+    !taskLifecycle?.interactionStatus &&
+    taskLifecycle?.execution.phase !== 'stopping'
+      ? runtimeConversationKey(address)
+      : null
+  const assistantProgress = useMemo(
+    () => (progressKey ? createAssistantProgress() : undefined),
+    [progressKey]
+  )
   const observation = chatSession.observe({
     instanceId,
     address,
@@ -567,6 +586,7 @@ export function TemporaryChatPanel({
     sendEphemeral,
     historySource,
     hideProcessing,
+    assistantProgress,
     focusRequestKey,
     sourceMessageIds,
     onHistorySourceAvailabilityChange,
@@ -1146,11 +1166,10 @@ export function TemporaryChatPanel({
     pendingRequest &&
     (pendingSubmission?.pending || requestUserInputHost?.isSubmitting(pendingRequest))
   const messageGaps = renderMessageGaps?.(presentation.messages)
+  const canShowReplyFeedback =
+    hideProcessing && !readOnly && !pendingRequest && !taskLifecycle?.interactionStatus
   const showReplyWaitingIndicator =
-    hideProcessing &&
-    !readOnly &&
-    !pendingRequest &&
-    !taskLifecycle?.interactionStatus &&
+    canShowReplyFeedback &&
     (sending ||
       paneStatus.isResponseActive ||
       paneStatus.isWaitingForAssistantIndicator ||
@@ -1176,6 +1195,9 @@ export function TemporaryChatPanel({
     scopedHistory.available &&
     (!readOnly || Boolean(allowRequestUserInput && pendingRequest))
   const hasExpandedComposerOverlay = expanded && (showComposer || Boolean(onRestoreConversation))
+  const messageListWidthClass = isAssistantView
+    ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS
+    : DESKTOP_MESSAGE_LIST_CLASS
   const layout = (
     <TemporaryConversationLayout
       messageCount={messageCount}
@@ -1194,6 +1216,7 @@ export function TemporaryChatPanel({
       }
       expanded={expanded}
       wideComposer={wideComposer}
+      contentWidthClassName={isAssistantView ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS : undefined}
       showWorkbenchBackground={showWorkbenchBackground}
       onRestoreConversation={onRestoreConversation}
       translate={conversationTranslate}
@@ -1411,14 +1434,14 @@ export function TemporaryChatPanel({
         onLoadMoreBefore={historySource ? undefined : loadMoreHistory}
         transcriptError={messages.length ? historyError : null}
         onRetryTranscript={retryHistory}
-        isWaitingForAssistant={isWaitingForAssistant}
+        isWaitingForAssistant={isWaitingForAssistant && !isDefaultAssistant}
         waitingIndicatorStyle={isAssistantView ? 'dots' : undefined}
         animatedUserMessage={animatedUserMessage}
         devices={state.devices}
         conversationKey={address?.taskId ?? instanceId}
         className="min-h-0 flex-1"
         contentClassName="min-h-full shrink-0"
-        messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} ${
+        messageListClassName={`${messageListWidthClass} ${
           hasExpandedComposerOverlay ? 'pb-2' : 'pb-4'
         } pt-5 ${isAssistantView ? 'assistant-chat-transcript' : ''}`}
         scrollButtonClassName={expanded ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS : undefined}
@@ -1426,6 +1449,15 @@ export function TemporaryChatPanel({
         timelineItem={timelineItem}
         contentFooter={
           <>
+            {assistantProgress &&
+              canShowReplyFeedback &&
+              taskLifecycle?.turn.phase === 'streaming' && (
+                <AssistantProgressIndicator
+                  progress={assistantProgress}
+                  turnId={taskLifecycle.turn.id}
+                  waiting={showReplyWaitingIndicator}
+                />
+              )}
             <TemporaryConnectionApprovals
               api={services.temporaryConnectionApprovalApi}
               address={active && !readOnly ? address : null}
@@ -1449,8 +1481,8 @@ export function TemporaryChatPanel({
         }
         contentFooterClassName={
           hasExpandedComposerOverlay
-            ? `${DESKTOP_MESSAGE_LIST_CLASS} shrink-0 pb-6`
-            : DESKTOP_MESSAGE_LIST_CLASS
+            ? `${messageListWidthClass} shrink-0 pb-6`
+            : messageListWidthClass
         }
         scrollTestId="right-workspace-chat-scroll-area"
         overlayScrollbar

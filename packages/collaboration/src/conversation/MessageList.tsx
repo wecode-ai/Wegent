@@ -516,6 +516,7 @@ export const MessageList = memo(function MessageList({
     selectionState.getSnapshot
   )
   const observeSelection = useContentVisibility || hasSelectionActions
+  useDocumentEvent('copy', selectionState.copy)
   useDocumentEvent('pointerup', selectionState.finalize, {
     enabled: observeSelection,
   })
@@ -578,7 +579,7 @@ export const MessageList = memo(function MessageList({
 
   const applySelectionAction = (action: (text: string) => void) => {
     if (!textSelection) return
-    action(textSelection.text)
+    action(textSelection.text.trim())
     document.getSelection()?.removeAllRanges()
     selectionState.clearCapture()
   }
@@ -612,6 +613,7 @@ export const MessageList = memo(function MessageList({
         textSelection &&
         textSelection.conversationKey === conversationKey && (
           <SelectionActionsPopover
+            selectedText={textSelection.text}
             position={{ left: textSelection.left, top: textSelection.top }}
             onShareAsIssue={
               onShareSelectionAsIssue

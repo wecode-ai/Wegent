@@ -16,6 +16,8 @@ import type { WorkspaceStandInSettings } from '@wegent/collaboration'
 import { I18nextProvider } from 'react-i18next'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { DesktopConversationTranslation } from '@/components/chat/DesktopConversationTranslation'
+import type { RuntimePaneMessageAction } from '@/features/workbench/runtimePaneMessages'
 import { ToolBlocksDisplay } from '@/components/chat/blocks/ToolBlocksDisplay'
 import { createConversationMentionReference } from '@/lib/conversation-mentions'
 import { setComposerValue } from '@/test/composer'
@@ -26,6 +28,7 @@ import {
 } from '@/components/chat/composer/ComposerCatalogContext'
 import { RUNTIME_RETRY_CONTINUATION_PROMPT } from '@/components/layout/runtimeRetry'
 import { runtimeTaskBindingAddress } from '@/features/todo/runtimeTaskBindingAddress'
+import { RuntimeTaskMachine } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskMachine'
 import { modelSelectionFromRuntimeHandle } from '@/features/workbench/runtimeContextUsage'
 import type {
   Attachment,
@@ -164,7 +167,9 @@ const mocks = vi.hoisted(() => ({
   conversationMessages: [] as WorkbenchMessage[],
   loadedTranscriptRanges: [] as { start: number; end: number }[],
   conversationTurns: [] as RuntimeConversationTurn[],
-  conversationListeners: [] as Array<() => void>,
+  conversationListeners: [] as Array<
+    (action?: RuntimePaneMessageAction, coalesced?: boolean) => void
+  >,
   lifecycleSnapshot: null as {
     task?: {
       taskId?: string
@@ -232,6 +237,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
     messageTarget,
     hideRequestUserInputBlocks,
     isWaitingForAssistant,
+    contentFooter,
   }: {
     messages: Array<{
       id: string
@@ -260,6 +266,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
     messageTarget?: { messageId: string; requestKey: string }
     hideRequestUserInputBlocks?: boolean
     isWaitingForAssistant?: boolean
+    contentFooter?: React.ReactNode
   }) => (
     <div
       data-testid="mock-message-list"
@@ -270,6 +277,7 @@ vi.mock('@/components/chat/ScrollableMessageArea', () => ({
       {messages.map(message => (
         <span key={message.id}>{message.content}</span>
       ))}
+      {contentFooter}
       {mocks.renderToolBlocks &&
         messages.map(message => (
           <ToolBlocksDisplay
@@ -669,7 +677,10 @@ vi.mock('@/features/workbench/runtimeConversationCache', () => ({
   getRuntimeConversationMessages: () => mocks.conversationMessages,
   getRuntimeConversationTurns: () => mocks.conversationTurns,
   removeRuntimeConversationTurn: () => [],
-  subscribeRuntimeConversation: (_address: RuntimeTaskAddress, listener: () => void) => {
+  subscribeRuntimeConversation: (
+    _address: RuntimeTaskAddress,
+    listener: (typeof mocks.conversationListeners)[number]
+  ) => {
     mocks.conversationListeners.push(listener)
     return () => {
       mocks.conversationListeners = mocks.conversationListeners.filter(
@@ -754,6 +765,19 @@ vi.mock('@/features/workbench/runtimeTaskLifecycle', async () => {
     useRuntimeTaskLifecycleStore: currentStore,
   }
 })
+
+// Use ModelSelector's synchronous button activation for fixture setup. This avoids
+// positioning the popup between pointer events on every provider round trip.
+async function selectModelOption(name: string) {
+  const trigger = screen.getByTestId('model-selector-button')
+  expect(trigger).toBeEnabled()
+  act(() => trigger.click())
+  const advanced = screen.queryByTestId('model-advanced-toggle')
+  if (advanced) act(() => advanced.click())
+  const option = await screen.findByTestId(`model-option-${name}`)
+  expect(option).toBeEnabled()
+  act(() => option.click())
+}
 
 it('keeps Dots acknowledgements independent while projecting a newer streamed turn', () => {
   const createdAt = '2026-01-01T00:00:00.000Z'
@@ -2701,12 +2725,9 @@ describe('TemporaryChatPanel', () => {
         } else {
           await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
         }
-        await user.click(screen.getByTestId('model-selector-button'))
-        const advanced = screen.queryByTestId('model-advanced-toggle')
-        if (advanced) await user.click(advanced)
         const modelName =
           target === 'cloud' ? cloud.name : target === 'official' ? official.name : 'company-codex'
-        await user.click(await screen.findByTestId(`model-option-${modelName}`))
+        await selectModelOption(modelName)
         if (existing) {
           expect(screen.getByTestId('model-switch-warning-dialog')).toHaveTextContent(
             threadRouting
@@ -2724,10 +2745,7 @@ describe('TemporaryChatPanel', () => {
             expect(mocks.continueInNewConversation).not.toHaveBeenCalled()
             if (providerFailure || providerPending)
               expect(screen.getByTestId('send-message-button')).toBeDisabled()
-            await user.click(screen.getByTestId('model-selector-button'))
-            const advanced = screen.queryByTestId('model-advanced-toggle')
-            if (advanced) await user.click(advanced)
-            await user.click(await screen.findByTestId(`model-option-${modelName}`))
+            await selectModelOption(modelName)
           }
           if (providerPending && !changeTargetRoundtrip) {
             expect(releaseProviderRead).toBeTypeOf('function')
@@ -2744,10 +2762,7 @@ describe('TemporaryChatPanel', () => {
           expect(releaseProviderRead).toBeTypeOf('function')
           await act(async () => releaseProviderRead?.())
           for (const name of ['company-codex', cloud.name]) {
-            await user.click(screen.getByTestId('model-selector-button'))
-            const advanced = screen.queryByTestId('model-advanced-toggle')
-            if (advanced) await user.click(advanced)
-            await user.click(await screen.findByTestId(`model-option-${name}`))
+            await selectModelOption(name)
             expect(screen.queryByTestId('model-switch-warning-dialog')).not.toBeInTheDocument()
             await user.keyboard('{Escape}')
           }
@@ -2758,10 +2773,7 @@ describe('TemporaryChatPanel', () => {
           'Keep this stand-in draft'
         )
         if (revertBeforeSend) {
-          await user.click(screen.getByTestId('model-selector-button'))
-          const advanced = screen.queryByTestId('model-advanced-toggle')
-          if (advanced) await user.click(advanced)
-          await user.click(await screen.findByTestId(`model-option-${official.name}`))
+          await selectModelOption(official.name)
           expect(screen.queryByTestId('model-switch-warning-dialog')).not.toBeInTheDocument()
         }
         if (screen.queryByTestId('model-selector-menu')) await user.keyboard('{Escape}')
@@ -2912,10 +2924,7 @@ describe('TemporaryChatPanel', () => {
           expect(mocks.sendRuntimePaneMessage.mock.lastCall?.[0]).not.toHaveProperty(
             'startNewSession'
           )
-          await user.click(screen.getByTestId('model-selector-button'))
-          const advanced = screen.queryByTestId('model-advanced-toggle')
-          if (advanced) await user.click(advanced)
-          await user.click(await screen.findByTestId(`model-option-${official.name}`))
+          await selectModelOption(official.name)
           await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
           await fillFollowupDraft('Use ChatGPT again')
           await user.click(screen.getByTestId('send-message-button'))
@@ -4291,6 +4300,186 @@ describe('TemporaryChatPanel', () => {
       await waitFor(() => expect(screen.queryByTestId('mock-queue-row')).toBeNull())
     }
   )
+  it('tracks only the latest live assistant activity and expires it after six seconds', () => {
+    vi.useFakeTimers()
+    onTestFinished(() => vi.useRealTimers())
+    const subtaskId = 'turn'
+    const lifecycle = new RuntimeTaskMachine(address)
+    lifecycle.dispatch({ type: 'turn_started', turnId: subtaskId })
+    mocks.lifecycleSnapshot = { ...lifecycle.getSnapshot(), task: undefined }
+    const emit = (action: RuntimePaneMessageAction, coalesced = false) =>
+      act(() => {
+        mocks.conversationTurns = reduceRuntimeConversationTurns(mocks.conversationTurns, action)
+        mocks.conversationMessages = projectRuntimeConversationTurns(mocks.conversationTurns)
+        for (const listener of mocks.conversationListeners)
+          listener(coalesced ? undefined : action, coalesced)
+      })
+    emit({
+      type: 'user_added',
+      message: { id: 'request', role: 'user', content: 'Check', status: 'done' },
+    })
+    render(
+      <DesktopConversationTranslation>
+        <TemporaryChatPanel
+          currentProject={null}
+          source={address}
+          initialAddress={address}
+          instanceId="default-assistant"
+          nativeConversation
+          isAssistantView
+          isDefaultAssistant
+        />
+      </DesktopConversationTranslation>
+    )
+    const waiting = () => screen.queryByTestId('message-assistant-waiting')
+    const progress = () => screen.queryByTestId('assistant-progress')
+    expect(waiting()).toBeNull()
+    emit({ type: 'assistant_bound', subtaskId, clientUserMessageId: 'request' })
+    expect(waiting()).toBeInTheDocument()
+    expect(waiting()).toHaveTextContent(/正在思考|Thinking/)
+    act(() => {
+      vi.advanceTimersByTime(1000)
+      // The first native transcript replaces the optimistic user item.
+      const [turn] = mocks.conversationTurns
+      mocks.conversationTurns = [{ ...turn, items: [{ ...turn.items[0], id: 'native-user' }] }]
+      for (const listener of mocks.conversationListeners) listener()
+    })
+    expect(waiting()).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(5000))
+    expect(waiting()).toBeNull()
+    const reasoning = { type: 'assistant_chunk', subtaskId, reasoningChunk: 'Reviewing.' } as const
+    emit(reasoning, true)
+    expect(waiting()).toHaveTextContent(/正在思考|Thinking/)
+    const tool = {
+      id: 'lookup',
+      subtaskId,
+      type: 'tool',
+      toolName: 'wework_stand_in.list_delegate_roles',
+      createdAt: 1,
+      status: 'streaming',
+    } as const
+    emit({ type: 'block_created', subtaskId, block: tool })
+    expect(waiting()).toBeInTheDocument()
+    expect(waiting()).toHaveTextContent(/正在查找资料|Searching/)
+    emit(
+      {
+        type: 'block_created',
+        subtaskId,
+        block: {
+          id: 'ack',
+          subtaskId,
+          type: 'text',
+          content: 'Checking.',
+          createdAt: 2,
+          status: 'done',
+        },
+      },
+      true
+    )
+    expect(waiting()).toBeNull()
+    expect(progress()).toBeNull()
+    emit({ type: 'block_updated', subtaskId, blockId: 'lookup', updates: { status: 'done' } })
+    expect(progress()).toBeNull()
+    // Reasoning resumes in its original item, behind the acknowledgement.
+    emit({ ...reasoning, reasoningChunk: ' Continuing.' }, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
+    expect(screen.getByText('Checking.')).toBeInTheDocument()
+    emit({
+      type: 'block_created',
+      subtaskId,
+      block: { ...tool, id: 'dispatch', toolName: 'wework_stand_in.delegate_role_task' },
+    })
+    expect(progress()).toHaveTextContent(/正在委派任务|Delegating a task/)
+    const dots = progress()?.lastElementChild
+    emit(
+      { type: 'block_updated', subtaskId, blockId: 'dispatch', updates: { status: 'done' } },
+      true
+    )
+    expect(progress()).toHaveTextContent(/正在等待结果|Waiting for results/)
+    expect(progress()?.lastElementChild).toBe(dots)
+    emit({
+      type: 'block_created',
+      subtaskId,
+      block: { ...tool, id: 'read', toolName: 'wework_stand_in.read_task' },
+    })
+    expect(progress()).toBeInTheDocument()
+    expect(progress()).toHaveTextContent(/正在读取内容|Reading/)
+    emit({
+      type: 'block_updated',
+      subtaskId,
+      blockId: 'dispatch',
+      updates: { toolOutputDelta: 'late' },
+    })
+    expect(progress()).toHaveTextContent(/正在读取内容|Reading/)
+    emit({ ...reasoning, reasoningChunk: ' Considering the file.' }, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
+    act(() => vi.advanceTimersByTime(5000))
+    const update = {
+      type: 'block_updated',
+      subtaskId,
+      blockId: 'read',
+      updates: { toolOutputDelta: 'new' },
+    } as const
+    emit(update, true)
+    expect(progress()).toHaveTextContent(/正在读取内容|Reading/)
+    act(() => vi.advanceTimersByTime(5999))
+    expect(progress()).toBeInTheDocument()
+    act(() => vi.advanceTimersByTime(1))
+    expect(progress()).toBeNull()
+    act(() => {
+      for (const listener of mocks.conversationListeners) listener()
+    })
+    expect(progress()).toBeNull()
+    emit(update, true)
+    expect(progress()).toBeInTheDocument()
+    act(() => {
+      lifecycle.dispatch({ type: 'user_input_requested' })
+      mocks.lifecycleSnapshot = { ...lifecycle.getSnapshot(), task: undefined }
+    })
+    expect(progress()).toBeNull()
+    act(() => {
+      lifecycle.dispatch({ type: 'user_input_responded' })
+      mocks.lifecycleSnapshot = { ...lifecycle.getSnapshot(), task: undefined }
+    })
+    expect(progress()).toBeNull()
+    emit(update, true)
+    expect(progress()).toBeInTheDocument()
+    const question = {
+      kind: 'request_user_input',
+      requestId: 'confirm',
+      questions: [{ id: 'go', question: 'Continue?', options: [{ label: 'Yes' }] }],
+    }
+    emit({
+      type: 'block_created',
+      subtaskId,
+      block: { ...tool, id: 'ask', toolName: 'request_user_input', renderPayload: question },
+    })
+    emit(reasoning, true)
+    expect(progress()).toBeNull()
+    emit({
+      type: 'block_updated',
+      subtaskId,
+      blockId: 'ask',
+      updates: {
+        status: 'done',
+        renderPayload: { ...question, response: { answers: { go: { answers: ['Yes'] } } } },
+      },
+    })
+    expect(progress()).toBeNull()
+    emit(reasoning, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
+    const answer = { type: 'assistant_chunk', subtaskId, itemId: 'result' } as const
+    emit({ ...answer, content: '\n' }, true)
+    emit({ ...answer, content: '\u3000' }, true)
+    expect(progress()).toHaveTextContent(/正在思考|Thinking/)
+    emit({ ...answer, content: 'Here' }, true)
+    expect(progress()).toBeNull()
+    const bubble = screen.getByText('Here')
+    emit({ ...answer, content: ' is the result.' }, true)
+    expect(screen.getByText('Here is the result.')).toBe(bubble)
+    expect(screen.getByText('Checking.')).toBeInTheDocument()
+  })
+
   it('stops waiting after the first visible reply even when processing is hidden without dots', async () => {
     mocks.busy = true
     mocks.lifecycleSnapshot = {
@@ -4918,10 +5107,7 @@ describe('TemporaryChatPanel', () => {
     })
 
     const selectCloudModel = async (name: string, reasoning?: 'low' | 'high') => {
-      await user.click(screen.getByTestId('model-selector-button'))
-      const advanced = screen.queryByTestId('model-advanced-toggle')
-      if (advanced) await user.click(advanced)
-      await user.click(await screen.findByTestId(`model-option-${name}`))
+      await selectModelOption(name)
       if (screen.queryByTestId('model-switch-warning-confirm-button')) {
         await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
       }
@@ -5676,10 +5862,7 @@ describe('TemporaryChatPanel', () => {
     })
 
     const selectModel = async (name: string) => {
-      await user.click(screen.getByTestId('model-selector-button'))
-      const advanced = screen.queryByTestId('model-advanced-toggle')
-      if (advanced) await user.click(advanced)
-      await user.click(await screen.findByTestId(`model-option-${name}`))
+      await selectModelOption(name)
       if (screen.queryByTestId('model-switch-warning-confirm-button')) {
         await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
       }
@@ -5977,10 +6160,7 @@ describe('TemporaryChatPanel', () => {
     await waitFor(() => expect(screen.getByTestId('send-message-button')).toBeEnabled())
 
     // Switching provider after revalidation must target confirmed thread-2, never the stale late thread-1.
-    await user.click(screen.getByTestId('model-selector-button'))
-    const advanced = screen.queryByTestId('model-advanced-toggle')
-    if (advanced) await user.click(advanced)
-    await user.click(await screen.findByTestId('model-option-gpt-6.1-sol'))
+    await selectModelOption('gpt-6.1-sol')
     if (screen.queryByTestId('model-switch-warning-confirm-button')) {
       await user.click(screen.getByTestId('model-switch-warning-confirm-button'))
     }

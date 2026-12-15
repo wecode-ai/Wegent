@@ -207,15 +207,32 @@ pub(crate) async fn role_device(
     role: Option<&str>,
 ) -> MysqlResult<Option<RoleDevice>> {
     // Resolve only the selected role and its leader; prompts and account revisions are not needed.
+    // Unquote at comparison time so the indexed kinds columns determine the collation.
     mysql.fetch_optional(
         "SELECT CAST(CASE WHEN JSON_TYPE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id'))='STRING' THEN NULLIF(JSON_UNQUOTE(JSON_EXTRACT(bot.json,'$.spec.execution_policy.environment_id')),'') ELSE NULL END AS CHAR CHARACTER SET utf8mb4) AS execution_device_id
          FROM kinds account
-         JOIN JSON_TABLE(account.json,'$.spec.identities[*]' COLUMNS(role_id VARCHAR(64) PATH '$.roleId',name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.name',namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.namespace')) identity_ref
-         JOIN kinds team ON team.user_id=account.user_id AND team.kind='Team' AND team.namespace=account.namespace AND team.namespace=identity_ref.namespace AND team.name=identity_ref.name AND team.is_active=TRUE
-         JOIN LATERAL (SELECT members.name,members.namespace FROM JSON_TABLE(team.json,'$.spec.members[*]' COLUMNS(position FOR ORDINALITY,role VARCHAR(64) PATH '$.role',name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.botRef.name',namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.botRef.namespace')) members ORDER BY (members.role='leader') DESC,members.position ASC LIMIT 1) member_ref ON TRUE
-         JOIN kinds bot ON bot.user_id=account.user_id AND bot.kind='Bot' AND bot.namespace=account.namespace AND bot.namespace=member_ref.namespace AND bot.name=member_ref.name AND bot.is_active=TRUE
+         JOIN JSON_TABLE(account.json, '$.spec.identities[*]' COLUMNS(
+             role_id VARCHAR(64) PATH '$.roleId',
+             name JSON PATH '$.teamRef.name',
+             namespace JSON PATH '$.teamRef.namespace'
+         )) identity_ref
+         JOIN kinds team ON team.user_id=account.user_id AND team.kind='Team' AND team.is_active=TRUE
+             AND team.namespace=account.namespace AND team.namespace=JSON_UNQUOTE(identity_ref.namespace)
+             AND team.name=JSON_UNQUOTE(identity_ref.name)
+         JOIN LATERAL (
+             SELECT members.name, members.namespace
+             FROM JSON_TABLE(team.json, '$.spec.members[*]' COLUMNS(
+                 position FOR ORDINALITY, role VARCHAR(64) PATH '$.role',
+                 name JSON PATH '$.botRef.name',
+                 namespace JSON PATH '$.botRef.namespace'
+             )) members
+             ORDER BY (members.role='leader') DESC, members.position ASC LIMIT 1
+         ) member_ref ON TRUE
+         JOIN kinds bot ON bot.user_id=account.user_id AND bot.kind='Bot' AND bot.is_active=TRUE
+             AND bot.namespace=account.namespace AND bot.namespace=JSON_UNQUOTE(member_ref.namespace)
+             AND bot.name=JSON_UNQUOTE(member_ref.name)
          WHERE account.kind=? AND account.name=? AND account.namespace=? AND account.user_id=? AND account.is_active=TRUE AND BINARY identity_ref.role_id=? LIMIT 1",
-        (ACCOUNT_KIND,DEFAULT_NAME,NAMESPACE,user,role.unwrap_or("@primary")),
+        (ACCOUNT_KIND, DEFAULT_NAME, NAMESPACE, user, role.unwrap_or("@primary")),
     ).await
 }
 
@@ -291,11 +308,19 @@ pub(crate) async fn owns_role_team(
     role: &str,
     team_id: i64,
 ) -> MysqlResult<bool> {
-    let identity:Option<i64> = tx.fetch_optional(
-        "SELECT 1 FROM kinds account JOIN JSON_TABLE(account.json,'$.spec.identities[*]' COLUMNS(role_id VARCHAR(64) PATH '$.roleId',name VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.name',namespace VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci PATH '$.teamRef.namespace')) identity_ref
-         JOIN kinds team ON team.user_id=account.user_id AND team.kind='Team' AND team.namespace=account.namespace AND team.namespace=identity_ref.namespace AND team.name=identity_ref.name AND team.is_active=TRUE
+    let identity: Option<i64> = tx.fetch_optional(
+        "SELECT 1 FROM kinds account
+         JOIN JSON_TABLE(account.json, '$.spec.identities[*]' COLUMNS(
+             role_id VARCHAR(64) PATH '$.roleId',
+             name JSON PATH '$.teamRef.name',
+             namespace JSON PATH '$.teamRef.namespace'
+         )) identity_ref
+         JOIN kinds team ON team.user_id=account.user_id AND team.kind='Team' AND team.is_active=TRUE
+             AND team.namespace=account.namespace AND team.namespace=JSON_UNQUOTE(identity_ref.namespace)
+             AND team.name=JSON_UNQUOTE(identity_ref.name)
          WHERE account.kind=? AND account.name=? AND account.namespace=? AND account.user_id=? AND account.is_active=TRUE AND BINARY identity_ref.role_id=? AND team.id=? LIMIT 1",
-        (ACCOUNT_KIND,DEFAULT_NAME,NAMESPACE,owner,role,team_id)).await?;
+        (ACCOUNT_KIND, DEFAULT_NAME, NAMESPACE, owner, role, team_id),
+    ).await?;
     Ok(identity.is_some())
 }
 
