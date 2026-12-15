@@ -9,6 +9,7 @@ import {
   confirmPendingUpdateRetry,
   quitActiveRelease,
   readRollbackHistory,
+  seedObsoleteSlotCleanupObstruction,
 } from '../e2e/desktop/modules/failed-upgrade-retry.mjs'
 import { processIsAlive } from '../e2e/desktop/process-lifecycle.mjs'
 
@@ -138,6 +139,20 @@ test('retry verification requires the real package identity and production failu
       /another package/
     )
   } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('obsolete slot cleanup obstruction deterministically blocks removal and releases cleanly', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'wework-retry-prune-lock-'))
+  const obstruction = await seedObsoleteSlotCleanupObstruction(root)
+  try {
+    await assert.rejects(
+      rm(obstruction.lockedSlot, { recursive: true, force: true, maxRetries: 0 }),
+      error => /EBUSY|EPERM|EACCES/.test(error?.code ?? '')
+    )
+  } finally {
+    await obstruction.release()
     await rm(root, { recursive: true, force: true })
   }
 })
