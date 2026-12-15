@@ -168,27 +168,33 @@ export function createCatalogContextVerification({
         // Codex keeps "persistent" in turn metadata and disables fixed effort for inference.
         const update = body.input.findLast(item => item.type === 'configuration_update')
         const metadata = codexRequestMetadata(body)
+        const followUpInputs = body.input
+          .filter(item => item.role === 'user')
+          .flatMap(item => item.content)
+          .map(part => part.text)
+          .filter(text => followUps.includes(text))
+        const requestIndex = persistentRequests.length + 1
         persistentRequests.push({
           turn: metadata?.turn_id,
           model: body.model,
           thread: body.client_metadata?.thread_id,
           effort: metadata?.reasoning_effort,
           inferenceEffort: update?.reasoning?.effort ?? body.reasoning?.effort,
+          followUps: followUpInputs,
         })
-        if (persistentRequests.length === 2) {
-          const inputs = body.input
-            .filter(item => item.role === 'user')
-            .flatMap(item => item.content)
-            .map(part => part.text)
-            .filter(text => followUps.includes(text))
-          assert.deepEqual(inputs, followUps, 'Expected both corrections in submission order')
-        }
-        const id = `catalog-persistent-${persistentRequests.length}`
+        const id = `catalog-persistent-${requestIndex}`
         const stream = streamingTextEvents(id, id, 'final_answer')
         response.writeHead(200, { 'Content-Type': 'text/event-stream' })
         response.write(createSse(stream.start))
-        if (heldResponse) await heldResponse.promise
-        response.end(createSse(stream.finish))
+        if (heldResponse) {
+          await Promise.race([
+            heldResponse.promise,
+            new Promise(resolve => response.once('close', resolve)),
+          ])
+        }
+        if (!response.destroyed && !response.writableEnded) {
+          response.end(createSse(stream.finish))
+        }
         return true
       }
       if (!prewarm) {
@@ -311,7 +317,6 @@ export function createCatalogContextVerification({
       try {
         for (const [index, effort] of ['persistent', 'high'].entries()) {
           const before = persistentRequests.length
-          const expectedCount = before + (effort === 'persistent' ? 2 : 1)
           await control.command('clickWhenEnabled', picker, { timeoutMs })
           await control.command('clickWhenEnabled', `${toggle}[aria-pressed="${index === 1}"]`, {
             timeoutMs,
@@ -345,31 +350,60 @@ export function createCatalogContextVerification({
             await control.command('waitFor', timer, { visible: effort === 'persistent', timeoutMs })
             if (effort === 'persistent') {
               await verifyInTurnFollowUps(control, timeoutMs)
-              assert.equal(
-                persistentRequests.length,
-                1,
-                'Follow-up started a second model call early'
-              )
             }
           } finally {
             heldResponse.resolve()
             heldResponse = null
           }
-          await control.command('waitFor', '[data-testid="message-assistant"]', {
-            text: `catalog-persistent-${expectedCount}`,
-            timeoutMs: modelResponseTimeoutMs,
-          })
           await waitForWorkbenchDebugState(
             control,
-            snapshot => snapshot.pane?.status?.isBusy === false,
-            `Astra ${effort} turn did not finish`
+            snapshot =>
+              snapshot.pane?.status?.isBusy === false &&
+              (effort !== 'persistent' ||
+                persistentRequests
+                  .slice(before)
+                  .some(item => item.followUps.length === followUps.length)),
+            `Astra ${effort} turn did not finish`,
+            modelResponseTimeoutMs
           )
+          await control.command('waitFor', '[data-testid="message-assistant"]', {
+            text: `catalog-persistent-${persistentRequests.length}`,
+            timeoutMs,
+          })
           await control.command('waitFor', timer, { visible: false, timeoutMs })
-          assert.equal(persistentRequests.length, expectedCount)
-          const { turn, thread } = persistentRequests[before]
+          const turnRequests = persistentRequests.slice(before)
+          if (effort === 'persistent') {
+            // Native turn/steer may preempt an open model stream on each follow-up or batch them
+            // into the next request within the same turn.
+            assert.ok(
+              turnRequests.length >= 2 && turnRequests.length <= 1 + followUps.length,
+              `Expected 2..${1 + followUps.length} model requests for persistent turn, got ${turnRequests.length}`
+            )
+            let previousCount = 0
+            for (const request of turnRequests) {
+              assert.deepEqual(
+                request.followUps,
+                followUps.slice(0, request.followUps.length),
+                'Follow-up corrections arrived out of submission order'
+              )
+              assert.ok(
+                request.followUps.length >= previousCount,
+                'Follow-up corrections regressed across requests in the same turn'
+              )
+              previousCount = request.followUps.length
+            }
+            assert.deepEqual(
+              turnRequests.at(-1)?.followUps,
+              followUps,
+              'Expected both corrections in submission order'
+            )
+          } else {
+            assert.equal(turnRequests.length, 1)
+          }
+          const { turn, thread } = turnRequests[0]
           assert.ok(thread && turn, 'Missing native Codex thread or turn id')
           if (index === 1) assert.notEqual(turn, persistentRequests[0].turn)
-          for (const request of persistentRequests.slice(before)) {
+          for (const { followUps: _followUps, ...request } of turnRequests) {
             assert.deepEqual(request, {
               turn,
               model: 'gpt-6.3-astra',
