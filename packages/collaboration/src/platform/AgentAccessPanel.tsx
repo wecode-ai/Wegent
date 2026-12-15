@@ -74,14 +74,20 @@ function resourceChoices(
   const personal = new Set<string>()
   const choices = (rows: AgentResourceOptions['devices']) => {
     const labels = new Map<string, { label: string; description: string }>()
-    const items = rows.map(item => {
+    const items: {
+      value: string
+      label: string
+      description?: string
+      group?: string
+    }[] = [{ value: '', label: copy.none }]
+    for (const item of rows) {
       const group = item.namespace && item.namespace !== 'default' ? item.namespace : null
       if (!group) personal.add(item.id)
       const source = group ? copy.groupLabel + ' · ' + group : copy.personal
       const detail = { label: item.name, description: source + ' #' + item.id }
       labels.set(item.id, detail)
-      return { value: item.id, ...detail }
-    })
+      items.push({ value: item.id, group: source, ...detail })
+    }
     return { labels, items }
   }
   return {
@@ -111,20 +117,15 @@ function ResourceSelect({
   const [open, setOpen] = useState(false)
   const selected = inventory.labels.get(value)
   const label = selected?.label ?? (value ? copy.unavailableResource + ' #' + value : copy.none)
-  const options = useMemo(
-    () =>
-      open
-        ? [{ value: '', label: copy.none, testId: props.testId + '-option-' }, ...inventory.items]
-        : closedChoices,
-    [open, inventory, copy, props.testId]
-  )
   return (
     <SearchableSelect<string>
       {...props}
       density="compact"
       className="w-full"
       value={value}
-      options={options}
+      options={open ? inventory.items : closedChoices}
+      groupLimit={8}
+      showAllLabel={(source, count) => copy.more + ' · ' + source + ' (' + count + ')'}
       open={open}
       onOpenChange={setOpen}
       searchPlaceholder={copy.resourceSearch}
@@ -181,58 +182,65 @@ function GrantList({
   const prefix = role === 'Maintainer' ? 'agent-access-maintainers' : 'agent-access-members'
   return (
     <div className="mt-1" data-testid={prefix + '-list'}>
-      {entries.slice(page * pageSize, (page + 1) * pageSize).map(target => (
-        <div key={grantKey(target)} className={styles.row}>
-          <GrantIdentity target={target} copy={copy} />
-          {resources && (
-            <div className={styles.provisions}>
-              {(['device_id', 'model_id'] as const).map(field => {
-                const label = field === 'device_id' ? copy.device : copy.model
-                const value = grantResource(target, field, revision) ?? ''
-                const id = 'agent-access-' + field + '-' + grantKey(target)
-                return (
-                  <div key={field} className="min-w-0">
-                    <span className="text-xs text-text-secondary">{label}</span>
-                    <ResourceSelect
-                      testId={id}
-                      accessibleLabel={
-                        label + ' · ' + target.display_name + ' #' + target.entity_id
-                      }
-                      inventory={resources[field]}
-                      copy={copy}
-                      value={value}
-                      disabled={saving}
-                      onChange={id => {
-                        const origin = id && !resources.personal.has(id) ? revision : undefined
-                        onResources(
-                          target,
-                          field === 'device_id'
-                            ? { device_id: id || null, deviceRevision: origin }
-                            : { model_id: id || null, modelRevision: origin }
-                        )
-                      }}
-                    />
-                    {target[field] && !value && (
-                      <span role="status" className="text-xs text-text-secondary">
-                        {copy.groupResourceCleared}
-                      </span>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-          <IconButton
-            type="button"
-            aria-label={copy.revoke + ' ' + target.display_name + ' #' + target.entity_id}
-            data-testid={'agent-access-remove-' + grantKey(target)}
-            disabled={saving}
-            onClick={() => onRemove(target)}
-          >
-            <X aria-hidden="true" />
-          </IconButton>
-        </div>
-      ))}
+      {entries.slice(page * pageSize, (page + 1) * pageSize).map(target => {
+        const recipient =
+          target.entity_type === 'everyone'
+            ? copy.everyone
+            : target.display_name + ' #' + target.entity_id
+        return (
+          <div key={grantKey(target)} className={styles.row}>
+            <GrantIdentity target={target} copy={copy} />
+            {resources && (
+              <div className={styles.provisions}>
+                {(['device_id', 'model_id'] as const).map(field => {
+                  const label = field === 'device_id' ? copy.device : copy.model
+                  const value = grantResource(target, field, revision) ?? ''
+                  const id = 'agent-access-' + field + '-' + grantKey(target)
+                  return (
+                    <div key={field} className="min-w-0">
+                      <span className="text-xs text-text-secondary">{label}</span>
+                      <ResourceSelect
+                        testId={id}
+                        accessibleLabel={label + ' · ' + recipient}
+                        inventory={resources[field]}
+                        copy={copy}
+                        value={value}
+                        disabled={saving}
+                        onChange={id => {
+                          const origin = id && !resources.personal.has(id) ? revision : undefined
+                          onResources(
+                            target,
+                            field === 'device_id'
+                              ? {
+                                  device_id: id || null,
+                                  deviceRevision: origin,
+                                }
+                              : { model_id: id || null, modelRevision: origin }
+                          )
+                        }}
+                      />
+                      {target[field] && !value && (
+                        <span role="status" className="text-xs text-text-secondary">
+                          {copy.groupResourceCleared}
+                        </span>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+            <IconButton
+              type="button"
+              aria-label={copy.revoke + ' ' + recipient}
+              data-testid={'agent-access-remove-' + grantKey(target)}
+              disabled={saving}
+              onClick={() => onRemove(target)}
+            >
+              <X aria-hidden="true" />
+            </IconButton>
+          </div>
+        )
+      })}
       {paging === 'failed' && (
         <div className={styles.feedback} role="alert">
           {copy.loadAccessFailed}
@@ -304,7 +312,9 @@ export function createGrantResource(
     'agent-grants-' + ownerId + '-' + teamId,
     async () =>
       accessDraft(teamId === undefined ? { items: [] } : await access.list(teamId), ownerId),
-    { initialData: teamId === undefined ? accessDraft({ items: [] }, ownerId) : undefined }
+    {
+      initialData: teamId === undefined ? accessDraft({ items: [] }, ownerId) : undefined,
+    }
   )
 }
 
@@ -428,7 +438,8 @@ function AccessEditor({
     entity_id: invitedProject.id,
     display_name: invitedProject.name,
   }
-  const projectSelected = invitedTarget && draft.selected && draft.Developer.entries.indexOf(invitedTarget) >= 0
+  const projectSelected =
+    invitedTarget && draft.selected && draft.Developer.entries.indexOf(invitedTarget) >= 0
   const privateLabel = maintainers ? copy.maintainersOnly : copy.private
   const privateHint = maintainers ? copy.maintainersHint : copy.privateHint
 
@@ -600,9 +611,16 @@ function AccessEditor({
       </AccessSection>
       <AccessSection title={copy.scope}>
         {invitedProject && (
-          <p className="pb-3 break-words text-sm text-text-secondary" data-testid="agent-access-invited-project">
+          <p
+            className="pb-3 break-words text-sm text-text-secondary"
+            data-testid="agent-access-invited-project"
+          >
             {copy.joined.replace('{project}', () => invitedProject.name)}{' '}
-            {projectSelected ? status === 'saved' ? copy.savedProject : copy.configureProject : copy.addProject}
+            {projectSelected
+              ? status === 'saved'
+                ? copy.savedProject
+                : copy.configureProject
+              : copy.addProject}
           </p>
         )}
         <div className={styles.line}>

@@ -45,15 +45,34 @@ fn only_canonical_subjects_and_explicit_grant_changes_are_accepted() {
             .ok()?
             .target_id(7)
             .ok()
+            .map(str::to_owned)
     };
     let change =
         |kind: &str, id: &str, role| parse(json!({"entity_type":kind,"entity_id":id,"role":role}));
-    assert_eq!(change("namespace", "7", json!("Developer")), Some(7));
-    assert_eq!(change("namespace", "8", json!(null)), Some(8));
+    assert_eq!(
+        change("everyone", "all", json!("Developer")).as_deref(),
+        Some("all")
+    );
+    assert_eq!(
+        change("everyone", "all", json!(null)).as_deref(),
+        Some("all")
+    );
+    assert_eq!(change("everyone", "all", json!("Maintainer")), None);
+    for id in ["1", "ALL", "all ", ""] {
+        assert_eq!(change("everyone", id, json!("Developer")), None);
+    }
+    assert_eq!(
+        change("namespace", "7", json!("Developer")),
+        Some(7.to_string())
+    );
+    assert_eq!(change("namespace", "8", json!(null)), Some(8.to_string()));
     assert_eq!(change("workspace", "7", json!("Developer")), None);
     assert_eq!(change("workspace", "7", json!(null)), None);
-    assert_eq!(change("user", "8", json!("Maintainer")), Some(8));
-    assert_eq!(change("user", "8", json!(null)), Some(8));
+    assert_eq!(
+        change("user", "8", json!("Maintainer")),
+        Some(8.to_string())
+    );
+    assert_eq!(change("user", "8", json!(null)), Some(8.to_string()));
     assert_eq!(parse(json!({"entity_type":"user","entity_id":"8"})), None);
     assert_eq!(
         parse(json!({"entity_type":"user","entity_id":8,"role":null})),
@@ -66,11 +85,14 @@ fn only_canonical_subjects_and_explicit_grant_changes_are_accepted() {
     }
     assert_eq!(change("workspace", "08", json!("Maintainer")), None);
     assert_eq!(change("user", "8", json!("Owner")), None);
-    assert_eq!(change("project", "8", json!("Developer")), Some(8));
+    assert_eq!(
+        change("project", "8", json!("Developer")),
+        Some(8.to_string())
+    );
     assert_eq!(change("project", "8", json!("Maintainer")), None);
     assert_eq!(
         change("project", "9223372036854775807", json!("Developer")),
-        Some(i64::MAX)
+        Some(i64::MAX.to_string())
     );
     for value in ["0", "01", "-2", " 3", "9223372036854775808"] {
         let input: Change = serde_json::from_value(
@@ -489,6 +511,69 @@ async fn verify_namespace(state: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn verify_everyone(state: &AppState) -> anyhow::Result<()> {
+    let save = async |change: Value| {
+        let body = serde_json::from_value(json!({"changes":[change]})).unwrap();
+        update_access(state, session(state, "qa-owner").await, 3001, body).await
+    };
+    let allowed = async |actor, edit| {
+        let sql = authorization::agent_access(actor, edit);
+        let (n,): (i64,) = state
+            .mysql
+            .fetch_one(
+                format!("SELECT COUNT(*) FROM kinds k WHERE k.id=3001 AND {sql}"),
+                (),
+            )
+            .await
+            .unwrap();
+        n == 1
+    };
+    let mut all = json!({"entity_type":"everyone","entity_id":"all","role":"Developer"});
+    save(all.clone()).await.unwrap();
+    assert!(allowed(8, false).await);
+    assert!(!allowed(8, true).await);
+    assert!(!allowed(0, false).await);
+    let listed = grants(state, "qa-owner", 3001).await.unwrap();
+    assert_eq!(
+        listed["items"][0],
+        json!({"entity_type":"everyone","entity_id":"all","role":"Developer","display_name":"Everyone"})
+    );
+    all["device_id"] = json!("4503");
+    assert_eq!(
+        save(all.clone()).await.err().unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    all["device_id"] = json!("4501");
+    all["model_id"] = json!("4502");
+    save(all.clone()).await.unwrap();
+    let listed = grants(state, "qa-owner", 3001).await.unwrap();
+    assert_eq!(listed["items"][0]["device_id"], "4501");
+    assert_eq!(listed["items"][0]["model_id"], "4502");
+    // A malformed public grant cannot confer access or revive old offers when repaired.
+    state
+        .mysql
+        .execute(
+            "UPDATE resource_members SET `role`='Maintainer'
+        WHERE resource_type='CollaborationAgent' AND resource_id=3001 AND entity_type='everyone'",
+            (),
+        )
+        .await?;
+    assert!(!allowed(8, false).await);
+    assert!(!allowed(8, true).await);
+    save(json!({"entity_type":"everyone","entity_id":"all","role":"Developer"}))
+        .await
+        .unwrap();
+    let repaired = grants(state, "qa-owner", 3001).await.unwrap();
+    assert!(repaired["items"][0].get("device_id").is_none());
+    assert!(repaired["items"][0].get("model_id").is_none());
+    save(all).await.unwrap();
+    save(json!({"entity_type":"everyone","entity_id":"all","role":null}))
+        .await
+        .unwrap();
+    assert!(!allowed(8, false).await);
+    Ok(())
+}
+
 async fn verify_resource_grants(state: &AppState) -> anyhow::Result<()> {
     state.mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,is_active,json) VALUES
         (4501,7,'Device','Own','default',TRUE,JSON_OBJECT()),
@@ -500,6 +585,7 @@ async fn verify_resource_grants(state: &AppState) -> anyhow::Result<()> {
         let body = serde_json::from_value(json!({"changes":changes})).unwrap();
         update_access(state, session(state, "qa-owner").await, 3001, body).await
     };
+    verify_everyone(state).await?;
     let user = json!({"entity_type":"user","entity_id":"8","role":"Developer","device_id":"4501","model_id":"4502"});
     let namespace =
         json!({"entity_type":"namespace","entity_id":"2001","role":"Developer","model_id":"4502"});

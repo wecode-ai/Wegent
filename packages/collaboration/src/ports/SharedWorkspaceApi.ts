@@ -854,7 +854,7 @@ export interface AgentProjectOptions {
 }
 
 export interface AgentGrant extends AgentGrantResources {
-  entity_type: 'user' | 'namespace' | 'project'
+  entity_type: 'user' | 'namespace' | 'project' | 'everyone'
   entity_id: string
   display_name: string
   role: 'Developer' | 'Maintainer'

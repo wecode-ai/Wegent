@@ -6,7 +6,7 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { Folder, Plus, Search, UsersRound } from 'lucide-react'
+import { Folder, Globe, Plus, Search, UsersRound } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { SegmentedControl } from '../controls/SegmentedControl'
 import { TextField } from '../controls/TextField'
@@ -44,7 +44,7 @@ interface PickerProps {
   onClose(): void
 }
 
-type Filter = 'all' | GrantTarget['entity_type']
+type Filter = 'all' | Exclude<GrantTarget['entity_type'], 'everyone'>
 const pageSize = 5
 const searchDelayMs = 180
 // The group endpoint counts Unicode characters. People can still be searched by longer emails.
@@ -59,12 +59,15 @@ export function GrantIdentity({
   copy: AccessCopy
   detail?: string
 }) {
+  const everyone = target.entity_type === 'everyone'
   const project = target.entity_type === 'project'
   const group = target.entity_type === 'namespace'
   return (
     <>
       <span aria-hidden="true" className={group ? styles.group : styles.avatar}>
-        {project ? (
+        {everyone ? (
+          <Globe className="size-4" />
+        ) : project ? (
           <Folder className="size-4" />
         ) : group ? (
           <UsersRound className="size-4" />
@@ -73,9 +76,16 @@ export function GrantIdentity({
         )}
       </span>
       <span className="min-w-0 flex-1 break-words">
-        <span className="block font-medium">{target.display_name}</span>
+        <span className="block font-medium">{everyone ? copy.everyone : target.display_name}</span>
         <span className="block text-xs text-text-secondary">
-          {detail ?? (project ? copy.project : group ? copy.groupLabel : '')} #{target.entity_id}
+          {everyone ? (
+            copy.everyoneHint
+          ) : (
+            <>
+              {detail ?? (project ? copy.project : group ? copy.groupLabel : '')} #
+              {target.entity_id}
+            </>
+          )}
         </span>
       </span>
     </>
@@ -147,12 +157,13 @@ function useCandidates(props: PickerProps, filter: Filter, term: string, page: C
     [props.projects]
   )
   const projectSearch = useAgentSearch(projectIndex, projectTerm)
+  const everyone = props.copy.everyone
   const leading = useMemo(() => {
     const eligible = (target: GrantTarget) =>
       isGrantTarget(target, ownerId) &&
       draft.Maintainer.entries.indexOf(target) < 0 &&
       (role === 'Maintainer' || draft.Developer.entries.indexOf(target) < 0)
-    const remaining =
+    const remaining: GrantTarget[] =
       page.remaining ??
       (response.data ?? [])
         .map(person => ({
@@ -161,8 +172,17 @@ function useCandidates(props: PickerProps, filter: Filter, term: string, page: C
           display_name: person.user_name,
         }))
         .filter(eligible)
+    if (
+      role === 'Developer' &&
+      filter === 'all' &&
+      !page.previous &&
+      everyone.toLocaleLowerCase().includes(term.toLocaleLowerCase())
+    ) {
+      const target = { entity_type: 'everyone' as const, entity_id: 'all', display_name: everyone }
+      if (eligible(target)) remaining.unshift(target)
+    }
     return { eligible, targets: remaining.slice(0, pageSize), overflow: remaining.slice(pageSize) }
-  }, [response.data, ownerId, draft, role, page.remaining])
+  }, [response.data, ownerId, draft, role, page, filter, everyone, term])
   const slots = pageSize - leading.targets.length
   const { targets, next } = useMemo(() => {
     const matches = (groupPage?.items ?? []).filter(
@@ -243,7 +263,10 @@ function useCandidateGrants(
   const probe = useMemo(() => {
     if (searching || !partial || teamId === undefined) return null
     const targets = candidates.filter(
-      target => !grantEdited(draft, target) && draft.Developer.entries.indexOf(target) < 0
+      target =>
+        (target.entity_type !== 'everyone' || draft.Developer.cursor) &&
+        !grantEdited(draft, target) &&
+        draft.Developer.entries.indexOf(target) < 0
     )
     return targets.length
       ? createAsyncResource('agent-grant-targets', () => access.list(teamId, { targets }))
@@ -389,7 +412,11 @@ export function AgentAccessPicker(props: PickerProps) {
             variant="unstyled"
             className={styles.result}
             showTooltip={false}
-            aria-label={action + ' ' + target.display_name + ' #' + target.entity_id}
+            aria-label={
+              target.entity_type === 'everyone'
+                ? action + ' ' + copy.everyone
+                : action + ' ' + target.display_name + ' #' + target.entity_id
+            }
             data-testid={'agent-access-add-' + grantKey(target)}
             onClick={() => onPick(target, stored.get(grantKey(target)))}
           >

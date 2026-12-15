@@ -35,6 +35,10 @@ pub(super) fn group_recipient(user: i32) -> String {
             FOR SHARE)")
 }
 
+pub(super) const EVERYONE_RECIPIENT: &str = "g.entity_type='everyone' AND g.entity_id='all'
+    AND CAST(g.entity_type AS BINARY)='everyone' AND CAST(g.entity_id AS BINARY)='all'
+    AND CAST(g.`role` AS BINARY)='Developer'";
+
 pub(super) const USE_ROLE: &str = "CAST(g.`role` AS BINARY) IN ('Developer','Maintainer')";
 
 /// The caller locks the Team row. Each subquery also locks the matching grant
@@ -56,6 +60,9 @@ pub(crate) fn agent_access(user: i32, require_maintainer: bool) -> String {
          AND (k.user_id={user}
          OR EXISTS (SELECT 1 FROM resource_members g
             WHERE g.resource_id=k.id AND {direct} AND {grant}
+            FOR SHARE)
+         OR EXISTS (SELECT 1 FROM resource_members g
+            WHERE g.resource_id=k.id AND {EVERYONE_RECIPIENT} AND {grant}
             FOR SHARE)
          OR EXISTS (SELECT /*+ INDEX(g uniq_resource_members_entity) */ 1 FROM resource_members g
             WHERE g.resource_id=k.id AND {grant} AND {group}

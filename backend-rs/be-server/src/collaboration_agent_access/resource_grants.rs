@@ -96,11 +96,18 @@ pub(super) async fn clear_stale(
     owner: i32,
     grants: &[&Change],
 ) -> MysqlResult<()> {
-    tx.execute(format!("DELETE r FROM {SUBJECTS} STRAIGHT_JOIN resource_members g ON {SUBJECT_GRANT}
+    tx.execute(
+        format!(
+            "DELETE r FROM {SUBJECTS} STRAIGHT_JOIN resource_members g ON {SUBJECT_GRANT}
         STRAIGHT_JOIN resource_members r ON {CHILDREN}
         WHERE g.invited_by_user_id<>? OR CAST(g.status AS BINARY)<>'approved'
-           OR CAST(g.`role` AS BINARY) NOT IN ('Developer','Maintainer') OR r.invited_by_user_id<>?"),
-        (Json(grants), team_id, owner, owner)).await?;
+           OR CAST(g.`role` AS BINARY) NOT IN ('Developer','Maintainer')
+           OR (g.entity_type IN ('project','everyone') AND CAST(g.`role` AS BINARY)<>'Developer')
+           OR r.invited_by_user_id<>?"
+        ),
+        (Json(grants), team_id, owner, owner),
+    )
+    .await?;
     Ok(())
 }
 

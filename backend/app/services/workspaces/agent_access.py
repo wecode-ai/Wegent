@@ -92,7 +92,7 @@ def _group_grants(
 
 def _grant_sources(
     db: Session, user_id: int, *, single_team: bool
-) -> tuple[Select, Select]:
+) -> tuple[Select, Select, Select]:
     grants = select(
         ResourceMember.id.label("grant_id"),
         ResourceMember.resource_id,
@@ -113,6 +113,15 @@ def _grant_sources(
     return (
         grants.where(_direct_user(user_id)),
         _group_grants(db, grants, user_id, single_team=single_team),
+        # Instance-wide grants are use-only. Keep the exact entity key in a
+        # separate indexed branch, never in the project or maintenance lookup.
+        grants.where(
+            user_id > 0,
+            ResourceMember.invited_by_user_id != user_id,
+            _exact_key(ResourceMember.entity_type, "everyone"),
+            _exact_key(ResourceMember.entity_id, "all"),
+            _exact_key(ResourceMember.role, BaseRole.Developer.value),
+        ),
     )
 
 
@@ -240,10 +249,14 @@ def has_collaboration_agent_grant(db: Session, team: Kind, user_id: int) -> bool
     """Runtime use needs only the first valid grant, starting with the user key."""
     if user_id <= 0 or team.user_id == user_id:
         return False
-    direct, group = _grant_sources(db, user_id, single_team=True)
+    sources = _grant_sources(db, user_id, single_team=True)
     authorized = (
         select(Kind.id)
         .join(User, User.id == Kind.user_id)
-        .where(Kind.id == team.id, _active_team(), or_(direct.exists(), group.exists()))
+        .where(
+            Kind.id == team.id,
+            _active_team(),
+            or_(*(source.exists() for source in sources)),
+        )
     )
     return bool(db.scalar(select(authorized.exists())))

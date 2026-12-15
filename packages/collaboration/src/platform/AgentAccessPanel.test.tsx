@@ -16,6 +16,7 @@ import { accessDraft, editGrant, accessChanges, hasAccessChanges } from './agent
 import { AgentAccessPanel } from './AgentAccessPanel'
 
 const user = { entity_type: 'user', entity_id: '12' } as const
+const everyone = { entity_type: 'everyone', entity_id: 'all' } as const
 const namespace = { entity_type: 'namespace', entity_id: '12' } as const
 const group = { ...namespace, display_name: 'Product design' }
 const initial: AgentGrant[] = [
@@ -241,6 +242,7 @@ it('keeps the tail of a mixed page and resumes across sparse group searches with
 it('never offers or submits old workspace or noncanonical grants as groups', async () => {
   const { render, list, listGroups, change } = editor()
   const invalid = [
+    { ...group, ...everyone },
     { ...group, entity_type: 'workspace' },
     { ...group, entity_id: '012' },
     { ...group, entity_id: 12 },
@@ -256,7 +258,11 @@ it('never offers or submits old workspace or noncanonical grants as groups', asy
   await render(42)
   expect(element('maintainers-list')).toBeNull()
   await click('selected')
-  expect(element('picker')?.querySelectorAll('[data-testid^="agent-access-add-"]')).toHaveLength(1)
+  expect(
+    Array.from(element('picker')!.querySelectorAll('[data-testid^="agent-access-add-"]'), item =>
+      item.getAttribute('data-testid')
+    )
+  ).toEqual(['agent-access-add-everyone-all', 'agent-access-add-namespace-12'])
   await click('add-namespace-12')
   await click('save')
   expect(change).toHaveBeenCalledExactlyOnceWith(42, [{ ...namespace, role: 'Developer' }])
@@ -449,7 +455,9 @@ it('checks unpaged picker targets and preserves a promotion when explicitly clea
   await render(42)
   expect(element('save')?.disabled).toBe(true)
   await click('add-member')
-  expect(list).toHaveBeenLastCalledWith(42, { targets: [group] })
+  expect(list).toHaveBeenLastCalledWith(42, {
+    targets: [{ ...everyone, display_name: '所有人' }, group],
+  })
   expect(element('add-namespace-12')).toBeNull()
   await click('more')
   expect(list).toHaveBeenLastCalledWith(42, { targets: [other] })
@@ -503,6 +511,9 @@ it('keeps per-subject resources distinct across role edits, clears and undo', ()
     },
   ])
   expect(editGrant(saved, shared, project, 'Maintainer')).toBe(shared)
+  const all = { ...everyone, display_name: 'Everyone' }
+  expect(editGrant(saved, shared, all, 'Maintainer')).toBe(shared)
+  expect(editGrant(saved, shared, { ...all, entity_id: '1' }, 'Developer')).toBe(shared)
   const undone = editGrant(saved, promoted, initial[0], 'Developer', {
     device_id: '2',
   })
@@ -593,4 +604,41 @@ it('loads resources only for draft recipients and clears only group choices on n
   expect(element('device_id-namespace-12')?.textContent).toContain('个人')
   expect(element('model_id-namespace-12')?.textContent).toContain('不提供')
   expect(change).not.toHaveBeenCalled()
+})
+
+it('offers everyone only as a use recipient and shares no resources by default', async () => {
+  const { render, change, access } = editor()
+  access.resourceOptions = async () => ({
+    devices: [],
+    models: [{ id: '33', name: 'Shared model' }],
+  })
+  await render(42)
+  await click('add-maintainer')
+  expect(element('add-everyone-all')).toBeNull()
+  await click('close-picker')
+  await click('add-member')
+  await click('kind-user')
+  expect(element('add-everyone-all')).toBeNull()
+  await click('kind-all')
+  await input('Daisy')
+  expect(element('add-everyone-all')).toBeNull()
+  await input('所有人')
+  expect(element('add-everyone-all')?.textContent).toContain('所有登录用户')
+  await click('add-everyone-all')
+  await click('save')
+  expect(change).toHaveBeenCalledExactlyOnceWith(42, [{ ...everyone, role: 'Developer' }])
+  await click('add-member')
+  expect(element('add-everyone-all')).toBeNull()
+  await click('close-picker')
+  await click('model_id-everyone-all')
+  await act(async () => {
+    document
+      .querySelector<HTMLElement>('[data-testid="agent-access-model_id-everyone-all-option-33"]')!
+      .click()
+  })
+  await click('save')
+  expect(change).toHaveBeenLastCalledWith(42, [{ ...everyone, role: 'Developer', model_id: '33' }])
+  await click('remove-everyone-all')
+  await click('save')
+  expect(change).toHaveBeenLastCalledWith(42, [{ ...everyone, role: null }])
 })

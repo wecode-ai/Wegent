@@ -111,6 +111,14 @@ const optionText = (option: SearchableSelectOption) =>
 const optionFields = (option: SearchableSelectOption) => [optionText(option)]
 const collapsedGroups: ReadonlySet<string> = new Set()
 
+// A directory snapshot is shared by all recipient rows. Its array identity
+// changes when the inventory refreshes, releasing both indexes together.
+type Directory<T extends string> = {
+  groups: Map<string, SearchableSelectOption<T>[]>
+  position: Map<T, number>
+}
+const groupedDirectories = new WeakMap<SearchableSelectOption[], Directory<string>>()
+
 function useSelectOptions<T extends string>(
   options: SearchableSelectOption<T>[],
   values: T[],
@@ -120,6 +128,8 @@ function useSelectOptions<T extends string>(
   localSearch: boolean
 ) {
   const { groups, position } = useMemo(() => {
+    const cached = limit && groupedDirectories.get(options)
+    if (cached) return cached as Directory<T>
     const position = new Map<T, number>()
     const groups = new Map<string, SearchableSelectOption<T>[]>()
     for (const [index, option] of options.entries()) {
@@ -130,7 +140,9 @@ function useSelectOptions<T extends string>(
       if (bucket) bucket.push(option)
       else groups.set(group, [option])
     }
-    return { groups, position }
+    const directory = { groups, position }
+    if (limit) groupedDirectories.set(options, directory)
+    return directory
   }, [options, limit])
   const byValue = (value: T) => options[position.get(value) ?? -1]
   const order = (left: SearchableSelectOption<T>, right: SearchableSelectOption<T>) =>

@@ -87,12 +87,26 @@ function lookup<T>(
 type Fields<T> = (item: T) => (string | undefined)[]
 type Group<T> = (item: T) => string | undefined
 
+// Cache only completed grouped indexes. An aborted search must not affect a
+// later opener. Retaining a single projection per immutable snapshot bounds it.
+const groupedSearch = new WeakMap<
+  readonly unknown[],
+  {
+    fields: unknown
+    group: unknown
+    find: (query: string, key?: string) => readonly unknown[]
+  }
+>()
+
 async function indexChoices<T>(
   items: readonly T[],
   fields: Fields<T>,
   group: Group<T> | undefined,
   signal: AbortSignal
 ) {
+  const cached = group && groupedSearch.get(items)
+  if (cached && cached.fields === fields && cached.group === group)
+    return cached.find as (query: string, key?: string) => readonly T[]
   const roots = new Map<string, Children<T>>()
   const labels = new Map<T, string[]>()
   let started = performance.now()
@@ -114,7 +128,9 @@ async function indexChoices<T>(
       for (let i = 0; i < text.length; i++) addSuffix(root, text, i, item, labels)
     }
   }
-  return (query: string, key = '') => lookup(roots.get(key), query, labels)
+  const find = (query: string, key = '') => lookup(roots.get(key), query, labels)
+  if (group) groupedSearch.set(items, { fields, group, find })
+  return find
 }
 
 export function useChoiceSearch<T>(

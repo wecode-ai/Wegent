@@ -55,11 +55,11 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 
 <!-- ui-source: ../packages/collaboration/src/project-agent-config/AgentInvitationPage.tsx -->
 
-1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared directly or through a Wegent group. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents that offer both resources to you. Access and availability are checked at run time.
+1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared with you, your Wegent groups or everyone. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents that offer both resources to you. Access and availability are checked at run time.
 2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
 3. For ongoing work, select **Invite to project**. The invitation page shows the selected agent at the top. Find and select a project, check the sharing scope, then select **Add to project**. If the project list fails to load, select **Retry**. Local agents can join local projects.
 
-Access granted to you directly or through a Wegent group lets you delegate work. Project invitations check your project permissions and the agent’s sharing scope separately. Before adding the agent, check whether the invitation page says other projects in the workspace will also be able to use it.
+Use access lets you delegate work. Project invitations check your project permissions and the agent’s sharing scope separately. An invitation shares the definition with the selected project only. It does not transfer your device or model grants.
 
 ### Create and manage an agent
 
@@ -75,7 +75,7 @@ Select a card under **I maintain** to edit an agent. Creation and editing share 
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure instructions, skills and tools. New agents have no fixed device or model. You can offer resources separately to each recipient. After saving, select **Delegate work** if available.
 - Expand **Skills and tools** and select **Bind to Agent**. Under **MCP services**, select **Add service** and enter a name and HTTP or HTTPS URL. To add several services, choose **JSON configuration**. Select **Apply** and save the agent. Edit or remove existing services individually.
-- Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to assistants before delivering the result. Save the agent first, then select a group. If prompted to **Add to this workspace**, check the sharing scope before confirming.
+- Open the agent details and select **Manage → Assistants**. This agent leads the work and appears at the root of the tree. It can work alone or delegate parts of an issue to assistants before delivering the result. If the agent has no project or existing workspace binding, select **Invite to project** and choose a project you manage. Then configure the collaborators for that project on the agent page.
 - If you can manage roles, select **Add role**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Assign in project**. Select **Save role** to apply the change. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
 
@@ -90,6 +90,8 @@ As the administrator (owner) of a cloud agent, open **Access and sharing** or se
 | Use | Who can use → Specific recipients → Add recipient | Find the agent and delegate work without editing it |
 | Maintain | Maintainers → Add maintainer | Delegate work and edit only the name, category, public description and additional instructions |
 
+To let every signed-in user on this Wegent instance find the agent and delegate work, select **Everyone** under **Who can use → Specific recipients → Add recipient**. This grants use access only. Add people or Wegent groups separately as maintainers.
+
 Additional instructions apply to this agent alone. The owner controls the base prompt, skills and sharing. By default, you share only the agent definition. Recipients cannot see your model keys.
 
 Creating an agent also saves the selected permissions. If the agent was created but sharing failed, choose **Retry**. When editing an existing agent, select **Save permissions** separately. Saving the profile leaves pending access changes unsaved.
@@ -102,12 +104,15 @@ In **Access and sharing**, add a recipient, then set **Provide device** and **Pr
 | --- | --- | --- |
 | Work on your own issue | Keep **Only me** and confirm the device and model when delegating | Your device stays private |
 | Share with colleagues | Under **Specific recipients**, offer both resources to Alex and choose **None** for both on Sam’s row | Alex can use your resources. Sam receives only the agent definition unless another grant provides resources |
+| Let everyone delegate work but offer your computer only to Alex | Keep both defaults at **None** on the **Everyone** row. Add Alex and choose the device only on Alex’s row | Alex can use this computer through the agent. If you select a device or model on the **Everyone** row and save, every signed-in user on this instance can use it through the agent |
 | Offer Wegent group resources | Save the agent in a group and add a person or group. If you own the group or have a direct Owner role, choose personal resources or devices and models from that group | The save location determines which group resources are eligible. The recipient’s group, collaboration workspaces and other members’ private devices add no options |
-| Run project work on your device | After the agent joins the project, the agent owner selects it under **Specific recipients → Add recipient → Project**, offers resources and saves permissions | Only that project can use this grant. Inviting an agent never carries over resources offered to a person or group |
+| Run project work on your device | After the agent joins the project, the agent owner selects it under **Specific recipients → Add recipient → Project**, offers resources and saves permissions | Only that project can use this grant. Inviting an agent never carries over resources offered to a person, a group or everyone |
 
 For an agent saved in a Wegent group, you can offer a personal device together with a model from that group. Check the source and ID below each name to distinguish resources with the same name. Changing the save location during creation clears previous group selections and keeps personal selections. If you switch back, select the group resources again. For a computer running Wework, the [device owner must also allow remote task access on that computer](./devices.md#collaboration-device-defaults).
 
-To withdraw one resource, choose **None** on the recipient’s row and save permissions. To revoke the entire grant, remove the recipient and save. Other grants remain effective. Switching to **Only me** or **Admin and maintainers** clears the recipient list, including project grants, when you save.
+For personal issues, Wework checks the device and model separately. For each, it checks direct offers first, then eligible Wegent group offers in ascending order of group ID, then **Everyone**. For example, Alex can use a model you offer to everyone together with a device you offer directly to Alex.
+
+To withdraw one resource, choose **None** on the recipient’s row and save permissions. To revoke the entire grant, remove the recipient and save. Other grants remain effective. Switching to **Only me** or **Admin and maintainers** clears the recipient list, including **Everyone** and project grants, when you save.
 
 When an agent runs a personal issue with a shared device or model, closing the delegation window leaves the run active. Reopen the same issue and agent to see the latest status and result. You can submit again when the run ends.
 
@@ -410,7 +415,7 @@ When you select two or more agents, choose **Keep direct collaboration** or **As
 
 Inviting an existing cloud agent from its details or from Project members shares its definition with the selected project only. Other projects in the same workspace gain no access from this invitation. Project members gain no personal rights to delegate work to the agent or edit its source. Existing workspace shares and fixed bindings retain their original scope.
 
-As the agent owner, select **Invite and configure project access** to provide a device or model. Under **Access and sharing → Specific recipients → Add recipient → Project**, select the project the agent joined. [Choose resources on the project row and save permissions](#agent-access). Invitations do not transfer resources offered to people or Wegent groups. Each assistant needs its own authorization.
+As the agent owner, select **Invite and configure project access** to provide a device or model. Under **Access and sharing → Specific recipients → Add recipient → Project**, select the project the agent joined. [Choose resources on the project row and save permissions](#agent-access). Invitations do not transfer resources offered to people, Wegent groups or everyone. Each assistant needs its own authorization.
 
 In cloud projects, maintainers can choose **Agents → All projects → Choose a project → Adopt my assistant team**. Select your team and map each role, including the lead, to a distinct project Agent running the corresponding Team. The form preselects unique account Team matches using resource ownership, namespace, name and the project binding. On save, the device exports the portable execution definitions, including Bot prompts, for server-side verification. Invite and authorize any missing agents under **Project members** first. Return to this entry to bind new source roles. After saving, you can assign issues to the lead agent. Adopting the same team again reuses its existing assignments. The project operates through its virtual members. Personal connections, device routes and conversations stay with the personal assistant.
 

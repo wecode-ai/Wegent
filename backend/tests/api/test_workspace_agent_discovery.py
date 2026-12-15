@@ -176,6 +176,23 @@ def test_market_only_projects_approved_grants_and_routing_modes(
         == 201
     )
     assert not visible()
+    everyone = _agent_grant(team, "everyone", "all")
+    test_db.add(everyone)
+    test_db.commit()
+    [row] = visible()
+    assert row["can_delegate"] and not row["can_maintain"]
+    assert not row["has_fixed_device"] and not row["has_fixed_model"]
+    assert not row["workspace_ids"]
+    everyone.role = "Maintainer"
+    test_db.commit()
+    assert not visible()
+    everyone.role = "Developer"
+    everyone.entity_id = "all "
+    test_db.commit()
+    assert not visible()
+    test_db.delete(everyone)
+    test_db.commit()
+    assert not visible()
     assert (
         test_client.post(
             f"{path}/members",

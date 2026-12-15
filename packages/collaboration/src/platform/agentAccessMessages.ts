@@ -4,7 +4,10 @@
 export const agentAccessMessages = {
   'zh-CN': {
     title: '权限与共享',
-    hint: '分享给个人或组，也可以添加维护者',
+    hint: '设置使用范围和维护者',
+    everyone: '所有人',
+    everyoneHint:
+      '本站所有登录用户均可发现并委托此智能体，通过它使用此行提供的设备和模型。',
     admin: '管理员',
     adminHint: '管理共享权限，也可以维护和使用智能体。',
     owner: '所有者',
@@ -17,15 +20,15 @@ export const agentAccessMessages = {
     emptySelected: '名单为空，保存后使用范围为「{scope}」。',
     privateHint: '只有你可以查找智能体并委托事项。',
     maintainersHint: '管理员和维护者可以查找智能体并委托事项。',
-    selectedHint: '管理员、维护者和指定的个人或组可委托事项。项目只配置设备和模型。',
+    selectedHint: '管理员、维护者和获授权的用户可委托事项。项目只配置设备和模型。',
     clearHint: '保存后将清空指定对象名单，包括项目授权。',
     rules:
       '委托时，使用者只需补充你未提供的设备或模型。提供的资源仅供该对象通过此智能体使用，不随邀请转给项目。移除一条授权不影响其他授权。',
     createHint:
-      '默认只共享智能体。添加个人或组后可分别提供个人设备和模型。保存到组时，还可选择有权共享的组资源。',
+      '默认只共享智能体。添加对象后可分别提供个人设备和模型。保存到组时，还可选择有权共享的组资源。',
     project: '项目',
     searchProjects: '搜索已加入的项目',
-    recipientHint: '个人和组获得使用权限，项目可单独配置设备和模型。',
+    recipientHint: '用户获得使用权限，项目可单独配置设备和模型。',
     joined: '已加入「{project}」。',
     addProject: '要为该项目提供设备或模型，请在「指定对象」中添加该项目。',
     configureProject: '请在该项目行选择要提供的设备或模型，保存权限后生效。',
@@ -68,7 +71,7 @@ export const agentAccessMessages = {
     saveAccess: '保存权限',
     savingAccess: '正在保存权限…',
     savedAccess: '权限已保存',
-    failedAccess: '未能保存权限。请检查所选个人和组是否仍可授权，然后重试。',
+    failedAccess: '未能保存权限。请检查所选对象是否仍可授权，然后重试。',
     retry: '重试',
     edit: '维护智能体',
     name: '智能体名称',
@@ -80,7 +83,10 @@ export const agentAccessMessages = {
   },
   en: {
     title: 'Access and sharing',
-    hint: 'Share with people and groups or add maintainers',
+    hint: 'Choose who can use and maintain this agent',
+    everyone: 'Everyone',
+    everyoneHint:
+      'All signed-in users here can find and delegate to this agent, using any device or model you select in this row.',
     admin: 'Administrator',
     adminHint: 'Manages access and can maintain and use the agent.',
     owner: 'Owner',
@@ -93,7 +99,8 @@ export const agentAccessMessages = {
     emptySelected: 'The list is empty. Saving will set access to “{scope}”.',
     privateHint: 'Only you can find the agent and delegate work.',
     maintainersHint: 'The administrator and maintainers can find the agent and delegate work.',
-    selectedHint: 'People and groups can delegate work. Project grants only provide devices and models.',
+    selectedHint:
+      'Authorized users can delegate work. Project grants only provide devices and models.',
     clearHint: 'Saving clears the recipient list, including project grants.',
     rules:
       'When delegating, recipients supply only the device or model you have not provided. Resources you provide are for this agent only. Invitations do not transfer access to projects. Other grants remain in effect when one is removed.',
@@ -101,7 +108,8 @@ export const agentAccessMessages = {
       'Only the agent is shared by default. Choose your devices and models per recipient. For agents saved in a group, you can also offer group resources you have permission to share.',
     project: 'Project',
     searchProjects: 'Search projects this agent has joined',
-    recipientHint: 'People and groups get use access. Projects can receive devices and models separately.',
+    recipientHint:
+      'Recipients can use this agent. Projects can receive devices and models separately.',
     joined: 'Joined “{project}”.',
     addProject: 'Add this project under Specific recipients to provide a device or model.',
     configureProject: 'Choose a device or model in the project row, then save permissions.',
@@ -145,7 +153,7 @@ export const agentAccessMessages = {
     savingAccess: 'Saving permissions…',
     savedAccess: 'Permissions saved',
     failedAccess:
-      'Couldn’t save permissions. Check access to the selected people and groups, then try again.',
+      'Couldn’t save permissions. Check access to the selected recipients, then try again.',
     retry: 'Retry',
     edit: 'Maintain agent',
     name: 'Agent name',

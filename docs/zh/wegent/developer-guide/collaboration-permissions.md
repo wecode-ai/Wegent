@@ -411,7 +411,7 @@ sequenceDiagram
 
 ### 独立 Issue 的智能体授权
 
-个人委托复用 `resource_members`，以 `resource_type='CollaborationAgent'` 和 Team ID 记录当前所有者对个人（`user`）或 Wegent 组（`namespace`）的授权。只接受有效的、归用户所有且不在 `projects/` 下的 Team。授权必须已批准且由当前所有者签发。组授权要求 `namespace.id` 与授权对象的十进制字符串严格匹配，组有效且层级为 `group`。使用者必须为当前组所有者或持有已批准的有效 `Namespace` 成员记录。协作空间的 ID 即使与组相同，也不能代替组授权。个人授权和组授权分别生效，有任一有效的 `Maintainer` 授权即可维护。移除一个来源后按剩余来源判断。现有 `Team` 空间共享、项目绑定及成员关系各自保留，无需迁移数据库。
+个人委托复用 `resource_members`，以 `resource_type='CollaborationAgent'` 和 Team ID 记录当前所有者对个人（`user`）、Wegent 组（`namespace`）或当前实例所有已登录用户（精确匹配 `entity_type=everyone` 和 `entity_id=all`）的授权。全员授权只允许 `Developer`，可发现和委托，不授予维护权。默认不提供设备和模型，只有全员授权下显式选择的资源可供所有已登录用户通过该智能体使用。只接受有效的、归用户所有且不在 `projects/` 下的 Team。授权必须已批准且由当前所有者签发。组授权要求 `namespace.id` 与授权对象的十进制字符串严格匹配，组有效且层级为 `group`。使用者必须为当前组所有者或持有已批准的有效 `Namespace` 成员记录。协作空间的 ID 即使与组相同，也不能代替组授权。个人授权和组授权分别生效，有任一有效的 `Maintainer` 授权即可维护。移除一个来源后按剩余来源判断。现有 `Team` 空间共享、项目绑定及成员关系各自保留，无需迁移数据库。
 
 Rust 的 `GET /api/v1/collaboration-agents/access-groups` 支持创建前查找当前用户可选的组。按 `q` 匹配组名或显示名称，每页最多五项。有 `next_cursor` 时用 `cursor` 继续查询，即使当前扫描窗口没有匹配项。提交时重新校验授权对象。
 
@@ -419,7 +419,7 @@ Rust 在 `/api/v1/collaboration-agents/{team_id}` 下校验以下操作。
 
 | 操作 | 权限和数据范围 |
 | --- | --- |
-| `GET/PATCH access` | 仅所有者可以查看或更改授权名单。新增或修改的对象限其他有效用户，所有者拥有或持有 Developer 及以上成员权限的有效 Wegent 组，或智能体已加入且所有者有权选择的项目。项目仅支持使用角色。批量变更锁定 Team 并在同一事务提交。显式传入 `role: null` 可撤销已失效对象的授权，省略角色或重复指定对象会拒绝整批变更。 |
+| `GET/PATCH access` | 仅所有者可以查看或更改授权名单。新增或修改的对象限其他有效用户，所有者拥有或持有 Developer 及以上成员权限的有效 Wegent 组，全员对象或智能体已加入且所有者有权选择的项目。全员和项目仅支持使用角色。批量变更锁定 Team 并在同一事务提交。显式传入 `role: null` 可撤销已失效对象的授权，省略角色或重复指定对象会拒绝整批变更。 |
 | `GET/PATCH profile` | 所有者和显式授权的维护者只可通过此接口读写显示名称、描述、分类和主机器人在该 Team 中的补充指令。写入复查授权及版本，版本冲突返回 409。维护权不包含授权管理、成员替换、Bot 或 Ghost 源配置编辑。 |
 | `GET routing` | 所有者可读取主机器人的设备和模型策略。获得 `Developer` 使用权或 `Maintainer` 维护权的其他用户默认使用 `user_select`。有有效资源授权时，`offered_device` 和 `offered_model` 分别返回授权标识和名称。 |
 
@@ -435,7 +435,7 @@ Rust 在创建前通过 `GET /api/v1/collaboration-agents/resource-options` 按�
 
 - 在同一授权事务中，`device_id` 和 `model_id` 各自接受规范的正十进制 Kind ID 字符串。省略保留，`null` 清除。复用 `resource_members`，子记录类型为 `CollaborationAgentDevice` 或 `CollaborationAgentModel`，`resource_id` 指向对应 Kind，`entity_type=agent_grant`，`entity_id` 为父授权行 ID 的规范十进制字符串。`invited_by_user_id=Team.user_id`，角色为 `Developer`，状态为 `approved`。撤销父授权同时清理关联资源。这些记录不授予通用设备或模型访问权。
 - 保存和每次使用都复查授权链。所有者可提供自己的有效私人资源。提供组资源还要求有效 Team 的命名空间精确匹配有效 Wegent 组名，排除 `default` 和 `projects/`。Team 所有者必须是组所有者或持有直接、已批准的 `Namespace` Owner 成员记录，实体 ID 严格匹配。仅有使用权不足以转授。有效 Device 或 Model 必须属于同一命名空间，`user_id > 0` 且无 `spec.workspaceOwnerId`。可由其他成员创建，但成员私人资源不属于组资源。云端组模型使用 `group`、实际命名空间和 `resource_user_id=Kind.user_id`，不向客户端传递密钥。
-- 个人事项分别为设备和模型优先取直接授权，再取有效组授权中组 ID 最小的一项。项目只匹配该 Team 已绑定项目的显式 `entity_type=project` 授权，严格匹配规范十进制项目 ID。邀请、个人授权和组授权都不能替代项目授权。撤销其中一项后，其他来源独立判断。旧绑定保持原有权限边界。
+- 个人事项分别为设备和模型优先取直接授权，再取有效组授权中组 ID 最小的一项，最后取有效全员授权。项目只匹配该 Team 已绑定项目的显式 `entity_type=project` 授权，严格匹配规范十进制项目 ID。邀请、个人授权、组授权和全员授权都不能替代项目授权。撤销其中一项后，其他来源独立判断。旧绑定保持原有权限边界。
 - 在同一事务中按发起人、事项、智能体锁定 `loop_items` 的 `agent_run_index` 行，拒绝并发提交并指向最新的 `agent_run` 回执。重开时读取该索引，按运行 ID 和发起人复查事项可见性。索引不授予模型或设备权限。
 
 可执行契约位于 `backend-rs/be-server/src/collaboration_agent_access/`。`tests.rs::verify_resource_grants` 检查项目绑定前置条件、非法资源整批回滚、单项清除及撤权清理。`resource_options.rs::verify_group_options` 检查组资源范围，`routing_tests.rs::verify_resource_priority` 检查多来源优先级。

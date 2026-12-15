@@ -328,8 +328,9 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
     )
 
 
+@pytest.mark.parametrize("audience", ["user", "everyone"])
 def test_catalog_rechecks_group_resource_authority(
-    test_db: Session, test_user: User, test_admin_user: User
+    audience: str, test_db: Session, test_user: User, test_admin_user: User
 ) -> None:
     grantor, recipient = test_user.id, test_admin_user.id
     group = Namespace(name="source-group", owner_user_id=recipient)
@@ -346,7 +347,7 @@ def test_catalog_rechecks_group_resource_authority(
         role="Maintainer",
         status="approved",
     )
-    offer = _agent_grant(team, "user", recipient)
+    offer = _agent_grant(team, audience, recipient if audience == "user" else "all")
     test_db.add_all([membership, offer])
     test_db.flush()
     for resource in (model, device):

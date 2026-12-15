@@ -3,7 +3,10 @@
 
 //! Independent Issues consume only personal offers, never a project or a Bot's private defaults.
 use super::{
-    authorization::{APPROVED_GRANT, USE_ROLE, agent_access, direct_recipient, group_recipient},
+    authorization::{
+        APPROVED_GRANT, EVERYONE_RECIPIENT, USE_ROLE, agent_access, direct_recipient,
+        group_recipient,
+    },
     resource_grants::CHILDREN,
 };
 use crate::loop_item_executions::agent_offer::{
@@ -102,8 +105,8 @@ impl Resolved {
     }
 }
 
-// Resolve each dimension separately in one read. Only a live direct offer
-// overrides a group offer. Group ids sort numerically, including across 9/10.
+// Resolve device and model independently: direct, then groups in numeric
+// order, then an explicit instance-wide offer. Projects never participate.
 async fn recipient_resources(
     tx: &mut impl MysqlTransaction,
     team_id: i64,
@@ -125,8 +128,9 @@ async fn recipient_resources(
              AND CAST(r.resource_type AS BINARY)='CollaborationAgent{kind}'
              AND CAST(r.status AS BINARY)='approved' AND CAST(r.`role` AS BINARY)='Developer'
           JOIN kinds d ON d.id=r.resource_id AND CAST(d.kind AS BINARY)='{kind}' AND {scope}
-          WHERE k.id=? AND (({direct}) OR ({group}))
-          ORDER BY g.entity_type='user' DESC, CAST(g.entity_id AS UNSIGNED), r.id
+          WHERE k.id=? AND (({direct}) OR ({group}) OR ({EVERYONE_RECIPIENT}))
+          ORDER BY FIELD(g.entity_type,'user','namespace','everyone'),
+                   CAST(NULLIF(g.entity_id,'all') AS UNSIGNED), r.id
           LIMIT 1 FOR SHARE)"
         )
     };

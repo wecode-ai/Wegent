@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError, state::AppState,
 };
-use authorization::{ACTIVE_GROUP, APPROVED_GRANT, GROUP_MEMBER, GROUP_WRITER};
+use authorization::{ACTIVE_GROUP, APPROVED_GRANT, EVERYONE_RECIPIENT, GROUP_MEMBER, GROUP_WRITER};
 
 #[derive(Serialize, FromMysqlRow)]
 struct Grant {
@@ -223,7 +223,13 @@ impl AccessPatch {
 }
 
 impl Change {
-    fn target_id(&self, owner: i32) -> Result<i64, FastApiError> {
+    fn target_id(&self, owner: i32) -> Result<&str, FastApiError> {
+        if self.entity_type == "everyone"
+            && self.entity_id == "all"
+            && matches!(self.role.as_deref(), None | Some("Developer"))
+        {
+            return Ok(&self.entity_id);
+        }
         self.entity_id
             .parse::<i64>()
             .ok()
@@ -240,6 +246,7 @@ impl Change {
                     None | Some("Developer" | "Maintainer")
                 )
             })
+            .map(|_| self.entity_id.as_str())
             .ok_or_else(|| {
                 FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid agent grant")
             })
@@ -306,12 +313,12 @@ async fn read_grants(
     const COLUMNS: &str = "g.entity_type,g.entity_id,g.entity_display_name AS display_name,g.`role`,NULL AS device_id,NULL AS model_id";
     let scope = format!(
         "{APPROVED_GRANT} AND g.resource_id=? AND g.invited_by_user_id=?
-         AND g.entity_type IN ('user','namespace','project') AND CAST(g.entity_type AS BINARY) IN ('user','namespace','project')
+         AND (({EVERYONE_RECIPIENT}) OR (g.entity_type IN ('user','namespace','project') AND CAST(g.entity_type AS BINARY) IN ('user','namespace','project')
          AND CAST(g.`role` AS BINARY) IN ('Developer','Maintainer')
          AND CAST(g.entity_id AS SIGNED) BETWEEN 1 AND IF(g.entity_type='project',9223372036854775807,2147483647)
          AND (g.entity_type<>'project' OR g.`role`='Developer')
          AND CAST(g.entity_id AS BINARY)=CAST(CAST(g.entity_id AS SIGNED) AS BINARY)
-         AND (g.entity_type<>'user' OR g.entity_id<>CAST(g.invited_by_user_id AS BINARY))"
+         AND (g.entity_type<>'user' OR g.entity_id<>CAST(g.invited_by_user_id AS BINARY))))"
     );
     match request {
         GrantRequest::Lookup(subjects) => {
@@ -370,7 +377,7 @@ async fn authorized_grants(
     tx.fetch_all(
         format!(
             "SELECT c.entity_type,c.entity_id,c.grant_role AS `role`,NULL AS device_id,NULL AS model_id,
-                    COALESCE(u.user_name,NULLIF(TRIM(n.display_name),''),n.name) AS display_name
+                    COALESCE(u.user_name,NULLIF(TRIM(n.display_name),''),n.name,'Everyone') AS display_name
              FROM {SUBJECTS}
              LEFT JOIN users u ON u.id=IF(c.entity_type='user',CAST(c.entity_id AS SIGNED),NULL)
                   AND u.is_active=TRUE
@@ -380,7 +387,7 @@ async fn authorized_grants(
                   AND m.resource_id=IF(n.owner_user_id<>?,n.id,NULL)
                   AND m.entity_id=? AND CAST(m.entity_id AS BINARY)=?
                   AND {GROUP_WRITER}
-             WHERE u.id IS NOT NULL OR n.owner_user_id=? OR m.id IS NOT NULL FOR SHARE OF u,n,m"
+             WHERE c.entity_type='everyone' OR u.id IS NOT NULL OR n.owner_user_id=? OR m.id IS NOT NULL FOR SHARE OF u,n,m"
         ),
         (
             Json(changes),
@@ -475,7 +482,7 @@ async fn update_access(
                     format!("DELETE g,r FROM resource_members g LEFT JOIN resource_members r ON {CHILDREN}
                      WHERE g.resource_type='CollaborationAgent' AND g.resource_id=?
                        AND g.invited_by_user_id=? AND g.status='approved'
-                       AND g.entity_type IN ('user','namespace','project') AND g.`role`='Developer'"),
+                       AND g.entity_type IN ('user','namespace','project','everyone') AND g.`role`='Developer'"),
                     (team_id, owner),
                 )
                 .await?;

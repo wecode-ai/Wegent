@@ -86,7 +86,7 @@ export function sharingSteps(control, { click, wait, captureScreenshot }) {
       'agent-sharing-' + String(++index).padStart(2, '0') + '-' + name + '.png'
     )
   async function select(field, id, description) {
-    const option = field + '-option-' + id
+    const option = field + '-option-' + (id || 'empty')
     await wait(control, byId(field), { visible: true })
     await control.command('focus', byId(field))
     await control.command('pointerClick', byId(field))
@@ -207,7 +207,7 @@ export async function verifyGroupCreation(control, { click, wait, sharing }) {
     0
   )
   await capture('personal-models-only')
-  await click(control, field('model_id') + '-option-')
+  await click(control, field('model_id') + '-option-empty')
   await wait(control, byId(field('model_id') + '-menu'), { visible: false })
   await capture('model-unset')
   await basics()
@@ -255,4 +255,48 @@ export async function verifyMarketAccess(agent, sharing, device, model) {
   assert.equal(row.has_fixed_device, device)
   assert.equal(row.has_fixed_model, model)
   assert.equal(await entry(outsiderToken), undefined)
+}
+
+export async function verifyEveryone(control, agent, sharing, { click, wait, save }) {
+  const { request, capture, outsiderToken, select, device, personal } = sharing
+  const key = 'everyone-all'
+  const endpoint = base + '/' + agent.id
+  const entry = async () =>
+    (await request(market, 'GET', undefined, outsiderToken)).agents.find(
+      item => item.team_id === agent.id
+    )
+  const verify = async (device, model) => {
+    const row = await entry()
+    assert.equal(row?.can_delegate, true)
+    assert.equal(row.can_maintain, false)
+    assert.equal(row.has_fixed_device, device)
+    assert.equal(row.has_fixed_model, model)
+  }
+  await click(control, 'agent-access-selected')
+  await wait(control, byId('agent-access-add-' + key), { visible: true })
+  await capture('everyone-picker')
+  await click(control, 'agent-access-add-' + key)
+  const field = type => 'agent-access-' + type + '_id-' + key
+  for (const type of ['device', 'model']) {
+    await wait(control, byId(field(type)) + '[data-value=""]', { visible: true })
+  }
+  await capture('everyone-definition-only')
+  await save()
+  await verify(false, false)
+  await request(endpoint + '/access', 'GET', undefined, outsiderToken, 404)
+  await request(endpoint + '/profile', 'GET', undefined, outsiderToken, 404)
+  await select(field('device'), device, 'everyone-device')
+  await save()
+  await verify(true, false)
+  await select(field('model'), personal, 'everyone-model')
+  await save()
+  await verify(true, true)
+  await click(control, 'agent-access-remove-' + key)
+  await capture('everyone-remove')
+  await save()
+  assert.equal(
+    await entry(),
+    undefined,
+    'Removing everyone must revoke discovery for an unrelated account'
+  )
 }

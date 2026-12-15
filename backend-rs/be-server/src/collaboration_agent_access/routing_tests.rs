@@ -91,6 +91,11 @@ async fn verify_recipient(state: &AppState) -> anyhow::Result<()> {
     let selection = json!({
         "execution_policy":{"mode":"user_select"}, "model_policy":{"mode":"user_select"}
     });
+    let everyone = |role| patch(state, "qa-owner", 3001, "everyone", "all", role);
+    assert_eq!(everyone(Some("Developer")).await, StatusCode::NO_CONTENT);
+    assert_eq!(recipient().await.unwrap(), selection);
+    assert_eq!(everyone(None).await, StatusCode::NO_CONTENT);
+    assert_eq!(recipient().await, Err(StatusCode::NOT_FOUND));
     let direct = |role| patch(state, "qa-owner", 3001, "user", "8", role);
     for role in ["Developer", "Maintainer"] {
         assert_eq!(direct(Some(role)).await, StatusCode::NO_CONTENT);
@@ -146,6 +151,7 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
     };
     other_group("Developer").await?;
     let changes = json!({"changes":[
+        {"entity_type":"everyone","entity_id":"all","role":"Developer","device_id":"3301","model_id":"3303"},
         {"entity_type":"namespace","entity_id":"2001","role":"Developer","device_id":"3301","model_id":"3302"},
         {"entity_type":"namespace","entity_id":"2002","role":"Developer","device_id":"3301"},
         {"entity_type":"user","entity_id":"8","role":"Developer","model_id":"3303"}
@@ -272,6 +278,40 @@ async fn verify_resource_priority(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(remaining.device, Some(device));
     assert!(!allowed(7, 3303).await?);
     assert_eq!(remaining.model.unwrap().resource, 3302);
+
+    // After group access ends, a fresh run can use the explicit Everyone
+    // grants. Old grant ids cannot be replayed, even for identical resources.
+    membership("pending").await?;
+    let public = resolve().await?.unwrap();
+    let public_device = public.device.unwrap();
+    let public_model = public.model.unwrap();
+    assert_eq!(
+        (public_device.resource, public_model.resource),
+        (3301, 3303)
+    );
+    assert_ne!(public_device.grant, device.grant);
+    assert_ne!(public_model.grant, model.grant);
+    assert!(!allowed(7, 3303).await?);
+    let mut public_run = run.clone();
+    public_run.device_grant = Some(public_device.grant);
+    public_run.model_grant = Some(public_model.grant);
+    let public_allowed = async || {
+        state
+            .mysql
+            .with_transaction(async |tx| {
+                crate::personal_issues::agent_runs::check_issue_grant(tx, &public_run, 7, 3303)
+                    .await
+            })
+            .await
+    };
+    assert!(public_allowed().await?);
+    assert_eq!(
+        patch(state, "qa-owner", 3001, "everyone", "all", None).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(!public_allowed().await?);
+    assert!(resolve().await?.is_none());
+    membership("approved").await?;
     state
         .mysql
         .execute("UPDATE kinds SET is_active=FALSE WHERE id=3301", ())

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { verifyProjectGrant } from './agent-project-grant.mjs'
-import { verifyGroupCreation, verifyMarketAccess } from './agent-sharing-story.mjs'
+import { verifyEveryone, verifyGroupCreation, verifyMarketAccess } from './agent-sharing-story.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { waitForAttribute } from './workspace-flows.mjs'
 
@@ -162,6 +162,8 @@ async function verifyMaintainerAccess(control, agent, { click, wait, sharing }) 
   await capture('revoke-user')
   await save()
   await request(`${endpoint}/profile`, 'GET', undefined, participantToken, 404)
+
+  await verifyEveryone(control, agent, sharing, { click, wait, save })
 
   // A real Wegent group must confer the role independently of the removed personal grant.
   await click(control, 'agent-access-add-maintainer')

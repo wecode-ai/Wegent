@@ -122,8 +122,13 @@ def _agent_grant(
     )
 
 
+@pytest.mark.parametrize("audience", ["user", "everyone"])
 def test_personal_agent_execution_rechecks_use_and_isolates_credentials(
-    test_client: TestClient, test_db: Session, test_user: User, test_token: str
+    audience: str,
+    test_client: TestClient,
+    test_db: Session,
+    test_user: User,
+    test_token: str,
 ) -> None:
     _, project, recipient, token = _workspace_project_with_maintainer(
         test_client, test_db, test_token
@@ -132,7 +137,7 @@ def test_personal_agent_execution_rechecks_use_and_isolates_credentials(
     owner_device = create_app_device(test_db, user_id=test_user.id)
     device = create_app_device(test_db, user_id=recipient.id)
     _add_private_capabilities(test_db, team)
-    grant = _agent_grant(team, "user", recipient.id)
+    grant = _agent_grant(team, audience, recipient.id if audience == "user" else "all")
     test_db.add(grant)
     test_db.commit()
     materialize = partial(_personal_runtime, test_client, token, team, device)

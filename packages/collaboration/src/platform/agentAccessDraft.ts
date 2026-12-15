@@ -29,6 +29,7 @@ export type GrantRole = AgentGrant['role']
 export const grantKey = (target: GrantTarget) => target.entity_type + '-' + target.entity_id
 
 export function isGrantTarget({ entity_type, entity_id }: GrantTarget, ownerId: number) {
+  if (entity_type === 'everyone') return entity_id === 'all'
   if (entity_type === 'project') {
     return (
       typeof entity_id === 'string' &&
@@ -43,6 +44,11 @@ export function isGrantTarget({ entity_type, entity_id }: GrantTarget, ownerId: 
     Number(entity_id) <= 2_147_483_647 &&
     (entity_type === 'namespace' || (entity_type === 'user' && entity_id !== String(ownerId)))
   )
+}
+
+function acceptsRole(target: GrantTarget, role: GrantRole | null) {
+  if (target.entity_type === 'everyone') return target.entity_id === 'all' && role !== 'Maintainer'
+  return role !== 'Maintainer' || target.entity_type !== 'project'
 }
 
 function targets() {
@@ -68,7 +74,7 @@ export function accessDraft(page: AgentGrantPage, ownerId: number) {
     Developer: roleList(undefined, page.next_cursor?.Developer),
   }
   for (const grant of page.items) {
-    if (grant.entity_type === 'project' && grant.role !== 'Developer') continue
+    if (!acceptsRole(grant, grant.role)) continue
     if (isGrantTarget(grant, ownerId)) draft[grant.role].entries.insert(grant)
   }
   return { ...draft, selected: memberScope(draft.Developer) }
@@ -90,7 +96,7 @@ export function appendGrants(
 ) {
   const entries = draft[role].entries.snapshot()
   for (const grant of page.items) {
-    if (grant.entity_type === 'project' && role !== 'Developer') continue
+    if (!acceptsRole(grant, role)) continue
     if (grant.role !== role || !isGrantTarget(grant, ownerId)) continue
     if (!grantEdited(draft, grant)) entries.insert(grant)
   }
@@ -117,7 +123,7 @@ export function editGrant(
   role: GrantRole | null,
   resources?: DraftResources
 ) {
-  if (role === 'Maintainer' && target.entity_type === 'project') return draft
+  if (!acceptsRole(target, role)) return draft
   const next = { ...draft }
   const updated = {
     ...(findGrant(draft, target) ?? findGrant(saved, target) ?? target),
