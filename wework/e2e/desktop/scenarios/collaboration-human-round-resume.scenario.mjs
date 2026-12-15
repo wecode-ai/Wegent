@@ -695,6 +695,17 @@ export function createDesktopScenario({
         `${MARKER}。你只完成负责人分配的 AI 子任务。`,
         uiTimeoutMs
       )
+      // A tree root runs a manager task. Direct handoffs need the original
+      // execution's own remote task, with no manager or member indirection.
+      const handoffAgent = await createAgent(
+        control,
+        request,
+        project.id,
+        `远端交接执行者-${process.pid}`,
+        '确认发布范围，收到人工答复后在原会话继续。',
+        uiTimeoutMs,
+        remoteDevice.id
+      )
       await createGroup(control, request, project.id, owner.id, uiTimeoutMs)
       rootIssue = await createAndAssignIssue(control, request, project.id, uiTimeoutMs)
 
@@ -1111,8 +1122,7 @@ export function createDesktopScenario({
         try {
           await handoff.verify(control, {
             project,
-            groupId: group.id,
-            leader: LEADER,
+            agent: handoffAgent,
             ownerId: owner.id,
             readThread: taskId =>
               rpc('runtime.tasks.transcript', { taskId }, REMOTE_DOCKER_DEVICE_ID),

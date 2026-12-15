@@ -524,8 +524,14 @@ export function createStandInCoordinatorVerification({
         text: '交付小组 · 项目负责人',
       })
       await control.command('click', '[data-testid="project-coordinator-settings"]')
-      await control.command('waitFor', `[data-testid="collaboration-group-${group.id}"]`, {
+      const root = `${CONTENT} [data-testid="project-leader-agent:${agent.id}"]`
+      await control.command('waitFor', `${root} > div > span > strong`, {
         text: '项目负责人',
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', `${root} [data-testid="collaboration-group-${group.id}"]`, {
+        text: group.name,
+        timeoutMs: uiTimeoutMs,
       })
       await captureScreenshot(control, '30-existing-group-leader-settings.png')
     },

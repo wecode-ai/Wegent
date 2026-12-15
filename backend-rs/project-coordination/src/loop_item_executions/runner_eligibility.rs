@@ -234,14 +234,22 @@ pub(super) async fn check_execution<M: Mysql>(
     {
         return Ok(Some("issue_or_resource_unavailable"));
     }
+    let id = execution.agent_id.as_deref().unwrap_or("");
+    let agent = if id.is_empty() {
+        None
+    } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
+        Some(agent.clone())
+    } else {
+        chat_agent_by_id(mysql, id).await?
+    };
     if !require_agent_use(
         mysql,
         redis,
         execution,
         read_access.workspace_id,
-        execution.agent_id.as_deref().unwrap_or(""),
+        id,
         execution.team_id,
-        retained_agent,
+        agent.as_ref(),
     )
     .await?
     {
@@ -307,17 +315,14 @@ pub(super) async fn require_agent_use<M: Mysql>(
     workspace_id: Option<i64>,
     agent_id: &str,
     mut team_id: Option<i64>,
-    retained_agent: Option<&ChatAgentRow>,
+    resolved: Option<&ChatAgentRow>,
 ) -> MysqlResult<bool> {
-    let mut project_only = false;
-    if agent_id.is_empty() {
-        // Assignments may reference a Team directly.
-    } else if let Some(agent) = resolve_agent(mysql, agent_id, retained_agent).await? {
-        let Some(agent) = require_project_agent(
+    let team = if let Some(agent) = resolved {
+        let Some(authorized) = require_project_agent(
             mysql,
             &execution.cloud_project_id,
             workspace_id,
-            &agent,
+            agent,
             execution.assigner_user_id,
         )
         .await?
@@ -325,8 +330,6 @@ pub(super) async fn require_agent_use<M: Mysql>(
             return Ok(false);
         };
         let metadata = agent.metadata();
-        project_only = metadata["authorization_version"] == 3;
-        team_id = integer(&metadata["wegent_team_id"]);
         let profile = execution.selection["runtime_profile_id"]
             .as_str()
             .filter(|id| !id.is_empty())
@@ -341,29 +344,31 @@ pub(super) async fn require_agent_use<M: Mysql>(
         {
             return Ok(false);
         }
-    } else if let Ok(value) = agent_id.parse::<i64>() {
-        team_id = Some(value);
+        authorized.team
     } else {
-        return Ok(false);
-    }
-    if let Some(team_id) = team_id.filter(|id| *id != 0) {
-        let Some(team) = require_project_team(
-            mysql,
-            &execution.cloud_project_id,
-            workspace_id,
-            team_id,
-            project_only,
-        )
-        .await?
+        if !agent_id.is_empty() {
+            let Ok(value) = agent_id.parse::<i64>() else {
+                return Ok(false);
+            };
+            team_id = Some(value);
+        }
+        let Some(id) = team_id.filter(|id| *id != 0) else {
+            return Ok(true);
+        };
+        let Some(team) =
+            require_project_team(mysql, &execution.cloud_project_id, workspace_id, id, false)
+                .await?
         else {
             return Ok(false);
         };
-        if !execution.assignment_pending()
-            && !validate_team_execution_readiness(mysql, redis, &team, execution.assigner_user_id)
-                .await?
-        {
-            return Ok(false);
-        }
+        Some(team)
+    };
+    if let Some(team) = team
+        && !execution.assignment_pending()
+        && !validate_team_execution_readiness(mysql, redis, &team, execution.assigner_user_id)
+            .await?
+    {
+        return Ok(false);
     }
     Ok(true)
 }
@@ -389,17 +394,53 @@ async fn active_runtime_profile(mysql: &impl Mysql, id: &str) -> MysqlResult<boo
     Ok(profile.is_some_and(|row| row.status == "active" && datetime_is_unset(row.deleted_at)))
 }
 
-/// Reuse the agent currently locked and edited by the caller, as the ORM
-/// identity map would. Its current grants are always checked independently.
-pub(super) async fn resolve_agent(
+/// Exact project Agent ids take precedence, even for disabled Agents.
+/// Older group snapshots can instead contain numeric Team ids. Resolve
+/// those in one project lookup, never once per participant.
+pub(crate) async fn resolve_agents(
     mysql: &impl Mysql,
-    id: &str,
+    project_id: &str,
+    mut ids: BTreeSet<String>,
     retained: Option<&ChatAgentRow>,
-) -> MysqlResult<Option<ChatAgentRow>> {
-    if let Some(agent) = retained.filter(|a| a.id == id) {
-        return Ok(Some(agent.clone()));
+) -> MysqlResult<HashMap<String, ChatAgentRow>> {
+    let mut agents = HashMap::new();
+    if let Some(agent) = retained.filter(|agent| ids.remove(&agent.id)) {
+        agents.insert(agent.id.clone(), agent.clone());
     }
-    chat_agent_by_id(mysql, id).await
+    if ids.is_empty() {
+        return Ok(agents);
+    }
+    let slots = vec!["?"; ids.len()].join(",");
+    let exact: Vec<ChatAgentRow> = mysql.fetch_all(format!(
+        "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE resource_type='chat_agent' AND id IN ({slots})"
+    ), ids.iter().cloned().collect::<Vec<_>>()).await?;
+    for agent in exact {
+        ids.remove(&agent.id);
+        agents.insert(agent.id.clone(), agent);
+    }
+    ids.retain(|id| id.parse::<i64>().is_ok_and(|team| team > 0));
+    if !ids.is_empty() {
+        let live = crate::project_store::LIVE;
+        let slots = vec!["?"; ids.len()].join(",");
+        let params = std::iter::once(project_id.to_owned())
+            .chain(ids)
+            .collect::<Vec<_>>();
+        let bindings: Vec<ChatAgentRow> = mysql.fetch_all(format!(
+            "SELECT {LOOP_ITEMS_COLUMNS} FROM loop_items WHERE cloud_project_id=? AND resource_type='chat_agent'
+             AND status='active' AND {live} AND metadata->'$.authorization_version'=3
+             AND metadata->>'$.wegent_team_id' IN ({slots}) ORDER BY id"
+        ), params).await?;
+        for agent in bindings {
+            if let Some(team) = agent
+                .metadata
+                .as_ref()
+                .and_then(|m| integer(&m.0["wegent_team_id"]))
+            {
+                agents.entry(team.to_string()).or_insert(agent);
+            }
+        }
+    }
+    Ok(agents)
 }
 
 /// `ProjectChatAgent.get`: the labeled `chat_agent` entity read.
@@ -415,6 +456,10 @@ pub(crate) async fn chat_agent_by_id<M: Mysql>(
     mysql.fetch_optional(sql, ()).await
 }
 
+pub(crate) struct AuthorizedAgent {
+    team: Option<KindRow>,
+}
+
 /// `require_project_agent`: the agent row is enabled in the project and its
 /// team binding is authorized.
 pub(crate) async fn require_project_agent(
@@ -423,7 +468,7 @@ pub(crate) async fn require_project_agent(
     workspace_id: Option<i64>,
     agent: &ChatAgentRow,
     user_id: i32,
-) -> MysqlResult<Option<ChatAgentRow>> {
+) -> MysqlResult<Option<AuthorizedAgent>> {
     if agent.cloud_project_id != project_id
         || agent.status != ACTIVE_AGENT_STATUS
         || !datetime_is_unset(agent.deleted_at)
@@ -436,7 +481,7 @@ pub(crate) async fn require_project_agent(
         return Ok(None);
     }
     if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|id| *id != 0) {
-        if require_project_team(
+        let Some(team) = require_project_team(
             mysql,
             project_id,
             workspace_id,
@@ -444,10 +489,10 @@ pub(crate) async fn require_project_agent(
             metadata["authorization_version"] == 3,
         )
         .await?
-        .is_none()
-        {
+        else {
             return Ok(None);
-        }
+        };
+        return Ok(Some(AuthorizedAgent { team: Some(team) }));
     } else {
         let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
             return Ok(None);
@@ -467,7 +512,7 @@ pub(crate) async fn require_project_agent(
             return Ok(None);
         }
     }
-    Ok(Some(agent.clone()))
+    Ok(Some(AuthorizedAgent { team: None }))
 }
 
 /// `require_project_team`: the parent workspace, the Team grant, the active

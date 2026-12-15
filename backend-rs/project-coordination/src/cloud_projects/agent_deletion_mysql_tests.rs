@@ -207,7 +207,84 @@ async fn verify_project_invitation(mysql: &MysqlService) {
             .unwrap()
             .is_none()
     );
+    // Group dispatches store Team ids while project grants belong to the binding.
+    use crate::loop_item_executions::runner_eligibility::{require_project_agent, resolve_agents};
+    let mut agents = resolve_agents(
+        mysql,
+        "1001",
+        ["4001".to_owned(), second.clone(), "4002".to_owned()].into(),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(agents.len(), 2);
+    assert_eq!(agents[&second].id, second);
+    let bound = agents.remove("4001").unwrap();
+    assert_eq!(bound.id, second);
+    assert!(
+        require_project_agent(mysql, "1001", Some(2001), &bound, 7)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        resolve_agents(mysql, "1002", ["4001".to_owned()].into(), None)
+            .await
+            .unwrap()
+            .remove("4001")
+            .is_none()
+    );
+    mysql
+        .execute(
+            "UPDATE loop_items SET status='disabled' WHERE id=?",
+            (second.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert!(
+        resolve_agents(mysql, "1001", ["4001".to_owned()].into(), None)
+            .await
+            .unwrap()
+            .remove("4001")
+            .is_none()
+    );
+    mysql
+        .execute(
+            "UPDATE loop_items SET status='active' WHERE id=?",
+            (second.as_str(),),
+        )
+        .await
+        .unwrap();
+    for (role, allowed) in [("Reporter", false), ("Developer", true)] {
+        mysql
+            .execute(
+                "UPDATE resource_members SET role=? WHERE resource_type='Team' AND resource_id=4001 AND entity_type='project' AND entity_id='1001'",
+                (role,),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            require_project_agent(mysql, "1001", Some(2001), &bound, 7)
+                .await
+                .unwrap()
+                .is_some(),
+            allowed
+        );
+    }
     remove(mysql, "1001", &second, 7, 1).await.unwrap();
+    assert!(
+        resolve_agents(mysql, "1001", ["4001".to_owned()].into(), None)
+            .await
+            .unwrap()
+            .remove("4001")
+            .is_none()
+    );
+    assert!(
+        require_project_agent(mysql, "1001", Some(2001), &bound, 7)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         permissions::project_team_grant(mysql, 4001, "1001")
             .await

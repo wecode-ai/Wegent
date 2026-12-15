@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { selectCollaborationIssueAgent } from './workspace-flows.mjs'
 import { readMcpToolOutput } from './mcp-tool-results.mjs'
 import {
   assistantMessage,
@@ -147,10 +148,16 @@ export function createRemoteHandoff({
       )
       await control.command('waitFor', scoped('collaboration-issue-detail'), { text: title })
       const recipient = await createHandoffRecipient(request, project.id, issue.id)
-      await control.command('clickWhenEnabled', scoped('cloud-todo-detail-assignee'))
-      const option = id(`cloud-todo-detail-assignee-option-group:${options.groupId}`)
-      await control.command('waitFor', option, { text: options.leader, timeoutMs: uiTimeoutMs })
-      await control.command('clickWhenEnabled', option)
+      await selectCollaborationIssueAgent(
+        control,
+        scoped('cloud-todo-detail-assignee'),
+        options.agent.id,
+        uiTimeoutMs
+      )
+      await control.command('waitFor', scoped('cloud-todo-state-assignee'), {
+        text: options.agent.name,
+        timeoutMs: uiTimeoutMs,
+      })
       const question = await waitForValue(
         requests,
         items => items.find(item => item.question === QUESTION && item.blocks_progress),
