@@ -2,6 +2,7 @@ import { pluginTrialMessages } from "./composer/pluginTrialMessages";
 import { pluginPickerMessages } from "./composer/pluginPickerMessages";
 import { quickPhraseMessages } from "./composer/quickPhraseMessages";
 import { contextUsageMessages } from "./composer/contextUsageMessages";
+import { runtimeTokenMetricsMessages } from "./composer/runtimeTokenMetricsMessages";
 import { autocompleteMessages } from "./composer/autocompleteMessages";
 import { queueMessages } from "./conversation/queueMessages";
 import { projectWorkMessages } from "./controls/projectWorkMessages";
@@ -1718,6 +1719,7 @@ export function createCollaborationTranslator(
       issueCommentMessages[locale][key] ??
       autocompleteMessages[locale][key] ??
       contextUsageMessages[locale][key] ??
+      runtimeTokenMetricsMessages[locale][key] ??
       pluginPickerMessages[locale][key] ??
       pluginTrialMessages[locale][key] ??
       quickPhraseMessages[locale][key] ??

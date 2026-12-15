@@ -61,6 +61,7 @@ export interface AppPreferences {
   detailedTelemetryEnabled: boolean
   telemetryEnabled: boolean
   performanceRecordingEnabled: boolean
+  runtimeTokenMetricsEnabled: boolean
   supervisorPrinciples: string
   supervisorModelSelection: ModelSelectionConfig | null
   projectAiModelSelection: ModelSelectionConfig | null
@@ -150,6 +151,7 @@ export interface AppPreferencesPatch {
   detailedTelemetryDestination?: { host: string; projectKey: string } | null
   telemetryEnabled?: boolean
   performanceRecordingEnabled?: boolean
+  runtimeTokenMetricsEnabled?: boolean
   supervisorPrinciples?: string
   supervisorModelSelection?: ModelSelectionConfig | null
   projectAiModelSelection?: ModelSelectionConfig | null
@@ -204,6 +206,7 @@ export const defaultAppPreferences: AppPreferences = {
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
+  runtimeTokenMetricsEnabled: false,
   supervisorPrinciples: '',
   supervisorModelSelection: null,
   projectAiModelSelection: null,
@@ -390,6 +393,10 @@ export function mergeAppPreferences(value: unknown): AppPreferences {
       typeof record.performanceRecordingEnabled === 'boolean'
         ? record.performanceRecordingEnabled
         : defaultAppPreferences.performanceRecordingEnabled,
+    runtimeTokenMetricsEnabled:
+      typeof record.runtimeTokenMetricsEnabled === 'boolean'
+        ? record.runtimeTokenMetricsEnabled
+        : defaultAppPreferences.runtimeTokenMetricsEnabled,
     supervisorPrinciples:
       typeof record.supervisorPrinciples === 'string'
         ? record.supervisorPrinciples

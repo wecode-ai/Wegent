@@ -668,6 +668,12 @@ export function GeneralSettingsPage() {
             label: t('workbench.general_settings_performance_recording'),
             description: t('workbench.general_settings_performance_recording_description'),
           })}
+          {renderSwitchRow({
+            preferenceKey: 'runtimeTokenMetricsEnabled',
+            testId: 'general-runtime-token-metrics-toggle',
+            label: t('workbench.general_settings_runtime_token_metrics'),
+            description: t('workbench.general_settings_runtime_token_metrics_description'),
+          })}
           <SettingsRow
             label={
               <span className="flex items-center gap-2">

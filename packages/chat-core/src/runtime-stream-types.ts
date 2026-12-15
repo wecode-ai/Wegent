@@ -53,6 +53,8 @@ export interface ChatChunkPayload {
   offset?: number;
   result?: ChatResultPayload;
   deviceId?: string;
+  /** Native turn identity when a usage-only chunk has no subtask identity. */
+  turnId?: string;
 }
 
 export interface ChatDonePayload {

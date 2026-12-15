@@ -72,6 +72,14 @@ export interface RuntimeTaskStreamHandlers {
   onMessageAction: (action: RuntimePaneMessageAction) => void;
   onAssistantStart?: (turnId: string) => void;
   onAssistantFirstToken?: (turnId: string) => void;
+  onAssistantOutputDelta?: (
+    turnId: string,
+    output: {
+      text: string;
+      reasoning: string;
+      contentMode?: "append" | "delta" | "snapshot";
+    },
+  ) => void;
   onAssistantResponseSize?: (turnId: string, responseSizeBytes: number) => void;
   onAssistantSettled?: (
     turnId: string,
@@ -80,6 +88,10 @@ export interface RuntimeTaskStreamHandlers {
   ) => void;
   onAssistantRecovered?: (turnId: string) => void;
   onContextUsageUpdated?: (usage: RuntimeContextUsage) => void;
+  onAssistantUsageUpdated?: (
+    turnId: string,
+    usage: RuntimeContextUsage,
+  ) => void;
   onSubagentActivity?: (payload: RuntimeSubagentActivityPayload) => void;
   onRuntimeTaskTitleUpdated?: (payload: RuntimeTaskTitleUpdatedPayload) => void;
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
@@ -100,6 +112,15 @@ export interface RuntimeConversationStreamHandlers {
   ) => void;
   onAssistantStart?: (address: RuntimeTaskAddress, turnId: string) => void;
   onAssistantFirstToken?: (address: RuntimeTaskAddress, turnId: string) => void;
+  onAssistantOutputDelta?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
+    output: {
+      text: string;
+      reasoning: string;
+      contentMode?: "append" | "delta" | "snapshot";
+    },
+  ) => void;
   onAssistantResponseSize?: (
     address: RuntimeTaskAddress,
     turnId: string,
@@ -114,6 +135,11 @@ export interface RuntimeConversationStreamHandlers {
   onAssistantRecovered?: (address: RuntimeTaskAddress, turnId: string) => void;
   onContextUsageUpdated?: (
     address: RuntimeTaskAddress,
+    usage: RuntimeContextUsage,
+  ) => void;
+  onAssistantUsageUpdated?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
     usage: RuntimeContextUsage,
   ) => void;
   onSubagentActivity?: (
@@ -209,6 +235,8 @@ export function createRuntimeConversationStreamHandlers(
         },
         onAssistantFirstToken: (turnId) =>
           handlers.onAssistantFirstToken?.(address, turnId),
+        onAssistantOutputDelta: (turnId, output) =>
+          handlers.onAssistantOutputDelta?.(address, turnId, output),
         onAssistantResponseSize: (turnId, responseSizeBytes) =>
           handlers.onAssistantResponseSize?.(
             address,
@@ -225,6 +253,8 @@ export function createRuntimeConversationStreamHandlers(
         },
         onContextUsageUpdated: (usage) =>
           handlers.onContextUsageUpdated?.(address, usage),
+        onAssistantUsageUpdated: (turnId, usage) =>
+          handlers.onAssistantUsageUpdated?.(address, turnId, usage),
         onSubagentActivity: (payload) =>
           handlers.onSubagentActivity?.(address, payload),
         onRuntimeTaskTitleUpdated: (payload) =>
@@ -419,6 +449,8 @@ export function createRuntimeTaskStreamHandlers(
       const reasoningChunk = getReasoningChunk(payload.result);
       if (!identity) {
         if (contextUsage && !payload.content && !reasoningChunk) {
+          if (payload.turnId)
+            handlers.onAssistantUsageUpdated?.(payload.turnId, contextUsage);
           handlers.onContextUsageUpdated?.(contextUsage);
           return;
         }
@@ -459,6 +491,11 @@ export function createRuntimeTaskStreamHandlers(
         handlers.onContextUsageUpdated?.(contextUsage);
       }
       if (payload.content || reasoningChunk) {
+        handlers.onAssistantOutputDelta?.(identity.subtaskId, {
+          text: payload.content ?? "",
+          reasoning: reasoningChunk ?? "",
+          ...(payload.contentMode && { contentMode: payload.contentMode }),
+        });
         if (!firstTokenSent.has(identity.subtaskId)) {
           firstTokenSent.add(identity.subtaskId);
           handlers.onAssistantFirstToken?.(identity.subtaskId);

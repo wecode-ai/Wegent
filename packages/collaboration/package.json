@@ -365,6 +365,10 @@
       "types": "./src/composer/ContextUsageIndicator.tsx",
       "import": "./src/composer/ContextUsageIndicator.tsx"
     },
+    "./composer/RuntimeTokenMetricsIndicator": {
+      "types": "./src/composer/RuntimeTokenMetricsIndicator.tsx",
+      "import": "./src/composer/RuntimeTokenMetricsIndicator.tsx"
+    },
     "./composer/QuickPhraseMenu": {
       "types": "./src/composer/QuickPhraseMenu.tsx",
       "import": "./src/composer/QuickPhraseMenu.tsx"

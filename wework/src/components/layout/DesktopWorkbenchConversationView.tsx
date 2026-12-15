@@ -780,6 +780,11 @@ function DesktopWorkbenchConversationSurface({
                                     )}
                                     variant="desktop"
                                     projectChat={projectChatWithModelSelectorSignal}
+                                    runtimeTokenMetricsAddress={
+                                      paneVisible && workbenchVisible && currentRuntimeTask
+                                        ? currentRuntimeTask
+                                        : null
+                                    }
                                     projectWork={projectWork}
                                     showProjectWorkBar={false}
                                     renderConversationToolSelector={
@@ -986,6 +991,9 @@ function DesktopWorkbenchConversationSurface({
                       }
                       variant="desktop"
                       projectChat={newTaskChat}
+                      runtimeTokenMetricsAddress={
+                        paneVisible && workbenchVisible ? currentRuntimeTask : null
+                      }
                       projectWork={emptyProjectWork}
                       projectWorkBarMiddleContext={projectSpaceContext}
                       projectWorkBarTrailingContext={newChatToolSelector}

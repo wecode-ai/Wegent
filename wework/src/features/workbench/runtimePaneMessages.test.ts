@@ -937,6 +937,48 @@ describe('createRuntimeTaskStreamHandlers', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
+  test('attributes usage-only chunks to the native turn while preserving context usage', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onContextUsageUpdated = vi.fn()
+    const onAssistantUsageUpdated = vi.fn()
+    const contextUsage = {
+      total: {
+        totalTokens: 15_000,
+        inputTokens: 12_000,
+        cachedInputTokens: 2_000,
+        outputTokens: 3_000,
+        reasoningOutputTokens: 0,
+      },
+      last: {
+        totalTokens: 8_000,
+        inputTokens: 7_000,
+        cachedInputTokens: 1_000,
+        outputTokens: 1_000,
+        reasoningOutputTokens: 0,
+      },
+      modelContextWindow: 258_000,
+    }
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onContextUsageUpdated,
+      onAssistantUsageUpdated,
+    })
+
+    handlers.onChatChunk?.({
+      taskId: 'runtime-task-1',
+      deviceId: 'device-1',
+      turnId: 'turn-1',
+      content: '',
+      result: { contextUsage },
+    })
+
+    expect(onAssistantUsageUpdated).toHaveBeenCalledWith('turn-1', contextUsage)
+    expect(onContextUsageUpdated).toHaveBeenCalledWith(contextUsage)
+  })
+
   test('warns when snake case reasoning chunks reach the pane layer', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const address: RuntimeTaskAddress = {

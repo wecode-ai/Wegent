@@ -104,7 +104,7 @@ These links open runnable Story source. Examples use production controls or trac
 | [Button](../../../wework/src/stories/Button.stories.tsx)                                       | Production component and applicable states                                                          |
 | [Checkbox](../../../wework/src/stories/Checkbox.stories.tsx)                                   | Production component and applicable states                                                          |
 | [Collapsible](../../../wework/src/stories/Collapsible.stories.tsx)                             | Closed, initially expanded; retained panel input                                                    |
-| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | Production component and applicable states                                                          |
+| [ComposerComparison](../../../wework/src/stories/ComposerComparison.stories.tsx)               | Three production composer chains plus runtime speed, cache-hit, zero-hit and settled states          |
 | [ComposerProjectSelector](../../../wework/src/stories/ComposerProjectSelector.stories.tsx)     | Production component and applicable states                                                          |
 | [DeviceSelect](../../../wework/src/stories/DeviceSelect.stories.tsx)                           | Production component and applicable states                                                          |
 | [Dialogs](../../../wework/src/stories/Dialogs.stories.tsx)                                     | Production component and applicable states                                                          |

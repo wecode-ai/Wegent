@@ -50,5 +50,9 @@
   "contextMenuHint": "Right-click, long-press, or use Shift+F10",
   "scrollToEnd": "Scroll to end",
   "reviewSurface": "Review surface",
-  "reviewViewport": "Viewport width"
+  "reviewViewport": "Viewport width",
+  "runtimeTokenMetrics": "Runtime token metrics",
+  "runtimeSpeedAndCache": "Speed and cache hit",
+  "runtimeCacheMiss": "Zero cache hit",
+  "runtimeSettled": "Settled turn"
 }

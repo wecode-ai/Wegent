@@ -33,6 +33,7 @@ const mergedDefaultPreferences = {
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
+  runtimeTokenMetricsEnabled: false,
   supervisorPrinciples: '',
   supervisorModelSelection: null,
   projectAiModelSelection: null,
@@ -162,6 +163,37 @@ describe('appPreferences', () => {
 
     await expect(getAppPreferences()).resolves.toMatchObject({
       performanceRecordingEnabled: expected,
+    })
+  })
+
+  test.each([
+    [undefined, false],
+    [null, false],
+    ['true', false],
+    [true, true],
+    [false, false],
+  ])('loads runtime token metrics preference %j as %j', async (stored, expected) => {
+    invokeMock.mockResolvedValue({ runtimeTokenMetricsEnabled: stored })
+
+    const { getAppPreferences } = await import('./appPreferences')
+
+    await expect(getAppPreferences()).resolves.toMatchObject({
+      runtimeTokenMetricsEnabled: expected,
+    })
+  })
+
+  test('persists runtime token metrics through desktop preferences', async () => {
+    invokeMock.mockResolvedValue({ runtimeTokenMetricsEnabled: true })
+
+    const { updateAppPreferences } = await import('./appPreferences')
+
+    await expect(updateAppPreferences({ runtimeTokenMetricsEnabled: true })).resolves.toMatchObject(
+      {
+        runtimeTokenMetricsEnabled: true,
+      }
+    )
+    expect(invokeMock).toHaveBeenCalledWith('preferences.update', {
+      patch: { runtimeTokenMetricsEnabled: true },
     })
   })
 

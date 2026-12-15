@@ -13,11 +13,13 @@ import {
 } from '@/features/workbench/runtimePermissionMode'
 import { useTranslation } from '@/hooks/useTranslation'
 import { resolveStoredWorkspacePaths } from '@/lib/workspace-path-transfer'
+import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import type {
   Attachment,
   LocalDeviceApp,
   LocalDeviceSkill,
   ModelOptions,
+  RuntimeTaskAddress,
   UnifiedModel,
 } from '@/types/api'
 import type { CodeCommentContext, WorkspaceFileApi, WorkspaceTarget } from '@/types/workspace-files'
@@ -71,6 +73,7 @@ import {
 } from './composerTextareaTypes'
 import { ComposerModePill, GoalDraftPill } from './GoalDraftPill'
 import { ModelSelector } from './ModelSelector'
+import { RuntimeTokenMetricsIndicator } from './RuntimeTokenMetricsIndicator'
 import { PermissionModeSelector } from './PermissionModeSelector'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
 import { useAutoResizeTextarea } from './useAutoResizeTextarea'
@@ -78,6 +81,7 @@ import { useComposerDrawing } from './useComposerDrawing'
 import { useComposerModelSelector } from './useComposerModelSelector'
 
 interface CompactChatComposerProps {
+  runtimeTokenMetricsAddress?: RuntimeTaskAddress | null
   value: string
   onChange: (value: string) => void
   onBlur?: () => void
@@ -138,6 +142,7 @@ interface CompactChatComposerProps {
 export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactChatComposerProps>(
   function CompactChatComposer(
     {
+      runtimeTokenMetricsAddress,
       value,
       onChange,
       onBlur,
@@ -197,6 +202,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     ref
   ) {
     const { t } = useTranslation('common')
+    const appPreferences = useAppPreferencesState()
+    const runtimeTokenMetricsEnabled =
+      appPreferences?.preferences.runtimeTokenMetricsEnabled === true
     const { openDrawing, drawingDialog } = useComposerDrawing(onFileSelect, disabled)
     const imageInputRef = useRef<HTMLInputElement>(null)
     const cameraInputRef = useRef<HTMLInputElement>(null)
@@ -428,11 +436,19 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
         ) : null}
         {!fullscreenInputOpen &&
           (modelSelectorOverride === undefined ? (
-            <div className="mb-2 flex min-w-0 justify-end">
+            <div className="mb-2 flex min-w-0 items-center justify-end gap-2">
+              {runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && (
+                <RuntimeTokenMetricsIndicator address={runtimeTokenMetricsAddress} compact />
+              )}
               {renderModelSelector(modelSelectorControl)}
             </div>
           ) : (
-            modelSelectorOverride
+            <div className="mb-2 flex min-w-0 items-center justify-end gap-2">
+              {runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && (
+                <RuntimeTokenMetricsIndicator address={runtimeTokenMetricsAddress} compact />
+              )}
+              {modelSelectorOverride}
+            </div>
           ))}
         <form
           className="flex w-full items-end gap-2"

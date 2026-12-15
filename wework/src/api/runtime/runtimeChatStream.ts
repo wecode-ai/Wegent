@@ -12,6 +12,8 @@ import {
   decodeResponseApiPayload,
   emitDecodedResponseApiEvent,
   handlesResponseApiEvent,
+  normalizeContextUsage,
+  recordField,
   RESPONSE_API_STREAM_EVENTS,
 } from '@/stream/responseApiStream'
 
@@ -159,6 +161,37 @@ export function createRuntimeChatStream(deps: RuntimeChatStreamDeps) {
       }
       const inScope = isLocalExecutorEventInScope(event, subscription.handlers.scope)
       if (!inScope) continue
+      if (
+        event.event === 'thread/tokenUsage/updated' ||
+        event.event === 'thread.tokenUsage.updated'
+      ) {
+        const payload = event.payload
+        const data = { ...payload, ...asRecord(payload.data) }
+        const usage = normalizeContextUsage(
+          recordField(data, 'tokenUsage') ?? recordField(data, 'token_usage')
+        )
+        const taskId = stringField(payload, 'taskId') ?? stringField(data, 'taskId')
+        const deviceId = stringField(payload, 'deviceId') ?? stringField(data, 'deviceId')
+        const subtaskId =
+          stringField(payload, 'subtaskId') ??
+          stringField(data, 'subtaskId') ??
+          stringField(data, 'subtask_id')
+        const turnId =
+          stringField(payload, 'turnId') ??
+          stringField(data, 'turnId') ??
+          stringField(data, 'turn_id')
+        if (usage && taskId && deviceId) {
+          subscription.handlers.onChatChunk?.({
+            taskId,
+            deviceId,
+            ...(subtaskId ? { subtaskId } : {}),
+            ...(turnId ? { turnId } : {}),
+            content: '',
+            result: { contextUsage: usage },
+          })
+        }
+        continue
+      }
       subscription.eventCount += 1
       if (event.event === 'response.output_text.delta') {
         subscription.textDeltaCount += 1

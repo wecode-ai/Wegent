@@ -38,6 +38,7 @@ export interface ComposerToolbarProps {
   showActionHints?: boolean
   renderFeatureMenus?: (compact: boolean, permissionSelector: ReactNode) => ReactNode
   renderTrailingActions?: (compact: boolean) => ReactNode
+  statusActions?: ReactNode
   contextUsageIndicator?: ReactNode
   workspaceMenu?: ReactNode
   renderModelSelector: (
@@ -94,6 +95,7 @@ export function ComposerToolbar({
   translate: t,
   renderFeatureMenus,
   renderTrailingActions,
+  statusActions,
   hideFeatureActions = false,
   showActionHints = false,
   contextUsageIndicator,
@@ -278,6 +280,7 @@ export function ComposerToolbar({
         data-composer-toolbar-group="actions"
         className="ml-auto flex min-w-40 flex-1 items-center justify-end gap-1.5"
       >
+        {showExecutionTools ? statusActions : null}
         {showExecutionTools ? contextUsageIndicator : null}
         {showModelSelector
           ? (modelSelectorOverride ??

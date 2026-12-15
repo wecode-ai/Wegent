@@ -137,3 +137,50 @@ describe("positioned process text", () => {
     );
   });
 });
+
+describe("token usage identity", () => {
+  it("forwards a native turn id with a usage-only chunk", () => {
+    const onChatChunk = vi.fn();
+    emitResponseApiEvent(
+      { onChatChunk },
+      "thread/tokenUsage/updated",
+      {
+        taskId: "task-1",
+        deviceId: "device-1",
+        data: {
+          turnId: "turn-1",
+          tokenUsage: {
+            total: {
+              totalTokens: 120,
+              inputTokens: 100,
+              cachedInputTokens: 80,
+              outputTokens: 20,
+              reasoningOutputTokens: 0,
+            },
+            last: {
+              totalTokens: 120,
+              inputTokens: 100,
+              cachedInputTokens: 80,
+              outputTokens: 20,
+              reasoningOutputTokens: 0,
+            },
+            modelContextWindow: 100_000,
+          },
+        },
+      },
+      createResponseApiStreamState(),
+    );
+
+    expect(onChatChunk).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskId: "task-1",
+        deviceId: "device-1",
+        turnId: "turn-1",
+        content: "",
+        result: expect.objectContaining({
+          contextUsage: expect.objectContaining({ modelContextWindow: 100_000 }),
+        }),
+      }),
+    );
+  });
+});
