@@ -1,3 +1,5 @@
+import { useMemo, useSyncExternalStore } from 'react'
+
 /** A visible feedback receipt owns one deadline while its surface is observed. */
 export function createTransientFeedback(durationMs: number) {
   const listeners = new Set<() => void>()
@@ -29,4 +31,14 @@ export function createTransientFeedback(durationMs: number) {
       listeners.forEach(listener => listener())
     },
   }
+}
+
+export function useTransientFlag(durationMs: number) {
+  const feedback = useMemo(() => createTransientFeedback(durationMs), [durationMs])
+  const active = useSyncExternalStore(
+    feedback.subscribe,
+    feedback.getSnapshot,
+    feedback.getServerSnapshot
+  )
+  return [active, feedback.show] as const
 }

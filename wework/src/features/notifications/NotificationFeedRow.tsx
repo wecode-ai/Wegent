@@ -61,7 +61,7 @@ export function NotificationFeedRow({
     <div
       data-testid={`${testId}-container`}
       className={cn(
-        'relative isolate flex gap-3 border-b border-border px-4 py-3 hover:bg-muted/40',
+        'relative isolate flex gap-3 rounded-lg px-3 py-2.5 hover:bg-muted',
         unread && 'bg-muted/30'
       )}
     >
@@ -81,7 +81,7 @@ export function NotificationFeedRow({
           data-testid={testId}
           data-unread={unread ? 'true' : undefined}
           disabled={busy}
-          className="block min-h-11 w-full text-left after:absolute after:inset-0 after:z-0 after:content-[''] focus-visible:outline-none keyboard:focus-visible:after:ring-2 keyboard:focus-visible:after:ring-inset keyboard:focus-visible:after:ring-focus disabled:opacity-50 md:min-h-6"
+          className="block min-h-11 w-full text-left after:absolute after:inset-0 after:z-0 after:rounded-lg after:content-[''] focus-visible:outline-none keyboard:focus-visible:after:ring-2 keyboard:focus-visible:after:ring-inset keyboard:focus-visible:after:ring-focus disabled:opacity-50 md:min-h-6"
           onClick={onClick}
         >
           <span className="flex items-baseline justify-between gap-3">

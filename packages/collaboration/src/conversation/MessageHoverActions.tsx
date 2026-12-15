@@ -7,6 +7,7 @@ import {
 } from 'react'
 import { Check, CircleAlert, Copy, Pencil } from 'lucide-react'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
+import { Tooltip } from '../controls/Tooltip'
 import { useMarkdownServices } from '../markdown/MarkdownServices'
 import { useConversationTranslation } from './ConversationTranslation'
 import { useToolInteractionServices } from './ToolInteractionServices'
@@ -93,6 +94,7 @@ export function MessageHoverActions({
   const copyRequest = useRef(0)
   const [forking, setForking] = useState(false)
   const [observedVisible, setObservedVisible] = useState(visible)
+  const [focusWithin, setFocusWithin] = useState(false)
   const time = formatMessageTime(message.createdAt, t)
   const copyStatus = copyFeedback.status
   const copied = copyStatus === 'copied'
@@ -107,15 +109,16 @@ export function MessageHoverActions({
 
   if (observedVisible !== visible) {
     setObservedVisible(visible)
-    if (visible) {
+    if (visible && !focusWithin) {
       // Reopening invalidates pending feedback even if the hide transition was interrupted.
       setCopyFeedback(current => ({ status: 'idle', generation: current.generation + 1 }))
     }
   }
 
   const handleCopy = async (event: ReactMouseEvent<HTMLButtonElement>) => {
+    const button = event.currentTarget
     if (event.detail > 0) {
-      event.currentTarget.blur()
+      button.blur()
     }
     const request = ++copyRequest.current
     const generation = copyFeedback.generation
@@ -125,7 +128,10 @@ export function MessageHoverActions({
     } catch {
       status = 'failed'
     }
-    if (visible && request === copyRequest.current) {
+    if (
+      request === copyRequest.current &&
+      (visible || button.ownerDocument.activeElement === button)
+    ) {
       setCopyFeedback(current =>
         current.generation === generation ? { status, generation } : current
       )
@@ -144,7 +150,8 @@ export function MessageHoverActions({
     if (
       event.target !== event.currentTarget ||
       event.propertyName !== 'opacity' ||
-      visible
+      visible ||
+      event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)
     ) {
       return
     }
@@ -152,41 +159,30 @@ export function MessageHoverActions({
     setCopyFeedback(current => ({ status: 'idle', generation: current.generation + 1 }))
   }
 
+  const copyHint = copyStatus === 'idle' ? t('message_actions.copy') : copyLabel
   const copyAction = (
-    <span
-      data-testid="copy-message-action"
-      className="group/copy relative flex h-6 w-6 items-center justify-center"
-    >
-      <ControlButton variant="unstyled"
-        type="button"
-        data-testid="copy-message-button"
-        onClick={event => void handleCopy(event)}
-        title={failed ? copyLabel : t('message_actions.copy')}
-        className={[
-          'flex h-6 w-6 items-center justify-center rounded-md transition-colors',
-          copied
-            ? 'bg-text-primary text-background/70 shadow-sm hover:bg-text-primary/90 hover:text-background/80'
-            : 'text-text-muted hover:bg-muted hover:text-text-secondary',
-        ].join(' ')}
-        aria-label={copyLabel}
-      >
-        {copied ? (
-          <Check data-testid="copy-message-success-icon" className="h-4 w-4" strokeWidth={2.2} />
-        ) : failed ? (
-          <CircleAlert
-            data-testid="copy-message-failure-icon"
-            className="h-3.5 w-3.5 text-destructive"
-          />
-        ) : (
-          <Copy data-testid="copy-message-icon" className="h-3.5 w-3.5" />
-        )}
-      </ControlButton>
-      <span
-        data-testid="copy-message-label"
-        className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity group-hover/copy:opacity-100"
-      >
-        {failed ? copyLabel : t('message_actions.copy')}
-      </span>
+    <span data-testid="copy-message-action" className="flex h-6 w-6 items-center justify-center">
+      <Tooltip label={copyHint} testId="copy-message-label">
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="copy-message-button"
+          onClick={event => void handleCopy(event)}
+          className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary"
+          aria-label={copyLabel}
+        >
+          {copied ? (
+            <Check data-testid="copy-message-success-icon" className="h-3.5 w-3.5" />
+          ) : failed ? (
+            <CircleAlert
+              data-testid="copy-message-failure-icon"
+              className="h-3.5 w-3.5 text-destructive"
+            />
+          ) : (
+            <Copy data-testid="copy-message-icon" className="h-3.5 w-3.5" />
+          )}
+        </ControlButton>
+      </Tooltip>
       <span role="status" className="sr-only">
         {copyStatus === 'idle' ? '' : copyLabel}
       </span>
@@ -197,63 +193,51 @@ export function MessageHoverActions({
     message.runtimeGuidance ? 'message_actions.revise_guidance' : 'message_actions.edit'
   )
   const editAction = onEdit ? (
-    <span
-      data-testid="edit-message-action"
-      className="group/edit relative flex h-6 w-6 items-center justify-center"
-    >
-      <ControlButton variant="unstyled"
-        type="button"
-        data-testid="edit-message-button"
-        onClick={event => {
-          if (event.detail > 0) {
-            event.currentTarget.blur()
-          }
-          onEdit()
-        }}
-        title={editLabel}
-        className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary"
-        aria-label={message.runtimeGuidance ? editLabel : t('message_actions.edit_message')}
-      >
-        <Pencil data-testid="edit-message-icon" className="h-3.5 w-3.5" />
-      </ControlButton>
-      <span
-        data-testid="edit-message-label"
-        className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity group-hover/edit:opacity-100"
-      >
-        {editLabel}
-      </span>
+    <span data-testid="edit-message-action" className="flex h-6 w-6 items-center justify-center">
+      <Tooltip label={editLabel} testId="edit-message-label">
+        <ControlButton
+          variant="unstyled"
+          type="button"
+          data-testid="edit-message-button"
+          onClick={event => {
+            if (event.detail > 0) {
+              event.currentTarget.blur()
+            }
+            onEdit()
+          }}
+          className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary"
+          aria-label={message.runtimeGuidance ? editLabel : t('message_actions.edit_message')}
+        >
+          <Pencil data-testid="edit-message-icon" className="h-3.5 w-3.5" />
+        </ControlButton>
+      </Tooltip>
     </span>
   ) : null
 
   const forkAction = onFork ? (
-    <span className="group/fork relative flex h-6 w-6 items-center justify-center">
-      <ControlButton variant="unstyled"
-        type="button"
-        data-testid="fork-message-button"
-        onClick={() => {
-          if (forking) return
-          setForking(true)
-          void (async () => {
-            try {
-              await onFork()
-            } catch {
-              // The workbench callback owns user-visible error reporting.
-            } finally {
-              setForking(false)
-            }
-          })()
-        }}
-        disabled={forking}
-        title={t('continue_in_new_task')}
-        aria-label={t('continue_in_new_task')}
-        className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary disabled:pointer-events-none disabled:opacity-50"
-      >
-        <ForkTurnIcon />
-      </ControlButton>
-      <span className="pointer-events-none absolute bottom-full left-1/2 z-10 mb-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-border bg-base px-1.5 py-0.5 text-xs text-text-secondary opacity-0 shadow-sm transition-opacity group-hover/fork:opacity-100">
-        {t('continue_in_new_task')}
-      </span>
-    </span>
+    <ControlButton
+      variant="unstyled"
+      type="button"
+      data-testid="fork-message-button"
+      onClick={() => {
+        if (forking) return
+        setForking(true)
+        void (async () => {
+          try {
+            await onFork()
+          } catch {
+            // The workbench callback owns user-visible error reporting.
+          } finally {
+            setForking(false)
+          }
+        })()
+      }}
+      disabled={forking}
+      aria-label={t('continue_in_new_task')}
+      className="flex h-6 w-6 items-center justify-center rounded-md text-text-muted transition-colors hover:bg-muted hover:text-text-secondary disabled:pointer-events-none disabled:opacity-50"
+    >
+      <ForkTurnIcon />
+    </ControlButton>
   ) : null
 
   const timeLabel = time ? (
@@ -268,9 +252,13 @@ export function MessageHoverActions({
   return (
     <div
       data-testid="message-hover-actions"
+      onFocus={() => setFocusWithin(true)}
+      onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setFocusWithin(false)
+      }}
       onTransitionEnd={handleActionsTransitionEnd}
       className={[
-        'flex min-h-5 select-none items-center gap-1 text-xs text-text-muted transition-opacity duration-150',
+        'flex min-h-5 select-none items-center gap-1 text-xs text-text-muted transition-opacity duration-150 focus-within:pointer-events-auto focus-within:opacity-100',
         visible ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0',
         align === 'right' ? 'justify-end' : 'justify-start',
       ].join(' ')}

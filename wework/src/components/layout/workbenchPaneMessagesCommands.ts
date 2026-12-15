@@ -432,7 +432,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     sessionOwner.live.continuationInFlight = true
     setError(null)
     try {
-      return await dispatchContinuation(input.trim(), options)
+      return await dispatchContinuation(options?.guidanceCorrection ? input : input.trim(), options)
     } catch (error) {
       setError(formatOperationError(error, i18n.t('workbench.project_chat_send_failed')))
       return false
@@ -482,7 +482,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     } = sessionOwner.frame
     const { getRuntimeModelFields, sendContinuation, setError } = sessionOwner.commands
 
-    const submittedContent = content.trim()
+    const submittedContent = content.trim() ? content : ''
     if (!currentRuntimeTask) return false
     if (paneStatus.isBusy) {
       setError('当前回复仍在进行中，完成后再编辑')

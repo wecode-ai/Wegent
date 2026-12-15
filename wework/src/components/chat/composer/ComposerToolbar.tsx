@@ -112,6 +112,7 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
       {drawingDialog}
       <SharedComposerToolbar
         {...props}
+        showActionHints
         hideFeatureActions={voiceActive}
         onDraw={openDrawing}
         translate={(key, fallback, options) => t(key, fallback ?? key, options)}

@@ -1,7 +1,10 @@
 import { createLocalAppServices } from '@/api/local/localServices'
 import { deleteReplyPredictions } from '../../ui-reply-predictions/src/replyPredictionService'
 import { unmarkRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCache'
-import { WORKBENCH_CLOUD_ARCHIVES_CHANGED_EVENT } from '@/features/workbench/workbenchCloudDataEvents'
+import {
+  WORKBENCH_ARCHIVES_CHANGED_EVENT,
+  type RuntimeArchiveDelta,
+} from '@/features/workbench/workbenchCloudDataEvents'
 import type { RefreshWorkLists } from '@/features/workbench/workbenchContextTypes'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -19,11 +22,16 @@ import { Loader2, Trash2 } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { itemAddressKey, localHarnessSessionId } from './archivedConversationItems'
+import {
+  archiveGroups,
+  archiveProjects,
+  itemProjectKey,
+  type ArchivedProjectGroup,
+} from './archivedConversationView'
 import { createArchivedConversationsResource } from './archivedConversationsResource'
 import {
   ArchivedConversationGroups,
   ArchivedConversationsFilters,
-  type ArchivedProjectGroup,
   type ArchivedSortFilter,
   type ArchivedSourceFilter,
 } from './ArchivedConversationsSettingsContent'
@@ -74,11 +82,6 @@ function createSettingsRuntimeWorkApi() {
   return api
 }
 
-function itemProjectKey(item: ArchivedConversationItem) {
-  if (item.projectId) return `project:${item.projectId}`
-  return item.projectName || item.projectKey || item.workspacePath
-}
-
 function chunkItems<T>(items: T[], size: number) {
   const chunks: T[][] = []
   for (let index = 0; index < items.length; index += size) {
@@ -97,53 +100,6 @@ function archivedConversationAddress(item: ArchivedConversationItem) {
   }
 }
 
-function projectDisplayName(item: ArchivedConversationItem, fallback: string) {
-  const explicitName = item.projectName?.trim()
-  if (explicitName) return explicitName
-  const normalizedPath = item.workspacePath.replace(/[\\/]+$/, '')
-  return normalizedPath.split(/[\\/]/).filter(Boolean).at(-1) || fallback
-}
-
-function groupItems(items: ArchivedConversationItem[], fallbackProjectName: string) {
-  const groups = new Map<string, { name: string; items: ArchivedConversationItem[] }>()
-  items.forEach(item => {
-    const key = itemProjectKey(item)
-    const existing = groups.get(key)
-    if (existing) {
-      existing.items.push(item)
-      return
-    }
-    groups.set(key, {
-      name: projectDisplayName(item, fallbackProjectName),
-      items: [item],
-    })
-  })
-  return [...groups.entries()].map(([key, group]) => ({ key, ...group }))
-}
-
-function matchesSearch(item: ArchivedConversationItem, query: string) {
-  const normalizedQuery = query.trim().toLowerCase()
-  if (!normalizedQuery) return true
-  return [
-    item.title,
-    item.projectName,
-    item.workspacePath,
-    item.taskId,
-    item.deviceAddress,
-    item.deviceId,
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
-    .includes(normalizedQuery)
-}
-
-function archivedTimestamp(value?: string | number | null) {
-  if (!value) return 0
-  const timestamp = new Date(value).getTime()
-  return Number.isNaN(timestamp) ? 0 : timestamp
-}
-
 function cleanupErrorsFromResults(results: Record<string, unknown>[]) {
   return results
     .flatMap(result => {
@@ -155,23 +111,6 @@ function cleanupErrorsFromResults(results: Record<string, unknown>[]) {
     })
     .slice(0, 3)
     .join('; ')
-}
-
-function sortItems(items: ArchivedConversationItem[], sort: ArchivedSortFilter) {
-  const sorted = [...items]
-  if (sort === 'alphabetical') {
-    return sorted.sort((left, right) => left.title.localeCompare(right.title))
-  }
-  if (sort === 'created') {
-    return sorted.sort(
-      (left, right) => archivedTimestamp(right.createdAt) - archivedTimestamp(left.createdAt)
-    )
-  }
-  return sorted.sort(
-    (left, right) =>
-      archivedTimestamp(right.updatedAt || right.createdAt) -
-      archivedTimestamp(left.updatedAt || left.createdAt)
-  )
 }
 
 function DeleteArchivedConversationDialog({
@@ -307,7 +246,9 @@ function ArchivedConversationsSettingsContent({
   const { t } = useTranslation('common')
   const [resource] = useState(() => createArchivedConversationsResource(api))
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
-  const { items, loading } = snapshot
+  const { baseItems = snapshot.items, receipts, cloudStatus } = snapshot
+  const loading = snapshot.loading || cloudStatus === 'loading'
+  const cloudError = cloudStatus === 'failed' ? t('workbench.archived_cloud_refresh_failed') : null
   const [actionError, setError] = useState<string | null>(null)
   const loadMessage = snapshot.failure?.cause instanceof Error ? snapshot.failure.cause.message : ''
   const loadError = snapshot.failure
@@ -319,7 +260,7 @@ function ArchivedConversationsSettingsContent({
         )
       : t('workbench.archived_conversations_load_failed', '加载已归档任务失败')
     : null
-  const error = actionError ?? loadError
+  const error = actionError ?? loadError ?? cloudError
   const [search, setSearch] = useState('')
   const [source, setSource] = useState<ArchivedSourceFilter>('all')
   const [sort, setSort] = useState<ArchivedSortFilter>('updated')
@@ -336,54 +277,22 @@ function ArchivedConversationsSettingsContent({
   const [lastUnarchived, setLastUnarchived] = useState<ArchivedConversationItem | null>(null)
   const operation = useRef(false)
   const loadArchivedConversations = resource.reload
-  useDOMEvent('window', WORKBENCH_CLOUD_ARCHIVES_CHANGED_EVENT, () => void resource.reload())
+  useDOMEvent('window', WORKBENCH_ARCHIVES_CHANGED_EVENT, event => {
+    const delta = (event as CustomEvent<RuntimeArchiveDelta>).detail
+    if (!delta) void resource.refreshRuntime()
+    else if (delta.owner === api.listArchivedConversations)
+      resource.appendArchives(delta.readItems())
+  })
 
-  const filteredItemsBeforeProject = useMemo(() => {
-    return items.filter(item => {
-      if (source !== 'all' && item.source !== source) return false
-      return matchesSearch(item, search)
-    })
-  }, [items, search, source])
-
-  const projectGroups = useMemo(() => {
-    const groups = new Map<string, { key: string; name: string; count: number }>()
-    items.forEach(item => {
-      const key = itemProjectKey(item)
-      const existing = groups.get(key)
-      if (existing) {
-        existing.count += 1
-        return
-      }
-      groups.set(key, {
-        key,
-        name: projectDisplayName(item, t('workbench.archived_no_project', '无项目')),
-        count: 1,
-      })
-    })
-    return [...groups.values()].sort((left, right) => left.name.localeCompare(right.name))
-  }, [items, t])
-
-  const visibleItems = useMemo(() => {
-    const projectItems =
-      projectKey === 'all'
-        ? filteredItemsBeforeProject
-        : filteredItemsBeforeProject.filter(item => itemProjectKey(item) === projectKey)
-    return sortItems(projectItems, sort)
-  }, [filteredItemsBeforeProject, projectKey, sort])
-
-  const groupedItems = useMemo<ArchivedProjectGroup[]>(() => {
-    const fallbackProjectName = t('workbench.archived_no_project', '无项目')
-    if (projectKey === 'all') return groupItems(visibleItems, fallbackProjectName)
-    return [
-      {
-        key: projectKey,
-        name:
-          projectGroups.find(project => project.key === projectKey)?.name ?? fallbackProjectName,
-        items: visibleItems,
-      },
-    ]
-  }, [projectGroups, projectKey, t, visibleItems])
-  const hasArchivedItems = items.length > 0
+  const fallback = t('workbench.archived_no_project', '无项目')
+  const getProjects = useMemo(() => archiveProjects(fallback), [fallback])
+  const getGroups = useMemo(
+    () => archiveGroups(source, search, projectKey, sort, fallback),
+    [source, search, projectKey, sort, fallback]
+  )
+  const { byKey, projectGroups, cloudProjects } = getProjects(baseItems, receipts)
+  const { groups: groupedItems } = getGroups(baseItems, receipts)
+  const hasArchivedItems = baseItems.length > 0 || !!receipts?.size
   const bulkDeleteRunning = bulkDeleteProgress?.running === true
 
   const handleUnarchive = async (item: ArchivedConversationItem) => {
@@ -402,6 +311,7 @@ function ArchivedConversationsSettingsContent({
         const address = archivedConversationAddress(item)
         const receipt = await api.unarchiveConversation(address)
         if (!receipt.accepted) throw new Error(receipt.error ?? '')
+        resource.forgetArchive(item)
         unmarkRuntimeConversationArchived(address)
         if (!resource.isActive()) return
         await onRefreshWorkLists?.({ unarchivedTasks: [address] })
@@ -478,6 +388,7 @@ function ArchivedConversationsSettingsContent({
 
     if (pendingDelete.type !== 'single') {
       let deleteItems = pendingDelete.items
+      const sources = new Set(deleteItems.map(item => item.source))
       const targetKeys = new Set(deleteItems.map(itemAddressKey))
       setPendingDelete(null)
       setArchivedBulkDeleteProgress({ completed: 0, total: deleteItems.length, running: true })
@@ -535,7 +446,7 @@ function ArchivedConversationsSettingsContent({
             })
           }
 
-          const verified = await resource.fetchAll()
+          const verified = await resource.fetchForDeletion(sources)
           const refreshedItems = verified.items
           const remainingItems = refreshedItems.filter(
             item => !hasArchivedBulkDeletedKey(itemAddressKey(item))
@@ -640,7 +551,8 @@ function ArchivedConversationsSettingsContent({
 
   const handleBulkDelete = () => {
     const current = resource.getSnapshot()
-    if (current.loading || current.failure || current.items.length === 0) return
+    if (current.loading || current.failure || current.cloudStatus || current.items.length === 0)
+      return
     setOperationError(null)
     setPendingDelete({ type: 'all', items: current.items })
   }
@@ -649,6 +561,7 @@ function ArchivedConversationsSettingsContent({
     const current = resource.getSnapshot()
     if (current.loading || current.failure) return
     const projectItems = current.items.filter(item => itemProjectKey(item) === group.key)
+    if (current.cloudStatus && projectItems.some(item => item.source === 'cloud')) return
     if (projectItems.length === 0) return
     setOperationError(null)
     setPendingDelete({ type: 'project', projectName: group.name, items: projectItems })
@@ -683,7 +596,7 @@ function ArchivedConversationsSettingsContent({
               type="button"
               data-testid="archived-bulk-delete-button"
               onClick={handleBulkDelete}
-              disabled={bulkDeleteRunning || loading || !!snapshot.failure}
+              disabled={bulkDeleteRunning || loading || !!snapshot.failure || !!cloudError}
               className="flex h-8 items-center gap-1.5 rounded-md bg-destructive/10 px-2.5 text-sm text-destructive hover:bg-destructive/15 disabled:cursor-not-allowed disabled:opacity-45 max-md:h-11 wework:bg-red-500/10 wework:text-red-500 wework:hover:bg-red-500/15"
             >
               {bulkDeleteRunning ? (
@@ -776,6 +689,7 @@ function ArchivedConversationsSettingsContent({
           sort={sort}
           projectKey={projectKey}
           projects={projectGroups}
+          selectedProject={byKey.get(projectKey)}
           onSearchChange={setSearch}
           onSourceChange={setSource}
           onSortChange={setSort}
@@ -783,25 +697,28 @@ function ArchivedConversationsSettingsContent({
         />
       )}
 
-      {error && (visibleItems.length > 0 || loading) && errorIndicator}
-      {loading && visibleItems.length > 0 && loadingIndicator}
-      {loadError && (
+      {error && (groupedItems.size > 0 || loading) && errorIndicator}
+      {loading && groupedItems.size > 0 && loadingIndicator}
+      {(loadError || cloudError) && (
         <ControlButton
           variant="unstyled"
           type="button"
           data-testid="archived-retry"
-          onClick={() => void resource.reload()}
+          disabled={snapshot.loading}
+          onClick={() => {
+            if (!resource.getSnapshot().loading) void resource.reload()
+          }}
           className="mt-2 min-h-11 rounded-md border border-border px-3 text-sm md:min-h-8"
         >
-          {t('common.retry')}
+          {t('workbench.retry')}
         </ControlButton>
       )}
       <div className="mt-3">
-        {loading && visibleItems.length === 0 ? (
+        {loading && groupedItems.size === 0 ? (
           loadingIndicator
-        ) : error && visibleItems.length === 0 ? (
+        ) : error && groupedItems.size === 0 ? (
           errorIndicator
-        ) : visibleItems.length === 0 ? (
+        ) : groupedItems.size === 0 ? (
           <div
             data-testid="archived-empty"
             className="rounded-xl border border-border bg-surface/40 px-5 py-6 text-sm text-text-primary"
@@ -815,7 +732,9 @@ function ArchivedConversationsSettingsContent({
             groups={groupedItems}
             showHeaders={projectKey === 'all'}
             busyKey={busyKey}
-            allowProjectDelete={!loading && !snapshot.failure}
+            canDeleteProject={key =>
+              !snapshot.loading && !snapshot.failure && (!cloudStatus || !cloudProjects.has(key))
+            }
             onDelete={handleDelete}
             onDeleteProject={handleProjectDelete}
             onUnarchive={item => void handleUnarchive(item)}
