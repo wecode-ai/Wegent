@@ -23,7 +23,7 @@ function deliverySummary(delivery: SharedIssueDetailDelivery) {
     creatorId: delivery.created_by_user_id,
     hasNotes: Boolean(markdown),
     preview: markdown?.slice(0, PREVIEW_LIMIT).split(/\r?\n/, 1)[0].replace(/^#{1,6}\s+/, ''),
-    messageCount: deliveryMessages(delivery.chat).length,
+    messageCount: delivery.message_count ?? deliveryMessages(delivery.chat).length,
   }
 }
 
@@ -42,13 +42,12 @@ export function IssueDeliveryRow({
 }) {
   const { id, version, markdown } = delivery
   const title = delivery.title?.trim()
-  const summaryOnly = markdown === undefined && Boolean(title)
+  const needsPreview = !title && markdown === undefined && delivery.has_notes !== false
   const row = useRef<HTMLButtonElement>(null)
   const [revealed, setRevealed] = useState(() => typeof IntersectionObserver === 'undefined')
   const reveal = useCallback<IntersectionObserverCallback>(entries => {
     if (entries.some(entry => entry.isIntersecting)) setRevealed(true)
   }, [])
-  const needsPreview = !title && markdown === undefined
   useIntersectionEvent(row, reveal, { enabled: needsPreview && !revealed })
   const resource = useMemo(
     () =>
@@ -70,9 +69,17 @@ export function IssueDeliveryRow({
     [delivery, state.data]
   )
   const notePreview = title || snapshot?.preview
-  const messageCount = snapshot?.messageCount ?? 0
+  const messageCount = snapshot?.messageCount ?? delivery.message_count ?? 0
+  const attachments = useMemo(
+    () => ({
+      paths: delivery.assets.map(asset => asset.relative_path).join('\n'),
+      names: delivery.assets.map(asset => asset.display_name || asset.relative_path).join('、'),
+    }),
+    [delivery.assets]
+  )
   const contents: string[] = []
-  if (snapshot?.hasNotes) contents.push(translate('todo.delivery_notes', '交付说明'))
+  if (snapshot?.hasNotes ?? delivery.has_notes)
+    contents.push(translate('todo.delivery_notes', '交付说明'))
   if (messageCount > 0) {
     contents.push(
       translate('todo.delivery_message_count', '{{count}} 条消息', {
@@ -86,13 +93,13 @@ export function IssueDeliveryRow({
         count: delivery.assets.length,
       })
     )
-  if (!summaryOnly && !snapshot)
+  if (needsPreview && !snapshot)
     contents.push(
       failed
         ? translate('todo.delivery_summary_failed', '内容加载失败，点击查看')
         : translate('todo.delivery_summary_loading', '正在加载内容…')
     )
-  if (!summaryOnly && snapshot && contents.length === 0 && !notePreview)
+  if (!notePreview && contents.length === 0)
     contents.push(translate('todo.delivery_empty', '无交付内容'))
   const creatorId = delivery.created_by_user_id ?? snapshot?.creatorId
   const creator =
@@ -124,12 +131,12 @@ export function IssueDeliveryRow({
         {contents.length > 0 && (
           <span className="block text-sm text-text-primary">{contents.join(' · ')}</span>
         )}
-        {!summaryOnly && delivery.assets.length > 0 && (
+        {delivery.assets.length > 0 && (
           <span
             className="mt-0.5 block truncate text-xs text-text-secondary"
-            title={delivery.assets.map(asset => asset.relative_path).join('\n')}
+            title={attachments.paths}
           >
-            {delivery.assets.map(asset => asset.display_name || asset.relative_path).join('、')}
+            {attachments.names}
           </span>
         )}
         <span className="mt-0.5 block text-xs text-text-muted">

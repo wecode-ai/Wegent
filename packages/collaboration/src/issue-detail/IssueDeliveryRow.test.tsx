@@ -251,6 +251,8 @@ it('loads a preview only when an untitled delivery becomes visible', async () =>
           ...delivery,
           id,
           title: id === 'batch-3' ? '  ' : id,
+          has_notes: true,
+          message_count: 2,
           markdown: undefined,
           chat: undefined,
         }))}
@@ -266,7 +268,8 @@ it('loads a preview only when an untitled delivery becomes visible', async () =>
     '[data-testid^="todo-detail-open-delivery-"]'
   )
   expect(rows).toHaveLength(2)
-  expect(rows[0].textContent).toContain('1 个附件')
+  expect(rows[0].textContent).toContain('交付说明 · 2 条消息 · 1 个附件')
+  expect(rows[0].textContent).toContain('报告.pdf')
   await act(async () => rows[0].click())
   expect(onOpen).toHaveBeenCalledExactlyOnceWith('batch-1')
   expect(getDelivery).not.toHaveBeenCalled()
