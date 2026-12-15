@@ -13,9 +13,12 @@ from langchain_core.tools import ToolException
 from langchain_mcp_adapters.interceptors import MCPToolCallRequest, MCPToolCallResult
 from mcp.types import CallToolResult, TextContent
 
+from shared.utils.connector_tools import split_connector_tool
+
 logger = logging.getLogger(__name__)
 
 _IMAGE_TOOL = "nanoBanana2-generate"
+_QUALIFIED_IMAGE_TOOL_SUFFIX = f"__{_IMAGE_TOOL}"
 _BUSY_CODES = frozenset({"overloaded", "server_busy"})
 _BUSY_MESSAGE_CODES = frozenset({"429", "503", "service_unavailable"})
 _QUOTA_CODES = frozenset(
@@ -166,12 +169,24 @@ def _error_parameter(fields: dict, request: MCPToolCallRequest) -> str | None:
     return None
 
 
+def _is_image_tool(name: str) -> bool:
+    if name == _IMAGE_TOOL:
+        return True
+    if not name.endswith(_QUALIFIED_IMAGE_TOOL_SUFFIX):
+        return False
+    try:
+        _, tool = split_connector_tool(name)
+    except ValueError:
+        return False
+    return tool == _IMAGE_TOOL
+
+
 def _tool_failure(
-    request: MCPToolCallRequest, result: MCPToolCallResult
+    request: MCPToolCallRequest, result: MCPToolCallResult, *, is_image_tool: bool
 ) -> ToolFailure | None:
     if not isinstance(result, CallToolResult):
         return None
-    if not result.isError and request.name != _IMAGE_TOOL:
+    if not result.isError and not is_image_tool:
         return None
     payload, text = _error_payload(result)
     if not result.isError and (
@@ -182,7 +197,7 @@ def _tool_failure(
     fields = error if isinstance(error, dict) else payload
     raw_code = fields.get("code", payload.get("code"))
     code = _error_code(raw_code)
-    if request.name == _IMAGE_TOOL and _has_accepted_job(payload):
+    if is_image_tool and _has_accepted_job(payload):
         return ToolFailure(
             "The provider accepted the job. Check the original request's status "
             "before submitting a new request.",
@@ -232,12 +247,13 @@ async def handle_tool_call(
     invoke: Callable[[MCPToolCallRequest], Awaitable[MCPToolCallResult]],
 ) -> MCPToolCallResult:
     """Retry an explicit transient image-tool rejection once within the call."""
+    is_image_tool = _is_image_tool(request.name)
     result = await invoke(request)
-    failure = _tool_failure(request, result)
+    failure = _tool_failure(request, result, is_image_tool=is_image_tool)
     if failure is None:
         return result
 
-    retry = request.name == _IMAGE_TOOL and failure.retryable
+    retry = is_image_tool and failure.retryable
     if retry:
         logger.info(
             "[MCP] Retrying transient tool error: tool=%s code=%s",
@@ -245,7 +261,7 @@ async def handle_tool_call(
             failure.code,
         )
         result = await invoke(request)
-        failure = _tool_failure(request, result)
+        failure = _tool_failure(request, result, is_image_tool=is_image_tool)
         if failure is None:
             return result
 

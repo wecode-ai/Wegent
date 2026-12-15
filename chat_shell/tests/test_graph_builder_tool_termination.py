@@ -201,12 +201,18 @@ async def test_direct_mcp_failures_continue_the_real_agent_graph(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_image_failures_preserve_successful_mcp_results() -> None:
+@pytest.mark.parametrize(
+    "tool_name", ["nanoBanana2-generate", "my_uapp__nanoBanana2-generate"]
+)
+async def test_concurrent_image_failures_preserve_successful_mcp_results(
+    tool_name: str,
+) -> None:
     attempts: Counter[str] = Counter()
     retries_started = asyncio.Event()
     release_retries = asyncio.Event()
 
-    async def generate(_name, args, **_kwargs):
+    async def generate(name, args, **_kwargs):
+        assert name == tool_name
         image = args["prompt"]
         attempts[image] += 1
         if image in {"first", "second"}:
@@ -240,7 +246,7 @@ async def test_concurrent_image_failures_preserve_successful_mcp_results() -> No
         convert_mcp_tool_to_langchain_tool(
             session,
             Tool(
-                name="nanoBanana2-generate",
+                name=tool_name,
                 inputSchema={
                     "type": "object",
                     "properties": {"prompt": {"type": "string"}},
