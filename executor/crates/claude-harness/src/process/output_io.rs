@@ -541,10 +541,19 @@ where
         {
             if let Some(report) = crate::stream::submitted_report(&value, &async_tasks) {
                 received_report = true;
-                let already_visible = output_text_state
-                    .subscription_text
-                    .as_ref()
-                    .is_some_and(|visible| visible.contains(report));
+                let already_visible = match output_text_state.subscription_text.as_mut() {
+                    Some(visible) => match visible.contains(report).await {
+                        Ok(matched) => matched,
+                        Err(error) => {
+                            dispatcher.flush().await;
+                            return StreamingStdoutOutcome::InvalidStream {
+                                stdout: output,
+                                message: format!("Claude visible report search failed: {error}"),
+                            };
+                        }
+                    },
+                    None => false,
+                };
                 if !already_visible {
                     output_text_state.finish_segment();
                     emit_claude_output_text(
