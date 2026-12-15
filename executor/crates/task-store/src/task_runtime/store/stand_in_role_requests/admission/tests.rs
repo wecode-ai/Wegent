@@ -729,9 +729,7 @@ fn prepared_coordination_rejects_triggers_from_a_prior_assignment_scope() {
             "cloudProjectId":"project","loopItemId":"issue","standInId":"default",
             "humanAssignmentId":assignment})
     };
-    let binding = |id: &str, assignment: &str| {
-        json!({"scope":scope(assignment),"taskId":id,"operations":["status","continue"]})
-    };
+    let binding = |id: &str, assignment: &str| json!({"scope":scope(assignment),"taskId":id,"operations":["status","continue"]});
 
     let mut target = intent("test", "target-v2");
     target["issueDelegationGrant"] = json!({"userId":7,"rootTaskId":"lead","root":"root",
@@ -773,7 +771,11 @@ fn prepared_coordination_rejects_triggers_from_a_prior_assignment_scope() {
 
     for (trigger_id, trigger_root, request_id) in [
         ("old-build", "build-v1-root", "prepare-from-old"),
-        ("unbound-build", "build-unbound-root", "prepare-from-unbound"),
+        (
+            "unbound-build",
+            "build-unbound-root",
+            "prepare-from-unbound",
+        ),
     ] {
         let mut prepare = target.clone();
         prepare["followupRequestId"] = json!(request_id);

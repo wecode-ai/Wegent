@@ -766,10 +766,7 @@ impl RuntimeWorkRpcHandler {
         // Check the actual owner before consulting per-role history and tombstones:
         // eligibility at assignment time can differ from today's role priority.
         let handled_role = (matching.len() > 1)
-            .then(|| {
-                self.store
-                    .accepted_matching_role(&matching, issue, binding)
-            })
+            .then(|| self.store.accepted_matching_role(&matching, issue, binding))
             .flatten()
             .or_else(|| {
                 super::personal_stand_in::automatic_assignment_roles(configs, issue)

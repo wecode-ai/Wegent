@@ -297,7 +297,7 @@
       "async-turn-hooks": 80,
       "automation-lifecycle": 104,
       "browser-multi-tabs": 82,
-      "cloud-device-lifecycle": 129,
+      "cloud-device-lifecycle": 252,
       "claude-runtime-message-sequence": 218,
       "cloud-executor-restart": 248,
       "cloud-http-authorization": 225,
@@ -323,7 +323,7 @@
       "permission-modes": 486,
       "plugin-account-auth-conversation": 278,
       "plugin-account-auth-coordination": 162,
-      "plugin-account-auth-dws": 216,
+      "plugin-account-auth-dws": 458,
       "plugin-account-auth-github": 317,
       "plugin-account-auth-oauth": 221,
       "plugin-account-auth-password": 514,
@@ -355,12 +355,12 @@
       "stand-in": 269,
       "stand-in-action-confirmation": 152,
       "stand-in-alternate-source": 168,
-      "stand-in-assignment-notifications": 399,
+      "stand-in-assignment-notifications": 495,
       "stand-in-assistant-messages": 550,
       "stand-in-cli": 486,
-      "stand-in-cloud": 163,
+      "stand-in-cloud": 485,
       "stand-in-cloud-default-entry": 212,
-      "stand-in-cloud-device": 532,
+      "stand-in-cloud-device": 650,
       "stand-in-connections": 264,
       "stand-in-controls": 181,
       "stand-in-email": 334,
@@ -423,5 +423,6 @@
       "cloud": 82
     },
     "description": "Refresh Core costs using the rounded-up upper quartile of three passing same-scope checkpoint schedules. Calibrate the two Cloud extra shard 5 long checkpoints that repeatedly exceeded their recorded costs, including the preparation now executed inside conversation-event-remote-docker. Other Cloud costs are retained."
-  }
+  },
+  "cloudExtraShard4ContentionObservation": "https://github.com/wecode-ai/Wegent/actions/runs/49505704851/job/152412933805"
 }

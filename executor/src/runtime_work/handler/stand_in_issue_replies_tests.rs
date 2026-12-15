@@ -250,7 +250,8 @@ async fn reassigning_back_to_original_owner_rejects_old_triggers_for_prepared_co
             )
             .unwrap();
     }
-    let current_history = store.get_task(&project, &issue_id).unwrap().metadata["assignment_history"]
+    let current_history = store.get_task(&project, &issue_id).unwrap().metadata
+        ["assignment_history"]
         .as_array()
         .unwrap()
         .len();
@@ -319,10 +320,9 @@ async fn reassigning_back_to_original_owner_rejects_old_triggers_for_prepared_co
             .unwrap_err();
         assert_eq!(error.code, "permission_denied", "trigger={trigger_id}");
     }
-    assert!(
-        store.stand_in_role_request("new-test", 7).unwrap().unwrap()["pendingPreparedCoordination"]
-            .is_null()
-    );
+    assert!(store.stand_in_role_request("new-test", 7).unwrap().unwrap()
+        ["pendingPreparedCoordination"]
+        .is_null());
 
     // Even if a result callback for an old trigger runs under assignment #2, listing and
     // activating prepared plans must reject it.
@@ -383,7 +383,10 @@ async fn reassigning_back_to_original_owner_rejects_old_triggers_for_prepared_co
             )
             .await
             .unwrap_err();
-        assert_eq!(list_err.code, "permission_denied", "list trigger={trigger_id}");
+        assert_eq!(
+            list_err.code, "permission_denied",
+            "list trigger={trigger_id}"
+        );
 
         let activate_err = handler
             .role_delegation_operation(

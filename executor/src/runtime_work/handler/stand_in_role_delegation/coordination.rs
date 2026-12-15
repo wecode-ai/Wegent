@@ -154,8 +154,8 @@ fn validate_trigger_assignment_scope(
         .get("coordination")
         .is_none_or(Value::is_null);
     if unbound {
-        if let Some(authority) = authority
-            .filter(|grant| grant["command"].is_string() && grant["scope"] == *scope)
+        if let Some(authority) =
+            authority.filter(|grant| grant["command"].is_string() && grant["scope"] == *scope)
         {
             if !LocalTaskStore::issue_role_member(trigger, saved, authority, "status", created) {
                 return Err(denied());

@@ -36,9 +36,7 @@ impl LocalTaskStore {
     ) -> bool {
         match intent["issueDelegationGrant"].get("coordination") {
             Some(binding) if !binding.is_null() => {
-                binding["taskId"] == id
-                    && binding["scope"] == *scope
-                    && permits(binding, operation)
+                binding["taskId"] == id && binding["scope"] == *scope && permits(binding, operation)
             }
             Some(_) => allow_explicit_null,
             None => true,
