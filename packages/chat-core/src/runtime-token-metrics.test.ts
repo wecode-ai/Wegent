@@ -59,10 +59,27 @@ describe("runtime token metrics", () => {
       recordRuntimeTokenOutput(
         identity,
         { text: "abcdefghijkl", reasoning: "" },
-        100 + index * 200,
+        100 + index * 500,
       );
     }
-    recordRuntimeTokenUsage(identity, usage(), 700);
+    recordRuntimeTokenUsage(identity, usage(), 1_600);
+
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBeGreaterThan(0);
+    stop();
+  });
+
+  test("keeps a speed estimate when output arrives in many small deltas", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    for (let index = 0; index < 100; index += 1) {
+      recordRuntimeTokenOutput(
+        identity,
+        { text: "中", reasoning: "" },
+        index * 20,
+      );
+    }
+    recordRuntimeTokenUsage(identity, usage(), 2_000);
 
     expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBeGreaterThan(0);
     stop();
@@ -80,13 +97,13 @@ describe("runtime token metrics", () => {
     recordRuntimeTokenOutput(
       identity,
       { text: "abcdefghijkl", reasoning: "" },
-      500,
+      1_200,
     );
-    settleRuntimeTokenMetrics(identity, 800);
+    settleRuntimeTokenMetrics(identity, 1_500);
 
     expect(getRuntimeTokenMetrics(address)).toMatchObject({
       phase: "settled",
-      tokensPerSecond: 15,
+      tokensPerSecond: expect.closeTo(5, 1),
       cacheHitPercent: 99,
       cachedInputTokens: 99,
       uncachedInputTokens: 1,

@@ -1,4 +1,5 @@
 import type { RuntimeTokenMetricsSnapshot } from "@wegent/chat-core/runtime-token-metrics";
+import { useRef, useState } from "react";
 import { controlPopup } from "../controls/recipes";
 import { Popover, PopoverContent, PopoverTrigger } from "../controls/Popover";
 import type { CollaborationTranslate } from "../i18n";
@@ -17,14 +18,21 @@ export function RuntimeTokenMetricsIndicator({
   compact = false,
 }: RuntimeTokenMetricsIndicatorProps) {
   const portalTheme = useCollaborationPortalTheme();
+  const popoverTriggerRef = useRef<HTMLButtonElement>(null);
+  const [composerAnchor, setComposerAnchor] = useState<HTMLElement | null>(
+    null,
+  );
   const speed = formatSpeed(snapshot.tokensPerSecond);
   const cacheHit = formatPercent(snapshot.cacheHitPercent);
+  const speedPending = snapshot.phase === "streaming" && speed === null;
   const summaryParts = [
     speed
       ? t("workbench.runtime_token_metrics_speed_short", "~{{speed}} tok/s", {
           speed,
         })
-      : null,
+      : speedPending
+        ? t("workbench.runtime_token_metrics_speed_pending_short", "measuring")
+        : null,
     cacheHit
       ? t("workbench.runtime_token_metrics_cache_short", "cache {{percent}}%", {
           percent: cacheHit,
@@ -39,9 +47,21 @@ export function RuntimeTokenMetricsIndicator({
     { summary },
   );
   return (
-    <Popover>
+    <Popover
+      onOpenChange={(open) => {
+        if (!open) return;
+        const trigger = popoverTriggerRef.current;
+        if (!trigger) return;
+        setComposerAnchor(
+          trigger.closest<HTMLElement>(
+            '[data-testid="project-chat-composer"]',
+          ) ?? trigger,
+        );
+      }}
+    >
       <PopoverTrigger
         render={<button type="button" />}
+        ref={popoverTriggerRef}
         data-testid="runtime-token-metrics-trigger"
         aria-label={ariaLabel}
         className={cn(
@@ -64,6 +84,7 @@ export function RuntimeTokenMetricsIndicator({
           "workbench.runtime_token_metrics_title",
           "Latest model call",
         )}
+        anchor={composerAnchor}
         side="top"
         align="end"
         sideOffset={8}
@@ -89,7 +110,15 @@ export function RuntimeTokenMetricsIndicator({
                   "About {{speed}} tok/s",
                   { speed },
                 )
-              : t("workbench.runtime_token_metrics_unavailable", "Unavailable")}
+              : speedPending
+                ? t(
+                    "workbench.runtime_token_metrics_speed_pending",
+                    "Measuring",
+                  )
+                : t(
+                    "workbench.runtime_token_metrics_unavailable",
+                    "Unavailable",
+                  )}
           </dd>
           <dt className="text-text-muted">
             {t("workbench.runtime_token_metrics_cache", "Cache hit")}

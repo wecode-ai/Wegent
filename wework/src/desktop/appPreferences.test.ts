@@ -33,7 +33,7 @@ const mergedDefaultPreferences = {
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
-  runtimeTokenMetricsEnabled: false,
+  runtimeTokenMetricsEnabled: true,
   supervisorPrinciples: '',
   supervisorModelSelection: null,
   projectAiModelSelection: null,
@@ -167,12 +167,13 @@ describe('appPreferences', () => {
   })
 
   test.each([
-    [undefined, false],
-    [null, false],
-    ['true', false],
+    [undefined, true],
+    [null, true],
+    ['true', true],
     [true, true],
     [false, false],
   ])('loads runtime token metrics preference %j as %j', async (stored, expected) => {
+    // The metrics default is on, but a persisted false remains an explicit opt-out.
     invokeMock.mockResolvedValue({ runtimeTokenMetricsEnabled: stored })
 
     const { getAppPreferences } = await import('./appPreferences')

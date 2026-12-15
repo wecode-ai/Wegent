@@ -206,7 +206,7 @@ export const defaultAppPreferences: AppPreferences = {
   detailedTelemetryEnabled: false,
   telemetryEnabled: false,
   performanceRecordingEnabled: false,
-  runtimeTokenMetricsEnabled: false,
+  runtimeTokenMetricsEnabled: true,
   supervisorPrinciples: '',
   supervisorModelSelection: null,
   projectAiModelSelection: null,

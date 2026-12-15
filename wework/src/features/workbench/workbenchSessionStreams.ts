@@ -87,7 +87,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   const tokenMetricsAddresses = new Map<string, RuntimeTaskAddress>()
   const tokenMetricsActiveTurns = new Map<string, string>()
   const contextUsageByTask = new Map<string, RuntimeContextUsage>()
-  const turnMetricsStarted = new Set<string>()
   const rememberTokenMetricsAddress = (address: RuntimeTaskAddress) => {
     const key = runtimeConversationKey(address)
     tokenMetricsAddresses.delete(key)
@@ -125,11 +124,10 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       }
       rememberTokenMetricsAddress(address)
       const key = runtimeConversationKey(address)
+      const previousTurnId = tokenMetricsActiveTurns.get(key)
       tokenMetricsActiveTurns.delete(key)
       tokenMetricsActiveTurns.set(key, turnId)
-      const turnKey = key + '\0' + turnId
-      if (turnMetricsStarted.has(turnKey)) return
-      turnMetricsStarted.add(turnKey)
+      if (previousTurnId === turnId) return
       settleRuntimeConversationAcceptedMessage(address)
       beginRuntimeTokenMetrics({ address, turnId }, contextUsageByTask.get(key) ?? null)
       contextUsageByTask.delete(key)
@@ -151,7 +149,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       const key = runtimeConversationKey(address)
       if (tokenMetricsActiveTurns.get(key) === turnId) {
         tokenMetricsActiveTurns.delete(key)
-        turnMetricsStarted.delete(key + '\0' + turnId)
         settleRuntimeTokenMetrics({ address, turnId })
       }
       settleRuntimeConversationSubagents(address)
@@ -230,8 +227,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     },
     onAssistantRecovered: address => {
       const key = runtimeConversationKey(address)
-      const activeTurnId = tokenMetricsActiveTurns.get(key)
-      if (activeTurnId) turnMetricsStarted.delete(key + '\0' + activeTurnId)
       tokenMetricsActiveTurns.delete(key)
       tokenMetricsAddresses.delete(key)
       contextUsageByTask.delete(key)
@@ -318,7 +313,6 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       tokenMetricsAddresses.clear()
       tokenMetricsActiveTurns.clear()
       contextUsageByTask.clear()
-      turnMetricsStarted.clear()
       unsubscribeWork?.()
       unsubscribeWork = null
       refreshQueue.dispose()

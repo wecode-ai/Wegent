@@ -18,7 +18,7 @@ export interface RuntimeTokenMetricsTurnIdentity {
   turnId: string;
 }
 
-interface OutputSample {
+interface OutputBucket {
   at: number;
   tokens: number;
 }
@@ -33,16 +33,17 @@ interface TurnState {
   turnId: string;
   lastDeltaAt: number | null;
   lastTokensPerSecond: number | null;
-  liveWindow: OutputSample[];
+  liveWindow: OutputBucket[];
   cacheUsage: CacheUsage | null;
   lastPublishAt: number;
 }
 
-const LIVE_WINDOW_MS = 2_000;
+const LIVE_WINDOW_MS = 4_000;
+const LIVE_BUCKET_MS = 250;
 const STREAMING_PUBLISH_INTERVAL_MS = 1_000;
-const MAX_SAMPLE_COUNT = 32;
+const MAX_OUTPUT_BUCKETS = Math.ceil(LIVE_WINDOW_MS / LIVE_BUCKET_MS) + 1;
 const MAX_RETAINED_TASKS = 64;
-const MIN_LIVE_WINDOW_MS = 300;
+const MIN_LIVE_WINDOW_MS = 1_000;
 const MIN_LIVE_TOKENS = 3;
 
 const turnsByTask = new Map<string, TurnState>();
@@ -216,8 +217,11 @@ function estimateTextTokens(text: string): number {
 function addOutput(turn: TurnState, tokens: number, now: number): void {
   if (tokens <= 0) return;
   turn.lastDeltaAt = now;
-  turn.liveWindow.push({ at: now, tokens });
-  while (turn.liveWindow.length > MAX_SAMPLE_COUNT) turn.liveWindow.shift();
+  const bucketStart = Math.floor(now / LIVE_BUCKET_MS) * LIVE_BUCKET_MS;
+  const last = turn.liveWindow.at(-1);
+  if (last?.at === bucketStart) last.tokens += tokens;
+  else turn.liveWindow.push({ at: bucketStart, tokens });
+  while (turn.liveWindow.length > MAX_OUTPUT_BUCKETS) turn.liveWindow.shift();
 }
 
 function pruneLiveWindow(turn: TurnState, now: number): void {
@@ -232,8 +236,7 @@ function observeTokensPerSecond(turn: TurnState, now: number): number | null {
   pruneLiveWindow(turn, now);
   if (turn.liveWindow.length === 0) return turn.lastTokensPerSecond;
   const first = turn.liveWindow[0];
-  const last = turn.liveWindow.at(-1)!;
-  const elapsed = last.at - first.at;
+  const elapsed = turn.lastDeltaAt - first.at;
   if (elapsed < MIN_LIVE_WINDOW_MS) return turn.lastTokensPerSecond;
   const tokens = turn.liveWindow.reduce(
     (sum, sample) => sum + sample.tokens,

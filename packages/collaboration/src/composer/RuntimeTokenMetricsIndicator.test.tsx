@@ -43,6 +43,22 @@ async function render(snapshot: RuntimeTokenMetricsSnapshot) {
   );
 }
 
+async function renderInComposer(snapshot: RuntimeTokenMetricsSnapshot) {
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root!.render(
+      <div data-testid="project-chat-composer" data-composer-anchor="true">
+        <RuntimeTokenMetricsIndicator
+          snapshot={snapshot}
+          translate={createCollaborationTranslator("zh-CN")}
+        />
+      </div>,
+    ),
+  );
+}
+
 function query(testId: string) {
   return document.querySelector<HTMLElement>('[data-testid="' + testId + '"]');
 }
@@ -63,6 +79,18 @@ it("keeps an explicit zero cache hit visible", async () => {
   expect(query("runtime-token-summary")?.textContent).toContain("缓存命中 0%");
 });
 
+it("shows a measuring state until the first speed sample is ready", async () => {
+  await render({ ...baseSnapshot, tokensPerSecond: null });
+
+  expect(query("runtime-token-summary")?.textContent).toBe(
+    "测速中 · 缓存命中 99%",
+  );
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+  expect(query("runtime-token-metrics-popover")?.textContent).toContain(
+    "正在计算输出速度",
+  );
+});
+
 it("shows token details only in the popover", async () => {
   await render(baseSnapshot);
   await act(async () => query("runtime-token-metrics-trigger")!.click());
@@ -73,4 +101,14 @@ it("shows token details only in the popover", async () => {
   expect(popover?.textContent).toContain("未缓存输入");
   expect(popover?.textContent).toContain("输出");
   expect(query("runtime-token-summary")?.textContent).not.toContain("26.9m");
+});
+
+it("anchors the popover to the enclosing composer surface", async () => {
+  await renderInComposer(baseSnapshot);
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+
+  const popover = query("runtime-token-metrics-popover");
+  expect(popover).not.toBeNull();
+  expect(popover?.getAttribute("data-side")).toBe("top");
+  expect(popover?.getAttribute("data-align")).toBe("end");
 });

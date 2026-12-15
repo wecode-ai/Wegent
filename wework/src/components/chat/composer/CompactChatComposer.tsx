@@ -27,7 +27,11 @@ import { ComposerErrorBanner } from '@wegent/collaboration/composer'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
 import { applyQuickPhrase } from '@wegent/collaboration/composer/applyQuickPhrase'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
-import { readElementSizeRect, useElementGeometry } from '@wegent/collaboration/dom-events'
+import {
+  readElementSizeRect,
+  useElementGeometry,
+  useElementWidth,
+} from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import {
   ArrowUp,
@@ -213,6 +217,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     const fullscreenModelSelectorControl = useComposerModelSelector()
     const fullscreenComposerRef = useRef<ComposerTextareaHandle>(null)
     const textareaRef = useAutoResizeTextarea(value, 128)
+    const [composerWidth, observeComposerWidth] = useElementWidth<HTMLDivElement>()
     const fullscreenInputRef = useRef<HTMLElement>(null)
     const [contextSheetOpen, setContextSheetOpen] = useState(false)
     const [fullscreenInputOpen, setFullscreenInputOpen] = useState(false)
@@ -364,6 +369,9 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     }
 
     const canExpandInput = explicitLineCount > 4 || (geometry?.elements[0]?.scrollHeight ?? 0) > 124
+    const showRuntimeTokenMetrics = Boolean(
+      runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && composerWidth >= 680
+    )
 
     const renderModelSelector = (control: ReturnType<typeof useComposerModelSelector>) => (
       <ModelSelector
@@ -381,7 +389,7 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
     )
 
     return (
-      <div className="w-full">
+      <div ref={observeComposerWidth} className="w-full" data-testid="compact-composer">
         {drawingDialog}
         <ComposerErrorBanner error={phraseError} />
         <AttachmentBadges
@@ -437,14 +445,14 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
         {!fullscreenInputOpen &&
           (modelSelectorOverride === undefined ? (
             <div className="mb-2 flex min-w-0 items-center justify-end gap-2">
-              {runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && (
+              {showRuntimeTokenMetrics && (
                 <RuntimeTokenMetricsIndicator address={runtimeTokenMetricsAddress} compact />
               )}
               {renderModelSelector(modelSelectorControl)}
             </div>
           ) : (
             <div className="mb-2 flex min-w-0 items-center justify-end gap-2">
-              {runtimeTokenMetricsEnabled && runtimeTokenMetricsAddress && (
+              {showRuntimeTokenMetrics && (
                 <RuntimeTokenMetricsIndicator address={runtimeTokenMetricsAddress} compact />
               )}
               {modelSelectorOverride}
