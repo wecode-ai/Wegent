@@ -357,6 +357,12 @@ class TestMCPClientToolNamePrefix:
                 1,
             ),
             ('{"code":403,"message":"Denied prompt: server busy"}', "code: 403", 1),
+            ('{"code":403,"error":{"code":"server_busy"}}', "code: 403", 1),
+            (
+                '{"code":"policy_denied","message":"server busy"}',
+                "tool execution error",
+                1,
+            ),
             ('{"error":"server busy"}', "already attempted", 2),
             (' \n{"code":503,"message":"service busy"}', "already attempted", 2),
             ('{"code":503,"data":{"status":"succeeded"}}', "accepted the job", 1),

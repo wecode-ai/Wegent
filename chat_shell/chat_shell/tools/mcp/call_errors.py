@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 
 _IMAGE_TOOL = "nanoBanana2-generate"
 _BUSY_CODES = frozenset({"overloaded", "server_busy"})
+_BUSY_MESSAGE_CODES = frozenset({"429", "503", "service_unavailable"})
 _QUOTA_CODES = frozenset(
     {"daily_quota_exceeded", "quota_exceeded", "insufficient_quota"}
 )
@@ -109,13 +110,14 @@ def _classify_definitive_failure(
     return None
 
 
-def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
+def _classify(
+    code: str, detail: str, parameter: object, *, allow_busy_message: bool
+) -> ToolFailure:
     definitive_failure = _classify_definitive_failure(code, detail, parameter)
     if definitive_failure is not None:
         return definitive_failure
     if code in _BUSY_CODES or (
-        code in {"429", "503", "service_unavailable", "unknown"}
-        and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
+        allow_busy_message and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
     ):
         return ToolFailure("The provider is temporarily busy.", code, True)
     if code in {"503", "service_unavailable"}:
@@ -178,7 +180,8 @@ def _tool_failure(
         return None
     error = payload.get("error")
     fields = error if isinstance(error, dict) else payload
-    code = _error_code(fields.get("code") or payload.get("code"))
+    raw_code = fields.get("code", payload.get("code"))
+    code = _error_code(raw_code)
     if request.name == _IMAGE_TOOL and _has_accepted_job(payload):
         return ToolFailure(
             "The provider accepted the job. Check the original request's status "
@@ -194,6 +197,12 @@ def _tool_failure(
         detail = error
     else:
         detail = "" if payload else text
+    failure = _classify(
+        code,
+        detail[:_MAX_ERROR_LENGTH].lower(),
+        _error_parameter(fields, request),
+        allow_busy_message=raw_code is None or code in _BUSY_MESSAGE_CODES,
+    )
     if fields is not payload:
         outer_code = _error_code(payload.get("code"))
         outer_message = payload.get("message")
@@ -207,9 +216,15 @@ def _tool_failure(
         )
         if outer_failure is not None:
             return outer_failure
-    return _classify(
-        code, detail[:_MAX_ERROR_LENGTH].lower(), _error_parameter(fields, request)
-    )
+        if (
+            failure.retryable
+            and payload.get("code") is not None
+            and outer_code not in _BUSY_CODES | _BUSY_MESSAGE_CODES
+        ):
+            return ToolFailure(
+                "The MCP server reported a tool execution error.", outer_code
+            )
+    return failure
 
 
 async def handle_tool_call(
