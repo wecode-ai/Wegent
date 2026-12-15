@@ -340,6 +340,16 @@ class TestMCPClientToolNamePrefix:
                 "original request",
                 1,
             ),
+            (
+                '{"code":400,"param":"size","error":{"code":"server_busy","message":"server busy"}}',
+                "'size'",
+                1,
+            ),
+            (
+                '{"message":"daily quota exceeded","error":{"code":"server_busy","message":"server busy"}}',
+                "daily request quota",
+                1,
+            ),
             ('{"code":502,"message":"bad gateway"}', "original request", 1),
             (
                 '{"code":503,"data":{"status":"running","job_id":"job-one"}}',

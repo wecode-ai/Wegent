@@ -78,7 +78,9 @@ def _unconfirmed_failure(code: str) -> ToolFailure:
     )
 
 
-def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
+def _classify_definitive_failure(
+    code: str, detail: str, parameter: object
+) -> ToolFailure | None:
     if code == "daily_quota_exceeded" or any(
         marker in detail
         for marker in ("请求额度已用完", "每天限制", "daily quota", "daily limit")
@@ -104,6 +106,13 @@ def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
         marker in detail for marker in _TIMEOUT_MARKERS
     ):
         return _unconfirmed_failure(code)
+    return None
+
+
+def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
+    definitive_failure = _classify_definitive_failure(code, detail, parameter)
+    if definitive_failure is not None:
+        return definitive_failure
     if code in _BUSY_CODES or (
         code in {"429", "503", "service_unavailable", "unknown"}
         and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
@@ -136,6 +145,25 @@ def _has_accepted_job(payload: dict) -> bool:
     return False
 
 
+def _error_code(raw_code: object) -> str:
+    if isinstance(raw_code, str) and len(raw_code) <= 32:
+        code = raw_code.lower()
+    elif type(raw_code) is int and 400 <= raw_code <= 599:
+        code = str(raw_code)
+    else:
+        return "unknown"
+    if code in _KNOWN_CODES or re.fullmatch(r"[45][0-9]{2}", code):
+        return code
+    return "unknown"
+
+
+def _error_parameter(fields: dict, request: MCPToolCallRequest) -> str | None:
+    name = fields.get("param")
+    if isinstance(name, str) and len(name) <= 40 and name in request.args:
+        return name
+    return None
+
+
 def _tool_failure(
     request: MCPToolCallRequest, result: MCPToolCallResult
 ) -> ToolFailure | None:
@@ -150,15 +178,7 @@ def _tool_failure(
         return None
     error = payload.get("error")
     fields = error if isinstance(error, dict) else payload
-    raw_code = fields.get("code") or payload.get("code")
-    if isinstance(raw_code, str) and len(raw_code) <= 32:
-        code = raw_code.lower()
-    elif type(raw_code) is int and 400 <= raw_code <= 599:
-        code = str(raw_code)
-    else:
-        code = "unknown"
-    if code not in _KNOWN_CODES and not re.fullmatch(r"[45][0-9]{2}", code):
-        code = "unknown"
+    code = _error_code(fields.get("code") or payload.get("code"))
     if request.name == _IMAGE_TOOL and _has_accepted_job(payload):
         return ToolFailure(
             "The provider accepted the job. Check the original request's status "
@@ -174,20 +194,22 @@ def _tool_failure(
         detail = error
     else:
         detail = "" if payload else text
-    parameter = fields.get("param")
-    if not isinstance(parameter, str) or parameter not in request.args:
-        parameter = None
-    failure = _classify(code, detail[:_MAX_ERROR_LENGTH].lower(), parameter)
-    if failure.retryable and fields is not payload:
-        outer_code = payload.get("code")
-        if isinstance(outer_code, (str, int)) and str(outer_code) in _UNCONFIRMED_CODES:
-            return _unconfirmed_failure(str(outer_code))
+    if fields is not payload:
+        outer_code = _error_code(payload.get("code"))
         outer_message = payload.get("message")
-        if isinstance(outer_message, str):
-            outer_detail = outer_message[:_MAX_ERROR_LENGTH].lower()
-            if any(marker in outer_detail for marker in _TIMEOUT_MARKERS):
-                return _unconfirmed_failure(code)
-    return failure
+        outer_detail = (
+            outer_message[:_MAX_ERROR_LENGTH].lower()
+            if isinstance(outer_message, str)
+            else ""
+        )
+        outer_failure = _classify_definitive_failure(
+            outer_code, outer_detail, _error_parameter(payload, request)
+        )
+        if outer_failure is not None:
+            return outer_failure
+    return _classify(
+        code, detail[:_MAX_ERROR_LENGTH].lower(), _error_parameter(fields, request)
+    )
 
 
 async def handle_tool_call(
