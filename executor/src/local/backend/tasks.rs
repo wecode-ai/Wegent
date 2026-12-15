@@ -5,7 +5,9 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use serde_json::Value;
-use wegent_execution_contracts::ipc::{BoxFuture, PlatformTurn, RuntimeWorkHandler, TurnObserver};
+use wegent_execution_contracts::ipc::{
+    BoxFuture, PlatformStopResult, PlatformTurn, RuntimeWorkHandler, TurnObserver,
+};
 
 use crate::{
     emitter::{EventEnvelope, ResponsesEventBuilder},
@@ -27,6 +29,10 @@ pub trait LocalTaskController: Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 
     fn running_task_ids(&self) -> Vec<String>;
+
+    fn close_project_task_session(&self, _task_id: String) -> BoxFuture<'_, PlatformStopResult> {
+        Box::pin(async { PlatformStopResult::Failed })
+    }
 }
 
 pub(super) use crate::runner::platform_command_id;
@@ -150,7 +156,8 @@ impl<E: AgentEngine, S: EventSink> PlatformTaskAdapter<E, S> {
         task_id: String,
         subtask_id: Option<String>,
         remember: bool,
-    ) -> BoxFuture<'_, bool> {
+        reject_queued: bool,
+    ) -> BoxFuture<'_, PlatformStopResult> {
         let engine = self.engine.clone();
         let sink = self.sink.clone();
         let session = self.session(&task_id);
@@ -159,6 +166,7 @@ impl<E: AgentEngine, S: EventSink> PlatformTaskAdapter<E, S> {
             session,
             subtask_id,
             remember,
+            reject_queued,
             Box::new(move || {
                 let event = engine.cancel_pending(&task_id, attempt.as_deref())?;
                 let command =
@@ -243,10 +251,23 @@ impl<E: AgentEngine, S: EventSink> LocalTaskController for PlatformTaskAdapter<E
         task_id: String,
         subtask_id: Option<String>,
     ) -> BoxFuture<'a, bool> {
-        self.stop(task_id, subtask_id, true)
+        Box::pin(async move {
+            matches!(
+                self.stop(task_id, subtask_id, true, false).await,
+                PlatformStopResult::Closed
+            )
+        })
     }
     fn close_task_session<'a>(&'a self, task_id: String) -> BoxFuture<'a, bool> {
-        self.stop(task_id, None, false)
+        Box::pin(async move {
+            matches!(
+                self.stop(task_id, None, false, false).await,
+                PlatformStopResult::Closed
+            )
+        })
+    }
+    fn close_project_task_session(&self, task_id: String) -> BoxFuture<'_, PlatformStopResult> {
+        self.stop(task_id, None, false, true)
     }
     fn running_task_ids(&self) -> Vec<String> {
         self.scheduler.running_platform_task_ids(&self.scope)

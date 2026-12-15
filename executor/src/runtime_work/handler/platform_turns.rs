@@ -52,7 +52,7 @@ impl Delivery {
     }
 }
 
-pub(super) type DeliveryBindings = HashMap<Key, Arc<Delivery>>;
+pub(super) type DeliveryBindings = BTreeMap<Key, Arc<Delivery>>;
 
 fn submission(session: &str, subtask: &str, mut request: ExecutionRequest) -> SpawnTurnRequest {
     request
@@ -545,33 +545,40 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn stop_platform_turn(
+    pub(super) async fn stop_platform_turn_locked(
         &self,
         session: String,
         subtask: Option<String>,
         remember: bool,
         suspended: wegent_execution_contracts::ipc::CancelSuspendedTurn,
+        operation: tokio::sync::MutexGuard<'_, ()>,
     ) -> bool {
-        let operation = self.turn_queue_operation.lock().await;
-        let binding = {
+        let (binding, has_queued) = {
             let scheduler = self.turn_scheduler.lock().expect("turn scheduler poisoned");
-            match subtask.as_ref() {
+            let has_queued = scheduler.has_queued_platform_task(&session);
+            let binding = match subtask.as_ref() {
                 Some(id) => scheduler
                     .platform_turns
                     .get_key_value(&(session.clone(), id.clone())),
                 None => {
-                    let active = scheduler
-                        .platform_turns
-                        .iter()
-                        .find(|((task, _), binding)| {
-                            task == &session
-                                && self.is_current_local_task_execution(
-                                    binding.local_session.as_deref().unwrap_or(task),
-                                    binding.generation.load(Ordering::Acquire),
-                                )
-                        });
+                    let bindings = || {
+                        scheduler
+                            .platform_turns
+                            .range((session.clone(), String::new())..)
+                            .take_while(|((task, _), _)| task == &session)
+                    };
+                    let active = bindings().find(|((task, _), binding)| {
+                        task == &session
+                            && self.is_current_local_task_execution(
+                                binding.local_session.as_deref().unwrap_or(task),
+                                binding.generation.load(Ordering::Acquire),
+                            )
+                    });
                     active
                         .or_else(|| {
+                            if !has_queued {
+                                return None;
+                            }
                             scheduler.queued_turns.iter().find_map(|turn| {
                                 (turn.local_task_id == session)
                                     .then(|| {
@@ -584,17 +591,14 @@ impl RuntimeWorkRpcHandler {
                             })
                         })
                         .or_else(|| {
-                            scheduler
-                                .platform_turns
-                                .iter()
-                                .find(|((task, _), binding)| {
-                                    task == &session
-                                        && binding.generation.load(Ordering::Acquire) == 0
-                                })
+                            bindings().find(|((task, _), binding)| {
+                                task == &session && binding.generation.load(Ordering::Acquire) == 0
+                            })
                         })
                 }
             }
-            .map(|(key, binding)| (key.clone(), binding.clone()))
+            .map(|(key, binding)| (key.clone(), binding.clone()));
+            (binding, has_queued)
         };
         let Some((key, binding)) = binding else {
             if let Some((attempt, deliver)) = suspended() {
@@ -625,7 +629,14 @@ impl RuntimeWorkRpcHandler {
                 return deliver.await;
             }
             if !remember {
-                return false;
+                if !has_queued {
+                    return true;
+                }
+                return matches!(
+                    self.remove_queued_command_locked(&session, None, false)
+                        .await,
+                    Ok(None)
+                );
             }
             let id = subtask.as_deref().unwrap_or(CANCEL_NEXT);
             let key = command_journal::key(&session, id);
@@ -675,11 +686,16 @@ impl RuntimeWorkRpcHandler {
         if !binding.job.authorized() {
             return false;
         }
-        let Ok(removed) = self
-            .remove_queued_command_locked(&key.0, Some(&key.1), false)
-            .await
-        else {
-            return false;
+        let removed = if has_queued {
+            match self
+                .remove_queued_command_locked(&key.0, Some(&key.1), false)
+                .await
+            {
+                Ok(removed) => removed,
+                Err(_) => return false,
+            }
+        } else {
+            None
         };
         if removed.is_none() {
             let mut done = binding.done.subscribe();
@@ -881,6 +897,20 @@ mod tests {
             )
             .await
             .unwrap();
+        use wegent_execution_contracts::ipc::{PlatformStopResult, RuntimeWorkHandler};
+        assert!(matches!(
+            handler
+                .cancel_platform_turn("session".into(), None, false, true, Box::new(|| None))
+                .await,
+            PlatformStopResult::Queued
+        ));
+        assert!(matches!(
+            handler
+                .cancel_platform_turn("unrelated".into(), None, false, true, Box::new(|| None))
+                .await,
+            PlatformStopResult::Closed
+        ));
+        assert_eq!(cancelled.queued_cancellations.load(Ordering::Relaxed), 0);
         assert!(handler.remove_queued_turn("local").await.unwrap());
         assert_eq!(cancelled.starts.load(Ordering::Relaxed), 0);
         assert_eq!(cancelled.queued_cancellations.load(Ordering::Relaxed), 1);
