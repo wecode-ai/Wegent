@@ -178,7 +178,8 @@ function formatDisplayPercent(value: number | null): string {
   if (value === null || !Number.isFinite(value) || value < 0) return "empty";
   if (value >= 100) return "100";
   for (let decimals = 0; decimals < 3; decimals += 1) {
-    const rounded = Number(value.toFixed(decimals));
+    const factor = 10 ** decimals;
+    const rounded = Math.round(value * factor) / factor;
     if (rounded < 100) return rounded.toFixed(decimals);
   }
   return value.toFixed(3).replace(/\.?0+$/, "");
