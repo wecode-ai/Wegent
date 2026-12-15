@@ -138,7 +138,7 @@ where
         .then(|| {
             session
                 .bound_session_id()
-                .or_else(|| claude_resume::explicit_resume_session(&spec).map(str::to_owned))
+                .or_else(|| claude_resume::explicit_launch_session(&spec).map(str::to_owned))
         })
         .flatten();
     log_executor_event("process started", &fields);

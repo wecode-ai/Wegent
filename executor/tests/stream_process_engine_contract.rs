@@ -504,6 +504,61 @@ async fn subscription_completion_treats_deferred_marker_in_report_as_text() {
 }
 
 #[tokio::test]
+async fn subscription_completion_displays_report_from_the_edit_fork() {
+    use wegent_executor::protocol::{ClaudeEditBoundary, ClaudeEditFork};
+
+    let source = "52d067be-b52e-46d4-9061-da8d9ecbe902";
+    let target = "8dd3069d-5f82-4355-9aea-f56f5bcce3fc";
+    let receipt = json!({"type":"result","subtype":"success","is_error":false,
+        "session_id":target,"structured_output":{"final_report":"Edited report"}});
+    let engine = StreamProcessEngine::new(
+        CommandSpec::new("sh")
+            .arg("-c")
+            .arg(r#"printf '%s\n' "$1""#)
+            .arg("claude")
+            .arg(receipt.to_string()),
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                bound_claude_session_id: Some(source.into()),
+                claude_input_id: Some("3d94cc64-3453-4f6b-85d3-5d251a15d52f".into()),
+                claude_edit: Some(ClaudeEditFork {
+                    target_session_id: target.into(),
+                    replaced_user_id: "acdd0f7a-98ce-4ec6-a89e-9c6b4f4f629a".into(),
+                    boundary: ClaudeEditBoundary::After {
+                        parent_id: "1718b82c-2002-4f45-a6bd-836d5277affa".into(),
+                    },
+                }),
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..Default::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events: events.clone(),
+            },
+            ResponsesEventBuilder::new("task", "subtask", "model"),
+        )
+        .await;
+    assert_eq!(
+        outcome,
+        ExecutionOutcome::Completed {
+            content: "Edited report".into()
+        }
+    );
+    assert!(events.lock().await.iter().any(|event| {
+        event.event_type == "response.output_text.delta" && event.data["delta"] == "Edited report"
+    }));
+}
+
+#[tokio::test]
 async fn subscription_completion_rejects_a_mismatched_explicit_resume() {
     let receipt = json!({"type":"result","subtype":"success","is_error":false,
         "session_id":"different","structured_output":{"final_report":"Unrelated report"}});

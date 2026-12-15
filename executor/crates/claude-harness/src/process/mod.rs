@@ -454,7 +454,7 @@ impl AgentEngine for StreamProcessEngine {
                         &stdout,
                         &request,
                         capture_report
-                            .then(|| claude_resume::explicit_resume_session(&spec))
+                            .then(|| claude_resume::explicit_launch_session(&spec))
                             .flatten(),
                     );
                     if let Some(session_id) = summary
