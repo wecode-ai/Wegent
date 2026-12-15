@@ -29,7 +29,7 @@ struct Selection {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Routing {
-    Owner(OwnerPolicies),
+    Owner(Box<OwnerPolicies>),
     Recipient {
         execution_policy: Selection,
         model_policy: Selection,
@@ -77,7 +77,7 @@ async fn routing(
     let (Some(namespace), Some(name)) = (namespace, reference["name"].as_str()) else {
         return Ok(None);
     };
-    let bot: Option<(Json<OwnerPolicies>,)> = tx
+    let bot: Option<(Json<Box<OwnerPolicies>>,)> = tx
         .fetch_optional(
             "SELECT JSON_OBJECT('execution_policy',json->'$.spec.execution_policy',
                                 'model_policy',json->'$.spec.model_policy')

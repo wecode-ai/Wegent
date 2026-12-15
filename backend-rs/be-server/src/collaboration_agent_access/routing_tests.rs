@@ -20,7 +20,7 @@ fn only_routing_fields_survive_owner_projection() {
     }))
     .unwrap();
     assert_eq!(
-        serde_json::to_value(Routing::Owner(policies)).unwrap(),
+        serde_json::to_value(Routing::Owner(Box::new(policies))).unwrap(),
         json!({
             "execution_policy":{"mode":"fixed","environment_id":"92"},
             "model_policy":{"mode":"fixed","model":{
