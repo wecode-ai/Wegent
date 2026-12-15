@@ -43,6 +43,7 @@ export function IssueConversationDrawers({
     setDismissRequest(null)
   }
   const hasConversation = Boolean(conversation)
+  const retainsConversation = Boolean(retainedConversation)
   const requestClose = () => {
     if (canClose?.() !== false) setDismissRequest({ openRequestKey })
   }
@@ -54,7 +55,8 @@ export function IssueConversationDrawers({
     if (dismissing && closeCommittedRef.current) return
     if (!dismissing) {
       closeCommittedRef.current = false
-      if (hasConversation) return
+      // An empty conversation pane has no exit transition to await.
+      if (hasConversation || !retainsConversation) return
     }
     let active = true
     const finishExit = async () => {
@@ -81,7 +83,7 @@ export function IssueConversationDrawers({
     return () => {
       active = false
     }
-  }, [hasConversation, dismissing, onClose])
+  }, [hasConversation, retainsConversation, dismissing, onClose])
   useFocusRequest(containerRef, conversationKey, {
     enabled: active && hasConversation,
     selector: '[data-testid="ai-chat-modal-close"]',
@@ -140,7 +142,7 @@ export function IssueConversationDrawers({
           className="issue-conversation-drawers"
           data-testid="issue-conversation-drawers"
           data-has-conversation={hasConversation}
-          data-retains-conversation={Boolean(retainedConversation)}
+          data-retains-conversation={retainsConversation}
           data-dismissing={dismissing}
           inert={dismissing}
         >
