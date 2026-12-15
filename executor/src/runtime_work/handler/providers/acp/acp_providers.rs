@@ -43,7 +43,7 @@ pub(super) struct Discovery {
 }
 
 impl Discovery {
-    fn authentication_required() -> Self {
+    pub(in crate::runtime_work::handler) fn authentication_required() -> Self {
         Self {
             error: Some("authentication_required".into()),
             ..Self::default()
@@ -52,6 +52,19 @@ impl Discovery {
 
     fn sign_in_required(&self) -> bool {
         self.error.as_deref() == Some("authentication_required")
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime_work::handler) fn available_for_test() -> Self {
+        Self {
+            models: vec![ProviderModel {
+                id: "test-model".into(),
+                label: "Test model".into(),
+                is_default: true,
+                family: None,
+            }],
+            ..Self::default()
+        }
     }
 }
 
@@ -139,6 +152,12 @@ impl AcpProvider {
         if self.id == ANTIGRAVITY_ID {
             descriptor["managed_model_available"] = json!(
                 super::providers::antigravity::catalog::is_installed(&self.executable)
+            );
+            descriptor["quota_available"] = json!(
+                discovery.error.is_none()
+                    && super::providers::antigravity::usage::supports_account_quota(
+                        self.profile_directory.as_deref(),
+                    )
             );
         }
         if include_config {
@@ -600,7 +619,7 @@ fn valid_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-fn provider_db_path() -> PathBuf {
+pub(super) fn provider_db_path() -> PathBuf {
     crate::runtime_work::store::runtime_work_dir().join("acp-providers.sqlite")
 }
 

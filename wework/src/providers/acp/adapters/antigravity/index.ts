@@ -1,9 +1,11 @@
 import type { AcpSubAdapter } from '../contracts'
 import { antigravityAcpDescriptor } from '../descriptors'
 import { createAntigravityAccountSession } from './accountSession'
+import { antigravityUsageService } from './usage'
 
 export const antigravityAcpAdapter: AcpSubAdapter = {
   ...antigravityAcpDescriptor,
+  usage: antigravityUsageService,
   managedCapabilities: {
     editable: true,
     account: {

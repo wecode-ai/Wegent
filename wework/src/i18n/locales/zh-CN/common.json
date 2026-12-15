@@ -2128,6 +2128,7 @@
     "account_cloud_login_description": "连接云端模型、设备和同步",
     "personal_account": "个人账户",
     "remaining_usage": "Codex 剩余额度",
+    "antigravity_remaining_usage": "Antigravity 剩余额度",
     "wegent_remaining_usage": "云端额度",
     "cloud_quota_signed_out": "登录后可查看云端额度",
     "quota_five_hour": "5 小时额度",

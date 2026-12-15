@@ -2131,6 +2131,7 @@
     "account_cloud_login_description": "Cloud models, devices, and sync",
     "personal_account": "Personal account",
     "remaining_usage": "Codex quota remaining",
+    "antigravity_remaining_usage": "Antigravity quota remaining",
     "wegent_remaining_usage": "Cloud quota",
     "cloud_quota_signed_out": "Sign in to view your cloud quota",
     "quota_five_hour": "5-hour quota",
