@@ -82,6 +82,10 @@ def _unconfirmed_failure(code: str) -> ToolFailure:
     )
 
 
+def _indicates_timeout(detail: str) -> bool:
+    return any(marker in detail for marker in _TIMEOUT_MARKERS)
+
+
 def _classify_definitive_failure(
     code: str, detail: str, parameter: object
 ) -> ToolFailure | None:
@@ -106,9 +110,7 @@ def _classify_definitive_failure(
                 f"The provider rejected the '{parameter}' argument.", code
             )
         return ToolFailure("The provider rejected the request arguments.", code)
-    if code in _UNCONFIRMED_CODES or any(
-        marker in detail for marker in _TIMEOUT_MARKERS
-    ):
+    if code in _UNCONFIRMED_CODES or _indicates_timeout(detail):
         return _unconfirmed_failure(code)
     return None
 
@@ -239,6 +241,13 @@ def _tool_failure(
             return ToolFailure(
                 "The MCP server reported a tool execution error.", outer_code
             )
+    if (
+        is_image_tool
+        and failure.retryable
+        and result.structuredContent
+        and _indicates_timeout(text.lower())
+    ):
+        return _unconfirmed_failure(code)
     return failure
 
 

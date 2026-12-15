@@ -386,6 +386,23 @@ class TestMCPClientToolNamePrefix:
         assert "private-provider-value" not in caplog.text
 
     @pytest.mark.asyncio
+    async def test_image_tool_preserves_timeout_reported_in_text_content(self) -> None:
+        invoke = AsyncMock(
+            return_value=CallToolResult(
+                structuredContent={"succ": 0, "type": "error", "code": "server_busy"},
+                content=[TextContent(type="text", text="Image request timed out")],
+            )
+        )
+        request = MCPToolCallRequest(
+            name="my-app__nanoBanana2-generate", args={}, server_name="connector"
+        )
+
+        with pytest.raises(MCPCallError, match="original request"):
+            await handle_tool_call(request, invoke)
+
+        invoke.assert_awaited_once_with(request)
+
+    @pytest.mark.asyncio
     async def test_tool_cancellation_isolated_from_user_cancellation(self) -> None:
         started = asyncio.Event()
         stopped = asyncio.Event()
