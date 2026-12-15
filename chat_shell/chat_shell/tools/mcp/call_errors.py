@@ -266,8 +266,13 @@ def _tool_failure(
             )
             if not outer_failure.retryable:
                 return outer_failure
-    if is_image_tool and failure.retryable and not _content_allows_retry(result):
-        return _unconfirmed_failure(code)
+    if is_image_tool and failure.retryable:
+        if isinstance(error, str) and (
+            len(error) > _MAX_ERROR_LENGTH or _indicates_timeout(error.lower())
+        ):
+            return _unconfirmed_failure(code)
+        if not _content_allows_retry(result):
+            return _unconfirmed_failure(code)
     return failure
 
 

@@ -397,6 +397,35 @@ class TestMCPClientToolNamePrefix:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        "error",
+        ["image request timed out", "x" * 4096 + " timed out"],
+        ids=["explicit-timeout", "oversized-error"],
+    )
+    async def test_image_tool_preserves_timeout_in_structured_error_field(
+        self, error: str
+    ) -> None:
+        invoke = AsyncMock(
+            return_value=CallToolResult(
+                structuredContent={
+                    "succ": 0,
+                    "type": "error",
+                    "message": "server busy",
+                    "error": error,
+                },
+                content=[],
+            )
+        )
+        request = MCPToolCallRequest(
+            name="my-app__nanoBanana2-generate", args={}, server_name="connector"
+        )
+
+        with pytest.raises(MCPCallError, match="original request"):
+            await handle_tool_call(request, invoke)
+
+        invoke.assert_awaited_once_with(request)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         "messages",
         [
             ["Image request timed out"],
