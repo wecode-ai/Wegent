@@ -219,6 +219,17 @@ test('remote inline login prepares local dependencies and polls until the remote
   }
   const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
   const onReady = vi.fn()
+  const checkManagedAuth = vi
+    .fn()
+    .mockRejectedValueOnce(
+      Object.assign(new Error('not installed'), { code: 'plugin_not_installed' })
+    )
+    .mockResolvedValue({
+      status: 'need_login',
+      localAvailable: false,
+      managedState: 'needs_auth',
+      actionScope: 'managed',
+    })
   const baseInput = {
     role,
     provider: {
@@ -236,6 +247,7 @@ test('remote inline login prepares local dependencies and polls until the remote
     disabled: false,
     onChange: () => {},
     onReady,
+    checkManagedAuth,
     allResourcesLabel: 'All',
     allMessagesLabel: 'All messages',
     remoteSyncIntervalMs: 10,
@@ -385,6 +397,18 @@ test('remote sync awaits each slow check before refreshing and keeps syncing unt
 })
 
 test('remote login surfaces local catalog read failure with retry instead of opening auth dialog', async () => {
+  const authApi = await import('@/api/local/localConnectorAuth')
+  const healthSpy = vi
+    .spyOn(authApi, 'localConnectorAuthHealth')
+    .mockRejectedValueOnce(
+      Object.assign(new Error('not installed'), { code: 'plugin_not_installed' })
+    )
+    .mockResolvedValue({
+      status: 'need_login',
+      localAvailable: false,
+      managedState: 'needs_auth',
+      actionScope: 'managed',
+    })
   const { services } = personalStandInFixture()
   const connectionProviders = vi
     .fn()
@@ -405,37 +429,44 @@ test('remote login surfaces local catalog read failure with retry instead of ope
     connectionProviders,
   }
   const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
-  render(
-    <StandInSourceConnections
-      role={role}
-      provider={{
-        id: STAND_IN_DINGTALK_PROVIDER,
-        displayName: 'DingTalk',
-        resourceKinds: ['group', 'direct'],
-        allResourceKinds: ['group', 'direct'],
-        dependencies: [{ alias: 'dingtalk', status: 'ready' }],
-        authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
-        availability: { status: 'auth_required' },
-      }}
-      deviceId="cloud-1"
-      localDeviceId="local"
-      disabled={false}
-      api={api}
-      onChange={() => {}}
-      onReady={() => {}}
-    />
-  )
+  try {
+    render(
+      <StandInSourceConnections
+        role={role}
+        provider={{
+          id: STAND_IN_DINGTALK_PROVIDER,
+          displayName: 'DingTalk',
+          resourceKinds: ['group', 'direct'],
+          allResourceKinds: ['group', 'direct'],
+          dependencies: [{ alias: 'dingtalk', status: 'ready' }],
+          authTarget: { pluginKey: 'dingtalk', connectorSlug: 'dingtalk' },
+          availability: { status: 'auth_required' },
+        }}
+        deviceId="cloud-1"
+        localDeviceId="local"
+        disabled={false}
+        api={api}
+        onChange={() => {}}
+        onReady={() => {}}
+      />
+    )
 
-  fireEvent.click(screen.getByTestId('stand-in-dingtalk-connect'))
-  await waitFor(() =>
-    expect(screen.getByTestId('stand-in-dingtalk-prepare-error')).toBeInTheDocument()
-  )
-  expect(screen.getByTestId('stand-in-dingtalk-prepare-retry')).toBeInTheDocument()
-  expect(screen.queryByTestId('local-connector-auth-dialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.getByTestId('stand-in-dingtalk-connect')).toBeEnabled())
+    fireEvent.click(screen.getByTestId('stand-in-dingtalk-connect'))
+    await waitFor(() =>
+      expect(screen.getByTestId('stand-in-dingtalk-prepare-error')).toBeInTheDocument()
+    )
+    expect(screen.getByTestId('stand-in-dingtalk-prepare-retry')).toBeInTheDocument()
+    expect(screen.queryByTestId('local-connector-auth-dialog')).not.toBeInTheDocument()
 
-  fireEvent.click(screen.getByTestId('stand-in-dingtalk-prepare-retry'))
-  await waitFor(() => expect(screen.getByTestId('local-connector-auth-dialog')).toBeInTheDocument())
-  expect(connectionProviders).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByTestId('stand-in-dingtalk-prepare-retry'))
+    await waitFor(() =>
+      expect(screen.getByTestId('local-connector-auth-dialog')).toBeInTheDocument()
+    )
+    expect(connectionProviders).toHaveBeenCalledTimes(2)
+  } finally {
+    healthSpy.mockRestore()
+  }
 })
 
 test('remote login installs missing and enables disabled dependencies and blocks auth until all are ready', async () => {
@@ -670,7 +701,12 @@ test('remote auth probes managed cloud health, forwards managed_recovery metadat
   const model = createSourceConnectionsModel(input)
   const unsubscribe = model.subscribe(() => {}, input)
   try {
-    await waitFor(() => expect(model.getSnapshot().managedAuth?.state).toBe('local_only'))
+    await waitFor(() =>
+      expect(model.getSnapshot().managedAuth).toMatchObject({
+        kind: 'managed',
+        state: 'local_only',
+      })
+    )
     expect(checkManagedAuth).toHaveBeenCalledWith(
       { pluginKey: 'dingtalk', connectorSlug: 'dingtalk', purpose: 'managed_recovery' },
       { bypassCache: false, prepareRuntime: false }
@@ -687,7 +723,10 @@ test('remote auth probes managed cloud health, forwards managed_recovery metadat
 
     // Re-probing in openAuth observes recovering and avoids opening a duplicate login dialog.
     await model.openAuth()
-    expect(model.getSnapshot().managedAuth?.state).toBe('recovering')
+    expect(model.getSnapshot().managedAuth).toMatchObject({
+      kind: 'managed',
+      state: 'recovering',
+    })
     expect(model.getSnapshot().authOpen).toBe(false)
     expect(readCachedManagedAuthState(services.standInApi, 'cloud-1', provider)).toBe('recovering')
   } finally {
@@ -695,13 +734,30 @@ test('remote auth probes managed cloud health, forwards managed_recovery metadat
   }
 })
 
-test('remote auth falls back to managed_recovery target when health probe fails or is local-only plugin', async () => {
+test('remote auth preserves local actionScope and blocks login on probe failure, disabled, or already-connected states', async () => {
   const { createSourceConnectionsModel } = await import('./sourceConnectionsModel')
   const { services } = personalStandInFixture()
+  const onReady = vi.fn()
   const checkManagedAuth = vi
     .fn()
-    .mockRejectedValueOnce(new Error('plugin_root_missing'))
     .mockResolvedValueOnce({ status: 'need_login', actionScope: 'local' })
+    .mockResolvedValueOnce({ status: 'need_login', actionScope: 'local' })
+    .mockResolvedValueOnce({
+      status: 'error',
+      managedState: 'unavailable',
+      probeOutcome: 'retryable_failure',
+      actionScope: 'managed',
+    })
+    .mockResolvedValueOnce({
+      status: 'error',
+      managedState: 'disabled',
+      actionScope: 'managed',
+    })
+    .mockResolvedValueOnce({
+      status: 'ok',
+      managedState: 'ready',
+      actionScope: 'managed',
+    })
   const role: StandInRole = { ...newStandInPrimaryRole('cloud-1'), connections: [] }
   const input = {
     role,
@@ -719,31 +775,69 @@ test('remote auth falls back to managed_recovery target when health probe fails 
     localDeviceId: 'local',
     disabled: false,
     onChange: () => {},
+    onReady,
     checkManagedAuth,
+    remoteSyncIntervalMs: 10,
+    remoteSyncMaxAttempts: 1,
+    remoteSyncTimeoutMs: 40,
     allResourcesLabel: 'All',
     allMessagesLabel: 'All messages',
   }
   const model = createSourceConnectionsModel(input)
   const unsubscribe = model.subscribe(() => {}, input)
   try {
-    await waitFor(() => expect(checkManagedAuth).toHaveBeenCalledTimes(1))
-    expect(model.getSnapshot().managedAuth).toBeNull()
+    await waitFor(() =>
+      expect(model.getSnapshot().managedAuth).toEqual({
+        kind: 'local',
+        state: 'disconnected',
+        actionScope: 'local',
+      })
+    )
     expect(model.authDialogTarget()).toEqual({
       pluginKey: 'dingtalk',
       connectorSlug: 'dingtalk',
-      purpose: 'managed_recovery',
-      actionScope: 'managed',
+      purpose: 'local',
+      actionScope: 'local',
     })
 
     await model.openAuth()
     expect(model.getSnapshot().authOpen).toBe(true)
-    expect(model.getSnapshot().managedAuth).toBeNull()
+    expect(model.authDialogTarget()).toEqual({
+      pluginKey: 'dingtalk',
+      connectorSlug: 'dingtalk',
+      purpose: 'local',
+      actionScope: 'local',
+    })
+
+    // Closing re-probes and observes probe failure: must block login instead of allowing managed auth.
+    model.closeAuth()
+    await waitFor(() => expect(model.getSnapshot().managedAuth?.kind).toBe('probe_failed'))
+    await model.openAuth()
+    expect(model.getSnapshot().authOpen).toBe(false)
+
+    // Refreshing observes disabled: must stay blocked from login.
+    model.refreshAuthorization()
+    await waitFor(() =>
+      expect(model.getSnapshot().managedAuth).toMatchObject({ kind: 'managed', state: 'disabled' })
+    )
+    await model.openAuth()
+    expect(model.getSnapshot().authOpen).toBe(false)
+
+    // Refreshing observes connected: must trigger remote sync instead of opening a duplicate login dialog.
+    model.refreshAuthorization()
+    await waitFor(() =>
+      expect(model.getSnapshot().managedAuth).toMatchObject({ kind: 'managed', state: 'connected' })
+    )
+    const readyCallsBefore = onReady.mock.calls.length
+    await model.openAuth()
+    expect(model.getSnapshot().authOpen).toBe(false)
+    await waitFor(() => expect(onReady.mock.calls.length).toBeGreaterThan(readyCallsBefore))
   } finally {
     unsubscribe()
   }
 })
 
-test('remote StandInSourceConnections renders local_only cloud auth copy without logout button and handles waiting_source', async () => {
+test('remote StandInSourceConnections renders local_only, waiting_source, disabled, connected, and probe_failed without allowing invalid login', async () => {
   const authApi = await import('@/api/local/localConnectorAuth')
   const healthSpy = vi
     .spyOn(authApi, 'localConnectorAuthHealth')
@@ -756,6 +850,22 @@ test('remote StandInSourceConnections renders local_only cloud auth copy without
     .mockResolvedValueOnce({
       status: 'waiting_source',
       managedState: 'waiting_source',
+      actionScope: 'managed',
+    })
+    .mockResolvedValueOnce({
+      status: 'error',
+      managedState: 'disabled',
+      actionScope: 'managed',
+    })
+    .mockResolvedValueOnce({
+      status: 'ok',
+      managedState: 'ready',
+      actionScope: 'managed',
+    })
+    .mockResolvedValueOnce({
+      status: 'error',
+      managedState: 'unavailable',
+      probeOutcome: 'retryable_failure',
       actionScope: 'managed',
     })
   const { services } = personalStandInFixture()
@@ -796,6 +906,33 @@ test('remote StandInSourceConnections renders local_only cloud auth copy without
     await waitFor(() =>
       expect(screen.getByTestId('stand-in-dingtalk-authorization')).toHaveTextContent(
         /Waiting for your source device|等待本机上线以恢复云端授权/
+      )
+    )
+    expect(screen.queryByTestId('stand-in-dingtalk-connect')).not.toBeInTheDocument()
+    expect(screen.getByTestId('stand-in-dingtalk-refresh')).toHaveTextContent(
+      /Check again|重新检查/
+    )
+
+    fireEvent.click(screen.getByTestId('stand-in-dingtalk-refresh'))
+    await waitFor(() =>
+      expect(screen.getByTestId('stand-in-dingtalk-authorization')).toHaveTextContent(
+        /Cloud authorization is disabled|云端授权已停用/
+      )
+    )
+    expect(screen.queryByTestId('stand-in-dingtalk-connect')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('stand-in-dingtalk-refresh'))
+    await waitFor(() =>
+      expect(screen.getByTestId('stand-in-dingtalk-authorization')).toHaveTextContent(
+        /Cloud authorization is connected|云端已授权，等待执行设备同步/
+      )
+    )
+    expect(screen.queryByTestId('stand-in-dingtalk-connect')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('stand-in-dingtalk-refresh'))
+    await waitFor(() =>
+      expect(screen.getByTestId('stand-in-dingtalk-authorization')).toHaveTextContent(
+        /Unable to verify plugin sign-in status|无法确认插件登录状态/
       )
     )
     expect(screen.queryByTestId('stand-in-dingtalk-connect')).not.toBeInTheDocument()

@@ -1,4 +1,5 @@
 import {
+  isPythonRuntimeUnavailableError,
   localConnectorAuthDisplayState,
   localConnectorAuthHealth,
   type LocalConnectorAuthResult,
@@ -15,12 +16,26 @@ import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { ConnectionScopeRule } from './ConnectionScopeFields'
 import { invalidateDeviceCatalog, providerPackageName } from './standInConnectionSettingsModel'
 
-export interface ManagedCloudAuthSnapshot {
-  state: PluginConnectorAuthState
-  actionScope?: 'local' | 'managed'
-  accountId?: string | null
-  connectionId?: string | null
-}
+export type ManagedCloudAuthSnapshot =
+  | {
+      kind: 'managed'
+      state: PluginConnectorAuthState
+      actionScope: 'managed'
+      accountId?: string | null
+      connectionId?: string | null
+    }
+  | {
+      kind: 'local'
+      state: PluginConnectorAuthState
+      actionScope: 'local'
+    }
+  | {
+      kind: 'needs_local_prepare'
+    }
+  | {
+      kind: 'probe_failed'
+      pythonUnavailable?: boolean
+    }
 
 export function isManagedCloudAuthInProgress(
   state: PluginConnectorAuthState | null | undefined
@@ -31,6 +46,34 @@ export function isManagedCloudAuthInProgress(
     state === 'recovering' ||
     state === 'waiting_source'
   )
+}
+
+function isMissingLocalPluginError(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+  return code === 'plugin_not_installed' || code === 'plugin_root_missing'
+}
+
+function sameManagedAuthSnapshot(
+  left: ManagedCloudAuthSnapshot | null,
+  right: ManagedCloudAuthSnapshot | null
+): boolean {
+  if (left === right) return true
+  if (!left || !right || left.kind !== right.kind) return false
+  if (left.kind === 'needs_local_prepare') return true
+  if (left.kind === 'probe_failed' && right.kind === 'probe_failed') {
+    return Boolean(left.pythonUnavailable) === Boolean(right.pythonUnavailable)
+  }
+  if (left.kind === 'local' && right.kind === 'local') {
+    return left.state === right.state
+  }
+  if (left.kind === 'managed' && right.kind === 'managed') {
+    return (
+      left.state === right.state &&
+      left.accountId === right.accountId &&
+      left.connectionId === right.connectionId
+    )
+  }
+  return false
 }
 
 const MAX_MANAGED_AUTH_CACHE_ENTRIES = 64
@@ -58,7 +101,8 @@ export function readCachedManagedAuthState(
   deviceId: string,
   provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>
 ): PluginConnectorAuthState | null {
-  return readCachedManagedAuth(api, deviceId, provider)?.state ?? null
+  const cached = readCachedManagedAuth(api, deviceId, provider)
+  return cached?.kind === 'managed' ? cached.state : null
 }
 
 function readCachedManagedAuth(
@@ -82,7 +126,7 @@ function writeCachedManagedAuth(
   const key = managedAuthCacheKey(deviceId, provider)
   if (!key) return
   let cache = managedAuthCacheByApi.get(api)
-  if (!snapshot) {
+  if (!snapshot || (snapshot.kind !== 'managed' && snapshot.kind !== 'local')) {
     cache?.delete(key)
     return
   }
@@ -104,13 +148,23 @@ export function buildManagedAuthDialogTarget(
   managedAuth: ManagedCloudAuthSnapshot | null
 ): LocalConnectorAuthTarget {
   if (!isRemote) return target
-  if (managedAuth?.actionScope === 'local') return target
+  if (managedAuth?.kind === 'local') {
+    return {
+      ...target,
+      purpose: 'local',
+      actionScope: 'local',
+    }
+  }
   return {
     ...target,
     purpose: 'managed_recovery',
-    actionScope: managedAuth?.actionScope ?? 'managed',
-    ...(managedAuth?.accountId ? { accountId: managedAuth.accountId } : {}),
-    ...(managedAuth?.connectionId ? { connectionId: managedAuth.connectionId } : {}),
+    actionScope: 'managed',
+    ...(managedAuth?.kind === 'managed' && managedAuth.accountId
+      ? { accountId: managedAuth.accountId }
+      : {}),
+    ...(managedAuth?.kind === 'managed' && managedAuth.connectionId
+      ? { connectionId: managedAuth.connectionId }
+      : {}),
   }
 }
 export type SourceConnection = Pick<
@@ -167,6 +221,7 @@ interface State {
   authOpen: boolean
   syncing: boolean
   preparingLocalAuth: boolean
+  checkingManagedAuth: boolean
   managedAuth: ManagedCloudAuthSnapshot | null
 }
 const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 2_000
@@ -179,6 +234,10 @@ const monotonicNow = () =>
 /** Discovery and explicit selection share one provider/device/role authority. */
 export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
   const initialRemote = Boolean(initial.localDeviceId) && initial.deviceId !== initial.localDeviceId
+  const initialManagedAuth =
+    initialRemote && initial.provider.availability.status === 'auth_required'
+      ? readCachedManagedAuth(initial.api, initial.deviceId, initial.provider)
+      : null
   let input = initial
   let state: State = {
     kind: initial.provider.resourceKinds[0] ?? '',
@@ -191,10 +250,12 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     authOpen: false,
     syncing: false,
     preparingLocalAuth: false,
-    managedAuth:
-      initialRemote && initial.provider.availability.status === 'auth_required'
-        ? readCachedManagedAuth(initial.api, initial.deviceId, initial.provider)
-        : null,
+    checkingManagedAuth:
+      initialRemote &&
+      initial.provider.availability.status === 'auth_required' &&
+      Boolean(initial.provider.authTarget) &&
+      initialManagedAuth === null,
+    managedAuth: initialManagedAuth,
   }
   let searchSequence = 0
   let syncGeneration = 0
@@ -242,60 +303,93 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       | State['preparingLocalAuth']
       | ((current: State['preparingLocalAuth']) => State['preparingLocalAuth'])
   ) => set('preparingLocalAuth', value)
-  const setManagedAuth = (value: ManagedCloudAuthSnapshot | null) => {
+  const setCheckingManagedAuth = (
+    value:
+      | State['checkingManagedAuth']
+      | ((current: State['checkingManagedAuth']) => State['checkingManagedAuth'])
+  ) => set('checkingManagedAuth', value)
+  const settleManagedAuth = (value: ManagedCloudAuthSnapshot | null, clearChecking = false) => {
+    const nextChecking = clearChecking ? false : state.checkingManagedAuth
     if (
-      state.managedAuth?.state === value?.state &&
-      state.managedAuth?.actionScope === value?.actionScope &&
-      state.managedAuth?.accountId === value?.accountId &&
-      state.managedAuth?.connectionId === value?.connectionId
+      sameManagedAuthSnapshot(state.managedAuth, value) &&
+      nextChecking === state.checkingManagedAuth
     )
       return
     writeCachedManagedAuth(input.api, input.deviceId, input.provider, value)
-    state = { ...state, managedAuth: value }
+    state = { ...state, managedAuth: value, checkingManagedAuth: nextChecking }
     publish()
   }
+  const setManagedAuth = (value: ManagedCloudAuthSnapshot | null) => settleManagedAuth(value, false)
   const isRemoteDevice = () =>
     Boolean(input.localDeviceId) && input.deviceId !== input.localDeviceId
   const probeManagedAuth = async (
     bypassCache = false,
-    prepareRuntime = false
+    options: { allowMissingLocalPlugin?: boolean } = {}
   ): Promise<ManagedCloudAuthSnapshot | null> => {
     const authTarget = input.provider.authTarget
     if (!listeners.size || !isRemoteDevice() || !authTarget) return null
+    const allowMissingLocalPlugin = options.allowMissingLocalPlugin ?? true
     const ownerApi = input.api
     const ownerDeviceId = input.deviceId
     const ownerProvider = input.provider
     const generation = ++managedAuthGeneration
+    const isCurrentProbe = () =>
+      listeners.size > 0 &&
+      generation === managedAuthGeneration &&
+      input.api === ownerApi &&
+      input.deviceId === ownerDeviceId &&
+      input.provider.id === ownerProvider.id
     const healthCheck = input.checkManagedAuth ?? localConnectorAuthHealth
+    if (state.managedAuth === null && !state.checkingManagedAuth) setCheckingManagedAuth(true)
     try {
       const health = await healthCheck(
         { ...authTarget, purpose: 'managed_recovery' },
-        { bypassCache, prepareRuntime }
+        { bypassCache, prepareRuntime: false }
       )
-      if (
-        !listeners.size ||
-        generation !== managedAuthGeneration ||
-        input.api !== ownerApi ||
-        input.deviceId !== ownerDeviceId ||
-        input.provider.id !== ownerProvider.id
-      )
-        return null
-      if (health.actionScope === 'local') {
-        setManagedAuth(null)
-        return null
-      }
+      if (!isCurrentProbe()) return null
       const displayState = localConnectorAuthDisplayState(health)
-      if (displayState === null) return null
+      if (displayState === null) {
+        const failed: ManagedCloudAuthSnapshot = { kind: 'probe_failed' }
+        settleManagedAuth(failed, true)
+        return failed
+      }
+      if (health.actionScope === 'local') {
+        const localSnapshot: ManagedCloudAuthSnapshot = {
+          kind: 'local',
+          state: displayState,
+          actionScope: 'local',
+        }
+        settleManagedAuth(localSnapshot, true)
+        return localSnapshot
+      }
       const next: ManagedCloudAuthSnapshot = {
+        kind: 'managed',
         state: displayState,
-        actionScope: health.actionScope ?? 'managed',
+        actionScope: 'managed',
         accountId: health.accountId ?? null,
         connectionId: health.connectionId ?? null,
       }
-      setManagedAuth(next)
+      settleManagedAuth(next, true)
       return next
-    } catch {
-      return null
+    } catch (cause) {
+      if (!isCurrentProbe()) return null
+      if (
+        allowMissingLocalPlugin &&
+        ownerProvider.dependencies.length > 0 &&
+        isMissingLocalPluginError(cause)
+      ) {
+        const pendingPrep: ManagedCloudAuthSnapshot = { kind: 'needs_local_prepare' }
+        settleManagedAuth(pendingPrep, true)
+        return pendingPrep
+      }
+      const failed: ManagedCloudAuthSnapshot = {
+        kind: 'probe_failed',
+        pythonUnavailable: isPythonRuntimeUnavailableError(cause),
+      }
+      settleManagedAuth(failed, true)
+      return failed
+    } finally {
+      if (isCurrentProbe() && state.checkingManagedAuth) setCheckingManagedAuth(false)
     }
   }
   const clearSyncSleep = () => {
@@ -426,6 +520,22 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       setAuthOpen(true)
       return
     }
+    const currentManaged = state.managedAuth
+    if (currentManaged?.kind === 'probe_failed') return
+    if (
+      currentManaged?.kind === 'managed' &&
+      (currentManaged.state === 'disabled' || isManagedCloudAuthInProgress(currentManaged.state))
+    )
+      return
+    if (currentManaged?.kind === 'managed' && currentManaged.state === 'connected') {
+      if (input.onReady) startRemoteSync()
+      return
+    }
+    if (
+      currentManaged?.kind === 'local' &&
+      (currentManaged.state === 'connected' || currentManaged.state === 'disabled')
+    )
+      return
     const needsLocalPrep =
       input.provider.dependencies.length > 0 && typeof ownerApi.connectionProviders === 'function'
     if (!needsLocalPrep && !input.provider.authTarget) {
@@ -498,9 +608,22 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         }
       }
       if (input.provider.authTarget) {
-        const refreshed = await probeManagedAuth(true)
+        const refreshed = await probeManagedAuth(true, { allowMissingLocalPlugin: false })
         if (!listeners.size) return
-        if (refreshed && isManagedCloudAuthInProgress(refreshed.state)) return
+        if (!refreshed || refreshed.kind === 'probe_failed') return
+        if (refreshed.kind === 'managed') {
+          if (refreshed.state === 'connected') {
+            if (input.onReady) startRemoteSync()
+            return
+          }
+          if (refreshed.state !== 'local_only' && refreshed.state !== 'disconnected') return
+        }
+        if (
+          refreshed.kind === 'local' &&
+          (refreshed.state === 'connected' || refreshed.state === 'disabled')
+        ) {
+          return
+        }
       }
       if (listeners.size) setAuthOpen(true)
     } catch (cause) {
@@ -827,13 +950,26 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       if (isRemoteDevice()) {
         const nextState = result ? localConnectorAuthDisplayState(result) : null
         if (nextState) {
-          setManagedAuth({
-            state: nextState,
-            actionScope: result?.actionScope ?? state.managedAuth?.actionScope ?? 'managed',
-            accountId: result?.accountId ?? state.managedAuth?.accountId ?? null,
-            connectionId: result?.connectionId ?? state.managedAuth?.connectionId ?? null,
-          })
-        } else if (state.managedAuth?.state === 'local_only') {
+          if (result?.actionScope === 'local' || state.managedAuth?.kind === 'local') {
+            setManagedAuth({
+              kind: 'local',
+              state: nextState,
+              actionScope: 'local',
+            })
+          } else {
+            const currentManaged = state.managedAuth?.kind === 'managed' ? state.managedAuth : null
+            setManagedAuth({
+              kind: 'managed',
+              state: nextState,
+              actionScope: 'managed',
+              accountId: result?.accountId ?? currentManaged?.accountId ?? null,
+              connectionId: result?.connectionId ?? currentManaged?.connectionId ?? null,
+            })
+          }
+        } else if (
+          state.managedAuth?.kind === 'managed' &&
+          state.managedAuth.state === 'local_only'
+        ) {
           setManagedAuth(null)
         }
         if (input.onReady) {
@@ -870,8 +1006,8 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
         clearSyncSleep()
         clearSyncDeadline()
         writeCachedManagedAuth(next.api, next.deviceId, next.provider, null)
-        if (state.syncing || state.managedAuth !== null) {
-          state = { ...state, syncing: false, managedAuth: null }
+        if (state.syncing || state.managedAuth !== null || state.checkingManagedAuth) {
+          state = { ...state, syncing: false, checkingManagedAuth: false, managedAuth: null }
         }
       } else if (
         nextAuthorizationRequired &&

@@ -189,9 +189,11 @@ export function StandInConnectionCatalog({
                 ? isRemoteDevice
                   ? managedState === 'local_only'
                     ? t('workbench.plugins_auth_local_only')
-                    : isManagedCloudAuthInProgress(managedState)
-                      ? t(`workbench.plugins_auth_${managedState}`)
-                      : t('standIn.workspace.connection_needs_cloud_auth')
+                    : managedState === 'disabled'
+                      ? t('standIn.workspace.connection_cloud_auth_disabled')
+                      : isManagedCloudAuthInProgress(managedState)
+                        ? t(`workbench.plugins_auth_${managedState}`)
+                        : t('standIn.workspace.connection_needs_cloud_auth')
                   : t('standIn.workspace.connection_needs_auth')
                 : ready
                   ? t(

@@ -6837,6 +6837,8 @@
       "enabling_plugin": "Enabling…",
       "connection_auth_prompt": "Sign in to authorize this account",
       "connection_cloud_auth_prompt": "Authorize cloud access to continue",
+      "connection_cloud_auth_disabled": "Cloud authorization is disabled",
+      "connection_cloud_auth_connected_syncing": "Cloud authorization is connected and syncing to the execution device. Refresh connections to check status.",
       "connection_preparing_auth": "Preparing authorization…",
       "connection_prepare_auth_failed": "Failed to prepare sign-in: {{reason}}",
       "connection_prepare_retry": "Retry preparation",

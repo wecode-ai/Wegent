@@ -112,6 +112,7 @@ function StandInSourceConnectionsContent({
     authOpen,
     syncing,
     preparingLocalAuth,
+    checkingManagedAuth,
     managedAuth,
   } = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
   const setKind = (value: Parameters<typeof model.set<'kind'>>[1]) => model.set('kind', value)
@@ -224,17 +225,18 @@ function StandInSourceConnectionsContent({
     { enabled: authorizationRequired && isRemoteDevice }
   )
   const authDialogTarget = model.authDialogTarget()
+  const isManagedRemoteAuth = isRemoteDevice && managedAuth?.kind !== 'local'
   const authorization = authOpen && authDialogTarget && (
     <LocalConnectorAuthDialog
       open
       target={authDialogTarget}
       title={
-        isRemoteDevice
+        isManagedRemoteAuth
           ? t('standIn.workspace.connect_cloud_source', { name: provider.displayName })
           : t('standIn.workspace.connect_source', { name: provider.displayName })
       }
       description={
-        isRemoteDevice ? t('standIn.workspace.connect_source_remote_description') : undefined
+        isManagedRemoteAuth ? t('standIn.workspace.connect_source_remote_description') : undefined
       }
       onCancel={model.closeAuth}
       onSuccess={model.authorized}
@@ -405,36 +407,70 @@ function StandInSourceConnectionsContent({
     provider.availability.profile ||
     provider.availability.accountId
   if (authorizationRequired) {
-    const managedState = isRemoteDevice ? managedAuth?.state : null
+    const remoteAuth = isRemoteDevice ? managedAuth : null
+    const managedState = remoteAuth?.kind === 'managed' ? remoteAuth.state : null
+    const localScopedRemote = remoteAuth?.kind === 'local'
+    const probeFailed = remoteAuth?.kind === 'probe_failed'
     const managedInProgress = isManagedCloudAuthInProgress(managedState)
     const managedSpinning = managedState === 'recovering' || managedState === 'refreshing'
+    const managedDisabled = managedState === 'disabled'
+    const managedConnected = managedState === 'connected'
+    const localScopedBlocked =
+      localScopedRemote && (remoteAuth.state === 'connected' || remoteAuth.state === 'disabled')
     const showConnectAction =
       Boolean(provider.authTarget) &&
       (!isRemoteDevice ||
-        (managedState !== 'waiting_source' && managedState !== 'refresh_required'))
+        syncing ||
+        (!probeFailed &&
+          !managedDisabled &&
+          !managedConnected &&
+          !localScopedBlocked &&
+          managedState !== 'waiting_source' &&
+          managedState !== 'refresh_required'))
     const authStatusMessage = syncing
       ? t('standIn.workspace.connection_syncing_to_device')
       : !provider.authTarget
         ? t('standIn.workspace.authorize_on_device')
-        : managedState === 'local_only'
-          ? t('workbench.plugins_auth_local_only')
-          : managedInProgress
-            ? t(`workbench.plugins_auth_${managedState}`)
-            : isRemoteDevice
-              ? t('standIn.workspace.connection_cloud_auth_prompt')
-              : t('standIn.workspace.connection_auth_prompt')
-    const connectSpinning = syncing || preparingLocalAuth || managedSpinning
+        : probeFailed
+          ? t(
+              remoteAuth.pythonUnavailable
+                ? 'workbench.plugin_python_failed'
+                : 'workbench.plugins_local_auth_health_failed'
+            )
+          : managedDisabled
+            ? t('standIn.workspace.connection_cloud_auth_disabled')
+            : managedConnected
+              ? t('standIn.workspace.connection_cloud_auth_connected_syncing')
+              : managedState === 'local_only'
+                ? t('workbench.plugins_auth_local_only')
+                : managedInProgress
+                  ? t(`workbench.plugins_auth_${managedState}`)
+                  : localScopedBlocked
+                    ? t('standIn.workspace.authorize_on_device')
+                    : localScopedRemote
+                      ? t('standIn.workspace.connection_auth_prompt')
+                      : isRemoteDevice && checkingManagedAuth && remoteAuth === null
+                        ? t('standIn.workspace.connection_checking_account')
+                        : isRemoteDevice
+                          ? t('standIn.workspace.connection_cloud_auth_prompt')
+                          : t('standIn.workspace.connection_auth_prompt')
+    const initialRemoteChecking = isRemoteDevice && checkingManagedAuth && remoteAuth === null
+    const connectSpinning =
+      syncing || preparingLocalAuth || managedSpinning || initialRemoteChecking
     const connectLabel =
       syncing || managedSpinning
         ? t('standIn.workspace.connection_syncing')
         : preparingLocalAuth
           ? t('standIn.workspace.connection_preparing_auth')
-          : isRemoteDevice
-            ? t('workbench.plugins_managed_connect')
-            : t('standIn.workspace.connect_source', { name: provider.displayName })
-    const refreshLabel = managedInProgress
-      ? t('workbench.plugins_auth_check_again')
-      : t('standIn.workspace.connection_retry')
+          : initialRemoteChecking
+            ? t('standIn.workspace.connection_checking_account')
+            : isRemoteDevice && !localScopedRemote
+              ? t('workbench.plugins_managed_connect')
+              : t('standIn.workspace.connect_source', { name: provider.displayName })
+    const refreshLabel =
+      managedInProgress || probeFailed || managedDisabled
+        ? t('workbench.plugins_auth_check_again')
+        : t('standIn.workspace.connection_retry')
     return (
       <section
         className="space-y-4 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11"
@@ -445,8 +481,8 @@ function StandInSourceConnectionsContent({
           account={
             <div className="flex flex-col items-start gap-2.5">
               <p
-                role={syncing || managedInProgress ? 'status' : 'alert'}
-                className="text-sm text-text-secondary"
+                role={syncing || managedInProgress || initialRemoteChecking ? 'status' : 'alert'}
+                className={probeFailed ? 'text-sm text-error' : 'text-sm text-text-secondary'}
               >
                 {authStatusMessage}
               </p>
