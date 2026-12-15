@@ -374,5 +374,20 @@ async fn verified_receipt_aliases_use_one_read_and_reject_shared_addresses() {
         assert!(aliases.iter().any(|id| id == "device-1"));
         assert_eq!(aliases.iter().any(|id| id == "shared"), count == 1);
         assert_eq!(mysql.queries().len(), 1);
+        for (left, right, expected) in [
+            ("app-record-1", "shared", count == 1),
+            ("device-1", "app-record-1", true),
+            ("shared", "shared", count == 1),
+            ("missing", "missing", false),
+        ] {
+            let before = mysql.queries().len();
+            assert_eq!(
+                same_owned_device_on(&mut &mysql.mysql, 7, left, right)
+                    .await
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(mysql.queries().len() - before, 1);
+        }
     }
 }

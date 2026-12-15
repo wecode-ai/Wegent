@@ -652,23 +652,14 @@ async fn bound_execution(
             Ok(None)
         };
     }
-    let owner = execution.executor_owner_user_id;
-    let recorded = crate::device_identity::resolve_owned_device_alias_on(
+    let same_device = crate::device_identity::same_owned_device_on(
         &mut &mut *tx,
-        owner,
+        execution.executor_owner_user_id,
         &bound.runtime_device_id,
-    )
-    .await?;
-    let current = crate::device_identity::resolve_owned_device_alias_on(
-        &mut &mut *tx,
-        owner,
         &execution.runtime_device_id,
     )
     .await?;
-    Ok(recorded
-        .zip(current)
-        .filter(|(recorded, current)| recorded.id == current.id)
-        .map(|_| execution))
+    Ok(same_device.then_some(execution))
 }
 
 async fn load_execution(

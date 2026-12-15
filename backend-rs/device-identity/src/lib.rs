@@ -409,6 +409,30 @@ where
     Ok(resolve_device_alias(&all, submitted).cloned())
 }
 
+/// Check both activity addresses against the same active owner snapshot.
+/// Even identical addresses must resolve to an unambiguous owned device.
+pub async fn same_owned_device_on<Q: MysqlQuery>(
+    query: &mut Q,
+    owner: i64,
+    left: &str,
+    right: &str,
+) -> MysqlResult<bool> {
+    let (left, right) = (left.trim(), right.trim());
+    if left.is_empty() || right.is_empty() {
+        return Ok(false);
+    }
+    if let (Some(a), Some(b)) = (record_id_from_route(left), record_id_from_route(right)) {
+        if a != b {
+            return Ok(false);
+        }
+        return Ok(resolve_owned_device_alias_on(query, owner, left)
+            .await?
+            .is_some());
+    }
+    let devices: Vec<DeviceKindRow> = query.fetch_all(kinds_device_query(owner), ()).await?;
+    Ok(common_device_id(&devices, HashSet::from([left.to_owned(), right.to_owned()])).is_some())
+}
+
 /// Resolve fresh plugin dispatch targets without widening general logical aliases.
 /// Logical candidates retain their existing App preference and ambiguity rules;
 /// only their absence admits one uniquely owned registered cloud route.

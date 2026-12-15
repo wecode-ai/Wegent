@@ -10,7 +10,7 @@ use crate::{http_compat::FastApiError, state::AppState};
 use brz_mysql::{FromMysqlRow, MysqlTransaction, MysqlTransactionService};
 use serde_json::Value;
 use std::collections::HashSet;
-use wegent_device_identity::resolve_owned_device_alias_on;
+use wegent_device_identity::same_owned_device_on;
 use wegent_project_coordination::{
     loop_item_executions::{CommentExecution, TransactionView},
     loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS,
@@ -130,19 +130,17 @@ async fn check_assignment(
         .ok_or_else(|| conflict("The collaboration member assignment is unavailable"))?;
     let row = &dispatch.execution;
     let expected = format!("{}-member-{round}-{id}", row.runtime_task_id);
-    let device = resolve_owned_device_alias_on(
+    let same_device = same_owned_device_on(
         &mut &mut *tx,
         row.executor_owner_user_id,
         &row.runtime_device_id,
+        &activity.device,
     )
     .await?;
-    let member =
-        resolve_owned_device_alias_on(&mut &mut *tx, row.executor_owner_user_id, &activity.device)
-            .await?;
     if activity.task != expected
         || assigned["agent_id"] != activity.agent
         || assigned["runtime_task_id"] != expected
-        || !device.zip(member).is_some_and(|(d, m)| d.id == m.id)
+        || !same_device
     {
         return Err(
             conflict("The collaboration member session does not match its assignment").into(),
