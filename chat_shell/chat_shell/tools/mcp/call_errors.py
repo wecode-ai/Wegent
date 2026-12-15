@@ -21,6 +21,8 @@ _QUOTA_CODES = frozenset(
     {"daily_quota_exceeded", "quota_exceeded", "insufficient_quota"}
 )
 _PARAMETER_CODES = frozenset({"400", "422", "invalid_argument", "invalid_params"})
+_UNCONFIRMED_CODES = frozenset({"408", "502", "504"})
+_TIMEOUT_MARKERS = ("timeout", "timed out", "超时")
 _KNOWN_CODES = _BUSY_CODES | _QUOTA_CODES | _PARAMETER_CODES | {"service_unavailable"}
 _MAX_ERROR_LENGTH = 4096
 _BUSY_MESSAGES = frozenset(
@@ -68,6 +70,14 @@ def _error_payload(result: CallToolResult) -> tuple[dict, str]:
     return {}, text
 
 
+def _unconfirmed_failure(code: str) -> ToolFailure:
+    return ToolFailure(
+        "The provider did not confirm the outcome. Check the original request's status "
+        "before submitting a new request.",
+        code,
+    )
+
+
 def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
     if code == "daily_quota_exceeded" or any(
         marker in detail
@@ -90,14 +100,10 @@ def _classify(code: str, detail: str, parameter: object) -> ToolFailure:
                 f"The provider rejected the '{parameter}' argument.", code
             )
         return ToolFailure("The provider rejected the request arguments.", code)
-    if code in {"408", "502", "504"} or any(
-        marker in detail for marker in ("timeout", "timed out", "超时")
+    if code in _UNCONFIRMED_CODES or any(
+        marker in detail for marker in _TIMEOUT_MARKERS
     ):
-        return ToolFailure(
-            "The provider did not confirm the outcome. Check the original request's status "
-            "before submitting a new request.",
-            code,
-        )
+        return _unconfirmed_failure(code)
     if code in _BUSY_CODES or (
         code in {"429", "503", "service_unavailable", "unknown"}
         and detail.strip().rstrip(".。!") in _BUSY_MESSAGES
@@ -171,7 +177,17 @@ def _tool_failure(
     parameter = fields.get("param")
     if not isinstance(parameter, str) or parameter not in request.args:
         parameter = None
-    return _classify(code, detail[:_MAX_ERROR_LENGTH].lower(), parameter)
+    failure = _classify(code, detail[:_MAX_ERROR_LENGTH].lower(), parameter)
+    if failure.retryable and fields is not payload:
+        outer_code = payload.get("code")
+        if isinstance(outer_code, (str, int)) and str(outer_code) in _UNCONFIRMED_CODES:
+            return _unconfirmed_failure(str(outer_code))
+        outer_message = payload.get("message")
+        if isinstance(outer_message, str):
+            outer_detail = outer_message[:_MAX_ERROR_LENGTH].lower()
+            if any(marker in outer_detail for marker in _TIMEOUT_MARKERS):
+                return _unconfirmed_failure(code)
+    return failure
 
 
 async def handle_tool_call(

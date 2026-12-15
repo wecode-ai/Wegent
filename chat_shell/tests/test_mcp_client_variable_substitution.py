@@ -330,6 +330,16 @@ class TestMCPClientToolNamePrefix:
                 "original request",
                 1,
             ),
+            (
+                '{"code":504,"error":{"code":"server_busy","message":"server busy"}}',
+                "original request",
+                1,
+            ),
+            (
+                '{"message":"image request timed out","error":{"message":"server busy"}}',
+                "original request",
+                1,
+            ),
             ('{"code":502,"message":"bad gateway"}', "original request", 1),
             (
                 '{"code":503,"data":{"status":"running","job_id":"job-one"}}',
