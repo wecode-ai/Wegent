@@ -397,20 +397,35 @@ class TestMCPClientToolNamePrefix:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "error",
-        ["image request timed out", "x" * 4096 + " timed out"],
-        ids=["explicit-timeout", "oversized-error"],
+        "fields",
+        [
+            {"message": "server busy", "error": "image request timed out"},
+            {"message": "server busy", "error": "x" * 4096 + " timed out"},
+            {"code": "server_busy", "message": "x" * 4096 + " timed out"},
+            {"error": {"code": "server_busy", "message": "x" * 4096 + " timed out"}},
+            {"message": "x" * 4096 + " timed out", "error": {"code": "server_busy"}},
+            {"code": "server_busy", "data": {"code": 504}},
+            {"code": "server_busy", "message": "x" * 4096, "error": "error detail"},
+        ],
+        ids=[
+            "explicit-timeout",
+            "oversized-error",
+            "oversized-top-message",
+            "oversized-nested-message",
+            "oversized-outer-message",
+            "nested-data-timeout",
+            "aggregate-limit",
+        ],
     )
-    async def test_image_tool_preserves_timeout_in_structured_error_field(
-        self, error: str
+    async def test_image_tool_preserves_timeout_in_structured_fields(
+        self, fields: dict
     ) -> None:
         invoke = AsyncMock(
             return_value=CallToolResult(
                 structuredContent={
                     "succ": 0,
                     "type": "error",
-                    "message": "server busy",
-                    "error": error,
+                    **fields,
                 },
                 content=[],
             )

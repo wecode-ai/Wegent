@@ -89,6 +89,22 @@ def _indicates_timeout(detail: str) -> bool:
     return any(marker in detail for marker in _TIMEOUT_MARKERS)
 
 
+def _structured_allows_retry(payload: dict) -> bool:
+    remaining = _MAX_ERROR_LENGTH
+    for fields in (payload, payload.get("error"), payload.get("data")):
+        if not isinstance(fields, dict):
+            continue
+        if _error_code(fields.get("code")) in _UNCONFIRMED_CODES:
+            return False
+        for detail in (fields.get("message"), fields.get("error")):
+            if not isinstance(detail, str):
+                continue
+            remaining -= len(detail)
+            if remaining < 0 or _indicates_timeout(detail.lower()):
+                return False
+    return True
+
+
 def _content_allows_retry(result: CallToolResult) -> bool:
     """Require reviewable error content before replaying an image request."""
     if len(result.content) > _MAX_RETRY_CONTENT_BLOCKS:
@@ -103,9 +119,7 @@ def _content_allows_retry(result: CallToolResult) -> bool:
         if index == 0 and not result.structuredContent:
             continue  # The first text block was already classified as the payload.
         payload = _text_error_payload(block.text.lstrip())
-        if _error_code(payload.get("code")) in _UNCONFIRMED_CODES or _has_accepted_job(
-            payload
-        ):
+        if not _structured_allows_retry(payload) or _has_accepted_job(payload):
             return False
     return True
 
@@ -266,13 +280,12 @@ def _tool_failure(
             )
             if not outer_failure.retryable:
                 return outer_failure
-    if is_image_tool and failure.retryable:
-        if isinstance(error, str) and (
-            len(error) > _MAX_ERROR_LENGTH or _indicates_timeout(error.lower())
-        ):
-            return _unconfirmed_failure(code)
-        if not _content_allows_retry(result):
-            return _unconfirmed_failure(code)
+    if (
+        is_image_tool
+        and failure.retryable
+        and not (_structured_allows_retry(payload) and _content_allows_retry(result))
+    ):
+        return _unconfirmed_failure(code)
     return failure
 
 
