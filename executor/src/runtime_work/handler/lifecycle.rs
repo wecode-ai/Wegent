@@ -697,6 +697,7 @@ impl RuntimeWorkRpcHandler {
         self.project_runtime_link_status_now(&link);
         if state.phase == NativeExecutionPhase::Idle {
             self.wake_message_sequence(task_id);
+            self.report_settled_remote_role_result_ready(&link);
         }
         let turn_id = state.latest_turn_id.clone();
         let event_request = self.request_for_codex_event(task_id, request, turn_id.as_deref());
@@ -777,6 +778,105 @@ mod publication_tests {
                 .unwrap()
                 .phase,
             NativeExecutionPhase::Starting
+        );
+    }
+
+    #[test]
+    fn native_turn_settlement_emits_deferred_remote_role_result_hint() {
+        let directory = tempfile::tempdir().unwrap();
+        let (events, mut receiver) = broadcast::channel(16);
+        let mut handler = RuntimeWorkRpcHandler::with_event_sender("cloud", "/bin/false", events);
+        handler.store = RuntimeWorkStore::new(directory.path().join("index.json"));
+
+        let setup_task = |handler: &RuntimeWorkRpcHandler, task_id: &str| {
+            let mut link =
+                RuntimeTaskLink::new_pending(task_id.into(), "/project".into(), "Task".into());
+            link.runtime = "codex".into();
+            link.thread_id = Some(format!("thread-{task_id}"));
+            link.runtime_handle = json!({
+                "origin": {"type": "stand_in_task", "userId": 7, "deviceId": "cloud"},
+                "executionRequest": {
+                    "user_id": 7,
+                    "runtime_command_id": format!("cmd-{task_id}"),
+                    "standInDelegation": {"sourceRoute": "desktop", "userId": 7, "attempt": 0}
+                }
+            });
+            handler.upsert_local_task(link);
+            let request = ExecutionRequest {
+                task_id: task_id.into(),
+                subtask_id: format!("turn-{task_id}"),
+                ..Default::default()
+            };
+            handler.apply_native_lifecycle(
+                task_id,
+                &request,
+                &json!({"method": "turn/started", "params": {
+                    "threadId": format!("thread-{task_id}"),
+                    "turn": {"id": format!("turn-{task_id}"), "status": "inProgress"}
+                }})
+                .into(),
+            );
+            request
+        };
+
+        let result_ready_events = |receiver: &mut broadcast::Receiver<Value>| {
+            let mut hints = Vec::new();
+            while let Ok(event) = receiver.try_recv() {
+                if event["event"] == "runtime.stand_in.role_task.result_ready" {
+                    hints.push(event["payload"].clone());
+                }
+            }
+            hints
+        };
+
+        // Race order: local turn cleanup settles standInResult before native turn/completed.
+        let raced_request = setup_task(&handler, "raced-task");
+        let _ = result_ready_events(&mut receiver);
+        handler.record_stand_in_completion_outbox("raced-task", "done");
+        assert!(result_ready_events(&mut receiver).is_empty());
+
+        handler.apply_native_lifecycle(
+            "raced-task",
+            &raced_request,
+            &json!({"method": "turn/completed", "params": {
+                "threadId": "thread-raced-task",
+                "turn": {"id": "turn-raced-task", "status": "completed"}
+            }})
+            .into(),
+        );
+        assert_eq!(
+            result_ready_events(&mut receiver),
+            vec![json!({
+                "sourceRoute": "desktop",
+                "userId": 7,
+                "taskId": "raced-task",
+                "attempt": 0
+            })]
+        );
+
+        // Normal order: native turn/completed arrives before local turn cleanup.
+        let ordered_request = setup_task(&handler, "ordered-task");
+        let _ = result_ready_events(&mut receiver);
+        handler.apply_native_lifecycle(
+            "ordered-task",
+            &ordered_request,
+            &json!({"method": "turn/completed", "params": {
+                "threadId": "thread-ordered-task",
+                "turn": {"id": "turn-ordered-task", "status": "completed"}
+            }})
+            .into(),
+        );
+        assert!(result_ready_events(&mut receiver).is_empty());
+
+        handler.record_stand_in_completion_outbox("ordered-task", "done");
+        assert_eq!(
+            result_ready_events(&mut receiver),
+            vec![json!({
+                "sourceRoute": "desktop",
+                "userId": 7,
+                "taskId": "ordered-task",
+                "attempt": 0
+            })]
         );
     }
 }

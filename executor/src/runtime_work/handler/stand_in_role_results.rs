@@ -332,6 +332,16 @@ impl RuntimeWorkRpcHandler {
         self.role_task_has_unprocessed_children_with_store(None, task, user)
     }
 
+    pub(super) fn report_settled_remote_role_result_ready(&self, link: &RuntimeTaskLink) {
+        let recorded = &link.runtime_handle["standInResult"];
+        if link.runtime_handle["executionRequest"]["standInDelegation"]["sourceRoute"].is_string()
+            && recorded["status"].is_string()
+            && recorded["generation"] == completion_generation(&link.runtime_handle)
+        {
+            self.report_remote_role_result_ready(link);
+        }
+    }
+
     pub(super) fn report_remote_role_result_ready(&self, link: &RuntimeTaskLink) {
         let delegation = &link.runtime_handle["executionRequest"]["standInDelegation"];
         let (Some(source_route), Some(user), Some(events)) = (
