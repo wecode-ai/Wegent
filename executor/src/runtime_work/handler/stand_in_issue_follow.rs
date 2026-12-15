@@ -2,6 +2,7 @@
 //! the native session or the assignment that happened to be active at intake.
 use super::stand_in_issue_mentions::IssueInbox;
 use super::{stand_in::settings_error, *};
+use crate::runtime_work::issue_wakeups;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use crate::task_runtime::personal_stand_in::{
     immediate_policy, project_policy, role_project_matches, stand_in_identities,
@@ -1104,14 +1105,15 @@ impl RuntimeWorkRpcHandler {
         if canonical && source["store"] == "cloud" && issue["permissions"]["execute"] != true {
             return Err(denied("Issue execution permission is unavailable"));
         }
-        let binding = json!({"humanAssignmentId":feedback_binding(feedback)});
+        let wake = feedback_binding(feedback);
         if canonical
-            && link.runtime_handle["standInIssueWakeups"]
-                .as_array()
-                .is_some_and(|accepted| accepted.contains(&binding["humanAssignmentId"]))
+            && link.runtime_handle[issue_wakeups::KEY]
+                .as_object()
+                .is_some_and(|accepted| accepted.contains_key(&wake))
         {
             return Ok(FeedbackDelivery::Delivered);
         }
+        let binding = json!({"humanAssignmentId":wake});
         if subscription["scope"] != "explicit" {
             // Recheck the effective grant at dequeue, not only when collecting.
             if !self

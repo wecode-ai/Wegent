@@ -38,6 +38,7 @@ class TaskResource(Base):
         STATE_ACTIVE: Regular active task (is_active=1)
         STATE_SUBSCRIPTION: Subscription task (is_active=2)
         STATE_ARCHIVED: User-archived task hidden from normal chat lists (is_active=3)
+        STATE_PROJECT_DELETING: Task reserved for project runtime cleanup (is_active=4)
     """
 
     __tablename__ = "tasks"
@@ -47,6 +48,7 @@ class TaskResource(Base):
     STATE_ACTIVE = 1
     STATE_SUBSCRIPTION = 2
     STATE_ARCHIVED = 3
+    STATE_PROJECT_DELETING = 4
 
     id = Column(
         big_integer_id_type(),

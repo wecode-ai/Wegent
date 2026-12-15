@@ -41,14 +41,20 @@ export function spawnReleaseProcess(executable, args, { env, maxBuffer = 1024 * 
     }
     child.once('error', reject)
     child.once('close', (code, signal) => {
+      const stdout = Buffer.concat(output.stdout).toString('utf8')
+      const stderr = Buffer.concat(output.stderr).toString('utf8')
       if (code !== 0 || signal) {
-        reject(new Error('Release preparation process did not exit successfully'))
+        reject(
+          Object.assign(new Error('Release preparation process did not exit successfully'), {
+            code,
+            signal,
+            stdout,
+            stderr,
+          })
+        )
         return
       }
-      resolve({
-        stdout: Buffer.concat(output.stdout).toString('utf8'),
-        stderr: Buffer.concat(output.stderr).toString('utf8'),
-      })
+      resolve({ stdout, stderr })
     })
   })
   return Object.assign(result, { child })
@@ -146,10 +152,11 @@ export async function waitForReleasePreparation(
         if (outcome.error) {
           if (!preparation.child && typeof outcome.error.stderr !== 'string') throw outcome.error
           const { phase } = await readProgress()
+          const stderr = typeof outcome.error.stderr === 'string' ? outcome.error.stderr.trim() : ''
           const detail =
-            typeof outcome.error.stderr === 'string'
-              ? outcome.error.stderr.match(/^\[release-preparation\] (.+)$/m)?.[1]
-              : outcome.error.message
+            stderr.match(/^\[release-preparation\] (.+)$/m)?.[1] ||
+            stderr.split(/\r?\n/, 1)[0] ||
+            outcome.error.message
           throw new Error(
             `Release preparation failed during ${phase}${detail ? `: ${detail}` : ''}`,
             {

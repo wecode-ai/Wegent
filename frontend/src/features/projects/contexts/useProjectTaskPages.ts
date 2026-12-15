@@ -195,11 +195,25 @@ export function useProjectTaskPages(
     [updateProjects]
   )
 
+  const reloadProjectTasks = useCallback(
+    async (projectId: number): Promise<void> => {
+      if (!pagesRef.current[projectId]) return
+      requestsRef.current.delete(projectId)
+      headRequestsRef.current.delete(projectId)
+      const pages = { ...pagesRef.current }
+      delete pages[projectId]
+      pagesRef.current = pages
+      await loadProjectTasks(projectId)
+    },
+    [loadProjectTasks]
+  )
+
   return {
     projectTaskPages,
     loadProjectTasks,
     loadAllProjectTasks,
     resetProjectTasks,
     refreshProjectTaskHead,
+    reloadProjectTasks,
   }
 }
