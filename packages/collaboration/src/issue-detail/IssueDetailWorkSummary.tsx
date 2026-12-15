@@ -1,5 +1,6 @@
 import { AlertCircle, Bot, LoaderCircle, UsersRound } from 'lucide-react'
 import { useId, useMemo, useState, type ReactNode } from 'react'
+import type { CollaborationIssue } from '../types'
 import { taskExecutionStatusLabel } from './taskBindingPresentation'
 import { Button as ControlButton } from '../markdown/Button'
 import { ExecutionConfigurationNotice } from '../runtime-profile/ExecutionConfigurationNotice'
@@ -8,6 +9,7 @@ import { columnDotClasses, memberNameById } from './issueEditorSupport'
 import type { SharedIssueDetailTaskBinding } from './createSharedIssueDetailPort'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 
+const EMPTY_CHILDREN: CollaborationIssue[] = []
 const EMPTY_TASKS: SharedIssueDetailTaskBinding[] = []
 
 export function IssueDetailWorkSummary({
@@ -46,8 +48,11 @@ export function IssueDetailWorkSummary({
   )
   const coordinationId = useId()
   const visibleChildren = useMemo(
-    () => (desktopIssueLayout ? childItems.filter(child => child.can_view_detail !== false) : []),
-    [childItems, desktopIssueLayout]
+    () =>
+      desktopIssueLayout
+        ? childItems.filter(child => child.can_view_detail !== false)
+        : executionChildItems,
+    [childItems, desktopIssueLayout, executionChildItems]
   )
   const taskSummary = useMemo(() => {
     if (!desktopIssueLayout) return
@@ -82,9 +87,7 @@ export function IssueDetailWorkSummary({
   const addChild = editable ? editProps?.onAddChild : undefined
   const activeTask = taskSummary?.task ? taskSummary : undefined
   const startAction =
-    desktopIssueLayout && opened !== 'tasks' && opened !== 'children'
-      ? personalTaskAction
-      : null
+    desktopIssueLayout && opened !== 'tasks' && opened !== 'children' ? personalTaskAction : null
   const showIdle = desktopIssueLayout && (startAction || (editable && !taskSummary))
   const activeTitle =
     activeTask?.status === 'waiting_approval'
@@ -164,10 +167,13 @@ export function IssueDetailWorkSummary({
         </div>
       ) : !coordination && item.execution_state !== 'waiting_runtime' && showIdle ? (
         <>
-          {!hasExecutionDetails && effectiveTasks.length === 0 ? (
+          {!hasExecutionDetails &&
+          effectiveTasks.length === 0 &&
+          item.status !== 'completed' &&
+          item.status !== 'cancelled' ? (
             <div className="desktop-issue-work-idle">
               <Bot size={15} aria-hidden="true" />
-              {t('todo.no_one_working', '还没有人处理')}
+              {t('todo.no_linked_task', '暂无关联任务')}
             </div>
           ) : null}
           {startAction ? (
@@ -221,8 +227,8 @@ export function IssueDetailWorkSummary({
             createTaskRef={
               !desktopIssueLayout && personalTaskAction ? personalTaskActionRef : undefined
             }
-            createTaskLabel={t('todo.create_personal_task', '创建任务')}
-            childItems={desktopIssueLayout ? [] : executionChildItems}
+            createTaskLabel={props.createTaskLabel ?? t('todo.create_personal_task', '创建任务')}
+            childItems={EMPTY_CHILDREN}
             statusOptions={statusOptions}
             statusDotClasses={columnDotClasses}
             taskExecutionStates={props.taskExecutionStates}
@@ -236,11 +242,10 @@ export function IssueDetailWorkSummary({
             }
             linkedTaskAction={props.linkedTaskAction?.(effectiveTasks)}
             onOpenTaskConversation={props.onOpenTaskConversation}
-            onOpenChildTask={props.onOpenChildTask}
             translate={t}
           />
-          {desktopIssueLayout &&
-          (visibleChildren.length > 0 || (isAITableEdit && Boolean(addChild))) ? (
+          {visibleChildren.length > 0 ||
+          (desktopIssueLayout && isAITableEdit && Boolean(addChild)) ? (
             <IssueLinkedTasks
               key={`children-${item.id}`}
               compact={compactPanel('children')}
@@ -250,8 +255,8 @@ export function IssueDetailWorkSummary({
               statusOptions={statusOptions}
               statusDotClasses={columnDotClasses}
               onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}
-              onCreateTask={addChild}
-              createTaskLabel={t('todo.sub_issues_short', '子 Issue')}
+              onCreateTask={desktopIssueLayout ? addChild : undefined}
+              createTaskLabel={t('todo.sub_issues_short', '子事项')}
               translate={t}
             />
           ) : null}

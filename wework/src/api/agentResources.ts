@@ -45,6 +45,8 @@ export interface AgentResourceDetail {
   botId: number
   name: string
   displayName: string
+  description?: string
+  category?: string
   namespace: string
   /** Null when the Bot uses a Shell this form cannot represent. */
   runtime: UnifiedAgentRuntime | null
@@ -55,6 +57,7 @@ export interface AgentResourceDetail {
     namespace?: string
   }
   systemPrompt: string
+  supplementalInstructions?: string
   skills: UnifiedAgentSkillRef[]
   plugins: UnifiedAgentPluginRef[]
   mcpServers: Record<string, unknown>
@@ -86,11 +89,13 @@ interface TeamDetailBot {
 }
 
 interface TeamDetailResponse {
+  description?: string | null
+  collaboration_category?: string | null
   id: number
   name: string
   displayName?: string | null
   namespace?: string | null
-  bots?: { bot: TeamDetailBot; role?: string | null }[] | null
+  bots?: { bot: TeamDetailBot; role?: string | null; bot_prompt?: string | null }[] | null
 }
 
 export interface AgentResourceOwnerGroup {
@@ -108,6 +113,7 @@ interface GroupListResponse {
 }
 
 function agentConfig(spec: UnifiedAgentSpec): Record<string, unknown> {
+  if (spec.modelPolicy?.mode === 'user_select') return {}
   return {
     bind_model: spec.model.name,
     ...(spec.model.type ? { bind_model_type: spec.model.type } : {}),
@@ -119,14 +125,16 @@ function agentConfig(spec: UnifiedAgentSpec): Record<string, unknown> {
 
 function botSkillRefs(spec: UnifiedAgentSpec): Record<string, unknown> {
   return Object.fromEntries(
-    spec.skills.map(skill => [
-      skill.name,
-      {
-        skill_id: skill.skillId,
-        namespace: skill.namespace,
-        is_public: skill.isPublic,
-      },
-    ])
+    spec.skills
+      .filter(skill => skill.skillId > 0)
+      .map(skill => [
+        skill.name,
+        {
+          skill_id: skill.skillId,
+          namespace: skill.namespace,
+          is_public: skill.isPublic,
+        },
+      ])
   )
 }
 
@@ -145,13 +153,13 @@ function botCapabilityPayload(spec: UnifiedAgentSpec): Record<string, unknown> {
   }
 }
 
-function leaderBot(team: TeamDetailResponse): TeamDetailBot {
+function leaderMember(team: TeamDetailResponse) {
   const entries = team.bots ?? []
   const leader = entries.find(entry => entry.role === 'leader') ?? entries[0]
   if (!leader?.bot) {
     throw new Error(`Agent ${team.name} has no bot to edit`)
   }
-  return leader.bot
+  return leader
 }
 
 export const agentRuntimeByShell = Object.fromEntries(
@@ -175,12 +183,13 @@ function detailModelType(value: unknown): ModelType | undefined {
 function detailSkills(bot: TeamDetailBot): UnifiedAgentSkillRef[] {
   const refs = bot.skill_refs ?? {}
   return (bot.skills ?? []).map(name => {
-    const ref = refs[name]
+    const ref = Object.hasOwn(refs, name) ? refs[name] : undefined
     return {
       skillId: ref?.skill_id ?? 0,
       name,
       namespace: ref?.namespace || 'default',
       isPublic: Boolean(ref?.is_public),
+      ...(!ref && { legacyNameOnly: true as const }),
     }
   })
 }
@@ -214,6 +223,34 @@ export interface ExternalAgentRegistrationResult {
   id: string
   workerToken?: string | null
   workerEndpoint?: string
+}
+
+export interface IssueAgentOffer {
+  grant_id: string
+  name: string
+}
+
+export interface IssueAgentOffers {
+  offered_device?: IssueAgentOffer
+  offered_model?: IssueAgentOffer
+}
+
+export interface AgentRun {
+  run_id: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  output?: string
+}
+
+export interface AgentRunInput {
+  message: string
+  device_grant_id?: string
+  model_grant_id?: string
+  device_id?: string
+  model?: NonNullable<RunnerModelIdentity['cloud_model']>
+}
+
+function agentRunsPath(issue: string, team: number) {
+  return `/v1/personal-issues/${encodeURIComponent(issue)}/agents/${team}/runs`
 }
 
 export function createAgentResourceApi(
@@ -278,7 +315,8 @@ export function createAgentResourceApi(
       const saved = await client.post<CreatedAgentResource>('/teams', {
         name: spec.name,
         displayName: spec.displayName.trim() || undefined,
-        description: '',
+        description: spec.description?.trim() ?? '',
+        collaboration_category: spec.category,
         workflow: {
           mode: 'solo',
           leader_bot_id: bot.id,
@@ -307,9 +345,31 @@ export function createAgentResourceApi(
       }>(`/teams/${teamId}`)
       return { id, name, namespace, userId: user_id }
     },
+    async getIssueAgentRouting(teamId: number) {
+      const { execution_policy, model_policy, offered_device, offered_model } = await client.get<
+        Pick<TeamDetailBot, 'execution_policy' | 'model_policy'> & IssueAgentOffers
+      >(`/v1/collaboration-agents/${teamId}/routing`, { cache: 'no-store' })
+      return {
+        executionPolicy: execution_policy,
+        modelPolicy: model_policy,
+        offers: offered_device || offered_model ? { offered_device, offered_model } : undefined,
+      }
+    },
+    startIssueAgentRun(issue: string, team: number, input: AgentRunInput) {
+      return client.post<AgentRun>(agentRunsPath(issue, team), input)
+    },
+    latestIssueAgentRun(issue: string, team: number, signal: AbortSignal) {
+      return client.get<AgentRun | null>(agentRunsPath(issue, team), { cache: 'no-store', signal })
+    },
+    getIssueAgentRun(issue: string, team: number, run: string, signal: AbortSignal) {
+      return client.get<AgentRun>(agentRunsPath(issue, team) + '/' + encodeURIComponent(run), {
+        cache: 'no-store',
+        signal,
+      })
+    },
     async getAgent(teamId: number): Promise<AgentResourceDetail> {
       const team = await client.get<TeamDetailResponse>(`/teams/${teamId}`)
-      const bot = leaderBot(team)
+      const { bot, bot_prompt } = leaderMember(team)
       const config = bot.agent_config ?? {}
       const shellName = bot.shell_name ?? ''
       return {
@@ -318,6 +378,8 @@ export function createAgentResourceApi(
         botId: bot.id,
         name: team.name,
         displayName: team.displayName ?? '',
+        description: team.description ?? '',
+        category: team.collaboration_category ?? undefined,
         namespace: team.namespace || bot.namespace || 'default',
         runtime: detailRuntime(shellName),
         shellName,
@@ -330,6 +392,7 @@ export function createAgentResourceApi(
               : 'default',
         },
         systemPrompt: bot.system_prompt ?? '',
+        supplementalInstructions: bot_prompt || undefined,
         skills: detailSkills(bot),
         plugins: bot.plugins ?? [],
         mcpServers: bot.mcp_servers ?? {},
@@ -349,6 +412,8 @@ export function createAgentResourceApi(
       await client.put(`/bots/${target.botId}`, botCapabilityPayload(spec))
       const saved = await client.put<CreatedAgentResource>(`/teams/${target.teamId}`, {
         displayName: spec.displayName.trim(),
+        description: spec.description?.trim(),
+        collaboration_category: spec.category,
       })
       cache.invalidate('/v1/resources')
       cache.invalidate('/v1/workspaces/')

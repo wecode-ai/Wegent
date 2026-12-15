@@ -49,7 +49,7 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
             placeholder={
               locale === 'zh-CN'
                 ? '说明如何协作，使用 @ 指定负责成员'
-                : 'Describe how the group collaborates and use @ to assign members'
+                : 'Describe how members collaborate and use @ to assign work'
             }
             onChange={event => {
               const nextValue = event.target.value
@@ -216,9 +216,8 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
                       disabled={!canManage}
                       onValueChange={selectedValue => {
                         if (selectedValue === null) return
-                        const [kind, id] = selectedValue.split(':')
                         const member = draftMembers.find(
-                          candidate => candidate.kind === kind && candidate.id === id
+                          candidate => `${candidate.kind}:${candidate.id}` === selectedValue
                         )
                         setDraftStages(current =>
                           current.map(candidate =>

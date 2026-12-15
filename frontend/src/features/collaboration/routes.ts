@@ -11,6 +11,7 @@ import type {
 const ROOT_PATHS: Record<CollaborationPlatformRootView, string> = {
   templates: '/resource-library?type=template',
   home: '/collaboration',
+  projects: '/collaboration/projects',
   agents: '/collaboration/agents',
   teams: '/collaboration/teams',
   devices: '/collaboration/devices',
@@ -36,6 +37,9 @@ export function collaborationLocationPath(location: CollaborationPlatformLocatio
   if (!location.workspaceId) {
     if (location.projectId && location.issueId) {
       return `/collaboration/${encodeURIComponent(location.projectId)}/issues/${encodeURIComponent(location.issueId)}`
+    }
+    if (location.rootView === 'agents' && location.agentTeamProjectId !== undefined) {
+      return `${ROOT_PATHS.agents}?teamProject=${encodeURIComponent(location.agentTeamProjectId)}`
     }
     return ROOT_PATHS[location.rootView ?? 'home']
   }

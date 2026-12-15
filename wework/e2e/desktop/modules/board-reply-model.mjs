@@ -131,6 +131,18 @@ async function verifyMemberReply(cloud, issue, rootId) {
   }
 }
 
+async function submitBoardComment(control, form, value) {
+  // A fresh client can see the previous run before the desktop composer is ready again.
+  const editor = `${form} [data-testid="cloud-task-activity-composer"][contenteditable="true"]`
+  await control.command('waitFor', editor, { visible: true })
+  await control.command('fill', editor, { value })
+  await control.command('waitFor', `${form} [data-testid="send-message-button"]`, {
+    visible: true,
+    enabled: true,
+  })
+  await control.command('press', editor, { key: 'Enter' })
+}
+
 async function readPersistedExecutions(
   { backendUrl, authToken, ownerAuthToken, projectId, queryDatabase },
   taskId,
@@ -353,7 +365,7 @@ export function createBoardReplyModelRegression({
       active = true
       try {
         const activity = scope(`[data-testid="cloud-task-activity-${issue.id}"]`)
-        const composer = `${scope(issueCommentFormSelector(issue.id))} [data-testid="cloud-task-activity-composer"]`
+        const form = scope(issueCommentFormSelector(issue.id))
         const agents = await requestJson(
           cloud,
           `/api/v1/cloud-projects/${cloud.projectId}/chat-agents`
@@ -387,8 +399,7 @@ export function createBoardReplyModelRegression({
             }),
           }
         )
-        await control.command('fill', composer, { value: INVALID_MODEL })
-        await control.command('press', composer, { key: 'Enter' })
+        await submitBoardComment(control, form, INVALID_MODEL)
         const [failedRun] = await readPersistedExecutions(
           cloud,
           issue.id,
@@ -423,8 +434,7 @@ export function createBoardReplyModelRegression({
             }),
           }
         )
-        await control.command('fill', composer, { value: INITIAL })
-        await control.command('press', composer, { key: 'Enter' })
+        await submitBoardComment(control, form, INITIAL)
         const [initialRun] = await readPersistedExecutions(cloud, issue.id, [INITIAL], uiTimeoutMs)
         // A persisted dispatch address precedes native session/MCP startup on Windows.
         // Establish runtime readiness before applying the separate UI response budget.
@@ -509,11 +519,7 @@ export function createBoardReplyModelRegression({
           'click',
           `${activity} [data-testid="cloud-task-activity-reply-toggle-${rootId}"]`
         )
-        const reply = scope(
-          '[data-testid="issue-reply-composer"] [data-testid="cloud-task-activity-composer"]'
-        )
-        await control.command('fill', reply, { value: REPLY })
-        await control.command('press', reply, { key: 'Enter' })
+        await submitBoardComment(control, scope('[data-testid="issue-reply-composer"]'), REPLY)
         const [replyRun] = await readPersistedExecutions(cloud, issue.id, [REPLY], uiTimeoutMs)
         assert.deepEqual(replyRun.runtimeAddress, initialRun.runtimeAddress)
         await verifyExecutionDetail(control, scope, replyRun, `${REPLY}_DONE`, uiTimeoutMs)

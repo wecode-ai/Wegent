@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+export const navigationMessages = {
+  'zh-CN': {
+    myWork: '我的工作',
+    expandMyWork: '展开我的工作',
+    collapseMyWork: '收起我的工作',
+    findIssues: '查找事项',
+    frequentProjects: '常用项目',
+    assigned: '待我处理',
+    participating: '我在跟进',
+    completed: '已完成',
+    noPending: '暂时没有待办。',
+    noPendingHint: '需要你交付、把关或验收时，会出现在这里。',
+    noFollowing: '还没有等待别人处理的事。',
+    noCompleted: '完成验收的结果会保留在这里。',
+    noMatchesYet: '已加载的事项中没有符合条件的结果，可以继续加载。',
+    openComposer: '记录事项或创建任务',
+    closeComposer: '收起创建区',
+    previous: '上一页',
+    next: '下一页',
+  },
+  en: {
+    myWork: 'My work',
+    expandMyWork: 'Expand My work',
+    collapseMyWork: 'Collapse My work',
+    findIssues: 'Find issues',
+    frequentProjects: 'Favorite projects',
+    assigned: 'Needs my action',
+    participating: 'Following',
+    completed: 'Completed',
+    noPending: 'Nothing needs your attention right now.',
+    noPendingHint: 'Items appear here when you need to deliver, review, or approve work.',
+    noFollowing: 'Nothing is waiting on someone else yet.',
+    noCompleted: 'Completed work will appear here after approval.',
+    noMatchesYet: 'No matches in the issues loaded so far. Load more to keep looking.',
+    openComposer: 'Record an issue or create a task',
+    closeComposer: 'Collapse the composer',
+    previous: 'Previous page',
+    next: 'Next page',
+  },
+} as const

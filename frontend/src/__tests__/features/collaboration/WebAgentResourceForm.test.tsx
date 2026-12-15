@@ -17,7 +17,7 @@ const mockTranslate = (key: string, fallback?: string) =>
   key === 'agent_form.follow_device_summary' ? '能力：跟随运行设备' : fallback || key
 
 jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
+  useTranslation: () => ({ t: mockTranslate, getCurrentLanguage: () => 'zh-CN' }),
 }))
 
 jest.mock('@/apis/client', () => ({
@@ -105,7 +105,7 @@ describe('WebAgentResourceForm', () => {
     } as never)
   })
 
-  it('uses the shared form and submits display name, skills, and plugins', async () => {
+  it('uses the shared form and submits the public profile, skills, and plugins', async () => {
     const onCreated = jest.fn().mockResolvedValue(undefined)
     const user = userEvent.setup()
 
@@ -152,6 +152,11 @@ describe('WebAgentResourceForm', () => {
     fireEvent.change(screen.getByTestId('web-agent-display-name'), {
       target: { value: '代码评审' },
     })
+    fireEvent.change(screen.getByTestId('web-agent-description'), {
+      target: { value: '  检查代码质量  ' },
+    })
+    fireEvent.click(screen.getByTestId('web-agent-category'))
+    fireEvent.click(await screen.findByRole('option', { name: '研发与测试' }))
     fireEvent.click(screen.getByTestId('web-agent-model'))
     fireEvent.click(await screen.findByRole('option', { name: 'GPT-5' }))
     await waitFor(() => expect(screen.getByTestId('web-agent-resource-create')).toBeEnabled())
@@ -187,6 +192,8 @@ describe('WebAgentResourceForm', () => {
       expect.objectContaining({
         name: expect.stringMatching(/^agent-[a-z0-9]+-[a-z0-9]{6}$/),
         displayName: '代码评审',
+        description: '检查代码质量',
+        collaboration_category: 'dev',
         namespace: 'engineering',
       })
     )

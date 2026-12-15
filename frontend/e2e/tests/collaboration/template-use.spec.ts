@@ -32,9 +32,6 @@ for (const destination of ['existing', 'new'] as const) {
     )?.value
     expect(token).toBeTruthy()
     const headers = { Authorization: `Bearer ${token}` }
-    const me = await request.get(API_BASE_URL + '/api/users/me', { headers })
-    expect(me.ok()).toBeTruthy()
-    const owner = await me.json()
     const users = await request.get(
       API_BASE_URL +
         '/api/users/search?q=' +
@@ -66,11 +63,14 @@ for (const destination of ['existing', 'new'] as const) {
       const bindMembers = async () => {
         await page.getByTestId('template-customize-' + group.key).click()
         for (const role of group.roles) {
-          const member = role.key === group.leaderRole ? owner : executor
+          const value =
+            role.key === group.leaderRole
+              ? `agent:template-agent:${role.agentKey}`
+              : `human:${executor.id}`
           await chooseCollaborationOption(
             page,
             page.getByTestId(`template-role-${group.key}-${role.key}`),
-            { value: `human:${member.id}` }
+            { value }
           )
         }
       }
@@ -129,8 +129,19 @@ for (const destination of ['existing', 'new'] as const) {
       expect(applied.stages.map((stage: { name: string }) => stage.name)).toEqual(
         group.stages.map((stage: { name: string }) => stage.name)
       )
+      // Only the embedded lead should be created. All other roles use the selected person.
+      const agents = await request.get(
+        `${API_BASE_URL}/api/v1/cloud-projects/${projectId}/chat-agents`,
+        { headers }
+      )
+      expect(agents.ok()).toBeTruthy()
+      const createdAgents = await agents.json()
+      expect(createdAgents).toHaveLength(1)
+      const [leader] = createdAgents
+      const leadRole = group.roles.find((role: { key: string }) => role.key === group.leaderRole)
+      expect(leader.name).toBe(leadRole.name)
       expect(applied.leader).toEqual(
-        expect.objectContaining({ kind: 'human', id: String(owner.id) })
+        expect.objectContaining({ kind: 'agent', id: String(leader.wegentTeamId ?? leader.id) })
       )
       expect(
         applied.stages.every(
@@ -154,6 +165,7 @@ for (const destination of ['existing', 'new'] as const) {
       })
       expect(saved.ok()).toBeTruthy()
       const project = await saved.json()
+      expect(project.leader_agent_id).toBe(leader.id)
       expect(project.tags).toEqual(expect.arrayContaining(configuration.project.board.tags))
       expect(
         project.board_views.views.some(

@@ -22,7 +22,7 @@ use crate::background_jobs::project::{
 };
 use crate::background_jobs::robot::{authority as robot_authority, model};
 use crate::device_identity::{
-    DeviceKindRow, owned_device_identity_ids, resolve_owned_device_alias,
+    DeviceKindRow, owned_device_identity_ids, resolve_owned_device_alias_on,
 };
 use crate::sql_support::StatementArg;
 use crate::state::AppState;
@@ -148,11 +148,22 @@ pub(super) async fn prepare_candidate(
     let mut intent = execution.intent();
     if execution.routed() {
         let route = execution.selection();
+        let Some(offer) = crate::loop_item_executions::agent_offer::checked_on(
+            &mut &app.mysql,
+            &execution.cloud_project_id,
+            &execution.agent_id,
+            &route["runner_routing"],
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
         let selected = match routing::runner_model_selection(
             app,
             execution.assigner_user_id,
             &runner.json,
             &route["runner_routing"]["model"],
+            offer.model.as_ref(),
         )
         .await
         {
@@ -184,6 +195,31 @@ fn claim_preparation(execution_id: i64, intent: Value, runner: Option<i64>) -> C
     }
 }
 
+/// Resolve a group device only through the root agent's live project grant.
+/// A revoked offer must not fall back to a personal device with the same alias.
+pub(super) async fn resolve_claim_runner_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    execution: &model::Execution,
+    owner: i64,
+    alias: &str,
+) -> MysqlResult<Option<DeviceKindRow>> {
+    let selection = execution.selection();
+    let Some(offer) = crate::loop_item_executions::agent_offer::checked_on(
+        query,
+        &execution.cloud_project_id,
+        &execution.agent_id,
+        &selection["runner_routing"],
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    match offer.device {
+        Some(device) => device.resolve_on(query, owner, alias).await,
+        None => resolve_owned_device_alias_on(query, owner, alias).await,
+    }
+}
+
 /// Reserve one execution only after its Runtime payload is ready. The Issue
 /// lock serializes affinity and capacity with other claims and assignment prep.
 pub(super) async fn reserve(
@@ -210,8 +246,8 @@ pub(super) async fn reserve(
             return Ok(false);
         }
         let mut query = &mut *tx;
-        let runner = crate::device_identity::resolve_owned_device_alias_on(
-            &mut query, command.owner_user_id, command.execution_target_id,
+        let runner = resolve_claim_runner_on(
+            &mut query, &execution, command.owner_user_id, command.execution_target_id,
         ).await?;
         let Some(runner) = runner.filter(|runner| Some(runner.id) == prepared.runner) else {
             return Ok(false);
@@ -686,11 +722,22 @@ async fn eligible_runner(
             Err(error) if robot_authority::infrastructure(&error) => return Err(error),
             Ok(false) | Err(_) => return Ok(false),
         }
+        let Some(offer) = crate::loop_item_executions::agent_offer::checked_on(
+            &mut &app.mysql,
+            &execution.cloud_project_id,
+            agent_id,
+            route,
+        )
+        .await?
+        else {
+            return Ok(false);
+        };
         match routing::runner_model_selection(
             app,
             execution.assigner_user_id,
             &runner.json,
             &route["model"],
+            offer.model.as_ref(),
         )
         .await
         {
@@ -712,8 +759,13 @@ async fn matches_issue_device_affinity(
     execution: &model::Execution,
 ) -> anyhow::Result<bool> {
     if runner_recovery::original_session(execution) {
-        let runner =
-            resolve_owned_device_alias(&app.mysql, owner_user_id, execution_target_id).await?;
+        let runner = resolve_claim_runner_on(
+            &mut &app.mysql,
+            execution,
+            owner_user_id,
+            execution_target_id,
+        )
+        .await?;
         let Some(runner) = runner else {
             return Ok(false);
         };

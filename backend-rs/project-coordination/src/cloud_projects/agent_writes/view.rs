@@ -95,15 +95,20 @@ pub(super) async fn render(
                 .and_then(|p| p.workspace_id)
         };
         let result = if let Some(id) = team_id {
-            let binding_scope = Scope {
-                workspace_id: workspace,
-                ..*scope
-            };
             async {
-                team::binding(mysql, &binding_scope, Some(id), loaded, false).await?;
-                if !permissions::team_binding_exists(mysql, &scope.project_id.to_string(), id)
-                    .await
-                    .map_err(internal_error)?
+                team::binding(
+                    mysql,
+                    scope.project_id,
+                    workspace,
+                    Some(id),
+                    loaded,
+                    config.project_only(),
+                )
+                .await?;
+                if !config.project_only()
+                    && !permissions::team_binding_exists(mysql, &scope.project_id.to_string(), id)
+                        .await
+                        .map_err(internal_error)?
                 {
                     return Err(revoked());
                 }

@@ -73,7 +73,7 @@ pub(super) async fn validate_policies(
         scope
             .state
             .cloud_models
-            .require_cloud_model(scope.user.id, model, Some(scope.user))
+            .require_cloud_model(scope.user.id, model, Some(scope.user), None)
             .await
             .map_err(|e| match e {
                 crate::CloudModelDenial::Denied => {

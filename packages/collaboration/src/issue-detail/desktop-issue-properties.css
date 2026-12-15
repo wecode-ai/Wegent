@@ -235,6 +235,7 @@
 
 @container desktop-issue (width <= 600px) {
   .desktop-issue-primary-chips {
+    column-gap: 2px;
     --issue-empty-chip-width: var(--issue-control-height);
     --issue-empty-chip-align: center;
     --issue-empty-chip-padding: 0;

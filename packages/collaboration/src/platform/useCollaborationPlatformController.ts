@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
-import { useState, useSyncExternalStore } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
+import { usePanelData } from './usePanelData'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import {
   createCollaborationPlatformSource,
@@ -29,5 +30,16 @@ export function useCollaborationPlatformController(
     source.getSnapshot,
     source.getSnapshot
   )
-  return { state, commands: source.commands }
+  const { rootView, projectId, workspaceId } = options.location
+  const teams = rootView === 'teams' && !projectId && !workspaceId
+  const loadTeamAgents = useMemo(() => {
+    const resources = api.resources
+    return teams && resources ? () => resources.list({ market: true }) : undefined
+  }, [api, teams, options.refreshKey])
+  const directory = usePanelData(loadTeamAgents)
+  const teamAgents = {
+    ...directory,
+    error: directory.error ?? (directory.loading ? undefined : directory.data?.unavailableSource),
+  }
+  return { state, commands: source.commands, teamAgents }
 }

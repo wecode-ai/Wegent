@@ -195,6 +195,7 @@ import {
   readLocalWorkspaceTextFile,
 } from '@/desktop/localWorkspaceFiles'
 import { WEWORK_MIN_EXECUTOR_VERSION } from '@/lib/device-capabilities'
+import { LOCAL_EXECUTOR_PLACEHOLDER } from '@/lib/workbench-device'
 import { normalizeModelOptionAliases } from '@/lib/model-ui'
 import {
   isNativeSupervisorSelection,
@@ -642,7 +643,7 @@ function localDeviceFromStatus(status: LocalExecutorStatus): DeviceInfo {
     id: 0,
     device_id: deviceId,
     ...(identityUnresolved ? { local_identity_unresolved: true } : {}),
-    name: 'Local Executor',
+    name: status.deviceName || LOCAL_EXECUTOR_PLACEHOLDER,
     status: online ? ('online' as const) : ('offline' as const),
     is_default: true,
     device_type: 'local' as const,
@@ -1919,7 +1920,7 @@ function normalizeRuntimeWorkDeviceId(
         stringValue(workspaceRecord.deviceName) ??
         stringValue(workspaceRecord.device_name) ??
         workspace.deviceName ??
-        'Local Executor',
+        LOCAL_EXECUTOR_PLACEHOLDER,
       deviceStatus:
         stringValue(workspaceRecord.deviceStatus) ??
         stringValue(workspaceRecord.device_status) ??
@@ -2057,7 +2058,7 @@ function adaptRuntimeWorkListResponse(
       id: workspaceId,
       projectId: null,
       deviceId: workspaceDeviceId,
-      deviceName: remoteHostId ?? 'Local Executor',
+      deviceName: remoteHostId ?? LOCAL_EXECUTOR_PLACEHOLDER,
       deviceStatus: workspaceDeviceId === localDeviceId ? 'online' : 'offline',
       available: workspaceDeviceId === localDeviceId,
       workspacePath,
@@ -4048,7 +4049,7 @@ export function createLocalAppServices(deps: LocalAppServicesDeps = {}): Workben
     const cloudFields = assignmentCloudExecutionFields(savedCloudModel, routing?.model)
     const groupContext = group
       ? [
-          `协作小组：${group.name}`,
+          `团队：${group.name}`,
           group.description ? `小组说明：${group.description}` : '',
           group.instructions ? `协作规则：${group.instructions}` : '',
           project.workflow_definition

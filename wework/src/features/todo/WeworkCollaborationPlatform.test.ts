@@ -19,10 +19,12 @@ import type {
 import i18n from '@/i18n'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import { act, render, screen, waitFor } from '@testing-library/react'
-import type {
-  CollaborationApp,
-  CollaborationPlatformLocation,
-  SharedWorkspaceApi,
+import {
+  createSharedWorkspaceHttpApi,
+  mapCollaborationOwnedAgentDto,
+  type CollaborationApp,
+  type CollaborationPlatformLocation,
+  type SharedWorkspaceApi,
 } from '@wegent/collaboration'
 import {
   createElement,
@@ -2738,6 +2740,58 @@ describe('Wework collaboration workspace API', () => {
     ])
   })
 
+  it('checks editor runtimes during discovery without hiding shared or project agents', async () => {
+    const agents = [
+      { team_id: 1, name: 'a', runtime: 'Chat' },
+      { team_id: 2, name: 'missing-bot', runtime: '' },
+      { team_id: 3, name: 'no-shell', runtime: null, shared: false },
+      { team_id: 4, name: 'unknown', status: 'available' },
+      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available' },
+      { team_id: 6, name: 'claude', runtime: 'ClaudeCode' },
+      { team_id: 7, name: 'acp', runtime: 'ACP' },
+      {
+        team_id: 8,
+        name: 'shared',
+        runtime: null,
+        shared: true,
+        can_delegate: true,
+        can_maintain: true,
+      },
+    ]
+    const get = vi.fn().mockResolvedValue({ agents, execution_environments: [] })
+    const cloud = createSharedWorkspaceHttpApi({
+      get,
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    })
+    const api = createWeworkPlatformApi(
+      cloud as unknown as SharedWorkspaceApi,
+      {
+        resources: {
+          list: async () => ({
+            agents: [
+              { id: 'local', name: 'local', runtime: 'claude_code' },
+              { id: 'unsupported', name: 'unsupported', runtime: 'Chat' },
+            ],
+            execution_environments: [],
+          }),
+        },
+      } as unknown as SharedWorkspaceApi
+    )!
+    const market = await api.resources!.list({ market: true })
+    expect(market.agents).toMatchObject([
+      { id: 'local', location: 'local' },
+      { name: 'codex', status: 'available' },
+      { name: 'claude' },
+      { name: 'acp' },
+      { name: 'shared', shared: true, canDelegate: true, canMaintain: true },
+    ])
+    expect(get).toHaveBeenCalledExactlyOnceWith('/v1/resources?catalog=agents')
+    const project = await api.resources!.list({ market: true, projectId: 'project' })
+    expect(project.agents).toEqual(agents.map(mapCollaborationOwnedAgentDto))
+  })
+
   it('keeps the local resource catalog available when default-Agent provisioning fails', async () => {
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const detailServices = {
@@ -2752,6 +2806,24 @@ describe('Wework collaboration workspace API', () => {
     } as unknown as ProjectSpaceDetailServices
     const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, detailServices)!
 
+    const combined = createWeworkPlatformApi(
+      {
+        workspaces: {},
+        resources: {
+          list: async () => ({
+            agents: [{ id: 'cloud', runtime: 'Codex' }],
+            execution_environments: [],
+          }),
+        },
+      } as unknown as SharedWorkspaceApi,
+      api
+    )
+    await expect(combined!.resources!.list({ market: true })).resolves.toMatchObject({
+      agents: [{ id: 'cloud' }],
+      unavailableSource: 'local',
+    })
+    expect(detailServices.localProjectChatAgentApi!.ensureDefault).not.toHaveBeenCalled()
+    diagnostic.mockClear()
     await expect(api.resources!.list()).resolves.toMatchObject({ agents: [] })
     expect(
       diagnostic.mock.calls.map(([prefix, record]) => [prefix, JSON.parse(String(record))])
@@ -2905,6 +2977,7 @@ describe('Wework collaboration workspace API', () => {
       id: 'LA-default',
       name: 'current-device-agent',
       displayName: '当前设备智能体',
+      executionPolicy: { mode: 'user_select' },
     }
     const detailServices = {
       ...createLocalDetailServices(),
@@ -2929,8 +3002,8 @@ describe('Wework collaboration workspace API', () => {
 
     await expect(api?.resources?.list()).resolves.toMatchObject({
       agents: [
-        { id: 'LA-local', location: 'local' },
-        { id: 'LA-default', location: 'local', deletable: false },
+        { id: 'LA-local', location: 'local', hasFixedDevice: true },
+        { id: 'LA-default', location: 'local', deletable: false, hasFixedDevice: false },
       ],
     })
   })

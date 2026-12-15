@@ -253,8 +253,10 @@ impl<'a> BotConfig<'a> {
         self.raw_string("permission_migration_reason")
     }
 
-    /// `(metadata or {}).get("authorization_version")`: whether the agent is
-    /// an authorization-versioned definition.
+    pub(crate) fn project_only(&self) -> bool {
+        self.raw("authorization_version").is_some_and(|v| v == 3)
+    }
+
     pub fn has_authorization_version(&self) -> bool {
         self.raw("authorization_version").is_some_and(truthy)
     }

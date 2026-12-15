@@ -393,6 +393,7 @@ export type TodoEditorProps = {
   deleteLabel?: string
   selectedTaskId?: string | null
   linkedTaskAction?: (tasks: SharedIssueDetailTaskBinding[]) => ReactNode
+  createTaskLabel?: string
   onCreateTask?: () => void
   hasTaskApproval?: (task: SharedIssueDetailTaskBinding) => boolean
   renderTaskApprovalAction?: (task: SharedIssueDetailTaskBinding, openTask?: () => void) => ReactNode

@@ -1,4 +1,4 @@
-import { getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
+import { getRegisteredWorkbenchDevice, getWorkbenchDeviceAliasIndex } from '@/lib/workbench-device'
 import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
 import { describe, expect, test } from 'vitest'
 import { initialWorkbenchState, workbenchReducer } from './workbenchReducer'
@@ -976,6 +976,8 @@ describe('workbenchReducer', () => {
       },
     })
 
+    expect(getRegisteredWorkbenchDevice(state.devices, '1')?.status).toBe('offline')
+    expect(getRegisteredWorkbenchDevice(state.devices, '01')).toBeUndefined()
     const aliases = getWorkbenchDeviceAliasIndex(state.devices)
     const updated = workbenchReducer(state, {
       type: 'device_status_changed',
@@ -984,6 +986,7 @@ describe('workbenchReducer', () => {
     })
 
     expect(getWorkbenchDeviceAliasIndex(updated.devices)).toBe(aliases)
+    expect(getRegisteredWorkbenchDevice(updated.devices, '1')?.status).toBe('online')
     expect(updated.devices[aliases.get('socket-device')!].status).toBe('online')
     expect(updated.runtimeWork?.chats[0]).toMatchObject({
       deviceStatus: 'online',

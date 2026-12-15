@@ -410,6 +410,16 @@ export function mapCollaborationOwnedAgentDto(
   return {
     id: String(resourceId ?? teamId ?? row.id),
     can_edit: (row.can_edit ?? row.canEdit) === true,
+    ...(row.capability_description ? { capabilityDescription: String(row.capability_description) } : {}),
+    ...(row.category ? { category: String(row.category) } : {}),
+    ...(typeof row.example === "string" ? { example: row.example } : {}),
+    ...(typeof row.runtime === "string" ? { runtime: row.runtime } : {}),
+    ...(row.has_fixed_device === true ? { hasFixedDevice: true } : {}),
+    ...(row.has_fixed_model === true ? { hasFixedModel: true } : {}),
+    ...(row.can_delegate === true ? { canDelegate: true } : {}),
+    ...(row.can_maintain === true ? { canMaintain: true } : {}),
+    ...(typeof row.shared === "boolean" ? { shared: row.shared } : {}),
+    ...(Array.isArray(row.workspace_ids) ? { workspaceIds: row.workspace_ids.map(String) } : {}),
     name: String(row.name ?? ""),
     ...((row.agent_id ?? row.agentId)
       ? { agent_id: String(row.agent_id ?? row.agentId) }

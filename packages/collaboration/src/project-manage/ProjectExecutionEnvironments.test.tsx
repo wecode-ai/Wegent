@@ -1005,7 +1005,7 @@ describe('ProjectExecutionEnvironments', () => {
         environment(24, 'Assigned error', 'error'),
       ],
     })
-    expect(element('-environments').textContent).toContain('Available environments')
+    expect(element('-environments').textContent).toContain('Project devices')
     expect(element('-preparation-toggle').textContent).toContain('Project setup')
     expect(element('-preparation-toggle').textContent).toContain('Uses a blank working directory')
     await addRepositoryDraft()

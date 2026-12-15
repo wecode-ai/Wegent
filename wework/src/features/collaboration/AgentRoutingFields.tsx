@@ -1,18 +1,14 @@
 import { resolveRuntimeProvider } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
+import { Cloud, Laptop } from 'lucide-react'
+import { useMemo } from 'react'
 import {
   runnerModelDisplayName,
   runnerModelIdentity,
   runnerModelKey,
   type RunnerEnvironment,
 } from '@wegent/collaboration'
-import {
-  SelectContent,
-  SelectItem,
-  SelectRoot,
-  SelectTrigger,
-} from '@wegent/collaboration/controls/SelectParts'
-import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
+import { SelectField, type SelectFieldOption } from '@wegent/collaboration/controls/SelectField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { AgentEnvironmentPicker } from './AgentEnvironmentPicker'
 import type { useAgentRouting } from './useAgentRouting'
@@ -29,29 +25,63 @@ const accountSources = (environment: RunnerEnvironment) =>
     ),
   ].join(', ')
 
+function CatalogFailure({
+  message,
+  retry,
+  testId,
+  disabled,
+  blocking = true,
+}: {
+  message: string
+  retry: () => Promise<void>
+  testId: string
+  disabled: boolean
+  blocking?: boolean
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 text-xs"
+      role={blocking ? 'alert' : 'status'}
+    >
+      <span className={blocking ? 'text-destructive' : 'text-text-secondary'}>{message}</span>
+      <ControlButton
+        type="button"
+        variant="unstyled"
+        data-testid={testId}
+        disabled={disabled}
+        className="text-text-primary underline underline-offset-4"
+        onClick={() => void retry()}
+      >
+        {t('workbench.runner_catalog_retry')}
+      </ControlButton>
+    </div>
+  )
+}
+
 export function AgentEnvironmentFields({
   routing,
   disabled,
   prefix,
+  label,
   selectionOnly = false,
   fixedOnly = false,
 }: {
   routing: Routing
   disabled: boolean
   prefix: string
+  label?: string
   selectionOnly?: boolean
   fixedOnly?: boolean
 }) {
   const { t } = useTranslation('common')
   const policy = routing.executionPolicy
-  const environment =
-    policy?.mode === 'fixed'
-      ? routing.environments.find(item => item.id === policy.environment_id)
-      : undefined
+  const environment = policy?.mode === 'fixed' ? routing.candidates[0] : undefined
+  const accounts = useMemo(() => (environment ? accountSources(environment) : ''), [environment])
   return (
-    <div className="space-y-3">
-      <div className="block space-y-1 text-sm">
-        <span>{t('workbench.runner_environment')}</span>
+    <div className="min-w-0 space-y-1.5 text-sm text-text-secondary">
+      <div className="space-y-1.5">
+        <span>{label ?? t('workbench.runner_environment')}</span>
         <AgentEnvironmentPicker
           open={routing.environmentPickerOpen}
           onOpenChange={routing.setEnvironmentPickerOpen}
@@ -77,6 +107,7 @@ export function AgentEnvironmentFields({
         />
       </div>
       {selectionOnly &&
+        !routing.error &&
         !routing.environmentLoading &&
         !routing.environments.some(item => item.project_authorized) && (
           <p
@@ -88,23 +119,25 @@ export function AgentEnvironmentFields({
           </p>
         )}
       {environment ? (
-        <p className="text-xs text-text-muted">
+        <p className="break-words">
           {t(`workbench.runner_owner_${environment.owner_type}`)} ·{' '}
           {t(`workbench.runner_status_${environment.status}`)}
           {resolveRuntimeProvider(routing.runtime).capabilities.showsAccountSources &&
-            ` · ${accountSources(environment) || t('workbench.runner_account_unknown')}`}
+            ` · ${accounts || t('workbench.runner_account_unknown')}`}
         </p>
-      ) : policy?.mode === 'fixed' && policy.environment_id && !routing.environmentLoading ? (
+      ) : policy?.mode === 'fixed' &&
+        policy.environment_id &&
+        !routing.error &&
+        !routing.environmentLoading ? (
         <p role="alert" className="text-xs text-destructive">
           {t('workbench.runner_environment_unavailable_hint')}
         </p>
       ) : null}
-      {routing.executionPolicy?.mode === 'project_pool' && (
-        <p className="text-xs text-text-muted">{t('workbench.runner_project_pool_hint')}</p>
+      {fixedOnly && !environment && !policy && (
+        <p>{t('workbench.agent_creator_acp_requires_device')}</p>
       )}
-      {routing.executionPolicy?.mode === 'user_select' && (
-        <p className="text-xs text-text-muted">{t('workbench.runner_default_hint')}</p>
-      )}
+      {policy?.mode === 'project_pool' && <p>{t('workbench.runner_project_pool_hint')}</p>}
+      {policy?.mode === 'user_select' && <p>{t('workbench.runner_default_hint')}</p>}
       {routing.candidates
         .filter(environment => environment.catalog_error)
         .map(environment => (
@@ -121,9 +154,12 @@ export function AgentEnvironmentFields({
           </p>
         ))}
       {routing.error && (
-        <p role="alert" className="text-xs text-destructive">
-          {routing.error}
-        </p>
+        <CatalogFailure
+          message={routing.error}
+          retry={routing.reloadEnvironments}
+          disabled={disabled}
+          testId={prefix + '-retry-environments'}
+        />
       )}
     </div>
   )
@@ -146,93 +182,113 @@ export function AgentModelFields({
     (routing.executionPolicy.mode !== 'fixed' || routing.executionPolicy.environment_id)
   )
 
+  const deviceModelsAvailable = routing.models.length > 0 && routing.cloudModels.length === 0
+  const canSpecifyDevice = !selectionOnly && routing.executionPolicy?.mode === 'project_pool'
   const chooseAtRuntime = !selectionOnly && routing.modelMode === 'user_select'
-  const sources =
-    !chooseAtRuntime &&
-    routing.model &&
-    resolveRuntimeProvider(routing.model.runtime).capabilities.showsAccountSources
-      ? routing.candidates.flatMap(environment => {
-          const model = environment.models.find(
-            candidate => runnerModelKey(candidate) === runnerModelKey(routing.model!)
-          )
-          return model ? [{ environment, account: model.account_label }] : []
-        })
-      : []
-
   const modelValue = chooseAtRuntime
     ? 'user_select'
     : routing.model
       ? runnerModelKey(routing.model)
       : ''
+  const sources = useMemo(() => {
+    if (
+      chooseAtRuntime ||
+      !routing.model ||
+      !resolveRuntimeProvider(routing.model.runtime).capabilities.showsAccountSources
+    )
+      return []
+    return routing.candidates.flatMap(environment => {
+      const model = environment.models.find(candidate => runnerModelKey(candidate) === modelValue)
+      return model ? [{ environment, account: model.account_label }] : []
+    })
+  }, [chooseAtRuntime, modelValue, routing.model, routing.candidates])
+
+  const options = useMemo(() => {
+    const items: SelectFieldOption<string>[] = []
+    if (!selectionOnly)
+      items.push({ value: 'user_select', label: t('workbench.runner_user_select') })
+    if (routing.model && !routing.modelAvailable) {
+      const unavailable =
+        !routing.persistedModelSupported && !routing.loading && !routing.nativeLoading
+      items.push({
+        value: runnerModelKey(routing.model),
+        disabled: !routing.persistedModelSupported,
+        label:
+          routing.model.model_id +
+          (unavailable ? ` · ${t('workbench.runner_model_unavailable')}` : ''),
+      })
+    }
+    for (const [value, model] of routing.modelsByKey) {
+      const cloud = model.source === 'cloud'
+      const Icon = cloud ? Cloud : Laptop
+      const provider = resolveRuntimeProvider(
+        model.runtime
+      ).routingPolicy.formatAgentModelOptionPrefix(model)
+      const name = runnerModelDisplayName(model, (key, fallback) =>
+        t(key, { defaultValue: fallback })
+      )
+      const source = t(cloud ? 'workbench.runner_model_cloud' : 'workbench.runner_model_native')
+      items.push({
+        value,
+        label: `${provider}${name} · ${source}`,
+        icon: <Icon aria-hidden="true" className="h-4 w-4 shrink-0 text-text-secondary" />,
+      })
+    }
+    return items
+  }, [
+    routing.loading,
+    routing.nativeLoading,
+    routing.model,
+    routing.modelAvailable,
+    routing.modelsByKey,
+    routing.persistedModelSupported,
+    selectionOnly,
+    t,
+  ])
 
   return (
-    <div className="space-y-2">
-      <label className="block space-y-1 text-sm">
+    <div className="min-w-0 space-y-1.5 text-sm text-text-secondary">
+      <label className="block space-y-1.5">
         <span>{t('workbench.agent_creator_model')}</span>
-        <SelectRoot
+        <SelectField
+          accessibleLabel={t('workbench.agent_creator_model')}
+          className="w-full"
+          testId={`${prefix}-model`}
+          options={options}
+          placeholder={t('workbench.agent_creator_model_placeholder')}
           disabled={disabled || routing.loading || !environmentSelected}
-          value={normalizeSelectValue(modelValue)}
-          onValueChange={selectedValue => {
-            if (selectedValue === null) return
+          value={modelValue}
+          onChange={selectedValue => {
             if (selectedValue === 'user_select') {
               routing.setModelMode('user_select')
               routing.setModel(null)
               return
             }
             const selected = routing.modelsByKey.get(selectedValue)
+            if (!selected) return
             routing.setModelMode('fixed')
             routing.setModel(
-              selected
-                ? runnerModelIdentity({ ...selected, source: selected.source ?? 'native' })
-                : null
+              runnerModelIdentity({ ...selected, source: selected.source ?? 'native' })
             )
           }}
-        >
-          <SelectTrigger
-            className="w-full"
-            data-testid={`${prefix}-model`}
-            data-value={modelValue}
-          />
-          <SelectContent data-testid={`${prefix}-model-menu`}>
-            <SelectItem value="" disabled>
-              {t('workbench.agent_creator_model_placeholder')}
-            </SelectItem>
-            {!selectionOnly && (
-              <SelectItem value="user_select">{t('workbench.runner_user_select')}</SelectItem>
-            )}
-            {routing.model && !routing.modelAvailable && (
-              <SelectItem
-                value={String(runnerModelKey(routing.model))}
-                disabled={!routing.persistedModelSupported}
-              >
-                {routing.model.model_id}
-                {!routing.persistedModelSupported &&
-                  !routing.loading &&
-                  !routing.nativeLoading &&
-                  ` · ${t('workbench.runner_model_unavailable')}`}
-              </SelectItem>
-            )}
-            {routing.models.map(model => (
-              <SelectItem key={runnerModelKey(model)} value={String(runnerModelKey(model))}>
-                {resolveRuntimeProvider(model.runtime).routingPolicy.formatAgentModelOptionPrefix(
-                  model
-                )}
-                {runnerModelDisplayName(model, (key, fallback) =>
-                  t(key, { defaultValue: fallback })
-                )}
-                {' · '}
-                {t(
-                  model.source === 'cloud'
-                    ? 'workbench.runner_model_cloud'
-                    : 'workbench.runner_model_native'
-                )}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </SelectRoot>
+        />
       </label>
+      {routing.cloudRefreshing && <p role="status">{t('workbench.cloud_models_loading')}</p>}
+      {routing.cloudError && (
+        <CatalogFailure
+          message={
+            deviceModelsAvailable
+              ? [routing.cloudError, t('workbench.runner_device_models_available')].join(' ')
+              : routing.cloudError
+          }
+          retry={routing.reloadCloudModels}
+          disabled={disabled}
+          blocking={!routing.valid}
+          testId={prefix + '-retry-cloud-models'}
+        />
+      )}
       {chooseAtRuntime && (
-        <p className="text-xs text-text-muted">
+        <p>
           {t(
             routing.executionPolicy?.mode === 'fixed'
               ? 'workbench.runner_model_at_fixed_runtime_hint'
@@ -240,14 +296,13 @@ export function AgentModelFields({
           )}
         </p>
       )}
-      {!environmentSelected && (
-        <p className="text-xs text-text-muted">
-          {t('workbench.runner_model_requires_environment')}
-        </p>
-      )}
+      {!environmentSelected && <p>{t('workbench.runner_model_requires_environment')}</p>}
       {environmentSelected &&
         !routing.loading &&
         !routing.nativeLoading &&
+        !routing.cloudRefreshing &&
+        !routing.error &&
+        (!routing.cloudError || canSpecifyDevice) &&
         routing.models.length === 0 &&
         !chooseAtRuntime && (
           <div
@@ -255,8 +310,8 @@ export function AgentModelFields({
             role="status"
             data-testid={`${prefix}-model-empty`}
           >
-            <p>{t('workbench.runner_no_models')}</p>
-            {!selectionOnly && routing.executionPolicy?.mode === 'project_pool' && (
+            {!routing.cloudError && <p>{t('workbench.runner_no_models')}</p>}
+            {canSpecifyDevice && (
               <>
                 <p>{t('workbench.runner_automatic_native_hint')}</p>
                 <ControlButton
@@ -276,7 +331,7 @@ export function AgentModelFields({
       {sources.length > 0 && (
         <ul
           aria-label={t('workbench.runner_model_sources')}
-          className="max-h-24 space-y-1 overflow-y-auto text-xs text-text-muted"
+          className="max-h-24 space-y-1 overflow-y-auto break-words text-xs text-text-secondary"
           data-testid={`${prefix}-model-sources`}
         >
           {sources.map(({ environment, account }) => (
@@ -301,6 +356,8 @@ export function AgentModelFields({
         routing.model &&
         !routing.modelAvailable &&
         !routing.persistedModelSupported &&
+        !routing.error &&
+        !(routing.cloudError && routing.model.source === 'cloud') &&
         !(routing.nativeLoading && routing.model.source !== 'cloud') &&
         !routing.loading && (
           <p role="alert" className="text-xs text-destructive">

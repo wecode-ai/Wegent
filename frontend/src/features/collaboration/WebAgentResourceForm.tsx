@@ -11,7 +11,9 @@ import {
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
+  type AgentMcpDraft,
   AgentPromptEditor,
+  agentEditorMessages,
   agentPluginBinding,
   buildInstalledPluginProjectCatalog,
   createAgentResourceName,
@@ -46,19 +48,22 @@ export function WebAgentResourceForm({
   ownerOptions?: ProjectAgentOwnerOption[]
   workspaceName: string
 }) {
-  const { t } = useTranslation('common')
+  const { t, getCurrentLanguage } = useTranslation('common')
+  const profile = agentEditorMessages[getCurrentLanguage().startsWith('zh') ? 'zh-CN' : 'en']
   const [selectedNamespace, setSelectedNamespace] = useState(namespace)
   const scope = selectedNamespace === 'default' ? 'personal' : 'group'
   const groupName = selectedNamespace === 'default' ? undefined : selectedNamespace
   const [name] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
+  const [description, setDescription] = useState('')
+  const [category, setCategory] = useState('other')
   const runtime = 'Codex'
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
   const [models, setModels] = useState<UnifiedModel[]>([])
   const [selectedModelKey, setSelectedModelKey] = useState('')
   const [systemPrompt, setSystemPrompt] = useState('')
-  const [mcpConfig, setMcpConfig] = useState('{}')
+  const [mcpConfig, setMcpConfig] = useState<AgentMcpDraft>('{}')
   const [skills, setSkills] = useState<UnifiedSkill[]>([])
   const [selectedSkillKeys, setSelectedSkillKeys] = useState<string[]>([])
   const [plugins, setPlugins] = useState(
@@ -236,7 +241,8 @@ export function WebAgentResourceForm({
       const savedTeam = await teamApis.createTeam({
         name: name.trim(),
         displayName: displayName.trim() || undefined,
-        description: '',
+        description: description.trim(),
+        collaboration_category: category,
         namespace: selectedNamespace,
         workflow: { mode: 'solo', leader_bot_id: savedBot.id },
         bind_mode: ['chat', 'code', 'task'],
@@ -330,6 +336,20 @@ export function WebAgentResourceForm({
         testId: 'web-agent-display-name',
         value: displayName,
       }}
+      introduction={{
+        label: profile.introduction,
+        onChange: setDescription,
+        placeholder: profile.introHint,
+        testId: 'web-agent-description',
+        value: description,
+      }}
+      category={{
+        label: profile.category,
+        onChange: setCategory,
+        options: Object.entries(profile.categories).map(([value, label]) => ({ value, label })),
+        testId: 'web-agent-category',
+        value: category,
+      }}
       error={error}
       capabilityMode={
         <AgentCapabilityModeSelector
@@ -369,10 +389,7 @@ export function WebAgentResourceForm({
           ? {
               label: t('agent_form.owner'),
               onChange: setSelectedNamespace,
-              options: ownerOptions.map(option => ({
-                label: option.label,
-                value: option.namespace,
-              })),
+              options: ownerOptions,
               testId: 'web-agent-owner',
               value: selectedNamespace,
             }
@@ -404,9 +421,7 @@ export function WebAgentResourceForm({
       namespace={selectedNamespace}
       onClose={onClose}
       onSave={() => void save()}
-      ownerLabel={
-        ownerOptions?.find(option => option.namespace === selectedNamespace)?.label ?? workspaceName
-      }
+      ownerLabel={workspaceName}
       prompt={{
         label: t('agent_form.prompt'),
         onChange: value => {

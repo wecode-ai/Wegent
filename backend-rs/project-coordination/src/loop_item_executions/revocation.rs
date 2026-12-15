@@ -55,6 +55,40 @@ impl PendingCancellations {
     }
 }
 
+const LIVE_STATUSES: &str =
+    "('pending_approval', 'waiting_runtime', 'queued', 'claimed', 'running')";
+
+/// Group references block deletion before this point. Direct assignments can
+/// use the binding ID, a legacy Team ID in agent_id, or the team_id column.
+/// Keep agent/status and team/status probes separate and deduplicate only IDs.
+pub(crate) fn deleted_agent_candidates(project: i64, agent: &str, team: Option<i64>) -> String {
+    let id = wegent_backend_persistence::sql_support::quote_sql_literal(agent);
+    let active = format!("status IN {LIVE_STATUSES} AND cloud_project_id='{project}'");
+    match team.filter(|id| *id > 0) {
+        Some(team) => format!(
+            "SELECT id FROM loop_item_executions WHERE agent_id IN ({id},'{team}') AND {active}
+            UNION DISTINCT SELECT id FROM loop_item_executions WHERE team_id={team} AND {active}"
+        ),
+        None => format!("SELECT id FROM loop_item_executions WHERE agent_id={id} AND {active}"),
+    }
+}
+
+pub(crate) async fn revoke_deleted_agent_work(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    project: i64,
+    caller: i32,
+    agent: &str,
+    team: Option<i64>,
+) -> MysqlResult<PendingCancellations> {
+    let ids = deleted_agent_candidates(project, agent, team);
+    let sql = format!(
+        "SELECT {EXECUTION_COLUMNS} FROM ({ids}) candidates
+        STRAIGHT_JOIN loop_item_executions ON loop_item_executions.id=candidates.id"
+    );
+    revoke_candidates(tx, state, caller, None, sql).await
+}
+
 pub(crate) async fn revoke_unauthorized_project_work(
     tx: &mut MysqlTransactionService,
     state: &ProjectState,
@@ -69,8 +103,18 @@ pub(crate) async fn revoke_unauthorized_project_work(
     let sql = format!(
         "SELECT {EXECUTION_COLUMNS} FROM loop_item_executions \
          WHERE loop_item_executions.cloud_project_id = '{project_id}' \
-         AND loop_item_executions.status IN ('pending_approval', 'waiting_runtime', 'queued', 'claimed', 'running'){actor_filter}"
+         AND loop_item_executions.status IN {LIVE_STATUSES}{actor_filter}"
     );
+    revoke_candidates(tx, state, caller_id, retained_agent, sql).await
+}
+
+async fn revoke_candidates(
+    tx: &mut MysqlTransactionService,
+    state: &ProjectState,
+    caller_id: i32,
+    retained_agent: Option<&ChatAgentRow>,
+    sql: String,
+) -> MysqlResult<PendingCancellations> {
     let rows: Vec<ExecutionRow> = tx.fetch_all(sql, ()).await?;
     let mut pending = PendingCancellations::default();
     for row in rows {

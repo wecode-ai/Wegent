@@ -31,7 +31,7 @@ function controlFixture(compact, memberSettings = false) {
   const command = vi.fn(async (action, selector, input) => {
     if (action === 'getElementCount') {
       if (selector.includes('collaboration-project-view-select')) return compact ? '1' : '0'
-      return memberSettings && selector.includes('[role="cell"]') ? '4' : '0'
+      return memberSettings && selector.includes('[role="cell"]') ? '5' : '0'
     }
     if (action === 'getAttribute') return 'true'
     if (selector.includes('collaboration-tab-') && action !== 'chooseWhenEnabled') {

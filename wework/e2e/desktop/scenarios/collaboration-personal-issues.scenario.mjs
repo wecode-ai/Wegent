@@ -1,9 +1,20 @@
+import {
+  prepareIssueActors,
+  enableIssueDevice,
+  verifyRecipientStory,
+} from '../modules/agent-recipient-ui.mjs'
+import { sharingSteps } from '../modules/agent-sharing-story.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
+  closeIssueCollaborators,
+  openIssueCollaborators,
   verifyIndependentIssueDraft,
+  verifyAgentLedIssue,
+  verifyCatalogDelegation,
+  verifyDelegationSettings,
   verifyIssueConflictRecovery,
-  verifyIssueCreationColumns,
+  verifyNewIssueLayout,
   verifyIssueDeviceLayout,
   verifyIssueAssociationRecovery,
   chooseIssueProperty,
@@ -18,6 +29,7 @@ import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
+import { verifyPersonalHomeComposerToggle } from '../modules/collaboration-personal-home.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyIssueChildMode, verifyIssueSendModes } from '../modules/issue-comment-workflow.mjs'
 import {
@@ -37,9 +49,9 @@ export function createDesktopScenario({
   let cloud,
     owner,
     participant,
-    outsider,
     participantToken,
     outsiderToken,
+    actors,
     project,
     issue,
     sibling,
@@ -86,77 +98,16 @@ export function createDesktopScenario({
     async prepareCloud(environment) {
       cloud = environment
       await request('/api/admin/setup-complete', 'POST')
-      const createUser = name =>
-        request(
-          '/api/admin/users',
-          'POST',
-          {
-            user_name: name,
-            password: 'personal-issues-e2e-only',
-            role: 'user',
-            auth_source: 'password',
-          },
-          cloud.authToken,
-          201
-        )
-      participant = await createUser(`personal-participant-${process.pid}`)
-      outsider = await createUser(`personal-outsider-${process.pid}`)
-      const login = async user => {
-        const result = await request('/api/auth/login', 'POST', {
-          user_name: user.user_name,
-          password: 'personal-issues-e2e-only',
-        })
-        assert.ok(result.access_token)
-        return result.access_token
-      }
-      participantToken = await login(participant)
-      outsiderToken = await login(outsider)
-      project = await request(
-        '/api/v1/cloud-projects',
-        'POST',
-        {
-          name: `Association target ${process.pid}`,
-          task_provider: 'local',
-          visibility: 'private',
-        },
-        cloud.authToken,
-        201
-      )
-      const bot = await request(
-        '/api/bots',
-        'POST',
-        {
-          name: `personal-issue-bot-${process.pid}`,
-          shell_name: 'Codex',
-          namespace: 'default',
-          agent_config: { bind_model: 'desktop-e2e-cloud-responses', bind_model_type: 'public' },
-          system_prompt: 'Handle the invited Issue when explicitly requested.',
-        },
-        cloud.authToken,
-        201
-      )
-      agent = await request(
-        '/api/teams',
-        'POST',
-        {
-          name: `personal-issue-agent-${process.pid}`,
-          bots: [{ bot_id: bot.id, role: 'worker', bot_prompt: '' }],
-          namespace: 'default',
-          bind_mode: ['task'],
-          requires_workspace: false,
-          is_active: true,
-        },
-        cloud.authToken,
-        201
-      )
-      owner = await request('/api/users/me')
+      actors = await prepareIssueActors(request, cloud)
+      const { leader } = actors
+      ;({ participant, participantToken, outsiderToken, project, agent, owner } = actors)
       group = await request(
         `/api/v1/workspaces/${project.workspace_id}/collaboration-groups`,
         'POST',
         {
           name: 'Issue invitation group',
-          leader: { kind: 'human', id: String(owner.id) },
-          members: [{ kind: 'human', id: String(owner.id) }],
+          leader,
+          members: [leader, { kind: 'human', id: String(owner.id) }],
         },
         cloud.authToken,
         201
@@ -216,9 +167,49 @@ export function createDesktopScenario({
       await wait(control, '[data-testid="workspace-tab-select-fixed-board"]', {
         timeoutMs: workbenchReadyTimeoutMs,
       })
+      const sharingDevice = await enableIssueDevice(
+        control,
+        deviceEnvironment,
+        wait,
+        captureScreenshot,
+        workbenchReadyTimeoutMs
+      )
       await click(control, 'workspace-tab-select-fixed-board')
+      const steps = sharingSteps(control, { click, wait, captureScreenshot })
+      await verifyCatalogDelegation(control, {
+        agent,
+        project,
+        click,
+        navigate,
+        sidebar,
+        wait,
+        sharing: {
+          ...actors.offers,
+          ...steps,
+          modelOnlyAgent: actors.recipientStory.supplied,
+          device: String(sharingDevice.id),
+          uiTimeoutMs,
+          participant,
+          participantToken,
+          outsiderToken,
+          request,
+        },
+      })
+      await verifyRecipientStory(control, {
+        story: actors.recipientStory,
+        deviceEnvironment,
+        request,
+        click,
+        wait,
+        capture: steps.capture,
+      })
       await navigate(control, 'collaboration-primary-home')
+      await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="true"]`)
+      for (const scope of ['assigned', 'created', 'participating']) {
+        await wait(control, sidebar(`collaboration-primary-issues-${scope}`), { visible: true })
+      }
       const homeList = '[data-testid="personal-home-items-region"]'
+      await verifyPersonalHomeComposerToggle(control, homeList)
       const activeHome = '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert])'
       for (const id of [
         `independent-issue-${homeIssue.id}`,
@@ -354,11 +345,13 @@ export function createDesktopScenario({
       })
       await navigate(control, 'collaboration-primary-create-issue')
       await wait(control, '[data-testid="independent-issue-dialog"]')
-      await verifyIssueCreationColumns(control)
+      await verifyNewIssueLayout(control)
+      await captureScreenshot(control, 'new-issue-shared-layout.png')
+      await openIssueCollaborators(control)
       await verifyProjectFieldFocus(control, 'independent-issue-search-people', {
         includeParent: true,
       })
-      await captureScreenshot(control, 'new-issue-shared-layout.png')
+      await closeIssueCollaborators(control)
       await click(control, 'independent-issue-close')
       await verifyIssueAssociationRecovery(control, {
         request,
@@ -378,7 +371,11 @@ export function createDesktopScenario({
       await control.command('fill', '[data-testid="independent-issue-description"]', {
         value: 'Discuss a company-wide improvement without creating a project.',
       })
-      await wait(control, '[data-testid="independent-issue-search-people"]', { visible: true })
+      await wait(
+        control,
+        '[data-testid="independent-issue-add-collaborator"][aria-expanded="false"]',
+        { visible: true }
+      )
       await wait(control, '[data-testid="independent-issue-options"][aria-expanded="false"]')
       // User story: runtime setup is available without blocking a draft or starting work.
       await click(control, 'independent-issue-options')
@@ -577,7 +574,7 @@ export function createDesktopScenario({
       await request(`/api/v1/personal-issues/${issue.id}`, 'GET', undefined, participantToken, 404)
       await navigate(control, 'collaboration-primary-home')
       await wait(control, '[data-testid="personal-home"]')
-      await wait(control, '[data-testid="personal-home-create"]')
+      await wait(control, '[data-testid="personal-home-create"][hidden]')
       await wait(control, '[data-testid="personal-home-stand-in"]')
       for (const scope of ['assigned', 'created', 'participating']) {
         await navigate(control, `collaboration-primary-issues-${scope}`)
@@ -677,6 +674,11 @@ export function createDesktopScenario({
           )
           await click(control, 'cloud-todo-detail-close')
           await wait(control, '[data-testid="collaboration-issue-detail"]', { visible: false })
+          // Opening the project leaves My work and collapses its issue links.
+          const home = sidebar('collaboration-primary-home')
+          await wait(control, `${home}[aria-expanded="false"]`)
+          await navigate(control, 'collaboration-my-work-toggle')
+          await wait(control, `${home}[aria-expanded="true"]`)
         }
       }
       await navigate(control, 'collaboration-primary-create-issue')
@@ -708,13 +710,20 @@ export function createDesktopScenario({
       await control.command('fill', '[data-testid="independent-issue-title"]', {
         value: typedTitle,
       })
+      await openIssueCollaborators(control)
       await click(control, 'issue-participant-tab-agent')
       await wait(control, `[data-testid="issue-participant-invite-agent:${agent.id}"]`)
       await click(control, `issue-participant-invite-agent:${agent.id}`)
-      await click(control, 'issue-participant-tab-group')
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="issue-participant-tab-group"]')
+        ),
+        0
+      )
       await wait(control, `[data-testid="issue-participant-invite-group:${group.id}"]`)
       await click(control, `issue-participant-invite-group:${group.id}`)
       await click(control, `issue-participant-assignee-agent:${agent.id}`)
+      await verifyDelegationSettings(control)
       await click(control, 'independent-issue-save')
       await wait(control, '[data-testid="independent-issue-actions"]')
       const typed = (await request('/api/v1/personal-issues?scope=created')).items.find(
@@ -786,14 +795,22 @@ export function createDesktopScenario({
       assert.ok(
         selectedProjectIssues.items.some(item => item.title === `Project selection ${process.pid}`)
       )
+      await verifyAgentLedIssue(control, agent, project, appDevice, {
+        request,
+        navigate,
+        click,
+        wait,
+      })
       await verifyLocalProjectMigration(control, request, uiTimeoutMs)
       // Story: narrow viewport (< lg) Personal Home auto-paginates when scrolled with detail open.
+      // Workbench Following excludes issues assigned to the viewer. Seed and page the same scope.
       for (let index = 0; index < 32; index += 1) {
         await request(
           `/api/v1/cloud-projects/${project.id}/loop-items`,
           'POST',
           {
             title: `Narrow pagination item ${index + 1} ${process.pid}`,
+            assignee_user_id: owner.id,
             notify_assignee: false,
           },
           cloud.authToken,
@@ -801,7 +818,7 @@ export function createDesktopScenario({
         )
       }
       const query =
-        '/api/v1/cloud-work-items/my-work?scope=participating&order=attention&include_completed=false&limit=30'
+        '/api/v1/cloud-work-items/my-work?scope=assigned&order=attention&include_completed=false&limit=30'
       const firstPage = await request(query)
       assert.ok(firstPage.next_cursor, 'Narrow pagination fixture must span two pages')
       const secondPage = await request(
@@ -820,12 +837,14 @@ export function createDesktopScenario({
         value: JSON.stringify({ width: 960, height: 760 }),
       })
       try {
-        await click(control, 'personal-home-scope-participating')
+        await click(control, 'personal-home-scope-assigned')
+        await wait(control, '[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
         await wait(control, '[data-testid="personal-home-items-region"][aria-busy="false"]')
         const projectSection = `[data-testid="personal-home-project-${project.id}"]`
         const projectRows = `${projectSection} [data-testid^="personal-home-issue-"]`
+        const loadMore = '[data-testid="personal-home-load-more"]:not(:disabled)'
         await wait(control, projectSection)
-        await wait(control, '[data-testid="personal-home-load-more"]')
+        await wait(control, loadMore)
         const loadedCount = async () =>
           Number(
             await control.command('getAttribute', projectSection, { value: 'data-issue-count' })
@@ -837,9 +856,6 @@ export function createDesktopScenario({
         )
         await wait(control, `${projectSection} [data-virtualized="true"]`)
         const viewport = '[data-testid="personal-home"]'
-        const loadMore = '[data-testid="personal-home-load-more"]:not(:disabled)'
-        await control.command('scrollToRatioAsUser', viewport, { value: '0' })
-        await wait(control, loadMore)
         const backendLog = join(resultDir, 'cloud-backend.log')
         let logOffset = (await stat(backendLog)).size
         let partialLine = ''
@@ -858,23 +874,26 @@ export function createDesktopScenario({
             requestCount += lines.filter(
               line =>
                 line.includes('request : GET /api/v1/cloud-work-items/my-work ') &&
-                line.includes('scope=participating') &&
+                line.includes('scope=assigned') &&
                 line.includes('limit=30') &&
                 line.includes('cursor=')
             ).length
           }
           return requestCount
         }
-        await control.command('clickWhenEnabled', projectRows, { timeoutMs: uiTimeoutMs })
+        // Independent issues can push every virtualized project row below the viewport.
+        await control.command('scrollIntoViewAsUser', projectSection, { value: 'start' })
+        await control.command('clickWhenEnabled', projectRows, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
         await wait(control, '[data-testid="work-item-context-panel"]', { visible: true })
-        // Establish the pre-scroll state with the real cursor still available.
-        // An in-flight or completed page caused by opening the detail fails here.
         try {
           await wait(control, loadMore)
         } catch (error) {
           try {
             console.error(
-              '[personal-home-pagination] Cursor before user scroll:',
+              '[personal-home-pagination] Cursor requests before scrolling to the end:',
               await pageRequests(),
               await control.command(
                 'getElementMetrics',
