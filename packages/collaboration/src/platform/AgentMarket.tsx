@@ -350,13 +350,44 @@ export function AgentMarket({
         render={<div className={styles.list} hidden={Boolean(profile)} />}
       >
         <header className={styles.header}>
-          <h1>
-            <Bot aria-hidden="true" />
-            {messages.agents}
-          </h1>
-          <TabsList aria-label={messages.agents} className={styles.tabs}>
+          <div>
+            <h1>{messages.agents}</h1>
+            <p>{copy.subtitle}</p>
+          </div>
+          <div className={styles.actions}>
+            {onOpenResource && (
+              <nav aria-label={copy.resources}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  type="button"
+                  data-testid="collaboration-primary-devices"
+                  onClick={() => onOpenResource('devices')}
+                >
+                  <Monitor aria-hidden="true" />
+                  {messages.devices}
+                </Button>
+              </nav>
+            )}
+            {onCreate && (
+              <Button
+                variant="primary"
+                type="button"
+                size="sm"
+                data-testid="collaboration-agents-create"
+                onClick={onCreate}
+              >
+                <Plus aria-hidden="true" />
+                {messages.createAgent}
+              </Button>
+            )}
+          </div>
+        </header>
+        <div className={styles.toolbar}>
+          <TabsList appearance="surface" aria-label={messages.agents} className={styles.tabs}>
             {tabs.map(tab => (
               <TabsTab
+                appearance="surface"
                 key={tab}
                 type="button"
                 value={tab}
@@ -366,33 +397,8 @@ export function AgentMarket({
               </TabsTab>
             ))}
           </TabsList>
-          {onOpenResource && (
-            <nav className={styles.resourceLinks} aria-label={copy.resources}>
-              <Button
-                variant="ghost"
-                size="sm"
-                type="button"
-                data-testid="collaboration-primary-devices"
-                onClick={() => onOpenResource('devices')}
-              >
-                <Monitor aria-hidden="true" />
-                {messages.devices}
-              </Button>
-            </nav>
-          )}
-          {onCreate && (
-            <Button
-              variant="primary"
-              type="button"
-              size="sm"
-              data-testid="collaboration-agents-create"
-              onClick={onCreate}
-            >
-              <Plus aria-hidden="true" />
-              {messages.createAgent}
-            </Button>
-          )}
-        </header>
+          <MarketSearch filter={filter} scope={scope} update={update} copy={copy} />
+        </div>
         <TabsPanel
           key={scope}
           ref={content}
@@ -400,20 +406,15 @@ export function AgentMarket({
           className={styles.body}
           data-testid={`collaboration-agents-panel-${scope}`}
         >
-          <div className={styles.toolbar} data-scope={scope}>
-            {discover && catalog.sections.length > 1 ? (
-              <SegmentedControl
-                className={styles.categories}
-                label={copy.category}
-                value={selected}
-                options={options}
-                onChange={select}
-              />
-            ) : (
-              <h2>{copy.headings[scope]}</h2>
-            )}
-            <MarketSearch filter={filter} scope={scope} update={update} copy={copy} />
-          </div>
+          {discover && catalog.sections.length > 1 && (
+            <SegmentedControl
+              className={styles.categories}
+              label={copy.category}
+              value={selected}
+              options={options}
+              onChange={select}
+            />
+          )}
           {(loadError || unavailableSource) && (
             <div role="alert" className="flex items-center gap-2 py-3 text-sm text-text-secondary">
               {loadError || (unavailableSource && copy.unavailable[unavailableSource])}

@@ -8,11 +8,11 @@
     "shared": "分享给我的",
     "mine": "我维护的"
   },
-  "headings": {
-    "all": "发现智能体",
-    "shared": "分享给我的智能体",
-    "mine": "我维护的智能体"
-  },
+  "subtitle": "选择智能体委托事项，或邀请它加入项目。",
+  "info": "智能体信息",
+  "status": "可用状态",
+  "permissions": "我的权限",
+  "configuration": "运行配置",
   "empty": {
     "all": "还没有可用的智能体",
     "shared": "还没有人分享智能体给你",
@@ -38,7 +38,6 @@
   "matchCount": "{{count}} 个匹配结果",
   "showMore": "查看全部 {{count}} 个",
   "unnamed": "未命名智能体",
-  "noDescription": "尚未填写对外介绍",
   "maintainedBy": "{{name}}维护",
   "sharedBy": "{{name}}分享",
   "sharedWithMe": "分享给我",

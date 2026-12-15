@@ -10,12 +10,17 @@ use serde_json::{Value, json};
 fn only_supported_methods_are_selected_and_registered() {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../config/routes.toml");
     let table = crate::RouteTable::compile(crate::load_routes_config(&file).unwrap()).unwrap();
-    for (operation, writable) in [("access", true), ("profile", true), ("routing", false)] {
-        let path = format!("/api/v1/collaboration-agents/3001/{operation}");
+    for (operation, writable) in [
+        (":team_id/access", true),
+        (":team_id/profile", true),
+        (":team_id/routing", false),
+        ("access-groups", false),
+    ] {
+        let pattern = format!("/api/v1/collaboration-agents/{operation}");
+        let path = pattern.replace(":team_id", "3001");
         assert!(table.matches(&http::Method::GET, &path));
         assert_eq!(table.matches(&http::Method::PATCH, &path), writable);
         assert!(!table.matches(&http::Method::POST, &path));
-        let pattern = format!("/api/v1/collaboration-agents/:team_id/{operation}");
         let mut methods = 0;
         for entry in
             brz_http_server::__private::inventory::iter::<crate::__http_registry_http_apis::Entry>
@@ -40,7 +45,10 @@ fn only_canonical_subjects_and_explicit_grant_changes_are_accepted() {
     };
     let change =
         |kind: &str, id: &str, role| parse(json!({"entity_type":kind,"entity_id":id,"role":role}));
-    assert_eq!(change("workspace", "7", json!("Developer")), Some(7));
+    assert_eq!(change("namespace", "7", json!("Developer")), Some(7));
+    assert_eq!(change("namespace", "8", json!(null)), Some(8));
+    assert_eq!(change("workspace", "7", json!("Developer")), None);
+    assert_eq!(change("workspace", "7", json!(null)), None);
     assert_eq!(change("user", "8", json!("Maintainer")), Some(8));
     assert_eq!(change("user", "8", json!(null)), Some(8));
     assert_eq!(parse(json!({"entity_type":"user","entity_id":"8"})), None);
@@ -48,8 +56,10 @@ fn only_canonical_subjects_and_explicit_grant_changes_are_accepted() {
         parse(json!({"entity_type":"user","entity_id":8,"role":null})),
         None
     );
-    for id in ["7", "+8", "08", "0", "-8", "8 ", "2147483648"] {
+    assert_eq!(change("user", "7", json!("Developer")), None);
+    for id in ["+8", "08", "0", "-8", "8 ", "2147483648", "a/b"] {
         assert_eq!(change("user", id, json!("Developer")), None);
+        assert_eq!(change("namespace", id, json!("Maintainer")), None);
     }
     assert_eq!(change("workspace", "08", json!("Maintainer")), None);
     assert_eq!(change("user", "8", json!("Owner")), None);
@@ -127,6 +137,10 @@ fn invalid_or_ambiguous_grant_queries_are_rejected() {
         json!({"role":"Owner"}),
         json!({"cursor":"user:8"}),
         json!({"role":"Maintainer","cursor":"workspace:012"}),
+        json!({"role":"Maintainer","cursor":"workspace:12"}),
+        json!({"role":"Maintainer","cursor":"namespace:012"}),
+        json!({"targets":"workspace:1"}),
+        json!({"targets":"namespace:1","role":"Maintainer"}),
         json!({"targets":"workspace:1","role":"Maintainer"}),
         json!({"targets":"user:7"}),
         json!({"targets":"user:8,project:1"}),
@@ -173,15 +187,27 @@ async fn seed(mysql: &MysqlService) -> anyhow::Result<()> {
              (3002,7,'Team','Project agent','projects/1001',TRUE,JSON_OBJECT()),
              (3003,0,'Team','Public','default',TRUE,JSON_OBJECT()),
              (3004,7,'Team','Retired','default',FALSE,JSON_OBJECT()),
-             (2002,8,'CollaborationWorkspace','Group','default',TRUE,JSON_OBJECT()),
+             (2002,8,'CollaborationWorkspace','Workspace','default',TRUE,JSON_OBJECT()),
              (2003,7,'CollaborationWorkspace','Archived','default',FALSE,JSON_OBJECT())",
             (),
         )
         .await?;
+    // Workspace and group IDs deliberately overlap. Their memberships and
+    // sharing records must stay independent, including after a bulk revoke.
     mysql.execute(
-        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,`role`,status,requested_at,created_at,updated_at) VALUES
-         ('Workspace',2002,'user','7','Viewer','approved',NOW(),NOW(),NOW()),
-         ('Team',3001,'workspace','2002','Developer','approved',NOW(),NOW(),NOW())", (),
+        "INSERT INTO namespace(id,name,display_name,owner_user_id,visibility,description,level,is_active) VALUES
+         (2001,'qa-group',NULL,7,'private','','group',TRUE),
+         (2002,'other-group','Group',8,'private','','group',TRUE),
+         (2003,'retired-group',NULL,7,'private','','group',FALSE),
+         (2004,'organization',NULL,7,'private','','organization',TRUE)", (),
+    ).await?;
+    mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,`role`,status,invited_by_user_id,requested_at,created_at,updated_at) VALUES
+         ('Workspace',2001,'user','8','Viewer','approved',7,NOW(),NOW(),NOW()),
+         ('Workspace',2002,'user','7','Developer','approved',8,NOW(),NOW(),NOW()),
+         ('Namespace',2002,'user','7','Viewer','approved',8,NOW(),NOW(),NOW()),
+         ('CollaborationAgent',3001,'workspace','2001','Developer','approved',7,NOW(),NOW(),NOW()),
+         ('Team',3001,'workspace','2002','Developer','approved',0,NOW(),NOW(),NOW())", (),
     ).await?;
     Ok(())
 }
@@ -211,13 +237,13 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         &state,
         "qa-observer",
         3001,
-        "workspace",
+        "namespace",
         "2002",
         Some("Maintainer"),
     )
     .await;
     assert_eq!(denied, StatusCode::NOT_FOUND);
-    verify_workspace(&state).await?;
+    verify_namespace(&state).await?;
     mysql
         .execute("UPDATE users SET is_active=FALSE WHERE id=8", ())
         .await?;
@@ -228,26 +254,41 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
         json!({"items":[]})
     );
     let rows: Vec<(String, String, String)> = mysql.fetch_all(
-        "SELECT resource_type,entity_type,entity_id FROM resource_members WHERE resource_id=3001", (),
+        "SELECT resource_type,entity_type,entity_id FROM resource_members WHERE resource_id=3001 ORDER BY resource_type", (),
     ).await?;
-    assert_eq!(rows, [("Team".into(), "workspace".into(), "2002".into())]);
+    assert_eq!(
+        rows,
+        [
+            (
+                "CollaborationAgent".into(),
+                "workspace".into(),
+                "2001".into()
+            ),
+            ("Team".into(), "workspace".into(), "2002".into()),
+        ]
+    );
+    mysql
+        .execute("UPDATE users SET is_active=TRUE WHERE id=8", ())
+        .await?;
+    access_groups::verify(&state).await?;
     Ok(())
 }
 
 async fn verify_paging(state: &AppState) -> anyhow::Result<()> {
-    let users = (1000..=1000 + SCAN_LIMIT).collect::<Vec<_>>();
+    let groups = (1000..=1000 + SCAN_LIMIT).collect::<Vec<_>>();
     state
         .mysql
         .execute(
             "INSERT INTO resource_members
          (resource_type,resource_id,entity_type,entity_id,`role`,status,invited_by_user_id,
           requested_at,created_at,updated_at)
-         SELECT 'CollaborationAgent',3001,'user',c.id,'Developer','approved',7,NOW(),NOW(),NOW()
-         FROM JSON_TABLE(?, '$[*]' COLUMNS (id INT PATH '$')) c",
-            (Json(users),),
+         SELECT 'CollaborationAgent',3001,'namespace',c.id,'Developer','approved',7,NOW(),NOW(),NOW()
+         FROM JSON_TABLE(?, '$[*]' COLUMNS (id INT PATH '$')) c
+         UNION ALL SELECT 'CollaborationAgent',3001,'user','1000','Developer','approved',7,NOW(),NOW(),NOW()",
+            (Json(groups),),
         )
         .await?;
-    let group = |role| patch(state, "qa-owner", 3001, "workspace", "2001", role);
+    let group = |role| patch(state, "qa-owner", 3001, "namespace", "2001", role);
     assert_eq!(group(Some("Maintainer")).await, StatusCode::NO_CONTENT);
     let first = grants(state, "qa-owner", 3001).await.unwrap();
     assert_eq!(first["items"].as_array().unwrap().len(), PAGE_SIZE);
@@ -266,7 +307,7 @@ async fn verify_paging(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(maintainers.items[0].entity_id, "2001");
     assert!(maintainers.next_cursor.is_empty());
     let lookup = || ListQuery {
-        targets: Some("user:8,workspace:2001,workspace:2002".into()),
+        targets: Some("user:8,namespace:2001,namespace:2002".into()),
         ..ListQuery::default()
     };
     assert_eq!(read("qa-owner", lookup()).await.unwrap().items.len(), 2);
@@ -304,8 +345,8 @@ async fn verify_scope_change(state: &AppState) {
     let final_page = grants(state, "qa-owner", 3001).await.unwrap();
     let items = final_page["items"].as_array().unwrap();
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["entity_id"], "8");
-    assert_eq!(items[1]["entity_id"], "2001");
+    assert_eq!(items[0]["entity_id"], "2001");
+    assert_eq!(items[1]["entity_id"], "8");
     assert!(items.iter().all(|grant| grant["role"] == "Maintainer"));
 }
 
@@ -315,7 +356,7 @@ async fn verify_batches(state: &AppState) {
         update_access(state, session(state, "qa-owner").await, 3001, patch).await
     };
     let added = save(json!([
-        {"entity_type":"workspace","entity_id":"2001","role":"Developer"},
+        {"entity_type":"namespace","entity_id":"2001","role":"Developer"},
         {"entity_type":"user","entity_id":"8","role":"Maintainer"}
     ]))
     .await
@@ -324,9 +365,9 @@ async fn verify_batches(state: &AppState) {
     let before = grants(state, "qa-owner", 3001).await.unwrap();
     assert_eq!(before["items"].as_array().unwrap().len(), 2);
     let denied = save(json!([
-        {"entity_type":"workspace","entity_id":"2001","role":null},
+        {"entity_type":"namespace","entity_id":"2001","role":null},
         {"entity_type":"user","entity_id":"8","role":"Developer"},
-        {"entity_type":"workspace","entity_id":"2002","role":"Developer"}
+        {"entity_type":"namespace","entity_id":"2002","role":"Developer"}
     ]))
     .await
     .err()
@@ -334,7 +375,7 @@ async fn verify_batches(state: &AppState) {
     assert_eq!(denied.status(), StatusCode::NOT_FOUND);
     assert_eq!(grants(state, "qa-owner", 3001).await.unwrap(), before);
     let changed = save(json!([
-        {"entity_type":"workspace","entity_id":"2001","role":null},
+        {"entity_type":"namespace","entity_id":"2001","role":null},
         {"entity_type":"user","entity_id":"8","role":"Developer"}
     ]))
     .await
@@ -348,17 +389,45 @@ async fn verify_batches(state: &AppState) {
     );
 }
 
-async fn verify_workspace(state: &AppState) -> anyhow::Result<()> {
-    let grant = |id, role| patch(state, "qa-owner", 3001, "workspace", id, role);
-    for id in ["2002", "2003", "3001", "9999"] {
+async fn verify_namespace(state: &AppState) -> anyhow::Result<()> {
+    let grant = |id, role| patch(state, "qa-owner", 3001, "namespace", id, role);
+    assert_eq!(
+        patch(
+            state,
+            "qa-owner",
+            3001,
+            "workspace",
+            "2001",
+            Some("Developer")
+        )
+        .await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    for id in ["8", "2002", "2003", "2004", "3001", "9999"] {
         assert_eq!(grant(id, Some("Developer")).await, StatusCode::NOT_FOUND);
     }
     assert_eq!(
         grant("2001", Some("Developer")).await,
         StatusCode::NO_CONTENT
     );
+    state
+        .mysql
+        .execute("UPDATE namespace SET is_active=FALSE WHERE id=2001", ())
+        .await?;
+    assert_eq!(
+        grant("2001", Some("Maintainer")).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        grants(state, "qa-owner", 3001).await.unwrap()["items"][0],
+        json!({"entity_type":"namespace","entity_id":"2001","display_name":"qa-group","role":"Developer"})
+    );
     assert_eq!(grant("2001", None).await, StatusCode::NO_CONTENT);
-    state.mysql.execute("UPDATE resource_members SET `role`='Developer' WHERE resource_type='Workspace' AND resource_id=2002", ()).await?;
+    state
+        .mysql
+        .execute("UPDATE namespace SET is_active=TRUE WHERE id=2001", ())
+        .await?;
+    state.mysql.execute("UPDATE resource_members SET `role`='Developer' WHERE resource_type='Namespace' AND resource_id=2002", ()).await?;
     assert_eq!(
         grant("2002", Some("Maintainer")).await,
         StatusCode::NO_CONTENT
@@ -366,19 +435,19 @@ async fn verify_workspace(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(
         grants(state, "qa-owner", 3001).await.unwrap(),
         json!({"items":[
-            {"entity_type":"user","entity_id":"8","display_name":"qa-observer","role":"Maintainer"},
-            {"entity_type":"workspace","entity_id":"2002","display_name":"Group","role":"Maintainer"}
+            {"entity_type":"namespace","entity_id":"2002","display_name":"Group","role":"Maintainer"},
+            {"entity_type":"user","entity_id":"8","display_name":"qa-observer","role":"Maintainer"}
         ]})
     );
     let recipients: Vec<(i32,)> = state
         .mysql
         .fetch_all(
             "SELECT user_id FROM resource_members WHERE resource_type='CollaborationAgent'
-         AND resource_id=3001 ORDER BY entity_type",
+         AND resource_id=3001 AND entity_type IN ('user','namespace') ORDER BY entity_type",
             (),
         )
         .await?;
-    assert_eq!(recipients, [(8,), (0,)]);
+    assert_eq!(recipients, [(0,), (8,)]);
     state
         .mysql
         .execute("UPDATE kinds SET user_id=8 WHERE id=3001", ())
@@ -391,7 +460,7 @@ async fn verify_workspace(state: &AppState) -> anyhow::Result<()> {
         .mysql
         .execute("UPDATE kinds SET user_id=7 WHERE id=3001", ())
         .await?;
-    state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='Workspace' AND resource_id=2002", ()).await?;
+    state.mysql.execute("UPDATE resource_members SET status='rejected' WHERE resource_type='Namespace' AND resource_id=2002", ()).await?;
     assert_eq!(
         grant("2002", Some("Developer")).await,
         StatusCode::NOT_FOUND

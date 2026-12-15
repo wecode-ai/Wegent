@@ -128,12 +128,22 @@ async fn seed(mysql: &MysqlService) {
     mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,name TEXT,kind VARCHAR(50),namespace VARCHAR(100),is_active BOOL,json JSON,created_at DATETIME,updated_at DATETIME)",()).await.unwrap();
     mysql
         .execute(
+            "CREATE TABLE namespace (
+            id INT PRIMARY KEY, owner_user_id INT NOT NULL, level VARCHAR(20), is_active BOOL
+         ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql
+        .execute(
             "CREATE TABLE resource_members (
                 id BIGINT PRIMARY KEY AUTO_INCREMENT, resource_type VARCHAR(50), resource_id BIGINT,
                 entity_type VARCHAR(50), entity_id VARCHAR(100), entity_display_name TEXT,
                 user_id BIGINT, role VARCHAR(50), status VARCHAR(50), invited_by_user_id BIGINT,
                 share_link_id BIGINT, reviewed_by_user_id BIGINT, reviewed_at DATETIME,
-                copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME
+                copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME,
+                UNIQUE KEY uniq_resource_members_entity(resource_type, resource_id, entity_type, entity_id)
              ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci",
             (),
         )

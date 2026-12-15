@@ -1,12 +1,14 @@
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
+  closeIssueCollaborators,
+  openIssueCollaborators,
   verifyIndependentIssueDraft,
   verifyAgentLedIssue,
   verifyCatalogDelegation,
   verifyDelegationSettings,
   verifyIssueConflictRecovery,
-  verifyIssueCreationColumns,
+  verifyNewIssueLayout,
   verifyIssueDeviceLayout,
   verifyIssueAssociationRecovery,
   chooseIssueProperty,
@@ -372,11 +374,13 @@ export function createDesktopScenario({
       })
       await navigate(control, 'collaboration-primary-create-issue')
       await wait(control, '[data-testid="independent-issue-dialog"]')
-      await verifyIssueCreationColumns(control)
+      await verifyNewIssueLayout(control)
+      await captureScreenshot(control, 'new-issue-shared-layout.png')
+      await openIssueCollaborators(control)
       await verifyProjectFieldFocus(control, 'independent-issue-search-people', {
         includeParent: true,
       })
-      await captureScreenshot(control, 'new-issue-shared-layout.png')
+      await closeIssueCollaborators(control)
       await click(control, 'independent-issue-close')
       await verifyIssueAssociationRecovery(control, {
         request,
@@ -396,7 +400,11 @@ export function createDesktopScenario({
       await control.command('fill', '[data-testid="independent-issue-description"]', {
         value: 'Discuss a company-wide improvement without creating a project.',
       })
-      await wait(control, '[data-testid="independent-issue-search-people"]', { visible: true })
+      await wait(
+        control,
+        '[data-testid="independent-issue-add-collaborator"][aria-expanded="false"]',
+        { visible: true }
+      )
       await wait(control, '[data-testid="independent-issue-options"][aria-expanded="false"]')
       // User story: runtime setup is available without blocking a draft or starting work.
       await click(control, 'independent-issue-options')
@@ -695,6 +703,11 @@ export function createDesktopScenario({
           )
           await click(control, 'cloud-todo-detail-close')
           await wait(control, '[data-testid="collaboration-issue-detail"]', { visible: false })
+          // Opening the project leaves My work and collapses its issue links.
+          const home = sidebar('collaboration-primary-home')
+          await wait(control, `${home}[aria-expanded="false"]`)
+          await navigate(control, 'collaboration-my-work-toggle')
+          await wait(control, `${home}[aria-expanded="true"]`)
         }
       }
       await navigate(control, 'collaboration-primary-create-issue')
@@ -726,6 +739,7 @@ export function createDesktopScenario({
       await control.command('fill', '[data-testid="independent-issue-title"]', {
         value: typedTitle,
       })
+      await openIssueCollaborators(control)
       await click(control, 'issue-participant-tab-agent')
       await wait(control, `[data-testid="issue-participant-invite-agent:${agent.id}"]`)
       await click(control, `issue-participant-invite-agent:${agent.id}`)

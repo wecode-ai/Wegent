@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
 from app.models.kind import Kind
+from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.auth import verify_task_token
@@ -107,13 +108,16 @@ def _personal_runtime(
     )
 
 
-def _use_grant(team: Kind, recipient: User) -> ResourceMember:
+def _agent_grant(
+    team: Kind, entity_type: str, target_id: int | str, role: str = "Developer"
+) -> ResourceMember:
     return ResourceMember.create(
         resource_type="CollaborationAgent",
         resource_id=team.id,
-        entity_id=str(recipient.id),
+        entity_type=entity_type,
+        entity_id=str(target_id),
         invited_by_user_id=team.user_id,
-        role="Developer",
+        role=role,
         status="approved",
     )
 
@@ -128,7 +132,7 @@ def test_personal_agent_execution_rechecks_use_and_isolates_credentials(
     owner_device = create_app_device(test_db, user_id=test_user.id)
     device = create_app_device(test_db, user_id=recipient.id)
     _add_private_capabilities(test_db, team)
-    grant = _use_grant(team, recipient)
+    grant = _agent_grant(team, "user", recipient.id)
     test_db.add(grant)
     test_db.commit()
     materialize = partial(_personal_runtime, test_client, token, team, device)
@@ -181,7 +185,7 @@ def test_shared_agent_model_readiness_does_not_export_source_model_credentials(
 ) -> None:
     team = _wegent_team(test_db, test_admin_user)
     device = create_app_device(test_db, user_id=test_user.id)
-    test_db.add(_use_grant(team, test_user))
+    test_db.add(_agent_grant(team, "user", test_user.id))
     test_db.commit()
     materialize = partial(_personal_runtime, test_client, test_token, team, device)
     assert materialize().status_code == 422
@@ -219,7 +223,7 @@ def test_shared_agent_model_readiness_does_not_export_source_model_credentials(
         assert "test-key" not in result.text
 
 
-def test_workspace_agent_use_expires_with_current_membership(
+def test_group_agent_use_expires_with_current_membership(
     test_client: TestClient, test_db: Session, test_user: User, test_token: str
 ) -> None:
     workspace, _, recipient, token = _workspace_project_with_maintainer(
@@ -228,34 +232,63 @@ def test_workspace_agent_use_expires_with_current_membership(
     team = _native_team(test_db, test_user)
     device = create_app_device(test_db, user_id=recipient.id)
     materialize = partial(_personal_runtime, test_client, token, team, device)
+    group = Namespace(
+        id=int(workspace["id"]), name="agent-group", owner_user_id=test_user.id
+    )
+    grant = _agent_grant(team, "namespace", group.id, "Maintainer")
+    legacy = _agent_grant(team, "workspace", group.id, "Maintainer")
+    test_db.add_all([group, grant, legacy])
+    test_db.commit()
+    # Neither the project nor its same-numbered parent workspace confers Group access.
+    assert materialize(newSession=False).status_code == 422
     test_db.add(
         ResourceMember.create(
-            resource_type="CollaborationAgent",
-            resource_id=team.id,
-            entity_type="workspace",
-            entity_id=str(workspace["id"]),
-            role="Maintainer",
-            invited_by_user_id=team.user_id,
+            resource_type="Workspace",
+            resource_id=int(workspace["id"]),
+            entity_id=str(recipient.id),
+            role="Viewer",
             status="approved",
         )
     )
     test_db.commit()
-    # Project membership alone is insufficient for a workspace grant.
+    assert materialize().status_code == 422
     assert materialize(newSession=False).status_code == 422
+
     membership = ResourceMember.create(
-        resource_type="Workspace",
-        resource_id=int(workspace["id"]),
+        resource_type="Namespace",
+        resource_id=group.id,
         entity_id=str(recipient.id),
-        role="Viewer",
+        role="RestrictedAnalyst",
         status="approved",
     )
     test_db.add(membership)
     test_db.commit()
+    assert materialize().status_code == 200
     continued = materialize(newSession=False)
     assert continued.status_code == 200
     assert continued.json()["payload"]["executionRequest"]["new_session"] is False
+    for invalid_id in (f"0{group.id}", f"{group.id}x", f"{group.id} "):
+        grant.entity_id = invalid_id
+        test_db.commit()
+        assert materialize(newSession=False).status_code == 422
+    grant.entity_id = str(group.id)
+    group.is_active = False
+    test_db.commit()
+    assert materialize(newSession=False).status_code == 422
+    group.is_active = True
+    membership.role = "Unknown"
+    test_db.commit()
+    assert materialize(newSession=False).status_code == 422
+    membership.role = "Viewer"
+    membership.status = "pending"
+    test_db.commit()
+    assert materialize(newSession=False).status_code == 422
+    membership.status = "approved"
+    test_db.commit()
+    assert materialize(newSession=False).status_code == 200
     test_db.delete(membership)
     test_db.commit()
+    assert materialize().status_code == 422
     assert materialize(newSession=False).status_code == 422
 
 

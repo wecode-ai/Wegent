@@ -10,6 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IssueDetail } from '../IssueDetail'
+import { AgentStudioContext } from '../agent-form/AgentManagementPage'
 import { ResourceDestinationDialog } from './ResourceDestinationDialog'
 import { collaborationMessages, type CollaborationLocale } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
@@ -1670,6 +1671,69 @@ describe('CollaborationPlatformApp real component flow', () => {
         .querySelector('.collaboration-workspace-identity')
         ?.hasAttribute('aria-current')
     ).toBe(false)
+  })
+  it('creates cloud agents from the local domain independently of workspace navigation', async () => {
+    const local = { ...agent, location: 'local' as const }
+    const cloud = { ...availableAgent, owner_type: 'user' as const, owner_id: '7' }
+    const { api } = createApi({
+      initialResources: { agents: [local], execution_environments: [] },
+    })
+    const spaces = deferred<CollaborationWorkspace[]>()
+    api.workspaces!.list = () => spaces.promise
+    api.resources!.agentAccess = {
+      listGroups: vi.fn(async () => ({ items: [] })),
+      list: vi.fn(),
+      change: vi.fn(),
+      profile: vi.fn(),
+      saveProfile: vi.fn(),
+    }
+    const requestLogin = vi.fn()
+    const accessPanel = (
+      <AgentStudioContext.Consumer>{studio => studio?.access?.(false)}</AgentStudioContext.Consumer>
+    )
+    const showMarket = (authenticated: boolean) =>
+      render(
+        <PlatformHarness
+          api={api}
+          start={{ ...initialLocation, rootView: 'agents', collaborationDomain: 'local' }}
+          cloudAccess={{ authenticated, requestLogin }}
+          currentUser={{ id: 7, name: 'Alice' }}
+          projectAgentConfiguration={{
+            renderDialog: ({ children }) => children,
+            renderProjectAgentEditor: () => accessPanel,
+            renderAgentCreator: ({ namespace, onCreated }) => (
+              <>
+                {accessPanel}
+                <button
+                  data-testid="save-cloud-agent"
+                  onClick={() => onCreated({ name: cloud.name, teamId: cloud.team_id! })}
+                >
+                  {namespace}
+                </button>
+              </>
+            ),
+          }}
+        />
+      )
+    await showMarket(false)
+    await click(byTestId('collaboration-agents-create'))
+    expect(requestLogin).toHaveBeenCalledOnce()
+    expect(container.querySelector('[data-testid="resource-destination-dialog"]')).toBeNull()
+
+    spaces.resolve([localWorkspace, groupWorkspace])
+    await showMarket(true)
+    await click(byTestId('collaboration-agents-create'))
+    expect(byTestId('agent-access-owner').textContent).toContain('Alice')
+    expect(byTestId('save-cloud-agent').textContent).toBe('default')
+    vi.mocked(api.resources!.list).mockResolvedValueOnce({
+      agents: [local, cloud],
+      execution_environments: [],
+    })
+    await click(byTestId('save-cloud-agent'))
+    expect(byTestId(`collaboration-agents-row-${cloud.id}`)).toBeTruthy()
+    await click(byTestId(`collaboration-agents-profile-${local.id}`))
+    await click(byTestId(`collaboration-agent-profile-manage-${local.id}`))
+    expect(byTestId('agent-studio-local-access')).toBeTruthy()
   })
   it.each(['teams', 'devices'] as const)('requires cloud login before creating %s', async kind => {
     const { api } = createApi({

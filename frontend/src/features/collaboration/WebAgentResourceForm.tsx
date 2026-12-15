@@ -11,6 +11,7 @@ import {
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
+  type AgentMcpDraft,
   AgentPromptEditor,
   agentEditorMessages,
   agentPluginBinding,
@@ -62,7 +63,7 @@ export function WebAgentResourceForm({
   const [models, setModels] = useState<UnifiedModel[]>([])
   const [selectedModelKey, setSelectedModelKey] = useState('')
   const [systemPrompt, setSystemPrompt] = useState('')
-  const [mcpConfig, setMcpConfig] = useState('{}')
+  const [mcpConfig, setMcpConfig] = useState<AgentMcpDraft>('{}')
   const [skills, setSkills] = useState<UnifiedSkill[]>([])
   const [selectedSkillKeys, setSelectedSkillKeys] = useState<string[]>([])
   const [plugins, setPlugins] = useState(

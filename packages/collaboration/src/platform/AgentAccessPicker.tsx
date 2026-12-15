@@ -18,23 +18,21 @@ import type {
   CollaborationAgentAccess,
   SharedWorkspaceApi,
 } from '../ports/SharedWorkspaceApi'
-import type { CollaborationWorkspace } from '../types'
 import {
   grantEdited,
   grantKey,
+  isGrantTarget,
   type AccessDraft,
   type GrantRole,
   type GrantTarget,
 } from './agentAccessDraft'
 import type { AccessCopy } from './agentAccessMessages'
-import { OrderedItemList } from './orderedItemList'
 import styles from './AgentAccessPanel.module.css'
 
 interface PickerProps {
   access: CollaborationAgentAccess
   teamId?: number
   members: SharedWorkspaceApi['members']
-  workspaces: CollaborationWorkspace[]
   ownerId: number
   draft: AccessDraft
   role: GrantRole
@@ -46,6 +44,9 @@ interface PickerProps {
 
 type Filter = 'all' | GrantTarget['entity_type']
 const pageSize = 5
+const searchDelayMs = 180
+// The group endpoint counts Unicode characters. People can still be searched by longer emails.
+const groupQuery = /^[\s\S]{0,100}$/u
 
 export function GrantIdentity({
   target,
@@ -56,7 +57,7 @@ export function GrantIdentity({
   copy: AccessCopy
   detail?: string
 }) {
-  const group = target.entity_type === 'workspace'
+  const group = target.entity_type === 'namespace'
   return (
     <>
       <span aria-hidden="true" className={group ? styles.group : styles.avatar}>
@@ -74,135 +75,99 @@ export function GrantIdentity({
   )
 }
 
-function eligible(target: GrantTarget, draft: AccessDraft, role: GrantRole) {
-  return (
-    draft.Maintainer.entries.indexOf(target) < 0 &&
-    (role === 'Maintainer' || draft.Developer.entries.indexOf(target) < 0)
+// A mixed result page can leave part of a group page for the next click.
+// Keep that tail with its server cursor, even when every visible grant is filtered out.
+interface CandidatePage {
+  previous?: CandidatePage
+  remaining?: GrantTarget[]
+  cursor?: string | null
+}
+const firstPage: CandidatePage = {}
+
+function useLookup<T>(
+  resource: ReturnType<typeof createAsyncResource<T>> | null,
+  errorKey: keyof AccessCopy
+) {
+  const { data, status } = useSyncExternalStore(
+    resource?.subscribe ?? subscribeIdleResource,
+    resource?.getSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
   )
-}
-
-function groupChoices({
-  workspaces,
-  draft,
-  role,
-}: Pick<PickerProps, 'workspaces' | 'draft' | 'role'>) {
-  const groups: GrantTarget[] = []
-  let cursor = 0
-  return (end: number) => {
-    while (groups.length < end && cursor < workspaces.length) {
-      const space = workspaces[cursor++]
-      if (space.location !== 'cloud' || space.is_system_default) continue
-      if (!['Owner', 'Maintainer', 'Developer'].includes(space.access_role)) continue
-      const target = {
-        entity_type: 'workspace' as const,
-        entity_id: space.id,
-        display_name: space.name,
-      }
-      if (eligible(target, draft, role)) groups.push(target)
-    }
-    return groups
+  return {
+    data,
+    pending: !!resource && (status === 'loading' || status === 'idle'),
+    failure: resource && status === 'error' ? { key: errorKey, retry: resource.reload } : null,
   }
 }
 
-// Index name suffixes only when filtering groups. Subsequent substring lookups
-// seek to the first match and stop as soon as the visible page is full.
-async function indexGroups(groups: ReturnType<typeof groupChoices>, signal: AbortSignal) {
-  let started = performance.now()
-  const suffixes = new OrderedItemList<{ name: string; index: number }>((a, b) =>
-    a.name === b.name ? a.index - b.index : a.name < b.name ? -1 : 1
-  )
-  for (let index = 0; ; index++) {
-    const group = groups(index + 1)[index]
-    if (!group) break
-    if (index > 0 && performance.now() - started >= 4) {
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      signal.throwIfAborted()
-      started = performance.now()
-    }
-    const name = group.display_name.toLocaleLowerCase()
-    for (let offset = 0; offset < name.length; offset++) {
-      suffixes.insert({ name: name.slice(offset), index })
-    }
-  }
-  let term = ''
-  let cursor = 0
-  let matches: GrantTarget[] = []
-  const seen = new Set<number>()
-  return (query: string, limit: number) => {
-    const name = query.toLocaleLowerCase()
-    if (name !== term) {
-      term = name
-      cursor = suffixes.lowerBoundIndex({ name, index: -1 })
-      matches = []
-      seen.clear()
-    }
-    while (matches.length < limit) {
-      const entry = suffixes.getAt(cursor++)
-      if (!entry?.name.startsWith(name)) break
-      if (seen.has(entry.index)) continue
-      seen.add(entry.index)
-      matches.push(groups(entry.index + 1)[entry.index])
-    }
-    return matches
-  }
-}
-
-function useCandidates(props: PickerProps, filter: Filter, query: string, offset: number) {
-  const { members, ownerId, draft, role, workspaces } = props
-  const term = query.trim()
-  const people = Boolean(term) && filter !== 'workspace'
+function useCandidates(props: PickerProps, filter: Filter, term: string, page: CandidatePage) {
+  const { access, members, ownerId, draft, role } = props
+  const people = Boolean(term) && filter !== 'namespace' && !page.remaining
   const search = useMemo(
     () =>
-      createAsyncResource('agent-grant-users', () => members.searchUsers(term), { delayMs: 180 }),
+      createAsyncResource('agent-grant-users', () => members.searchUsers(term), {
+        delayMs: searchDelayMs,
+      }),
     [members, term]
   )
-  const response = useSyncExternalStore(
-    people ? search.subscribe : subscribeIdleResource,
-    people ? search.getSnapshot : getIdleResourceSnapshot,
-    getIdleResourceSnapshot
+  const response = useLookup(people ? search : null, 'searchFailed')
+  const groups =
+    filter !== 'user' &&
+    groupQuery.test(term) &&
+    page.cursor !== null &&
+    (page.remaining?.length ?? 0) < pageSize
+  const groupSearch = useMemo(
+    () =>
+      createAsyncResource(
+        'agent-grant-groups',
+        signal =>
+          access.listGroups({ q: term || undefined, cursor: page.cursor ?? undefined, signal }),
+        { delayMs: term && !page.cursor ? searchDelayMs : 0 }
+      ),
+    [access, term, page.cursor]
   )
-  const groups = useMemo(() => groupChoices({ workspaces, draft, role }), [workspaces, draft, role])
-  const filtering = filter !== 'user' && Boolean(term)
-  const index = useMemo(
-    () => createAsyncResource('agent-grant-groups', signal => indexGroups(groups, signal)),
-    [groups]
+  const lookup = useLookup(groups ? groupSearch : null, 'groupSearchFailed')
+  // People come first. Keep rows from moving under the pointer if groups arrive earlier.
+  const groupPage = response.pending ? undefined : lookup.data
+  const leading = useMemo(() => {
+    const eligible = (target: GrantTarget) =>
+      isGrantTarget(target, ownerId) &&
+      draft.Maintainer.entries.indexOf(target) < 0 &&
+      (role === 'Maintainer' || draft.Developer.entries.indexOf(target) < 0)
+    const remaining =
+      page.remaining ??
+      (response.data ?? [])
+        .map(person => ({
+          entity_type: 'user' as const,
+          entity_id: String(person.id),
+          display_name: person.user_name,
+        }))
+        .filter(eligible)
+    return { eligible, targets: remaining.slice(0, pageSize), overflow: remaining.slice(pageSize) }
+  }, [response.data, ownerId, draft, role, page.remaining])
+  const slots = pageSize - leading.targets.length
+  const { targets, next } = useMemo(() => {
+    const matches = (groupPage?.items ?? []).filter(
+      group => group.entity_type === 'namespace' && leading.eligible(group)
+    )
+    const remaining = leading.overflow.concat(matches.slice(slots))
+    const cursor = groups ? (groupPage?.next_cursor ?? null) : page.cursor
+    return {
+      // A full page is stable. Late groups affect only the next page, not its role probe.
+      targets: slots ? leading.targets.concat(matches.slice(0, slots)) : leading.targets,
+      next: remaining.length || cursor ? { previous: page, remaining, cursor } : undefined,
+    }
+  }, [leading, slots, groups, groupPage, page])
+  const grants = useCandidateGrants(
+    props,
+    targets,
+    response.pending || (slots > 0 && lookup.pending)
   )
-  const lookup = useSyncExternalStore(
-    filtering ? index.subscribe : subscribeIdleResource,
-    filtering ? index.getSnapshot : getIdleResourceSnapshot,
-    getIdleResourceSnapshot
-  )
-  const searching =
-    (people && (response.status === 'loading' || response.status === 'idle')) ||
-    (filtering && (lookup.status === 'loading' || lookup.status === 'idle'))
-  const page = useMemo(() => {
-    const users: GrantTarget[] = (response.data ?? [])
-      .filter(person => person.id !== ownerId)
-      .map(person => ({
-        entity_type: 'user' as const,
-        entity_id: String(person.id),
-        display_name: person.user_name,
-      }))
-      .filter(target => eligible(target, draft, role))
-    const end = offset + pageSize + 1
-    const groupEnd = Math.max(0, end - users.length)
-    const spaces =
-      filter === 'user' ? [] : filtering ? (lookup.data?.(term, groupEnd) ?? []) : groups(groupEnd)
-    const window = users
-      .slice(offset, end)
-      .concat(spaces.slice(Math.max(0, offset - users.length), groupEnd))
-    return { targets: window.slice(0, pageSize), more: window.length > pageSize }
-  }, [response.data, ownerId, draft, role, filter, filtering, lookup.data, term, groups, offset])
-  const grants = useCandidateGrants(props, page.targets, searching)
   return {
     ...grants,
-    more: page.more,
-    failure:
-      response.status === 'error'
-        ? { key: 'searchFailed' as const, retry: search.reload }
-        : lookup.status === 'error'
-          ? { key: 'groupSearchFailed' as const, retry: index.reload }
-          : grants.failure,
+    pending: grants.pending || lookup.pending,
+    next,
+    failure: response.failure ?? lookup.failure ?? grants.failure,
   }
 }
 
@@ -223,11 +188,7 @@ function useCandidateGrants(
       ? createAsyncResource('agent-grant-targets', () => access.list(teamId, { targets }))
       : null
   }, [searching, partial, access, teamId, draft, candidates])
-  const roles = useSyncExternalStore(
-    probe?.subscribe ?? subscribeIdleResource,
-    probe?.getSnapshot ?? getIdleResourceSnapshot,
-    getIdleResourceSnapshot
-  )
+  const roles = useLookup(probe, 'loadAccessFailed')
   const stored = new Map(roles.data?.items.map(grant => [grantKey(grant), grant]))
   const eligible =
     (partial && searching) || (probe && !roles.data)
@@ -239,11 +200,8 @@ function useCandidateGrants(
   return {
     candidates: eligible,
     stored,
-    pending: searching || (!!probe && (roles.status === 'loading' || roles.status === 'idle')),
-    failure:
-      probe && roles.status === 'error'
-        ? { key: 'loadAccessFailed' as const, retry: probe.reload }
-        : null,
+    pending: searching || roles.pending,
+    failure: roles.failure,
   }
 }
 
@@ -251,15 +209,22 @@ export function AgentAccessPicker(props: PickerProps) {
   const { copy, draft, role, onPick, onClose } = props
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
-  const [offset, setOffset] = useState(0)
-  const { candidates, stored, more, pending, failure } = useCandidates(props, filter, query, offset)
+  const term = query.trim()
+  const [page, setPage] = useState(firstPage)
+  const { candidates, stored, next, pending, failure } = useCandidates(props, filter, term, page)
+  const { previous } = page
   const panel = useRef<HTMLDivElement>(null)
   useEscapeKey(onClose, true, panel)
-  const searchLabel = { all: copy.search, user: copy.searchPeople, workspace: copy.searchGroups }[
+  const searchLabel = { all: copy.search, user: copy.searchPeople, namespace: copy.searchGroups }[
     filter
   ]
   const action = role === 'Maintainer' ? copy.addMaintainer : copy.add
-  const prompt = !query.trim() && filter !== 'workspace' ? copy.searchPeople : copy.noMatches
+  const prompt =
+    !term && filter !== 'namespace'
+      ? copy.searchPeople
+      : filter === 'namespace' && !groupQuery.test(term)
+        ? copy.groupQueryTooLong
+        : copy.noMatches
   return (
     <div className={styles.picker} ref={panel} data-testid="agent-access-picker">
       <div className="flex items-center gap-2">
@@ -279,7 +244,7 @@ export function AgentAccessPicker(props: PickerProps) {
             value={query}
             onChange={event => {
               setQuery(event.target.value)
-              setOffset(0)
+              setPage(firstPage)
             }}
             onKeyDown={event => {
               if (event.key !== 'Enter') return
@@ -302,14 +267,14 @@ export function AgentAccessPicker(props: PickerProps) {
           label={copy.filter}
           value={filter}
           className={styles.segments}
-          options={(['all', 'user', 'workspace'] as const).map(value => ({
+          options={(['all', 'user', 'namespace'] as const).map(value => ({
             value,
             label: copy[value],
             testId: 'agent-access-kind-' + value,
           }))}
           onChange={next => {
             setFilter(next)
-            setOffset(0)
+            setPage(firstPage)
           }}
         />
         <span className="text-xs text-text-secondary">
@@ -335,7 +300,7 @@ export function AgentAccessPicker(props: PickerProps) {
           </Button>
         </div>
       )}
-      {!failure && !pending && !candidates.length && !more && (
+      {!failure && !pending && !candidates.length && !next && (
         <p className={styles.feedback} role="status">
           {prompt}
         </p>
@@ -365,24 +330,24 @@ export function AgentAccessPicker(props: PickerProps) {
             <Plus aria-hidden="true" className="size-4 shrink-0 text-text-link" />
           </Button>
         ))}
-        {offset > 0 && (
+        {previous && (
           <Button
             type="button"
             size="sm"
             variant="ghost"
             data-testid="agent-access-picker-previous"
-            onClick={() => setOffset(offset - pageSize)}
+            onClick={() => setPage(previous)}
           >
             {props.previous}
           </Button>
         )}
-        {more && !pending && (
+        {next && !pending && (
           <Button
             type="button"
             size="sm"
             variant="ghost"
             data-testid="agent-access-more"
-            onClick={() => setOffset(offset + pageSize)}
+            onClick={() => setPage(next)}
           >
             {copy.more}
           </Button>

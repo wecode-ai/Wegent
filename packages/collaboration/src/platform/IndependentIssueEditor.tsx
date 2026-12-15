@@ -226,15 +226,26 @@ export function IndependentIssueEditor({
   const projectSelection = selectedProjectId && !project ? null : selectedProjectId
   const audience = useMemo(
     () => (
-      <div className={delegation ? 'grid min-w-0 max-w-[20em] gap-1' : 'mt-2 grid min-w-0 gap-1'}>
+      <div
+        className={
+          delegation ? 'grid min-w-0 max-w-[min(20em,100%)] gap-1' : 'mt-2 grid min-w-0 gap-1'
+        }
+      >
         {canSelectProject && (
           <div className="grid grid-cols-1 gap-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <Folder className="h-4 w-4 shrink-0 text-text-muted" aria-hidden="true" />
+            <div className="relative flex min-w-0 items-center gap-2">
+              <Folder
+                className={`size-4 shrink-0 ${delegation ? 'pointer-events-none absolute left-2 text-text-secondary' : 'text-text-muted'}`}
+                aria-hidden="true"
+              />
               <IssueProjectSelect
                 projects={projects}
                 disabled={busy}
-                className="min-h-11 min-w-0 flex-1 rounded-md px-2 py-1 text-sm text-text-primary hover:bg-muted md:min-h-8"
+                className={
+                  delegation
+                    ? 'flex-1 py-1 pl-8'
+                    : 'min-h-11 min-w-0 flex-1 rounded-md px-2 py-1 text-sm text-text-primary hover:bg-muted md:min-h-8'
+                }
                 placeholder={delegation ? messages.unlinked : undefined}
                 triggerPlaceholder={
                   delegation ? messages.unlinked : t('issue_creation.project_label')
@@ -457,7 +468,7 @@ export function IndependentIssueEditor({
         value={draft.description}
         onChange={event => set('description', event.target.value)}
         rows={delegation ? 5 : 2}
-        className={`w-full resize-y rounded-lg border border-border bg-transparent px-3 py-2.5 text-sm leading-6 outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring ${delegation ? 'min-h-[11.25em] md:min-h-[11.25em] text-[14.5px] px-4 py-3' : creating ? 'min-h-28 flex-1' : ''}`}
+        className={`w-full resize-y rounded-lg border border-border bg-transparent px-3 py-2.5 text-sm leading-6 outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring ${delegation ? 'min-h-28 py-3 text-base leading-relaxed md:min-h-28' : creating ? 'min-h-28 flex-1' : ''}`}
       />
     </label>
   )

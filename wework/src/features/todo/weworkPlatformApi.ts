@@ -1,7 +1,7 @@
 import type { CollaborationExecutionEnvironment, SharedWorkspaceApi } from '@wegent/collaboration'
 import { isDefaultWorkItemProject, type CloudProject } from '@/api/deliveries'
 import { ApiError } from '@/api/http'
-import { getRuntimeProviderByShell } from '@/providers'
+import { getRuntimeProviderByShell, isKnownRuntimeProviderId } from '@/providers'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
 
 function executionEnvironmentIdentity(environment: CollaborationExecutionEnvironment): string {
@@ -45,17 +45,15 @@ export function adaptWeworkWorkspaceApi(api: SharedWorkspaceApi): SharedWorkspac
       async list(options) {
         const catalog = await resources.list(options)
         if (!options?.market || options.projectId) return catalog
-        // Personal cloud editors need a registered shell. Local agents use
-        // provider IDs and shared profiles never expose the owner's shell.
+        // Match the local editor's provider IDs and the cloud editor's shell names.
+        // Only shared profiles intentionally omit the owner's shell in this catalog.
         return {
           ...catalog,
-          agents: catalog.agents.filter(
-            agent =>
-              agent.location === 'local' ||
-              agent.shared ||
-              agent.runtime === undefined ||
-              getRuntimeProviderByShell(agent.runtime)
-          ),
+          agents: catalog.agents.filter(agent => {
+            if (agent.location === 'local') return isKnownRuntimeProviderId(agent.runtime)
+            if (agent.shared && agent.runtime == null) return true
+            return Boolean(getRuntimeProviderByShell(agent.runtime))
+          }),
         }
       },
     },

@@ -951,6 +951,8 @@ it('waits for project scope and ignores a late team roster after unlinking the d
         />
       )
     })
+    expect(find('independent-issue-search-people')).toBeNull()
+    await click('independent-issue-add-collaborator')
     await click('issue-participant-tab-agent')
     await click('issue-participant-tab-group')
     expect(list).not.toHaveBeenCalled()
@@ -963,6 +965,9 @@ it('waits for project scope and ignores a late team roster after unlinking the d
     expect(listIssueGroups).toHaveBeenCalledExactlyOnceWith('41', undefined)
     expect(find('issue-participant-invite-group:52')?.textContent).toContain(previous.leader.name)
     await click('issue-participant-invite-group:52')
+    await click('independent-issue-add-collaborator')
+    expect(find('independent-issue-remove-collaborator-group:52')).not.toBeNull()
+    await click('independent-issue-add-collaborator')
     await click('issue-participant-assignee-group:52')
     expect(find('independent-issue-delegation-runtime')).toBeNull()
     await click('independent-issue-project')

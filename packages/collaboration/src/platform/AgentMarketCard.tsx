@@ -1,19 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  ArrowLeft,
-  BookOpen,
-  Bot,
-  FilePenLine,
-  FolderPlus,
-  Layers,
-  Monitor,
-  PanelsTopLeft,
-  Search,
-  SquareTerminal,
-  Trash2,
-} from 'lucide-react'
+import { pluginNameInitial } from '@wegent/chat-core/plugin-reference'
+import { ChevronLeft, ChevronRight, FolderPlus, Layers, Monitor, Trash2 } from 'lucide-react'
 import { useRef } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
@@ -39,19 +28,10 @@ interface AgentProps {
   actions: MarketActions
 }
 
-const categoryIcons = new Map([
-  ['product', PanelsTopLeft],
-  ['dev', SquareTerminal],
-  ['content', FilePenLine],
-  ['research', Search],
-  ['office', BookOpen],
-])
-
 export function MarketAvatar({ item }: Pick<AgentProps, 'item'>) {
-  const Icon = categoryIcons.get(item.category) ?? Bot
   return (
-    <span className={styles.avatar} data-category={item.category} aria-hidden="true">
-      <Icon />
+    <span className={styles.avatar} data-owner={item.agent.owner_type} aria-hidden="true">
+      {pluginNameInitial(item.name)}
     </span>
   )
 }
@@ -202,30 +182,28 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
         <MarketAvatar item={item} />
         <span className={styles.summary}>
           <strong>{name}</strong>
-          <span className={styles.description}>{item.description || copy.noDescription}</span>
+          {item.description && <span className={styles.description}>{item.description}</span>}
           <span className={styles.attribution}>
             <span>
               {version}
               {attribution(props)}
               {extra && ` · ${extra}`}
             </span>
+            <ResourceFlags item={item} copy={copy} />
           </span>
-          <ResourceFlags {...props} />
         </span>
-        <span
+        <ChevronRight
           className={styles.cardAction}
           aria-hidden="true"
           data-testid={manage ? `collaboration-agents-manage-${agent.id}` : undefined}
-        >
-          {action}
-        </span>
+        />
       </Button>
     </article>
   )
 }
 
 export function AgentProfile(props: AgentProps & { onBack(): void }) {
-  const { item, scope, copy, messages, onBack } = props
+  const { item, copy, messages, onBack } = props
   const { agent, name, workspaces, permissions } = item
   const back = useRef<HTMLButtonElement>(null)
   useFocusRequest(back, agent.id, { restoreFocus: true, preventScroll: true })
@@ -239,7 +217,7 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
         : copy.readOnly
   return (
     <div className={styles.profile} data-testid="collaboration-agent-profile">
-      <header className={styles.header}>
+      <header className={styles.backBar}>
         <Button
           ref={back}
           type="button"
@@ -248,41 +226,62 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
           data-testid="collaboration-agent-profile-back"
           onClick={onBack}
         >
-          <ArrowLeft aria-hidden="true" />
-          {copy.tabs[scope]}
+          <ChevronLeft aria-hidden="true" />
+          {copy.backToAgents}
         </Button>
       </header>
       <section className={styles.profileBody}>
         <div className={styles.identity}>
           <MarketAvatar item={item} />
           <div className={styles.name}>
-            <h1>
-              {name}
-              {agent.version != null && <span>V{agent.version}</span>}
-            </h1>
+            <h1>{name}</h1>
             <p>
               {attribution(props)} ·{' '}
               {agent.location === 'local' ? messages.localSource : messages.cloudSource}
+              {agent.version != null && ` · V${agent.version}`}
             </p>
           </div>
           <ProfileActions {...props} />
         </div>
-        <p className={styles.about}>{item.description || copy.noDescription}</p>
-        <div className={styles.details}>
-          {item.categoryName}
-          <MarketStatus {...props} />
-        </div>
-        <ResourceFlags {...props} />
-        {agent.hasFixedDevice && !agent.hasFixedModel && <p>{copy.modelHint}</p>}
-        {workspaces.length > 0 && (
-          <section className={styles.teams}>
-            <h2>{messages.usedBySpaces}</h2>
-            {workspaces.map(group => (
-              <p key={group}>{group}</p>
-            ))}
-          </section>
-        )}
-        {access && <p className={styles.access}>{access}</p>}
+        {item.description && <p className={styles.about}>{item.description}</p>}
+        <h2>{copy.info}</h2>
+        <dl className={styles.details}>
+          <div>
+            <dt>{copy.category}</dt>
+            <dd>{item.categoryName}</dd>
+          </div>
+          <div>
+            <dt>{copy.status}</dt>
+            <dd>
+              <MarketStatus {...props} />
+            </dd>
+          </div>
+          {access && (
+            <div>
+              <dt>{copy.permissions}</dt>
+              <dd>{access}</dd>
+            </div>
+          )}
+          {(agent.hasFixedDevice || agent.hasFixedModel) && (
+            <div>
+              <dt>{copy.configuration}</dt>
+              <dd>
+                <ResourceFlags {...props} />
+                {agent.hasFixedDevice && !agent.hasFixedModel && <p>{copy.modelHint}</p>}
+              </dd>
+            </div>
+          )}
+          {workspaces.length > 0 && (
+            <div>
+              <dt>{messages.usedBySpaces}</dt>
+              <dd>
+                {workspaces.map((group, index) => (
+                  <div key={index}>{group}</div>
+                ))}
+              </dd>
+            </div>
+          )}
+        </dl>
         <ManagementActions {...props} />
       </section>
     </div>

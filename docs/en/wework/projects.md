@@ -51,8 +51,8 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 
 ### Delegate an issue or invite an Agent to a project
 
-1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared directly or through a workspace. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents with both settings fixed. Access and availability are checked at run time.
-2. In **Discover** or **Shared with me**, select **View details**. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
+1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared directly or through a Wegent group. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents with both settings fixed. Access and availability are checked at run time.
+2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
 3. For ongoing work, select **Invite to project** and confirm the project and sharing scope. If the project list fails to load, choose **Retry** or select a project that has already loaded. Local agents can join local projects. A personal grant lets you delegate work. Using a shared agent in a project also requires group authorization and a project binding.
 
 ### Create and manage an agent
@@ -61,9 +61,12 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 
 <!-- ui-source: ../packages/collaboration/src/agent-form/AgentManagementPage.tsx -->
 
-Under **Collaboration → Agents**, select **New agent** or open **I maintain → Manage** for an existing agent. Both open the same page. The available tabs depend on ownership and your permissions.
+Select **Collaboration → Agents → New agent** to create a cloud agent. Sign in to your cloud account if prompted. The last project you visited has no effect on where the agent is saved.
+
+Select a card under **I maintain** to edit an agent. Creation and editing share the same page, with controls based on your permissions. Existing local agents stay on this device.
 
 - In **Basic profile**, enter a name, category and public description. Owners can also configure work instructions, skills and tools, devices and models. After saving, select **Delegate work** if available.
+- Expand **Skills and tools** and select **Bind to Agent**. Under **MCP services**, select **Add service** and enter a name and HTTP or HTTPS URL. To add several services, choose **JSON configuration**. Select **Apply** and save the agent. Edit or remove existing services individually.
 - In **Team**, this agent leads the team. It can work independently or ask members to help, then deliver the final result. Save the agent first and choose its workspace. If prompted to **Add to this workspace**, review who can use the agent before adding it.
 - If you can manage **Team roles**, select **Add role**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Assign in project**. Select **Save role** to apply the change. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
@@ -72,7 +75,7 @@ Under **Collaboration → Agents**, select **New agent** or open **I maintain �
 
 <a id="agent-access"></a>
 
-As the administrator (owner) of a personal cloud agent, open **Access and sharing** or select **Maintainers** in **Basic profile**. For either type of access, choose **People** or **Workspaces** to share directly with a person or a collaboration group.
+As the administrator (owner) of a personal cloud agent, open **Access and sharing** or select **Maintainers** in **Basic profile**. For either type of access, choose **People** to search by name or email, or **Groups** to search for a Wegent group. You can choose groups you own or where you have Developer access or higher. When a member leaves, they lose access through that group.
 
 | Access | Where to grant it | What recipients can do |
 | --- | --- | --- |
@@ -83,7 +86,7 @@ Additional instructions apply to this agent alone. The owner controls the base p
 
 Creating an agent also saves the selected permissions. If the agent was created but sharing failed, choose **Retry**. When editing an existing agent, select **Save permissions** separately. Saving the profile leaves pending access changes unsaved.
 
-Switching back to **Only me** or **Maintainers only** clears the specific members list when you save. Removing one grant leaves other personal or workspace grants in effect.
+Switching back to **Only me** or **Maintainers only** clears the specific members list when you save. Removing one grant leaves other personal or group grants in effect.
 
 ### Create a project and choose collaborators
 
@@ -780,9 +783,9 @@ On **My work**, selecting an issue opens a tab on the right. Saving a new or sha
 
 Connect a cloud account and choose **Collaboration → New issue**.
 
-1. Describe the outcome you want. Keep **No project** for an independent issue or choose a project.
+1. Enter the issue title at the top. Describe the background and expected outcome below. Keep **No project** for an independent issue or choose a project.
 2. Select the assignee at the top and search **People** or **Agents**. When team support is available, select **Solo** or **With a team** under **Agents**. For team work, check the lead and roles. Choose **Add collaborators** to invite others.
-3. Open **More settings** to set status, priority and due date. For an independent issue assigned to an agent, choose the device and model in the form. Project issues follow the project’s run settings. Adding a device immediately updates project access, which persists even if you cancel the issue. See [Collaboration device settings](./devices.md#collaboration-device-defaults).
+3. Open **More settings** to set status, priority and due date. For an independent issue assigned to an agent, the form shows device and model settings by default. Project issues follow the project’s run settings. Adding a device immediately updates project access, which persists even if you cancel the issue. See [Collaboration device settings](./devices.md#collaboration-device-defaults).
 4. Add, preview or remove attachments as needed. Check the audience in the footer and select **Create Issue** or **Delegate**. You can start a task from the saved issue. **Save draft** keeps the issue and attachments in this session only. Choose run settings again when you resume the draft.
 
 Independent issues are private to the creator until invitations are added. Inviting a team grants access to its members at the time of invitation. Later membership changes do not expand access. If you close the form with unsaved changes, choose **Keep editing** to retain your input.

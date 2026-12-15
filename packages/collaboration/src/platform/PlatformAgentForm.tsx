@@ -10,6 +10,7 @@ import {
 import type { CollaborationLocale } from '../i18n'
 import { Button } from '../markdown/Button'
 import type { AgentGrantChange, SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
+import type { ProjectAgentOwnerOption } from '../project-agent-config'
 import type { CollaborationOwnedAgent, CollaborationWorkspace } from '../types'
 import { AgentAccessPanel } from './AgentAccessPanel'
 import { AgentTeamPanel } from './AgentTeamPanel'
@@ -18,32 +19,24 @@ import { MaintainedAgentForm } from './MaintainedAgentForm'
 import { agentAccessMessages } from './agentAccessMessages'
 import { marketPermissions } from './agentMarketModel'
 import type { PlatformMessages } from './platformMessages'
-import type { ResourceSource } from './resourceCatalogModel'
 import type { CollaborationPlatformHostAdapter } from './types'
 
 export type RootAgentForm = {
-  mode: 'create' | 'edit'
-  source: ResourceSource
   namespace: string
   ownerLabel: string
-  ownerOptions?: Array<{ namespace: string; label: string }>
-  agent?: CollaborationOwnedAgent
-}
+} & (
+  | { mode: 'create'; ownerOptions: ProjectAgentOwnerOption[]; agent?: never }
+  | { mode: 'edit'; agent: CollaborationOwnedAgent }
+)
 
 export function createRootAgent(
-  source: ResourceSource,
   labels: PlatformMessages,
-  ownerOptions?: RootAgentForm['ownerOptions']
+  ownerOptions: ProjectAgentOwnerOption[]
 ): RootAgentForm {
   return {
     mode: 'create',
-    source,
     namespace: 'default',
-    ownerLabel:
-      source === 'local'
-        ? labels.localWorkspaceResource
-        : (ownerOptions?.find(owner => owner.namespace === 'default')?.label ??
-          labels.personalOwner),
+    ownerLabel: labels.cloudPersonal,
     ownerOptions,
   }
 }
@@ -54,7 +47,6 @@ export function editRootAgent(
 ): RootAgentForm {
   return {
     mode: 'edit',
-    source: agent.location ?? 'cloud',
     namespace: agent.owner_type === 'user' ? 'default' : agent.owner_id,
     ownerLabel:
       agent.owner_type === 'user'
@@ -85,7 +77,7 @@ const messages = {
     invite: '邀请到项目',
     version: '当前版本',
     saveFirst: '保存智能体后即可邀请到项目。',
-    noGroups: '暂未关联协作分组',
+    noGroups: '暂未关联分组',
     partial: '智能体已创建，共享权限未保存。',
     discard: '放弃更改',
     leave: '权限变更尚未保存，确定放弃吗？',
@@ -110,8 +102,8 @@ function LocalAgentAccess({ host, locale }: Props) {
       <h3 className="font-medium">{zh ? '仅自己可用' : 'Only you'}</h3>
       <p className="text-sm text-text-secondary">
         {zh
-          ? '本地智能体保存在这台设备上。如需分享给个人或分组，请在云端创建智能体。'
-          : 'Local agents stay on this device. Create a cloud agent to share it with people or workspaces.'}
+          ? '本地智能体保存在这台设备上。如需分享给个人或组，请在云端创建智能体。'
+          : 'Local agents stay on this device. Create a cloud agent to share it with people or groups.'}
       </p>
       {cloud && !cloud.authenticated && (
         <Button
@@ -184,7 +176,7 @@ export function PlatformAgentForm(props: Props) {
   const user = host.currentUser
   const access = api.resources?.agentAccess
   const teamId = agent?.team_id
-  const local = form.source === 'local'
+  const local = agent?.location === 'local'
   const permissions = agent && marketPermissions(agent, user?.id)
   const creating = form.mode === 'create'
   const shared = permissions?.shared
@@ -195,7 +187,7 @@ export function PlatformAgentForm(props: Props) {
     else onClose()
   }
 
-  async function created(id: string, name: string, teamId?: number) {
+  async function created({ name, teamId }: { name: string; teamId: number }) {
     if (!isCurrent()) return
     const changes = staged.current?.() ?? []
     let nextTab = tab
@@ -217,13 +209,13 @@ export function PlatformAgentForm(props: Props) {
     setAdding(nextTab === 'team')
     select(nextTab)
     onEdit({
-      id,
+      id: String(teamId),
       name,
       team_id: teamId,
       owner_type: 'user',
       owner_id: String(user?.id ?? ''),
       owner_name: form.ownerLabel,
-      location: form.source,
+      location: 'cloud',
       execution_environment_ids: [],
       status: 'unchecked',
     })
@@ -300,7 +292,6 @@ export function PlatformAgentForm(props: Props) {
                 ownerLabel={user.name}
                 access={access}
                 members={api.members}
-                workspaces={workspaces}
                 locale={locale}
                 savingAgent={busy}
                 onSavingChange={setSavingAccess}
@@ -331,16 +322,11 @@ export function PlatformAgentForm(props: Props) {
         />
       ) : null
     if (local) {
-      return creating
-        ? configuration?.renderLocalAgentCreator?.({
-            onClose: close,
-            onCreated: id => (id ? created(id, '') : onSaved()),
-          })
-        : configuration?.renderProjectAgentEditor?.({
-            resourceId: agent!.id,
-            onClose: close,
-            onSaved: saved,
-          })
+      return configuration?.renderProjectAgentEditor?.({
+        resourceId: agent.id,
+        onClose: close,
+        onSaved: saved,
+      })
     }
     const base = {
       namespace: form.namespace,
@@ -351,7 +337,7 @@ export function PlatformAgentForm(props: Props) {
       return configuration?.renderAgentCreator?.({
         ...base,
         ownerOptions: form.ownerOptions,
-        onCreated: ({ name, teamId }) => created(String(teamId), name, teamId),
+        onCreated: created,
       })
     return teamId
       ? configuration?.renderAgentEditor?.({

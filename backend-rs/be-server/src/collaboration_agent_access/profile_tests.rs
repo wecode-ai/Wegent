@@ -94,9 +94,9 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
 async fn verify_maintainer(state: &AppState) -> anyhow::Result<()> {
     state.mysql.execute(
         "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,`role`,status,requested_at,created_at,updated_at)
-         VALUES ('Workspace',2001,'user','8','Viewer','approved',NOW(),NOW(),NOW())", (),
+         VALUES ('Namespace',2001,'user','8','RestrictedAnalyst','approved',NOW(),NOW(),NOW())", (),
     ).await?;
-    let grant = |role| patch(state, "qa-owner", 3001, "workspace", "2001", role);
+    let grant = |role| patch(state, "qa-owner", 3001, "namespace", "2001", role);
     assert_eq!(grant(Some("Maintainer")).await, StatusCode::NO_CONTENT);
     let owner = read(state, "qa-owner").await.unwrap();
     let mut edit = read(state, "qa-observer").await.unwrap();
@@ -112,6 +112,19 @@ async fn verify_maintainer(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(save(state, "qa-owner", owner).await, StatusCode::CONFLICT);
     let pending = read(state, "qa-observer").await.unwrap();
     assert_eq!(pending.instructions, "New instructions");
+    state.mysql.execute(
+        "UPDATE resource_members SET status='rejected'
+         WHERE resource_type='Namespace' AND resource_id=2001 AND entity_type='user' AND entity_id='8'", (),
+    ).await?;
+    assert_eq!(
+        save(state, "qa-observer", pending).await,
+        StatusCode::NOT_FOUND
+    );
+    state.mysql.execute(
+        "UPDATE resource_members SET status='approved'
+         WHERE resource_type='Namespace' AND resource_id=2001 AND entity_type='user' AND entity_id='8'", (),
+    ).await?;
+    let pending = read(state, "qa-observer").await.unwrap();
     assert_eq!(grant(None).await, StatusCode::NO_CONTENT);
     assert_eq!(
         save(state, "qa-observer", pending).await,

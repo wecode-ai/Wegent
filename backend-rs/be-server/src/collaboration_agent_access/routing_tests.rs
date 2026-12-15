@@ -85,7 +85,7 @@ pub(in crate::collaboration_agent_access) async fn verify(state: &AppState) -> a
 }
 
 async fn verify_recipient(state: &AppState) -> anyhow::Result<()> {
-    // A Team grant for workspace 2002 already exists. It grants no personal use.
+    // A Team workspace share and a historical workspace agent grant confer no personal use.
     let recipient = || read(state, "qa-observer");
     assert_eq!(recipient().await, Err(StatusCode::NOT_FOUND));
     let selection = json!({
@@ -100,15 +100,17 @@ async fn verify_recipient(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(recipient().await, Err(StatusCode::NOT_FOUND));
     state.mysql.execute(
         "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,`role`,status,requested_at,created_at,updated_at)
-         VALUES ('Workspace',2001,'user','8','Viewer','approved',NOW(),NOW(),NOW())", ()
+         VALUES ('Namespace',2001,'user','8','Viewer','approved',NOW(),NOW(),NOW())", ()
     ).await?;
-    let grant = |role| patch(state, "qa-owner", 3001, "workspace", "2001", role);
+    // The group shares an ID with the old workspace grant.
+    assert_eq!(recipient().await, Err(StatusCode::NOT_FOUND));
+    let grant = |role| patch(state, "qa-owner", 3001, "namespace", "2001", role);
     assert_eq!(grant(Some("Developer")).await, StatusCode::NO_CONTENT);
     assert_eq!(recipient().await.unwrap(), selection);
     state
         .mysql
         .execute(
-            "DELETE FROM resource_members WHERE resource_type='Workspace' AND resource_id=2001
+            "DELETE FROM resource_members WHERE resource_type='Namespace' AND resource_id=2001
          AND entity_type='user' AND entity_id='8'",
             (),
         )

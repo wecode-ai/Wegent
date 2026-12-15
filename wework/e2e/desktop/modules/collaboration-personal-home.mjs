@@ -49,7 +49,12 @@ export async function verifyCollaborationPersonalHome(
     inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
   )
   await control.command('waitFor', scoped('[data-testid="personal-home"]'))
-  await control.command('click', scoped('[data-testid="personal-home-scope-participating"]'))
+  // Assistance keeps the in-progress Issue assigned to the viewer, outside Following.
+  await control.command('click', scoped('[data-testid="personal-home-scope-assigned"]'))
+  await control.command(
+    'waitFor',
+    scoped('[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')
+  )
   await control.command('waitFor', scoped(`[data-testid="personal-home-project-${project.id}"]`))
   await control.command('waitFor', scoped(`[data-testid="personal-home-issue-${issue.id}"]`), {
     text: issue.title,

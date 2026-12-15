@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.models.delivery import CloudProject, LoopItem, ProjectChatAgent
 from app.models.kind import Kind
 from app.models.loop_item_execution import LoopItemExecution
+from app.models.namespace import Namespace
 from app.models.resource_member import ResourceMember
 from app.schemas.cloud_project import CloudProjectMemberResponse
 from app.services.api_key_service import create_api_key_for_remote_device
@@ -21,9 +22,10 @@ from app.services.collaboration_revocation import (
 from app.services.loop_item_executions.service import loop_item_execution_service
 from tests.api.test_collaboration_permission_contract import invite
 from tests.api.test_collaboration_permission_contract import scope as scope
-from tests.api.test_workspace_shared_agents import _native_team
+from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent, authorize_resource
+from tests.utils.namespace_members import add_group_member
 
 pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
@@ -214,18 +216,26 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
     invite(test_client, scope, "Developer")
     team = _native_team(test_db, test_user)
     pid, wid = scope["project"]["id"], scope["space"]["id"]
-    # The same Team and workspace IDs can carry two independent grants.
-    test_db.add(
-        ResourceMember.create(
-            resource_type="CollaborationAgent",
-            resource_id=team.id,
-            entity_type="workspace",
-            entity_id=str(wid),
-            invited_by_user_id=test_user.id,
-            role="Maintainer",
-            status="approved",
-        )
+    # A workspace grant cannot become a personal grant to a Group with the same ID.
+    group = Namespace(id=int(wid), name="contract-group", owner_user_id=test_user.id)
+    test_db.add(group)
+    add_group_member(test_db, group, scope["user"])
+    test_db.add_all(
+        [
+            _agent_grant(team, "workspace", wid, "Maintainer"),
+            _agent_grant(team, "namespace", f"0{group.id}", "Maintainer"),
+            _agent_grant(team, "user", scope["user"].id, "Viewer"),
+        ]
     )
+    test_db.commit()
+    market = test_client.get(
+        "/api/v1/resources?catalog=agents", headers=scope["member"]
+    )
+    assert market.status_code == 200, market.text
+    assert all(row["team_id"] != team.id for row in market.json()["agents"])
+
+    # Personal delegation and the Team's project binding remain independent.
+    test_db.add(_agent_grant(team, "namespace", group.id, "Maintainer"))
     test_db.commit()
     body = {"name": "Scoped agent", "runtime": "wegent", "wegent_team_id": team.id}
     denied = test_client.post(

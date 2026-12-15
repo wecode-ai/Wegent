@@ -222,7 +222,7 @@ function IndependentIssueDialogContent({
   const createSize = inlineCreation
     ? 'h-full max-w-none rounded-none border-0 shadow-none'
     : delegating
-      ? 'max-w-[min(calc(49em_+_3rem),92vw)] rounded-[20px] max-h-[calc(100dvh-2rem)]'
+      ? 'max-w-[min(680px,92vw)] rounded-[20px] max-h-[calc(100dvh-2rem)]'
       : 'max-h-[calc(100dvh-2rem)] max-w-[800px] rounded-[20px]'
   const [taskRevision, setTaskRevision] = useState(0)
   const [expandedActivity, setExpandedActivity] = useState(false)

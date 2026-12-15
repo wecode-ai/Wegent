@@ -411,13 +411,15 @@ sequenceDiagram
 
 ### 独立 Issue 的智能体授权
 
-个人委托复用 `resource_members`，以 `resource_type='CollaborationAgent'` 和 Team ID 记录当前所有者对个人或协作分组（`workspace`）的授权。只接受有效的、归用户所有且不在 `projects/` 下的 Team。授权必须已批准且由当前所有者签发。分组授权还要求分组有效，使用者当前是分组所有者或有效成员。个人授权和分组授权分别生效，有任一有效的 `Maintainer` 授权即可维护。移除一个来源后按剩余来源判断。现有 `Team` 空间共享、项目绑定及成员关系各自保留，无需迁移数据库。
+个人委托复用 `resource_members`，以 `resource_type='CollaborationAgent'` 和 Team ID 记录当前所有者对个人（`user`）或 Wegent 组（`namespace`）的授权。只接受有效的、归用户所有且不在 `projects/` 下的 Team。授权必须已批准且由当前所有者签发。组授权要求 `namespace.id` 与授权对象的十进制字符串严格匹配，组有效且层级为 `group`。使用者必须为当前组所有者或持有已批准的有效 `Namespace` 成员记录。协作空间的 ID 即使与组相同，也不能代替组授权。个人授权和组授权分别生效，有任一有效的 `Maintainer` 授权即可维护。移除一个来源后按剩余来源判断。现有 `Team` 空间共享、项目绑定及成员关系各自保留，无需迁移数据库。
+
+Rust 的 `GET /api/v1/collaboration-agents/access-groups` 支持创建前查找当前用户可选的组。按 `q` 匹配组名或显示名称，每页最多五项。有 `next_cursor` 时用 `cursor` 继续查询，即使当前扫描窗口没有匹配项。提交时重新校验授权对象。
 
 Rust 在 `/api/v1/collaboration-agents/{team_id}` 下校验以下操作。
 
 | 操作 | 权限和数据范围 |
 | --- | --- |
-| `GET/PATCH access` | 仅所有者可以查看或更改授权名单。新增或修改的对象限其他有效用户，以及所有者有 Developer 或更高权限的有效分组。批量变更锁定 Team 并在同一事务提交。显式传入 `role: null` 可撤销已失效对象的授权，省略角色或重复指定对象会拒绝整批变更。 |
+| `GET/PATCH access` | 仅所有者可以查看或更改授权名单。新增或修改的对象限其他有效用户，以及所有者拥有或持有 Developer 及以上成员权限的有效 Wegent 组。批量变更锁定 Team 并在同一事务提交。显式传入 `role: null` 可撤销已失效对象的授权，省略角色或重复指定对象会拒绝整批变更。 |
 | `GET/PATCH profile` | 所有者和显式授权的维护者只可通过此接口读写显示名称、描述、分类和主机器人在该 Team 中的补充指令。写入复查授权及版本，版本冲突返回 409。维护权不包含授权管理、成员替换、Bot 或 Ghost 源配置编辑。 |
 | `GET routing` | 所有者可读取主机器人的设备和模型策略。获得 `Developer` 使用权或 `Maintainer` 维护权的其他用户只收到两项 `user_select`，自行选择设备和模型。 |
 
@@ -425,7 +427,7 @@ Rust 在 `/api/v1/collaboration-agents/{team_id}` 下校验以下操作。
 
 智能体目录的 `can_delegate` 和 `can_maintain` 描述个人授权，`workspace_ids` 只反映原有 Team 空间共享。独立 Issue 创建、变更资源邀请或改派给已邀请的智能体时，服务端复查操作者的使用权。处理时还要在同一事务内核对当前 Issue 访问权和该资源的邀请。历史快照可以保留，不能据此再次委托。经独立 Issue 接口直接创建项目事项或将事项移入项目时，智能体参与者和负责人仍须属于操作者本人。
 
-个人 Runtime 在创建和续聊时复查授权及执行依赖。受权用户使用自己的身份、设备和有权使用的模型。执行请求保留成员职责、指令和独占资源限制，不继承所有者的凭据、MCP 配置、插件或技能。项目派发继续检查项目和 Issue 权限、智能体资源授权、启用绑定及设备授权。即使同一分组仍有个人维护权，撤销 Team 空间共享也会使相应项目绑定失效。
+个人 Runtime 在创建和续聊时复查授权及执行依赖。受权用户使用自己的身份、设备和有权使用的模型。执行请求保留成员职责、指令和独占资源限制，不继承所有者的凭据、MCP 配置、插件或技能。项目派发继续检查项目和 Issue 权限、智能体资源授权、启用绑定及设备授权。即使用户仍通过 Wegent 组获得维护权，撤销 Team 空间共享也会使相应项目绑定失效。
 
 CP01–CP20 保持不变。Rust 的 `collaboration_agent_access` 和 `personal_issues/mysql_tests/shared_agents.rs` 覆盖授权、资料、路由及事项边界。`test_workspace_agent_discovery.py`、`test_workspace_shared_agents.py` 和 `test_collaboration_permission_resources.py` 覆盖目录、凭据隔离及两种授权并存时的撤权。
 

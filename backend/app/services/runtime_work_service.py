@@ -4547,10 +4547,10 @@ def _shared_runtime_agent(
         yield None
         return
     from app.services.share import team_share_service
-    from app.services.workspaces.agent_access import collaboration_agent_role
+    from app.services.workspaces.agent_access import has_collaboration_agent_grant
 
     with team_share_service.execution_team_lookup(db, request.wegent_team_id) as team:
-        if team is not None and collaboration_agent_role(db, team, user_id) is not None:
+        if team is not None and has_collaboration_agent_grant(db, team, user_id):
             yield team
         else:
             yield None

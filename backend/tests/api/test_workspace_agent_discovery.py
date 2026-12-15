@@ -9,7 +9,6 @@ from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
 from app.models.kind import Kind
-from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.project_chat.service import compiled_bot_config
 from app.services.share import team_share_service
@@ -17,7 +16,8 @@ from tests.api.test_workspace_collaboration_api import (
     _auth,
     _workspace_project_with_maintainer,
 )
-from tests.api.test_workspace_shared_agents import _native_team
+from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
+from tests.utils.namespace_members import add_group_member, group_namespace
 
 pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
@@ -197,25 +197,21 @@ def test_market_only_projects_approved_grants_and_routing_modes(
     )
     assert not visible()
 
-    def share(kind: str, target: str, role: str) -> ResourceMember:
-        return ResourceMember.create(
-            resource_type="CollaborationAgent",
-            resource_id=team.id,
-            entity_type=kind,
-            entity_id=target,
-            role=role,
-            status="approved",
-            invited_by_user_id=test_user.id,
-        )
-
-    direct = share("user", str(maintainer.id), "Developer")
-    inherited = share("workspace", str(workspace["id"]), "Maintainer")
+    group = group_namespace(test_db, "discovery", owner_user_id=maintainer.id)
+    add_group_member(test_db, group, test_user, "Developer")
+    direct = _agent_grant(team, "user", maintainer.id)
+    inherited = _agent_grant(team, "namespace", group.id, "Maintainer")
     test_db.add_all([direct, inherited])
     test_db.commit()
     [row] = visible()
     assert row["can_delegate"] and row["can_maintain"]
     assert not row["has_fixed_device"]
     assert not row["workspace_ids"]
+    group.level = "organization"
+    test_db.commit()
+    [row] = visible()
+    assert row["can_delegate"] and not row["can_maintain"]
+    group.level = "group"
     test_user.is_active = False
     test_db.commit()
     assert not visible()

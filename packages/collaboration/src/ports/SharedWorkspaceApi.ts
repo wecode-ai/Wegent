@@ -839,7 +839,7 @@ export interface SharedCollaborationWorkspacesApi {
 }
 
 export interface AgentGrant {
-  entity_type: 'user' | 'workspace'
+  entity_type: 'user' | 'namespace'
   entity_id: string
   display_name: string
   role: 'Developer' | 'Maintainer'
@@ -862,11 +862,21 @@ export interface AgentGrantPage {
   next_cursor?: Partial<Record<AgentGrant['role'], string>>
 }
 
+export interface AgentAccessGroupPage {
+  items: Array<Pick<AgentGrant, 'entity_id' | 'display_name'> & { entity_type: 'namespace' }>
+  next_cursor?: string | null
+}
+
 export type AgentGrantQuery =
   | { role: AgentGrant['role']; cursor: string }
   | { targets: Pick<AgentGrant, 'entity_type' | 'entity_id'>[] }
 
 export interface CollaborationAgentAccess {
+  listGroups(query?: {
+    q?: string
+    cursor?: string
+    signal?: AbortSignal
+  }): Promise<AgentAccessGroupPage>
   list(teamId: number, query?: AgentGrantQuery): Promise<AgentGrantPage>
   change(
     teamId: number,

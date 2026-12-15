@@ -91,11 +91,11 @@ def readable_workspace_ids(user_id: int) -> Select:
     return select(readable.c.id)
 
 
-def workspace_grant_key(
-    db: Session, workspace_id: ColumnElement[int]
+def resource_grant_key(
+    db: Session, resource_id: ColumnElement[int]
 ) -> ColumnElement[str]:
     """Match the textual grant key without applying a function to its index."""
-    key = cast(workspace_id, String)
+    key = cast(resource_id, String)
     if db.get_bind().dialect.name in {"mysql", "mariadb"}:
         # CAST AS CHAR inherits the connection collation, which can differ from
         # resource_members on databases upgraded to MySQL 8.
@@ -105,7 +105,7 @@ def workspace_grant_key(
 
 def readable_workspace_grant_ids(db: Session, user_id: int) -> Select:
     workspaces = readable_workspace_ids(user_id).subquery()
-    return select(workspace_grant_key(db, workspaces.c.id))
+    return select(resource_grant_key(db, workspaces.c.id))
 
 
 def workspace_project_ids(workspace_id: int) -> Select:

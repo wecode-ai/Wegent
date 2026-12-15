@@ -410,10 +410,11 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`
   )
+  const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
   if (deviceId) {
-    const pickerToggle = `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
     const candidate = `${contentSelector} [data-testid="collaboration-project-execution-environment-candidate-${deviceId}"]`
-    await control.command('click', pickerToggle)
+    await control.command('clickWhenEnabled', pickerToggle, { timeoutMs })
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
     await control.command('waitFor', candidate, { visible: true, timeoutMs })
     await control.command('click', pickerToggle)
     await control.command('clickThenMacrotask', pickerToggle, {
@@ -434,12 +435,11 @@ export async function configureFirstProjectExecutionEnvironment(
       0,
       'Reopening the device picker replaced candidates with a loading placeholder'
     )
-    await control.command('clickWhenEnabled', candidate, { timeoutMs })
-    await control.command(
-      'waitFor',
-      `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`,
-      { visible: true, timeoutMs }
-    )
+    await control.command('scrollIntoView', candidate, { visible: true, timeoutMs })
+    await control.command('clickWhenEnabled', candidate, { visible: true, timeoutMs })
+    const assigned = `${contentSelector} [data-testid="collaboration-project-execution-environment-${deviceId}"]`
+    await control.command('scrollIntoView', assigned, { visible: true, timeoutMs })
+    await control.command('waitFor', assigned, { visible: true, timeoutMs })
     assert.equal(
       Number(
         await control.command(
@@ -460,12 +460,23 @@ export async function configureFirstProjectExecutionEnvironment(
     'click',
     `${contentSelector} [data-testid="collaboration-project-settings-project"]`
   )
-  // Reopening must expose cached runners and an enabled picker before refresh completes.
+  // Local projects get their devices from the desktop, without a project grant picker.
+  // Both paths must expose an enabled device action before the refresh completes.
+  const deviceAction = deviceId
+    ? pickerToggle
+    : `${contentSelector} button[data-testid^="collaboration-project-execution-environment-actions-toggle-"]`
   await control.command(
     'clickThenMacrotask',
     `${contentSelector} [data-testid="collaboration-project-settings-environments"]`,
-    { target: `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]` }
+    { target: deviceAction }
   )
+  if (!deviceId) {
+    assert.equal(
+      Number(await control.command('getElementCount', pickerToggle)),
+      0,
+      'Local projects must not offer cloud device authorization'
+    )
+  }
   assert.equal(
     Number(
       await control.command(
@@ -484,10 +495,7 @@ export async function configureFirstProjectExecutionEnvironment(
     /在线/,
     'Reopening execution environments lost the configured device'
   )
-  await control.command(
-    'click',
-    `${contentSelector} [data-testid="collaboration-project-execution-environment-add"]`
-  )
+  await control.command('click', deviceAction)
 }
 
 async function waitForNativeCollaborationPlatform(

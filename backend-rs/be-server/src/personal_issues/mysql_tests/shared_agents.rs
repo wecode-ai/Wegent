@@ -25,28 +25,48 @@ async fn seed(state: &AppState) {
         "INSERT INTO kinds(id,user_id,name,kind,namespace,is_active,json) VALUES
          (2201,7,'Shared space','CollaborationWorkspace','default',true,JSON_OBJECT()),
          (3101,9,'Direct','Team','default',true,JSON_OBJECT('spec',JSON_OBJECT('instructions','secret'))),
-         (3102,9,'By space','Team','default',true,JSON_OBJECT()),
+         (3102,9,'By group','Team','default',true,JSON_OBJECT()),
          (3103,9,'Private','Team','default',true,JSON_OBJECT()),
          (3104,0,'Public','Team','default',true,JSON_OBJECT()),
          (3105,9,'Project only','Team','projects/1001',true,JSON_OBJECT()),
          (3106,9,'Inactive','Team','default',false,JSON_OBJECT()),
-         (3107,7,'Own','Team','default',true,JSON_OBJECT())", (),
+         (3107,7,'Own','Team','default',true,JSON_OBJECT()),
+         (3108,9,'Old workspace grant','Team','default',true,JSON_OBJECT())", (),
     ).await.unwrap();
+    state
+        .mysql
+        .execute(
+            "INSERT INTO namespace(id,owner_user_id,level,is_active) VALUES
+         (2201,7,'group',TRUE),(2202,7,'organization',TRUE),(2203,9,'group',TRUE)",
+            (),
+        )
+        .await
+        .unwrap();
     state.mysql.execute(
         "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role,invited_by_user_id) VALUES
          ('CollaborationAgent',3101,'user','7','approved','Developer',9),
+         ('CollaborationAgent',3102,'namespace','2201','approved','Maintainer',9),
          ('CollaborationAgent',3102,'workspace','2201','approved','Maintainer',9),
          ('Workspace',2201,'user','8','approved','Viewer',7),
+         ('Namespace',2201,'user','8','approved','RestrictedAnalyst',7),
+         ('Namespace',2201,'user','9','approved','Developer',7),
+         ('Namespace',2203,'user','07','approved','Developer',9),
+         ('Namespace',2203,'namespace','7','approved','Developer',9),
          ('Team',3103,'workspace','2201','approved','Developer',9),
          ('Team',3103,'user','7','approved','Developer',9),
          ('Team',3103,'project','1001','approved','Developer',9),
          ('CollaborationAgent',3103,'user','07','approved','Developer',9),
          ('CollaborationAgent',3103,'workspace','02201','approved','Developer',9),
+         ('CollaborationAgent',3103,'namespace','02201','approved','Developer',9),
+         ('CollaborationAgent',3103,'namespace','2201','approved','Viewer',9),
+         ('CollaborationAgent',3103,'namespace','2202','approved','Developer',9),
+         ('CollaborationAgent',3103,'namespace','2203','approved','Developer',9),
          ('CollaborationAgent',3103,'user','7','approved','Developer',8),
          ('CollaborationAgent',3103,'workspace','2201','approved','Viewer',9),
          ('CollaborationAgent',3104,'user','7','approved','Developer',0),
          ('CollaborationAgent',3105,'user','7','approved','Developer',9),
-         ('CollaborationAgent',3106,'user','7','approved','Developer',9)", (),
+         ('CollaborationAgent',3106,'user','7','approved','Developer',9),
+         ('CollaborationAgent',3108,'workspace','2201','approved','Maintainer',9)", (),
     ).await.unwrap();
 }
 
@@ -54,11 +74,11 @@ pub(super) async fn verify(state: &AppState) {
     seed(state).await;
     let maintain = crate::collaboration_agent_access::authorization::agent_access(7, true);
     let editable: Vec<(i64,)> = state.mysql.fetch_all(
-        format!("SELECT k.id FROM kinds k WHERE k.id BETWEEN 3101 AND 3107 AND {maintain} ORDER BY k.id FOR SHARE"),
+        format!("SELECT k.id FROM kinds k WHERE k.id BETWEEN 3101 AND 3108 AND {maintain} ORDER BY k.id FOR SHARE"),
         (),
     ).await.unwrap();
     assert_eq!(editable, [(3102,), (3107,)], "Maintainer and owner only");
-    for id in [3103, 3104, 3105, 3106] {
+    for id in [3103, 3104, 3105, 3106, 3108] {
         assert_eq!(
             create_issue(state, user(7), invitation(&[3101, id]))
                 .await
@@ -108,7 +128,7 @@ pub(super) async fn verify(state: &AppState) {
         .unwrap();
     project_boundary(state, &row).await;
     owner_deactivation(state, &row).await;
-    workspace_revocation(state, &row).await;
+    group_revocation(state, &row).await;
     direct_revocation(state, &row).await;
 }
 
@@ -153,13 +173,15 @@ async fn project_boundary(state: &AppState, row: &Issue) {
         project_status: None,
         request_id: Some("01".repeat(16)),
     };
-    assert_eq!(
-        create_loop_issue(state, user(7), request(3101))
-            .await
-            .unwrap_err()
-            .status(),
-        StatusCode::UNPROCESSABLE_ENTITY
-    );
+    for id in [3101, 3102] {
+        assert_eq!(
+            create_loop_issue(state, user(7), request(id))
+                .await
+                .unwrap_err()
+                .status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
     create_loop_issue(state, user(7), request(3107))
         .await
         .unwrap();
@@ -181,16 +203,29 @@ async fn project_boundary(state: &AppState, row: &Issue) {
     );
 }
 
-async fn workspace_revocation(state: &AppState, row: &Issue) {
+async fn group_revocation(state: &AppState, row: &Issue) {
     let use_agent = |id| processing_resource(state, user(id), &row.id, "agent", "3102");
-    assert_eq!(use_agent(8).await.unwrap()["name"], "By space");
-    state.mysql.execute(
-        "UPDATE resource_members SET status='rejected' WHERE resource_type='Workspace' AND resource_id=2201 AND entity_id='8'", (),
-    ).await.unwrap();
-    assert_eq!(
-        use_agent(8).await.unwrap_err().status(),
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(use_agent(8).await.unwrap()["name"], "By group");
+    // The same user's workspace membership remains approved throughout.
+    for (role, status) in [
+        ("Unknown", "approved"),
+        ("Viewer", "pending"),
+        ("Viewer", "rejected"),
+    ] {
+        state
+            .mysql
+            .execute(
+                "UPDATE resource_members SET role=?,status=? WHERE resource_type='Namespace'
+             AND resource_id=2201 AND entity_type='user' AND entity_id='8'",
+                (role, status),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            use_agent(8).await.unwrap_err().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
     assert_eq!(
         update_issue(state, user(8), &row.id, assignment(row, 3102))
             .await
@@ -201,7 +236,7 @@ async fn workspace_revocation(state: &AppState, row: &Issue) {
     assert_eq!(use_agent(7).await.unwrap()["team_id"], 3102);
     state
         .mysql
-        .execute("UPDATE kinds SET is_active=false WHERE id=2201", ())
+        .execute("UPDATE namespace SET is_active=false WHERE id=2201", ())
         .await
         .unwrap();
     assert_eq!(

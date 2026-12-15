@@ -2,7 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Bot, ChevronDown, Info, LockKeyhole, Plus, Settings2, UserRound, X } from 'lucide-react'
+import {
+  Bot,
+  ChevronDown,
+  Info,
+  LockKeyhole,
+  Settings2,
+  UserRound,
+  UserRoundPlus,
+  X,
+} from 'lucide-react'
 import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { DialogForm } from '../controls/DialogForm'
 import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
@@ -75,12 +84,12 @@ function delegateName(
 
 function DelegationPicker({
   context,
-  assign = false,
+  mode,
   label,
   children,
 }: {
   context: PeopleProps
-  assign?: boolean
+  mode: 'assign' | 'invite' | 'manage'
   label: string
   children: ReactNode
 }) {
@@ -98,6 +107,7 @@ function DelegationPicker({
     resolvingProject,
     messages,
   } = context
+  const assign = mode === 'assign'
   const testId = assign ? 'independent-issue-assignee' : 'independent-issue-add-collaborator'
   const choose = (person: IssueParticipant | null) => {
     model.delegateTo(person)
@@ -113,20 +123,21 @@ function DelegationPicker({
         aria-label={label}
         className={
           assign
-            ? 'max-w-[24em] min-w-0 gap-2 px-2 text-heading-sm md:min-h-10'
-            : 'px-2 font-normal text-text-secondary'
+            ? 'min-w-0 max-w-full gap-1.5 px-2 aria-expanded:bg-muted'
+            : 'gap-1.5 px-2 font-normal text-text-secondary hover:text-text-primary aria-expanded:bg-muted'
         }
       >
         {children}
       </PopoverTrigger>
       <PopoverContent
         align="start"
+        initialFocus="input"
         aria-label={label}
         data-testid={`${testId}-menu`}
         className="w-[min(21rem,calc(100vw-1rem))] max-h-[var(--available-height)] overflow-y-auto p-2"
       >
         <IssueParticipantPicker
-          mode={assign ? 'assign' : 'invite'}
+          mode={mode}
           initialTab={
             assign && collaborationApi
               ? assigneeKey.startsWith('group:')
@@ -359,98 +370,74 @@ export function IndependentIssueDelegation({
   }, [resource, assignee, invalid, checking, renderExecutionSettings, projectId, busy])
   return (
     <DialogForm
-      className={`flex min-h-0 min-w-0 flex-col overflow-hidden px-4 text-[14.5px] md:px-6 ${personal ? 'h-[min(532px,calc(100dvh-2rem-2px))]' : ''}`}
+      className="mx-auto flex min-h-0 w-full min-w-0 max-w-[49em] flex-col overflow-hidden text-base"
       data-testid="independent-issue-delegation"
       onSubmit={event => {
         event.preventDefault()
         if (ready) onSave()
       }}
     >
+      <header className="flex shrink-0 items-center gap-2 px-3 pt-3 md:px-4">
+        <h2 id="independent-issue-dialog-title" className="sr-only">
+          {t('independentIssues.create')}
+        </h2>
+        <TextField
+          ref={input}
+          type="text"
+          appearance="plain"
+          data-testid="independent-issue-title"
+          aria-label={t('independentIssues.title')}
+          placeholder={example ? messages.examplePrompt(example) : t('independentIssues.title')}
+          required
+          disabled={busy}
+          maxLength={255}
+          value={draft.title}
+          onChange={event => model.setField('title', event.target.value)}
+          className="min-w-0 flex-1 rounded-md px-1 text-[length:var(--text-heading-sm)] font-medium leading-snug hover:bg-muted/40 md:min-h-10"
+        />
+        {example && !draft.title.trim() && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            className="shrink-0 text-text-link hover:underline"
+            data-testid="independent-issue-use-example"
+            onClick={() => {
+              model.setField('title', example)
+              input.current?.focus()
+            }}
+          >
+            {messages.useExample}
+          </Button>
+        )}
+        {closeButton}
+      </header>
       <div
         data-testid="independent-issue-editor-scroll"
-        className="mx-auto min-h-0 w-full max-w-[49em] flex-1 overflow-y-auto pt-4 pb-3 md:pt-5 [container-type:inline-size]"
+        className="min-h-0 overflow-y-auto px-4 py-1 md:px-5 [container-type:inline-size]"
       >
         <fieldset disabled={busy} className="min-w-0">
-          <header className="mb-2 flex min-w-0 items-center gap-2 border-b border-border pb-2 text-[18px]">
-            <h2 id="independent-issue-dialog-title" className="sr-only">
-              {t('independentIssues.create')}
-            </h2>
-            <TextField
-              ref={input}
-              type="text"
-              appearance="plain"
-              data-testid="independent-issue-title"
-              aria-label={t('independentIssues.title')}
-              placeholder={example ? messages.examplePrompt(example) : t('independentIssues.title')}
-              required
-              maxLength={255}
-              value={draft.title}
-              onChange={event => model.setField('title', event.target.value)}
-              className="min-w-0 flex-1 rounded-md px-1 text-[18px] font-[580] hover:bg-muted/40 md:min-h-10"
-            />
-            {example && !draft.title.trim() && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="shrink-0 text-text-link hover:underline"
-                data-testid="independent-issue-use-example"
-                onClick={() => {
-                  model.setField('title', example)
-                  input.current?.focus()
-                }}
-              >
-                {messages.useExample}
-              </Button>
-            )}
-            {closeButton}
-          </header>
           {draftAction}
-          <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <div className="flex min-w-0 max-w-full items-center gap-1">
-              <span className="shrink-0 text-heading-md font-semibold text-text-primary">
-                {heading}
-              </span>
-              <DelegationPicker context={context} assign label={`${heading} · ${who}`}>
-                <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted">
-                  <Icon aria-hidden="true" />
-                </span>
-                <span className="truncate text-heading-md font-semibold">{who}</span>
-                <ChevronDown aria-hidden="true" className="text-text-secondary" />
-              </DelegationPicker>
-            </div>
-            <div className="ml-auto min-w-0 max-w-full">{projectPicker}</div>
+          <div className="-mx-2 mb-3 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <DelegationPicker context={context} mode="assign" label={`${heading} · ${who}`}>
+              <Icon aria-hidden="true" className="text-text-secondary" />
+              <span className="shrink-0 font-normal text-text-secondary">{heading}</span>
+              <span className="truncate">{who}</span>
+              <ChevronDown aria-hidden="true" className="text-text-secondary" />
+            </DelegationPicker>
+            {projectPicker}
           </div>
-          <div
-            className={
-              personal
-                ? 'grid min-w-0 grid-cols-1 gap-4 [@container_(min-width:620px)]:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]'
-                : 'min-w-0'
-            }
-          >
-            {personal && (
-              <IssueParticipantPicker
-                api={api}
-                collaborationApi={collaborationApi}
-                directory={resources}
-                project={project}
-                resolvingProject={resolving}
-                userId={userId}
-                ownerId={userId}
-                selected={people}
-                onChange={model.setPeople}
-                assigneeKey={assigneeKey}
-                onAssign={model.delegateTo}
-                disabled={busy}
-              />
-            )}
-            {description}
-          </div>
+          {description}
           <CollapsibleRoot open={more} onOpenChange={setMore}>
-            <div className="my-2 flex min-w-0 flex-wrap items-center gap-2">
-              {!personal && !checking && !invalid && (
-                <DelegationPicker context={context} label={messages.addPeople}>
-                  <Plus aria-hidden="true" />
+            <div className="-ml-2 my-2 flex min-w-0 flex-wrap items-center gap-1 text-sm">
+              {!checking && !invalid && (
+                <DelegationPicker
+                  context={context}
+                  mode={personal ? 'manage' : 'invite'}
+                  label={messages.addPeople}
+                >
+                  <UserRoundPlus aria-hidden="true" />
                   {messages.addPeople}
                 </DelegationPicker>
               )}
@@ -462,7 +449,9 @@ export function IndependentIssueDelegation({
                 {t('taskIssueShare.issueOptions')}
               </CollapsibleTrigger>
               {attachments}
-              {summary && <span className="ml-auto text-sm text-text-secondary">{summary}</span>}
+              {summary && (
+                <span className="ml-auto min-w-0 break-words text-text-secondary">{summary}</span>
+              )}
             </div>
             <CollapsiblePanel data-testid="independent-issue-options-panel">
               <div className="grid min-w-0 gap-3 border-t border-border py-3">{options}</div>
@@ -487,16 +476,14 @@ export function IndependentIssueDelegation({
               </p>
             </div>
           )}
-          {!personal && (
-            <DelegationCrew
-              people={selected}
-              assigneeKey={assigneeKey}
-              model={model}
-              userId={userId}
-              messages={messages}
-              assignee={assignee}
-            />
-          )}
+          <DelegationCrew
+            people={selected}
+            assigneeKey={assigneeKey}
+            model={model}
+            userId={userId}
+            messages={messages}
+            assignee={assignee}
+          />
           {(invalid || projectUnavailable) && (
             <div
               className="flex min-w-0 flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm"
@@ -544,7 +531,7 @@ export function IndependentIssueDelegation({
       </div>
       <footer
         data-testid="independent-issue-editor-actions"
-        className="mx-auto flex w-full max-w-[49em] shrink-0 flex-wrap items-center gap-2 border-t border-border py-4"
+        className="mx-4 flex shrink-0 flex-wrap items-center gap-2 border-t border-border py-3 md:mx-5"
       >
         <span
           role="status"
@@ -554,10 +541,11 @@ export function IndependentIssueDelegation({
           <LockKeyhole aria-hidden="true" className="size-3.5 shrink-0" />
           {visibility}
         </span>
-        <div className="ml-auto flex max-w-full flex-wrap justify-end gap-2">
+        <div className="ml-auto flex max-w-full flex-wrap justify-end gap-1 md:gap-2">
           <Button
             type="button"
             variant="ghost"
+            size="sm"
             disabled={busy}
             data-testid="independent-issue-editor-cancel"
             onClick={onCancel}
@@ -569,6 +557,7 @@ export function IndependentIssueDelegation({
               <Button
                 type="button"
                 variant="ghost"
+                size="sm"
                 disabled={busy || !draft.title.trim()}
                 data-testid="independent-issue-save-draft"
                 onClick={onStash}
@@ -581,6 +570,7 @@ export function IndependentIssueDelegation({
             <Button
               type="button"
               variant="outline"
+              size="sm"
               disabled={!ready}
               data-testid="independent-issue-pending"
               onClick={() => onSave(pending.id)}
@@ -591,6 +581,7 @@ export function IndependentIssueDelegation({
           <Button
             type="submit"
             variant="primary"
+            size="sm"
             disabled={!ready}
             className="min-w-[5.9em]"
             data-testid="independent-issue-save"

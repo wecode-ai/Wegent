@@ -16,6 +16,7 @@ import { filterClaudeCodeDevices } from "@wegent/chat-core/device-capabilities";
 import type { DeviceInfo } from "@wegent/chat-core/execution-project";
 import { getClientRequestCache } from "@wegent/chat-core/request-cache";
 import type {
+  AgentAccessGroupPage,
   AgentGrantPage,
   AgentProfile,
   SharedCollaborationResourcesApi,
@@ -43,7 +44,7 @@ import type {
 
 export interface SharedWorkspaceHttpTransport {
   getCacheScope?(): unknown;
-  get<T>(endpoint: string): Promise<T>;
+  get<T>(endpoint: string, options?: { cache?: RequestCache; signal?: AbortSignal }): Promise<T>
   post<T>(endpoint: string, data?: unknown): Promise<T>;
   patch<T>(endpoint: string, data?: unknown): Promise<T>;
   delete<T>(endpoint: string, data?: unknown): Promise<T>;
@@ -478,6 +479,15 @@ export function createSharedWorkspaceHttpApi(
     },
     resources: {
       agentAccess: {
+        listGroups({ q, cursor, signal } = {}) {
+          const path = '/v1/collaboration-agents/access-groups'
+          const params = new URLSearchParams()
+          if (q) params.set('q', q)
+          if (cursor) params.set('cursor', cursor)
+          return transport.get<AgentAccessGroupPage>(params.size ? path + '?' + params : path, {
+            signal,
+          })
+        },
         list(teamId, query) {
           const path = `/v1/collaboration-agents/${teamId}/access`
           if (!query) return transport.get<AgentGrantPage>(path)

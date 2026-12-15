@@ -71,11 +71,12 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 查看我的事项 | 协作 → 我的工作 → 待我处理 / 我创建的 / 我参与的 | 选中我的工作时自动展开三个列表，包含独立事项和项目事项。见[独立事项与我的事项](./projects.md#independent-issues) |
 | 让助理管理项目事项              | 协作 → 项目 → 选择项目 → 问 AI                                                             | 查询、创建和更新当前项目 Issue；支持“查一下事项”，个人任务需明确指定，见[项目会话](./projects.md#project-conversations)。                                                                                                                                       |
 | 发起独立事项                    | 协作 → 新建事项                                                                 | 无需项目或分组，默认仅创建者可见，见[独立事项与我的事项](./projects.md#independent-issues)。                                                                                                                                                                    |
-| 查找和委托智能体 | 协作 → 智能体 → 发现 / 分享给我的 → 查看详情 | 详情页按权限提供委托一次、邀请到项目和管理。见[委托智能体](./projects.md#workspace-resource-controls) |
+| 查找和委托智能体 | 协作 → 智能体 → 发现 / 分享给我的 → 点击卡片 | 详情页按权限提供委托一次、邀请到项目和管理。见[委托智能体](./projects.md#workspace-resource-controls) |
 | 委托智能体带队 | 协作 → 新建事项 → 负责人 → 智能体 → 带团队 | 支持团队时可在独立执行与带团队之间选择。见[新建事项](./projects.md#independent-issues) |
-| 新建或编辑智能体 | 协作 → 智能体 → 新建智能体，或我维护的 → 管理 | 同一页面按权限显示可编辑的内容。见[管理智能体](./projects.md#agent-management) |
+| 新建或编辑智能体 | 协作 → 智能体 → 新建智能体，或我维护的 → 点击卡片 | 新建保存在云端，未登录时先登录。见[管理智能体](./projects.md#agent-management) |
+| 添加 MCP 服务 | 智能体管理页 → 基本资料 → 技能与工具 → 固定在智能体上 → MCP 服务 → 添加服务 | 所有者可通过地址或 JSON 配置添加服务。见[管理智能体](./projects.md#agent-management) |
 | 设置团队角色 | 智能体管理页 → 团队 → 添加角色 | 指定角色、交付要求和默认人选，或由项目指定。见[管理智能体](./projects.md#agent-management) |
-| 分享智能体或添加维护者 | 智能体管理页 → 权限与共享 | 个人云端智能体的管理员可为个人或协作分组授权。见[使用和维护权限](./projects.md#agent-access) |
+| 分享智能体或添加维护者 | 智能体管理页 → 权限与共享 | 个人云端智能体的管理员可为个人或 Wegent 组授权。见[使用和维护权限](./projects.md#agent-access) |
 | 查找协作模板 | 协作 → 项目 → 模板 | 见[协作模板与配置共享](./projects.md#template-controls) |
 | 查看执行设备 | 协作 → 智能体 → 执行设备 | 查看在线设备、设置[个人默认执行环境](./devices.md#collaboration-device-defaults) |
 | 创建协作项目                    | 协作 → 个人分组 → … → 新建项目                                                             | 未连接云端时默认本地，连接后默认云端；弹窗可选有创建权限的分组，默认使用“个人分组”；弹窗仅配置新项目，不展示文件夹创建或已有项目导入按钮，见[项目入口](./projects.md#workspace-resource-controls)                                                               |

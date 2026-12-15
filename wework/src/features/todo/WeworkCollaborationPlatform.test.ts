@@ -19,10 +19,12 @@ import type {
 import i18n from '@/i18n'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, RuntimeWorkListResponse } from '@/types/api'
 import { act, render, screen, waitFor } from '@testing-library/react'
-import type {
-  CollaborationApp,
-  CollaborationPlatformLocation,
-  SharedWorkspaceApi,
+import {
+  createSharedWorkspaceHttpApi,
+  mapCollaborationOwnedAgentDto,
+  type CollaborationApp,
+  type CollaborationPlatformLocation,
+  type SharedWorkspaceApi,
 } from '@wegent/collaboration'
 import {
   createElement,
@@ -2738,23 +2740,56 @@ describe('Wework collaboration workspace API', () => {
     ])
   })
 
-  it('excludes unsupported personal shells from discovery without hiding shared or project agents', async () => {
+  it('checks editor runtimes during discovery without hiding shared or project agents', async () => {
     const agents = [
-      { id: 'chat', runtime: 'Chat' },
-      { id: 'missing-bot', runtime: '' },
-      { id: 'codex', runtime: 'Codex' },
-      { id: 'shared', shared: true, canDelegate: true },
-    ]
-    const api = createWeworkPlatformApi(
+      { team_id: 1, name: 'a', runtime: 'Chat' },
+      { team_id: 2, name: 'missing-bot', runtime: '' },
+      { team_id: 3, name: 'no-shell', runtime: null, shared: false },
+      { team_id: 4, name: 'unknown', status: 'available' },
+      { team_id: 5, name: 'codex', runtime: 'Codex', status: 'available' },
+      { team_id: 6, name: 'claude', runtime: 'ClaudeCode' },
+      { team_id: 7, name: 'acp', runtime: 'ACP' },
       {
-        resources: { list: async () => ({ agents, execution_environments: [] }) },
-      } as unknown as SharedWorkspaceApi,
-      null
+        team_id: 8,
+        name: 'shared',
+        runtime: null,
+        shared: true,
+        can_delegate: true,
+        can_maintain: true,
+      },
+    ]
+    const get = vi.fn().mockResolvedValue({ agents, execution_environments: [] })
+    const cloud = createSharedWorkspaceHttpApi({
+      get,
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    })
+    const api = createWeworkPlatformApi(
+      cloud as unknown as SharedWorkspaceApi,
+      {
+        resources: {
+          list: async () => ({
+            agents: [
+              { id: 'local', name: 'local', runtime: 'claude_code' },
+              { id: 'unsupported', name: 'unsupported', runtime: 'Chat' },
+            ],
+            execution_environments: [],
+          }),
+        },
+      } as unknown as SharedWorkspaceApi
     )!
     const market = await api.resources!.list({ market: true })
-    expect(market.agents.map(agent => agent.id)).toEqual(['codex', 'shared'])
+    expect(market.agents).toMatchObject([
+      { id: 'local', location: 'local' },
+      { name: 'codex', status: 'available' },
+      { name: 'claude' },
+      { name: 'acp' },
+      { name: 'shared', shared: true, canDelegate: true, canMaintain: true },
+    ])
+    expect(get).toHaveBeenCalledExactlyOnceWith('/v1/resources?catalog=agents')
     const project = await api.resources!.list({ market: true, projectId: 'project' })
-    expect(project.agents).toEqual(agents)
+    expect(project.agents).toEqual(agents.map(mapCollaborationOwnedAgentDto))
   })
 
   it('keeps the local resource catalog available when default-Agent provisioning fails', async () => {
@@ -2775,7 +2810,10 @@ describe('Wework collaboration workspace API', () => {
       {
         workspaces: {},
         resources: {
-          list: async () => ({ agents: [{ id: 'cloud' }], execution_environments: [] }),
+          list: async () => ({
+            agents: [{ id: 'cloud', runtime: 'Codex' }],
+            execution_environments: [],
+          }),
         },
       } as unknown as SharedWorkspaceApi,
       api

@@ -11,11 +11,11 @@
     "shared": "Shared with me",
     "mine": "I maintain"
   },
-  "headings": {
-    "all": "Discover agents",
-    "shared": "Agents shared with me",
-    "mine": "Agents I maintain"
-  },
+  "subtitle": "Delegate an issue to an agent or invite one to your project.",
+  "info": "Agent information",
+  "status": "Availability",
+  "permissions": "My permissions",
+  "configuration": "Run settings",
   "empty": {
     "all": "No agents available yet",
     "shared": "No agents shared with you yet",
@@ -41,7 +41,6 @@
   "matchCount": "Matches ({{count}})",
   "showMore": "View all {{count}}",
   "unnamed": "Untitled agent",
-  "noDescription": "No public description yet",
   "maintainedBy": "Maintained by {{name}}",
   "sharedBy": "Shared by {{name}}",
   "sharedWithMe": "Shared with me",

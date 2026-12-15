@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Owner-managed collaboration grants stay separate from Team and project access.
+pub(crate) mod access_groups;
 pub(crate) mod authorization;
 mod profile;
 mod routing;
@@ -15,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::{
     auth::SessionUser, cloud_projects::internal_error, http_compat::FastApiError, state::AppState,
 };
+use authorization::{ACTIVE_GROUP, APPROVED_GRANT, GROUP_MEMBER, GROUP_WRITER};
 
 #[derive(Serialize, FromMysqlRow)]
 struct Grant {
@@ -194,14 +196,14 @@ impl AccessPatch {
 }
 
 impl Change {
-    fn target_id(&self, owner: i32) -> Result<i64, FastApiError> {
+    fn target_id(&self, owner: i32) -> Result<i32, FastApiError> {
         self.entity_id
-            .parse::<i64>()
+            .parse::<i32>()
             .ok()
             .filter(|id| *id > 0 && id.to_string() == self.entity_id)
             .filter(|id| match self.entity_type.as_str() {
-                "user" => *id != i64::from(owner) && i32::try_from(*id).is_ok(),
-                "workspace" => true,
+                "user" => *id != owner,
+                "namespace" => true,
                 _ => false,
             })
             .filter(|_| {
@@ -270,19 +272,24 @@ async fn read_grants(
     owner: i32,
     request: GrantRequest,
 ) -> MysqlResult<Grants> {
-    // A departed workspace remains revocable using the saved display snapshot.
+    // Inactive users and groups remain revocable using the saved display snapshot.
     const COLUMNS: &str =
         "g.entity_type,g.entity_id,g.entity_display_name AS display_name,g.`role`";
-    const SCOPE: &str = "g.resource_type='CollaborationAgent' AND g.resource_id=?
-        AND g.invited_by_user_id=? AND g.status='approved' AND g.entity_type IN ('user','workspace')
-        AND g.`role` IN ('Developer','Maintainer')";
+    let scope = format!(
+        "{APPROVED_GRANT} AND g.resource_id=? AND g.invited_by_user_id=?
+         AND g.entity_type IN ('user','namespace') AND CAST(g.entity_type AS BINARY) IN ('user','namespace')
+         AND CAST(g.`role` AS BINARY) IN ('Developer','Maintainer')
+         AND CAST(g.entity_id AS SIGNED) BETWEEN 1 AND 2147483647
+         AND CAST(g.entity_id AS BINARY)=CAST(CAST(g.entity_id AS SIGNED) AS BINARY)
+         AND (g.entity_type<>'user' OR g.entity_id<>CAST(g.invited_by_user_id AS BINARY))"
+    );
     match request {
         GrantRequest::Lookup(subjects) => {
             let items = tx
                 .fetch_all(
                     format!(
                         "SELECT {COLUMNS} FROM {SUBJECTS} STRAIGHT_JOIN resource_members g
-                    ON g.entity_type=c.entity_type AND g.entity_id=c.entity_id WHERE {SCOPE}"
+                    ON g.entity_type=c.entity_type AND g.entity_id=c.entity_id WHERE {scope}"
                     ),
                     (Json(subjects), team_id, owner),
                 )
@@ -300,7 +307,7 @@ async fn read_grants(
                 .fetch_all(
                     format!(
                         "SELECT /*+ INDEX(g uniq_resource_members_entity) */ {COLUMNS}
-                    FROM resource_members g WHERE {SCOPE}
+                    FROM resource_members g WHERE {scope}
                       AND (g.entity_type>? OR (g.entity_type=? AND g.entity_id>?))
                     ORDER BY g.entity_type,g.entity_id LIMIT {}",
                         SCAN_LIMIT + 1
@@ -329,21 +336,21 @@ async fn authorized_grants(
 ) -> MysqlResult<Vec<Grant>> {
     let member_id = owner.to_string();
     // Gate the lookup keys themselves. A separate type predicate still lets
-    // InnoDB lock an unrelated Kind whose primary key equals a user ID.
+    // InnoDB lock an unrelated group whose primary key equals a user ID.
     tx.fetch_all(
         format!(
             "SELECT c.entity_type,c.entity_id,c.grant_role AS `role`,
-                    COALESCE(u.user_name,w.name) AS display_name
+                    COALESCE(u.user_name,NULLIF(TRIM(n.display_name),''),n.name) AS display_name
              FROM {SUBJECTS}
              LEFT JOIN users u ON u.id=IF(c.entity_type='user',CAST(c.entity_id AS SIGNED),NULL)
                   AND u.is_active=TRUE
-             LEFT JOIN kinds w ON w.id=IF(c.entity_type='workspace',CAST(c.entity_id AS SIGNED),NULL)
-                  AND w.is_active=TRUE AND w.kind='CollaborationWorkspace'
-             LEFT JOIN resource_members m ON m.resource_type='Workspace'
-                  AND m.resource_id=IF(w.user_id<>?,w.id,NULL) AND m.entity_type='user' AND m.entity_id=?
-                  AND CAST(m.entity_id AS BINARY)=? AND m.status='approved'
-                  AND CAST(m.`role` AS BINARY) IN ('Owner','Maintainer','Developer')
-             WHERE u.id IS NOT NULL OR w.user_id=? OR m.id IS NOT NULL FOR SHARE OF u,w,m"
+             LEFT JOIN namespace n ON n.id=IF(c.entity_type='namespace',CAST(c.entity_id AS SIGNED),NULL)
+                  AND {ACTIVE_GROUP}
+             LEFT JOIN resource_members m ON {GROUP_MEMBER}
+                  AND m.resource_id=IF(n.owner_user_id<>?,n.id,NULL)
+                  AND m.entity_id=? AND CAST(m.entity_id AS BINARY)=?
+                  AND {GROUP_WRITER}
+             WHERE u.id IS NOT NULL OR n.owner_user_id=? OR m.id IS NOT NULL FOR SHARE OF u,n,m"
         ),
         (
             Json(changes),
@@ -412,6 +419,8 @@ async fn update_access(
                         "DELETE g FROM {SUBJECTS} STRAIGHT_JOIN resource_members g
                          ON g.resource_type='CollaborationAgent' AND g.resource_id=?
                          AND g.entity_type=c.entity_type AND g.entity_id=c.entity_id
+                         AND CAST(g.entity_type AS BINARY)=CAST(c.entity_type AS BINARY)
+                         AND CAST(g.entity_id AS BINARY)=CAST(c.entity_id AS BINARY)
                          WHERE g.invited_by_user_id=?"
                     ),
                     (Json(&batch.removals), team_id, owner),
@@ -425,7 +434,7 @@ async fn update_access(
                     "DELETE FROM resource_members
                      WHERE resource_type='CollaborationAgent' AND resource_id=?
                        AND invited_by_user_id=? AND status='approved'
-                       AND entity_type IN ('user','workspace') AND `role`='Developer'",
+                       AND entity_type IN ('user','namespace') AND `role`='Developer'",
                     (team_id, owner),
                 )
                 .await?;

@@ -6,11 +6,12 @@ import { useContext, useRef, useState, type ReactNode } from 'react'
 import { DialogForm } from '../controls/DialogForm'
 import { DialogSurface } from '../controls/DialogSurface'
 import { SelectField } from '../controls/SelectField'
-import { TextField as ControlInput } from '../controls/TextField'
-import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { Button as ControlButton } from '../markdown/Button'
 
+import { TextInput, TextareaInput } from './AgentFormInputs'
 import { AgentManagementPage, AgentStudioContext } from './AgentManagementPage'
+import type { AgentMcpDraft } from './types'
+import { AgentMcpServices, AgentMcpTextInput } from './AgentMcpServices'
 
 function classes(...values: Array<string | undefined>): string {
   return values.filter(Boolean).join(' ')
@@ -21,13 +22,13 @@ export interface AgentFormSelectOption {
   label: string
   value: string
 }
-export interface AgentFormField {
+export interface AgentFormField<Value = string> {
   disabled?: boolean
   label: string
-  onChange(value: string): void
+  onChange(value: Value): void
   placeholder?: string
   testId: string
-  value: string
+  value: Value
 }
 export interface AgentFormSelectField extends AgentFormField {
   options: AgentFormSelectOption[]
@@ -114,7 +115,7 @@ export function AgentFormDialog({
   labels: AgentFormLabels
   loading?: boolean
   loadingLabel?: string
-  mcp?: AgentFormField
+  mcp?: AgentFormField<AgentMcpDraft>
   model?: AgentFormSelectField
   modelControl?: ReactNode
   executionControl?: ReactNode
@@ -180,8 +181,17 @@ export function AgentFormDialog({
           }}
         >
           {capabilityMode}
-          {capabilities}
-          {mcp ? <TextareaInput busy={busy} code field={mcp} /> : null}
+          {studio && mcp ? (
+            <div className="divide-y divide-border">
+              {capabilities}
+              <AgentMcpServices busy={busy} field={mcp} locale={studio.locale} />
+            </div>
+          ) : (
+            <>
+              {capabilities}
+              {mcp && <AgentMcpTextInput busy={busy} field={mcp} />}
+            </>
+          )}
         </ConfigurationDisclosure>
       ) : null}
       {runtimeSettings ? (
@@ -502,22 +512,6 @@ function ConfigurationDisclosure({
   )
 }
 
-function TextInput({ busy, field }: { busy: boolean; field: AgentFormField }) {
-  return (
-    <label className="block min-w-0 space-y-1.5 text-sm text-text-secondary">
-      <span>{field.label}</span>
-      <ControlInput
-        className="w-full transition-[border-color,box-shadow] placeholder:text-text-muted disabled:opacity-50"
-        data-testid={field.testId}
-        disabled={busy || field.disabled}
-        onChange={event => field.onChange(event.target.value)}
-        placeholder={field.placeholder}
-        value={field.value}
-      />
-    </label>
-  )
-}
-
 function SelectInput({ busy, field }: { busy: boolean; field: AgentFormSelectField }) {
   return (
     <label className="block min-w-0 space-y-1.5 text-sm text-text-secondary">
@@ -530,33 +524,6 @@ function SelectInput({ busy, field }: { busy: boolean; field: AgentFormSelectFie
         options={field.options}
         placeholder={field.placeholder}
         testId={field.testId}
-        value={field.value}
-      />
-    </label>
-  )
-}
-
-function TextareaInput({
-  busy,
-  code = false,
-  field,
-}: {
-  busy: boolean
-  code?: boolean
-  field: AgentFormField
-}) {
-  return (
-    <label className="block space-y-1.5 text-sm text-text-secondary">
-      <span>{field.label}</span>
-      <ControlTextarea
-        className={classes(
-          'w-full resize-y py-2.5',
-          code ? 'min-h-24 font-mono text-code' : 'min-h-20'
-        )}
-        data-testid={field.testId}
-        disabled={busy || field.disabled}
-        onChange={event => field.onChange(event.target.value)}
-        placeholder={field.placeholder}
         value={field.value}
       />
     </label>

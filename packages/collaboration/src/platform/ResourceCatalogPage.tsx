@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
+import type { ProjectAgentOwnerOption } from '../project-agent-config'
 import type {
   CollaborationExecutionEnvironment,
   CollaborationGroup,
@@ -79,7 +80,6 @@ export function ResourceCatalogPage({
   onAddToWorkspace,
   onCreateAgent,
   onCreateDevice,
-  onCreateLocalAgent,
   onCreateTeam,
   onDelegateAgent,
   onInviteAgent,
@@ -116,9 +116,8 @@ export function ResourceCatalogPage({
     kind: ResourceCatalogKind,
     resourceId: string
   ): Promise<void>
-  onCreateAgent(ownerOptions: Array<{ namespace: string; label: string }>): void
+  onCreateAgent?(ownerOptions: ProjectAgentOwnerOption[]): void
   onCreateDevice(source: ResourceSource, workspaceId?: string): void
-  onCreateLocalAgent(): void
   onCreateTeam(workspaceId: string): void
   onDelegateAgent?(agent: CollaborationOwnedAgent): void
   onInviteAgent?(agent: CollaborationOwnedAgent): void
@@ -164,7 +163,6 @@ export function ResourceCatalogPage({
     () => new Map(workspaces.map(workspace => [workspace.id, workspace.location])),
     [workspaces]
   )
-  const localWorkspace = workspaces.find(workspace => workspace.location === 'local') ?? null
   const cloudWorkspaces = workspaces.filter(workspace => workspace.location === 'cloud')
   const cloudGroupWorkspaces = cloudWorkspaces.filter(
     workspace => workspace.namespace !== 'default'
@@ -183,7 +181,8 @@ export function ResourceCatalogPage({
   )
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const createOptions: ResourceDestinationOption[] = []
-  if (domain === 'cloud' && cloudAccess && !cloudAccess.authenticated) {
+  const chooseDestination = createOpen && domain === 'cloud' && kind !== 'agents'
+  if (chooseDestination && cloudAccess && !cloudAccess.authenticated) {
     createOptions.push({
       id: 'cloud-login',
       testId: `collaboration-${kind}-create-cloud-login`,
@@ -192,7 +191,7 @@ export function ResourceCatalogPage({
       icon: <Cloud aria-hidden="true" />,
       onSelect: cloudAccess.requestLogin,
     })
-  } else if (domain === 'cloud' && kind === 'devices') {
+  } else if (chooseDestination && kind === 'devices') {
     createOptions.push({
       id: 'default',
       testId: 'collaboration-devices-create-cloud-personal',
@@ -218,25 +217,16 @@ export function ResourceCatalogPage({
         })),
       })
     }
-  } else if (domain === 'cloud' && kind === 'agents') {
-    createOptions.push({
-      id: 'cloud',
-      testId: 'collaboration-agents-create-cloud',
-      label: messages.cloudResources,
-      description: messages.cloudResourcesHint,
-      icon: <Cloud aria-hidden="true" />,
-      onSelect: () => onCreateAgent(resourceOwners),
-    })
-  } else if (domain === 'cloud') {
+  } else if (chooseDestination) {
     const ownerDestinationOptions = resourceOwners.map(owner => {
       const personal = owner.namespace === 'default'
       const workspace = cloudWorkspaces.find(candidate => candidate.namespace === owner.namespace)
-      const disabled = kind === 'teams' && !workspace
+      const disabled = !workspace
       return {
         id: owner.namespace,
         testId: personal
           ? `collaboration-${kind}-create-cloud-personal`
-          : kind === 'teams' && workspace
+          : workspace
             ? `collaboration-teams-create-workspace-${workspace.id}`
             : `collaboration-${kind}-create-owner-${owner.namespace}`,
         label: owner.label,
@@ -248,7 +238,7 @@ export function ResourceCatalogPage({
         icon: personal ? <UserRound aria-hidden="true" /> : <UsersRound aria-hidden="true" />,
         disabled,
         onSelect: () => {
-          if (kind === 'teams' && workspace) onCreateTeam(workspace.id)
+          if (workspace) onCreateTeam(workspace.id)
         },
       }
     })
@@ -280,23 +270,6 @@ export function ResourceCatalogPage({
     setDeleteId(null)
     setDeletingDevice(null)
   }
-  const startCreate = () => {
-    if (domain === 'local') {
-      if (kind === 'agents') onCreateLocalAgent()
-      if (kind === 'teams' && localWorkspace) onCreateTeam(localWorkspace.id)
-      return
-    }
-    if (kind === 'agents' && (!cloudAccess || cloudAccess.authenticated)) {
-      onCreateAgent(resourceOwners)
-      return
-    }
-    setCreateOpen(true)
-  }
-  const canCreate =
-    domain === 'local'
-      ? kind !== 'devices' && Boolean(localWorkspace)
-      : kind !== 'devices' || canCreateDevice
-
   const binding =
     bindingResourceId &&
     (kind === 'agents'
@@ -327,7 +300,7 @@ export function ResourceCatalogPage({
       : null
   const resourceDialogs = (
     <>
-      {createOpen ? (
+      {chooseDestination ? (
         <ResourceDestinationDialog
           title={messages.chooseResourceOwner}
           description={messages.chooseResourceOwnerHint}
@@ -351,6 +324,10 @@ export function ResourceCatalogPage({
     </>
   )
   if (kind === 'agents') {
+    const createAgent =
+      cloudAccess?.authenticated === false
+        ? () => cloudAccess.requestLogin()
+        : onCreateAgent && (() => onCreateAgent(resourceOwners))
     return (
       <>
         <AgentMarket
@@ -364,7 +341,7 @@ export function ResourceCatalogPage({
           locale={locale}
           currentUserId={currentUserId}
           onOpenResource={openResource}
-          onCreate={canCreate ? startCreate : undefined}
+          onCreate={createAgent}
           onDelegateAgent={onDelegateAgent}
           onInviteAgent={onInviteAgent}
           onManage={agent => onManageResource('agents', agent.id, agent.location ?? 'cloud')}
@@ -376,6 +353,15 @@ export function ResourceCatalogPage({
     )
   }
 
+  const localWorkspace = workspaces.find(workspace => workspace.location === 'local')
+  const startCreate = () => {
+    if (domain === 'cloud') setCreateOpen(true)
+    else if (kind === 'teams' && localWorkspace) onCreateTeam(localWorkspace.id)
+  }
+  const canCreate =
+    domain === 'local'
+      ? kind === 'teams' && Boolean(localWorkspace)
+      : kind === 'teams' || canCreateDevice
   const pageCopy = resourceCatalogCopy(kind, messages)
 
   const teamRows = groups.map(group => {

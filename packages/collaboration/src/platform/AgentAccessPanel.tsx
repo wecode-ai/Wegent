@@ -12,7 +12,6 @@ import type {
   CollaborationAgentAccess,
   SharedWorkspaceApi,
 } from '../ports/SharedWorkspaceApi'
-import type { CollaborationWorkspace } from '../types'
 import { AgentAccessPicker, GrantIdentity } from './AgentAccessPicker'
 import {
   accessChanges,
@@ -36,7 +35,6 @@ interface AccessProps {
   ownerLabel: string
   access: CollaborationAgentAccess
   members: SharedWorkspaceApi['members']
-  workspaces: CollaborationWorkspace[]
   locale: keyof typeof agentAccessMessages
   savingAgent?: boolean
   onSavingChange?(saving: boolean): void
@@ -220,7 +218,6 @@ function AccessEditor({
   ownerId,
   access,
   members,
-  workspaces,
   locale,
   saved,
   active,
@@ -359,7 +356,6 @@ function AccessEditor({
             copy={copy}
             ownerId={ownerId}
             members={members}
-            workspaces={workspaces}
             previous={navigationMessages[locale].previous}
             onPick={(target, stored) => {
               let baseline = saved

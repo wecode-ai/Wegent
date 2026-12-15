@@ -587,11 +587,12 @@ function CollaborationPlatformAppContent({
               : undefined
           }
           onInviteAgent={host.projectAgentConfiguration ? setInvitedAgent : undefined}
-          onCreateAgent={ownerOptions =>
-            setRootAgentForm(createRootAgent('cloud', messages, ownerOptions))
+          onCreateAgent={
+            host.projectAgentConfiguration?.renderAgentCreator
+              ? ownerOptions => setRootAgentForm(createRootAgent(messages, ownerOptions))
+              : undefined
           }
           onCreateDevice={(source, workspaceId) => setRootDeviceCreator({ source, workspaceId })}
-          onCreateLocalAgent={() => setRootAgentForm(createRootAgent('local', messages))}
           onCreateTeam={workspaceId => {
             setRootTeamEditingId(undefined)
             setRootTeamCreationWorkspaceId(workspaceId)

@@ -15,6 +15,8 @@ import {
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
+  type AgentMcpDraft,
+  agentMcpDraft,
   AgentPromptEditor,
   agentEditorMessages,
   agentPluginBinding,
@@ -155,7 +157,7 @@ function ProjectChatAgentEditorContent({
   const loadRouting = routing.load
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
-  const [mcpConfig, setMcpConfig] = useState('{}')
+  const [mcpConfig, setMcpConfig] = useState<AgentMcpDraft>('{}')
   const [skillBindings, setSkillBindings] =
     useState<UnifiedAgentDefinition['skills']>(EMPTY_SKILL_REFS)
   const selectedSkillKeys = useMemo(() => storedSkillKeys(skillBindings), [skillBindings])
@@ -301,7 +303,7 @@ function ProjectChatAgentEditorContent({
     setRuntime(detail.runtime)
     loadRouting(detail.executionPolicy, detail.modelPolicy)
     setCapabilityMode(detail.capabilityMode)
-    setMcpConfig(JSON.stringify(detail.mcpServers ?? {}, null, 2))
+    setMcpConfig(agentMcpDraft(detail.mcpServers ?? {}))
     setSkillBindings(detail.additionalSkills)
     setSelectedPluginIds(detail.plugins.map(plugin => plugin.id))
     setLegacyConfig({

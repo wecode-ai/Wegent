@@ -1,15 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { LoaderCircle, Plus, Search, X } from 'lucide-react'
+import { LoaderCircle, Search } from 'lucide-react'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
 import { ComposerPluginIcon } from '../composer/ComposerPluginIcon'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { Checkbox } from '../controls/Checkbox'
 import { TextField as ControlInput } from '../controls/TextField'
-import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
+import { Popover, PopoverContent } from '../controls/Popover'
 import { Button as ControlButton } from '../markdown/Button'
+import { CapabilityHeader, CapabilityItem } from './CapabilityList'
 import type { UnifiedAgentPluginRef } from './types'
 
 export interface AgentCapabilitySkill {
@@ -94,7 +95,7 @@ export function AgentCapabilitiesSelector({
   )
 
   const content = (
-    <div className="divide-y divide-border border-y border-border">
+    <div className="divide-y divide-border">
       <CapabilityPicker
         addLabel={labels.add}
         busy={busy}
@@ -183,7 +184,7 @@ export function AgentCapabilitiesSelector({
   }
 
   return (
-    <section className="space-y-3">
+    <section>
       <SectionHeading>{title}</SectionHeading>
       {content}
     </section>
@@ -287,30 +288,13 @@ function CapabilityPicker<T>({
       }}
     >
       <div className="min-w-0 py-3" data-testid={testId}>
-        <div className="flex flex-wrap items-center justify-between gap-1">
-          <span className="flex items-center gap-2 text-base font-medium text-text-primary">
-            {title}
-            {!disabled && selected.length > 0 ? (
-              <span className="rounded-md bg-muted px-1.5 text-xs text-text-secondary">
-                {selected.length}
-              </span>
-            ) : null}
-          </span>
-          <PopoverTrigger
-            render={
-              <ControlButton
-                variant="unstyled"
-                className="inline-flex min-h-7 items-center gap-1 rounded-md text-sm text-focus hover:underline"
-                data-testid={`${testId}-add`}
-                disabled={disabled || busy || loading || Boolean(error && !options.length)}
-                type="button"
-              />
-            }
-          >
-            <Plus aria-hidden="true" className="h-4 w-4" />
-            {addLabel} {title}
-          </PopoverTrigger>
-        </div>
+        <CapabilityHeader
+          title={title}
+          count={disabled ? 0 : selected.length}
+          addLabel={`${addLabel} ${title}`}
+          disabled={disabled || busy || loading || Boolean(error && !options.length)}
+          testId={testId}
+        />
         <div className="mt-1 space-y-1 text-sm text-text-secondary">
           {disabled ? (
             <span>{disabledLabel}</span>
@@ -321,30 +305,15 @@ function CapabilityPicker<T>({
             </span>
           ) : selected.length ? (
             selected.map(item => (
-              <span
-                className="flex min-h-8 min-w-0 items-center gap-2 text-sm text-text-primary"
+              <CapabilityItem
                 key={getKey(item)}
-              >
-                <span className="min-w-0 flex-1 truncate" title={getLabel(item)}>
-                  {getLabel(item)}
-                </span>
-                {requiredKeys.has(getKey(item)) ? (
-                  <span className="shrink-0 text-xs text-text-secondary">{requiredLabel}</span>
-                ) : (
-                  <ControlButton
-                    variant="ghost"
-                    size="icon"
-                    data-testid={`${testOptionId(item)}-remove`}
-                    aria-label={`${removeLabel} ${getLabel(item)}`}
-                    className="shrink-0 text-text-secondary"
-                    disabled={busy}
-                    onClick={() => onChange(item, false)}
-                    type="button"
-                  >
-                    <X aria-hidden="true" className="h-3 w-3" />
-                  </ControlButton>
-                )}
-              </span>
+                label={getLabel(item)}
+                testId={testOptionId(item)}
+                requiredLabel={requiredKeys.has(getKey(item)) ? requiredLabel : undefined}
+                removeLabel={removeLabel}
+                disabled={busy}
+                onRemove={() => onChange(item, false)}
+              />
             ))
           ) : !error && !hint ? (
             <span>{noneSelectedLabel}</span>

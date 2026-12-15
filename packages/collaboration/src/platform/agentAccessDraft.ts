@@ -8,6 +8,16 @@ export type GrantTarget = Omit<AgentGrant, 'role'>
 export type GrantRole = AgentGrant['role']
 export const grantKey = (target: GrantTarget) => target.entity_type + '-' + target.entity_id
 
+export function isGrantTarget({ entity_type, entity_id }: GrantTarget, ownerId: number) {
+  // The service accepts canonical decimal strings for positive signed 32-bit IDs.
+  return (
+    typeof entity_id === 'string' &&
+    /^[1-9]\d{0,9}$/.test(entity_id) &&
+    Number(entity_id) <= 2_147_483_647 &&
+    (entity_type === 'namespace' || (entity_type === 'user' && entity_id !== String(ownerId)))
+  )
+}
+
 function targets() {
   return new OrderedItemList<GrantTarget>((a, b) => {
     const left = grantKey(a)
@@ -31,8 +41,7 @@ export function accessDraft(page: AgentGrantPage, ownerId: number) {
     Developer: roleList(undefined, page.next_cursor?.Developer),
   }
   for (const grant of page.items) {
-    if (grant.entity_type === 'user' && grant.entity_id === String(ownerId)) continue
-    draft[grant.role].entries.insert(grant)
+    if (isGrantTarget(grant, ownerId)) draft[grant.role].entries.insert(grant)
   }
   return { ...draft, selected: memberScope(draft.Developer) }
 }
@@ -53,11 +62,7 @@ export function appendGrants(
 ) {
   const entries = draft[role].entries.snapshot()
   for (const grant of page.items) {
-    if (
-      grant.role !== role ||
-      (grant.entity_type === 'user' && grant.entity_id === String(ownerId))
-    )
-      continue
+    if (grant.role !== role || !isGrantTarget(grant, ownerId)) continue
     if (!grantEdited(draft, grant)) entries.insert(grant)
   }
   const list = { ...draft[role], entries, cursor: page.next_cursor?.[role] }

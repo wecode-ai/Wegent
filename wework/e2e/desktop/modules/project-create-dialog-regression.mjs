@@ -604,7 +604,7 @@ export async function verifyProjectCreateDialogUi(control, scoped) {
     for (const [category, emptyText] of [
       ['members', '当前分组暂无其他可添加人员。'],
       ['agents', '暂无其他可添加的智能体。'],
-      ['groups', '暂无其他可添加的小组。'],
+      ['groups', '暂无其他可添加的团队。'],
     ]) {
       await control.command(
         'click',

@@ -20,6 +20,8 @@ import {
   AgentCapabilitiesSelector,
   AgentCapabilityModeSelector,
   AgentFormDialog,
+  type AgentMcpDraft,
+  agentMcpDraft,
   AgentPromptEditor,
   agentEditorMessages,
   agentPluginBinding,
@@ -116,7 +118,7 @@ function AgentResourceFormContent({
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
   const [systemPrompt, setSystemPrompt] = useState('')
-  const [mcpConfig, setMcpConfig] = useState('{}')
+  const [mcpConfig, setMcpConfig] = useState<AgentMcpDraft>('{}')
   const [skillSelection, setSkillSelection] = useState<number[] | null>(null)
   const [selectedPluginIds, setSelectedPluginIds] = useState<string[]>([])
   const [capabilitiesActive, setCapabilitiesActive] = useState(false)
@@ -185,7 +187,7 @@ function AgentResourceFormContent({
     setCategory(detail.category || 'other')
     if (detail.runtime) setRuntime(detail.runtime)
     setSystemPrompt(detail.systemPrompt)
-    setMcpConfig(JSON.stringify(detail.mcpServers ?? {}, null, 2))
+    setMcpConfig(agentMcpDraft(detail.mcpServers ?? {}))
     setCapabilityMode(detail.capabilityMode)
     loadRouting(detail.executionPolicy, detail.modelPolicy)
     setSelectedPluginIds(detail.plugins.map(plugin => plugin.id))
@@ -587,10 +589,7 @@ function AgentResourceFormContent({
         capabilityMode === 'manual'
           ? {
               label: 'MCP',
-              onChange: value => {
-                setCapabilityMode('manual')
-                setMcpConfig(value)
-              },
+              onChange: setMcpConfig,
               placeholder: '{"server":{"command":"node","args":["server.mjs"]}}',
               testId: 'wework-agent-mcp',
               value: mcpConfig,
