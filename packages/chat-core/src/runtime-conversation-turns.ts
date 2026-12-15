@@ -10,6 +10,7 @@ export { appendAcceptedRuntimeConversationUser } from "./runtime-turn-updates";
 export { lastHistoryIndex } from './runtime-history-pages'
 export {
   indexRuntimeHistorySnapshot,
+  runtimeConversationTurnActiveSleep,
   runtimeConversationTurnGuidanceIds,
   type RuntimeGuidanceIdIndex,
 } from './runtime-history-index'

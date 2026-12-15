@@ -3,6 +3,7 @@ import type BTree from 'sorted-btree'
 import type {
   RuntimeConversationItem as Item,
   RuntimeConversationTurn as Turn,
+  ToolBlock,
 } from './runtime-conversation'
 
 interface Aliases {
@@ -15,14 +16,49 @@ export interface RuntimeGuidanceIdIndex {
   has(id: string): boolean
 }
 
+interface ActiveSleepEntry {
+  order: number
+  block: ToolBlock
+}
+
+interface ActiveSleepIndex {
+  byId: BTree<string, ActiveSleepEntry>
+  byOrder: BTree<number, ToolBlock>
+  nextOrder: number
+}
+
 const identities = new WeakMap<Turn, Aliases>()
 const EMPTY_GUIDANCE_TREE = EmptyBTree as BTree<string, number>
 const guidanceIdentities = new WeakMap<Turn, BTree<string, number>>()
+const EMPTY_SLEEP_BY_ID = EmptyBTree as BTree<string, ActiveSleepEntry>
+const EMPTY_SLEEP_BY_ORDER = EmptyBTree as BTree<number, ToolBlock>
+const EMPTY_SLEEP_INDEX: ActiveSleepIndex = {
+  byId: EMPTY_SLEEP_BY_ID,
+  byOrder: EMPTY_SLEEP_BY_ORDER,
+  nextOrder: 0,
+}
+const activeSleepBlocks = new WeakMap<readonly Item[], ActiveSleepIndex>()
 
 function guidanceItemId(item: Item | undefined): string | undefined {
   return item?.type === 'user_message' && item.message.runtimeGuidance === true
     ? item.message.id || item.id || undefined
     : undefined
+}
+
+function activeSleepEntry(item: Item | undefined): [string, ToolBlock] | undefined {
+  if (item?.type !== 'block') return undefined
+  const block = item.block
+  if (
+    block.type !== 'tool' ||
+    block.parentToolUseId ||
+    block.toolName !== 'sleep' ||
+    block.status === 'done' ||
+    block.status === 'error'
+  ) {
+    return undefined
+  }
+  const id = block.id || item.id
+  return id ? [id, block] : undefined
 }
 
 // Interaction IDs are turn-scoped and child agents can resume across turns.
@@ -80,6 +116,31 @@ export function runtimeConversationTurnGuidanceIds(
   return result
 }
 
+export function runtimeConversationTurnActiveSleep(turn: Turn | undefined): ToolBlock | undefined {
+  if (!turn?.items.length) return undefined
+  let active = activeSleepBlocks.get(turn.items)
+  if (!active) {
+    let byId: BTree<string, ActiveSleepEntry> | null = null
+    let byOrder: BTree<number, ToolBlock> | null = null
+    let nextOrder = 0
+    for (const item of turn.items) {
+      const entry = activeSleepEntry(item)
+      if (!entry) continue
+      byId ??= EMPTY_SLEEP_BY_ID.clone()
+      byOrder ??= EMPTY_SLEEP_BY_ORDER.clone()
+      const existing = byId.get(entry[0])
+      if (existing) byOrder.delete(existing.order)
+      const order = nextOrder++
+      byId.set(entry[0], { order, block: entry[1] })
+      byOrder.set(order, entry[1])
+    }
+    active = byId && byOrder ? { byId, byOrder, nextOrder } : EMPTY_SLEEP_INDEX
+    activeSleepBlocks.set(turn.items, active)
+  }
+  const latestOrder = active.byOrder.maxKey()
+  return latestOrder === undefined ? undefined : active.byOrder.get(latestOrder)
+}
+
 function retainTurnAliases(before: Turn, after: Turn) {
   const ids = identities.get(before)
   if (ids) identities.set(after, ids)
@@ -92,6 +153,7 @@ export class TurnAliasChanges {
   private deltas?: Map<string, number>
   private userChanged = false
   private guidanceDeltas?: Map<string, number>
+  private sleepUpdates?: Map<string, ToolBlock | null>
 
   get unchanged() {
     // A zero net count can still reorder IDs. Only share an untouched list.
@@ -120,6 +182,17 @@ export class TurnAliasChanges {
       if (removedGuidance !== undefined) this.changeGuidance(removedGuidance, -1)
       if (addedGuidance !== undefined) this.changeGuidance(addedGuidance, 1)
     }
+    const removedSleep = activeSleepEntry(before)
+    const addedSleep = activeSleepEntry(after)
+    if (removedSleep?.[0] !== addedSleep?.[0] || removedSleep?.[1] !== addedSleep?.[1]) {
+      const updates = (this.sleepUpdates ??= new Map<string, ToolBlock | null>())
+      if (removedSleep && removedSleep[0] !== addedSleep?.[0]) {
+        updates.set(removedSleep[0], null)
+      }
+      if (addedSleep) {
+        updates.set(addedSleep[0], addedSleep[1])
+      }
+    }
     const removed = before && hasAssistantAlias(before) ? before.id : undefined
     const added = after && hasAssistantAlias(after) ? after.id : undefined
     if (removed === added) return
@@ -141,6 +214,34 @@ export class TurnAliasChanges {
       else next.delete(id)
     }
     guidanceIdentities.set(after, next.size ? next : EMPTY_GUIDANCE_TREE)
+  }
+
+  propagateSleep(before: Turn, after: Turn) {
+    if (after.status !== 'streaming') return
+    const cached = activeSleepBlocks.get(before.items)
+    if (!cached) return
+    if (!this.sleepUpdates?.size) {
+      activeSleepBlocks.set(after.items, cached)
+      return
+    }
+    const byId = cached.byId.clone()
+    const byOrder = cached.byOrder.clone()
+    let nextOrder = cached.nextOrder
+    for (const [id, block] of this.sleepUpdates) {
+      const existing = byId.get(id)
+      if (block) {
+        const order = existing ? existing.order : nextOrder++
+        byId.set(id, { order, block })
+        byOrder.set(order, block)
+      } else if (existing) {
+        byId.delete(id)
+        byOrder.delete(existing.order)
+      }
+    }
+    activeSleepBlocks.set(
+      after.items,
+      byOrder.size ? { byId, byOrder, nextOrder } : EMPTY_SLEEP_INDEX
+    )
   }
 
   private compare(before: string[], after: string[]) {
@@ -293,6 +394,7 @@ export function retainHistoryForReplacement(
     if (cached) guidanceIdentities.set(turn, cached)
   } else if (edits) {
     edits.propagateGuidance(old, turn)
+    edits.propagateSleep(old, turn)
   }
   const ids = tails.get(before)
   if (!ids || turn.position !== old.position || turn.id !== old.id) return

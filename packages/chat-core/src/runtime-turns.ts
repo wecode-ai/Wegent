@@ -664,7 +664,7 @@ export function reduceRuntimeConversationTurns(
         for (let index = blockIndex; index >= 0 && index < items.length; index++) {
           const item = items[index];
           if (item.type !== "block" || item.id !== action.blockId) continue;
-          items[index] = mergeRuntimeConversationItem(
+          const nextItem = mergeRuntimeConversationItem(
             item,
             {
               ...item,
@@ -672,6 +672,8 @@ export function reduceRuntimeConversationTurns(
             },
             false,
           );
+          items[index] = nextItem;
+          edits.record(item, nextItem);
         }
         const next: RuntimeConversationTurn = {
           ...turn,

@@ -867,8 +867,8 @@ export function normalizeModelOptions(
   }
   const presetEffort = presetReasoning(options);
   if (presetEffort) normalized.reasoning = presetEffort;
-  if (options.reasoning === 'persistent' && supportsPersistentMode(model) && normalized.reasoning) {
-    normalized.reasoningBeforePersistent = normalized.reasoning
+  if (options.reasoning === 'persistent' && supportsPersistentMode(model)) {
+    if (normalized.reasoning) normalized.reasoningBeforePersistent = normalized.reasoning
     normalized.reasoning = 'persistent'
   }
   // Native task routing is execution identity, not a model-picker control.

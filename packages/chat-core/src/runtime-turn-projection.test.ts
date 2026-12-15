@@ -8,7 +8,10 @@ import {
   appendRuntimeConversationGuidance,
   reduceRuntimeConversationTurns,
 } from "./runtime-turns";
-import { runtimeConversationTurnGuidanceIds } from "./runtime-history-index";
+import {
+  runtimeConversationTurnActiveSleep,
+  runtimeConversationTurnGuidanceIds,
+} from "./runtime-history-index";
 
 const text: RuntimeConversationItem = {
   id: "native-final",
@@ -320,5 +323,75 @@ describe("assistant view identity", () => {
     expect(updatedIds.has("projected-inline")).toBe(true);
     expect(updatedIds.has("guidance-2")).toBe(true);
     expect(initialIds.has("guidance-2")).toBe(false);
+  });
+
+  it("tracks active top-level sleep across trailing guidance, block_updated, and non-monotonic IDs", () => {
+    const firstSleep = {
+      id: "call_zzz",
+      type: "tool" as const,
+      subtaskId: "turn-1",
+      toolName: "sleep",
+      status: "pending" as const,
+      toolInput: { duration_ms: 5_000 },
+      createdAt: 100,
+    };
+    const withSleep = reduceRuntimeConversationTurns([turn], {
+      type: "block_created",
+      subtaskId: "turn-1",
+      block: firstSleep,
+    });
+    expect(runtimeConversationTurnActiveSleep(withSleep[0])).toMatchObject({
+      id: "call_zzz",
+      status: "pending",
+      toolInput: { duration_ms: 5_000 },
+    });
+
+    const withUpdatedDuration = reduceRuntimeConversationTurns(withSleep, {
+      type: "block_updated",
+      subtaskId: "turn-1",
+      blockId: "call_zzz",
+      updates: { toolInput: { duration_ms: 12_000 } },
+    });
+    expect(runtimeConversationTurnActiveSleep(withUpdatedDuration[0])?.toolInput).toEqual({
+      duration_ms: 12_000,
+    });
+
+    const withGuidance = appendRuntimeConversationGuidance(
+      withUpdatedDuration,
+      "turn-1",
+      {
+        id: "guidance-during-sleep",
+        role: "user",
+        content: "Follow up while sleeping",
+        status: "pending",
+        runtimeGuidance: true,
+      },
+      "steer",
+    );
+    expect(runtimeConversationTurnActiveSleep(withGuidance[0])?.id).toBe("call_zzz");
+
+    const withLaterSleep = reduceRuntimeConversationTurns(withGuidance, {
+      type: "block_created",
+      subtaskId: "turn-1",
+      block: { ...firstSleep, id: "call_aaa", createdAt: 200 },
+    });
+    expect(runtimeConversationTurnActiveSleep(withLaterSleep[0])?.id).toBe("call_aaa");
+
+    const afterChildReclassify = reduceRuntimeConversationTurns(withLaterSleep, {
+      type: "block_updated",
+      subtaskId: "turn-1",
+      blockId: "call_aaa",
+      updates: { parentToolUseId: "parent-1" },
+    });
+    expect(runtimeConversationTurnActiveSleep(afterChildReclassify[0])?.id).toBe("call_zzz");
+
+    const afterWake = reduceRuntimeConversationTurns(afterChildReclassify, {
+      type: "block_updated",
+      subtaskId: "turn-1",
+      blockId: "call_zzz",
+      updates: { status: "done" },
+    });
+    expect(runtimeConversationTurnActiveSleep(afterWake[0])).toBeUndefined();
+    expect(runtimeConversationTurnActiveSleep(withGuidance[0])?.id).toBe("call_zzz");
   });
 });

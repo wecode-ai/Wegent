@@ -1,3 +1,4 @@
+import { runtimeConversationTurnActiveSleep } from '@wegent/chat-core/runtime-conversation-turns'
 import { isRuntimeQueueBusyError } from '@wegent/collaboration/execution/runtimeConversationQueue'
 import type { RuntimeTaskAddress } from '@/types/api'
 import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
@@ -73,15 +74,8 @@ export function persistentTurnTiming(
   ) {
     return null
   }
-  const last = turn.items.at(-1)
-  const block = last?.type === 'block' ? last.block : undefined
-  if (
-    block?.type === 'tool' &&
-    !block.parentToolUseId &&
-    block.toolName === 'sleep' &&
-    block.status !== 'done' &&
-    block.status !== 'error'
-  ) {
+  const block = runtimeConversationTurnActiveSleep(turn)
+  if (block) {
     // A sleep's duration is the requested delay. Only the native item status signals wakeup.
     const duration = block.toolInput?.duration_ms ?? block.durationMs
     const wakeAt =

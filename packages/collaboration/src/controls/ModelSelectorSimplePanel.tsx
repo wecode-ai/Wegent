@@ -110,6 +110,19 @@ export function ModelSelectorSimplePanel({
     getControlsForModel(selectedModel).find(candidate => candidate.id === 'reasoning')?.defaultValue
   // A preset drag can reach a supported model even when its starting model lacks ∞.
   const canPull = persistentModeEnabled && Boolean(effectivePersistentMode || usePowerSlider)
+  function applyFallbackSetting(target: ModelPowerSetting) {
+    if (
+      !isSameModelSelection(target.model, selectedModel) &&
+      onSelectModel(target.model) === false
+    ) {
+      return
+    }
+    const effort =
+      target.reasoningEffort ??
+      getControlsForModel(target.model).find(candidate => candidate.id === 'reasoning')
+        ?.defaultValue
+    if (effort) onSelectModelOption('reasoning', effort)
+  }
   function commitSetting(target: ModelPowerSetting) {
     if (
       isSameModelSelection(target.model, selectedModel) &&
@@ -130,12 +143,7 @@ export function ModelSelectorSimplePanel({
     if (onSelectModelAndOptions) {
       onSelectModelAndOptions(target.model, modelPowerOptions(target, selectedModelOptions))
     } else {
-      if (
-        !isSameModelSelection(target.model, selectedModel) &&
-        onSelectModel(target.model) === false
-      )
-        return
-      if (target.reasoningEffort) onSelectModelOption('reasoning', target.reasoningEffort)
+      applyFallbackSetting(target)
     }
   }
   const pull = usePersistentPull(
@@ -171,12 +179,7 @@ export function ModelSelectorSimplePanel({
     if (onSelectModelAndOptions) {
       onSelectModelAndOptions(target.model, modelPowerOptions(target, selectedModelOptions))
     } else {
-      if (
-        !isSameModelSelection(target.model, selectedModel) &&
-        onSelectModel(target.model) === false
-      )
-        return
-      if (target.reasoningEffort) onSelectModelOption('reasoning', target.reasoningEffort)
+      applyFallbackSetting(target)
     }
   })
   const preview = unlock.preview === undefined ? activeDrag : unlockSetting(unlock.preview)

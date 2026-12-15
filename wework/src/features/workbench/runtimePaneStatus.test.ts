@@ -90,7 +90,26 @@ describe('runtime pane status from task lifecycle machine', () => {
     expect(sleeping).toEqual({ state: 'sleeping', wakeAt: 4_010 })
     expect(persistentTurnTiming(machine.getSnapshot(), { ...turn }, sleeping)).toBe(sleeping)
     expect(statusFor(machine).isPersistentTurnActive).toBe(true)
-    turn.items = [{ id: sleep.id, type: 'block', block: { ...sleep, status: 'done' } }]
+    turn.items = [
+      ...turn.items,
+      {
+        id: 'guidance-during-sleep',
+        type: 'user_message',
+        message: {
+          id: 'guidance-during-sleep',
+          role: 'user',
+          content: 'Check once awake',
+          status: 'pending',
+          runtimeGuidance: true,
+          createdAt: '2026-07-02T00:00:01.000Z',
+        },
+      },
+    ]
+    expect(persistentTurnTiming(machine.getSnapshot(), turn, sleeping)).toBe(sleeping)
+    turn.items = [
+      { id: sleep.id, type: 'block', block: { ...sleep, status: 'done' } },
+      turn.items[1],
+    ]
     expect(persistentTurnTiming(machine.getSnapshot(), turn, sleeping)?.state).toBe('working')
     machine.dispatch({ type: 'turn_settled', turnId: 't1', outcome: 'succeeded' })
     expect(timing()).toBeNull()
