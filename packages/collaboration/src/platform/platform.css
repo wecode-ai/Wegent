@@ -225,8 +225,7 @@
   margin-bottom: 16px;
 }
 
-.collaboration-pinned-projects
-  .collaboration-workspace-project.active::before {
+.collaboration-pinned-projects .collaboration-workspace-project.active::before {
   left: 3px;
 }
 
@@ -4546,26 +4545,7 @@ button.collaboration-project-offline:hover {
 }
 
 @container issue-list (max-width: 21rem) {
-  .collaboration-issue-task-names {
-    display: none;
-  }
-
-  .collaboration-issue-table:not(:has(thead)) td.collaboration-issue-table-status {
-    overflow: hidden;
-    padding-inline: 4px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-assignee,
-  .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-assignee {
-    display: none;
-  }
-}
-
-@container issue-list (max-width: 12rem) {
-  .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-status,
-  .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-status {
+  .collaboration-issue-task-label {
     display: none;
   }
 }
@@ -4742,13 +4722,41 @@ button.collaboration-project-offline:hover {
   background: rgb(var(--color-bg-hover));
 }
 
-.collaboration-issue-table:not(:has(thead)) td {
-  padding-block: 10px;
-}
+.collaboration-issue-table:not(:has(thead)) {
+  @container issue-list (width > 27rem) {
+    td {
+      padding-block: 10px;
+    }
 
-.collaboration-issue-table:not(:has(thead)) td.collaboration-issue-table-status,
-.collaboration-issue-table:not(:has(thead)) td.collaboration-issue-table-assignee {
-  padding-inline: 10px;
+    td:not(:first-child) {
+      padding-inline: 10px;
+    }
+  }
+
+  @container issue-list (width <= 27rem) {
+    colgroup {
+      display: none;
+    }
+
+    tr {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 12px;
+      padding: 10px 14px;
+      border-bottom: 1px solid rgb(var(--color-border));
+    }
+
+    td {
+      max-width: 100%;
+      padding: 0;
+      border: 0;
+    }
+
+    td:first-child {
+      width: 100%;
+    }
+  }
 }
 
 .collaboration-issue-table-meta {

@@ -241,6 +241,10 @@ article.project-workbench-card {
     padding-inline-end: 0;
   }
 
+  .collaboration-issue-card-title > .line-clamp-2 {
+    -webkit-line-clamp: 3;
+  }
+
   .collaboration-issue-card-meta {
     display: flex;
     flex-wrap: wrap;
@@ -253,10 +257,6 @@ article.project-workbench-card {
 }
 
 @container project-card (max-width: 148px) {
-  .collaboration-issue-card-title > .line-clamp-2 {
-    -webkit-line-clamp: 3;
-  }
-
   .collaboration-issue-card-meta time > svg {
     display: none;
   }
