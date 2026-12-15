@@ -2027,7 +2027,12 @@ async fn restart_state_if_idle(
     let had_process = state.process.is_some();
     let remaining_stop_timeout = stop_deadline
         .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-    stop_codex_app_server_process_with_timeout(state, pending_error, remaining_stop_timeout).await;
+    Box::pin(stop_codex_app_server_process_with_timeout(
+        state,
+        pending_error,
+        remaining_stop_timeout,
+    ))
+    .await;
     Ok(had_process)
 }
 
@@ -2036,7 +2041,12 @@ async fn stop_codex_app_server_process(
     state: &mut CodexAppServerSharedState,
     pending_error: Option<&str>,
 ) -> bool {
-    stop_codex_app_server_process_with_timeout(state, pending_error, None).await
+    Box::pin(stop_codex_app_server_process_with_timeout(
+        state,
+        pending_error,
+        None,
+    ))
+    .await
 }
 
 async fn stop_codex_app_server_process_with_timeout(

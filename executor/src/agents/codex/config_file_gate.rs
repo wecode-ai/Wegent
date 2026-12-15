@@ -272,13 +272,37 @@ async fn read_codex_config_file_gate_with_options(
         return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
     }
     let gate = codex_config_file_gate(codex_home);
+    if let Ok(guard) = gate.lock().try_read_owned() {
+        return Ok(CodexConfigFileReadGuard {
+            _guard: guard,
+            _gate: gate,
+        });
+    }
+    // Box the contended wait/recovery state machine so hot callers like `drive_codex_turn`
+    // keep a small future frame on debug stacks while paying zero allocation on the fast path.
+    Box::pin(read_codex_config_file_gate_contended(
+        gate,
+        timeout,
+        stalled_grace,
+        shutdown_requested,
+        caller_preparing_state,
+        cancellation,
+    ))
+    .await
+}
+
+async fn read_codex_config_file_gate_contended(
+    gate: Arc<CodexConfigFileGate>,
+    timeout: Duration,
+    stalled_grace: Duration,
+    shutdown_requested: &AtomicBool,
+    caller_preparing_state: Option<&SharedState>,
+    mut cancellation: Option<&mut oneshot::Receiver<()>>,
+) -> Result<CodexConfigFileReadGuard, String> {
     let wrap_guard = |guard| CodexConfigFileReadGuard {
         _guard: guard,
         _gate: Arc::clone(&gate),
     };
-    if let Ok(guard) = gate.lock().try_read_owned() {
-        return Ok(wrap_guard(guard));
-    }
     let _preparing_waiter =
         caller_preparing_state.map(|state| ConfigGatePreparingWaiter::new(state));
     let overall_deadline = tokio::time::Instant::now() + timeout;
