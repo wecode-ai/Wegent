@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path'
 import {
   assertCodeModeOutput,
   assertCodeModeRequest,
+  nativeQuestionName,
   wireDeclarations,
 } from './model-wire-contract.mjs'
 import {
@@ -142,10 +143,16 @@ export function assertProgressiveHi(body, model, budget = countModelRequest(body
     'tool_search',
     'search_deferred_tools',
   ])
+  const questions = new Set()
   for (const tool of declarations) {
     if (tool.type === 'web_search' && !tool.name && !tool.parameters && !tool.input_schema) continue
-    const name = tool.name?.replace(/^functions__/, '') ?? tool.type
-    const nativeNamespace = !tool.namespace || tool.namespace === 'functions'
+    const question = nativeQuestionName(tool)
+    if (question) {
+      if (questions.has(question)) failures.push('duplicate native question: ' + question)
+      questions.add(question)
+    }
+    const name = question ?? tool.name?.replace(/^functions__/, '') ?? tool.type
+    const nativeNamespace = question || !tool.namespace || tool.namespace === 'functions'
     if (!nativeNamespace || !bootstrap.has(name)) {
       failures.push('undiscovered tool schema leaked: ' + (tool.namespace ?? '') + '.' + name)
     }

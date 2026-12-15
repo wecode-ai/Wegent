@@ -82,6 +82,11 @@ fn parse(object: &Map<String, Value>) -> Option<Map<String, Value>> {
     {
         document.insert("pluginSync".to_owned(), Value::Object(sync));
     }
+    if let Some(supported) =
+        field(object, "projectTaskClose", "project_task_close").and_then(Value::as_bool)
+    {
+        document.insert("projectTaskClose".to_owned(), Value::Bool(supported));
+    }
     // Members outside the declared contract belong to a distribution extension
     // normalizer, so their reported document is kept as it arrived.
     for (key, value) in object {
@@ -93,7 +98,7 @@ fn parse(object: &Map<String, Value>) -> Option<Map<String, Value>> {
 }
 
 /// Top-level members of `RuntimeFeatures`, by alias and by field name.
-const DECLARED: [&str; 13] = [
+const DECLARED: [&str; 15] = [
     "schemaVersion",
     "schema_version",
     "runtimeTaskCreate",
@@ -107,6 +112,8 @@ const DECLARED: [&str; 13] = [
     "plugin_sync",
     "connectionEvents",
     "connection_events",
+    "projectTaskClose",
+    "project_task_close",
 ];
 
 /// `_normalize_runtime_features`' recovery branch after a validation error.

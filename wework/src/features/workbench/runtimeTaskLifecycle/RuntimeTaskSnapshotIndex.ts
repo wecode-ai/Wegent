@@ -1,13 +1,14 @@
+import { BTreeEx } from 'sorted-btree/extended/index.js'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
 
 /** Point lookups and insertion-order iteration over a copy-on-write snapshot. */
 export class RuntimeTaskSnapshotIndex<Value> implements Iterable<[string, Value]> {
-  readonly #byKey: BTree<string, { order: number; value: Value }>
+  readonly #byKey: BTreeEx<string, { order: number; value: Value }>
   readonly #byOrder: BTree<number, [string, Value]>
 
   constructor(
-    byKey: BTree<string, { order: number; value: Value }> = EmptyBTree.clone(),
+    byKey: BTreeEx<string, { order: number; value: Value }> = new BTreeEx(),
     byOrder: BTree<number, [string, Value]> = EmptyBTree.clone()
   ) {
     this.#byKey = byKey
@@ -26,7 +27,11 @@ export class RuntimeTaskSnapshotIndex<Value> implements Iterable<[string, Value]
     return this.#byKey.has(key)
   }
 
-  set(key: string, value: Value, order: number): RuntimeTaskSnapshotIndex<Value> {
+  set(
+    key: string,
+    value: Value,
+    order = this.#byKey.get(key)?.order ?? (this.#byOrder.maxKey() ?? -1) + 1
+  ): RuntimeTaskSnapshotIndex<Value> {
     const previous = this.#byKey.get(key)
     if (previous?.order === order && previous.value === value) return this
     const byKey = this.#byKey.clone()
@@ -45,6 +50,15 @@ export class RuntimeTaskSnapshotIndex<Value> implements Iterable<[string, Value]
     byKey.delete(key)
     byOrder.delete(previous.order)
     return new RuntimeTaskSnapshotIndex(byKey, byOrder)
+  }
+
+  visitChanges(
+    previous: RuntimeTaskSnapshotIndex<Value>,
+    visit: (key: string) => void,
+    includeUpdates = true
+  ): void {
+    if (this !== previous)
+      previous.#byKey.diffAgainst(this.#byKey, visit, visit, includeUpdates ? visit : undefined)
   }
 
   recentKeys(limit: number): string[] {

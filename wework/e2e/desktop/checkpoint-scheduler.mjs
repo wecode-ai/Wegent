@@ -15,6 +15,9 @@ export const RESOURCE_EXCLUSIVE_CHECKPOINTS = new Set([
   // The final Native logout retry has a 2.7–3s dispatch window. Four concurrent
   // desktop sessions exhausted that window on a saturated runner in run 46897860537.
   'plugin-account-auth-password',
+  // Three Backend starts competed with parallel Electron sessions in run 49239542849.
+  // Recovery passed with only 2.5s left for teardown before the 900s watchdog.
+  'cloud-model-recovery',
 ])
 
 export const LINUX_CORE_HISTORY_CHECKPOINT = 'running-conversation-history'

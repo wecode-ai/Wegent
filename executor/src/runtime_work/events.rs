@@ -735,6 +735,9 @@ impl CodexNotificationEventMapper {
                 self.emit_context_compaction_once(&emit_context, notification.params);
             }
             "thread/tokenUsage/updated" => {
+                if self.is_subagent_delta(notification.params) {
+                    return;
+                }
                 emit_response_event(
                     event_tx,
                     device_id,
@@ -3223,8 +3226,29 @@ mod tests {
             ..ExecutionRequest::default()
         };
 
-        map_codex_notification(
-            &Some(event_tx),
+        let mut mapper = CodexNotificationEventMapper::default();
+        mapper.observe_root_thread_id("thread-1");
+        let event_tx = Some(event_tx);
+        for (thread, path) in [("thread-2", None), ("thread-1", Some("/root/worker"))] {
+            mapper.map(
+                &event_tx,
+                "device-1",
+                "local-1",
+                &request,
+                json!({
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "threadId": thread,
+                        "agentPath": path,
+                        "tokenUsage": { "last": { "totalTokens": 500 } }
+                    }
+                }),
+            );
+        }
+        assert!(event_rx.is_empty());
+
+        mapper.map(
+            &event_tx,
             "device-1",
             "local-1",
             &request,

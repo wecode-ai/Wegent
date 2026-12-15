@@ -40,6 +40,17 @@ class SubtaskRuntimeReads:
     ) -> tuple[Any, Query]:
         raise NotImplementedError
 
+    def list_pending_executor_refs_for_task(
+        self, db: Session, *, task_id: int, owner_user_id: int
+    ) -> list[tuple[str | None, str]]:
+        model, query = self._runtime_read_query(db, task_id, owner_user_id)
+        refs = (
+            query.with_entities(model.executor_namespace, model.executor_name)
+            .filter(model.executor_name != "", model.executor_deleted_at.is_not(True))
+            .distinct()
+        )
+        return [(namespace, name) for namespace, name in refs]
+
     def ids_query_by_task(
         self,
         db: Session,

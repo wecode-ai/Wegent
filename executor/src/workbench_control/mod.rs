@@ -365,9 +365,9 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
     }
 }
 
-pub(crate) fn tools() -> Vec<Value> {
+pub(crate) fn tools() -> &'static [Value] {
     static TOOLS: std::sync::LazyLock<Vec<Value>> = std::sync::LazyLock::new(build_tools);
-    TOOLS.clone()
+    &TOOLS
 }
 
 fn build_tools() -> Vec<Value> {
@@ -390,10 +390,7 @@ fn build_tools() -> Vec<Value> {
 
 #[cfg(test)]
 pub(crate) fn assert_output_contract(name: &str, value: &Value) {
-    let definition = tools()
-        .into_iter()
-        .find(|tool| tool["name"] == name)
-        .unwrap();
+    let definition = tools().iter().find(|tool| tool["name"] == name).unwrap();
     assert!(
         catalog::matches_schema(&definition["outputSchema"], value),
         "{name} returned data outside its outputSchema: {value}"

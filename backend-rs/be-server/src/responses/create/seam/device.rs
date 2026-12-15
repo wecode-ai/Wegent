@@ -14,6 +14,12 @@ use super::{
     ExecutionRequest, build_failure_message, mark_subtask_running, recover_before_dispatch, routing,
 };
 
+const PUBLISH_UNLESS_DELETING: &str = r"
+if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
+redis.call('PUBLISH', ARGV[1], ARGV[2])
+return 1
+";
+
 /// `ExecutionDispatcher._resolve_device_route_id` (`dispatcher.py:391-415`):
 /// map a submitted device identity to its heartbeat connection route. A missing
 /// owned row falls back to the submitted route; it never errors or drops the
@@ -110,14 +116,25 @@ pub(super) async fn dispatch_device_turn(
         &format!("device:{}:{device_route}", request.user_id),
     );
     use brz_redis::Redis as _;
-    if let Err(error) = redis
-        .publish(crate::socketio_emit::SOCKETIO_CHANNEL, message)
-        .await
-    {
-        tracing::error!(%error, task_id = request.task_id, "task:execute publish failed");
-        return Err(FastApiError::internal());
+    let fence_key = format!("task:delete-fence:{}", request.task_id);
+    let published: Result<i64, _> = redis
+        .eval(
+            PUBLISH_UNLESS_DELETING,
+            [fence_key],
+            [crate::socketio_emit::SOCKETIO_CHANNEL, message.as_str()],
+        )
+        .await;
+    match published {
+        Ok(1) => Ok(()),
+        Ok(_) => Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Task deletion prevents device execution",
+        )),
+        Err(error) => {
+            tracing::error!(%error, task_id = request.task_id, "task:execute publish failed");
+            Err(FastApiError::internal())
+        }
     }
-    Ok(())
 }
 
 /// `SubtaskStore.update_executor_info` (`dispatcher.py:417-454`): the subtask's
@@ -167,6 +184,22 @@ async fn set_subtask_executor(
                     "Selected device is offline",
                 )));
             }
+            // A paused device registration must not lock out cancelling the turn.
+            let task: Option<brz_mysql::MysqlRow> = transaction
+                .fetch_optional(
+                    format!(
+                        "SELECT id FROM {} WHERE id=? AND kind='Task' AND is_active IN (1, 2) FOR UPDATE",
+                        tables.tasks
+                    ),
+                    (request.task_id,),
+                )
+                .await?;
+            if task.is_none() {
+                return Ok(Err(FastApiError::detail(
+                    StatusCode::CONFLICT,
+                    "Task is no longer dispatchable",
+                )));
+            }
             // The turn has just been committed. Read it on the binding writer
             // after taking the device owner lock that protects registration.
             let row: Option<brz_mysql::MysqlRow> = transaction
@@ -181,7 +214,7 @@ async fn set_subtask_executor(
             let _: Vec<brz_mysql::MysqlRow> = transaction
                 .fetch_all(contexts, (request.subtask_id,))
                 .await?;
-            transaction
+            let updated = transaction
                 .execute(
                     format!(
                         "UPDATE {table} SET executor_namespace=?, executor_name=?, updated_at=? \
@@ -197,6 +230,12 @@ async fn set_subtask_executor(
                     ),
                 )
                 .await?;
+            if updated.rows_affected == 0 {
+                return Ok(Err(FastApiError::detail(
+                    StatusCode::CONFLICT,
+                    "Subtask is no longer dispatchable",
+                )));
+            }
             Ok(Ok(()))
         })
         .await
