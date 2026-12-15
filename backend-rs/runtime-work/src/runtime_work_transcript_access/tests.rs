@@ -269,3 +269,48 @@ async fn project_snapshot_dispatch_lookup_keeps_both_historical_authorities() {
         [3, 0, 0, 0]
     );
 }
+
+#[tokio::test]
+async fn member_assignment_checks_both_aliases_with_one_owned_read() {
+    let mysql = MysqlRows::start_results(|sql| {
+        assert!(sql.contains("kinds.user_id = 86"));
+        assert!(sql.contains("kinds.is_active = true"));
+        let device = |id| {
+            vec![
+                ("kinds_id", Column::I64(id)),
+                ("kinds_name", Column::Text("shared".into())),
+                (
+                    "kinds_json",
+                    Column::Text(
+                        json!({"spec":{"deviceType":"app","deviceId":format!("app-{id}")}})
+                            .to_string(),
+                    ),
+                ),
+            ]
+        };
+        let rows = if sql.contains("AND kinds.id = 7") {
+            vec![device(7)]
+        } else {
+            vec![device(7), device(8)]
+        };
+        (device(7), rows)
+    })
+    .await;
+    for (left, right, accepted, reads) in [
+        ("app-record-7", "app-record-7", true, 1),
+        ("app-record-7", "app-record-8", false, 0),
+        ("app-record-7", " app-7 ", true, 1),
+        ("app-7", "app-8", false, 1),
+        ("shared", "shared", false, 1),
+    ] {
+        let before = mysql.queries().len();
+        assert_eq!(
+            assignment_devices_match(&mysql.mysql, 86, left, right)
+                .await
+                .unwrap(),
+            accepted,
+            "{left} {right}"
+        );
+        assert_eq!(mysql.queries().len() - before, reads);
+    }
+}

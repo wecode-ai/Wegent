@@ -8,7 +8,10 @@ use serde_json::Value;
 
 use crate::RuntimeWorkState;
 use crate::cloud_projects::authorized_project;
-use crate::device_identity::{owned_device_identity_ids, resolve_owned_device_alias};
+use crate::device_identity::{
+    DeviceIdentitySnapshot, resolve_device_alias, resolve_owned_device_alias,
+    unambiguous_device_identity_ids,
+};
 use crate::http_compat::FastApiError;
 use crate::loop_tasks::assignment_repository::{LOOP_ITEMS_UNLABELED, LoopItemGetRow};
 use crate::loop_tasks::loop_repository::{LoopItemRepository, has_permission};
@@ -240,20 +243,22 @@ pub(super) async fn bound_target<M: Mysql>(
          AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND (unlinked_at IS NULL OR unlinked_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))",
         (project_id, issue_id, task)).await.map_err(database_error)?;
-    let mut aliases = HashMap::new();
-    for owner in executions
+    let candidate_owners = executions
         .iter()
         .map(|row| row.executor_owner_user_id)
         .chain(bindings.iter().filter_map(|row| row.task_user_id))
-        .collect::<BTreeSet<_>>()
-    {
-        aliases.insert(
-            owner,
-            owned_device_identity_ids(mysql, owner, device)
-                .await
-                .map_err(database_error)?,
-        );
-    }
+        .collect::<BTreeSet<_>>();
+    let devices = DeviceIdentitySnapshot::owned_rows(mysql, candidate_owners.iter().copied())
+        .await
+        .map_err(database_error)?;
+    let aliases = candidate_owners
+        .into_iter()
+        .map(|owner| {
+            let rows = devices.get(&owner).map(Vec::as_slice).unwrap_or_default();
+            (owner, unambiguous_device_identity_ids(rows, device))
+        })
+        .collect::<HashMap<_, _>>();
+    drop(devices);
     let executions: Vec<&Execution> = executions
         .iter()
         .filter(|row| execution_matches(row, task, &aliases))
@@ -343,7 +348,7 @@ async fn member_owners<M: Mysql>(
         "SELECT id, executor_owner_user_id, runtime_device_id, runtime_task_id, execution_payload \
          FROM loop_item_executions WHERE cloud_project_id = ? AND loop_item_id = ?",
         (project_id, issue_id)).await.map_err(database_error)?;
-    let mut owners = BTreeSet::new();
+    let mut candidates = Vec::new();
     for target in activities.iter().filter(|row| {
         row.active != 0
             && row.runtime_task_id == task
@@ -363,37 +368,50 @@ async fn member_owners<M: Mysql>(
                                 row.origin().get("dispatch_id").and_then(Value::as_str) == Some(id)
                             }))
             })
-            .filter(|row| !row.runtime_device_id.is_empty())
-            .ok_or_else(|| {
-                error(
-                    StatusCode::CONFLICT,
-                    "The collaboration activity has no execution binding",
-                )
-            })?;
-        let aliases = owned_device_identity_ids(mysql, dispatch.executor_owner_user_id, device)
-            .await
-            .map_err(database_error)?;
+            .filter(|row| !row.runtime_device_id.is_empty());
+        candidates.push((dispatch, target));
+        // Defer this conflict until earlier activities have been validated in order.
+        if dispatch.is_none() {
+            break;
+        }
+    }
+    let devices = DeviceIdentitySnapshot::owned_rows(
+        mysql,
+        candidates
+            .iter()
+            .filter_map(|(row, _)| row.map(|r| r.executor_owner_user_id)),
+    )
+    .await
+    .map_err(database_error)?;
+    let mut owners = BTreeSet::new();
+    let mut aliases_by_owner = HashMap::new();
+    let mut resolved = HashMap::new();
+    for (dispatch, target) in candidates {
+        let dispatch = dispatch.ok_or_else(|| {
+            error(
+                StatusCode::CONFLICT,
+                "The collaboration activity has no execution binding",
+            )
+        })?;
+        let owner = dispatch.executor_owner_user_id;
+        let rows = devices
+            .get(&dispatch.executor_owner_user_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let aliases = aliases_by_owner
+            .entry(owner)
+            .or_insert_with(|| unambiguous_device_identity_ids(rows, device));
         if !aliases.contains(&target.runtime_device_id) {
             continue;
         }
         member_assignment(dispatch, target, &activities)?;
-        let manager = resolve_owned_device_alias(
-            mysql,
-            dispatch.executor_owner_user_id,
-            &dispatch.runtime_device_id,
-        )
-        .await
-        .map_err(database_error)?;
-        let member = resolve_owned_device_alias(
-            mysql,
-            dispatch.executor_owner_user_id,
-            &target.runtime_device_id,
-        )
-        .await
-        .map_err(database_error)?;
-        if manager.is_none()
-            || manager.as_ref().map(|row| row.id) != member.as_ref().map(|row| row.id)
-        {
+        let mut resolve = |address| {
+            *resolved
+                .entry((owner, address))
+                .or_insert_with(|| resolve_device_alias(rows, address).map(|row| row.id))
+        };
+        let manager = resolve(dispatch.runtime_device_id.as_str());
+        if manager.is_none() || manager != resolve(target.runtime_device_id.as_str()) {
             return Err(error(
                 StatusCode::CONFLICT,
                 "The collaboration member session does not match its assignment",

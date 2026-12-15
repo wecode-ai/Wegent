@@ -679,11 +679,17 @@ class RealCloudEnvironment {
               FROM performance_schema.events_statements_summary_by_digest IGNORE INDEX (SCHEMA_NAME)
               WHERE SCHEMA_NAME = %s AND DIGEST IS NOT NULL
               UNION ALL
-              SELECT NULL, NULL, VARIABLE_VALUE, 0, 0, NULL, NULL
+              SELECT NULL, 'Performance_schema_digest_lost', VARIABLE_VALUE, 0, 0, NULL, NULL
               FROM performance_schema.global_status
               WHERE VARIABLE_NAME = 'Performance_schema_digest_lost'
                 AND EXISTS (SELECT 1 FROM performance_schema.setup_consumers
-                            WHERE NAME = 'statements_digest' AND ENABLED = 'YES')`,
+                            WHERE NAME = 'statements_digest' AND ENABLED = 'YES')
+              UNION ALL
+              SELECT NULL, EVENT_NAME, COUNT_STAR, SUM_ROWS_EXAMINED, SUM_SELECT_SCAN, NULL, NULL
+              FROM performance_schema.events_statements_summary_global_by_event_name
+              WHERE EVENT_NAME = 'statement/com/Execute'
+                AND EXISTS (SELECT 1 FROM performance_schema.setup_instruments
+                            WHERE NAME = 'statement/com/Execute' AND ENABLED = 'YES')`,
         params: [this.databaseName],
       }),
       commandOutputAsync(redisCliBinary(), [
@@ -695,14 +701,27 @@ class RealCloudEnvironment {
         'all',
       ]),
     ])
-    const status = rows.find(row => row.digest === null)
+    const status = rows.find(
+      row => row.digest === null && row.statementPattern === 'Performance_schema_digest_lost'
+    )
     if (!status || this.mysql.exitCode !== null || this.mysql.signalCode !== null) {
       throw new Error('MySQL statement digest instrumentation is unavailable')
     }
+    // Binary prepared executions are absent from the per-schema digest summary.
+    // This MySQL process belongs to the checkpoint, so its global counters are
+    // available alongside the digest-based budget.
+    const prepared = rows.find(
+      row => row.digest === null && row.statementPattern === 'statement/com/Execute'
+    )
     return {
       mysql: {
         processId: this.mysql.pid,
         lost: Number(status.statements),
+        binaryPrepared: prepared && {
+          statements: Number(prepared.statements),
+          rowsExamined: Number(prepared.rowsExamined),
+          firstTableFullScans: Number(prepared.firstTableFullScans),
+        },
         digests: rows
           .filter(row => row.digest !== null)
           .map(row => ({

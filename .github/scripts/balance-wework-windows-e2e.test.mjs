@@ -216,6 +216,21 @@ test('unknown preparation members keep their shared preparation group on its ori
   assert.deepEqual(balanced, matrix)
 })
 
+test('unknown shared preparation keeps the known peak when consolidation increases it', () => {
+  const matrix = {
+    include: [
+      { id: 'core-1', segments: 'local-harness' },
+      { id: 'core-2', segments: 'claude-runtime' },
+      { id: 'core-3', segments: 'claude-runtime-message-sequence' },
+    ],
+  }
+  const balanced = balanceWindowsMatrix(matrix, {
+    'claude-runtime': 100,
+    'claude-runtime-message-sequence': 100,
+  })
+  assert.deepEqual(balanced, matrix)
+})
+
 test('additional unmeasured checkpoints cannot raise known peaks or receive new siblings', () => {
   const measured = JSON.parse(
     readFileSync(new URL('../ci/wework-windows-checkpoint-durations.json', import.meta.url))

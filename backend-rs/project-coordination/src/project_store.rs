@@ -3,7 +3,7 @@
 
 //! Shared, transactional persistence for the polymorphic project rows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use brz_mysql::{
     FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction, MysqlValue, MysqlValueWriter,
@@ -143,6 +143,23 @@ impl InsertColumns {
         Ok(Self(columns))
     }
 
+    pub fn required_columns(&self) -> HashSet<String> {
+        self.0
+            .iter()
+            .filter(|column| column.is_nullable == "NO")
+            .map(|column| column.column_name.clone())
+            .collect()
+    }
+
+    pub async fn insert(
+        &self,
+        tx: &mut impl MysqlTransaction,
+        kind: &str,
+        values: Value,
+    ) -> MysqlResult<String> {
+        insert_with_conflict_clause(tx, &self.0, kind, values, "").await
+    }
+
     pub async fn insert_once(
         &self,
         tx: &mut impl MysqlTransaction,
@@ -188,8 +205,10 @@ pub async fn insert(
     kind: &str,
     values: Value,
 ) -> MysqlResult<String> {
-    let columns = InsertColumns::load(tx).await?;
-    insert_with_conflict_clause(tx, &columns.0, kind, values, "").await
+    InsertColumns::load(tx)
+        .await?
+        .insert(tx, kind, values)
+        .await
 }
 
 pub async fn insert_once(

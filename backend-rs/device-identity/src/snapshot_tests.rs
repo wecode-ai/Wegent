@@ -209,3 +209,19 @@ async fn indexed_shared_snapshot_matches_alias_rules_with_one_device_query() {
     assert!(queries[0].sql.contains("kinds.kind = 'Device'"));
     assert_eq!(queries[0].first_integer, Some(7));
 }
+
+#[tokio::test]
+async fn transcript_device_reads_are_batched_by_distinct_owner() {
+    for (owners, expected) in [(vec![], 0), (vec![7], 1), (vec![7, 9, 7, 11], 3)] {
+        let mysql = wegent_backend_test_support::KindQueryCapture::default();
+        let devices = DeviceIdentitySnapshot::owned_rows(&mysql, owners)
+            .await
+            .unwrap();
+        assert!(devices.is_empty());
+        let reads = mysql.queries();
+        assert_eq!(reads.len(), usize::from(expected != 0));
+        if let Some(read) = reads.first() {
+            assert_eq!(read.args, expected);
+        }
+    }
+}

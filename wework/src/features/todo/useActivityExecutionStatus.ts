@@ -99,6 +99,8 @@ export function useActivityExecutionDisplayStatus(
       logRuntimeTaskCreateStage('runtime-activity-execution', {
         messageId: message.messageId,
         recordedStatus: message.status,
+        hasPublicReply: typeof message.metadata?.public_execution_reply === 'string',
+        hasContent: Boolean(message.content),
         triggerMessageId: message.triggerMessageId,
         deviceId: message.runtimeAddress.deviceId,
         taskId: message.runtimeAddress.taskId,

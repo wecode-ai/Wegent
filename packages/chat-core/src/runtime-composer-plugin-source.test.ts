@@ -77,6 +77,25 @@ describe('runtime composer plugin source', () => {
     })
   })
 
+  it.each([
+    ['\\\\?\\D:\\plugins\\cache\\local-tools\\pdf\\1.0', 'D:/plugins/cache/local-tools/pdf/1.0'],
+    ['\\\\server\\share', 'D:/plugins/cache/local-tools/server/share'],
+    ['\\folder', 'D:/plugins/cache/local-tools/folder'],
+  ])('resolves Windows package icons without changing the path boundary for %s', (path, root) => {
+    const value = decodeRuntimeComposerSnapshot(address, {
+      ...wire,
+      marketplaces: [
+        {
+          name: 'local-tools',
+          path: 'D:/plugins/cache/local-tools',
+          plugins: [{ ...plugin, source: { path } }],
+        },
+      ],
+    })
+    const apps = composerAppsFromRuntimeSnapshot(value, address.deviceId, translate)
+    expect(apps[0].logoUrl).toBe(root + '/assets/icon.svg')
+  })
+
   it('limits the Wework inventory to plugins registered in the selected runtime', () => {
     const value = snapshot()
     value.marketplaces = []

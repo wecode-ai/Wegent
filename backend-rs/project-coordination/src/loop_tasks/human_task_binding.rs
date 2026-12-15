@@ -43,7 +43,7 @@ pub async fn human_task_binding_with_comments(
         Some(comments) => comments,
         None => {
             owned_comments = repository
-                .list_item_comments(&item.id)
+                .list_assignment_comments(&item.id)
                 .await
                 .map_err(HttpError::internal)?;
             &owned_comments

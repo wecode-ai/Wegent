@@ -24,13 +24,16 @@ use crate::board_snapshot::repository::{
 };
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
 use crate::cloud_projects::members::workspace_kind;
+use crate::project_runner_recovery::{IssueBinding, resolve_history_on};
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn eligible_runner<M: Mysql>(
     mysql: &M,
     redis: Option<&brz_redis::RedisService>,
     cloud_models: &dyn crate::RunnerCloudModels,
     execution: &QueueExecution,
     device: &KindRow,
+    binding: &mut Option<IssueBinding>,
     issues: Option<&HashMap<String, IssueMeta>>,
     viewer: Option<&wegent_identity::auth::UserRow>,
 ) -> MysqlResult<bool> {
@@ -44,11 +47,16 @@ pub(super) async fn eligible_runner<M: Mysql>(
         return Ok(false);
     }
     let route = &execution.selection["runner_routing"];
-    let bound = issue_binding(mysql, &execution.loop_item_id, issues).await?;
-    if bound == IssueBinding::Unavailable {
+    // Only the candidate list for this execution shares the binding. Recovery
+    // still locks and revalidates the Issue when a prior environment is specified.
+    let bound = match binding {
+        Some(bound) => &*bound,
+        None => &*binding.insert(issue_binding(mysql, &execution.loop_item_id, issues).await?),
+    };
+    if *bound == IssueBinding::Unavailable {
         return Ok(false);
     }
-    if let IssueBinding::Device(ref bound) = bound
+    if let IssueBinding::Device(bound) = bound
         && *bound != device.id.to_string()
         && !original_session(execution)
         && !permits_runner_recovery(mysql, execution, bound).await?
@@ -678,15 +686,6 @@ fn original_session(execution: &QueueExecution) -> bool {
         && execution.runtime_request["newSession"] == Value::Bool(false)
 }
 
-/// An unavailable historical device requires explicit repair. Treating it
-/// as an unbound issue would allow a different device to claim the work.
-#[derive(Debug, PartialEq, Eq)]
-enum IssueBinding {
-    Unbound,
-    Device(String),
-    Unavailable,
-}
-
 /// `issue_binding`: the issue's explicit runner binding, else the unambiguous
 /// historical device.
 async fn issue_binding(
@@ -759,30 +758,15 @@ async fn historical_issue_binding(
             (),
         )
         .await?;
-    let mut resolved = None;
-    let mut conflict = false;
-    for (owner_id, alias) in executions
+    let history = executions
         .into_iter()
-        .map(|row| (row.owner_id, row.alias))
-        .chain(items.into_iter().map(|row| (row.owner_id, row.alias)))
-    {
-        let device =
-            resolve_owned_device_alias(mysql, owner_id.unwrap_or_default(), &alias).await?;
-        if let Some(device) = device {
-            conflict |= resolved
-                .replace(device.id)
-                .is_some_and(|prior| prior != device.id);
-        } else {
-            conflict = true;
-        }
-    }
-    Ok(if conflict {
-        IssueBinding::Unavailable
-    } else if let Some(id) = resolved {
-        IssueBinding::Device(id.to_string())
-    } else {
-        IssueBinding::Unbound
-    })
+        .map(|row| (row.owner_id.unwrap_or_default(), row.alias))
+        .chain(
+            items
+                .into_iter()
+                .map(|row| (row.owner_id.unwrap_or_default(), row.alias)),
+        );
+    resolve_history_on(&mut &*mysql, history).await
 }
 
 /// `permits_runner_recovery`: a persisted recovery source may claim when no

@@ -310,6 +310,7 @@ async fn create_assistant_dispatch(
                 }
             }
             let mut sequence = locked_project.next_item_number;
+            let columns = store::InsertColumns::load(tx).await?;
             let root_context = json!({
                 "dispatch_id": dispatch_id,
                 "intent_id": request.intent_id,
@@ -352,6 +353,7 @@ async fn create_assistant_dispatch(
             }
             let root = issues::insert_issue_on(
                 tx,
+                &columns,
                 &locked_project,
                 i64::from(user.id),
                 &request.goal,
@@ -381,6 +383,7 @@ async fn create_assistant_dispatch(
                     state,
                     &mut queued,
                     WegentEnqueue {
+                        columns: &columns,
                         project: &locked_project,
                         issue: &assigned_root,
                         entry: manager_entry,
@@ -400,17 +403,14 @@ async fn create_assistant_dispatch(
                     pending.push(notification);
                 }
             } else {
-                let (root_assignment_id, _) =
-                    crate::background_jobs::project::assignments::record(
+                let root_assignment_id =
+                    crate::background_jobs::project::assignments::record_first_manual(
                         tx,
+                        &columns,
                         &assigned_root,
-                        "human",
-                        &manager.to_string(),
-                        &manager_name,
                         i64::from(user.id),
+                        ("human", &manager.to_string(), &manager_name),
                         true,
-                        "manual",
-                        &Value::Null,
                     )
                     .await?;
                 if let Some(notification) =
@@ -477,6 +477,7 @@ async fn create_assistant_dispatch(
                 }
                 let child = issues::insert_issue_on(
                     tx,
+                    &columns,
                     &locked_project,
                     i64::from(user.id),
                     &format!("{} · {}", request.goal, entry.user_name),
@@ -514,6 +515,7 @@ async fn create_assistant_dispatch(
                         state,
                         &mut queued,
                         WegentEnqueue {
+                            columns: &columns,
                             project: &locked_project,
                             issue: &assigned,
                             entry,
@@ -529,17 +531,14 @@ async fn create_assistant_dispatch(
                         pending.push(notification);
                     }
                 } else {
-                    let (assignment_id, _) =
-                        crate::background_jobs::project::assignments::record(
+                    let assignment_id =
+                        crate::background_jobs::project::assignments::record_first_manual(
                             tx,
+                            &columns,
                             &assigned,
-                            "human",
-                            &assignment.user_id.to_string(),
-                            &entry.user_name,
                             i64::from(user.id),
+                            ("human", &assignment.user_id.to_string(), &entry.user_name),
                             true,
-                            "manual",
-                            &Value::Null,
                         )
                         .await?;
                     if let Some(notification) =
@@ -578,7 +577,7 @@ async fn create_assistant_dispatch(
                 "creator_user_id": user.id,
                 "request_fingerprint": request_fingerprint,
             });
-            crate::background_jobs::project::store::insert(
+            columns.insert(
                 tx,
                 "assistant_dispatch",
                 json!({
@@ -630,6 +629,7 @@ fn dispatch_tags(base: &[&str], capabilities: &[String]) -> Vec<String> {
 }
 
 struct WegentEnqueue<'a> {
+    columns: &'a store::InsertColumns,
     project: &'a store::Node,
     issue: &'a store::Node,
     entry: &'a ProjectAssistantRosterEntry,
@@ -647,6 +647,7 @@ async fn enqueue_wegent_agent(
     request: WegentEnqueue<'_>,
 ) -> brz_mysql::MysqlResult<Option<crate::background_jobs::project::notifications::Pending>> {
     let WegentEnqueue {
+        columns,
         project,
         issue,
         entry,
@@ -697,16 +698,13 @@ async fn enqueue_wegent_agent(
     if execution.status == "queued" {
         queued.push(execution.id);
     }
-    let (_assignment_id, _) = crate::background_jobs::project::assignments::record(
+    crate::background_jobs::project::assignments::record_first_manual(
         tx,
+        columns,
         issue,
-        "agent",
-        &agent.id,
-        &entry.display_name,
         assigner,
+        ("agent", &agent.id, &entry.display_name),
         true,
-        "manual",
-        &Value::Null,
     )
     .await?;
     tx.execute(

@@ -63,6 +63,11 @@ function fixture() {
     lifecycleStore: store,
     projectExecutionMode: 'default',
     projectWorktreeBranch: null,
+    getProjectWorkSelection: () => ({
+      state: initialWorkbenchState,
+      projectExecutionMode: 'default',
+      projectWorktreeBranch: null,
+    }),
     isOptionsLocked: false,
     attachmentSelection: { attachments: [], resetAttachments: vi.fn() },
     modelSelection: { models: [], selectedModel: null, selectedModelOptions: {} },

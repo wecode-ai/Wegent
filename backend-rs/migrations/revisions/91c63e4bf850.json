@@ -1,0 +1,29 @@
+{
+  "revision": "91c63e4bf850",
+  "parents": [
+    "8f4c72ba19de"
+  ],
+  "source": "20261211_91c63e4bf850_index_runtime_task_binding.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX idx_loop_items_owner_task_binding (task_user_id, task_id, resource_type, loop_item_id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME='idx_loop_items_owner_task_binding'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_loop_items_owner_task_binding"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND INDEX_NAME='idx_loop_items_owner_task_binding'",
+        "nonzero": true
+      }
+    }
+  ]
+}

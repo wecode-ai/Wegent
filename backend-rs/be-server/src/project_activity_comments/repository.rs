@@ -523,10 +523,7 @@ pub(super) async fn human_task_bindings<T: MysqlTransaction>(
         return Ok(None);
     }
     let comments: Vec<CommentRow> = transaction
-        .fetch_all(
-            assignment_comments_query(std::slice::from_ref(&item_id.to_owned())),
-            (),
-        )
+        .fetch_all(assignment_comments_query(1), (item_id,))
         .await?;
     let cancelled: std::collections::HashSet<&str> = comments
         .iter()

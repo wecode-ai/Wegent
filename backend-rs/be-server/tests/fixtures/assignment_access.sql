@@ -19,7 +19,8 @@ CREATE TABLE resource_members (
   id BIGINT PRIMARY KEY, resource_type VARCHAR(64), resource_id BIGINT, entity_type VARCHAR(64),
   entity_id VARCHAR(100), entity_display_name VARCHAR(100), user_id INT, role VARCHAR(32),
   status VARCHAR(32), invited_by_user_id INT, share_link_id BIGINT, reviewed_by_user_id INT,
-  reviewed_at DATETIME, copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME
+  reviewed_at DATETIME, copied_resource_id BIGINT, requested_at DATETIME, created_at DATETIME, updated_at DATETIME,
+  INDEX idx_resource_members_entity_lookup (entity_type, entity_id, status, resource_type)
 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,user_id,role,status) VALUES
   (1,'CloudProject',1001,'workspace','101',7,'Maintainer','approved'),

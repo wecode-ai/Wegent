@@ -58,6 +58,9 @@ def test_assignment_history_query_does_not_require_a_named_mysql_index(
 ) -> None:
     with (
         Session() as db,
+        patch.object(
+            db, "get_bind", return_value=SimpleNamespace(dialect=mysql.dialect())
+        ),
         patch("sqlalchemy.orm.Query.all", autospec=True, return_value=[]) as read,
     ):
         assert (
@@ -77,6 +80,7 @@ def test_assignment_history_query_does_not_require_a_named_mysql_index(
     assert "loop_items.loop_item_id IN ('issue-with-history')" in statement
     assert ("FOR UPDATE" in statement) is for_update
     assert query.load_options._populate_existing is for_update
+    assert ("comment_event_type = 'assignment'" in statement) is not for_update
     if for_update:
         where_clause = statement.split("WHERE ", 1)[1].split(" ORDER BY", 1)[0]
         assert where_clause == "loop_items.loop_item_id IN ('issue-with-history')"

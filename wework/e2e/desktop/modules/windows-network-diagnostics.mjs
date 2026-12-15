@@ -1,6 +1,9 @@
-import { spawnSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 
-export function collectWindowsNetworkDiagnostics() {
+const run = promisify(execFile)
+
+export async function collectWindowsNetworkDiagnostics() {
   if (process.platform !== 'win32') return null
   const script = `
 $ErrorActionPreference = 'Stop'
@@ -34,19 +37,25 @@ $connections = @(Get-NetTCPConnection)
   }
 } | ConvertTo-Json -Depth 6
 `
-  const result = spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
-    encoding: 'utf8',
-    timeout: 30_000,
-    maxBuffer: 64 * 1024,
-    windowsHide: true,
-  })
-  if (result.status !== 0) {
-    return { status: result.status, errorCode: result.error?.code ?? null }
+  let stdout
+  try {
+    const result = await run('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8',
+      timeout: 30_000,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    })
+    stdout = result.stdout
+  } catch (error) {
+    return {
+      status: typeof error.code === 'number' ? error.code : null,
+      errorCode: typeof error.code === 'string' ? error.code : error.killed ? 'ETIMEDOUT' : null,
+    }
   }
   try {
-    return JSON.parse(result.stdout)
+    return JSON.parse(stdout)
   } catch {
-    return { status: result.status, errorCode: 'invalid-network-diagnostics' }
+    return { status: 0, errorCode: 'invalid-network-diagnostics' }
   }
 }
 

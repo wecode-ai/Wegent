@@ -115,35 +115,72 @@ type AssignmentScope = (String, i64);
 pub(super) type AssignmentStateCursor = (AssignmentScope, String);
 const STATE_BATCH: usize = 32;
 
-pub(super) fn pending_scope(task: &RuntimeTaskLink) -> Option<AssignmentScope> {
+#[derive(PartialEq, Eq)]
+pub(super) struct AssignmentIndexKey {
+    pub(super) scope: AssignmentScope,
+    pub(super) device: String,
+    pub(super) pending: bool,
+}
+
+pub(super) type AssignmentDeviceCursor = (AssignmentScope, String, (String, String));
+
+pub(super) fn assignment_index_key(task: &RuntimeTaskLink) -> Option<AssignmentIndexKey> {
     let (backend, owner) = receipt_scope(task)?;
-    receipt_pending(task).then(|| (backend.to_owned(), owner))
+    Some(AssignmentIndexKey {
+        scope: (backend.to_owned(), owner),
+        device: task.runtime_handle["assignmentReceiptDevice"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        pending: receipt_pending(task),
+    })
+}
+
+fn replace_assignment_key<T: Ord>(
+    index: &mut BTreeMap<AssignmentScope, BTreeSet<T>>,
+    previous: Option<(AssignmentScope, T)>,
+    current: Option<(AssignmentScope, T)>,
+) {
+    if previous == current {
+        return;
+    }
+    if let Some((scope, key)) = previous {
+        if let Entry::Occupied(mut entry) = index.entry(scope) {
+            entry.get_mut().remove(&key);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+        }
+    }
+    if let Some((scope, key)) = current {
+        index.entry(scope).or_default().insert(key);
+    }
 }
 
 impl RuntimeWorkIndex {
     pub(super) fn update_pending_assignment_state(
         &mut self,
         id: &str,
-        previous: Option<AssignmentScope>,
-        current: Option<AssignmentScope>,
+        previous: Option<AssignmentIndexKey>,
+        current: Option<AssignmentIndexKey>,
     ) {
-        if previous == current {
-            return;
-        }
-        if let Some(previous) = previous {
-            if let Entry::Occupied(mut entry) = self.pending_assignment_states.entry(previous) {
-                entry.get_mut().remove(id);
-                if entry.get().is_empty() {
-                    entry.remove();
-                }
-            }
-        }
-        if let Some(current) = current {
-            self.pending_assignment_states
-                .entry(current)
-                .or_default()
-                .insert(id.to_owned());
-        }
+        replace_assignment_key(
+            &mut self.pending_assignment_states,
+            previous
+                .as_ref()
+                .filter(|key| key.pending)
+                .map(|key| (key.scope.clone(), id.to_owned())),
+            current
+                .as_ref()
+                .filter(|key| key.pending)
+                .map(|key| (key.scope.clone(), id.to_owned())),
+        );
+        let route = |key: AssignmentIndexKey| (key.scope, (key.device, id.to_owned()));
+        replace_assignment_key(
+            &mut self.assignment_receipt_devices,
+            previous.map(route),
+            current.map(route),
+        );
     }
 }
 
@@ -155,11 +192,96 @@ fn receipt_task(task: &RuntimeTaskLink) -> RuntimeTaskLink {
         "standInIssueReplies": task.runtime_handle["standInIssueReplies"],
         "assignmentReceiptState": task.runtime_handle["assignmentReceiptState"],
         "assignmentReceiptObservation": task.runtime_handle["assignmentReceiptObservation"],
+        "assignmentReceiptDevice": task.runtime_handle["assignmentReceiptDevice"],
         "assignmentPublicResultRevision": task.runtime_handle["assignmentPublicResultRevision"],
     }))
 }
 
 impl RuntimeWorkStore {
+    pub(in crate::runtime_work) fn assignment_state_tasks_on_previous_device(
+        &self,
+        backend: &str,
+        owner: i64,
+        device: &str,
+    ) -> io::Result<Vec<RuntimeTaskLink>> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let poisoned = || io::Error::other("Runtime assignment state index lock is poisoned");
+        let scope = (backend.to_owned(), owner);
+        let mut cursor = self
+            .assignment_device_cursor
+            .lock()
+            .map_err(|_| poisoned())?;
+        let previous = cursor
+            .as_ref()
+            .filter(|(active, route, _)| active == &scope && route == device);
+        let origin = (String::new(), String::new());
+        let after = previous.map_or(&origin, |(_, _, key)| key);
+        self.refresh_index_from_disk_if_changed();
+        let index = self.index.lock().map_err(|_| poisoned())?;
+        let mut last = None;
+        let tasks = if let Some(sqlite) = &self.sqlite {
+            let sqlite = sqlite.lock().map_err(|_| poisoned())?;
+            let read = |key: &(String, String)| {
+                sqlite.database.assignment_state_tasks_on_previous_device(
+                    backend,
+                    owner,
+                    device,
+                    key,
+                    STATE_BATCH,
+                )
+            };
+            let mut rows = read(after)?;
+            if rows.is_empty() && previous.is_some() {
+                rows = read(&origin)?;
+            }
+            rows.into_iter()
+                .map(|(key, row)| {
+                    let persisted = row.into_runtime();
+                    let live = index
+                        .tasks
+                        .get(&key.1)
+                        .filter(|task| task.snapshot_revision == persisted.snapshot_revision);
+                    last = Some(key);
+                    receipt_task(live.unwrap_or(&persisted))
+                })
+                .collect()
+        } else if let Some(keys) = index.assignment_receipt_devices.get(&scope) {
+            let current = (device.to_owned(), String::new());
+            let read = |after: &(String, String)| {
+                let mut rows = if after < &current {
+                    keys.range((Excluded(after.clone()), Excluded(current.clone())))
+                        .take(STATE_BATCH)
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                if rows.len() < STATE_BATCH {
+                    // Seek past the current device without traversing its tasks.
+                    let mut upper = device.to_owned();
+                    upper.push('\0');
+                    let above = (upper, String::new()).max(after.clone());
+                    let remaining = STATE_BATCH - rows.len();
+                    rows.extend(keys.range((Excluded(above), Unbounded)).take(remaining));
+                }
+                rows
+            };
+            let mut rows = read(after);
+            if rows.is_empty() && previous.is_some() {
+                rows = read(&origin);
+            }
+            rows.into_iter()
+                .filter_map(|key| {
+                    last = Some(key.clone());
+                    index.tasks.get(&key.1).map(receipt_task)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        *cursor = last.map(|key| (scope, device.to_owned(), key));
+        Ok(tasks)
+    }
+
     pub(in crate::runtime_work) fn pending_assignment_state_tasks(
         &self,
         backend: &str,
@@ -270,6 +392,7 @@ mod tests {
             for task in first {
                 store
                     .try_update_task(&task.local_task_id, |task| {
+                        task.runtime_handle["assignmentReceiptDevice"] = json!("old-device");
                         task.runtime_handle["assignmentReceiptState"] =
                             json!(["assignment", "queued", null]);
                         task.runtime_handle["assignmentReceiptObservation"] =
@@ -289,6 +412,36 @@ mod tests {
                     .len(),
                 3
             );
+            let next = |device| {
+                store
+                    .assignment_state_tasks_on_previous_device("backend", 7, device)
+                    .unwrap()
+            };
+            assert!(store
+                .assignment_state_tasks_on_previous_device("backend", 8, "new-device")
+                .unwrap()
+                .is_empty());
+            assert_eq!(next("old-device").len(), 3);
+            let first_device_batch = next("new-device");
+            let second_device_batch = next("new-device");
+            assert_eq!(first_device_batch.len(), STATE_BATCH);
+            assert_eq!(second_device_batch.len(), 3);
+            assert!(first_device_batch
+                .iter()
+                .chain(&second_device_batch)
+                .any(
+                    |task| task.runtime_handle["assignmentReceiptDevice"] == "old-device"
+                        && !task.running
+                ));
+            for task in first_device_batch.into_iter().chain(second_device_batch) {
+                store
+                    .try_update_task(&task.local_task_id, |task| {
+                        task.runtime_handle["assignmentReceiptDevice"] = json!("new-device");
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+            assert!(next("new-device").is_empty());
             store
                 .try_update_task("task-000", |task| {
                     task.status = "failed".to_owned();

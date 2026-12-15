@@ -169,11 +169,11 @@ fn cloud_context_projection_carries_start_at() {
 }
 
 #[tokio::test]
-async fn assignment_history_uses_the_recorded_projection_and_hints_only_batched_reads() {
+async fn assignment_history_uses_the_recorded_projection_and_index_for_single_and_batch_reads() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let repository = LoopItemRepository::new(&mysql);
     let ids = ["ISSUE-1".to_owned(), "ISSUE-2".to_owned()];
-    repository.list_item_comments(&ids[0]).await.unwrap();
+    repository.list_assignment_comments(&ids[0]).await.unwrap();
     repository
         .list_assignment_comments_for_items(&ids)
         .await
@@ -191,22 +191,15 @@ async fn assignment_history_uses_the_recorded_projection_and_hints_only_batched_
         loop_items.updated_at AS loop_items_updated_at";
     let filter = "AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN \
         ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
-        AND CASE JSON_EXTRACT(loop_items.metadata, '$.\\\"event_type\\\"') WHEN 'null' THEN NULL \
-        ELSE JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.\\\"event_type\\\"')) END = 'assignment' \
+        AND loop_items.comment_event_type = 'assignment' \
+        AND JSON_UNQUOTE(JSON_EXTRACT(loop_items.metadata, '$.event_type')) = 'assignment' \
         AND loop_items.resource_type IN ('comment') ORDER BY loop_items.created_at, loop_items.id";
-    for (query, hint, items) in [
-        (&queries[0], "", "'ISSUE-1'"),
-        (
-            &queries[1],
-            "/*+ JOIN_INDEX(loop_items ix_loop_items_loop_item_id) */ ",
-            "'ISSUE-1', 'ISSUE-2'",
-        ),
-    ] {
-        assert_eq!(query.args, 0);
+    for (query, args, items) in [(&queries[0], 1, "?"), (&queries[1], 2, "?, ?")] {
+        assert_eq!(query.args, args);
         assert_eq!(
             normalize(&query.sql),
             format!(
-                "SELECT {hint}{projection} FROM loop_items WHERE loop_items.loop_item_id IN ({items}) {filter}"
+                "SELECT {projection} FROM loop_items FORCE INDEX (idx_loop_items_comment_event) WHERE loop_items.loop_item_id IN ({items}) {filter}"
             ),
         );
     }

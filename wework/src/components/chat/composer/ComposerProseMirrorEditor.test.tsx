@@ -1032,7 +1032,7 @@ describe('ComposerProseMirrorEditor', () => {
     expect(screen.getByTestId('composer-editor').querySelector('.composer-empty-caret')).toBeNull()
   })
 
-  test('shows the measurable empty caret only while the Electron window is focused', () => {
+  test('blinks the measurable empty caret only while the Electron window is focused', async () => {
     const previousRuntimeConfig = window.__WEWORK_RUNTIME_CONFIG__
     let documentFocused = true
     const hasFocus = vi.spyOn(document, 'hasFocus').mockImplementation(() => documentFocused)
@@ -1040,27 +1040,38 @@ describe('ComposerProseMirrorEditor', () => {
       ...previousRuntimeConfig,
       desktopHost: 'electron',
     }
+    vi.useFakeTimers()
 
     try {
       renderEditor('')
 
-      expect(
-        screen.getByTestId('composer-editor').querySelector('.composer-empty-caret')
-      ).toHaveAttribute('aria-hidden', 'true')
-
       const editor = screen.getByTestId('composer-editor')
-      editor.focus()
+      const caret = editor.querySelector('.composer-empty-caret')
+      expect(caret).toHaveAttribute('aria-hidden', 'true')
+      await act(async () => editor.focus())
       expect(editor).toHaveAttribute('data-composer-focus-visible')
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
+      act(() => vi.advanceTimersByTime(500))
+      expect(editor).toHaveAttribute('data-composer-caret-hidden')
+      act(() => vi.advanceTimersByTime(500))
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
 
       documentFocused = false
-      act(() => window.dispatchEvent(new Event('blur')))
+      await act(async () => {
+        window.dispatchEvent(new Event('blur'))
+      })
       expect(editor).not.toHaveAttribute('data-composer-focus-visible')
       expect(editor).toHaveFocus()
+      act(() => vi.advanceTimersByTime(500))
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
 
       documentFocused = true
-      act(() => window.dispatchEvent(new Event('focus')))
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'))
+      })
       expect(editor).toHaveFocus()
       expect(editor).toHaveAttribute('data-composer-focus-visible')
+      expect(editor).not.toHaveAttribute('data-composer-caret-hidden')
 
       const otherButton = document.createElement('button')
       document.body.append(otherButton)
@@ -1068,6 +1079,7 @@ describe('ComposerProseMirrorEditor', () => {
       expect(editor).not.toHaveAttribute('data-composer-focus-visible')
       otherButton.remove()
     } finally {
+      vi.useRealTimers()
       hasFocus.mockRestore()
       window.__WEWORK_RUNTIME_CONFIG__ = previousRuntimeConfig
     }

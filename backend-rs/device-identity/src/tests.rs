@@ -178,6 +178,7 @@ fn session_aliases_exclude_shared_names_of_distinct_app_installations() {
         ["electron-second", "app-record-8"]
     );
     for ambiguous in ["logical-device", "runtime-device"] {
+        assert!(resolved_identity_ids(&devices, ambiguous).is_none());
         assert_eq!(
             unambiguous_device_identity_ids(&devices, ambiguous),
             [ambiguous]
@@ -279,6 +280,15 @@ async fn session_aliases_load_only_the_owners_active_default_devices() {
         queries[0].sql
     );
     assert_eq!(dispatch_queries[1].args, 1);
+    assert!(
+        verified_device_identity_ids(&mysql, 19, "unknown")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let reads = mysql.queries();
+    assert_eq!(reads.len(), dispatch_queries.len() + 1);
+    assert_eq!(reads.last().unwrap().sql, queries[0].sql);
     assert_eq!(dispatch_queries[1].first_integer, Some(19));
 }
 
@@ -334,4 +344,50 @@ fn runtime_route_identity_reduces_the_source_members() {
         json: serde_json::json!({"spec": {"deviceType": "local"}}),
     };
     assert!(identity_from_device(&unroutable).is_none());
+}
+
+#[tokio::test]
+async fn verified_receipt_aliases_use_one_read_and_reject_shared_addresses() {
+    use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Column};
+    for count in [1, 12] {
+        let mysql = MysqlRows::start_results(move |_| {
+            let row = |id| {
+                vec![
+                    ("kinds_id", Column::I64(id)),
+                    ("kinds_name", Column::Text(format!("device-{id}"))),
+                    (
+                        "kinds_json",
+                        Column::Text(
+                            serde_json::json!({"spec":{"deviceType":"app","appDeviceId":"shared"}})
+                                .to_string(),
+                        ),
+                    ),
+                ]
+            };
+            (row(1), (1..=count).map(row).collect())
+        })
+        .await;
+        let aliases = verified_device_identity_ids(&mysql.mysql, 7, "app-record-1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(aliases.iter().any(|id| id == "device-1"));
+        assert_eq!(aliases.iter().any(|id| id == "shared"), count == 1);
+        assert_eq!(mysql.queries().len(), 1);
+        for (left, right, expected) in [
+            ("app-record-1", "shared", count == 1),
+            ("device-1", "app-record-1", true),
+            ("shared", "shared", count == 1),
+            ("missing", "missing", false),
+        ] {
+            let before = mysql.queries().len();
+            assert_eq!(
+                same_owned_device_on(&mut &mysql.mysql, 7, left, right)
+                    .await
+                    .unwrap(),
+                expected
+            );
+            assert_eq!(mysql.queries().len() - before, 1);
+        }
+    }
 }

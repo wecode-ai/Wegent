@@ -1,0 +1,34 @@
+{
+  "revision": "52c41f8e9a6d",
+  "parents": [
+    "6ae46f98ad17"
+  ],
+  "source": "20261210_52c41f8e9a6d_index_comment_event_type.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=COPY, LOCK=SHARED, ADD COLUMN comment_event_type VARCHAR(64) GENERATED ALWAYS AS (CASE WHEN resource_type = 'comment' THEN SUBSTR(CASE JSON_EXTRACT(metadata, '$.event_type') WHEN 'null' THEN NULL ELSE JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.event_type')) END, 1, 64) END) STORED, ADD INDEX idx_loop_items_comment_event (comment_event_type, resource_type, loop_item_id)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND COLUMN_NAME='comment_event_type'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "ANALYZE TABLE loop_items"
+      ]
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE loop_items ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_loop_items_comment_event, DROP COLUMN comment_event_type"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='loop_items' AND COLUMN_NAME='comment_event_type'",
+        "nonzero": true
+      }
+    }
+  ]
+}

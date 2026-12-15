@@ -30,7 +30,11 @@ from app.services.workspaces.storage import COLLABORATION_WORKSPACE_KIND
 def _parent_contexts(db: Session, project_ids: list[str]) -> dict[str, dict]:
     if not project_ids:
         return {}
-    parents = project_parent_relationships().subquery()
+    parents = (
+        project_parent_relationships()
+        .where(ResourceMember.resource_id.in_([int(value) for value in project_ids]))
+        .subquery()
+    )
     rows = (
         db.query(
             CloudProject.id,

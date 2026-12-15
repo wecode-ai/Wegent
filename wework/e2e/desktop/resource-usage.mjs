@@ -43,6 +43,24 @@ function totalsByDigest(rows) {
   return totals
 }
 
+function binaryPreparedUsage(before, after) {
+  if (!before || !after) return
+  const counters = ['statements', 'rowsExamined', 'firstTableFullScans']
+  // The supplemental measurement can be unavailable even when digests are valid.
+  if (
+    counters.some(
+      key =>
+        !Number.isSafeInteger(before[key]) ||
+        !Number.isSafeInteger(after[key]) ||
+        before[key] < 0 ||
+        after[key] < before[key]
+    )
+  ) {
+    return
+  }
+  return Object.fromEntries(counters.map(key => [key, after[key] - before[key]]))
+}
+
 export function measureResourceUsage(before, after) {
   if (
     before.redis.identity !== after.redis.identity ||
@@ -97,6 +115,10 @@ export function measureResourceUsage(before, after) {
     mysqlStatements: digests.reduce((total, row) => total + row.statements, 0),
     mysqlRowsExamined: digests.reduce((total, row) => total + row.rowsExamined, 0),
     redisCommands: Object.values(commands).reduce((total, count) => total + count, 0),
+    mysqlBinaryPrepared: binaryPreparedUsage(
+      before.mysql.binaryPrepared,
+      after.mysql.binaryPrepared
+    ),
     digests,
     commands,
   }

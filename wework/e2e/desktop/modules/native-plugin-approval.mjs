@@ -81,13 +81,21 @@ public static class NativePluginPointer {
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
   [DllImport("user32.dll", SetLastError = true)] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+  public static IntPtr OwnedForeground(uint processId) {
+    IntPtr window = GetForegroundWindow();
+    uint owner;
+    if (window == IntPtr.Zero || GetWindowThreadProcessId(window, out owner) == 0 || owner != processId)
+      return IntPtr.Zero;
+    return window;
+  }
   static Input MouseEvent(uint flags) {
     return new Input { Type = 0, Data = new InputData { Mouse = new MouseInput {
       X = 0, Y = 0, Data = 0, Flags = flags, Time = 0, Extra = UIntPtr.Zero
     } } };
   }
-  public static void Click(int window, int x, int y) {
-    if (GetForegroundWindow() != new IntPtr(window))
+  public static void Click(uint processId, IntPtr window, int x, int y) {
+    if (window == IntPtr.Zero || OwnedForeground(processId) != window)
       throw new InvalidOperationException("The isolated native decision is not the foreground window");
     SetThreadDpiAwarenessContext(new IntPtr(-4));
     if (!SetCursorPos(x, y)) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -104,22 +112,19 @@ public static class NativePluginPointer {
 }
 '@
 
-$condition = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, ${pid})
 $deadline = [DateTime]::UtcNow.AddSeconds(10)
-$iteration = 0
-while ([DateTime]::UtcNow -lt $deadline) {
-  $iteration += 1
-  [Console]::Error.WriteLine('Native decision stage: root-lookup-start ' + $iteration)
-  $roots = [System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
-  # UIA exposes Electron's owned modal as a child of its main window.
-  # Preserve the isolated process boundary for both levels.
-  $windows = @(foreach ($root in $roots) {
-    $root
-    $root.FindAll([System.Windows.Automation.TreeScope]::Children, $condition)
-  })
-  [Console]::Error.WriteLine('Native decision stage: root-lookup-complete ' + $windows.Count)
-  foreach ($window in $windows) {
-    [Console]::Error.WriteLine('Native decision stage: window-name-start')
+$handle = [IntPtr]::Zero
+for ($iteration = 0; [DateTime]::UtcNow -lt $deadline; $iteration++) {
+  if ($iteration -gt 0) { Start-Sleep -Milliseconds 100 }
+  # Only the foreground HWND can receive this decision. Avoid walking other
+  # desktop providers or the Electron renderer to find its owned modal.
+  $handle = [NativePluginPointer]::OwnedForeground(${pid})
+  if ($handle -ne [IntPtr]::Zero) {
+    [Console]::Error.WriteLine('Native decision stage: foreground-lookup ' + $handle)
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+    if ($window.Current.ProcessId -ne ${pid} -or $window.Current.NativeWindowHandle -ne $handle.ToInt32()) {
+      throw 'The foreground native decision does not belong to the isolated app'
+    }
     [Console]::Error.WriteLine('Native decision window: ' + $window.Current.Name)
     if ($window.Current.Name -notin @(${(decision.titles ?? TITLES).map(title => `'${title}'`).join(', ')})) { continue }
     [Console]::Error.WriteLine('Native decision stage: button-lookup-start')
@@ -136,24 +141,14 @@ while ([DateTime]::UtcNow -lt $deadline) {
         }
         ${decision.focus ? '$button.SetFocus()' : ''}
         [Console]::Error.WriteLine('Native decision stage: pointer-start')
-        [NativePluginPointer]::Click($window.Current.NativeWindowHandle, [int][Math]::Round($rectangle.X + $rectangle.Width / 2), [int][Math]::Round($rectangle.Y + $rectangle.Height / 2))
+        [NativePluginPointer]::Click(${pid}, $handle, [int][Math]::Round($rectangle.X + $rectangle.Width / 2), [int][Math]::Round($rectangle.Y + $rectangle.Height / 2))
         [Console]::Error.WriteLine('Native decision stage: pointer-complete')
         exit 0
       }
     }
   }
-  Start-Sleep -Milliseconds 100
 }
-$top = @([System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $condition) | ForEach-Object {
-  @{ name = $_.Current.Name; className = $_.Current.ClassName; handle = $_.Current.NativeWindowHandle; processId = $_.Current.ProcessId }
-})
-[Console]::Error.WriteLine('Native decision top-level windows: ' + (ConvertTo-Json -InputObject $top -Compress))
-$diagnostics = @([System.Windows.Automation.AutomationElement]::RootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition) | Where-Object {
-  $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window
-} | Select-Object -First 20 | ForEach-Object {
-  @{ name = $_.Current.Name; className = $_.Current.ClassName; handle = $_.Current.NativeWindowHandle; processId = $_.Current.ProcessId }
-})
-[Console]::Error.WriteLine('Native decision owned windows: ' + (ConvertTo-Json -InputObject $diagnostics -Compress))
+[Console]::Error.WriteLine('Native decision last owned foreground handle: ' + $handle)
 throw 'The isolated app did not display its native Core plugin decision'
 `
     const startedAt = Date.now()

@@ -311,7 +311,7 @@ pub(super) fn migrate(connection: &Connection) -> Result<(), TaskRuntimeError> {
     Ok(())
 }
 
-pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 44 FROM sqlite_master
+pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 46 FROM sqlite_master
          WHERE (type = 'table' AND name IN (
                     'binding_runtime_observations', 'local_binding_reconciliation', 'local_binding_bootstrap',
                     'project_coordination_clock', 'project_coordination_changes', 'project_router_legacy_seen',
@@ -327,7 +327,8 @@ pub(super) const RUNTIME_QUERY_SCHEMA_IS_CURRENT_SQL: &str = "SELECT count(*) = 
                     'ix_local_binding_reconciliation_due_native', 'ix_assignment_receipts_due', 'ix_assignment_receipts_expiry',
                     'ix_project_coordination_changes_seq', 'ix_project_coordination_legacy_issues',
                     'ix_project_coordination_legacy_comments', 'ix_project_router_pending_due',
-                    'ix_stand_in_delivery_native', 'ix_stand_in_delivery_pending'))
+                    'ix_stand_in_delivery_native', 'ix_stand_in_delivery_pending',
+                     'ix_stand_in_role_request_ready', 'ix_stand_in_role_result_due'))
             OR (type = 'trigger' AND name IN (
                     'enqueue_local_binding_reconciliation',
                     'project_coordination_loop_items_insert', 'project_coordination_loop_items_delete',
@@ -425,6 +426,25 @@ fn ensure_runtime_query_schema(connection: &Connection) -> Result<(), rusqlite::
             ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
                           json_extract(metadata,'$.intent.sourceTaskId'),created_at DESC,id DESC)
             WHERE resource_type='stand_in_role_request' AND json_valid(metadata);
+         CREATE INDEX IF NOT EXISTS ix_stand_in_role_request_ready
+            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
+                          coalesce(json_extract(metadata,'$.retryAt'),0),created_at,id)
+            WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
+              AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
+              AND json_extract(metadata,'$.taskAddress') IS NULL
+              AND json_extract(metadata,'$.terminalError') IS NULL
+              AND coalesce(json_extract(metadata,'$.cancelRequested'),0)=0
+              AND (coalesce(json_array_length(metadata,'$.intent.dependsOn'),0)=0
+                   OR json_type(metadata,'$.dependencyEvidence')='array');
+         CREATE INDEX IF NOT EXISTS ix_stand_in_role_result_due
+            ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
+                          coalesce(json_extract(metadata,'$.retryAt'),0),created_at,id)
+            WHERE resource_type='stand_in_role_request' AND json_valid(metadata)
+              AND json_extract(metadata,'$.intent.sourceRoute') IS NOT NULL
+              AND (json_extract(metadata,'$.taskAddress') IS NOT NULL
+                   OR json_extract(metadata,'$.terminalError') IS NOT NULL
+                   OR json_extract(metadata,'$.cancelRequested')=1)
+              AND json_extract(metadata,'$.resultReceipt') IS NULL;
          CREATE INDEX IF NOT EXISTS ix_stand_in_role_request_conversation
             ON loop_items(json_extract(metadata,'$.userId'),json_extract(metadata,'$.intent.sourceDevice'),
                           json_extract(metadata,'$.intent.roleDelegation.ancestors[0]'),

@@ -18,8 +18,6 @@ interface AssignmentObservation {
   userId: number | null
 }
 interface DeliveryReceipt {
-  userId: number
-  deviceId: string
   status: 'pending' | 'accepted' | 'failed'
   failures: number
   retryAt: number
@@ -37,7 +35,22 @@ function assignmentNotifications(inbox: WeworkInbox | null | undefined) {
 
 /** Executor acceptance receipts belong to the inbox owner, not a component lifetime. */
 export function createStandInAssignmentDelivery(accountKey: string) {
-  const receipts = new Map<string, DeliveryReceipt>()
+  type Receipts = Map<string, DeliveryReceipt>
+  const devices = new Map<string, Map<string, Receipts>>()
+
+  function deviceKey(userId: number, deviceId: string) {
+    return JSON.stringify([accountKey, userId, deviceId])
+  }
+
+  function projectReceipts(userId: number, deviceId: string, projectId: string) {
+    const key = deviceKey(userId, deviceId)
+    let projects = devices.get(key)
+    if (!projects) devices.set(key, (projects = new Map()))
+    let receipts = projects.get(projectId)
+    if (!receipts) projects.set(projectId, (receipts = new Map()))
+    return receipts
+  }
+
   let input: AssignmentObservation | undefined
   let observing = false
   let activeDeliveries = 0
@@ -71,16 +84,34 @@ export function createStandInAssignmentDelivery(accountKey: string) {
       Math.max(0, deadline - Date.now())
     )
   }
-  function reconsiderDevice(settings: { userId: number; executionDeviceId: string }) {
+  function reconsiderDevice(
+    settings: { userId: number; executionDeviceId: string },
+    projectId?: string
+  ) {
     if (!observing || settings.userId !== input?.userId) return
+    const device = deviceKey(settings.userId, settings.executionDeviceId)
+    const projects = devices.get(device)
+    if (!projects) return retryCurrentAssignments()
+    if (projectId !== undefined) {
+      const receipts = projects.get(projectId)
+      if (!receipts?.size) return
+      reconsiderReceipts(receipts)
+      if (!receipts.size) projects.delete(projectId)
+    } else {
+      for (const [id, receipts] of projects) {
+        reconsiderReceipts(receipts)
+        if (!receipts.size) projects.delete(id)
+      }
+    }
+    if (!projects.size) devices.delete(device)
+    retryCurrentAssignments()
+  }
+  function reconsiderReceipts(receipts: Receipts) {
     for (const [key, receipt] of receipts) {
-      if (receipt.userId !== settings.userId || receipt.deviceId !== settings.executionDeviceId)
-        continue
       // Reconsider the latest settings after the already-issued RPC settles.
       if (receipt.status === 'pending') receipt.reconsiderAfterPending = true
       else receipts.delete(key)
     }
-    retryCurrentAssignments()
   }
   function reconcile() {
     const current = input
@@ -136,7 +167,8 @@ export function createStandInAssignmentDelivery(accountKey: string) {
               input.source?.services?.standInApi !== api
             )
               return
-            const key = JSON.stringify([accountKey, userId, deviceId, notification.id])
+            const receipts = projectReceipts(userId, deviceId, notification.projectId)
+            const key = notification.id
             const previous = receipts.get(key)
             if (previous && previous.status !== 'failed') continue
             if (previous && previous.retryAt > Date.now()) {
@@ -144,11 +176,17 @@ export function createStandInAssignmentDelivery(accountKey: string) {
               continue
             }
             const receipt: DeliveryReceipt = {
-              userId,
-              deviceId,
               status: 'pending',
               failures: previous?.failures ?? 0,
               retryAt: 0,
+            }
+            const forgetPending = () => {
+              receipts.delete(key)
+              if (receipts.size) return
+              const device = deviceKey(userId, deviceId)
+              const projects = devices.get(device)
+              projects?.delete(notification.projectId)
+              if (!projects?.size) devices.delete(device)
             }
             receipts.set(key, receipt)
             activeDeliveries++
@@ -171,7 +209,7 @@ export function createStandInAssignmentDelivery(accountKey: string) {
               .then(() => {
                 if (receipts.get(key) !== receipt) return
                 if (receipt.reconsiderAfterPending) {
-                  receipts.delete(key)
+                  forgetPending()
                   return
                 }
                 receipt.status = 'accepted'
@@ -185,7 +223,7 @@ export function createStandInAssignmentDelivery(accountKey: string) {
                   error,
                 })
                 if (receipt.reconsiderAfterPending) {
-                  receipts.delete(key)
+                  forgetPending()
                   return
                 }
                 receipt.status = 'failed'
@@ -237,7 +275,11 @@ export function createStandInAssignmentDelivery(accountKey: string) {
       input = next
       observing = true
       if (!releasePersonal) releasePersonal = subscribePersonalStandIn(reconsiderDevice)
-      if (!releaseProject) releaseProject = subscribeStandInSettings(reconsiderDevice)
+      if (!releaseProject) {
+        releaseProject = subscribeStandInSettings(settings => {
+          if (settings.projectStore === 'cloud') reconsiderDevice(settings, settings.projectId)
+        })
+      }
       reconcile()
     },
     suspend() {

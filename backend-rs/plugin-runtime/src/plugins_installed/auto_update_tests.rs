@@ -83,7 +83,9 @@ impl MysqlTransaction for BatchTransaction {
 #[tokio::test]
 async fn installation_snapshot_is_scoped_and_uses_no_locking_read() {
     let mut transaction = BatchTransaction::default();
-    list_installed_kinds(&mut transaction, 2095).await.unwrap();
+    list_installed_kinds(&mut transaction, 2095, None)
+        .await
+        .unwrap();
     assert_eq!(transaction.reads.len(), 1);
     let (sql, user_id) = &transaction.reads[0];
     assert_eq!(*user_id, Some(2095));
@@ -96,6 +98,15 @@ async fn installation_snapshot_is_scoped_and_uses_no_locking_read() {
     ] {
         assert!(sql.contains(scope), "missing installation scope: {scope}");
     }
+    assert!(!sql.contains("FOR UPDATE"));
+
+    transaction.reads.clear();
+    list_installed_kinds(&mut transaction, 2095, Some(&[17]))
+        .await
+        .unwrap();
+    assert_eq!(transaction.reads.len(), 1);
+    let (sql, _) = &transaction.reads[0];
+    assert!(sql.contains("kinds.id IN (?) ORDER BY kinds.id ASC"));
     assert!(!sql.contains("FOR UPDATE"));
 }
 

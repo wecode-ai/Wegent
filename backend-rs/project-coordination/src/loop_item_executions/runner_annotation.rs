@@ -131,6 +131,7 @@ pub(super) async fn annotate<M: Mysql>(
     };
 
     let mut kept: Vec<KindRow> = Vec::new();
+    let mut binding = None;
     for device in candidates {
         if super::runner_eligibility::eligible_runner(
             mysql,
@@ -138,6 +139,7 @@ pub(super) async fn annotate<M: Mysql>(
             cloud_models,
             execution,
             &device,
+            &mut binding,
             Some(issues),
             Some(viewer),
         )

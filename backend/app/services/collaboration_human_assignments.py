@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid5
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models.delivery import (
@@ -257,19 +258,21 @@ def notify_collaboration_human_assignment(
         },
     )
 
+    # Compare encoded bytes so the database collation cannot fold assignment IDs.
+    assignment_id_bytes = human_assignment_id.encode("utf-8").hex().upper()
+    stored_assignment_id = WeworkNotification.payload["humanAssignmentId"]
     existing = (
-        db.query(WeworkNotification)
+        db.query(WeworkNotification.id)
         .filter(
             WeworkNotification.user_id == human.id,
             WeworkNotification.kind == "issue_dispatch_assignment",
+            WeworkNotification.human_assignment_key == assignment_id_bytes[:72],
+            func.substr(stored_assignment_id, 1, 1) == '"',
+            func.hex(stored_assignment_id.as_string()) == assignment_id_bytes,
         )
-        .all()
+        .first()
     )
-    if any(
-        isinstance(notification.payload, dict)
-        and notification.payload.get("humanAssignmentId") == human_assignment_id
-        for notification in existing
-    ):
+    if existing is not None:
         return
     target = notification_target or board_notification_target(
         db, project, issue, pending_assignee_user_id=human.id

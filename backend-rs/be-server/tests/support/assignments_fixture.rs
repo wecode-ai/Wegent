@@ -56,6 +56,9 @@ pub async fn seed(mysql: &MysqlService) {
         .execute(wegent_backend_test_support::LOOP_ITEMS_NULLABLE_SQL, ())
         .await
         .unwrap();
+    wegent_backend_test_support::install_comment_event_index(mysql)
+        .await
+        .unwrap();
     for statement in include_str!("../fixtures/assignment_access.sql")
         .split(';')
         .map(str::trim)

@@ -902,6 +902,7 @@ export function createComposerEditorWidget(initial: ComposerProseMirrorEditorPro
         if (lease !== ticket) return
         attached = false
         stopCaretBlink(currentView?.dom)
+        currentView?.dom.removeAttribute('data-composer-focus-visible')
         releaseWindowFocus?.()
         releaseWindowFocus = undefined
         if (currentProps.textareaRef.current === currentView?.dom)

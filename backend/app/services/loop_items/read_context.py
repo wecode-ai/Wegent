@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from sqlalchemy import func
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.delivery import LoopItem, ProjectChatAgent, loop_datetime_is_unset
@@ -115,16 +115,19 @@ def _latest_executions(
 ) -> dict[str, LoopItemExecution]:
     if not item_ids:
         return {}
-    latest_ids = (
-        db.query(func.max(LoopItemExecution.id))
-        .filter(LoopItemExecution.loop_item_id.in_(item_ids))
+    # Joining the grouped IDs lets MySQL seek to the last index entry per
+    # Issue and fetch only those executions by primary key.
+    latest = (
+        select(func.max(LoopItemExecution.id).label("id"))
+        .where(LoopItemExecution.loop_item_id.in_(item_ids))
         .group_by(LoopItemExecution.loop_item_id)
+        .subquery()
     )
     return {
         row.loop_item_id: row
-        for row in db.query(LoopItemExecution).filter(
-            LoopItemExecution.id.in_(latest_ids)
-        )
+        for row in db.query(LoopItemExecution)
+        .select_from(latest)
+        .join(LoopItemExecution, LoopItemExecution.id == latest.c.id)
     }
 
 

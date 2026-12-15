@@ -127,22 +127,29 @@ const ASSIGNMENT_BACKEND: &str =
     "json_extract(CAST(metadata AS TEXT),'$.runtime_handle.origin.backendUrl')";
 const ASSIGNMENT_OWNER: &str =
     "json_extract(CAST(metadata AS TEXT),'$.runtime_handle.origin.userId')";
-const ASSIGNMENT_STATE_PREDICATE: &str = "
+const ASSIGNMENT_DEVICE_INDEX: &str = "runtime_work_assignment_receipt_devices";
+const ASSIGNMENT_DEVICE: &str =
+    "COALESCE(json_extract(CAST(metadata AS TEXT),'$.runtime_handle.assignmentReceiptDevice'),'')";
+const ASSIGNMENT_SCOPE_PREDICATE: &str = "
     json_extract(CAST(metadata AS TEXT),'$.runtime_handle.origin.type') = 'issue_dispatch'
     AND json_extract(CAST(metadata AS TEXT),'$.runtime_handle.origin.initiatedBy') = 'stand_in'
     AND json_extract(CAST(metadata AS TEXT),'$.runtime_handle.origin.projectStore') = 'cloud'
     AND json_extract(CAST(metadata AS TEXT),'$.runtime_handle.origin.trigger') = 'assignment'
     AND json_extract(CAST(metadata AS TEXT),'$.runtime_handle.origin.roundId') = 'direct'
     AND json_type(CAST(metadata AS TEXT),'$.runtime_handle.origin.assignmentId') = 'text'
-    AND COALESCE(json_extract(CAST(metadata AS TEXT),'$.runtime_handle.assignmentReceiptPending'),1) = 1
 ";
+
+const ASSIGNMENT_PENDING: &str = "COALESCE(json_extract(CAST(metadata AS TEXT),'$.runtime_handle.assignmentReceiptPending'),1) = 1";
 
 fn ensure_assignment_state_index(connection: &Connection) -> io::Result<()> {
     connection
         .execute_batch(&format!(
             "CREATE INDEX IF NOT EXISTS {ASSIGNMENT_STATE_INDEX}
         ON runtime_work_tasks({ASSIGNMENT_BACKEND}, {ASSIGNMENT_OWNER}, task_id)
-        WHERE {ASSIGNMENT_STATE_PREDICATE}"
+        WHERE {ASSIGNMENT_SCOPE_PREDICATE} AND {ASSIGNMENT_PENDING};
+        CREATE INDEX IF NOT EXISTS {ASSIGNMENT_DEVICE_INDEX}
+        ON runtime_work_tasks({ASSIGNMENT_BACKEND}, {ASSIGNMENT_OWNER}, {ASSIGNMENT_DEVICE}, task_id)
+        WHERE {ASSIGNMENT_SCOPE_PREDICATE}"
         ))
         .map_err(io::Error::other)
 }
@@ -468,6 +475,73 @@ impl TaskDatabase {
         Ok(Some(database))
     }
 
+    pub(super) fn assignment_state_tasks_on_previous_device(
+        &self,
+        backend: &str,
+        owner: i64,
+        device: &str,
+        after: &(String, String),
+        limit: usize,
+    ) -> io::Result<Vec<((String, String), PersistedRuntimeTask)>> {
+        let mut result = Vec::new();
+        let previous = after.0.as_str();
+        let device_order = format!("{ASSIGNMENT_DEVICE},task_id");
+        let ranges = [
+            (
+                previous != device,
+                format!("{ASSIGNMENT_DEVICE}=?3 AND task_id>?4"),
+                previous,
+                after.1.as_str(),
+                "task_id",
+            ),
+            (
+                previous < device,
+                format!("{ASSIGNMENT_DEVICE}>?3 AND {ASSIGNMENT_DEVICE}<?4"),
+                previous,
+                device,
+                device_order.as_str(),
+            ),
+            (
+                true,
+                format!("{ASSIGNMENT_DEVICE}>max(?3,?4)"),
+                previous,
+                device,
+                device_order.as_str(),
+            ),
+        ];
+        for (include, predicate, first, second, order) in ranges {
+            if !include || result.len() == limit {
+                continue;
+            }
+            let mut statement = self
+                .connection
+                .prepare_cached(&format!(
+                    "SELECT {ASSIGNMENT_DEVICE},task_id,metadata
+                 FROM runtime_work_tasks INDEXED BY {ASSIGNMENT_DEVICE_INDEX}
+                 WHERE {ASSIGNMENT_SCOPE_PREDICATE} AND {ASSIGNMENT_BACKEND}=?1
+                   AND {ASSIGNMENT_OWNER}=?2 AND {predicate}
+                 ORDER BY {order} LIMIT ?5"
+                ))
+                .map_err(io::Error::other)?;
+            let rows = statement
+                .query_map(
+                    params![backend, owner, first, second, limit - result.len()],
+                    |row| {
+                        Ok((
+                            (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                            row.get::<_, Vec<u8>>(2)?,
+                        ))
+                    },
+                )
+                .map_err(io::Error::other)?;
+            for row in rows {
+                let (key, metadata) = row.map_err(io::Error::other)?;
+                result.push((key, serde_json::from_slice(&metadata)?));
+            }
+        }
+        Ok(result)
+    }
+
     pub(super) fn pending_assignment_state_tasks(
         &self,
         backend: &str,
@@ -479,7 +553,7 @@ impl TaskDatabase {
             .connection
             .prepare_cached(&format!(
             "SELECT task_id,metadata FROM runtime_work_tasks INDEXED BY {ASSIGNMENT_STATE_INDEX}
-             WHERE {ASSIGNMENT_STATE_PREDICATE} AND {ASSIGNMENT_BACKEND}=?1
+             WHERE {ASSIGNMENT_SCOPE_PREDICATE} AND {ASSIGNMENT_PENDING} AND {ASSIGNMENT_BACKEND}=?1
                AND {ASSIGNMENT_OWNER}=?2 AND task_id>?3 ORDER BY task_id LIMIT ?4"
         ))
             .map_err(io::Error::other)?;

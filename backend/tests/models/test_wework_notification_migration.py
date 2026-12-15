@@ -100,9 +100,19 @@ def _assert_upgraded(connection: Connection, created: datetime, read: datetime) 
     inspector = sa.inspect(connection)
     columns = inspector.get_columns("wework_notifications")
     assert all(not column["nullable"] for column in columns)
-    assert {column["name"] for column in columns} == set(
-        WeworkNotification.__table__.columns.keys()
-    )
+    assert {column["name"] for column in columns} == {
+        "id",
+        "user_id",
+        "actor_user_id",
+        "kind",
+        "title",
+        "body",
+        "url",
+        "payload",
+        "created_at",
+        "is_read",
+        "read_status_changed_at",
+    }
     assert [
         index["name"] for index in inspector.get_indexes("wework_notifications")
     ] == ["idx_wework_notifications_inbox"]
@@ -122,11 +132,21 @@ def test_mysql_ddl_and_migration_follow_nonnullable_schema_contract() -> None:
     assert table.comment
     for column in table.columns:
         assert column.comment
+        if column.name == "human_assignment_key":
+            assert column.nullable
+            assert column.computed is not None
+            assert column.computed.persisted is False
+            continue
         assert not column.nullable
         if not column.primary_key and not isinstance(column.type, (sa.Text, sa.JSON)):
             assert column.server_default is not None
     ddl = str(CreateTable(table).compile(dialect=mysql.dialect()))
     assert "NOT NULL" in ddl
+    assert any(
+        index.name == "idx_wework_notifications_assignment"
+        and tuple(index.columns.keys()) == ("user_id", "kind", "human_assignment_key")
+        for index in table.indexes
+    )
     output = StringIO()
     operations = Operations(
         MigrationContext.configure(

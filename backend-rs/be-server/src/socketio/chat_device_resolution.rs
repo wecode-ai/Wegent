@@ -9,16 +9,14 @@
 //! `create_chat_task`, so the persisted Task carries the validated,
 //! canonicalized runtime route instead of the raw client payload.
 //!
-//! The resolution runs on the handler's pinned transaction: the Source shares
-//! one SQLAlchemy session for the whole `chat:send` write, so both Device-kind
-//! reads below are members of the same transaction and appear in this order.
+//! Resolve aliases and historical ambiguity from the same owner-scoped snapshot.
 
 use brz_mysql::MysqlError;
 use serde_json::Value;
 
 use crate::device_identity::{
-    DeviceKindRow, DeviceType, identity_from_device, kinds_device_query,
-    resolve_owned_device_alias_on,
+    DeviceKindRow, DeviceType, identity_from_device, kinds_device_query, record_id_from_route,
+    resolve_device_alias, resolve_owned_device_alias_on,
 };
 use wegent_backend_persistence::mysql_query::MysqlQuery;
 use wegent_legacy_projects::project_config_on;
@@ -86,9 +84,7 @@ async fn resolve_task_device_id<Q: MysqlQuery>(
 
 /// `resolve_local_executor_device_id`.
 ///
-/// The first read is `resolve_runtime_route_identity`'s aliased-device
-/// lookup; every non-App submission then repeats the active-Device query to
-/// apply the historical App ambiguity rules.
+/// Keep the indexed App route and reuse one listing for legacy aliases.
 async fn resolve_local_executor_device_id<Q: MysqlQuery>(
     query: &mut Q,
     user_id: i64,
@@ -97,16 +93,26 @@ async fn resolve_local_executor_device_id<Q: MysqlQuery>(
     let Some(candidate) = clean_string(device_id) else {
         return Ok(None);
     };
-    let device = resolve_owned_device_alias_on(query, user_id, &candidate).await?;
-    let identity = device.as_ref().and_then(identity_from_device);
-    // Real App routes return the executor Socket.IO id before the fallback
-    // scan; only unresolved or non-App submissions read the list again.
-    if let Some(identity) = identity.as_ref()
+    let record_route = record_id_from_route(&candidate).is_some();
+    if record_route
+        && let Some(device) = resolve_owned_device_alias_on(query, user_id, &candidate).await?
+        && let Some(identity) = identity_from_device(&device)
+        && identity.device_type == DeviceType::App
+    {
+        return Ok(Some(identity.runtime_device_id));
+    }
+    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
+    // An unresolved record route must not be reinterpreted as a logical alias.
+    let identity = if record_route {
+        None
+    } else {
+        resolve_device_alias(&devices, &candidate).and_then(identity_from_device)
+    };
+    if let Some(identity) = &identity
         && identity.device_type == DeviceType::App
     {
         return Ok(Some(identity.runtime_device_id.clone()));
     }
-    let devices: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     for device in &devices {
         if device.name == candidate {
             if spec_string(device, "deviceType") == Some("app") && identity.is_none() {

@@ -67,10 +67,12 @@ where
             // `_device_installation`: `db.get(Kind, installed_id)` then the
             // canonical device rows for that kind.
             match UserRepository::find_kind_by_id(mysql, installed.kind_id).await? {
-                Some(kind) => plugin_device_rows(mysql, kind.user_id, device_id)
-                    .await?
-                    .get(&installed.kind_id)
-                    .cloned(),
+                Some(kind) => {
+                    plugin_device_rows(mysql, kind.user_id, device_id, &[installed.kind_id])
+                        .await?
+                        .get(&installed.kind_id)
+                        .cloned()
+                }
                 None => None,
             }
         }

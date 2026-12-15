@@ -12,6 +12,8 @@ Each executable checkpoint declares a `resourceBudget` in `e2e/desktop/catalog/`
 
 The runner measures from desktop controller readiness to checkpoint completion. Background and fixture operations in that window contribute to the totals. The `resource-budget-<checkpoint>.json` report includes the budget, actual values, differences, SQL digests with normalized statement text, and Redis commands. Hosted cases emit a separate report and also contribute to host totals. A sampling error fails a case whose functional assertions passed.
 
+The MySQL digest field `firstTableFullScans` comes from `SUM_SELECT_SCAN` and can count multiple query blocks in a single statement. Use the SQL pattern and execution plan to identify whether a scan reads a business table or a bounded derived result. Compare `mysqlStatements` and `mysqlRowsExamined` for the same workload after a fix, and verify the access path with more data.
+
 Initial budgets use `"observe"` to report overruns. After calibrating with stable CI samples, use `"enforce"` to fail the existing E2E job when actual work exceeds `max`. Include observed counts and the extra work in a PR that raises a limit. Verify collection processing with a larger candidate set and the same page or batch limit.
 
 ## Local SQLite operation budgets

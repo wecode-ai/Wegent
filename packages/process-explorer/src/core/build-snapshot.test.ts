@@ -191,6 +191,16 @@ describe('process snapshot assembly', () => {
     expect(byPid.has(50)).toBe(false)
   })
 
+  it('excludes an older subtree when a parent PID has been reused', () => {
+    const rows = [
+      systemRow(848, 728, { startedAt: 1000 }),
+      systemRow(952, 848, { startedAt: 2000 }),
+      systemRow(728, 6068, { startedAt: 3000 }),
+      systemRow(729, 728, { startedAt: 3000 }),
+    ]
+    expect(collectDescendantPids(rows, [6068])).toEqual(new Set([728, 729]))
+  })
+
   it('collects descendants without looping on a parent cycle', () => {
     const rows = [systemRow(1, 2), systemRow(2, 1), systemRow(3, 2)]
     expect([...collectDescendantPids(rows, [1])].sort()).toEqual([2, 3])

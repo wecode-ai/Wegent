@@ -61,6 +61,21 @@ pub(super) async fn project(
         identity,
     )
     .await?;
+    if identity.event_name == "response.completed" && !identity.is_private_discussion() {
+        use super::project_chat_messages::diagnostic_id;
+        let view = projected.as_ref().map(|entry| &entry.message);
+        tracing::info!(
+            task_id = diagnostic_id(&identity.runtime_task_id),
+            execution_id = effects.matched.as_ref().map(|row| row.id),
+            projected = view.is_some(),
+            message_id = view
+                .and_then(|row| row["messageId"].as_str())
+                .and_then(diagnostic_id),
+            public_reply =
+                view.is_some_and(|row| row["metadata"]["public_execution_reply"].is_string()),
+            "Runtime completion projection committed"
+        );
+    }
     super::runtime_projection_metrics::record(effects.matched.as_ref(), identity);
     if is_public_process_message(identity)
         && let Some(execution) = effects.matched.as_ref()

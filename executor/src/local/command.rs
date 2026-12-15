@@ -429,11 +429,16 @@ use wegent_runtime_config::home::normalize_windows_home_path;
 #[cfg(windows)]
 fn execute_windows_builtin_command(request: &CommandRequest) -> Option<CommandResult> {
     match request.command_key.as_deref() {
-        Some("home_dir") => Some(CommandResult::ok(
-            configured_home_dir()
+        Some("home_dir") => {
+            let home = configured_home_dir()
                 .map(|path| path.display().to_string())
-                .unwrap_or_else(|| ".".to_owned()),
-        )),
+                .unwrap_or_else(|| ".".to_owned());
+            let (stdout, truncated) =
+                decode_and_truncate(home.as_bytes(), request.max_output_bytes);
+            let mut result = CommandResult::ok(stdout);
+            result.stdout_truncated = truncated;
+            Some(result)
+        }
         Some("pwd") => Some(CommandResult::ok(request.cwd.clone().unwrap_or_else(
             || {
                 std::env::current_dir()
@@ -494,6 +499,22 @@ fn elapsed_seconds(started_at: Instant) -> f64 {
 mod tests {
     use super::normalize_windows_home_path;
     use std::path::PathBuf;
+
+    #[cfg(windows)]
+    #[test]
+    fn native_home_directory_respects_output_limit() {
+        use super::{execute_windows_builtin_command, CommandRequest};
+
+        let result = execute_windows_builtin_command(&CommandRequest {
+            command_key: Some("home_dir".into()),
+            max_output_bytes: 0,
+            ..CommandRequest::default()
+        })
+        .unwrap();
+        assert!(result.success);
+        assert_eq!(result.stdout, "");
+        assert!(result.stdout_truncated);
+    }
 
     #[tokio::test]
     async fn git_push_remote_url_obeys_git_precedence_and_pushurl() {

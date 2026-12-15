@@ -171,8 +171,23 @@ async fn read_transcript(handler: &mut RuntimeWorkRpcHandler) -> Value {
         }))
         .await
         .unwrap();
-    // A test/stop acknowledgement can arrive before the client observes process exit.
-    handler.codex_app_server.restart().await;
+    // The fixture acknowledges stop before exiting. Wait for the client to mark
+    // the transport closed before the next transcript read starts a new one.
+    let mut notifications = handler
+        .codex_app_server
+        .subscribe_thread_notifications("thread-1")
+        .await
+        .unwrap();
+    handler
+        .codex_app_server
+        .request("test/stop", json!({}))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while notifications.recv().await.unwrap()["method"] != "codex/app-server/exited" {}
+    })
+    .await
+    .expect("native history fixture did not signal app-server exit");
     result
 }
 

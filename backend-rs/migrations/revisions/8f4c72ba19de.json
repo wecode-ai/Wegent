@@ -1,0 +1,47 @@
+{
+  "revision": "8f4c72ba19de",
+  "parents": [
+    "2ec9f147a5d8"
+  ],
+  "source": "20261211_8f4c72ba19de_index_assignment_notification_lookup.py",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, ADD COLUMN human_assignment_key VARCHAR(72) GENERATED ALWAYS AS (CASE WHEN kind = 'issue_dispatch_assignment' THEN SUBSTR(HEX(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.humanAssignmentId'))), 1, 72) END) VIRTUAL COMMENT 'Hex prefix of the human assignment ID for notification lookup'"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND COLUMN_NAME='human_assignment_key'",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, ADD INDEX idx_wework_notifications_assignment (user_id, kind, human_assignment_key)"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND INDEX_NAME='idx_wework_notifications_assignment'",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, DROP INDEX idx_wework_notifications_assignment"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND INDEX_NAME='idx_wework_notifications_assignment'",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE wework_notifications ALGORITHM=INPLACE, LOCK=NONE, DROP COLUMN human_assignment_key"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='wework_notifications' AND COLUMN_NAME='human_assignment_key'",
+        "nonzero": true
+      }
+    }
+  ]
+}

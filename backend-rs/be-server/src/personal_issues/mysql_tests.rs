@@ -86,7 +86,7 @@ async fn seed(mysql: &MysqlService) {
                 .trim_start_matches("loop_items.");
             let kind = if name == "id" {
                 "VARCHAR(64) PRIMARY KEY"
-            } else if name == "cloud_project_id" {
+            } else if ["cloud_project_id", "loop_item_id"].contains(&name) {
                 "VARCHAR(64)"
             } else if name == "resource_type" {
                 "VARCHAR(24) NOT NULL"
@@ -113,6 +113,9 @@ async fn seed(mysql: &MysqlService) {
             ),
             (),
         )
+        .await
+        .unwrap();
+    wegent_backend_test_support::install_comment_event_index(mysql)
         .await
         .unwrap();
     mysql
@@ -202,6 +205,27 @@ async fn assert_comment_timestamp(
 
 async fn verify(mysql: MysqlService) {
     seed(&mysql).await;
+    mysql
+        .with_transaction(async |tx| {
+            for people in [&[7][..], &[7, 8, 9]] {
+                let (_, before): (String, String) = tx
+                    .fetch_one("SHOW SESSION STATUS LIKE 'Com_select'", ())
+                    .await?;
+                assert!(valid_people(tx, people).await?);
+                let (_, after): (String, String) = tx
+                    .fetch_one("SHOW SESSION STATUS LIKE 'Com_select'", ())
+                    .await?;
+                assert_eq!(
+                    after.parse::<u64>().unwrap() - before.parse::<u64>().unwrap(),
+                    1
+                );
+            }
+            assert!(!valid_people(tx, &[7, 10]).await?);
+            assert!(!valid_people(tx, &[7, 999]).await?);
+            Ok(())
+        })
+        .await
+        .unwrap();
     let state = crate::app_test_support::app(mysql.clone());
     let private = create_issue(&state, user(7), input("Private by default", None, vec![]))
         .await

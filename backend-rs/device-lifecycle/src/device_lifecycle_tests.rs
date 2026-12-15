@@ -270,7 +270,9 @@ const OWN_SOCKET: &str = r#"{"socket_id":"mine","status":"online"}"#;
 const STALE_SOCKET: &str = r#"{"socket_id":"other","status":"online"}"#;
 
 async fn permitted(redis: &GateRedis) -> bool {
-    online_cleanup_permitted(redis, 7, "device-1", "mine", Duration::ZERO).await
+    disconnect_snapshot(redis, 7, "device-1", "mine", Duration::ZERO)
+        .await
+        .is_some()
 }
 
 #[tokio::test]
@@ -461,4 +463,34 @@ fn registration_schedules_the_follow_ups_before_returning_the_reply() {
         !register.contains(".after_reply("),
         "a closed-session reply must not be able to drop the follow-ups"
     );
+}
+
+#[tokio::test]
+#[ignore = "requires disposable Redis; run by Backend Rust CI"]
+async fn disconnect_preserves_replacement() {
+    let endpoint = std::env::var("WEGENT_TEST_REDIS_ADDRESS").unwrap();
+    assert!(
+        endpoint
+            .parse::<std::net::SocketAddr>()
+            .unwrap()
+            .ip()
+            .is_loopback()
+    );
+    let redis = brz_redis::RedisService::single(endpoint).await.unwrap();
+    let route = format!("disconnect-test-{}", std::process::id());
+    let key = device_online_state::online_key(7, &route);
+    device::set_with_ttl(&redis, &key, 90, OWN_SOCKET.into())
+        .await
+        .unwrap();
+    let old = disconnect_snapshot(&redis, 7, &route, "mine", Duration::ZERO)
+        .await
+        .unwrap();
+    device::set_with_ttl(&redis, &key, 90, STALE_SOCKET.into())
+        .await
+        .unwrap();
+    assert!(!device::clear_online(&redis, 7, &route, &old.raw).await);
+    let replacement: Option<String> = redis.get(&key).await.unwrap();
+    assert_eq!(replacement.as_deref(), Some(STALE_SOCKET));
+    assert!(device::clear_online(&redis, 7, &route, STALE_SOCKET.as_bytes()).await);
+    assert_eq!(redis.get::<_, String>(&key).await.unwrap(), None);
 }

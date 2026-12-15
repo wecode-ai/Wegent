@@ -57,11 +57,11 @@ class PermissionDecision:
     reason: str | None = None
 
 
-def _membership(
+def _membership_role(
     db: Session, kind: str, resource_id: int, user_id: int
-) -> ResourceMember | None:
-    return (
-        db.query(ResourceMember)
+) -> BaseRole | None:
+    result = (
+        db.query(ResourceMember.role)
         .filter_by(
             resource_type=kind,
             resource_id=resource_id,
@@ -72,6 +72,7 @@ def _membership(
         .filter(ResourceMember.role.in_(VALID_CLOUD_PROJECT_MEMBER_ROLES))
         .first()
     )
+    return BaseRole(collaboration_role(result.role)) if result is not None else None
 
 
 class CollaborationPermissionService:
@@ -90,17 +91,14 @@ class CollaborationPermissionService:
             return None
         if workspace.user_id == user_id:
             return BaseRole.Owner
-        member = _membership(db, "Workspace", workspace_id, user_id)
-        return BaseRole(collaboration_role(member.role)) if member else None
+        return _membership_role(db, "Workspace", workspace_id, user_id)
 
     def project_sources(
         self, db: Session, project: CloudProject, user_id: int
     ) -> tuple[dict, ...]:
         role = self.workspace_role(db, project.workspace_id, user_id)
-        direct = _membership(db, "CloudProject", int(project.id), user_id)
-        return self._project_sources(
-            project, role, BaseRole(collaboration_role(direct.role)) if direct else None
-        )
+        direct = _membership_role(db, "CloudProject", int(project.id), user_id)
+        return self._project_sources(project, role, direct)
 
     def project_sources_many(
         self,

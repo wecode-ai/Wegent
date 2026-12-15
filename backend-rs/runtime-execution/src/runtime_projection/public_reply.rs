@@ -105,13 +105,26 @@ pub(super) async fn record(
     let Some((message, _)) = projected.terminal_activity.as_mut() else {
         return Ok(());
     };
+    let skipped = |reason: &'static str| {
+        if identity.event_name == "response.completed" && !message.trigger_message_id.is_empty() {
+            tracing::info!(
+                execution_id = execution.id,
+                activity_id = message.id,
+                reason,
+                "Issue public reply skipped"
+            );
+        }
+    };
     if !is_public_completion(user_id, device_id, execution, identity, message) {
+        skipped("identity_or_scope");
         return Ok(());
     }
     let Some(text) = final_text(identity.payload).filter(|text| !text.trim().is_empty()) else {
+        skipped("empty_final_text");
         return Ok(());
     };
     if !currently_authorized(tx, execution, message).await? {
+        skipped("authorization");
         return Ok(());
     }
     // Compatibility replay can change the general activity text. The public

@@ -259,8 +259,6 @@ impl RuntimeWorkRpcHandler {
         &self,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(), AppIpcError> {
-        let gate = self.task_send_gate("assignment-receipt-sync");
-        let _guard = gate.lock().await;
         let store = self
             .issue_store_pool
             .open(&self.task_store_path)
@@ -273,10 +271,26 @@ impl RuntimeWorkRpcHandler {
         let Some(connection) = self.backend_connection_snapshot()? else {
             return Ok(());
         };
-        let Ok(owner) = self.connected_runtime_user(&connection).await else {
+        let connection = if connection.auth_token.starts_with("wg-") {
+            let Ok(Some(verified)) = self.verified_grant_connection().await else {
+                return Ok(());
+            };
+            verified
+        } else {
+            connection
+        };
+        let Ok(owner) = Self::local_connection_user(&connection) else {
             return Ok(());
         };
-        self.queue_assignment_runtime_states(&connection.backend_url, owner, &store)?;
+        {
+            // Persist observations independently of an in-flight network send.
+            let _guard = self.assignment_receipt_observation.lock().await;
+            if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
+                return Ok(());
+            }
+            self.queue_assignment_runtime_states(&connection.backend_url, owner, &store)?;
+        }
+        let _guard = self.assignment_receipt_sync.lock().await;
         for (id, receipt) in store
             .due_assignment_receipts(&connection.backend_url, owner, &now.to_rfc3339(), &cutoff)
             .map_err(settings_error)?
@@ -351,6 +365,85 @@ mod tests {
         Json, Router,
     };
     use std::sync::atomic::{AtomicU16, AtomicUsize};
+
+    #[tokio::test]
+    async fn assignment_receipt_flush_serializes_and_restores_observations() {
+        let root = tempfile::tempdir().unwrap();
+        let route = Arc::new(Mutex::new(Some("app-record-1".into())));
+        let mut handler =
+            RuntimeWorkRpcHandler::new("mac", "unused").with_backend_device_route(route.clone());
+        handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+        let index = root.path().join("runtime-index.json");
+        handler.store = RuntimeWorkStore::new(index.clone());
+        let url = "https://backend.invalid";
+        handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
+            backend_url: url.into(),
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        })));
+        handler.store.upsert_task(RuntimeTaskLink {
+            local_task_id: "task".into(),
+            runtime_handle: json!({"origin":{
+                "type":"issue_dispatch","initiatedBy":"stand_in","projectStore":"cloud",
+                "trigger":"assignment","roundId":"direct","backendUrl":url,
+                "cloudProjectId":"project","loopItemId":"issue","assignmentId":"one",
+                "humanAssignmentId":"one","userId":7
+            }}),
+            ..Default::default()
+        });
+        let send_gate = handler.assignment_receipt_sync.clone();
+        let _send = send_gate.lock().await;
+        let observation_gate = handler.assignment_receipt_observation.clone();
+        let observation = observation_gate.lock().await;
+        let store = LocalTaskStore::open(handler.task_store_path.as_ref()).unwrap();
+        {
+            let mut flush = std::pin::pin!(handler.flush_assignment_receipts());
+            assert!(futures_util::poll!(flush.as_mut()).is_pending());
+            assert!(store.pending_assignment_receipts().unwrap().is_empty());
+
+            drop(observation);
+            assert!(futures_util::poll!(flush.as_mut()).is_pending());
+            let pending = store.pending_assignment_receipts().unwrap();
+            assert_eq!(pending.len(), 1);
+            store.complete_assignment_receipt(&pending[0].0).unwrap();
+        }
+
+        handler.store = RuntimeWorkStore::new(index);
+        {
+            let mut flush = std::pin::pin!(handler.flush_assignment_receipts());
+            assert!(futures_util::poll!(flush.as_mut()).is_pending());
+            assert!(store.pending_assignment_receipts().unwrap().is_empty());
+        }
+
+        handler
+            .store
+            .try_update_task("task", |task| task.running = true)
+            .unwrap()
+            .unwrap();
+        {
+            let mut flush = std::pin::pin!(handler.flush_assignment_receipts());
+            assert!(futures_util::poll!(flush.as_mut()).is_pending());
+            let pending = store.pending_assignment_receipts().unwrap();
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].1["dispatch"]["state"], "running");
+            store.complete_assignment_receipt(&pending[0].0).unwrap();
+        }
+
+        *route.lock().unwrap() = Some("app-record-2".into());
+        let mut flush = std::pin::pin!(handler.flush_assignment_receipts());
+        assert!(futures_util::poll!(flush.as_mut()).is_pending());
+        let pending = store.pending_assignment_receipts().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1["deviceId"], "app-record-2");
+        assert_eq!(pending[0].1["dispatch"]["state"], "running");
+
+        *route.lock().unwrap() = None;
+        let mut offline_registration_flush = std::pin::pin!(handler.flush_assignment_receipts());
+        // A missing registration must still reach the send gate for the
+        // pending receipt, whose device was recorded at observation time.
+        assert!(futures_util::poll!(offline_registration_flush.as_mut()).is_pending());
+        assert_eq!(store.pending_assignment_receipts().unwrap().len(), 1);
+    }
 
     #[test]
     fn receipt_failure_diagnostics_never_log_arbitrary_response_content() {

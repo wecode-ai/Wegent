@@ -19,6 +19,18 @@ use brz_mysql::{
     MysqlService, MysqlTransactionService,
 };
 
+/// Install the production event index on fixtures that create their own loop_items table.
+pub async fn install_comment_event_index(mysql: &MysqlService) -> MysqlResult<()> {
+    let migration: serde_json::Value =
+        serde_json::from_str(include_str!("../../migrations/revisions/52c41f8e9a6d.json"))
+            .expect("valid comment event migration");
+    let sql = migration["upgrade"][0]["sql"][0]
+        .as_str()
+        .expect("comment event index DDL");
+    mysql.execute(sql, ()).await?;
+    Ok(())
+}
+
 /// One captured statement: the SQL, its parameter count, and the first
 /// parameter's integer value, so tests can assert integer-vs-string binding.
 #[derive(Clone, Debug)]

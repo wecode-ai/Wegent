@@ -1,0 +1,10 @@
+{
+  "revision": "e478f1c692ab",
+  "parents": [
+    "91c63e4bf850",
+    "6a21c9de5e74"
+  ],
+  "source": "20261211_e478f1c692ab_merge_sql_budget_and_oauth_revisions.py",
+  "upgrade": [],
+  "downgrade": []
+}

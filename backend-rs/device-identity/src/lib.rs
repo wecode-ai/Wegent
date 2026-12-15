@@ -278,6 +278,49 @@ impl<'a> DeviceCandidates<'a> {
     }
 }
 
+/// Match a set of historical logical aliases against one owner's active rows.
+/// Record routes require an App row and never fall back to a matching name.
+pub fn common_device_id(devices: &[DeviceKindRow], aliases: HashSet<String>) -> Option<i64> {
+    use std::collections::HashMap;
+    let mut logical = HashMap::new();
+    let mut record = None;
+    for alias in aliases {
+        if let Some(id) = record_id_from_route(&alias) {
+            if record.replace(id).is_some_and(|prior| prior != id) {
+                return None;
+            }
+        } else {
+            logical.insert(alias, DeviceCandidates::default());
+        }
+    }
+    let mut found_record = false;
+    for device in devices {
+        let spec = device.spec();
+        let kind = DeviceType::from_spec(&spec);
+        if record == Some(device.id) && kind == DeviceType::App {
+            found_record = true;
+        }
+        let mut ids = device_identity_ids_with_spec(device, &spec, kind);
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            if let Some(matches) = logical.get_mut(&id) {
+                matches.add(device, kind);
+            }
+        }
+    }
+    if record.is_some() && !found_record {
+        return None;
+    }
+    for matches in logical.into_values() {
+        let id = matches.preferred()?.id;
+        if record.replace(id).is_some_and(|prior| prior != id) {
+            return None;
+        }
+    }
+    record
+}
+
 fn resolve_device_target<'a>(
     devices: &'a [DeviceKindRow],
     device_id: &str,
@@ -364,6 +407,30 @@ where
     }
     let all: Vec<DeviceKindRow> = query.fetch_all(&kinds_device_query(user_id), ()).await?;
     Ok(resolve_device_alias(&all, submitted).cloned())
+}
+
+/// Check both activity addresses against the same active owner snapshot.
+/// Even identical addresses must resolve to an unambiguous owned device.
+pub async fn same_owned_device_on<Q: MysqlQuery>(
+    query: &mut Q,
+    owner: i64,
+    left: &str,
+    right: &str,
+) -> MysqlResult<bool> {
+    let (left, right) = (left.trim(), right.trim());
+    if left.is_empty() || right.is_empty() {
+        return Ok(false);
+    }
+    if let (Some(a), Some(b)) = (record_id_from_route(left), record_id_from_route(right)) {
+        if a != b {
+            return Ok(false);
+        }
+        return Ok(resolve_owned_device_alias_on(query, owner, left)
+            .await?
+            .is_some());
+    }
+    let devices: Vec<DeviceKindRow> = query.fetch_all(kinds_device_query(owner), ()).await?;
+    Ok(common_device_id(&devices, HashSet::from([left.to_owned(), right.to_owned()])).is_some())
 }
 
 /// Resolve fresh plugin dispatch targets without widening general logical aliases.
@@ -460,10 +527,35 @@ where
 }
 
 pub fn unambiguous_device_identity_ids(devices: &[DeviceKindRow], device_id: &str) -> Vec<String> {
+    resolved_identity_ids(devices, device_id).unwrap_or_else(|| vec![device_id.to_owned()])
+}
+
+/// Receipt authorization requires a resolved owner, even for exact addresses.
+pub async fn verified_device_identity_ids<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+    device_id: &str,
+) -> MysqlResult<Option<Vec<String>>> {
+    let submitted = device_id.trim();
+    if submitted.is_empty() {
+        return Ok(None);
+    }
+    let mut sql = kinds_device_query(user_id);
+    if let Some(id) = record_id_from_route(submitted) {
+        // Keep the primary-key guard in the same snapshot as the alias set.
+        // The inner kinds table is independent of the outer alias candidates.
+        sql = format!(
+            "{sql} AND EXISTS ({sql} AND kinds.id = {id} \
+             AND BINARY JSON_UNQUOTE(JSON_EXTRACT(kinds.json, '$.spec.deviceType')) = 'app')"
+        );
+    }
+    let devices: Vec<DeviceKindRow> = mysql.fetch_all(sql, ()).await?;
+    Ok(resolved_identity_ids(&devices, device_id))
+}
+
+fn resolved_identity_ids(devices: &[DeviceKindRow], device_id: &str) -> Option<Vec<String>> {
+    let device = resolve_device_alias(devices, device_id)?;
     let mut aliases = vec![device_id.to_owned()];
-    let Some(device) = resolve_device_alias(devices, device_id) else {
-        return aliases;
-    };
     for alias in device_identity_ids(device) {
         if resolve_device_alias(devices, &alias).map(|resolved| resolved.id) == Some(device.id)
             && !aliases.contains(&alias)
@@ -471,7 +563,7 @@ pub fn unambiguous_device_identity_ids(devices: &[DeviceKindRow], device_id: &st
             aliases.push(alias);
         }
     }
-    aliases
+    Some(aliases)
 }
 
 /// Source `app/services/device/runtime_route.py::RuntimeRouteIdentity`, the

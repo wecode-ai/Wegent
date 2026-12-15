@@ -131,6 +131,11 @@ export function summarizeTaskStoreSqlite(contents, requestIds) {
   }
 }
 
+export async function waitForTaskStoreSqlite(path, start, requestIds, timeoutMs) {
+  const events = await readTaskStoreSqliteEvents(path, start, requestIds, timeoutMs)
+  return summarizeTaskStoreSqlite(events, requestIds)
+}
+
 export async function measureBoundRefresh(rpc, projectId, issueIds, executorLog) {
   const { size: start } = await stat(executorLog)
   const requestId = `desktop-e2e-todos.list-${randomUUID()}`

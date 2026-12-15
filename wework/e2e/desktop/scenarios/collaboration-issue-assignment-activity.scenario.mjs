@@ -64,8 +64,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       value: `wework://boards/${project.id}/issues/${issue.id}`,
     })
     const title = scoped('[data-testid="cloud-todo-detail-title"]')
-    await control.command('waitFor', title, { timeoutMs: uiTimeoutMs })
-    assert.equal(await control.command('getValue', title), ISSUE_TITLE)
+    assert.equal(
+      await control.command('getValueWhenReady', title, { timeoutMs: uiTimeoutMs }),
+      ISSUE_TITLE
+    )
     await control.command('waitFor', history, { timeoutMs: uiTimeoutMs })
     const historyToggle = `${history} [data-testid="issue-history-toggle"]`
     if (Number(await control.command('getElementCount', historyToggle)) > 0) {
@@ -208,7 +210,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     const clearButton = '[data-testid="cloud-todo-detail-start-date-clear"]'
     const readSchedule = async () => {
       const current = await request(`/api/v1/loop-items/${issue.id}`)
-      return [current.start_at ? current.start_at.slice(0, 10) : null, current.due_at ? current.due_at.slice(0, 10) : null]
+      return [
+        current.start_at ? current.start_at.slice(0, 10) : null,
+        current.due_at ? current.due_at.slice(0, 10) : null,
+      ]
     }
     await control.command('clickWhenEnabled', trigger, { timeoutMs: uiTimeoutMs })
     await control.command('waitFor', startInput, { visible: true, timeoutMs: uiTimeoutMs })
@@ -265,8 +270,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       timeoutMs: uiTimeoutMs,
     })
     const title = scoped('[data-testid="cloud-todo-detail-title"]')
-    await control.command('waitFor', title, { timeoutMs: uiTimeoutMs })
-    assert.equal(await control.command('getValue', title), LOCAL_ISSUE)
+    assert.equal(
+      await control.command('getValueWhenReady', title, { timeoutMs: uiTimeoutMs }),
+      LOCAL_ISSUE
+    )
     const expected = [{ name: localOwner, action: '指派' }]
     await verifyAssignments(control, expected, null)
     await verifyAssignmentActivityReceipts(control, '本人已读')
@@ -307,8 +314,10 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
     const card = scoped(`[data-testid="cloud-todo-card-${localIssueId}"]`)
     await control.command('waitFor', card, { text: LOCAL_ISSUE, timeoutMs: uiTimeoutMs })
     await control.command('click', card)
-    await control.command('waitFor', title, { timeoutMs: uiTimeoutMs })
-    assert.equal(await control.command('getValue', title), LOCAL_ISSUE)
+    assert.equal(
+      await control.command('getValueWhenReady', title, { timeoutMs: uiTimeoutMs }),
+      LOCAL_ISSUE
+    )
     await verifyAssignments(control, expected, null)
     await captureScreenshot(control, 'assignment-activity-02-local-persisted.png', CONTENT)
     await verifyLocalIssueHasNoWebLink(control)

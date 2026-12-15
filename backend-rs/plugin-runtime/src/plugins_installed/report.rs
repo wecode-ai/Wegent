@@ -30,6 +30,7 @@ use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlRow, MysqlTransaction};
 use chrono::{Local, NaiveDateTime};
 use serde::Deserialize;
 use serde_json::Value;
+use wegent_backend_persistence::mysql_query::MysqlQuery;
 
 use crate::device_identity::plugin_device_id;
 use crate::http_compat::FastApiError;
@@ -85,6 +86,30 @@ pub(super) const DESIRED_INSTALLS_QUERY: &str = "SELECT kinds.id AS kinds_id, ki
      kinds.is_active AS kinds_is_active, kinds.created_at AS kinds_created_at, \
      kinds.updated_at AS kinds_updated_at \nFROM kinds \nWHERE kinds.user_id = ? \
      AND kinds.kind = 'InstalledPlugin' AND kinds.namespace = 'default' AND kinds.is_active = 1";
+
+pub(super) async fn load_installation_scope<Q: MysqlQuery, T: FromMysqlRow + Send>(
+    session: &mut Q,
+    query: &str,
+    order: &str,
+    user_id: i64,
+    installed_ids: Option<&[i64]>,
+) -> MysqlResult<Vec<T>> {
+    let Some(ids) = installed_ids else {
+        return session
+            .fetch_all(format!("{query}{order}"), (user_id,))
+            .await;
+    };
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let markers = vec!["?"; ids.len()].join(",");
+    let args: Vec<i64> = std::iter::once(user_id)
+        .chain(ids.iter().copied())
+        .collect();
+    session
+        .fetch_all(format!("{query} AND kinds.id IN ({markers}){order}"), args)
+        .await
+}
 
 /// `_device_row`: one installation row for the acknowledged `(kind, device)`.
 pub(super) const DEVICE_ROW_QUERY: &str = "SELECT plugin_device_installations.id AS plugin_device_installations_id, \

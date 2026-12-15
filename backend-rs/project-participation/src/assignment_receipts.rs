@@ -5,13 +5,13 @@ use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::assignment_index::{ensure_active_index, index_id};
+use super::assignment_index::{INDEX_QUERY, index_id, initialize_missing_index};
 use crate::ParticipationState;
 use wegent_http_compat::FastApiError;
 use wegent_identity::flexible_auth::FlexibleUser;
 use wegent_project_coordination::loop_tasks::item_access::assignment_error as internal;
 use wegent_project_coordination::loop_tasks::loop_repository::{
-    AssignmentMetadata, BindingMetadata, LoopItemRepository,
+    AssignmentMetadata, BindingMetadata,
 };
 
 #[derive(Deserialize, PartialEq)]
@@ -56,7 +56,7 @@ struct ReceiptInput {
 const RECEIPT_QUERY: &str = "SELECT event.metadata FROM loop_items active \
     JOIN loop_items event ON event.id = active.loop_item_id \
     WHERE active.parent_id = ? AND active.resource_type = 'assignment_index' AND event.resource_type = 'comment' \
-    AND (event.deleted_at IS NULL OR event.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01'))";
+    AND (event.deleted_at IS NULL OR event.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) AND active.id = ? AND event.id = ?";
 
 #[derive(FromMysqlRow)]
 struct ReceiptRow {
@@ -82,6 +82,32 @@ fn require_active_recipient(row: Option<&ReceiptRow>, user_id: i32) -> Result<()
     )
 }
 
+/// A missing marker returns no row. A current marker with no matching event
+/// returns NULL metadata, so stale assignments still fail before the write.
+async fn read_assignment(
+    mysql: &MysqlService,
+    item_id: &str,
+    assignment_id: &str,
+    active_id: &str,
+) -> Result<Option<ReceiptRow>, FastApiError> {
+    let marker = index_id("assignment-index", item_id);
+    let indexed: Option<ReceiptRow> = mysql
+        .fetch_optional(
+            format!("SELECT ({RECEIPT_QUERY}) AS metadata FROM ({INDEX_QUERY}) AS marker"),
+            (item_id, active_id, assignment_id, marker.as_str()),
+        )
+        .await
+        .map_err(internal)?;
+    if indexed.is_some() {
+        return Ok(indexed);
+    }
+    initialize_missing_index(mysql, item_id, &marker).await?;
+    mysql
+        .fetch_optional(RECEIPT_QUERY, (item_id, active_id, assignment_id))
+        .await
+        .map_err(internal)
+}
+
 #[brz_http_server::post("/api/v1/loop-items/:item_id/assignments/:assignment_id/receipt", group = project_participation)]
 async fn acknowledge_assignment(
     #[inject(state)] state: &ParticipationState,
@@ -93,18 +119,8 @@ async fn acknowledge_assignment(
     // The existing read policy includes project membership and Issue security.
     state.support.require_issue_read(item_id, user.id).await?;
     let mysql = &state.mysql;
-    ensure_active_index(mysql, item_id).await?;
-    let assignment: Option<ReceiptRow> = mysql
-        .fetch_optional(
-            format!("{RECEIPT_QUERY} AND active.id = ? AND event.id = ?"),
-            (
-                item_id,
-                index_id("active-assignment", assignment_id),
-                assignment_id,
-            ),
-        )
-        .await
-        .map_err(internal)?;
+    let active_id = index_id("active-assignment", assignment_id);
+    let assignment = read_assignment(mysql, item_id, assignment_id, &active_id).await?;
     require_active_recipient(assignment.as_ref(), user.id)?;
     if payload.dispatch.is_some() && payload.kind != ReceiptKind::StandInState {
         return Err(FastApiError::detail(
@@ -115,7 +131,7 @@ async fn acknowledge_assignment(
     let field = match payload.kind {
         ReceiptKind::HumanRead => "human_read_at",
         ReceiptKind::StandInReceived => {
-            require_personal_binding(mysql, item_id, assignment_id, &user, &payload).await?;
+            require_personal_binding(mysql, item_id, assignment_id, user.id, &payload).await?;
             "stand_in_received_at"
         }
         ReceiptKind::StandInState => {
@@ -146,7 +162,7 @@ async fn acknowledge_assignment(
                 }
                 require_owned_device(mysql, &user, &payload).await?;
             } else {
-                require_personal_binding(mysql, item_id, assignment_id, &user, &payload).await?;
+                require_personal_binding(mysql, item_id, assignment_id, user.id, &payload).await?;
             }
             "stand_in_received_at"
         }
@@ -160,7 +176,7 @@ async fn acknowledge_assignment(
         cloud_project_id: String,
         title: Option<String>,
     }
-    let (written, notification) = mysql
+    let (conflict, notification) = mysql
         .with_transaction(async |tx| {
             // Assignment changes take the same Issue lock; no activity range is read or locked.
             let locked: Option<LockedRow> = tx
@@ -170,26 +186,26 @@ async fn acknowledge_assignment(
                 )
                 .await?;
             let Some(locked) = locked.filter(|row| row.id == item_id) else {
-                return Ok((false, None));
+                return Ok((Some("issue_changed"), None));
             };
             let assignment: Option<ReceiptRow> = tx
                 .fetch_optional(
-                    format!("{RECEIPT_QUERY} AND active.id = ? AND event.id = ? FOR UPDATE"),
+                    format!("{RECEIPT_QUERY} FOR UPDATE"),
                     (
                         item_id,
-                        index_id("active-assignment", assignment_id),
+                        active_id.as_str(),
                         assignment_id,
                     ),
                 )
                 .await?;
             if require_active_recipient(assignment.as_ref(), user.id).is_err() {
-                return Ok((false, None));
+                return Ok((Some("assignment_or_recipient_changed"), None));
             }
             if let Some(update) = payload.dispatch.as_ref() {
                 let previous = assignment.as_ref().and_then(ReceiptRow::metadata).and_then(|row| row.dispatch_receipt.as_ref());
-                if !accept_update(previous, &payload) { return Ok((false, None)); }
+                if !accept_update(previous, &payload) { return Ok((Some("observation_rejected"), None)); }
                 let public_result = if update.state == DispatchState::Completed {
-                    let Some(result) = public_result_on(tx, item_id, assignment_id, user.id, &payload).await? else { return Ok((false, None)) };
+                    let Some(result) = public_result_on(tx, item_id, assignment_id, user.id, &payload).await? else { return Ok((Some("public_result_unavailable"), None)) };
                     Some(result)
                 } else { None };
                 let confirmed = if let Some(result) = &public_result {
@@ -223,10 +239,10 @@ async fn acknowledge_assignment(
                             locked.title.as_deref().unwrap_or(item_id), update.failure_code.as_deref()
                         ).await?)
                     };
-                    return Ok((true, notification));
+                    return Ok((None, notification));
                 }
                 if update.state == DispatchState::BlockedPolicy {
-                    return Ok((true, None));
+                    return Ok((None, None));
                 }
             }
             tx.execute(
@@ -234,11 +250,12 @@ async fn acknowledge_assignment(
              WHERE id = ? AND loop_item_id = ? AND resource_type = 'comment'",
             (format!("$.{field}"), timestamp.as_str(), assignment_id, item_id),
         ).await?;
-            Ok((true, None))
+            Ok((None, None))
         })
         .await
         .map_err(internal)?;
-    if !written {
+    if let Some(reason) = conflict {
+        tracing::info!(reason, "Stand-in assignment receipt transaction rejected");
         return Err(FastApiError::detail(
             StatusCode::CONFLICT,
             "Assignment, observation or public result is no longer valid",
@@ -465,17 +482,17 @@ async fn require_personal_binding(
     mysql: &MysqlService,
     item_id: &str,
     assignment_id: &str,
-    user: &FlexibleUser,
+    user_id: i32,
     payload: &ReceiptInput,
 ) -> Result<(), FastApiError> {
     let device_id = payload.device_id.as_deref().unwrap_or_default();
-    if wegent_device_identity::resolve_owned_device_alias(mysql, i64::from(user.id), device_id)
-        .await
-        .map_err(internal)?
-        .is_none()
-    {
+    let Some(identities) =
+        wegent_device_identity::verified_device_identity_ids(mysql, i64::from(user_id), device_id)
+            .await
+            .map_err(internal)?
+    else {
         tracing::warn!(
-            user_id = user.id,
+            user_id,
             issue_id = item_id,
             assignment_id,
             device_id,
@@ -486,21 +503,29 @@ async fn require_personal_binding(
             StatusCode::FORBIDDEN,
             "A recipient-owned task binding is required",
         ));
+    };
+    #[derive(FromMysqlRow)]
+    struct SubmissionBinding {
+        device_id: Option<String>,
+        task_id: String,
+        metadata: Option<Json<JsonProjection<BindingMetadata>>>,
     }
-    let identities =
-        wegent_device_identity::owned_device_identity_ids(mysql, i64::from(user.id), device_id)
-            .await
-            .map_err(internal)?;
-    let bindings = LoopItemRepository::new(mysql)
-        .list_task_bindings(item_id, user.id)
+    let bindings: Vec<SubmissionBinding> = mysql
+        .fetch_all(
+            "SELECT device_id,task_id,metadata FROM loop_items
+             WHERE loop_item_id=? AND task_user_id=? AND task_id=?
+               AND resource_type='execution'
+               AND (unlinked_at IS NULL OR unlinked_at IN
+                    ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
+            (item_id, user_id, payload.task_id.as_deref()),
+        )
         .await
         .map_err(internal)?;
     if bindings.iter().any(|binding| {
-        binding.task_user_id == user.id
-            && binding
-                .device_id
-                .as_ref()
-                .is_some_and(|device| identities.contains(device))
+        binding
+            .device_id
+            .as_ref()
+            .is_some_and(|device| identities.contains(device))
             && Some(binding.task_id.as_str()) == payload.task_id.as_deref()
             && binding
                 .metadata
@@ -512,12 +537,12 @@ async fn require_personal_binding(
         Ok(())
     } else {
         tracing::warn!(
-            user_id = user.id,
+            user_id,
             issue_id = item_id,
             assignment_id,
             device_id,
             task_id = payload.task_id.as_deref().unwrap_or_default(),
-            binding_count = bindings.len(),
+            candidate_binding_count = bindings.len(),
             reason = "matching_assignment_binding_not_found",
             "Stand-in assignment receipt rejected"
         );
@@ -639,6 +664,102 @@ mod tests {
 #[cfg(feature = "test-support")]
 pub mod test_support {
     use super::*;
+    pub async fn ensure_active_index(
+        mysql: &MysqlService,
+        item_id: &str,
+    ) -> Result<(), FastApiError> {
+        read_assignment(mysql, item_id, "12", &index_id("active-assignment", "12"))
+            .await
+            .map(|_| ())
+    }
+
+    pub async fn verify_receipt_recipients(mysql: &MysqlService) {
+        for (id, user, expected) in [
+            ("12", 7, None),
+            ("12", 8, Some(StatusCode::FORBIDDEN)),
+            ("13", 7, Some(StatusCode::FORBIDDEN)),
+            ("15", 8, Some(StatusCode::CONFLICT)),
+        ] {
+            let receipt = read_assignment(mysql, "issue-1", id, &index_id("active-assignment", id))
+                .await
+                .unwrap();
+            assert_eq!(
+                require_active_recipient(receipt.as_ref(), user)
+                    .err()
+                    .map(|error| error.status()),
+                expected
+            );
+        }
+    }
+
+    pub async fn receipt_requires_exact_active_runtime_binding(
+        mysql: &MysqlService,
+    ) -> anyhow::Result<()> {
+        mysql
+            .execute(
+                "INSERT INTO kinds (id,user_id,name,kind,namespace,json,is_active)
+                 VALUES (2101,7,'receipt-device','Device','default',
+                         JSON_OBJECT('spec',JSON_OBJECT('deviceType','app','appDeviceId','receipt-route')),true),
+                        (2102,8,'other-device','Device','default',
+                         JSON_OBJECT('spec',JSON_OBJECT('deviceType','app','appDeviceId','other-route')),true)",
+                (),
+            )
+            .await?;
+        mysql.with_transaction(async |tx| {
+            wegent_project_coordination::project_store::insert(tx, "execution", json!({
+                "id":"receipt-binding","cloud_project_id":"1001","loop_item_id":"root",
+                "task_user_id":7,"device_id":"app-record-2101","task_id":"Runtime-task",
+                "metadata":{"dispatch_round_id":"round","assignment_id":"member","issue_assignment_id":"event"}
+            })).await?;
+            Ok(())
+        }).await?;
+        let input = |device: &str, task: &str| {
+            serde_json::from_value::<ReceiptInput>(json!({
+                "kind":"stand_in_received","device_id":device,"task_id":task
+            }))
+        };
+        let payload = input("receipt-route", "Runtime-task")?;
+        require_personal_binding(mysql, "root", "event", 7, &payload)
+            .await
+            .expect("the receipt accepts its exact owner, device alias, task, and event");
+        for (event, user, device, task) in [
+            ("member", 7, "receipt-route", "Runtime-task"),
+            ("event", 7, "receipt-route", "runtime-task"),
+            ("event", 8, "other-route", "Runtime-task"),
+        ] {
+            let failure =
+                require_personal_binding(mysql, "root", event, user, &input(device, task)?)
+                    .await
+                    .unwrap_err();
+            assert_eq!(failure.status(), StatusCode::FORBIDDEN);
+        }
+        mysql
+            .execute("UPDATE kinds SET is_active=false WHERE id=2101", ())
+            .await?;
+        let record_route = input("app-record-2101", "Runtime-task")?;
+        let failure = require_personal_binding(mysql, "root", "event", 7, &record_route)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.status(), StatusCode::FORBIDDEN);
+        mysql
+            .execute("UPDATE kinds SET is_active=true WHERE id=2101", ())
+            .await?;
+        require_personal_binding(mysql, "root", "event", 7, &record_route)
+            .await
+            .expect("active record route");
+        mysql
+            .execute(
+                "UPDATE loop_items SET unlinked_at=NOW() WHERE id='receipt-binding'",
+                (),
+            )
+            .await?;
+        let failure = require_personal_binding(mysql, "root", "event", 7, &payload)
+            .await
+            .unwrap_err();
+        assert_eq!(failure.status(), StatusCode::FORBIDDEN);
+        Ok(())
+    }
+
     pub async fn public_results_require_confirmation_and_exact_assignment_source(
         mysql: &MysqlService,
     ) -> anyhow::Result<()> {

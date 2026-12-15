@@ -1,3 +1,5 @@
+import { getDesktopE2EInjectedConfig } from '@/e2e/runtime-config'
+import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
@@ -151,15 +153,29 @@ export function createWorkbenchSessionState(
     if (state.standaloneChatKey !== previous.standaloneChatKey)
       options.onStandaloneChatKeyChange?.(state.standaloneChatKey)
     snapshot = { ...snapshot, state }
+    const userPreferencesChanged = previous.user?.preferences !== state.user?.preferences
+    const nextPreferenceScope = inventoryOnly ? undefined : preferenceScope()
     if (
-      !inventoryOnly &&
-      (previous.user?.preferences !== state.user?.preferences ||
-        previousPreferenceKey !== getProjectWorkPreferenceKey(preferenceScope()))
+      nextPreferenceScope &&
+      (userPreferencesChanged ||
+        previousPreferenceKey !== getProjectWorkPreferenceKey(nextPreferenceScope))
     ) {
       const preference = readProjectWorkPreference(
         state.user?.preferences ?? identity.preferences,
-        preferenceScope()
+        nextPreferenceScope
       ).preference
+      if (snapshot.projectWorktreeBranch && !preference.worktreeBranch) {
+        const config = getDesktopE2EInjectedConfig()
+        if (config.controlUrl && !config.disabled) {
+          logRuntimeTaskCreateStage('workbench-worktree-branch-cleared', {
+            action: action.type,
+            preferenceScopeChanged:
+              previousPreferenceKey !== getProjectWorkPreferenceKey(nextPreferenceScope),
+            userPreferencesChanged,
+            executionMode: preference.executionMode,
+          })
+        }
+      }
       snapshot = {
         ...snapshot,
         projectExecutionMode: preference.executionMode,
@@ -286,7 +302,16 @@ export function createWorkbenchSessionState(
       publish()
     },
     setProjectWorktreeBranchState(value: SetStateAction<string | null>) {
-      if (!alive || snapshot.state.currentRuntimeTask) return
+      const activeRuntimeTask = Boolean(snapshot.state.currentRuntimeTask)
+      const config = getDesktopE2EInjectedConfig()
+      if (config.controlUrl && !config.disabled) {
+        logRuntimeTaskCreateStage('workbench-worktree-branch-selection', {
+          activeRuntimeTask,
+          sessionActive: alive,
+          requestedRefPresent: typeof value === 'string' && Boolean(value),
+        })
+      }
+      if (!alive || activeRuntimeTask) return
       const next = typeof value === 'function' ? value(snapshot.projectWorktreeBranch) : value
       if (next === snapshot.projectWorktreeBranch) return
       snapshot = { ...snapshot, projectWorktreeBranch: next }

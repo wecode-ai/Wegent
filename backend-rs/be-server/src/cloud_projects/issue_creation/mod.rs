@@ -429,10 +429,7 @@ async fn write_issue(
     )
     .await?;
     let _: Vec<CommentRow> = tx
-        .fetch_all(
-            assignment_comments_query(std::slice::from_ref(&issue.id)),
-            (),
-        )
+        .fetch_all(assignment_comments_query(1), (issue.id.as_str(),))
         .await?;
     let assignment_notice = if explicit && input.notify_assignee {
         use crate::issue_assignment::{

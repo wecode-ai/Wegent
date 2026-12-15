@@ -10,6 +10,7 @@ import {
   ACTIVE_WORKBENCH_SELECTOR,
   CLOUD_MODEL_CASES,
   DEFAULT_MODEL_ID,
+  WORKBENCH_READY_TIMEOUT_MS,
 } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { readSavedMemories } from '../modules/stand-in-memory-context.mjs'

@@ -46,8 +46,10 @@ pub async fn create(
     let issue=state.mysql.with_transaction(async |tx| {
         let project=store::locked(tx,"project",&project.id).await?.expect("authorized project");
         let sequence=project.next_item_number;
+        let columns = store::InsertColumns::load(tx).await?;
         let issue = insert_issue_on(
             tx,
+            &columns,
             &project,
             owner,
             &title,
@@ -68,6 +70,7 @@ pub async fn create(
 #[allow(clippy::too_many_arguments)]
 pub async fn insert_issue_on(
     tx: &mut impl MysqlTransaction,
+    columns: &store::InsertColumns,
     project: &Node,
     owner: i64,
     title: &str,
@@ -97,16 +100,17 @@ pub async fn insert_issue_on(
         )]);
     }
     attribute_history(&mut metadata, "status_history", &automation_actor(context));
-    store::insert(
-        tx,
-        "task",
-        json!({
-            "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
-        "created_by_user_id":owner,"title":title,"description":description,
-            "priority":"medium","status":status,"metadata":metadata
-        }),
-    )
-    .await?;
+    columns
+        .insert(
+            tx,
+            "task",
+            json!({
+                "id":id,"cloud_project_id":project.id,"sequence_number":sequence,
+            "created_by_user_id":owner,"title":title,"description":description,
+                "priority":"medium","status":status,"metadata":metadata
+            }),
+        )
+        .await?;
     Ok(Issue { id, title })
 }
 

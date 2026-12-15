@@ -23,6 +23,9 @@ fn named_pipe_health_responds_while_plugin_recovery_is_pending() {
     let codex_home = home.path().join("codex");
     let _codex_home =
         crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
+    // Direct stderr keeps stage timings visible even when libtest captures output.
+    let _startup_diagnostics =
+        crate::test_env::ScalarEnv::set("WEWORK_PROJECT_INDEX_DIAGNOSTICS", "stderr");
     let config = DeviceConfig {
         executor_home,
         local_workspace_root: home.path().join("workspace"),

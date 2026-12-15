@@ -131,7 +131,7 @@ pub async fn update_online_state(
 }
 
 /// Read the raw bytes, with missing and empty values represented by `None`.
-async fn read_online_bytes<R: Redis + ?Sized>(
+pub async fn read_online_bytes<R: Redis + ?Sized>(
     redis: &R,
     user_id: i64,
     device_id: &str,

@@ -117,6 +117,9 @@ impl CodexAppServerClient {
         launch_config: Option<&CodexLaunchConfig>,
     ) -> Result<Value, String> {
         let started = Instant::now();
+        // Plugin sync must not restart the server between parent RPCs, before
+        // the prediction fork has a native thread ID to protect it.
+        let preparation = self.state.lock().await.preparing_turns.begin();
         let notification_hub = self.ensure_process().await?.notifications;
         // A new parent turn can start while the fork is being prepared.
         let mut parent_notifications = notification_hub.subscribe_thread(source_thread_id);
@@ -135,6 +138,7 @@ impl CodexAppServerClient {
         let mut fork_notifications = notification_hub.subscribe_thread(&thread_id);
         drop(notification_hub);
         self.mark_thread_active(&thread_id).await;
+        drop(preparation);
         let result = async {
             let _prediction_route = launch_config
                 .and_then(|config| config.local_proxy_registration.as_deref())
@@ -742,6 +746,47 @@ done
             .unwrap();
         assert!(release < start);
         fixture.stop().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prediction_blocks_configuration_changes_before_its_fork_exists() {
+        let fixture = Fixture::new("complete");
+        let gate = fixture.client.thread_lifecycle_gate("source").await;
+        let admission = gate.lock().await;
+        let (_cancel, receiver) = oneshot::channel();
+        let protection = async {
+            let result = timeout(Duration::from_secs(5), async {
+                loop {
+                    if fixture.client.state.lock().await.process.is_some() {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                fixture
+                    .client
+                    .mutate_configuration_if_idle(|| async { Ok(((), true)) })
+                    .await
+            })
+            .await
+            .expect("Prediction did not initialize its app-server");
+            drop(admission);
+            matches!(
+                result,
+                Err(CodexIdleMutationError::Busy {
+                    active_turn_count: 1,
+                    pending_request_count: 0,
+                })
+            )
+        };
+        let (prediction, deferred) = tokio::join!(fixture.predict(None, receiver), protection);
+        assert!(deferred);
+        assert_eq!(prediction.unwrap()["suggestion"], "请继续");
+        fixture
+            .client
+            .mutate_configuration_if_idle(|| async { Ok(((), true)) })
+            .await
+            .unwrap();
     }
 
     #[cfg(unix)]

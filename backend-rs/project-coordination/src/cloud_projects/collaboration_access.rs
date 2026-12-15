@@ -1,5 +1,7 @@
 //! The approved CP contract for migrated project reads.
 
+use std::sync::OnceLock;
+
 use brz_mysql::{FromMysqlRow, Mysql, MysqlRow};
 use serde_json::{Value, json};
 
@@ -21,25 +23,50 @@ pub struct CollaborativeProject {
     permission_sources: Vec<Value>,
 }
 
+pub(super) fn access_projection() -> &'static str {
+    static COLUMNS: OnceLock<String> = OnceLock::new();
+    COLUMNS.get_or_init(|| {
+        LOOP_ITEMS_COLUMNS
+            .split(", ")
+            .map(|column| {
+                let (_, label) = column
+                    .split_once(" AS ")
+                    .expect("labeled loop_items column");
+                format!("access.{label}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    })
+}
+
 pub fn access_sql(user_id: i32, project_id: Option<i64>, workspace_id: Option<i64>) -> String {
+    let project_filter = project_id
+        .map(|id| format!(" AND loop_items.id = '{id}'"))
+        .unwrap_or_default();
+    let parent_filter = project_id
+        .map(|id| format!(" AND resource_id = {id}"))
+        .unwrap_or_default();
+    // Global direct-grant reads start from the caller's grants. Point requests can
+    // use either index because both the caller and project are known.
+    let direct_index = if project_id.is_none() {
+        " FORCE INDEX (idx_resource_members_entity_lookup)"
+    } else {
+        ""
+    };
     let sql = include_str!("collaboration_access.sql")
-        .replace("{parent_filter}", "")
-        .replace("{candidate_filter}", "")
+        .replace("{direct_index}", direct_index)
+        .replace("{parent_filter}", &parent_filter)
+        .replace("{candidate_filter}", &project_filter)
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
+        .replace("{project_columns}", access_projection())
         .replace("{user_id}", &user_id.to_string())
-        .replace(
-            "{project_filter}",
-            &project_id
-                .map(|id| format!("AND loop_items.id = '{id}'"))
-                .unwrap_or_default(),
-        )
         .replace(
             "{workspace_filter}",
             &workspace_id
                 .map(|id| format!("AND access.workspace_id = {id}"))
                 .unwrap_or_default(),
         );
-    format!("{sql} ORDER BY loop_items.updated_at DESC, loop_items.id")
+    format!("{sql} ORDER BY access.loop_items_updated_at DESC, access.loop_items_id")
 }
 
 /// Resolve only the projects referenced by a bounded Issue comment-feed page.
@@ -57,13 +84,14 @@ pub fn access_sql_for_project_ids(user_id: i32, project_ids: &[i64]) -> String {
         .join(",");
     include_str!("collaboration_access.sql")
         .replace("{columns}", LOOP_ITEMS_COLUMNS)
+        .replace("{project_columns}", access_projection())
         .replace("{user_id}", &user_id.to_string())
+        .replace("{direct_index}", "")
         .replace("{parent_filter}", &format!(" AND resource_id IN ({ids})"))
         .replace(
             "{candidate_filter}",
             &format!(" AND loop_items.id IN ({quoted})"),
         )
-        .replace("{project_filter}", "")
         .replace("{workspace_filter}", "")
 }
 
@@ -190,6 +218,7 @@ mod tests {
                 assert!(sql.contains(column), "missing access projection: {column}");
             }
             assert!(sql.contains("caller.id = 52 AND caller.is_active = true"));
+            assert_eq!(sql.contains("AND resource_id = 1001"), project_id.is_some());
             assert_eq!(
                 sql.contains("AND loop_items.id = '1001'"),
                 project_id.is_some()

@@ -7,8 +7,12 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use brz_mysql::FromMysqlRow;
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 use wegent_backend_persistence::mysql_query::MysqlQuery;
+use wegent_device_identity::{
+    DeviceKindRow, common_device_id, kinds_device_query, record_id_from_route,
+    resolve_owned_device_alias_on,
+};
 
 pub fn original_session(execution: &Execution) -> bool {
     !execution.runtime_device_id.is_empty()
@@ -111,25 +115,123 @@ pub async fn issue_binding_on(query: &mut impl MysqlQuery, issue: &Node) -> Resu
         alias: String,
     }
     let history:Vec<History>=query.fetch_all("SELECT DISTINCT executor_owner_user_id AS owner_id,runtime_device_id AS alias FROM loop_item_executions WHERE loop_item_id=? AND runtime_device_id<>'' UNION SELECT DISTINCT task_user_id AS owner_id,device_id AS alias FROM loop_items WHERE resource_type='execution' AND loop_item_id=? AND device_id IS NOT NULL AND device_id<>''",(issue.id.as_str(),issue.id.as_str())).await?;
-    let mut ids = BTreeSet::new();
-    for value in history {
-        let id = wegent_device_identity::resolve_owned_device_alias_on(
-            query,
-            value.owner_id,
-            &value.alias,
-        )
-        .await?
-        .map(|device| device.id.to_string())
-        .unwrap_or_else(|| format!("unresolved:{}:{}", value.owner_id, value.alias));
-        ids.insert(id);
-    }
-    if ids.is_empty() {
-        return Ok(None);
-    }
-    if ids.len() == 1 && !ids.first().unwrap().starts_with("unresolved:") {
-        return Ok(ids.pop_first());
-    }
-    bail!(
-        "ISSUE_RUNNER_CONFIGURATION_REQUIRED: Historical executions used conflicting or unavailable runners; review the Issue binding"
+    match resolve_history_on(
+        query,
+        history.into_iter().map(|row| (row.owner_id, row.alias)),
     )
+    .await?
+    {
+        IssueBinding::Unbound => Ok(None),
+        IssueBinding::Device(id) => Ok(Some(id)),
+        IssueBinding::Unavailable => bail!(
+            "ISSUE_RUNNER_CONFIGURATION_REQUIRED: Historical executions used conflicting or unavailable runners; review the Issue binding"
+        ),
+    }
+}
+
+/// An unavailable historical device requires explicit repair. Treating it
+/// as an unbound issue would allow a different device to claim the work.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum IssueBinding {
+    Unbound,
+    Device(String),
+    Unavailable,
+}
+
+/// An active Device row has one owner. Both history sources must agree on
+/// that owner and the same unambiguous record, even for legacy addresses.
+pub(crate) async fn resolve_history_on(
+    query: &mut impl MysqlQuery,
+    history: impl Iterator<Item = (i64, String)>,
+) -> brz_mysql::MysqlResult<IssueBinding> {
+    let mut owner = None;
+    let mut record = None;
+    let mut aliases = HashSet::new();
+    for (user, alias) in history {
+        let address = alias.trim();
+        if address.is_empty() || owner.replace(user).is_some_and(|prior| prior != user) {
+            return Ok(IssueBinding::Unavailable);
+        }
+        if let Some(id) = record_id_from_route(address) {
+            if record
+                .replace((id, address.to_owned()))
+                .is_some_and(|(prior, _)| prior != id)
+            {
+                return Ok(IssueBinding::Unavailable);
+            }
+        } else {
+            aliases.insert(address.to_owned());
+        }
+    }
+    let Some(user) = owner else {
+        return Ok(IssueBinding::Unbound);
+    };
+    if let Some((_, address)) = &record
+        && aliases.is_empty()
+    {
+        return Ok(resolve_owned_device_alias_on(query, user, address)
+            .await?
+            .map(|device| IssueBinding::Device(device.id.to_string()))
+            .unwrap_or(IssueBinding::Unavailable));
+    }
+    let rows: Vec<DeviceKindRow> = query.fetch_all(kinds_device_query(user), ()).await?;
+    if let Some((_, address)) = record {
+        aliases.insert(address);
+    }
+    Ok(common_device(&rows, aliases))
+}
+
+fn common_device(rows: &[DeviceKindRow], aliases: HashSet<String>) -> IssueBinding {
+    common_device_id(rows, aliases)
+        .map(|id| IssueBinding::Device(id.to_string()))
+        .unwrap_or(IssueBinding::Unavailable)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sql_test_support::KindQueryCapture;
+
+    #[tokio::test]
+    async fn historical_aliases_share_one_read_and_reject_unknown_devices() {
+        for (history, reads) in [
+            (vec![(3, "legacy")], 1),
+            (vec![(3, "legacy"), (3, "app-record-5"), (3, "legacy")], 1),
+            (vec![(3, "app-record-05"), (3, "app-record-5")], 1),
+            (vec![(3, "app-record-5"), (3, "app-record-6")], 0),
+            (vec![(3, "same"), (4, "same")], 0),
+        ] {
+            let mysql = KindQueryCapture::default();
+            let entries = history
+                .into_iter()
+                .map(|(user, alias)| (user, alias.to_owned()));
+            assert_eq!(
+                resolve_history_on(&mut &mysql, entries).await.unwrap(),
+                IssueBinding::Unavailable
+            );
+            assert_eq!(mysql.queries().len(), reads);
+        }
+    }
+
+    #[test]
+    fn historical_names_and_record_routes_must_identify_the_same_device() {
+        let app = |id| DeviceKindRow {
+            id,
+            name: "shared".into(),
+            json: serde_json::json!({"spec":{"deviceType":"app"}}),
+        };
+        let aliases = || HashSet::from(["shared".into(), "app-record-5".into()]);
+        assert_eq!(
+            common_device(&[app(5)], aliases()),
+            IssueBinding::Device("5".into())
+        );
+        assert_eq!(
+            common_device(&[app(6)], aliases()),
+            IssueBinding::Unavailable
+        );
+        assert_eq!(
+            common_device(&[app(5), app(6)], aliases()),
+            IssueBinding::Unavailable
+        );
+    }
 }
