@@ -377,6 +377,8 @@ After restoring a conversation, you can answer an existing MCP form or another r
 
 ## Use selected response text
 
+To copy part of a message, select the text and choose **Copy** in the selection toolbar. You can also press ⌘C (macOS) or Ctrl+C (Windows), or right-click and choose **Copy**. For selections spanning multiple messages, use the shortcut or context menu.
+
 Hover over a message or press Tab to focus **Copy**. The copy icon changes to a checkmark after a successful copy.
 
 If the latest ordinary user message supports editing, select the pencil below the message. After editing, select the **Send** up arrow at the lower right or press Esc to cancel.
