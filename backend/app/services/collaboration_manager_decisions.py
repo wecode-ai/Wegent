@@ -157,6 +157,7 @@ def apply_collaboration_manager_decision(
 
     turn_scope = None
     manager = dispatch = None
+    source_batch = None
     if manager_agent_id:
         manager, dispatch = _require_manager_dispatch(
             db,
@@ -176,7 +177,7 @@ def apply_collaboration_manager_decision(
             dispatch_id,
             dispatch.runtime_origin_context["collaboration_group"],
         )
-        authorize_manager_turn(
+        source_batch = authorize_manager_turn(
             db,
             root,
             item,
@@ -395,12 +396,22 @@ def apply_collaboration_manager_decision(
         **root.metadata_json,
         receipt_key: {
             "digest": digest,
+            **({"manager_batch_id": source_batch.id} if source_batch else {}),
             **({"manager_runtime_task_id": str(subtask_id)} if turn_scope else {}),
             "comment_id": message.id if message else None,
             "response": response,
         },
     }
+    planning = None
+    if source_batch and not progress:
+        from app.services.collaboration_manager_activity import finish_manager_planning
+
+        planning = finish_manager_planning(db, source_batch)
     db.commit()
+    if planning:
+        push_project_chat_message(
+            project_chat_service.to_view(planning, db=db).model_dump(by_alias=True)
+        )
     db.refresh(item)
     if message is not None:
         db.refresh(message)

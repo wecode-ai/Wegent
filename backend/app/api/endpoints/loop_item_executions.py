@@ -472,6 +472,25 @@ def admit_collaboration_batch(
     root = None
     turn_scope = None
     manager = manager_execution = None
+    source_batch = None
+    round_key = [str(project_id), item.id, values.dispatch_id, values.round_id]
+    message_id = hashlib.sha256(
+        b"manager_assignment\0" + json.dumps(round_key, separators=(",", ":")).encode()
+    ).hexdigest()
+    previous = (
+        db.query(ProjectChatMessage).filter_by(message_id=message_id).one_or_none()
+    )
+    if previous and task_id == 0 and subtask_id:
+        # Lock existing receipts by primary key. A missing unique-key lookup
+        # with FOR UPDATE would gap-lock unrelated first submissions in MySQL.
+        previous = db.get(
+            ProjectChatMessage,
+            previous.id,
+            populate_existing=True,
+            with_for_update=True,
+        )
+        if not previous or previous.message_id != message_id:
+            raise HTTPException(409, "Manager receipt is no longer available")
     runner_selection = None
     if values.manager_agent_id:
         manager = _require_project_agent(
@@ -495,7 +514,7 @@ def admit_collaboration_batch(
         )
         if server_dispatch:
             root = coordination_activity(db, item, values.dispatch_id, group)
-        authorize_manager_turn(
+        source_batch = authorize_manager_turn(
             db,
             root,
             item,
@@ -506,6 +525,7 @@ def admit_collaboration_batch(
             device_execution_id=device_manager_execution_id,
             runtime_task=values.manager_runtime_task_id,
             turn=values.manager_turn_id,
+            batch_receipt=previous,
         )
         if manager_execution.execution_environment == "wegent":
             from app.services.issue_coordination import managed_turn_scope
@@ -519,10 +539,6 @@ def admit_collaboration_batch(
         root, group = human_authority(db, item, current_user.id, values.dispatch_id)
         sender_id, sender_name = str(current_user.id), current_user.user_name
         server_dispatch = True
-    round_key = [str(project_id), item.id, values.dispatch_id, values.round_id]
-    message_id = hashlib.sha256(
-        b"manager_assignment\0" + json.dumps(round_key, separators=(",", ":")).encode()
-    ).hexdigest()
     request_digest = hashlib.sha256(
         json.dumps(
             [
@@ -534,9 +550,6 @@ def admit_collaboration_batch(
             separators=(",", ":"),
         ).encode()
     ).hexdigest()
-    previous = (
-        db.query(ProjectChatMessage).filter_by(message_id=message_id).one_or_none()
-    )
     if turn_scope is not None:
         from app.services.issue_coordination import require_manager_turn
 
@@ -545,6 +558,10 @@ def admit_collaboration_batch(
         )
     if previous is not None:
         metadata = previous.metadata_json
+        if metadata.get("manager_batch_id") != (
+            source_batch.id if source_batch else None
+        ):
+            raise HTTPException(403, "Round was submitted from another manager turn")
         if metadata["request_digest"] != request_digest:
             raise HTTPException(
                 409, "Round already submitted with different assignments"
@@ -801,6 +818,7 @@ def admit_collaboration_batch(
         content="",
         metadata_json={
             "request_digest": request_digest,
+            **({"manager_batch_id": source_batch.id} if source_batch else {}),
             "submission_result": response,
             "dispatch_role": "manager",
             "activity_type": "manager_assignment",
@@ -854,8 +872,17 @@ def admit_collaboration_batch(
             "last_manager_run": values.manager_runtime_task_id,
             **({"last_manager_turn": turn_scope[1]} if turn_scope else {}),
         }
+    planning = None
+    if source_batch:
+        from app.services.collaboration_manager_activity import finish_manager_planning
+
+        planning = finish_manager_planning(db, source_batch)
     db.flush()
     db.commit()
+    if planning:
+        push_project_chat_message(
+            project_chat_service.to_view(planning, db=db).model_dump(by_alias=True)
+        )
     db.refresh(assignment_message)
     push_project_chat_message(
         project_chat_service.to_view(assignment_message, db=db).model_dump(

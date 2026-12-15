@@ -269,7 +269,7 @@ def require_finished_batch(
         activity = db.query(ProjectChatMessage).filter_by(message_id=last_batch).one()
         if device_turn:
             # The Executor resumes the same session with a turn keyed by the finished round.
-            if _manager_round_turn(activity) != device_turn and not (
+            if manager_round_turn(activity) != device_turn and not (
                 dispatch
                 and _is_current_manager_reply(db, activity, dispatch, device_turn)
             ):
@@ -339,8 +339,9 @@ def authorize_manager_turn(
     device_execution_id: int | None,
     runtime_task: str | None,
     turn: str | None,
-) -> None:
-    """Bind device callbacks to the signed execution under the locked Issue."""
+    batch_receipt: ProjectChatMessage | None = None,
+) -> ProjectChatMessage | None:
+    """Return the signed source batch only for an automatic reply handoff."""
     from app.models.delivery import loop_datetime_is_unset
     from app.services.loop_item_executions.runtime_identity import (
         execution_runtime_turn_id,
@@ -371,19 +372,45 @@ def authorize_manager_turn(
         raise HTTPException(403, "Manager reply identity does not match")
     if subtask_id:
         # The device owner refreshes profiles for exactly one finished round.
-        batch = db.get(ProjectChatMessage, subtask_id)
+        batch = db.get(
+            ProjectChatMessage, subtask_id, populate_existing=True, with_for_update=True
+        )
+        # A successful submission advances last_batch. A retry may read only
+        # its own locked receipt, never write through a superseded callback.
+        replay = (
+            batch_receipt is not None
+            and batch_receipt.metadata_json.get("manager_batch_id") == subtask_id
+            and batch_receipt.metadata_json.get("manager_reply_execution_id")
+            == reply.id
+            and batch_receipt.project_id == dispatch.cloud_project_id
+            and batch_receipt.task_id == item.id
+            and batch_receipt.agent_id == reply.agent_id
+            and batch_receipt.status == "completed"
+        )
+        current = batch and batch.message_id == root.metadata_json.get("last_batch")
+        decision_replay = (
+            root.status == "completed"
+            and (root.metadata_json.get("final_decision") or {}).get("manager_batch_id")
+            == subtask_id
+        )
         if (
             active_reply != reply.id
-            or root.status != "active"
+            or not (
+                replay or (current and (root.status == "active" or decision_replay))
+            )
             or reply.status not in {"claimed", "running", "completed"}
             or not batch
-            or batch.message_id != root.metadata_json.get("last_batch")
+            or batch.project_id != dispatch.cloud_project_id
+            or batch.task_id != item.id
+            or batch.agent_id != reply.agent_id
+            or batch.metadata_json.get("dispatch_id")
+            != dispatch.runtime_origin_context.get("dispatch_id")
             or batch.metadata_json.get("manager_reply_execution_id") != reply.id
             or not turn
-            or turn != _manager_round_turn(batch)
+            or turn != manager_round_turn(batch)
         ):
             raise HTTPException(403, "Manager round is no longer current")
-        return
+        return batch
     if reply.status not in {"claimed", "running"} or turn != execution_runtime_turn_id(
         reply
     ):
@@ -432,7 +459,7 @@ def authorize_manager_turn(
     }
 
 
-def _manager_round_turn(activity: ProjectChatMessage) -> str:
+def manager_round_turn(activity: ProjectChatMessage) -> str:
     metadata = activity.metadata_json
     identity = json.dumps(
         [metadata["dispatch_id"], metadata["coordination_round_id"]],

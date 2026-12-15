@@ -4,6 +4,7 @@
 """Expose a resumed manager before it makes a decision or asks for input."""
 
 import hashlib
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -115,8 +116,7 @@ def project_collaboration_manager_activity(
         legacy_task,
     } or not _round_finished(db, project_id, item.id, assignments):
         raise HTTPException(409, "Manager resume does not match a finished round")
-    identity = f"manager-resume:{values.dispatch_id}:{values.round_id}"
-    message_id = hashlib.sha256(identity.encode()).hexdigest()
+    message_id = _resume_message_id(values.dispatch_id, values.round_id)
     existing = messages.filter_by(message_id=message_id).one_or_none()
     profiles = None
     reply_id = previous.metadata_json.get("manager_reply_execution_id")
@@ -300,3 +300,56 @@ def _new_manager_activity(
         agent_id=manager.id,
         status="pending",
     )
+
+
+def _resume_message_id(dispatch_id: str, round_id: str) -> str:
+    identity = f"manager-resume:{dispatch_id}:{round_id}"
+    return hashlib.sha256(identity.encode()).hexdigest()
+
+
+def finish_manager_planning(
+    db: Session, batch: ProjectChatMessage
+) -> ProjectChatMessage | None:
+    """Close the exact planning card when its signed turn hands off work.
+
+    The original comment execution is already terminal. Its Runtime events
+    cannot settle a later planning turn that reuses the same conversation.
+    """
+    from app.services.issue_coordination import manager_round_turn
+
+    metadata = batch.metadata_json
+    dispatch_id = metadata["dispatch_id"]
+    round_id = metadata["coordination_round_id"]
+    activity = (
+        db.query(ProjectChatMessage)
+        .filter_by(
+            message_id=_resume_message_id(dispatch_id, round_id),
+            project_id=batch.project_id,
+            task_id=batch.task_id,
+            sender_type="agent",
+            agent_id=batch.agent_id,
+            runtime_task_id=metadata["manager_runtime_task_id"],
+        )
+        .filter(
+            ProjectChatMessage.status.in_(("pending", "streaming")),
+            loop_datetime_is_unset(ProjectChatMessage.deleted_at),
+        )
+        .populate_existing()
+        .with_for_update()
+        .one_or_none()
+    )
+    if (
+        not activity
+        or activity.metadata_json.get("activity_type") != "manager_execution"
+        or activity.metadata_json.get("dispatch_id") != dispatch_id
+        or activity.metadata_json.get("coordination_round_id") != round_id
+    ):
+        return None
+    activity.status = "completed"
+    activity.metadata_json = {
+        **activity.metadata_json,
+        "run_status": "succeeded",
+        "runtime_turn_id": manager_round_turn(batch),
+        "activity_at": datetime.now(timezone.utc).isoformat(),
+    }
+    return activity
