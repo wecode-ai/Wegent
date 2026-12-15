@@ -27,7 +27,10 @@ import {
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import { REMOTE_DOCKER_DEVICE_ID } from '../modules/shared.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 import { createGuidedReplies } from '../modules/collaboration-guided-replies.mjs'
 import {
   assertManagerComment,
@@ -213,7 +216,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
 }
 
 async function createCoordinateGroup(control, request, projectId, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
     timeoutMs,

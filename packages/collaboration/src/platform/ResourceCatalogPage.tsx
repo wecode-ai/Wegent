@@ -9,6 +9,7 @@ import { useContext, useMemo, useState, type ComponentProps, type ReactNode } fr
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import { rootLocation } from './CollaborationPrimaryNavigation'
 import { PanelFeedback } from './usePanelData'
+import { canAccessCollaborationProjectView } from '../permissions'
 import { AgentMarket } from './AgentMarket'
 import { agentMarketMessages, marketPermissions } from './agentMarketModel'
 import { useWorkspaceMemberCatalog } from './useWorkspaceMemberCatalog'
@@ -151,6 +152,13 @@ export function ResourceCatalogPage({
     if (member.kind === 'agent') return agentNames.get(member.id) || member.name || messages.agent
     return workspaceMembers[workspaceId]?.get(member.id) ?? messages.human
   }
+  const hasTeamProjects = useMemo(
+    () =>
+      kind === 'agents' &&
+      !!api.projects.listCollaborationGroups &&
+      projects.some(project => canAccessCollaborationProjectView(project, 'manage')),
+    [kind, api, projects]
+  )
   const [scope, setScope] = useState<ResourceScope>('all')
   const [query, setQuery] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
@@ -249,7 +257,11 @@ export function ResourceCatalogPage({
       })
     }
   }
-  const [navigationScope, setNavigationScope] = useState({ domain, kind, currentUserId })
+  const [navigationScope, setNavigationScope] = useState({
+    domain,
+    kind,
+    currentUserId,
+  })
   if (
     navigationScope.domain !== domain ||
     navigationScope.kind !== kind ||
@@ -334,6 +346,15 @@ export function ResourceCatalogPage({
           locale={locale}
           currentUserId={currentUserId}
           onOpenResource={openResource}
+          onOpenTeams={
+            onNavigate && hasTeamProjects
+              ? () =>
+                  onNavigate({
+                    ...rootLocation(domain, 'agents'),
+                    agentTeamProjectId: '',
+                  })
+              : undefined
+          }
           onCreate={createAgent}
           onDelegateAgent={onDelegateAgent}
           onInviteAgent={onInviteAgent}

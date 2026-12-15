@@ -2,15 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState, type ComponentType, type ReactNode } from 'react'
+import { ArrowLeft } from 'lucide-react'
+import { createContext, useContext, useState, type ComponentType, type ReactNode } from 'react'
 import { TabsList, TabsRoot, TabsTab } from '../controls/Tabs'
 import studio from '../agent-form/AgentManagementPage.module.css'
 import { Button as ControlButton } from '../markdown/Button'
 import { ActiveProjectSettingsPages, type ProjectSettingsPagesProps } from './ProjectSettingsPages'
-import { ProjectRosterContext } from './projectRunSettingsContext'
 
 export interface ProjectSettingsSection {
-  agentSettings?: ReactNode
   content: ReactNode
   group?: { id: string; label: string; testId?: string }
   id: string
@@ -18,42 +17,13 @@ export interface ProjectSettingsSection {
   testId: string
 }
 
-function SettingsPages({
-  children,
-  sections,
-  navigate,
-}: {
-  children: ReactNode
-  sections: ProjectSettingsSection[]
-  navigate(id: string): void
-}) {
-  const [teamId, setTeamId] = useState<string>()
-  const roster = sections.find(section => section.agentSettings)
-  const roles = sections.find(section => section.id === 'groups')
-  if (!roster || !roles) return children
-  return (
-    <ProjectRosterContext.Provider
-      value={{
-        agentSettings: roster.agentSettings,
-        rosterTitle: roster.label,
-        rosterTestId: roster.testId,
-        rolesTitle: roles.label,
-        rolesTestId: roles.testId,
-        teamId,
-        openRoster: () => {
-          setTeamId(undefined)
-          navigate(roster.group?.id ?? roster.id)
-        },
-        openTeam: id => {
-          setTeamId(id)
-          navigate(roles.id)
-        },
-      }}
-    >
-      {children}
-    </ProjectRosterContext.Provider>
-  )
-}
+export const ProjectSettingsNavigation = createContext<{
+  name: ReactNode
+  backLabel: string
+  backTestId: string
+  activeTestId: string
+  onBack(): void
+} | null>(null)
 
 export function ProjectSettingsShell({
   ariaLabel,
@@ -74,6 +44,7 @@ export function ProjectSettingsShell({
   pageRenderer?: ComponentType<ProjectSettingsPagesProps>
   scopeKey?: string
 }) {
+  const project = useContext(ProjectSettingsNavigation)
   const [internalSelectedId, setInternalSelectedId] = useState(sections[0]?.id ?? '')
   const selectedId = selectedSectionId ?? internalSelectedId
   const selected =
@@ -104,10 +75,29 @@ export function ProjectSettingsShell({
     >
       {layout === 'tabs' ? (
         <aside className={studio.settingsMenu}>
-          <h2 className="sr-only" data-testid={testId + '-group-settings'}>
-            {ariaLabel}
+          {project && (
+            <ControlButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="shrink-0"
+              data-testid={project.backTestId}
+              aria-label={project.backLabel}
+              title={project.backLabel}
+              onClick={project.onBack}
+            >
+              <ArrowLeft aria-hidden="true" />
+            </ControlButton>
+          )}
+          <h2
+            className={project ? studio.settingsTitle : 'sr-only'}
+            data-testid={testId + '-group-settings'}
+          >
+            <span data-testid={project?.activeTestId} aria-current={project ? 'page' : undefined}>
+              {ariaLabel}
+            </span>
           </h2>
-          <nav aria-label={ariaLabel} className="mx-auto max-w-4xl">
+          <nav aria-label={ariaLabel} className="min-w-0">
             <TabsRoot
               value={activeId}
               onValueChange={value => {
@@ -122,9 +112,6 @@ export function ProjectSettingsShell({
                     value={id}
                     aria-current={activeId === id ? 'page' : undefined}
                     data-testid={entry.testId}
-                    onClick={() => {
-                      if (activeId === id && selected.id === 'groups') navigate(id)
-                    }}
                   >
                     {entry.label}
                   </TabsTab>
@@ -132,6 +119,11 @@ export function ProjectSettingsShell({
               </TabsList>
             </TabsRoot>
           </nav>
+          {project && (
+            <span className={studio.settingsProject} data-testid="cloud-project-header-title">
+              {project.name}
+            </span>
+          )}
         </aside>
       ) : (
         <aside className="collaboration-workspace-menu w-full shrink-0 overflow-x-auto border-b border-border px-3 py-2 md:w-44 md:overflow-y-auto md:border-b-0 md:border-r md:py-5">
@@ -162,9 +154,7 @@ export function ProjectSettingsShell({
         className="h-full min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-y-contain [scrollbar-gutter:stable]"
         data-testid={`${testId}-content`}
       >
-        <SettingsPages key={scopeKey} sections={sections} navigate={navigate}>
-          <Pages sections={sections} selectedSectionId={selected.id} testId={testId} />
-        </SettingsPages>
+        <Pages key={scopeKey} sections={sections} selectedSectionId={selected.id} testId={testId} />
       </main>
     </div>
   )

@@ -724,7 +724,7 @@ function ProjectNavigationRow({
                           workspaceView: 'projects',
                           projectId: project.id,
                           projectView: 'manage',
-                          projectSettingsSection: 'project',
+                          projectSettingsSection: 'members',
                           issueId: null,
                         }),
                     },

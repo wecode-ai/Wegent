@@ -37,7 +37,7 @@ import {
 import { TaskIssueShareExcerpts } from './TaskIssueShareExcerpts'
 import { IssueParticipantPicker } from './IssueParticipantPicker'
 import { IssueProjectSelect } from './IssueProjectSelect'
-import { canAssignCollaborationIssue } from '../permissions'
+import { canDelegateIssueInProject } from '../permissions'
 import type { IndependentIssueDialogProps } from './IndependentIssueDialog'
 import { IndependentIssueDelegation } from './IndependentIssueDelegation'
 import delegationStyles from './IndependentIssueDelegation.module.css'
@@ -185,8 +185,7 @@ export function IndependentIssueEditor({
   const { projects, byId } = useMemo(() => {
     const projects = (projectPage?.items ?? []).filter(
       project =>
-        ['local', 'backend'].includes(project.task_provider) &&
-        canAssignCollaborationIssue(project) &&
+        canDelegateIssueInProject(project) &&
         (!sharing || project.project_store === 'backend')
     )
     return {

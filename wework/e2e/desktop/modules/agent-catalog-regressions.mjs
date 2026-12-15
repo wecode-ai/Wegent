@@ -1,3 +1,5 @@
+import { projectAgentAction } from './collaboration-project-navigation.mjs'
+import { returnToProjectMembers } from './collaboration-settings-ux.mjs'
 import assert from 'node:assert/strict'
 import {
   createLocalCollaborationProject,
@@ -94,7 +96,7 @@ export async function verifyCloudSaveDuringNativeFaults(
   control,
   { projectId, device, request, proxy, waitForApiValue, timeoutMs }
 ) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
+  await returnToProjectMembers(control, scoped, timeoutMs)
   for (const fault of ['drop-response', 'hold-response']) {
     const name = `Cloud model with ${fault}-${process.pid}`
     proxy.rule = entry => nativeCatalogFault(entry, fault)
@@ -205,11 +207,7 @@ export async function verifyLocalBasicDefaultSave(control, timeoutMs, proxy) {
   await selectCollaborationProjectView(control, CONTENT, 'board')
   await selectCollaborationProjectView(control, CONTENT, 'manage')
   await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
-  await control.command(
-    'clickWhenEnabled',
-    scoped(`[data-testid="project-agent-edit-${agentId}"]`),
-    { timeoutMs }
-  )
+  await projectAgentAction(control, CONTENT, agentId, 'edit')
   await setAgentRuntimeExpanded(control, 'cloud-project-chat-agent-editor', true, timeoutMs)
   await control.command(
     'waitFor',

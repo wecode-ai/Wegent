@@ -31,7 +31,7 @@ export function identifyParticipants(people: IssueParticipant[]) {
 export function createIssueDirectory(
   api: SharedWorkspaceApi | undefined,
   userId: number,
-  project?: CollaborationProject
+  project?: Pick<CollaborationProject, 'id'>
 ) {
   const cache = createRequestCache()
   return {
@@ -50,7 +50,7 @@ async function listIssueResources(
   api: SharedWorkspaceApi | undefined,
   kind: IssueResourceInvitation['kind'],
   userId: number,
-  project?: CollaborationProject,
+  project?: Pick<CollaborationProject, 'id'>,
   groupId?: number
 ) {
   const candidates = new Map<string, IssueResourceCandidate>()
@@ -64,7 +64,10 @@ async function listIssueResources(
     candidates.set(key, { kind, id, key, name, ...details })
   }
   if (kind === 'agent') {
-    const resources = await api?.resources?.list({ market: true, projectId: project?.id })
+    const resources = await api?.resources?.list({
+      market: true,
+      projectId: project?.id,
+    })
     if (resources?.unavailableSource === 'cloud') throw new Error('Agent directory unavailable')
     for (const agent of resources?.agents ?? []) {
       const teamId = agent.team_id

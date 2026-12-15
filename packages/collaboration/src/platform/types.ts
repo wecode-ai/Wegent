@@ -21,6 +21,9 @@ import type {
   ProjectCreateGenerationProgressPhase,
 } from "../project-create/types";
 
+export type InitialIssueAssignee =
+  | import("./personalIssuesApi").IssueResourceInvitation
+  | { kind: "human"; id: number; name: string };
 export type CollaborationPlatformView = "spaces" | "resources";
 export type CollaborationDomain = "local" | "cloud";
 export type CollaborationPlatformRootView =
@@ -56,6 +59,7 @@ export interface CollaborationPlatformLocation {
   projectId: string | null;
   projectView: CollaborationView;
   projectSettingsSection?: ProjectSettingsSectionId | null;
+  agentTeamProjectId?: string;
   issueId: string | null;
 }
 
@@ -97,7 +101,7 @@ export interface CollaborationPlatformHostAdapter {
     ): void;
   }): ReactNode;
   createIndependentIssue?(): void;
-  delegateAgent?(teamId: number): void;
+  delegateIssue?(assignee: InitialIssueAssignee, projectId?: string): void;
   renderIssueList?(props: {
     scope: "assigned" | "created" | "participating";
     projects: CollaborationProject[];

@@ -17,14 +17,14 @@ import {
   ProjectManageView,
   type ProjectManageHost,
 } from './project-manage'
-import type { CollaborationProject } from './types'
+import type { CollaborationAgent, CollaborationProject } from './types'
 
 interface CollaborationSettingsProps {
   api: SharedWorkspaceApi
   project: CollaborationProject
   onChange(project: CollaborationProject): void
   onError(): void
-  onAgentsChange?(): void
+  onAgentsChange?(agents?: CollaborationAgent[]): void
   agentConfigurationHost?: ProjectAgentConfigurationHost
   agentResourceContext?: {
     name: string

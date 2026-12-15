@@ -271,8 +271,8 @@ export function PlatformAgentForm(props: Props) {
     savingAccess,
     maintainer: creating ? ownerName + additionalMaintainers : ownerName,
     delegate:
-      permissions?.delegate && teamId && host.delegateAgent
-        ? () => host.delegateAgent?.(teamId)
+      permissions?.delegate && teamId && host.delegateIssue
+        ? () => host.delegateIssue?.({ kind: 'agent', id: teamId })
         : undefined,
     team:
       shared || (local && creating)

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { createAgentSearch, searchCandidates } from './agentSearch'
 import { agentOwnership } from '../project-agent-config/agentInvitation'
 import { isSelectableAgentResource } from '../project-agent-config/model'
 import type { CollaborationOwnedAgent, CollaborationWorkspace } from '../types'
@@ -72,30 +72,6 @@ function marketBucket() {
 
 type MarketBucket = ReturnType<typeof marketBucket>
 
-// Index only public text, keeping source order within each relevance tier.
-async function searchIndex(entries: MarketEntry[], signal: AbortSignal) {
-  let started = performance.now()
-  const postings = new Map<string, MarketEntry[]>()
-  for (const item of entries) {
-    if (performance.now() - started >= 4) {
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      signal.throwIfAborted()
-      started = performance.now()
-    }
-    const text = [item.name, item.categoryName, item.description, item.owner, ...item.workspaces]
-      .join(' ')
-      .toLocaleLowerCase()
-    for (let i = 0; i < text.length; i++) {
-      for (const token of [text[i], text.slice(i, i + 2)]) {
-        const items = postings.get(token)
-        if (!items) postings.set(token, [item])
-        else if (items.at(-1) !== item) items.push(item)
-      }
-    }
-  }
-  return postings
-}
-
 function matches(item: MarketEntry, query: string) {
   const title = item.name.toLocaleLowerCase()
   if (title === query) return 0
@@ -119,12 +95,7 @@ function findMatches(
 ) {
   const tiers: MarketEntry[][] = [[], [], [], []]
   let total = 0
-  let candidates = index.get(query.slice(0, 2))
-  for (let i = 1; candidates && i < query.length - 1; i++) {
-    const next = index.get(query.slice(i, i + 2))
-    if (!next || next.length < candidates.length) candidates = next
-  }
-  for (const item of candidates ?? []) {
+  for (const item of searchCandidates(index, query)) {
     if (scope === 'mine' && !item.permissions.manage) continue
     if (scope === 'shared' && !item.permissions.shared) continue
     if (filter.device && !item.agent.hasFixedDevice) continue
@@ -181,7 +152,13 @@ export function buildAgentMarket(
       label: bucket.all[0].categoryName,
       items: bucket.all,
     }))
-  const search = createAsyncResource('market-search', signal => searchIndex(scopes.all.all, signal))
+  const search = createAgentSearch(scopes.all.all, item => [
+    item.name,
+    item.categoryName,
+    item.description,
+    item.owner,
+    ...item.workspaces,
+  ])
   return {
     search,
     byId,

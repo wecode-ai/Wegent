@@ -9,6 +9,7 @@ export const projectSettingsContentClassName = "mx-auto max-w-4xl";
 
 export function ProjectSettingsPage({
   actions,
+  count,
   children,
   contentWidth = "default",
   description,
@@ -16,6 +17,7 @@ export function ProjectSettingsPage({
   title,
 }: {
   actions?: ReactNode;
+  count?: number;
   children: ReactNode;
   contentWidth?: "default" | "wide";
   description: string;
@@ -33,8 +35,9 @@ export function ProjectSettingsPage({
       >
         <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
-            <h1 className="heading-base tracking-normal text-text-primary">
+            <h1 className="flex items-center gap-2 text-base font-medium text-text-primary">
               {title}
+              {count != null && <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary">{count}</span>}
             </h1>
             <p className="mt-1 text-sm text-text-secondary">{description}</p>
           </div>

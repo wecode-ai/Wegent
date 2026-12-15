@@ -381,31 +381,31 @@ When importing into an existing project, choose **Apply template** directly or e
 
 Wework automatically maintains a **Current device agent** in the local space, so users do not need to create an agent first. A new local project includes **Me** and the **Current device agent** by default. You can remove the agent before creation or add it again through **Add collaborators**. Agents work independently by default.
 
-When you select two or more agents, choose **Keep direct collaboration** or **Assign a lead**. Choose a model and optionally add instructions to generate a lead, member responsibilities, assignment guidelines and a suggested workflow. Review and edit the suggestions, then select **Save responsibilities**. You can adjust them later under **Project settings → Project members → Team roles**.
+When you select two or more agents, choose **Keep direct collaboration** or **Assign a lead**. Choose a model and optionally add instructions to generate a lead, member responsibilities, assignment guidelines and a suggested workflow. Review and edit the suggestions, then select **Save responsibilities**. You can adjust them later under **Agents → Teams → Choose a project**.
 
-### Invite project members and assign team roles
+### Invite members and delegate issues
 
 <a id="project-members"></a>
 
-Open **Project settings** and use the tabs at the top to switch between **Basic information**, **Project members**, **Run settings**, **Automatic processing** and **Configuration sharing**. The available tabs depend on the features the project supports. **Project members** lists agents, the teams they lead and your colleagues. Actions depend on your project role.
+**Project settings** opens on **Project members**. Use the top bar to switch between **Basic information**, **Project members**, **Run settings**, **Automatic processing** and **Configuration sharing**. Available actions depend on project features and your role. The back arrow returns to the board.
 
-- Select **Invite agent** to open the same invitation page as in the agent details. The project is already selected. Find and select the agent, then select **Add to project**. You can then assign issues to the agent or mention it with @.
-- Check roles, responsibilities and assignees below each lead. Select **Collaboration settings** beside a team to adjust its roles. Use **Team roles** to review all teams and assign roles marked **Unassigned**.
+- Select **Invite agent**, find an existing agent and select **Add to project**. This opens the invitation page from agent details with the project already selected. **New agent** uses the same editor as the Agents page and adds the agent to this project.
+- Check the device, model and status in the agent list. **Joined** indicates project membership. **Can delegate** means you can assign an issue to that agent. In a cloud project, select **More → Delegate issue** beside an eligible agent or person. The regular **New issue** dialog opens with the project and assignee filled in. You can change either before submitting.
 - In a cloud project, managers can select **People → Invite member** to add colleagues. Project permissions and team responsibilities are separate.
 
-Local spaces save the agent configuration in the project, preserving its resource name, display name, model policy, and tools. In cloud spaces, workspace sharing grants use permission, while a project binding determines where the agent is available. Sharing does not grant permission to edit its source definition. Execution still requires an authorized project device and model.
+Adding an agent to a project does not grant personal access to use or edit its source. Maintainers can grant access to individuals or Wegent groups under **Permissions and sharing**. Device and model requirements still apply at run time.
 
-In cloud projects, maintainers can choose **Project settings → Project members → Team roles → Adopt my assistant team**. Select your team and map each role, including the lead, to a distinct project Agent running the corresponding Team. The form preselects unique account Team matches using resource ownership, namespace, name and the project binding. On save, the device exports the portable execution definitions, including Bot prompts, for server-side verification. Invite and authorize any missing agents under **Project members** first. Return to this entry to bind new source roles. After saving, you can assign issues to the team. Adopting the same team again reuses its existing assignments. The project operates through its virtual members. Personal connections, device routes and conversations stay with the personal assistant.
+In cloud projects, maintainers can choose **Agents → Teams → Choose a project → Adopt my assistant team**. Select your team and map each role, including the lead, to a distinct project Agent running the corresponding Team. The form preselects unique account Team matches using resource ownership, namespace, name and the project binding. On save, the device exports the portable execution definitions, including Bot prompts, for server-side verification. Invite and authorize any missing agents under **Project members** first. Return to this entry to bind new source roles. After saving, you can assign issues to the team. Adopting the same team again reuses its existing assignments. The project operates through its virtual members. Personal connections, device routes and conversations stay with the personal assistant.
 
 Local projects can adopt a team stored on this device while offline. Grant a workspace Agent access to the project first. For a device-private Team, select an existing project Agent to execute the role definition with project identity and grants. If the source has only a remote role name and device route, import the role onto this device and select the local role in the source team before adopting it.
 
-In **Project settings → Project members**, select **Delete** beside the agent and confirm. Existing tasks, execution history and shared source resources remain intact. Reassign or remove the agent’s roles as team lead, member or stage executor first. You cannot delete the system-managed current device agent. Under **Team roles**, deleting a project team or removing a shared team from the project also requires confirmation.
+In **Project settings → Project members**, open **More** next to the agent. For a shared agent, **Remove from project** removes the project link and keeps the source agent. For a project-owned agent, **Delete** removes the project configuration after confirmation. Both actions keep existing tasks and run history. Reassign or remove the agent’s roles as team lead, member or stage executor first. You cannot delete the system-managed current device agent. Under **Agents → Teams**, deleting a project team or removing a shared team from the project also requires confirmation.
 
 <a id="agent-capabilities"></a>
 
 ### Agent capabilities and disabled state
 
-Open **Project settings → Project members → Edit** on the relevant entry. Template-imported and manually created Agents use the same editing entry in both local and cloud projects. Project Maintainers can edit project-owned definitions, including entries created by other members. Explicitly private definitions remain creator-only. Shared and personal Agent source definitions still require their original editing permission. Unchanged hidden MCP configuration is preserved. Editing a project definition does not grant access to another person's private credentials. Click **Save** to apply changes and refresh the project list. A failed write keeps the form open with its values and an error. If the write succeeds but refreshing the list fails, the editor closes and the list offers a retry that only reloads data. Saving other fields preserves untouched routing. Older Agents do not need a model-policy upgrade first.
+Open **Project settings → Project members → More → Edit** on the relevant entry. Template-imported and manually created Agents use the same editing entry in both local and cloud projects. Project Maintainers can edit project-owned definitions, including entries created by other members. Explicitly private definitions remain creator-only. Shared and personal Agent source definitions still require their original editing permission. Unchanged hidden MCP configuration is preserved. Editing a project definition does not grant access to another person's private credentials. Click **Save** to apply changes and refresh the project list. A failed write keeps the form open with its values and an error. If the write succeeds but refreshing the list fails, the editor closes and the list offers a retry that only reloads data. Saving other fields preserves untouched routing. Older Agents do not need a model-policy upgrade first.
 
 In **How it runs → Runtime**, choose Codex, Claude Code, or ACP. For ACP, choose a device with Antigravity or another ACP tool configured in **Execution environment**, then select the tool instance and model under **Model**. Select **Save** to apply the settings to new assignments.
 
@@ -427,7 +427,7 @@ In a global, space or project agent create/settings form, check resource ownersh
 
 ### Add and create Agents
 
-In a cloud project, open **Project settings → Project members → Invite agent** and select **New agent** if available. The same form opens as in the agent directory. The header shows which project the agent will join. Enter a name and instructions, then expand **Tools and skills** or **How it runs** as needed. The defaults are **Automatic selection** for the environment and the first available cloud model.
+In a cloud project, open **Project settings → Project members** and select **New agent** if available. The same form opens as in the agent directory. The header shows which project the agent will join. Enter a name and instructions, then expand **Tools and skills** or **How it runs** as needed. The defaults are **Automatic selection** for the environment and the first available cloud model.
 
 If the agent was created but saving access failed, select **Retry** under **Access and sharing**. The agent joins the project once the permissions are saved. If joining failed, select the existing agent on the invitation page and choose **Add to project** again. You only need to create the agent once.
 
@@ -584,15 +584,14 @@ Calendar and Gantt filters, grouping, and sorting are first stored as personal s
 
 <a id="project-run-settings"></a>
 
-Use **Project settings → Project members** to invite people and agents and review team roles. Open **Project settings → Run settings** to check how agents run.
+Open **Project settings → Project members** to check the device and model for each agent. **Run settings** manages project devices and setup. Issues assigned to people require no device.
 
-- **Devices and models** shows each agent’s settings. A run can use the agent’s configuration, prompt you to choose when delegating, or draw from project devices. External agents run in their own systems.
+- Use the link to the agent list to return to **Project members**. Runs can follow the agent configuration, prompt for a device or use the project device pool. External agents run in their own systems.
 - Choose **Project devices → Add device** to authorize a device. Expand **Project setup** to configure repositories and setup steps. Wework prepares the project directory on the first run. Managers can also save the configuration and choose **More → Prepare project directory ahead of time** on an online device.
-- If available in your cloud project, use **My coordinator settings** to choose the device and model for your own coordinator in this project. Agents carrying out assignments keep their own configurations.
 
-When you switch settings pages in the same project, unsaved drafts on visited pages are retained, including repositories, setup steps, team rules and reference stages. Switching does not save changes or run setup commands. Save on the relevant page before leaving project settings, switching projects or reloading the app.
+When you switch settings pages in the same project, unsaved drafts on visited pages are retained, including project details, repositories and setup steps. Switching does not save changes or run setup commands. Save on the relevant page before leaving project settings, switching projects or reloading the app.
 
-Open a team under **Project members → Team roles** to view its name and goal. Expand the rows for members, rules, execution requirements and sharing to edit them. You can keep several rows open. The footer shows whether your changes are saved. Select **Discard changes** to restore the saved settings or **Save** to submit changes.
+Open a team under **Agents → Teams → Choose a project** to view its name and goal. Expand the rows for members, rules, execution requirements and sharing to edit them. You can keep several rows open. The footer shows whether your changes are saved. Select **Discard changes** to restore the saved settings or **Save** to submit changes.
 
 Reference stages have a **Stage description** and an **Executor**. Selecting **Back to team and roles** with unsaved changes offers **Continue editing** or **Discard and return**. Sharing uses the last saved version. Save first to include recent changes.
 
@@ -604,9 +603,9 @@ In narrow windows, **Collaboration navigation** above project settings expands H
 
 Each setup step has **Setup command** and **Working directory (optional)** fields. An incomplete repository associates the validation error with its empty fields and focuses the error message. Complete or remove the repository and save again. Editing or saving configuration in settings does not execute setup commands.
 
-Under **Basic information → Tags**, enter the **Tag name** and select **New tag** to submit it.
+Project managers can edit the name and description under **Basic information** and select **Save changes**. Under **Basic information → Tags**, enter the **Tag name** and select **New tag** to submit it.
 
-After saving team roles or an automatic rule, you can return directly to Basic information without reloading. If **Configuration saved, but project details could not be refreshed. Retry the refresh.** appears, **Retry** only reads project details again. It never repeats the configuration write.
+After saving an automatic rule, you can return directly to Basic information without reloading. If **Configuration saved, but project details could not be refreshed. Retry the refresh.** appears, **Retry** only reads project details again. It never repeats the configuration write.
 
 An Agent's **How it runs → Automatic allocation** uses cloud models. When no models are available for this mode, choose **Specify device** to open the same execution-environment picker and select a device for its native models. No device is bound automatically.
 

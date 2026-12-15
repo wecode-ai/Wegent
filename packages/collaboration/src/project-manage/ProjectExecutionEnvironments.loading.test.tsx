@@ -12,8 +12,11 @@ import type { CollaborationExecutionEnvironment, CollaborationProject } from '..
 import { useExecutionEnvironmentList } from '../execution-environment/useExecutionEnvironmentList'
 import { useDeviceCatalog } from '../platform/useDeviceCatalog'
 import { ProjectExecutionEnvironments } from './ProjectExecutionEnvironments'
+import type { ProjectAgentConfigurationHost } from '../project-agent-config/types'
 import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
 import { RuntimeConfigurationContext } from '../runtime-profile/context'
+import { ProjectAgentPages } from '../platform/ProjectAgentPages'
+import type { CollaborationPlatformHostAdapter } from '../platform/types'
 import { ProjectSettingsShell } from './ProjectSettingsShell'
 import { createProjectParticipantSections, projectAiSettingsGroup } from './projectSettingsSections'
 
@@ -83,11 +86,118 @@ afterEach(() => {
   act(() => root?.unmount())
   container?.remove()
   container = undefined!
+  vi.unstubAllGlobals()
+})
+
+describe('project issue delegation', () => {
+  it('uses the project directory to distinguish a grant from membership, and skips it for viewers', async () => {
+    const api = apiFor()
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const delegateIssue = vi.fn()
+    const list = vi.fn(async () =>
+      [41, 42, 43, 44].map(id => ({
+        id: String(id),
+        name: 'Agent ' + id,
+        wegent_team_id: id,
+        canUse: id !== 44,
+        canEdit: id === 44,
+        unavailableReason: id === 44 ? 'resource_authorization_revoked' : null,
+        status: id === 43 ? 'archived' : 'active',
+      }))
+    )
+    const resources = vi.fn(async () => ({
+      agents: [41, 42, 43, 44].map(id => ({
+        id: String(id),
+        team_id: id,
+        name: 'Agent ' + id,
+        owner_type: 'user',
+        owner_id: '8',
+        shared: true,
+        canDelegate: id !== 42,
+        status: 'available',
+        location: 'cloud',
+      })),
+      execution_environments: [],
+    }))
+    const update = vi.fn()
+    Object.assign(api, { agents: { list, update }, resources: { list: resources } })
+    const configuration: ProjectAgentConfigurationHost = {
+      renderDialog: () => null,
+      renderAgentCreator: ({ projectId, namespace, onClose }) => (
+        <button data-testid="host-cloud-creator" onClick={onClose}>
+          {projectId}/{namespace}
+        </button>
+      ),
+      renderLocalAgentCreator: () => {
+        throw Error('Cloud projects must not open the local creator')
+      },
+    }
+    const host = {
+      projectAgentConfiguration: configuration,
+      currentUser: { id: 7, name: 'Maintainer' },
+      delegateIssue,
+    } as unknown as CollaborationPlatformHostAdapter
+    const roster = (access_role: 'Owner' | 'Viewer') => (
+      <ProjectAgentPages
+        locale="zh-CN"
+        host={host}
+        api={api}
+        workspaces={[]}
+        isCurrent={() => true}
+      >
+        <ProjectAgentConfiguration
+          host={configuration}
+          api={api}
+          project={{
+            ...project,
+            project_store: 'backend',
+            workspace_access_role: 'Owner',
+            access_role,
+            task_provider: 'local',
+          }}
+          translate={translate}
+          onError={vi.fn()}
+        />
+      </ProjectAgentPages>
+    )
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    const find = (id: string) =>
+      container.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')
+    await act(async () => root.render(roster('Owner')))
+    expect(resources).toHaveBeenCalledWith({ market: true, projectId: project.id })
+    await act(async () => find('project-agent-create')!.click())
+    expect(find('host-cloud-creator')?.textContent).toBe('project-1/default')
+    expect(find('project-agent-dialog')).toBeNull()
+    await act(async () => find('host-cloud-creator')!.click())
+    expect(find('project-agent-status-41')?.textContent).toBe('可委托')
+    expect(find('project-agent-status-42')?.textContent).toBe('已加入')
+    expect(find('project-agent-unavailable-43')?.textContent).toBe('已停用')
+    const menuItem = (id: string) =>
+      document.querySelector<HTMLButtonElement>('[data-testid="' + id + '"]')
+    await act(async () => find('project-agent-actions-44')!.click())
+    expect(menuItem('project-agent-delegate-44')).toBeNull()
+    await act(async () => menuItem('project-agent-reactivate-44')!.click())
+    expect(update).not.toHaveBeenCalled()
+    await act(async () => menuItem('project-agent-change-status-cancel')!.click())
+    expect(update).not.toHaveBeenCalled()
+    await act(async () => find('project-agent-profile-41')!.click())
+    await act(async () => find('project-agent-profile-delegate-41')!.click())
+    expect(delegateIssue).toHaveBeenCalledWith({ kind: 'agent', id: 41 }, project.id)
+    await act(async () => root.render(roster('Viewer')))
+    expect(find('project-agent-create')).toBeNull()
+    expect(find('project-agent-profile-delegate-41')).toBeNull()
+    expect(find('project-agent-status-41')?.textContent).toBe('已加入')
+    await act(async () => find('project-agent-actions-44')!.click())
+    expect(menuItem('project-agent-reactivate-44')).toBeNull()
+    expect(resources).toHaveBeenCalledOnce()
+  })
 })
 
 describe('execution environment settings loading', () => {
   it.each(['local', 'cloud'] as const)(
-    'uses the %s project editor and existing devices without consuming a roster invitation',
+    'loads %s devices without opening the roster, then uses the scoped editor from Members',
     async location => {
       const api = apiFor()
       api.projects.location = location
@@ -113,48 +223,59 @@ describe('execution environment settings loading', () => {
       })
       const consumed = vi.fn()
       const openDefault = vi.fn()
-      const settings = (project: CollaborationProject) => (
-        <RuntimeConfigurationContext.Provider value={openDefault}>
-          <ProjectSettingsShell
-            ariaLabel="Settings"
-            selectedSectionId="environments"
-            sections={[
-              ...createProjectParticipantSections({
-                testIdPrefix: 'settings',
-                translate,
-                agentsContent: (
-                  <ProjectAgentConfiguration
-                    api={api}
-                    project={project}
-                    translate={translate}
-                    openComposerRequestId={1}
-                    onOpenComposerRequestConsumed={consumed}
-                    onError={vi.fn()}
-                    host={{
-                      renderDialog: () => null,
-                      renderProjectAgentEditor: ({ resourceId, projectId }) => (
-                        <div data-testid="bound-editor">
-                          {projectId}/{resourceId}
-                        </div>
-                      ),
-                    }}
-                  />
-                ),
-                membersContent: null,
-                groupsContent: null,
-              }),
-              {
-                id: 'environments',
-                label: 'Environments',
-                group: projectAiSettingsGroup(translate),
-                testId: 'settings-environments',
-                content: (
-                  <ProjectExecutionEnvironments api={api} project={project} translate={translate} />
-                ),
-              },
-            ]}
-          />
-        </RuntimeConfigurationContext.Provider>
+      const settings = (project: CollaborationProject, section = 'environments') => (
+        <ProjectAgentPages
+          locale="zh-CN"
+          workspaces={[]}
+          host={{} as CollaborationPlatformHostAdapter}
+          api={api}
+          isCurrent={() => true}
+        >
+          <RuntimeConfigurationContext.Provider value={openDefault}>
+            <ProjectSettingsShell
+              ariaLabel="Settings"
+              selectedSectionId={section}
+              sections={[
+                ...createProjectParticipantSections({
+                  testIdPrefix: 'settings',
+                  translate,
+                  agentsContent: (
+                    <ProjectAgentConfiguration
+                      api={api}
+                      project={project}
+                      translate={translate}
+                      openComposerRequestId={section === 'environments' ? 1 : undefined}
+                      onOpenComposerRequestConsumed={consumed}
+                      onError={vi.fn()}
+                      host={{
+                        renderDialog: () => null,
+                        renderProjectAgentEditor: ({ resourceId, projectId }) => (
+                          <div data-testid="bound-editor">
+                            {projectId}/{resourceId}
+                          </div>
+                        ),
+                      }}
+                    />
+                  ),
+                  membersContent: null,
+                }),
+                {
+                  id: 'environments',
+                  label: 'Environments',
+                  group: projectAiSettingsGroup(translate),
+                  testId: 'settings-environments',
+                  content: (
+                    <ProjectExecutionEnvironments
+                      api={api}
+                      project={project}
+                      translate={translate}
+                    />
+                  ),
+                },
+              ]}
+            />
+          </RuntimeConfigurationContext.Provider>
+        </ProjectAgentPages>
       )
       container = document.createElement('div')
       document.body.append(container)
@@ -162,25 +283,26 @@ describe('execution environment settings loading', () => {
       const find = (id: string) =>
         container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
       await act(async () => root.render(settings(target)))
-      const details = find('project-agent-run-row-agent-1')!.textContent
-      expect(details).toContain(device.name)
-      expect(details).toContain('委托时选择')
-      expect(details).not.toContain('stale-model')
+      expect(list).not.toHaveBeenCalled()
+      expect(find('project-agent-config')).toBeNull()
       expect(consumed).not.toHaveBeenCalled()
       expect(api.projects.listExecutionEnvironments).toHaveBeenCalledOnce()
       expect(api.resources!.list).not.toHaveBeenCalled()
       expect(api.automationExecutionCatalog!.load).not.toHaveBeenCalled()
       expect(Boolean(element('-add'))).toBe(location === 'cloud')
-      const configure = find('project-run-settings-default')
-      expect(Boolean(configure)).toBe(location === 'cloud')
-      if (configure) {
-        await act(async () => configure.click())
-        expect(openDefault).toHaveBeenCalledOnce()
-      }
-      await act(async () => find('project-agent-run-edit-agent-1')!.click())
+      expect(find('project-run-settings-default')).toBeNull()
+      expect(openDefault).not.toHaveBeenCalled()
+      await act(async () => root.render(settings(target, 'members')))
+      const details = find('project-agent-row-agent-1')!.textContent
+      expect(details).toContain(device.name)
+      expect(details).toContain('委托时选择')
+      expect(details).not.toContain('stale-model')
+      await act(async () => find('project-agent-profile-agent-1')!.click())
+      await act(async () => find('project-agent-profile-edit-agent-1')!.click())
       expect(find('bound-editor')!.textContent).toBe('project-1/agent-1')
-      await act(async () => root.render(settings({ ...target, access_role: 'Viewer' })))
-      expect(find('project-agent-run-edit-agent-1')).toBeNull()
+      await act(async () => root.render(settings({ ...target, access_role: 'Viewer' }, 'members')))
+      await act(async () => find('project-agent-profile-agent-1')!.click())
+      expect(find('project-agent-profile-edit-agent-1')).toBeNull()
       expect(find('bound-editor')).toBeNull()
       expect(find('project-run-settings-default')).toBeNull()
     }

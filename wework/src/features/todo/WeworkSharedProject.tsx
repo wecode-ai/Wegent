@@ -297,8 +297,13 @@ export function WeworkSharedProject({
                 session.closeConversation()
                 setLocation(current => ({
                   ...current,
-                  projectView: 'manage',
-                  projectSettingsSection: 'groups',
+                  projectView: 'board',
+                  projectId: null,
+                  workspaceId: null,
+                  workspaceView: 'home',
+                  projectSettingsSection: null,
+                  rootView: 'agents',
+                  agentTeamProjectId: currentProject.id,
                   issueId: null,
                 }))
                 if (focusedItemId) onFocusedItemHandled?.()

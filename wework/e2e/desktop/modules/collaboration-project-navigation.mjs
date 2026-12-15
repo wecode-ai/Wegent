@@ -25,7 +25,34 @@ export async function selectCollaborationProjectView(
   view,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  const compact = `${contentSelector} [data-testid="collaboration-project-view-select"]`
+  const teamPicker = contentSelector + ' [data-testid="agent-team-project"]'
+  if (Number(await control.command('getElementCount', teamPicker))) {
+    const projectId = await control.command('getAttribute', teamPicker, { value: 'data-value' })
+    await control.command(
+      'clickWhenEnabled',
+      contentSelector + ' [data-testid="collaboration-workspace-project-' + projectId + '"]',
+      { timeoutMs }
+    )
+    await control.command('waitFor', teamPicker, { visible: false, timeoutMs })
+  }
+  // Settings replaces the view switcher with a title and a back button.
+  const settingsTitle =
+    contentSelector + ' span[data-testid="collaboration-tab-manage"][aria-current="page"]'
+  if (Number(await control.command('getElementCount', settingsTitle))) {
+    if (view === 'manage') return
+    await control.command(
+      'clickWhenEnabled',
+      contentSelector + ' [data-testid="collaboration-tab-board"]',
+      { timeoutMs }
+    )
+    await control.command(
+      'waitFor',
+      collaborationProjectViewSelector(contentSelector, 'board', true),
+      { visible: true, timeoutMs }
+    )
+    if (view === 'board') return
+  }
+  const compact = contentSelector + ' [data-testid="collaboration-project-view-select"]'
   const tab = `${contentSelector} [data-testid="${projectViewTabId(view)}"]`
   // Selecting a view can also cause ResizeObserver to replace the navigation.
   await control.command('chooseWhenEnabled', `${compact}, ${tab}`, {
@@ -36,26 +63,59 @@ export async function selectCollaborationProjectView(
   })
 }
 
-/** Team roles open from the project roster and keep Members selected in the sidebar. */
-export async function openProjectTeamRoles(
-  control,
-  contentSelector,
-  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
-) {
-  const members = `${contentSelector} [data-testid="collaboration-project-settings-members"]`
-  const roster = `${contentSelector} [data-testid="collaboration-project-members-page"]`
-  await control.command('clickWhenEnabled', members, { timeoutMs })
+export async function openProjectTeamRoles(control, content, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
+  const selected =
+    content + ' [data-testid^="collaboration-workspace-project-"][aria-current="page"]'
+  const row = await control.command('getAttribute', selected, { value: 'data-testid' })
+  const id = row.slice('collaboration-workspace-project-'.length)
+  const click = testId =>
+    control.command('clickWhenEnabled', '[data-testid="' + testId + '"]', {
+      visible: true,
+      timeoutMs,
+    })
   await control.command(
     'clickWhenEnabled',
-    `${roster} [data-testid="collaboration-project-settings-groups"]`,
-    { visible: true, timeoutMs }
+    content + ' [data-testid="collaboration-primary-agents"]',
+    { timeoutMs }
   )
+  await click('collaboration-agents-teams')
+  await click('agent-team-project')
+  await click('agent-team-project-' + id)
   await control.command(
     'waitFor',
-    `${contentSelector} [data-testid="collaboration-project-groups-page"]`,
+    content + ' [data-testid="agent-team-project"][data-value="' + id + '"]',
     { visible: true, timeoutMs }
   )
-  await control.command('waitFor', `${members}[aria-current="page"]`, { visible: true, timeoutMs })
+}
+
+export async function projectAgentAction(
+  control,
+  content,
+  id,
+  action,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  await control.command(
+    'clickWhenEnabled',
+    content + ' [data-testid="project-agent-actions-' + id + '"]',
+    { timeoutMs }
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="project-agent-' + action + '-' + id + '"]',
+    { visible: true, timeoutMs }
+  )
+  if (action === 'archive' || action === 'reactivate') {
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="project-agent-change-status-confirm"]',
+      { timeoutMs }
+    )
+    await control.command('waitFor', '[data-testid="project-agent-change-status-dialog"]', {
+      visible: false,
+      timeoutMs,
+    })
+  }
 }
 
 export async function waitForProjectIdentity(

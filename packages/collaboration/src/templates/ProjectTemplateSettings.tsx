@@ -49,7 +49,10 @@ export function ProjectTemplateSettings({
             api.projects.get(projectId),
             api.automations?.list(projectId) ?? Promise.resolve([]),
           ])
-          return { groups, project: { ...latest, automatic_processing_rules: rules } }
+          return {
+            groups,
+            project: { ...latest, automatic_processing_rules: rules },
+          }
         },
         { refreshOnSubscribe: true }
       ),
@@ -97,14 +100,19 @@ export function ProjectTemplateSettings({
     )
   return (
     <ProjectSettingsPage
-      title={m.configuration}
+      title={m.projectTemplates}
       description={m.configurationHint}
       testId="project-template-settings"
     >
       {error && (
         <p role="alert">
           {error}{' '}
-          <ControlButton variant="unstyled" type="button" data-testid="project-template-retry" onClick={() => void reload()}>
+          <ControlButton
+            variant="unstyled"
+            type="button"
+            data-testid="project-template-retry"
+            onClick={() => void reload()}
+          >
             {m.retry}
           </ControlButton>
         </p>

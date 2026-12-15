@@ -191,7 +191,11 @@ export function ProjectAutomaticProcessing({
     setHandledHooksRead(hooksSnapshot.data.readId)
     const hook = hooks[0]
     if (hook && !draft.hookId)
-      setDraft({ ...draft, hookId: hook.id, eventType: eventTypesForHook(hook)[0] ?? '' })
+      setDraft({
+        ...draft,
+        hookId: hook.id,
+        eventType: eventTypesForHook(hook)[0] ?? '',
+      })
   }
   const error =
     actionError ||
@@ -508,7 +512,8 @@ export function ProjectAutomaticProcessing({
         '统一管理 Issue 自动处理和项目管理者的触发规则。'
       )}
       testId="collaboration-project-automatic-processing-page"
-      title={translate('todo.automatic_processing', '自动处理')}
+      title={translate('todo.project_rules', '处理规则')}
+      count={loading ? undefined : rules.length}
     >
       {pendingRemoval ? (
         <ConfirmationDialog
@@ -554,7 +559,7 @@ export function ProjectAutomaticProcessing({
             ) : null}
 
             {rules.length ? (
-              <div className="grid min-w-0 gap-2">
+              <div className="min-w-0 divide-y divide-border/70 border-y border-border/70">
                 {rules.map(rule => {
                   const ruleDraft = draftFromRule(rule)
                   const triggerLabel =
@@ -570,7 +575,7 @@ export function ProjectAutomaticProcessing({
                   const targetName = rule.targetName
                   return (
                     <article
-                      className="flex min-h-16 min-w-0 flex-wrap items-center gap-3 rounded-lg border border-border px-4 py-3"
+                      className="flex min-h-16 min-w-0 flex-wrap items-center gap-3 px-2 py-3"
                       data-testid={`automatic-processing-rule-${rule.id}`}
                       key={rule.id}
                     >

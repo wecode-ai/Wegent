@@ -3,7 +3,7 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
@@ -15,7 +15,6 @@ import { readTemplateAgents, templateRoutingResolver } from '../templates/agents
 import { applyProjectTemplate } from '../templates/projectConfiguration'
 import { templateMessages } from '../templates/messages'
 import { createCollaborationTranslator } from '../i18n'
-import { ProjectRosterContext } from './projectRunSettingsContext'
 import {
   useProjectSettingsRefresh,
   ProjectSettingsRefreshFeedback,
@@ -51,8 +50,6 @@ function ScopedProjectCollaborationGroups({
     namespace: string
   }
 }) {
-  const roster = useContext(ProjectRosterContext)
-  const selectedTeamId = roster?.teamId
   const collectionResource = useMemo(
     () =>
       createAsyncResource(
@@ -61,7 +58,7 @@ function ScopedProjectCollaborationGroups({
           if (!api.projects.listCollaborationGroups)
             throw new Error('Project collaboration group API is unavailable')
           const [workspaceGroups, groups, agents] = await Promise.all([
-            !selectedTeamId && workspaceId && api.workspaces?.listCollaborationGroups
+            workspaceId && api.workspaces?.listCollaborationGroups
               ? api.workspaces.listCollaborationGroups(workspaceId)
               : Promise.resolve([]),
             api.projects.listCollaborationGroups(projectId),
@@ -71,7 +68,7 @@ function ScopedProjectCollaborationGroups({
         },
         { refreshOnSubscribe: true }
       ),
-    [api, projectId, workspaceId, selectedTeamId]
+    [api, projectId, workspaceId]
   )
   const reloadRevision = useRef(0)
   const subscribeCollection = useCallback(
@@ -221,30 +218,6 @@ function ScopedProjectCollaborationGroups({
 
   return (
     <>
-      {selectedTeamId && (
-        <h1 className="heading-base mb-4 text-text-primary">
-          {translate('todo.project_team_setup', '项目协作设置')}
-        </h1>
-      )}
-      {selectedTeamId && collectionState === 'loading' && (
-        <p className="py-4 text-sm text-text-secondary" role="status">
-          {translate('common.loading', '加载中…')}
-        </p>
-      )}
-      {selectedTeamId && collectionState === 'ready' && !projectGroupIds.has(selectedTeamId) && (
-        <p role="status">
-          {translate('todo.project_team_unavailable', '项目分工已更新，请返回成员名单查看。')}
-          <ControlButton
-            variant="ghost"
-            type="button"
-            size="sm"
-            data-testid="project-agent-team-return"
-            onClick={roster.openRoster}
-          >
-            {roster.rosterTitle}
-          </ControlButton>
-        </p>
-      )}
       <ProjectSettingsRefreshFeedback
         {...projectRefresh}
         testId="project-groups-refresh"
@@ -278,7 +251,7 @@ function ScopedProjectCollaborationGroups({
           </ControlButton>
         </div>
       ) : null}
-      {!selectedTeamId && canManage && api.projects.adoptPersonalTeam &&
+      {canManage && api.projects.adoptPersonalTeam &&
         agentConfiguration?.renderPersonalTeamAdoption?.({
           projectId, location,
           agents: availableAgents,
@@ -289,10 +262,6 @@ function ScopedProjectCollaborationGroups({
           },
         })}
       <WorkspaceCollaborationGroupsConfiguration
-        key={selectedTeamId}
-        initialSelectedGroupId={selectedTeamId}
-        showGroupCollection={!selectedTeamId}
-        onDetailClose={selectedTeamId ? roster.openRoster : undefined}
         groups={groups}
         collectionState={collectionState}
         availableGroups={workspaceGroups.filter(group => !projectGroupIds.has(group.id))}

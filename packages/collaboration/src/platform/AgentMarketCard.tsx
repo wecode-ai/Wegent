@@ -3,7 +3,7 @@
 
 import { AgentAvatar } from '../agent-form/AgentAvatar'
 import { ChevronLeft, ChevronRight, FolderPlus, Layers, Monitor, Trash2 } from 'lucide-react'
-import { useRef } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
 import type { CollaborationOwnedAgent } from '../types'
@@ -198,19 +198,33 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
   )
 }
 
-export function AgentProfile(props: AgentProps & { onBack(): void }) {
-  const { item, copy, messages, onBack } = props
-  const { agent, name, workspaces, permissions } = item
+export function AgentProfileLayout({
+  agentKey,
+  name,
+  byline,
+  description,
+  avatar,
+  actions,
+  backLabel,
+  info,
+  children,
+  footer,
+  onBack,
+}: {
+  agentKey: string
+  name: string
+  byline: ReactNode
+  description?: string
+  avatar: ReactNode
+  actions: ReactNode
+  backLabel: string
+  info: string
+  children: ReactNode
+  footer?: ReactNode
+  onBack(): void
+}) {
   const back = useRef<HTMLButtonElement>(null)
-  useFocusRequest(back, agent.id, { restoreFocus: true, preventScroll: true })
-  const access =
-    permissions.delegate && props.actions.onDelegateAgent
-      ? permissions.manage
-        ? copy.canManage
-        : copy.canDelegate
-      : permissions.manage
-        ? ''
-        : copy.readOnly
+  useFocusRequest(back, agentKey, { restoreFocus: true, preventScroll: true })
   return (
     <div className={styles.profile} data-testid="collaboration-agent-profile">
       <header className={styles.backBar}>
@@ -223,63 +237,92 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
           onClick={onBack}
         >
           <ChevronLeft aria-hidden="true" />
-          {copy.backToAgents}
+          {backLabel}
         </Button>
       </header>
       <section className={styles.profileBody}>
         <div className={styles.identity}>
-          <MarketAvatar item={item} />
+          {avatar}
           <div className={styles.name}>
             <h1>{name}</h1>
-            <p>
-              {attribution(props)} ·{' '}
-              {agent.location === 'local' ? messages.localSource : messages.cloudSource}
-              {agent.version != null && ` · V${agent.version}`}
-            </p>
+            <p>{byline}</p>
           </div>
-          <ProfileActions {...props} />
+          {actions}
         </div>
-        {item.description && <p className={styles.about}>{item.description}</p>}
-        <h2>{copy.info}</h2>
-        <dl className={styles.details}>
-          <div>
-            <dt>{copy.category}</dt>
-            <dd>{item.categoryName}</dd>
-          </div>
-          <div>
-            <dt>{copy.status}</dt>
-            <dd>
-              <MarketStatus {...props} />
-            </dd>
-          </div>
-          {access && (
-            <div>
-              <dt>{copy.permissions}</dt>
-              <dd>{access}</dd>
-            </div>
-          )}
-          {(agent.hasFixedDevice || agent.hasFixedModel) && (
-            <div>
-              <dt>{copy.configuration}</dt>
-              <dd>
-                <ResourceFlags {...props} />
-                {agent.hasFixedDevice && !agent.hasFixedModel && <p>{copy.modelHint}</p>}
-              </dd>
-            </div>
-          )}
-          {workspaces.length > 0 && (
-            <div>
-              <dt>{messages.usedBySpaces}</dt>
-              <dd>
-                {workspaces.map((group, index) => (
-                  <div key={index}>{group}</div>
-                ))}
-              </dd>
-            </div>
-          )}
-        </dl>
-        <ManagementActions {...props} />
+        {description && <p className={styles.about}>{description}</p>}
+        <h2>{info}</h2>
+        <dl className={styles.details}>{children}</dl>
+        {footer}
       </section>
     </div>
+  )
+}
+
+export function AgentProfile(props: AgentProps & { onBack(): void }) {
+  const { item, copy, messages, onBack } = props
+  const { agent, name, workspaces, permissions } = item
+  const access =
+    permissions.delegate && props.actions.onDelegateAgent
+      ? permissions.manage
+        ? copy.canManage
+        : copy.canDelegate
+      : permissions.manage
+        ? ''
+        : copy.readOnly
+  return (
+    <AgentProfileLayout
+      agentKey={agent.id}
+      name={name}
+      avatar={<MarketAvatar item={item} />}
+      byline={
+        <>
+          {attribution(props)} ·{' '}
+          {agent.location === 'local' ? messages.localSource : messages.cloudSource}
+          {agent.version != null && ` · V${agent.version}`}
+        </>
+      }
+      description={item.description}
+      actions={<ProfileActions {...props} />}
+      info={copy.info}
+      backLabel={copy.backToAgents}
+      onBack={onBack}
+      footer={<ManagementActions {...props} />}
+    >
+      <div>
+        <dt>{copy.category}</dt>
+        <dd>{item.categoryName}</dd>
+      </div>
+      <div>
+        <dt>{copy.status}</dt>
+        <dd>
+          <MarketStatus {...props} />
+        </dd>
+      </div>
+      {access && (
+        <div>
+          <dt>{copy.permissions}</dt>
+          <dd>{access}</dd>
+        </div>
+      )}
+      {(agent.hasFixedDevice || agent.hasFixedModel) && (
+        <div>
+          <dt>{copy.configuration}</dt>
+          <dd>
+            <ResourceFlags {...props} />
+            {agent.hasFixedDevice && !agent.hasFixedModel && <p>{copy.modelHint}</p>}
+          </dd>
+        </div>
+      )}
+      {workspaces.length > 0 && (
+        <div>
+          <dt>{messages.usedBySpaces}</dt>
+          <dd>
+            {workspaces.map((group, index) => (
+              <div key={index}>{group}</div>
+            ))}
+          </dd>
+        </div>
+      )}
+    </AgentProfileLayout>
   )
 }

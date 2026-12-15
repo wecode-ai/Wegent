@@ -20,7 +20,10 @@ import {
   selectProjectRunnerModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const PROJECT = `本地协作取消-${process.pid}`
@@ -60,7 +63,7 @@ async function addAgent(control, name, prompt, timeoutMs) {
 }
 
 async function createGroup(control, timeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
     timeoutMs,

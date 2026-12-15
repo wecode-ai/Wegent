@@ -13,6 +13,8 @@ import type {
   SharedWorkspaceApi,
 } from '@wegent/collaboration'
 
+import { AgentProjectTeams } from '../../../../../packages/collaboration/src/platform/AgentProjectTeams'
+import type { CollaborationPlatformHostAdapter } from '@wegent/collaboration'
 import { CollaborationApp } from '@wegent/collaboration'
 jest.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
@@ -169,12 +171,20 @@ describe('CollaborationApp project collaboration groups', () => {
     })
   }
 
-  async function openTeamRoles() {
+  async function openTeamRoles(api: SharedWorkspaceApi) {
     await act(async () => {
-      fireEvent.click(await screen.findByTestId('collaboration-project-settings-members'))
-    })
-    await act(async () => {
-      fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
+      render(
+        <AgentProjectTeams
+          api={api}
+          locale="zh-CN"
+          host={{ currentUser: { id: 1, name: 'Owner' } } as CollaborationPlatformHostAdapter}
+          projects={[project]}
+          workspaces={[]}
+          projectId={project.id}
+          onSelect={jest.fn()}
+          onBack={jest.fn()}
+        />
+      )
     })
   }
 
@@ -182,9 +192,7 @@ describe('CollaborationApp project collaboration groups', () => {
     const addCollaborationGroup = jest.fn().mockResolvedValue(workspaceGroup)
     const api = projectApi({ addCollaborationGroup })
 
-    await renderProject(api)
-
-    await openTeamRoles()
+    await openTeamRoles(api)
     await act(async () => {
       fireEvent.click(await screen.findByTestId('collaboration-group-add-group-1'))
     })
@@ -208,9 +216,7 @@ describe('CollaborationApp project collaboration groups', () => {
       createCollaborationGroup,
     })
 
-    await renderProject(api)
-
-    await openTeamRoles()
+    await openTeamRoles(api)
     fireEvent.click(await screen.findByTestId('collaboration-group-open-create'))
     fireEvent.change(await screen.findByTestId('collaboration-group-name'), {
       target: { value: '项目交付组' },
@@ -247,9 +253,7 @@ describe('CollaborationApp project collaboration groups', () => {
       .mockResolvedValue([
         { id: 7, user_id: 7, user_name: '新项目成员', email: '', role: 'Developer' },
       ])
-    const host = automationHost()
-    host.location.projectSettingsSection = 'groups'
-    render(<CollaborationApp api={api} host={host} locale="zh-CN" pollIntervalMs={0} />)
+    await openTeamRoles(api)
     fireEvent.click(await screen.findByTestId('collaboration-group-open-create'))
     fireEvent.click(screen.getByTestId('collaboration-group-create-add-members'))
     expect(
@@ -281,24 +285,14 @@ describe('CollaborationApp project collaboration groups', () => {
     expect(navigation).toHaveTextContent('运行安排')
     expect(navigation).toHaveTextContent('自动处理')
 
-    await openTeamRoles()
-    expect(screen.getByTestId('collaboration-project-groups-page')).toBeInTheDocument()
-    expect(screen.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
-      'aria-current',
-      'page'
-    )
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('collaboration-project-settings-agents'))
-    })
     expect(await screen.findByTestId('collaboration-project-agents-page')).toBeInTheDocument()
-    expect(screen.getByTestId('collaboration-project-settings-groups')).toHaveTextContent(
-      '团队分工'
-    )
+    expect(screen.queryByTestId('collaboration-project-settings-groups')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('collaboration-project-groups-page')).not.toBeInTheDocument()
+    expect(api.projects.listCollaborationGroups).not.toHaveBeenCalled()
     expect(screen.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
       'aria-current',
       'page'
     )
-
     await act(async () => {
       fireEvent.click(screen.getByTestId('collaboration-project-settings-automatic-processing'))
     })

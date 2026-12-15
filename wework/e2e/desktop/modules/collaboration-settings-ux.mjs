@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
-import {
-  openProjectTeamRoles,
-  selectCollaborationProjectView,
-} from './collaboration-project-navigation.mjs'
+import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import { waitForBoardValue } from './collaboration-board-flows.mjs'
@@ -33,10 +30,10 @@ export async function verifyProjectSettingsNavigation(control, scoped, timeoutMs
 }
 
 export async function returnToProjectMembers(control, scoped, timeoutMs) {
-  const roles = scoped('[data-testid="collaboration-project-groups-page"]')
+  await selectCollaborationProjectView(control, scoped('').trim(), 'manage', timeoutMs)
   await control.command(
     'clickWhenEnabled',
-    `${roles} [data-testid="collaboration-project-settings-agents"]`,
+    scoped('[data-testid="collaboration-project-settings-members"]'),
     { timeoutMs }
   )
   await control.command(
@@ -277,7 +274,7 @@ async function createDisabledSchedule(control, scoped) {
 
 async function verifyGroupInlineMaintenance(control, scoped) {
   const find = id => scoped('[data-testid="' + id + '"]')
-  await openProjectTeamRoles(control, scoped('').trim())
+  await control.command('waitFor', find('agent-project-teams'), { visible: true })
   const rules = find('collaboration-group-detail-tab-rules')
   // Returning from Members can leave Rules below the expanded roster.
   await control.command('scrollIntoView', rules, { visible: true })
@@ -296,9 +293,11 @@ async function verifyGroupInlineMaintenance(control, scoped) {
   await control.command('waitFor', find('collaboration-group-save-status'), {
     text: '有未保存的更改',
   })
-  await control.command('click', find('collaboration-project-settings-members'))
-  await control.command('waitFor', find('cloud-project-members-panel'), { visible: true })
-  await control.command('click', find('collaboration-project-settings-groups'))
+  // Drafts belong to the team editor, including while the rules section is collapsed.
+  await control.command('click', rules)
+  await control.command('waitFor', rules + '[aria-expanded="false"]')
+  await control.command('click', rules)
+  await control.command('waitFor', instructions, { visible: true })
   assert.equal(await control.command('getValue', instructions), draft)
   await control.command('click', find('collaboration-group-detail-tab-sharing'))
   await control.command('waitFor', find('group-template-saved-version-hint'), {
@@ -387,8 +386,8 @@ export async function verifyLocalSettingsProjectVersion(control, { scoped, proje
     return records.find(candidate => candidate.id === project.id).version
   }
   const find = id => scoped(`[data-testid="${id}"]`)
-  await selectCollaborationProjectView(control, scoped('').trim(), 'manage')
   await verifyGroupInlineMaintenance(control, scoped)
+  await returnToProjectMembers(control, scoped, DEFAULT_STEP_TIMEOUT_MS)
   // The owning scenario just created a group. The first tag save must use that new Project version.
   await addProjectTag(control, scoped, 'settings-group-version')
   const before = await readVersion()

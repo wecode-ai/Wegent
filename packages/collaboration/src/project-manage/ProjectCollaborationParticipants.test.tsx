@@ -13,7 +13,6 @@ import { createProjectParticipantSections, projectAiSettingsGroup } from './proj
 import { ProjectSettingsShell } from './ProjectSettingsShell'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
-import { ProjectCollaborationGroups } from './ProjectCollaborationGroups'
 
 describe('CollaborationParticipantsTabs', () => {
   let container: HTMLDivElement
@@ -94,8 +93,13 @@ describe('CollaborationParticipantsTabs', () => {
     expect(tab('agents').getAttribute('aria-selected')).toBe('true')
   })
 
-  it('keeps the roster and team editor under members and resolves existing project links', async () => {
-    const lead = { kind: 'agent', id: 'a', name: 'Agents content', responsibility: '开发' }
+  it('resolves project links to one roster without loading team management', async () => {
+    const lead = {
+      kind: 'agent',
+      id: 'a',
+      name: 'Agents content',
+      responsibility: '开发',
+    }
     const api = {
       agents: { list: async () => [lead] },
       members: { list: async () => [] },
@@ -105,8 +109,23 @@ describe('CollaborationParticipantsTabs', () => {
             id: 'project-team',
             name: 'Groups content',
             leader: lead,
-            stages: [{ id: 'agent-role-1', name: '校对', description: '检查引用', assignee: null }],
-            members: [lead, { kind: 'human', id: '4', name: 'Lin', responsibility: '交付前确认' }],
+            stages: [
+              {
+                id: 'agent-role-1',
+                name: '校对',
+                description: '检查引用',
+                assignee: null,
+              },
+            ],
+            members: [
+              lead,
+              {
+                kind: 'human',
+                id: '4',
+                name: 'Lin',
+                responsibility: '交付前确认',
+              },
+            ],
           },
         ],
       },
@@ -122,19 +141,13 @@ describe('CollaborationParticipantsTabs', () => {
         agentsContent: (
           <ProjectAgentConfiguration
             api={api}
-            project={{ id: 'project', project_store: 'local', access_role: 'Owner' }}
+            project={{
+              id: 'project',
+              project_store: 'local',
+              access_role: 'Owner',
+            }}
             translate={(_key, fallback) => fallback}
             onError={() => {}}
-          />
-        ),
-        groupsContent: (
-          <ProjectCollaborationGroups
-            projectId="project"
-            canManage
-            api={api}
-            members={[]}
-            agents={[]}
-            locale="zh-CN"
           />
         ),
         membersContent: <div>Members content</div>,
@@ -167,7 +180,7 @@ describe('CollaborationParticipantsTabs', () => {
     await act(async () => button('members').click())
     expect(button('members').getAttribute('aria-current')).toBe('page')
     const main = container.querySelector('main')!
-    expect(main.querySelector('h1')?.textContent).toBe('项目成员')
+    expect(main.querySelector('h1')).toBeNull()
     expect(main.querySelector('header [data-testid="project-agent-add"]')?.textContent).toBe(
       '邀请智能体'
     )
@@ -176,32 +189,8 @@ describe('CollaborationParticipantsTabs', () => {
     const roster = main.querySelector('[data-testid="collaboration-project-members-page"]')!
     expect(roster.firstElementChild?.classList.contains('max-w-4xl')).toBe(true)
     expect(main.querySelector('nav')).toBeNull()
-    const role = main.querySelector('[data-testid="project-agent-team-project-team"]')!
-    expect(role.textContent).toContain('Lin')
-    expect(role.textContent).toContain('交付前确认')
-    expect(role.textContent).toContain('校对 · 待指定')
-    expect(role.textContent).not.toContain('Agents content')
-    expect(button('groups').textContent).toBe('团队分工')
-    await act(async () => button('groups').click())
-    expect(button('members').getAttribute('aria-current')).toBe('page')
-    expect(main.textContent).toContain('Groups content')
-    expect(main.querySelector('[data-testid="project-agent-list"]')).toBeNull()
-    await act(async () => button('agents').click())
-    await act(async () =>
-      main
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="project-agent-team-settings-project-team"]'
-        )!
-        .click()
-    )
-    expect(
-      main.querySelector('[data-testid="collaboration-group-detail-project-team"]')
-    ).not.toBeNull()
-    await act(async () =>
-      main
-        .querySelector<HTMLButtonElement>('[data-testid="collaboration-group-detail-back"]')!
-        .click()
-    )
+    expect(button('groups')).toBeNull()
+    expect(main.textContent).not.toContain('Groups content')
     expect(main.querySelector('[data-testid="project-agent-list"]')).not.toBeNull()
     await render('environments')
     expect(main.textContent).toContain('Environment content')

@@ -1,3 +1,4 @@
+import type { InitialIssueAssignee } from './types'
 import { Button as ControlButton } from '../markdown/Button'
 import type { SharedWorkspaceApi, SharedWorkspaceAttachmentsApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationProject } from '../types'
@@ -11,7 +12,6 @@ import { DialogSurface } from '../controls/DialogSurface'
 import { ConfirmDialog } from './ConfirmDialog'
 import type {
   IndependentIssue,
-  IssueResourceInvitation,
   IssueResourceParticipant,
   PersonalIssuesApi,
   TaskIssueShareDraft,
@@ -58,7 +58,7 @@ export type IndependentIssueDialogProps = {
   userId: number
   issueId: string | null
   shareDraft?: TaskIssueShareDraft
-  initialAssignee?: IssueResourceInvitation
+  initialAssignee?: InitialIssueAssignee
   initialProjectId?: string
   locale?: CollaborationLocale
   delegation?: boolean

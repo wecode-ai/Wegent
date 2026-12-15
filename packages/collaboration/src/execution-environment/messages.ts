@@ -63,7 +63,7 @@ export const executionEnvironmentMessages: Record<
     'todo.execution_environment_preparation_summary':
       '{{repositories}} 个仓库 · {{steps}} 个初始化步骤',
     'todo.execution_environment_preparation_default':
-      '默认使用空白工作目录，可按需添加仓库和初始化命令。',
+      '项目目录会在首次运行时自动准备，可按需添加仓库和初始化命令。',
     'todo.execution_environment_setup_directory': '工作目录（留空使用默认目录）',
     'todo.workspace_policy': '任务工作区',
     'todo.workspace_policy_isolated': '独立工作树（推荐）',
@@ -215,7 +215,7 @@ export const executionEnvironmentMessages: Record<
     'todo.execution_environment_preparation_summary':
       'Repositories: {{repositories}} · Initialization steps: {{steps}}',
     'todo.execution_environment_preparation_default':
-      'Uses a blank working directory. Add repositories and initialization commands as needed.',
+      'Uses a blank working directory prepared automatically on first use. Add repositories and setup commands as needed.',
     'todo.execution_environment_setup_directory': 'Working directory (blank uses the default)',
     'todo.workspace_policy': 'Task workspace',
     'todo.workspace_policy_isolated': 'Isolated worktree (recommended)',

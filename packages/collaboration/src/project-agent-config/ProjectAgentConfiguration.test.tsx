@@ -270,7 +270,7 @@ describe("ProjectAgentConfiguration", () => {
     await render(api);
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
-    expect(container.textContent).toContain("仍有团队分工，请先替换或移除成员");
+    expect(container.textContent).toContain("请先到「智能体 → 团队」替换或移除该智能体");
     expect(
       container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',

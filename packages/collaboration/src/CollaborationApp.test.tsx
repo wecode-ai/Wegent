@@ -1,3 +1,4 @@
+import { ProjectSettingsNavigation } from './project-manage/ProjectSettingsShell'
 import { renderToStaticMarkup } from 'react-dom/server'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -25,6 +26,7 @@ vi.mock('react', async importOriginal => {
     ...actual,
     useCallback: <T extends (...args: never[]) => unknown>(callback: T) => callback,
     useEffect: vi.fn(),
+    useContext: <T,>(context: React.Context<T>)=> context === ProjectSettingsNavigation ? null : actual.useContext(context),
     useSyncExternalStore: <T,>(
       subscribe: (listener: () => void) => () => void,
       getSnapshot: () => T
@@ -87,7 +89,6 @@ import { CollaborationSettings } from './CollaborationSettings'
 import { collaborationTestIds } from './testIds'
 import {
   CollaborationParticipantsTabs,
-  ProjectCollaborationGroups,
   ProjectAutomaticProcessing,
   ProjectSettingsShell,
 } from './project-manage'
@@ -600,16 +601,9 @@ describe('CollaborationApp API boundary', () => {
       const settingsShell = findByType(shell?.props.slots.manage, ProjectSettingsShell)
       const sectionIds = settingsShell?.props.sections.map((section: { id: string }) => section.id)
 
-      expect(sectionIds).toEqual([
-        'project',
-        'agents',
-        'groups',
-        'environments',
-        'automatic-processing',
-      ])
-      const [, rosterSection, groupsSection, runSection, automaticProcessingSection] =
-        settingsShell?.props.sections
-      expect(groupsSection?.group).toEqual({
+      expect(sectionIds).toEqual(['project','agents','environments','automatic-processing'])
+      const [,rosterSection,runSection,automaticProcessingSection]=settingsShell?.props.sections
+      expect(rosterSection?.group).toEqual({
         id: 'members',
         label: '项目成员',
         testId: 'collaboration-project-settings-members',
@@ -618,20 +612,20 @@ describe('CollaborationApp API boundary', () => {
         settingsShell?.props.sections
           .filter((section: { group?: { id: string } }) => section.group?.id === 'members')
           .map((section: { id: string }) => section.id)
-      ).toEqual(['agents', 'groups'])
+      ).toEqual(['agents'])
       expect(
         descendants(rosterSection?.content)
           .filter(element => element.type === CollaborationSettings)
           .map(element => element.props.section)
       ).toEqual(['agents', 'members'])
       expect(runSection?.group).toEqual({ id: 'environments', label: '运行安排' })
-      const groups = findByType(groupsSection?.content.props.children, ProjectCollaborationGroups)
-      expect(groups?.props.location).toBe(store === 'local' ? 'local' : 'cloud')
-      expect(groups?.props.agentConfiguration).toBe(host.projectAgentConfiguration)
-      expect(groups?.props.agentResourceContext).toBe(host.projectAgentResourceContext)
+      const agents=descendants(rosterSection.content).find(element=>element.props.section==='agents')
+      expect(agents?.props.agentConfigurationHost).toBe(host.projectAgentConfiguration)
+      expect(agents?.props.agentResourceContext).toBe(host.projectAgentResourceContext)
+      expect(agents?.props.project.project_store).toBe(store)
       expect(automaticProcessingSection).toBeDefined()
       expect(automaticProcessingSection?.content.type).toBe(ProjectAutomaticProcessing)
-      expect(groupsSection?.content).not.toBe(automaticProcessingSection?.content)
+      expect(rosterSection?.content).not.toBe(automaticProcessingSection?.content)
     }
   )
 

@@ -131,12 +131,13 @@ export function createCollaborationPlatformSource(
     }
     const rootView = location.rootView ?? 'home'
     const atRoot = !location.workspaceId && !location.projectId
-    const market = rootView === 'agents' && atRoot ? api.resources : undefined
+    const teams = rootView === 'agents' && location.agentTeamProjectId !== undefined && !!api.projects.listCollaborationGroups
+    const market = rootView === 'agents' && atRoot && !teams ? api.resources : undefined
     const cachedRoot =
       atRoot &&
       !force &&
       navigation.status === 'complete' &&
-      (market ||
+      (market || teams ||
         rootView === 'home' ||
         rootView === 'projects' ||
         rootView === 'devices' ||
@@ -783,6 +784,7 @@ export function createCollaborationPlatformSource(
       const keys = [
         route.projectId,
         route.rootView,
+        route.agentTeamProjectId !== undefined,
         route.projectId ? null : route.workspaceId,
         route.workspaceView,
         observation.loadFailedMessage,

@@ -71,105 +71,135 @@
 }
 
 .list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
-  margin-top: 12px;
+  container: roster / inline-size;
+  margin-top: 16px;
 }
-
-.agentEntry {
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 10px;
-  background: rgb(var(--color-bg-base));
-  container: roster-row / inline-size;
-}
-
+.columns,
 .agent {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.9fr) minmax(0, 1fr) minmax(0, 1fr) minmax(6rem, 0.7fr)
+    2.5rem;
   align-items: center;
-  gap: 10px 12px;
-  min-height: 72px;
-  padding: 12px 14px;
-}
-
-.agentIdentity {
-  min-width: 0;
-  flex: 1 1 180px;
-}
-
-.agentName {
-  display: block;
-  overflow: hidden;
-  color: rgb(var(--color-text-primary));
-  font-size: var(--text-base);
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.agentDetails {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  margin-top: 3px;
+  column-gap: 16px;
+  padding-inline: 8px;
   color: rgb(var(--color-text-secondary));
+  font-size: var(--text-sm);
+}
+.columns {
+  min-height: 36px;
   font-size: var(--text-xs);
 }
-
-.runtimeBadge,
-.capabilitySummary {
-  flex: none;
+.agent,
+.simpleRow {
+  min-height: 68px;
+  border-top: 1px solid rgb(var(--color-border) / 60%);
+  padding-block: 10px;
 }
-
-.agentDetails .metadata {
-  padding-inline-start: 8px;
-  border-inline-start: 1px solid rgb(var(--color-border));
-  font-size: inherit;
-  line-height: 1.2;
+.agent:hover,
+.agent:focus-within {
+  background: rgb(var(--color-bg-subtle));
 }
-
-.metadata {
+.simpleRow,
+.agentActions,
+.identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.simpleRow,
+.agentActions {
+  flex-wrap: wrap;
+}
+.simpleRow .identity {
+  flex: 1 1 14rem;
+}
+.identity {
+  justify-content: flex-start;
+  border-radius: 6px;
+}
+.agentActions {
+  margin-inline-start: auto;
+  gap: 4px;
+}
+.agentName,
+.metadata,
+.device,
+.model {
+  display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
-.unavailable {
-  padding: 3px 8px;
-  border-radius: 6px;
-  color: rgb(var(--color-text-secondary));
-  background: rgb(var(--color-bg-subtle));
+.agentName {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: rgb(var(--color-text-primary));
+}
+.metadata {
+  margin-top: 3px;
+  font-size: var(--text-xs);
+}
+.status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: var(--text-xs);
   overflow-wrap: anywhere;
 }
-
-.agentActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  margin-inline-start: auto;
-  gap: 2px;
+.status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: rgb(var(--color-text-muted));
 }
-
-@container roster-row (max-width: 36rem) {
-  .agentActions {
-    width: 100%;
+.status[data-state='ready']::before {
+  background: rgb(var(--color-success));
+}
+@container roster (max-width: 43rem) {
+  .columns {
+    display: none;
   }
-  .agentDetails {
-    flex-wrap: wrap;
-    row-gap: 3px;
+  .agent {
+    grid-template-columns:
+      minmax(0, 1fr) minmax(0, 1fr) minmax(4rem, 0.6fr)
+      2.75rem;
+    gap: 3px 8px;
   }
-  .capabilitySummary,
-  .runtimeBadge {
-    max-width: 100%;
-    overflow-wrap: anywhere;
+  .identity {
+    grid-column: 1/3;
+  }
+  .device,
+  .model {
+    grid-row: 2;
+    font-size: var(--text-xs);
+  }
+  .status {
+    grid-column: 3;
+    grid-row: 1/3;
+  }
+  .agent > :last-child {
+    grid-column: 4;
+    grid-row: 1/3;
   }
 }
-
+@container roster (max-width: 28rem) {
+  .agent {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 2.75rem;
+  }
+  .status {
+    grid-row: 3;
+    grid-column: 1/3;
+  }
+  .agent > :last-child {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
 .composerHeader p {
   margin: 4px 0 0;
   color: rgb(var(--color-text-muted));

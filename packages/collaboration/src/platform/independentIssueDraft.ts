@@ -1,8 +1,8 @@
+import type { InitialIssueAssignee } from './types'
 import {
   independentIssueInput,
   type IndependentIssue,
   type IndependentIssueInput,
-  type IssueResourceInvitation,
   type TaskIssueShareDraft,
 } from './personalIssuesApi'
 import { participantKey, resourceInvitations, type IssueParticipant } from './issueParticipants'
@@ -41,13 +41,14 @@ export function createIndependentIssueDraft(
   userId: number,
   share?: Pick<TaskIssueShareDraft, 'title' | 'projectPreference'>,
   delegation?: {
-    initialAssignee?: IssueResourceInvitation
+    initialAssignee?: InitialIssueAssignee
     initialProjectId?: string
   }
 ) {
   const initialProjectId = share?.projectPreference?.read() ?? delegation?.initialProjectId ?? ''
-  const initial = delegation?.initialAssignee
-  const target = initial ? { kind: initial.kind, id: initial.id } : undefined
+  const initial = issue ? undefined : delegation?.initialAssignee
+  const human = initial?.kind === 'human' && initial.id !== userId ? initial : undefined
+  const target = initial && initial.kind !== 'human' ? initial : undefined
   let autoAssign = Boolean(share && !issue)
   const owner = issue?.creator_id ?? userId
   const draft: IndependentIssueInput = issue
@@ -57,9 +58,9 @@ export function createIndependentIssueDraft(
         description: '',
         status: 'pending',
         priority: 'medium',
-        assignee_id: target ? null : userId,
+        assignee_id: target ? null : (human?.id ?? userId),
         assignee_resource: target ?? null,
-        participants: [],
+        participants: human ? [human.id] : [],
         resource_participants: target ? [target] : [],
         archived: false,
         due_at: null,
@@ -68,7 +69,7 @@ export function createIndependentIssueDraft(
     draft,
     projectId: initialProjectId,
     projectStatus: '',
-    implicitAssignee: target && participantKey(target),
+    implicitAssignee: human ? participantKey(human) : target && participantKey(target),
     people: [
       {
         key: `human:${owner}`,
@@ -90,6 +91,7 @@ export function createIndependentIssueDraft(
         id: resource.id,
         name: resource.name,
       })),
+      ...(human ? [{ ...human, key: participantKey(human) }] : []),
       ...(target ? [{ ...target, key: participantKey(target), name: '' }] : []),
     ],
   }

@@ -1,5 +1,8 @@
 {
-  "unavailable": { "local": "本地智能体加载失败", "cloud": "云端智能体加载失败" },
+  "unavailable": {
+    "local": "本地智能体加载失败",
+    "cloud": "云端智能体加载失败"
+  },
   "retry": "重试",
   "resources": "智能体资源",
   "backToAgents": "返回智能体",
@@ -9,6 +12,7 @@
     "mine": "我维护的"
   },
   "subtitle": "选择智能体委托事项，或邀请它加入项目。",
+  "teams": "团队",
   "info": "智能体信息",
   "status": "可用状态",
   "permissions": "我的权限",

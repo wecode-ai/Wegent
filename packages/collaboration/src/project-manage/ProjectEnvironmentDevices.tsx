@@ -1,3 +1,4 @@
+import { ArrowRight } from 'lucide-react'
 import { ActionMenu } from '../controls/ActionMenu'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
@@ -17,6 +18,7 @@ import type {
 } from '../types'
 
 interface Props {
+  onOpenMembers?(): void
   testIdPrefix: string
   translate: CollaborationTranslate
   isWorkspaceScope: boolean
@@ -48,6 +50,7 @@ interface Props {
 }
 
 export function ProjectEnvironmentDevices({
+  onOpenMembers,
   testIdPrefix,
   translate,
   isWorkspaceScope,
@@ -90,9 +93,14 @@ export function ProjectEnvironmentDevices({
                 isWorkspaceScope
                   ? 'todo.configured_workspace_execution_environments'
                   : 'todo.project_run_devices',
-                isWorkspaceScope ? '共享环境' : '运行设备'
+                isWorkspaceScope ? '共享环境' : '项目设备'
               )}
             </h2>
+            {!isWorkspaceScope && !loading && !error && (
+              <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-text-secondary">
+                {assignedItems.length}
+              </span>
+            )}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -430,6 +438,26 @@ export function ProjectEnvironmentDevices({
           ) : null}
         </div>
       ) : null}
+      {onOpenMembers && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm text-text-secondary">
+          <p>
+            {translate(
+              'todo.project_devices_hint',
+              '智能体可使用项目已授权的设备。指派给人员的事项无需选择设备。'
+            )}
+          </p>
+          <ControlButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="project-run-view-agents"
+            onClick={onOpenMembers}
+          >
+            {translate('todo.project_view_routing', '查看智能体的设备和模型')}
+            <ArrowRight aria-hidden="true" />
+          </ControlButton>
+        </div>
+      )}
     </div>
   )
 }

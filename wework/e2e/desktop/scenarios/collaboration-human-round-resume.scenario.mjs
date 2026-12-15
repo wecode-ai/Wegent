@@ -29,6 +29,7 @@ import {
 } from '../modules/workspace-flows.mjs'
 import {
   collaborationProjectViewSelector,
+  openProjectTeamRoles,
   selectCollaborationProjectView,
 } from '../modules/collaboration-project-navigation.mjs'
 
@@ -269,7 +270,7 @@ async function createAgent(
 }
 
 async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('fill', scoped('[data-testid="collaboration-group-name"]'), {
     value: GROUP,

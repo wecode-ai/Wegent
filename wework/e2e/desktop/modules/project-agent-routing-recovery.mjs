@@ -1,3 +1,4 @@
+import { projectAgentAction } from './collaboration-project-navigation.mjs'
 import assert from 'node:assert/strict'
 import { waitForBoardValue } from './collaboration-board-flows.mjs'
 import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
@@ -232,7 +233,7 @@ export async function verifyProjectAgentRoutingRecovery(
   await control.command('click', selector('cloud-todo-detail-close'))
   await selectCollaborationProjectView(control, CONTENT, 'manage')
   await control.command('click', selector('collaboration-project-settings-members'))
-  await control.command('clickWhenEnabled', selector(`project-agent-edit-${conflict.id}`))
+  await projectAgentAction(control, CONTENT, conflict.id, 'edit')
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]')
   await waitForBoardValue(
     () => control.command('getValue', '[data-testid="cloud-project-chat-agent-display-name"]'),

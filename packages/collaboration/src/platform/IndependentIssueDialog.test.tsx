@@ -685,6 +685,13 @@ it('does not grant an old delegate access when switching assignees, retaining ex
     id: 41,
     name: 'Editors',
   }
+  const fromProject = createIndependentIssueDraft(null, 7, undefined, {
+    initialAssignee: { kind: 'human', id: 9, name: 'Li' }, initialProjectId: 'project-1',
+  })
+  expect(fromProject.getSnapshot().draft.participants).toEqual([9])
+  fromProject.delegateTo(group)
+  expect(fromProject.getSnapshot().draft.participants).toEqual([])
+  expect(fromProject.getSnapshot().people.map(person => person.key)).toEqual(['human:7', 'group:41'])
   model.setPeople([...model.getSnapshot().people, human])
   model.delegateTo(human)
   expect(model.getSnapshot().draft).toMatchObject({

@@ -325,6 +325,38 @@ test('late initial snapshot cannot undo an Issue assignment and refreshed board'
   }
 })
 
+test('project settings keep one navigation row and open the shared agent studio', async ({
+  page,
+  projectFixture: { path },
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`${path}?view=manage`)
+  const settings = page.getByTestId('project-settings-shell')
+  const members = settings.getByTestId('collaboration-project-settings-members')
+  const back = settings.getByTestId('collaboration-tab-board')
+  await expect(members).toHaveAttribute('aria-current', 'page')
+  await expect(back).toBeVisible()
+  const [button, tab] = await Promise.all([back.boundingBox(), members.boundingBox()])
+  if (!button || !tab) throw new Error('Missing project settings navigation')
+  expect(Math.abs(button.y + button.height / 2 - tab.y - tab.height / 2)).toBeLessThan(3)
+  await expect(settings.getByTestId('collaboration-project-settings-groups')).toHaveCount(0)
+  await expect(settings.getByTestId('project-agent-add')).toBeEnabled()
+
+  await settings.getByTestId('collaboration-project-settings-environments').click()
+  await expect(settings.getByTestId('project-run-view-agents')).toBeVisible()
+  await expect(settings.getByTestId('project-run-settings-default')).toHaveCount(0)
+  await expect(settings.getByTestId('project-agent-add')).toHaveCount(0)
+  await settings.getByTestId('project-run-view-agents').click()
+  await expect(members).toHaveAttribute('aria-current', 'page')
+
+  const projectName = await settings.getByTestId('cloud-project-header-title').innerText()
+  await settings.getByTestId('project-agent-create').click()
+  const studio = page.locator('[data-agent-form="shared"]')
+  await expect(studio.getByTestId('agent-studio-tab-basics')).toBeVisible()
+  await expect(studio).toContainText(projectName)
+  await expect(page.getByTestId('project-agent-dialog')).toHaveCount(0)
+})
+
 test('settings skip the board snapshot, retry the real candidate catalog, and restore the board', async ({
   page,
   projectFixture: { project, path },
@@ -406,7 +438,7 @@ test('settings skip the board snapshot, retry the real candidate catalog, and re
 
 test('member transport failure preserves groups, allows persisted edits, and recovers on retry', async ({
   page,
-  projectFixture: { project, path },
+  projectFixture: { project },
 }) => {
   const groupsPath = `/api/v1/cloud-projects/${project.id}/collaboration-groups`
   const members = await webApi<Array<{ user_id: number; user_name: string }>>(
@@ -429,9 +461,7 @@ test('member transport failure preserves groups, allows persisted edits, and rec
   page.on('pageerror', error => pageErrors.push(error.message))
   await page.route(memberUrl, loseRealResponse)
   try {
-    await page.goto(`${path}?view=manage`)
-    await page.getByTestId('collaboration-project-settings-members').click()
-    await page.getByTestId('collaboration-project-settings-groups').click()
+    await page.goto('/collaboration/agents?teamProject=' + encodeURIComponent(project.id))
     await expect(page.getByTestId('project-group-members-error')).toBeVisible()
     await expect(page.getByTestId(`collaboration-group-${group.id}`)).toContainText(
       'Group before failure'
@@ -483,12 +513,14 @@ for (const outcome of ['success', 'failure'] as const) {
     expect(candidate.id).not.toBe(secondCandidate.id)
     const groupPath = (id: string) => `/api/v1/cloud-projects/${id}/collaboration-groups`
     const agentPath = (id: string) => `/api/v1/cloud-projects/${id}/chat-agents`
-    const expectTeamRolesSelected = async () => {
-      await expect(page.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
-        'aria-current',
-        'page'
-      )
-      await expect(page.getByTestId('collaboration-project-groups-page')).toBeVisible()
+    const expectTeamRolesSelected = async (id: string) => {
+      await expect(page.getByTestId('agent-project-teams')).toBeVisible()
+      await expect(page.getByTestId('agent-team-project')).toHaveAttribute('data-value', id)
+    }
+    const selectProject = async (id: string) => {
+      await page.getByTestId('agent-team-project').click()
+      await page.getByTestId('agent-team-project-' + id).click()
+      await expectTeamRolesSelected(id)
     }
     for (const team of [candidate, secondCandidate]) {
       await webApi(page, `/api/v1/workspaces/${a.workspaceId}/agents`, {
@@ -559,15 +591,10 @@ for (const outcome of ['success', 'failure'] as const) {
       )
         mutations.push(new URL(request.url()).pathname)
     })
-    // Warm B in the real project controller, not just the workspace sidebar.
-    // Next's production History API navigation retains this document and groups section.
-    await page.goto(`/collaboration/workspaces/${a.workspaceId}/projects`)
-    await expect(page.getByTestId(`collaboration-workspace-project-${b.project.id}`)).toBeVisible()
+    // Keep the same team editor mounted across project changes.
+    await page.goto('/collaboration/agents?teamProject=' + encodeURIComponent(b.project.id))
+    await expectTeamRolesSelected(b.project.id)
     const timeOrigin = await page.evaluate(() => performance.timeOrigin)
-    await page.evaluate(
-      path => window.history.pushState(null, '', `${path}?view=manage&section=groups`),
-      b.path
-    )
     await expect(
       page.getByTestId(`collaboration-group-${createdGroups[b.project.id].id}`)
     ).toContainText('Group B')
@@ -582,27 +609,21 @@ for (const outcome of ['success', 'failure'] as const) {
     await page.route(aUrl, holdA)
     if (outcome === 'failure') await page.route(bUrl, loseRealResponse)
     try {
-      await page.evaluate(
-        path => window.history.pushState(null, '', `${path}?view=manage&section=groups`),
-        a.path
-      )
+      await selectProject(a.project.id)
       await expect
         .poll(() => aFetched, {
           timeout: 10_000,
           message: 'A groups must reach the real API before switching',
         })
         .toBe(true)
-      await expectTeamRolesSelected()
-      const settingsPanel = await page.getByTestId('project-settings-shell-content').elementHandle()
+      await expectTeamRolesSelected(a.project.id)
+      const settingsPanel = await page.getByTestId('agent-project-teams').elementHandle()
       expect(settingsPanel).not.toBeNull()
       const bLoaded =
         outcome === 'success'
           ? page.waitForResponse(response => bUrl(new URL(response.url())) && response.ok())
           : null
-      await page.evaluate(
-        path => window.history.pushState(null, '', `${path}?view=manage&section=groups`),
-        b.path
-      )
+      await selectProject(b.project.id)
       if (outcome === 'success') await bLoaded
       else {
         // The lost response generates a failed request rather than a browser response.
@@ -612,7 +633,7 @@ for (const outcome of ['success', 'failure'] as const) {
         await expect(
           page.getByTestId(`collaboration-group-${createdGroups[b.project.id].id}`)
         ).toContainText('Group B')
-      await expectTeamRolesSelected()
+      await expectTeamRolesSelected(b.project.id)
       const aFinished = page.waitForEvent('requestfinished', request =>
         aUrl(new URL(request.url()))
       )
@@ -640,8 +661,7 @@ for (const outcome of ['success', 'failure'] as const) {
       if (outcome === 'failure') {
         await expect(page.getByTestId('project-groups-load-error')).toBeVisible()
         await page.unroute(bUrl, loseRealResponse)
-        await page.getByTestId('collaboration-project-settings-agents').click()
-        await page.getByTestId('collaboration-project-settings-groups').click()
+        await page.getByTestId('project-groups-load-retry').click()
       }
       const bGroup = createdGroups[b.project.id]
       await expect(page.getByTestId(`collaboration-group-${bGroup.id}`)).toContainText('Group B')

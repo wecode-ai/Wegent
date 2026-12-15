@@ -262,6 +262,7 @@ export async function createProjectAgent(
 
 export async function createCollaborationGroup(
   page: Page,
+  projectId: string,
   name: string,
   members: {
     agentIds: string[]
@@ -269,8 +270,8 @@ export async function createCollaborationGroup(
     leader: { id: string; type: 'agent' | 'human' }
   }
 ): Promise<string> {
-  await page.getByTestId('collaboration-project-settings-members').click()
-  await page.getByTestId('collaboration-project-settings-groups').click()
+  await page.goto('/collaboration/agents?teamProject=' + encodeURIComponent(projectId))
+  await expect(page.getByTestId('agent-team-project')).toHaveAttribute('data-value', projectId)
   await page.getByTestId('collaboration-group-open-create').click()
   await page.getByTestId('collaboration-group-name').fill(name)
   await page.getByTestId('collaboration-group-create-add-members').click()

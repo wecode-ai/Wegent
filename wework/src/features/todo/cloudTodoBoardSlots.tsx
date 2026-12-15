@@ -27,7 +27,6 @@ import {
   createProjectParticipantSections,
   projectAiSettingsGroup,
   ProjectAutomaticProcessing,
-  ProjectCollaborationGroups,
   ProjectExecutionEnvironments,
   ProjectIssueTable,
 } from '@wegent/collaboration'
@@ -53,7 +52,6 @@ export function createCloudTodoBoardSlots(
   selectedProject: LocatedCloudProject
 ) {
   const {
-    user,
     runtimeWork,
     services,
     startupActive,
@@ -267,54 +265,18 @@ export function createCloudTodoBoardSlots(
                 section="agents"
                 onChange={updated => replaceProject(selectedProject, updated as CloudProject)}
                 onError={() => setBoardError(t('todo.project_agents_save_failed'))}
-                onAgentsChange={() => {
+                onAgentsChange={agents => {
                   if (selectedProject.location === 'cloud') {
-                    void cloudWorkspace.commands.refreshProjectAgents(String(selectedProject.id))
+                    void cloudWorkspace.commands.refreshProjectAgents(
+                      String(selectedProject.id),
+                      agents
+                    )
                     return
                   }
                   setBoardRefreshNonce(value => value + 1)
                 }}
                 translate={boardTranslate}
               />
-            ),
-            groupsContent: (
-              selectedProject.location === 'cloud'
-                ? cloudWorkspaceApi?.projects.listCollaborationGroups
-                : localProjectManageApi?.projects.listCollaborationGroups
-            ) ? (
-              <ProjectCollaborationGroups
-                key={selectedProject.id}
-                api={
-                  selectedProject.location === 'cloud' ? cloudWorkspaceApi! : localProjectManageApi!
-                }
-                projectId={String(selectedProject.id)}
-                workspaceId={
-                  selectedProject.workspace_id ? String(selectedProject.workspace_id) : null
-                }
-                locale={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
-                currentUserId={Number(user.id)}
-                members={collaborationProjectMembers[selectedProjectKey ?? ''] ?? []}
-                agents={selectedProjectAgents.map(agent => ({
-                  id: String(agent.id),
-                  name: agent.name,
-                  agent_id: String(agent.id),
-                  ...(agent.wegentTeamId == null ? {} : { team_id: agent.wegentTeamId }),
-                }))}
-                canManage={['Owner', 'Maintainer'].includes(selectedProject.access_role ?? 'Owner')}
-                location={selectedProject.location}
-                agentConfiguration={projectAgentConfigurationHost}
-                agentResourceContext={{
-                  name: selectedProject.name,
-                  namespace: 'default',
-                }}
-              />
-            ) : (
-              <div
-                className="rounded-xl border border-border bg-surface-subtle px-5 py-4 text-sm text-text-muted"
-                data-testid="cloud-project-groups-unavailable"
-              >
-                {boardTranslate('todo.collaboration_groups_unavailable_description')}
-              </div>
             ),
             testIdPrefix: 'cloud-project-settings',
           }),
@@ -325,6 +287,7 @@ export function createCloudTodoBoardSlots(
             testId: 'cloud-project-settings-environments',
             content: (
               <ProjectExecutionEnvironments
+                onOpenMembers={() => setProjectSettingsSectionId('members')}
                 api={
                   selectedProject.location === 'cloud' ? cloudWorkspaceApi! : localProjectManageApi!
                 }

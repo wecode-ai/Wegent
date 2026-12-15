@@ -375,28 +375,38 @@ describe('CollaborationPage platform routing', () => {
   it('preserves the active settings section across cached project navigation and reload', () => {
     const projectPath = '/collaboration/workspaces/workspace%201/projects/project%201'
     mockPathname = projectPath
-    mockSearchParams = new URLSearchParams('view=manage&section=groups')
+    mockSearchParams = new URLSearchParams('view=manage&section=environments')
     const { rerender } = render(<CollaborationPage />)
-    expect(capturedHost?.location.projectSettingsSection).toBe('groups')
+    expect(capturedHost?.location.projectSettingsSection).toBe('environments')
     capturedHost?.navigate({ ...capturedHost.location, projectId: 'project 2' })
     expect(mockPush).toHaveBeenCalledWith(
-      '/collaboration/workspaces/workspace%201/projects/project%202?view=manage&section=groups'
+      '/collaboration/workspaces/workspace%201/projects/project%202?view=manage&section=environments'
     )
     mockPathname = '/collaboration/workspaces/workspace%201/projects/project%202'
     rerender(<CollaborationPage />)
-    expect(capturedHost?.location.projectSettingsSection).toBe('groups')
+    expect(capturedHost?.location.projectSettingsSection).toBe('environments')
     capturedHost?.navigate({ ...capturedHost.location, projectView: 'board' })
     expect(mockPush).toHaveBeenLastCalledWith(mockPathname)
   })
 
-  it.each(['view=manage&section=invalid', 'view=board&section=groups'])(
-    'ignores an inapplicable settings section: %s',
-    query => {
-      mockSearchParams = new URLSearchParams(query)
-      render(<CollaborationPage />)
-      expect(capturedHost?.location.projectSettingsSection).toBeUndefined()
-    }
-  )
+  it.each([
+    'view=manage&section=invalid',
+    'view=manage&section=groups',
+    'view=board&section=environments',
+  ])('ignores an inapplicable settings section: %s', query => {
+    mockSearchParams = new URLSearchParams(query)
+    render(<CollaborationPage />)
+    expect(capturedHost?.location.projectSettingsSection).toBeUndefined()
+  })
+
+  it('keeps the team project selection under agents on reload', () => {
+    mockPathname = '/collaboration/agents'
+    mockSearchParams = new URLSearchParams('teamProject=project%201')
+    render(<CollaborationPage />)
+    expect(capturedHost?.location.agentTeamProjectId).toBe('project 1')
+    capturedHost?.navigate({ ...capturedHost.location, agentTeamProjectId: 'project 2' })
+    expect(mockPush).toHaveBeenCalledWith('/collaboration/agents?teamProject=project%202')
+  })
 
   it('delegates URL view resolution to the shared project shell', () => {
     mockPathname = '/collaboration/workspaces/workspace%201/projects/project%201'

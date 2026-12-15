@@ -1,25 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
-import { isImeComposingEvent } from '@wegent/chat-core/ime'
-import {
-  Bot,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  Layers,
-  Monitor,
-  Plus,
-  Search,
-  SearchX,
-  X,
-} from 'lucide-react'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { IconButton } from '../controls/IconButton'
+import { AgentSearchField } from './AgentSearchField'
+import { useAgentSearch } from './agentSearch'
+import { Bot, Check, ChevronRight, Layers, Monitor, Plus, UsersRound, SearchX } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { ListPagination } from '../controls/ListPagination'
 import { SegmentedControl } from '../controls/SegmentedControl'
 import { TabsList, TabsPanel, TabsRoot, TabsTab } from '../controls/Tabs'
-import { TextField } from '../controls/TextField'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
 import type { CollaborationOwnedAgent, CollaborationWorkspace } from '../types'
@@ -46,6 +34,7 @@ interface AgentMarketProps extends MarketActions {
   loadError?: string | null
   onOpenResource?(kind: 'devices'): void
   onRetry?(): void
+  onOpenTeams?(): void
   onCreate?(): void
 }
 
@@ -67,42 +56,16 @@ function MarketSearch({
   update(change: Partial<MarketFilter>): void
   copy: MarketCopy
 }) {
-  const input = useRef<HTMLInputElement>(null)
-  const clear = () => {
-    update({ query: '' })
-    input.current?.focus()
-  }
   return (
     <div className={styles.findLine}>
-      <div className={styles.search}>
-        <Search aria-hidden="true" />
-        <TextField
-          ref={input}
-          data-testid="collaboration-agents-search"
-          placeholder={copy.search}
-          aria-label={copy.search}
-          value={filter.query}
-          onChange={event => update({ query: event.target.value })}
-          onKeyDown={event => {
-            if (event.key === 'Escape' && !isImeComposingEvent(event) && filter.query) {
-              event.preventDefault()
-              event.stopPropagation()
-              clear()
-            }
-          }}
-        />
-        {filter.query && (
-          <IconButton
-            density="compact"
-            type="button"
-            aria-label={copy.clearSearch}
-            data-testid="collaboration-agents-clear-search"
-            onClick={clear}
-          >
-            <X aria-hidden="true" />
-          </IconButton>
-        )}
-      </div>
+      <AgentSearchField
+        label={copy.search}
+        clearLabel={copy.clearSearch}
+        value={filter.query}
+        onChange={query => update({ query })}
+        testId="collaboration-agents-search"
+        clearTestId="collaboration-agents-clear-search"
+      />
       {scope !== 'mine' && (
         <div className={styles.filters}>
           {(['device', 'model'] as const).map(key => {
@@ -206,6 +169,7 @@ export function AgentMarket({
   messages,
   locale,
   onOpenResource,
+  onOpenTeams,
   onCreate,
   unavailableSource,
   loadError,
@@ -244,23 +208,26 @@ export function AgentMarket({
   const filter = filters[scope]
   const update = (change: Partial<MarketFilter>) => {
     changePage(0)
-    setFilters(current => ({ ...current, [scope]: { ...current[scope], ...change } }))
+    setFilters(current => ({
+      ...current,
+      [scope]: { ...current[scope], ...change },
+    }))
   }
   const active = filter.query.trim() || filter.device || filter.model
   const discover = scope === 'all'
   const selected = discover && catalog.hasCategory(category) ? category : ''
-  const search = useSyncExternalStore(
-    filter.query.trim() ? catalog.search.subscribe : subscribeIdleResource,
-    catalog.search.getSnapshot,
-    catalog.search.getSnapshot
-  )
+  const search = useAgentSearch(catalog.search, filter.query)
   const { items, total } = useMemo(
     () => catalog.filter(scope, filter, selected, search.data),
     [catalog, scope, filter, selected, search.data]
   )
   const options = useMemo(
     () => [
-      { value: '', label: messages.allSources, testId: 'collaboration-agents-category-all' },
+      {
+        value: '',
+        label: messages.allSources,
+        testId: 'collaboration-agents-category-all',
+      },
       ...catalog.sections.map(({ category: value, label }) => ({
         value,
         label,
@@ -297,33 +264,13 @@ export function AgentMarket({
             />
           ))}
         </div>
-        {pages > 1 && (
-          <div className="mt-3 flex items-center justify-end gap-2">
-            <IconButton
-              type="button"
-              aria-label={navigation.previous}
-              disabled={!page}
-              showTooltip={page > 0}
-              data-testid="collaboration-agents-previous"
-              onClick={() => openPage(page - 1)}
-            >
-              <ChevronLeft aria-hidden="true" />
-            </IconButton>
-            <span className="text-sm text-text-secondary" aria-live="polite">
-              {page + 1} / {pages}
-            </span>
-            <IconButton
-              type="button"
-              aria-label={navigation.next}
-              disabled={page + 1 === pages}
-              showTooltip={page + 1 < pages}
-              data-testid="collaboration-agents-next"
-              onClick={() => openPage(page + 1)}
-            >
-              <ChevronRight aria-hidden="true" />
-            </IconButton>
-          </div>
-        )}
+        <ListPagination
+          page={page}
+          pages={pages}
+          navigation={navigation}
+          testId="collaboration-agents"
+          openPage={openPage}
+        />
       </>
     )
   }
@@ -355,6 +302,18 @@ export function AgentMarket({
             <p>{copy.subtitle}</p>
           </div>
           <div className={styles.actions}>
+            {onOpenTeams && (
+              <Button
+                variant="outline"
+                size="sm"
+                type="button"
+                data-testid="collaboration-agents-teams"
+                onClick={onOpenTeams}
+              >
+                <UsersRound aria-hidden="true" />
+                {copy.teams}
+              </Button>
+            )}
             {onOpenResource && (
               <nav aria-label={copy.resources}>
                 <Button

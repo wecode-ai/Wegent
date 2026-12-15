@@ -43,6 +43,7 @@ import {
 import {
   collaborationProjectViewSelector,
   openProjectTeamRoles,
+  projectAgentAction,
   selectCollaborationProjectView,
 } from '../modules/collaboration-project-navigation.mjs'
 
@@ -587,7 +588,7 @@ export function createDesktopScenario({
           Number(
             await control.command(
               'getElementCount',
-              scoped('[data-testid="collaboration-project-groups-page"] [role="tablist"]')
+              scoped('[data-testid="agent-project-teams"] [role="tablist"]')
             )
           ),
           0,
@@ -689,13 +690,11 @@ export function createDesktopScenario({
           visible: false,
           timeoutMs: uiTimeoutMs,
         })
-        await control.command(
-          'clickWhenEnabled',
-          scoped(`[data-testid="project-agent-archive-${projectAgent.id}"]`)
-        )
+        await projectAgentAction(control, ACTIVE_WORKBENCH_SELECTOR, projectAgent.id, 'archive')
         await control.command(
           'waitFor',
-          scoped(`[data-testid="project-agent-reactivate-${projectAgent.id}"]`)
+          scoped('[data-testid="project-agent-unavailable-' + projectAgent.id + '"]'),
+          { text: '已停用' }
         )
         await request(`${membersPath}/${workspaceGrant.id}`, {
           method: 'PUT',
@@ -705,10 +704,7 @@ export function createDesktopScenario({
           `/api/v1/cloud-projects/${project.id}/chat-agents?include_archived=true`
         )
         assert.equal(unavailable.find(agent => agent.id === projectAgent.id)?.canUse, false)
-        await control.command(
-          'clickWhenEnabled',
-          scoped(`[data-testid="project-agent-reactivate-${projectAgent.id}"]`)
-        )
+        await projectAgentAction(control, ACTIVE_WORKBENCH_SELECTOR, projectAgent.id, 'reactivate')
         await waitForApiValue(
           () => request(`/api/v1/cloud-projects/${project.id}/chat-agents`),
           agents => agents.find(agent => agent.id === projectAgent.id && agent.canUse),

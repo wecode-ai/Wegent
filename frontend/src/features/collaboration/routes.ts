@@ -38,6 +38,9 @@ export function collaborationLocationPath(location: CollaborationPlatformLocatio
     if (location.projectId && location.issueId) {
       return `/collaboration/${encodeURIComponent(location.projectId)}/issues/${encodeURIComponent(location.issueId)}`
     }
+    if (location.rootView === 'agents' && location.agentTeamProjectId !== undefined) {
+      return `${ROOT_PATHS.agents}?teamProject=${encodeURIComponent(location.agentTeamProjectId)}`
+    }
     return ROOT_PATHS[location.rootView ?? 'home']
   }
   const workspaceBase = `/collaboration/workspaces/${encodeURIComponent(location.workspaceId)}`

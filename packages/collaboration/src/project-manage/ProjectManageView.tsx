@@ -18,6 +18,7 @@ import {
 } from 'react'
 import { BoardLayoutEditor } from './BoardLayoutEditor'
 import { ProjectProviderSection, ProjectTagsSection } from './ProjectManageSections'
+import { ProjectProfileFields } from './ProjectProfileFields'
 import { ProjectMembersSection } from './ProjectMembersSection'
 import {
   projectSettingsContentClassName,
@@ -587,7 +588,7 @@ export function ProjectManageView<
   return (
     <div className={embedded ? 'min-h-0' : projectSettingsPageClassName}>
       <div className={embedded ? '' : projectSettingsContentClassName}>
-        {!embedded && section !== 'members' ? (
+        {!embedded && section !== 'members' && section !== 'overview' ? (
           <header className="pb-6">
             <h1 className="heading-base text-text-primary">
               {section === 'agents'
@@ -616,34 +617,12 @@ export function ProjectManageView<
         ) : null}
 
         {(section === 'all' || section === 'overview') && (
-          <section className="pb-6">
-            <h2 className="text-base font-medium">
-              {host.translate('todo.project_information', '项目信息')}
-            </h2>
-            <dl className="mt-4 grid gap-4 break-words sm:grid-cols-2">
-              <div>
-                <dt className="text-xs text-text-muted">
-                  {host.translate('todo.project_name', '项目名称')}
-                </dt>
-                <dd className="mt-1 text-sm font-medium">{project.name}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-text-muted">
-                  {host.translate('todo.project_identifier', '项目标识')}
-                </dt>
-                <dd className="mt-1 text-sm font-medium">{project.project_key}</dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-xs text-text-muted">
-                  {host.translate('todo.project_description', '项目说明')}
-                </dt>
-                <dd className="mt-1 text-sm">
-                  {project.description ||
-                    host.translate('todo.project_description_empty', '暂无说明')}
-                </dd>
-              </div>
-            </dl>
-          </section>
+          <ProjectProfileFields
+            key={`profile-${project.id}`}
+            project={project}
+            translate={host.translate}
+            onSave={patch => updateProject(patch, projectScope)}
+          />
         )}
 
         {(section === 'all' || section === 'overview') && (

@@ -288,7 +288,10 @@ describe('CollaborationApp shared project board', () => {
     rerender(
       <CollaborationApp
         api={api}
-        host={{ ...host, location: { ...host.location, view: 'manage' } }}
+        host={{
+          ...host,
+          location: { ...host.location, view: 'manage', projectSettingsSection: 'project' },
+        }}
         locale="zh-CN"
         pollIntervalMs={0}
       />

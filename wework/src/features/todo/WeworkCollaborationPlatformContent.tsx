@@ -1,3 +1,4 @@
+import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
@@ -138,7 +139,8 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const [independentSelection, setIndependentSelection] = useState<{
     scope: string
     selection: string | null | undefined
-    agentId?: number
+    assignee?: InitialIssueAssignee
+    projectId?: string
   }>({ scope: '', selection: undefined })
   const focusKey = props.focusedPersonalIssueId
     ? (props.focusedCommentRequestKey ?? props.focusedPersonalIssueId)
@@ -570,8 +572,11 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         userId={Number(cloudConnection.user?.id ?? props.user.id)}
         selection={independentIssueSelection}
         mainPanel={mainPanel}
-        agentId={
-          independentSelection.scope === templateScope ? independentSelection.agentId : undefined
+        projectId={
+          independentSelection.scope === templateScope ? independentSelection.projectId : undefined
+        }
+        assignee={
+          independentSelection.scope === templateScope ? independentSelection.assignee : undefined
         }
         onSelect={setIndependentIssueSelection}
         onLogin={() => setCloudLoginIntent('issue')}
@@ -599,9 +604,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
-            delegateAgent: agentId =>
+            delegateIssue: (assignee, projectId) =>
               personalIssuesApi
-                ? setIndependentSelection({ scope: templateScope, selection: null, agentId })
+                ? setIndependentSelection({
+                    scope: templateScope,
+                    selection: null,
+                    assignee,
+                    projectId,
+                  })
                 : setCloudLoginIntent('issue'),
             createIndependentIssue: () =>
               personalIssuesApi ? setIndependentIssueSelection(null) : setCloudLoginIntent('issue'),

@@ -600,7 +600,6 @@ export type ProjectSettingsSectionId =
   | "project"
   | "agents"
   | "members"
-  | "groups"
   | "environments"
   | "automatic-processing";
 
