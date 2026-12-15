@@ -139,7 +139,10 @@ test('UID snapshots separate old and new mail even with identical server timesta
     ],
   }
   const provider = createEmailProvider(
-    { get: async () => config, list: async () => [{ id: 'one', email: config.email }] },
+    {
+      get: async () => config,
+      listPage: async () => ({ items: [{ id: 'one', email: config.email }], hasMore: false }),
+    },
     {
       imapSession: async (_account, action) => action(client),
       parseMail: async () => ({
