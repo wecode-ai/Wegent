@@ -40,6 +40,7 @@ import { IssueProjectSelect } from './IssueProjectSelect'
 import { canAssignCollaborationIssue } from '../permissions'
 import type { IndependentIssueDialogProps } from './IndependentIssueDialog'
 import { IndependentIssueDelegation } from './IndependentIssueDelegation'
+import delegationStyles from './IndependentIssueDelegation.module.css'
 import { issueDelegationMessages } from './issueDelegationMessages'
 
 export type IssueShareFiles = ComponentType<{
@@ -468,7 +469,11 @@ export function IndependentIssueEditor({
         value={draft.description}
         onChange={event => set('description', event.target.value)}
         rows={delegation ? 5 : 2}
-        className={`w-full resize-y rounded-lg border border-border bg-transparent px-3 py-2.5 text-sm leading-6 outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring ${delegation ? 'min-h-28 py-3 text-base leading-relaxed md:min-h-28' : creating ? 'min-h-28 flex-1' : ''}`}
+        className={`w-full resize-y border border-border bg-transparent outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring ${
+          delegation
+            ? `${delegationStyles.description} min-h-40 rounded-xl p-4 md:min-h-40`
+            : `rounded-lg px-3 py-2.5 text-sm leading-6 ${creating ? 'min-h-28 flex-1' : ''}`
+        }`}
       />
     </label>
   )

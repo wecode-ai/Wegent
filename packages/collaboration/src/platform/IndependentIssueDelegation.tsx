@@ -35,6 +35,7 @@ import {
 import type { IssueDelegationMessages } from './issueDelegationMessages'
 import { usePersonalIssueTranslation } from './personalIssueMessages'
 import { usePanelData } from './usePanelData'
+import styles from './IndependentIssueDelegation.module.css'
 
 type DelegationProps = Pick<
   IndependentIssueDialogProps,
@@ -379,7 +380,7 @@ export function IndependentIssueDelegation({
   }, [resource, assignee, invalid, checking, renderExecutionSettings, projectId, busy])
   return (
     <DialogForm
-      className="mx-auto flex min-h-0 w-full min-w-0 max-w-[49em] flex-col overflow-hidden text-base"
+      className={`${styles.form} mx-auto flex min-h-0 w-full min-w-0 flex-col overflow-hidden`}
       data-testid="independent-issue-delegation"
       onSubmit={event => {
         event.preventDefault()
@@ -402,7 +403,7 @@ export function IndependentIssueDelegation({
           maxLength={255}
           value={draft.title}
           onChange={event => model.setField('title', event.target.value)}
-          className="min-w-0 flex-1 rounded-md px-1 text-[length:var(--text-heading-sm)] font-medium leading-snug hover:bg-muted/40 md:min-h-10"
+          className={`${styles.title} min-w-0 flex-1 rounded-md px-1 hover:bg-muted/40 md:min-h-10`}
         />
         {example && !draft.title.trim() && (
           <Button
@@ -428,7 +429,7 @@ export function IndependentIssueDelegation({
       >
         <fieldset disabled={busy} className="min-w-0">
           {draftAction}
-          <div className="-mx-2 mb-3 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <div className="-mx-2 mb-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">
             <DelegationPicker context={context} mode="assign" label={`${heading} · ${who}`}>
               <Icon aria-hidden="true" className="text-text-secondary" />
               <span className="shrink-0 font-normal text-text-secondary">{heading}</span>
@@ -439,7 +440,7 @@ export function IndependentIssueDelegation({
           </div>
           {description}
           <CollapsibleRoot open={more} onOpenChange={setMore}>
-            <div className="-ml-2 my-2 flex min-w-0 flex-wrap items-center gap-1 text-sm">
+            <div className="-ml-2 mb-3 mt-2 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-sm">
               {!checking && !invalid && (
                 <DelegationPicker
                   context={context}

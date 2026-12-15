@@ -51,9 +51,15 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 
 ### Delegate an issue or invite an Agent to a project
 
+<a id="agent-invitation"></a>
+
+<!-- ui-source: ../packages/collaboration/src/project-agent-config/AgentInvitationPage.tsx -->
+
 1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared directly or through a Wegent group. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents with both settings fixed. Access and availability are checked at run time.
 2. In **Discover** or **Shared with me**, select an agent card to view details. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
-3. For ongoing work, select **Invite to project** and confirm the project and sharing scope. If the project list fails to load, choose **Retry** or select a project that has already loaded. Local agents can join local projects. A personal grant lets you delegate work. Using a shared agent in a project also requires group authorization and a project binding.
+3. For ongoing work, select **Invite to project**. The invitation page shows the selected agent at the top. Find and select a project, check the sharing scope, then select **Add to project**. If the project list fails to load, select **Retry**. Local agents can join local projects.
+
+Access granted to you directly or through a Wegent group lets you delegate work. Project invitations check your project permissions and the agent’s sharing scope separately. Before adding the agent, check whether the invitation page says other projects in the workspace will also be able to use it.
 
 ### Create and manage an agent
 
@@ -62,6 +68,8 @@ Select the arrow beside a group to expand or collapse its projects. The project 
 <!-- ui-source: ../packages/collaboration/src/agent-form/AgentManagementPage.tsx -->
 
 Select **Collaboration → Agents → New agent** to create a cloud agent. Sign in to your cloud account if prompted. The last project you visited has no effect on where the agent is saved.
+
+Use **Saved in** to store the agent in your personal resources or a Wegent group. **Maintainers** shows who can maintain the agent. Select it to open **Access and sharing** and add people or Wegent groups.
 
 Select a card under **I maintain** to edit an agent. Creation and editing share the same page, with controls based on your permissions. Existing local agents stay on this device.
 
@@ -379,9 +387,9 @@ When you select two or more agents, choose **Keep direct collaboration** or **As
 
 <a id="project-members"></a>
 
-Open **Project settings → Project members** to see agents, the teams they lead and your colleagues on one page. Actions depend on your project role.
+Open **Project settings** and use the tabs at the top to switch between **Basic information**, **Project members**, **Run settings**, **Automatic processing** and **Configuration sharing**. The available tabs depend on the features the project supports. **Project members** lists agents, the teams they lead and your colleagues. Actions depend on your project role.
 
-- Select **Invite agent** to search for an existing agent. Choose one and select **Add to project**, or create an agent in the picker. You can then assign issues to the agent or mention it with @.
+- Select **Invite agent** to open the same invitation page as in the agent details. The project is already selected. Find and select the agent, then select **Add to project**. You can then assign issues to the agent or mention it with @.
 - Check roles, responsibilities and assignees below each lead. Select **Collaboration settings** beside a team to adjust its roles. Use **Team roles** to review all teams and assign roles marked **Unassigned**.
 - In a cloud project, managers can select **People → Invite member** to add colleagues. Project permissions and team responsibilities are separate.
 
@@ -419,12 +427,9 @@ In a global, space or project agent create/settings form, check resource ownersh
 
 ### Add and create Agents
 
-Under **Project settings → Project members → Invite agent**, search by name or owning group, or select
-**New agent**. New Agents default to **Automatic selection** for execution
-and the first available cloud model. Enter the name and responsibilities first,
-then independently expand **Tools and skills** and **How it runs** as needed.
-Both sections preserve your draft. The collapsed runtime section labels the
-environment and model separately; the footer contains only Cancel and Save.
+In a cloud project, open **Project settings → Project members → Invite agent** and select **New agent** if available. The same form opens as in the agent directory. The header shows which project the agent will join. Enter a name and instructions, then expand **Tools and skills** or **How it runs** as needed. The defaults are **Automatic selection** for the environment and the first available cloud model.
+
+If the agent was created but saving access failed, select **Retry** under **Access and sharing**. The agent joins the project once the permissions are saved. If joining failed, select the existing agent on the invitation page and choose **Add to project** again. You only need to create the agent once.
 
 When editing responsibilities, type `$` to search available plugins and Skills. Catalog changes update the candidates while preserving your draft. If one catalog fails to load, retry from the candidate menu; other successfully loaded catalogs remain available.
 
@@ -591,7 +596,7 @@ Open a team under **Project members → Team roles** to view its name and goal. 
 
 Reference stages have a **Stage description** and an **Executor**. Selecting **Back to team and roles** with unsaved changes offers **Continue editing** or **Discard and return**. Sharing uses the last saved version. Save first to include recent changes.
 
-Project dialogs for inviting agents, creating teams and configuring automatic rules keep Tab / Shift+Tab inside the active dialog. Escape closes the topmost layer and focus returns to its trigger. Deleting an automatic rule requires confirmation. Canceling preserves it. Users without project management access can inspect rules through a read-only editor.
+Use the back button at the top left of the invitation page to return to the previous page. With the search box empty, you can also press Esc. Project dialogs for creating teams and configuring automatic rules keep Tab / Shift+Tab inside the active dialog. Escape closes the topmost layer and focus returns to its trigger. Deleting an automatic rule requires confirmation. Canceling preserves it. Users without project management access can inspect rules through a read-only editor.
 
 Under **Project settings → Automatic processing**, choose **Agent** or **Agent with a team** as the processing target. The lead coordinates the team, and each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
 

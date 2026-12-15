@@ -5,9 +5,7 @@
 .panel {
   container: agent-team / inline-size;
   min-width: 0;
-  padding-block: 16px;
-  font-size: var(--text-sm);
-  line-height: 1.5;
+  line-height: 1.52;
   color: rgb(var(--color-text-primary));
   overflow-wrap: anywhere;
   --line: rgb(var(--color-border));
@@ -69,12 +67,12 @@
 
 .panel .node {
   width: 100%;
-  min-height: 52px;
+  min-height: 4.07em;
   justify-content: flex-start;
-  gap: 10px;
+  gap: 0.68em;
   border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 8px 10px;
+  border-radius: 0.75em;
+  padding: 0.55em 0.6em;
   text-align: left;
   background: rgb(var(--color-bg-base));
   white-space: normal;
@@ -170,9 +168,9 @@
   display: grid;
   min-width: 0;
   gap: 14px;
-  padding: 16px;
+  padding: 0.98em 1.08em;
   border: 1px solid var(--line);
-  border-radius: 13px;
+  border-radius: 0.92em;
   background: color-mix(in srgb, rgb(var(--color-text-primary)) 2%, rgb(var(--color-bg-base)));
 }
 

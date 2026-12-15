@@ -7,8 +7,7 @@
   min-width: 0;
   max-width: 64em;
   color: rgb(var(--color-text-primary));
-  font-size: var(--text-sm);
-  line-height: 1.5;
+  line-height: 1.52;
   overflow-wrap: anywhere;
 }
 
@@ -19,13 +18,13 @@
 .section {
   display: grid;
   grid-template-columns: minmax(8em, 21%) minmax(0, 1fr);
-  gap: 16px;
+  gap: 1.25em;
   align-items: start;
-  padding-block: 16px;
+  padding-block: 1.04em;
 }
 
 .section:first-child {
-  padding-top: 0;
+  padding-block: 0.05em 1em;
 }
 
 .section + .section,
@@ -34,8 +33,8 @@
 }
 
 .section h3 {
-  padding-top: 4px;
-  font-size: var(--text-base);
+  padding-top: 0.3em;
+  font-size: 1.07em;
 }
 
 .line,
@@ -62,6 +61,8 @@
 
 .hint {
   flex: 1 1 15em;
+  font-size: 0.906em;
+  line-height: 1.54;
   padding-block: 4px;
 }
 
@@ -78,8 +79,9 @@
 
 .row,
 .result {
-  min-height: 40px;
-  padding-block: 4px;
+  gap: 0.68em;
+  min-height: 2.73em;
+  padding-block: 0.25em;
 }
 
 .row + .row {
@@ -165,10 +167,17 @@
   flex: 1 1 14em;
 }
 
+@container agent-access (width < 730px) {
+  .section {
+    grid-template-columns: 7.7em minmax(0, 1fr);
+    gap: 0.98em;
+  }
+}
+
 @container agent-access (width < 560px) {
   .section {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: 0.74em;
   }
 
   .section h3 {

@@ -880,16 +880,23 @@ it('pages matching teams once in directory order and selects every hit, includin
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
     await search('  EV  ')
+    expect(find('issue-participant-results-status')?.textContent).toBe('66 matching results')
     expect(find('issue-participants-select-results')?.textContent).toContain('63')
     expect(find('issue-participant-invite-group:54')).not.toBeNull()
     expect(find('issue-participant-invite-group:55')).toBeNull()
     await act(async () => find('issue-participants-select-results')!.click())
     expect(onChange.mock.calls[0][0].map(({ id }: { id: number }) => id)).toEqual([
-      6, 1, 3, 2, 5, ...teams.slice(6).map(team => Number(team.id)),
+      6,
+      1,
+      3,
+      2,
+      5,
+      ...teams.slice(6).map(team => Number(team.id)),
     ])
     await act(async () => find('issue-participants-more')!.click())
     expect(find('issue-participant-invite-group:67')).not.toBeNull()
     await search('#2')
+    expect(find('issue-participant-results-status')?.textContent).toBe('1 matching result')
     expect(find('issue-participant-invite-group:2')).not.toBeNull()
     expect(find('issue-participant-invite-group:3')).toBeNull()
     expect(find('issue-participants-select-results')).toBeNull()
