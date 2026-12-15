@@ -1,7 +1,10 @@
 // Register provider mocks before importing modules that consume them.
 import { context, harness, view } from './runtimeInteractionsProvider.fixtures'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { useRuntimeTaskReminders } from '@/features/workbench/runtimeTaskReminders'
+import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
+import type { RuntimeWorkListResponse } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 
 import { RuntimeInteractionsProvider } from './RuntimeInteractionsProvider'
@@ -22,7 +25,25 @@ import {
 describe('unified human response', () => {
   it('only republishes filtered Issues when the visible work changes', async () => {
     const { taskSource, rerenderSource } = view(undefined, undefined, true, undefined, false)
+    let questionIds: string[] = []
     const services = {
+      localIssueHumanRequestsApi: {
+        inbox: async () => ({
+          items: questionIds.map(id => ({
+            id,
+            project_id: 'project',
+            issue_id: 'two',
+            root_comment_id: 'root',
+            item_id: id,
+            runtime_device_id: 'device',
+            runtime_task_id: 'two',
+            question: id,
+            status: 'pending',
+            created_at: '2026-10-30T00:00:00Z',
+          })),
+        }),
+        list: async () => ({ items: [] }),
+      },
       projectSpaceApis: {
         local: {
           listMyWork: async () => ({
@@ -39,23 +60,36 @@ describe('unified human response', () => {
         },
       },
     } as unknown as WorkbenchServices
+    const store = new RuntimeTaskLifecycleStore('project-issue-filter')
+    const inventory = renderHook(
+      (runtimeWork: RuntimeWorkListResponse) =>
+        useRuntimeTaskReminders({
+          runtimeWork,
+          lifecycleStore: store,
+          lifecycleSnapshot: store.getSnapshot(),
+        }),
+      { initialProps: { projects: [], chats: [], totalTasks: 0 } as RuntimeWorkListResponse }
+    )
     const update = (...runningIds: string[]) => {
-      const items = ['one', 'two', 'other'].map(taskId => {
-        const origin = { projectStore: 'local', cloudProjectId: 'project', loopItemId: taskId }
-        return {
-          ...interactionTask,
-          key: `device\0${taskId}`,
-          address: { ...interactionTask.address, taskId },
-          task: {
-            ...interactionTask.task,
-            taskId,
-            interactionStatus: null,
-            runtimeHandle: { origin },
-            running: runningIds.includes(taskId),
+      const tasks = ['one', 'two', 'other', 'also-one'].map(taskId => ({
+        ...interactionTask.task,
+        taskId,
+        interactionStatus: null,
+        runtimeHandle: {
+          origin: {
+            projectStore: 'local',
+            cloudProjectId: 'project',
+            loopItemId: taskId === 'also-one' ? 'one' : taskId,
           },
-        }
+        },
+        running: runningIds.includes(taskId),
+      }))
+      inventory.rerender({
+        projects: [],
+        chats: [{ ...interactionTask.workspace, tasks }],
+        totalTasks: tasks.length,
       })
-      rerenderSource({ ...taskSource, services, items })
+      rerenderSource({ ...taskSource, services, ...inventory.result.current })
     }
     update('one')
     await waitFor(() => expect(context?.pendingProjectCount).toBe(1))
@@ -63,11 +97,27 @@ describe('unified human response', () => {
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('two')
     update('one', 'other')
     expect(context?.projectIssues).toBe(visible)
+    update('one', 'also-one')
+    update('also-one')
+    expect(context?.projectIssues).toBe(visible)
     update('two')
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('one')
     update()
     expect(context?.pendingProjectCount).toBe(2)
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
+
+    questionIds = ['first', 'second']
+    await act(() => context!.refresh())
+    expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
+    update('two')
+    questionIds = ['second']
+    await act(() => context!.refresh())
+    update()
+    expect(context!.pending.map(item => item.question)).toEqual(['second'])
+    expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
+    questionIds = []
+    await act(() => context!.refresh())
+    expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one', 'two'])
   })
 
   it('keeps the shared inbox snapshot stable across empty polls', async () => {

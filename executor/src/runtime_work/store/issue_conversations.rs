@@ -9,12 +9,11 @@ pub(super) fn snapshot_deleted_issue_wakeups(index: &mut RuntimeWorkIndex, task_
     if origin["type"] != "issue_dispatch" || origin["initiatedBy"] != "stand_in" {
         return;
     }
-    let mut wakes = task.runtime_handle["standInIssueWakeups"]
-        .as_array()
+    let mut wakes = task.runtime_handle[issue_wakeups::KEY]
+        .as_object()
         .into_iter()
-        .flatten()
-        .chain(std::iter::once(&origin["humanAssignmentId"]))
-        .filter_map(Value::as_str)
+        .flat_map(|ids| ids.keys().map(String::as_str))
+        .chain(origin["humanAssignmentId"].as_str())
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .peekable();

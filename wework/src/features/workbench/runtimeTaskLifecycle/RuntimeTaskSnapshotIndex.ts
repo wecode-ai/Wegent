@@ -1,3 +1,4 @@
+import diffAgainst from 'sorted-btree/extended/diffAgainst'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
 
@@ -26,7 +27,11 @@ export class RuntimeTaskSnapshotIndex<Value> implements Iterable<[string, Value]
     return this.#byKey.has(key)
   }
 
-  set(key: string, value: Value, order: number): RuntimeTaskSnapshotIndex<Value> {
+  set(
+    key: string,
+    value: Value,
+    order = this.#byKey.get(key)?.order ?? (this.#byOrder.maxKey() ?? -1) + 1
+  ): RuntimeTaskSnapshotIndex<Value> {
     const previous = this.#byKey.get(key)
     if (previous?.order === order && previous.value === value) return this
     const byKey = this.#byKey.clone()
@@ -45,6 +50,15 @@ export class RuntimeTaskSnapshotIndex<Value> implements Iterable<[string, Value]
     byKey.delete(key)
     byOrder.delete(previous.order)
     return new RuntimeTaskSnapshotIndex(byKey, byOrder)
+  }
+
+  visitChanges(
+    previous: RuntimeTaskSnapshotIndex<Value>,
+    visit: (key: string) => void,
+    includeUpdates = true
+  ): void {
+    if (this !== previous)
+      diffAgainst(previous.#byKey, this.#byKey, visit, visit, includeUpdates ? visit : undefined)
   }
 
   recentKeys(limit: number): string[] {

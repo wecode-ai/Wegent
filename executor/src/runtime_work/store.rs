@@ -21,6 +21,7 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::handler::assignment_runtime_states::{receipt_pending, receipt_scope};
+use super::issue_wakeups;
 use super::local_execution::PersistedLocalExecution;
 use super::response::{RuntimeTaskLink, RuntimeWorkspaceLink};
 use super::util::normalize_workspace_path;
@@ -94,7 +95,7 @@ const PERSISTED_RUNTIME_HANDLE_KEYS: &[&str] = &[
     "standInResult",
     "standInResultReceipt",
     "standInRoleConsumedResults",
-    "standInIssueWakeups",
+    issue_wakeups::KEY,
     PENDING_ISSUE_START,
     "startupFailure",
     "standInPublicTurn",
@@ -377,10 +378,11 @@ impl RuntimeWorkIndex {
 
     fn replace_task_with_history(
         &mut self,
-        task: RuntimeTaskLink,
+        mut task: RuntimeTaskLink,
         change: ClosedHistoryChange<'_>,
         native_child: Option<&str>,
     ) {
+        issue_wakeups::index_receipts(&mut task.runtime_handle);
         let id = task.local_task_id.clone();
         let workspace = task_workspace(&task);
         self.segment_retention
@@ -1049,6 +1051,7 @@ impl PersistedRuntimeTask {
             execution.restore(&mut task);
         }
         task.restore_legacy_supervisor_review();
+        issue_wakeups::index_receipts(&mut task.runtime_handle);
         task
     }
 
@@ -1076,6 +1079,7 @@ impl PersistedRuntimeTask {
             self.runtime_handle,
             &task.runtime,
         );
+        issue_wakeups::index_receipts(&mut task.runtime_handle);
         task.parent = self.parent;
         task.ephemeral = self.ephemeral;
         task.runtime_project_key = self.runtime_project_key;
@@ -1108,7 +1112,14 @@ fn persisted_runtime_handle(runtime_handle: &Value, runtime: &str) -> Value {
                 || (matches!(runtime, "claude_code" | "acp") && key.as_str() == "messages")
         })
         .filter(|(key, _)| key.as_str() != "wegentTeam")
-        .map(|(key, value)| (key.clone(), value.clone()))
+        .map(|(key, value)| {
+            let value = if key == issue_wakeups::KEY {
+                issue_wakeups::external_value(value)
+            } else {
+                value.clone()
+            };
+            (key.clone(), value)
+        })
         .collect::<serde_json::Map<String, Value>>();
     if let Some(team_id) = runtime_handle
         .get("wegentTeam")
@@ -3459,6 +3470,7 @@ impl RuntimeWorkStore {
         let updated_at_before = task.updated_at;
         let lifecycle_before = task_lifecycle(task);
         updater(task, background_commands);
+        issue_wakeups::index_receipts(&mut task.runtime_handle);
         let lifecycle_changed = lifecycle_before != task_lifecycle(task);
         let metadata_changed = before.advance(task);
         if lifecycle_changed || metadata_changed || task.updated_at != updated_at_before {

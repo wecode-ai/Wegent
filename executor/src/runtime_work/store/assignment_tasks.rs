@@ -53,37 +53,23 @@ pub(super) struct AssignmentTasks {
 struct AssignmentOwner {
     role: String,
     pending: bool,
-    receipt: Option<usize>,
 }
 
 impl AssignmentOwner {
-    fn from_task(
-        task: &RuntimeTaskLink,
-        deleted: Option<&BTreeSet<String>>,
-        previous: Option<&Self>,
-    ) -> Option<Self> {
+    fn from_task(task: &RuntimeTaskLink, deleted: Option<&BTreeSet<String>>) -> Option<Self> {
         let origin = &task.runtime_handle["origin"];
         if origin["type"] != "issue_dispatch" {
             return None;
         }
         let role = origin["standInId"].as_str()?;
         let assignment = origin["humanAssignmentId"].as_str()?;
-        let wakes = task.runtime_handle["standInIssueWakeups"].as_array();
-        // Receipts are appended as the conversation is reused. Validate the
-        // known slot directly on later writes, even after a peer replaces a task.
-        let receipt = wakes.and_then(|ids| {
-            previous
-                .and_then(|owner| owner.receipt)
-                .filter(|&i| ids.get(i).is_some_and(|id| id == assignment))
-                .or_else(|| ids.iter().rposition(|id| id == assignment))
-        });
-        let pending = wakes.is_some()
-            && receipt.is_none()
+        let pending = task.runtime_handle[issue_wakeups::KEY]
+            .as_object()
+            .is_some_and(|ids| !ids.contains_key(assignment))
             && !deleted.is_some_and(|ids| ids.contains(assignment));
         Some(Self {
             role: role.to_owned(),
             pending,
-            receipt,
         })
     }
 
@@ -96,7 +82,7 @@ impl AssignmentTasks {
     pub(super) fn update(&mut self, task: &RuntimeTaskLink, deleted: Option<&BTreeSet<String>>) {
         let id = &task.local_task_id;
         let previous = self.history.get(id);
-        let current = AssignmentOwner::from_task(task, deleted, previous.and_then(Option::as_ref));
+        let current = AssignmentOwner::from_task(task, deleted);
         if previous == Some(&current) {
             return;
         }
@@ -493,8 +479,13 @@ mod tests {
         assert!(!accepted("before", "review"));
         assert!(!accepted("after", "review"));
         owner
+            .update_task("issue-task", |task| task.title = "Reserved".into())
+            .unwrap();
+        assert!(!accepted_by(&owner, "after", "review"));
+        assert!(!accepted("after", "review"));
+        owner
             .try_update_task("issue-task", |task| {
-                task.runtime_handle["standInIssueWakeups"] = json!(["before", "after"]);
+                task.runtime_handle["standInIssueWakeups"] = json!(["after"]);
             })
             .unwrap()
             .unwrap();
@@ -502,11 +493,18 @@ mod tests {
         owner
             .try_update_task("issue-task", |task| {
                 task.runtime_handle["origin"]["standInId"] = json!("docs");
+                issue_wakeups::record(&mut task.runtime_handle, Some("before"));
+                issue_wakeups::record(&mut task.runtime_handle, Some("after"));
             })
             .unwrap()
             .unwrap();
         assert!(!accepted("after", "review"));
         assert!(accepted("after", "docs"));
+        assert_eq!(
+            crate::runtime_work::response::local_task_json(lookup("after").remove(0))
+                ["runtimeHandle"][issue_wakeups::KEY],
+            json!(["after", "before"])
+        );
         let task = owner
             .try_update_task("issue-task", |task| {
                 task.runtime_handle["standInIssueWakeups"] = json!(["before", "different"]);
