@@ -11,6 +11,7 @@ export { lastHistoryIndex } from './runtime-history-pages'
 export {
   indexRuntimeHistorySnapshot,
   runtimeConversationTurnGuidanceIds,
+  type RuntimeGuidanceIdIndex,
 } from './runtime-history-index'
 
 export {

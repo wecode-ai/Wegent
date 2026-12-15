@@ -10,13 +10,18 @@ interface Aliases {
   assistants: string[]
 }
 
+export interface RuntimeGuidanceIdIndex {
+  readonly size: number
+  has(id: string): boolean
+}
+
 const identities = new WeakMap<Turn, Aliases>()
-const EMPTY_GUIDANCE_IDS: ReadonlySet<string> = new Set()
-const guidanceIdentities = new WeakMap<Turn, ReadonlySet<string>>()
+const EMPTY_GUIDANCE_TREE = EmptyBTree as BTree<string, number>
+const guidanceIdentities = new WeakMap<Turn, BTree<string, number>>()
 
 function guidanceItemId(item: Item | undefined): string | undefined {
   return item?.type === 'user_message' && item.message.runtimeGuidance === true
-    ? item.message.id || item.id
+    ? item.message.id || item.id || undefined
     : undefined
 }
 
@@ -57,17 +62,20 @@ export function runtimeConversationTurnAssistantItemIds(turn: Turn) {
   return aliases(turn).assistants
 }
 
-export function runtimeConversationTurnGuidanceIds(turn: Turn): ReadonlySet<string> {
+export function runtimeConversationTurnGuidanceIds(
+  turn: Turn | undefined
+): RuntimeGuidanceIdIndex {
+  if (!turn?.items.length) return EMPTY_GUIDANCE_TREE
   const cached = guidanceIdentities.get(turn)
   if (cached) return cached
-  let ids: Set<string> | null = null
+  let ids: BTree<string, number> | null = null
   for (const item of turn.items) {
     const id = guidanceItemId(item)
     if (!id) continue
-    ids ??= new Set()
-    ids.add(id)
+    ids ??= EMPTY_GUIDANCE_TREE.clone()
+    ids.set(id, (ids.get(id) ?? 0) + 1)
   }
-  const result = ids ?? EMPTY_GUIDANCE_IDS
+  const result = ids ?? EMPTY_GUIDANCE_TREE
   guidanceIdentities.set(turn, result)
   return result
 }
@@ -83,8 +91,7 @@ function retainTurnAliases(before: Turn, after: Turn) {
 export class TurnAliasChanges {
   private deltas?: Map<string, number>
   private userChanged = false
-  private guidanceRemoved = false
-  private addedGuidance?: Set<string>
+  private guidanceDeltas?: Map<string, number>
 
   get unchanged() {
     // A zero net count can still reorder IDs. Only share an untouched list.
@@ -98,17 +105,20 @@ export class TurnAliasChanges {
     else deltas.delete(id)
   }
 
+  private changeGuidance(id: string, amount: number) {
+    const deltas = (this.guidanceDeltas ??= new Map<string, number>())
+    const delta = (deltas.get(id) ?? 0) + amount
+    if (delta) deltas.set(id, delta)
+    else deltas.delete(id)
+  }
+
   record(before: Item | undefined, after?: Item) {
     if (before?.type === 'user_message' || after?.type === 'user_message') this.userChanged = true
     const removedGuidance = guidanceItemId(before)
     const addedGuidance = guidanceItemId(after)
     if (removedGuidance !== addedGuidance) {
-      if (removedGuidance !== undefined) {
-        this.guidanceRemoved = true
-      } else if (addedGuidance !== undefined) {
-        this.addedGuidance ??= new Set()
-        this.addedGuidance.add(addedGuidance)
-      }
+      if (removedGuidance !== undefined) this.changeGuidance(removedGuidance, -1)
+      if (addedGuidance !== undefined) this.changeGuidance(addedGuidance, 1)
     }
     const removed = before && hasAssistantAlias(before) ? before.id : undefined
     const added = after && hasAssistantAlias(after) ? after.id : undefined
@@ -119,14 +129,18 @@ export class TurnAliasChanges {
 
   propagateGuidance(before: Turn, after: Turn) {
     const cached = guidanceIdentities.get(before)
-    if (!cached || this.guidanceRemoved) return
-    if (!this.addedGuidance?.size) {
+    if (!cached) return
+    if (!this.guidanceDeltas?.size) {
       guidanceIdentities.set(after, cached)
       return
     }
-    const next = new Set(cached)
-    for (const id of this.addedGuidance) next.add(id)
-    guidanceIdentities.set(after, next)
+    const next = cached.clone()
+    for (const [id, delta] of this.guidanceDeltas) {
+      const count = (next.get(id) ?? 0) + delta
+      if (count > 0) next.set(id, count)
+      else next.delete(id)
+    }
+    guidanceIdentities.set(after, next.size ? next : EMPTY_GUIDANCE_TREE)
   }
 
   private compare(before: string[], after: string[]) {

@@ -4,7 +4,11 @@ import type {
   RuntimeConversationTurn,
 } from "./runtime-conversation";
 import { projectRuntimeConversationTurn } from "./runtime-turn-projection";
-import { reduceRuntimeConversationTurns } from "./runtime-turns";
+import {
+  appendRuntimeConversationGuidance,
+  reduceRuntimeConversationTurns,
+} from "./runtime-turns";
+import { runtimeConversationTurnGuidanceIds } from "./runtime-history-index";
 
 const text: RuntimeConversationItem = {
   id: "native-final",
@@ -265,5 +269,56 @@ describe("assistant view identity", () => {
     expect(result[2].runtimeDisplayItems).toEqual([
       { id: "final", type: "assistant_text", content },
     ]);
+  });
+
+  it("maintains turn guidance IDs incrementally across streaming and sequential appends", () => {
+    expect(runtimeConversationTurnGuidanceIds(undefined).size).toBe(0);
+
+    const nativeTurn: RuntimeConversationTurn = {
+      ...turn,
+      items: [
+        text,
+        {
+          id: "native-transcript-item-1",
+          type: "user_message",
+          message: {
+            id: "projected-inline",
+            role: "user",
+            content: "Shown in transcript",
+            status: "pending",
+            runtimeGuidance: true,
+          },
+        },
+      ],
+    };
+    const initialIds = runtimeConversationTurnGuidanceIds(nativeTurn);
+    expect(initialIds.has("projected-inline")).toBe(true);
+    expect(initialIds.has("native-transcript-item-1")).toBe(false);
+
+    const afterChunk = reduceRuntimeConversationTurns([nativeTurn], {
+      type: "assistant_chunk",
+      subtaskId: "turn-1",
+      itemId: "native-final",
+      content: "more output",
+    });
+    expect(runtimeConversationTurnGuidanceIds(afterChunk[0])).toBe(initialIds);
+
+    const afterSecondGuidance = appendRuntimeConversationGuidance(
+      afterChunk,
+      "turn-1",
+      {
+        id: "guidance-2",
+        role: "user",
+        content: "Second guidance",
+        status: "pending",
+        runtimeGuidance: true,
+      },
+      "steer",
+    );
+    const updatedIds = runtimeConversationTurnGuidanceIds(afterSecondGuidance[0]);
+    expect(updatedIds).not.toBe(initialIds);
+    expect(updatedIds.has("projected-inline")).toBe(true);
+    expect(updatedIds.has("guidance-2")).toBe(true);
+    expect(initialIds.has("guidance-2")).toBe(false);
   });
 });

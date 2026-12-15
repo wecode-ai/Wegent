@@ -3,11 +3,7 @@
 import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/api'
 import type { RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
 import { describe, expect, test } from 'vitest'
-import {
-  deriveRuntimePaneStatus,
-  inlineGuidanceMessageIds,
-  persistentTurnTiming,
-} from './runtimePaneStatus'
+import { deriveRuntimePaneStatus, persistentTurnTiming } from './runtimePaneStatus'
 import { RuntimeTaskMachine } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 
 const runtimeAddress: RuntimeTaskAddress = {
@@ -109,46 +105,6 @@ describe('runtime pane status from task lifecycle machine', () => {
     machine.dispatch({ type: 'turn_started', turnId: 't2' })
     expect(statusFor(machine).isPersistentTurnActive).toBe(false)
     expect(persistentTurnTiming(machine.getSnapshot(), { ...turn, id: 't2', items: [] })).toBeNull()
-  })
-
-  test('matches only sending guidance messages already projected into the active turn', () => {
-    const queued = [
-      {
-        id: 'pending-before-receipt',
-        content: 'Wait for receipt',
-        status: 'sending' as const,
-        deliveryMode: 'guidance' as const,
-        awaitingGuidanceAcceptance: true,
-        createdAt: '',
-      },
-      {
-        id: 'projected-inline',
-        content: 'Shown in transcript',
-        status: 'sending' as const,
-        deliveryMode: 'guidance' as const,
-        createdAt: '',
-      },
-    ]
-    const activeTurn: RuntimeConversationTurn = {
-      id: 't1',
-      status: 'streaming',
-      items: [
-        {
-          id: 'native-transcript-item-1',
-          type: 'user_message',
-          message: {
-            id: 'projected-inline',
-            role: 'user',
-            content: 'Shown in transcript',
-            status: 'pending',
-            runtimeGuidance: true,
-            createdAt: '',
-          },
-        },
-      ],
-    }
-    expect([...inlineGuidanceMessageIds(queued, undefined)]).toEqual([])
-    expect([...inlineGuidanceMessageIds(queued, activeTurn)]).toEqual(['projected-inline'])
   })
 
   test('distinguishes optimistic task creation from sending in an existing task', () => {

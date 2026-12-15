@@ -80,10 +80,13 @@ export function ModelSelectorSimplePanel({
 }: ModelSelectorSimplePanelProps) {
   const descriptionId = useId()
   const powerSettings = preset?.settings ?? EMPTY_POWER_SETTINGS
-  const powerSettingsById = useMemo(
-    () => new Map(powerSettings.map(setting => [setting.id, setting])),
-    [powerSettings]
-  )
+  const powerSettingsById = useMemo(() => {
+    const map = new Map<string, ModelPowerSetting>()
+    for (const setting of powerSettings) {
+      if (!map.has(setting.id)) map.set(setting.id, setting)
+    }
+    return map
+  }, [powerSettings])
   const usePowerSlider = presetSelected && powerSettings.length >= 2
   const [dragPreview, setDragPreview] = useState<ModelPowerSetting>()
   const dragPreviewRef = useRef<ModelPowerSetting | undefined>(undefined)

@@ -51,7 +51,9 @@ export function ModelPowerSlider({
     [t],
   );
   const selectedReasoningValue =
-    selectedModelOptions.reasoning ??
+    (selectedModelOptions.reasoning === "persistent"
+      ? selectedModelOptions.reasoningBeforePersistent
+      : selectedModelOptions.reasoning) ??
     getControlsForModel(selectedModel).find(
       (control) => control.id === "reasoning",
     )?.defaultValue;
@@ -63,7 +65,12 @@ export function ModelPowerSlider({
     ) ??
     powerSettings.find((setting) =>
       isSelectedPowerSetting(setting, selectedModel, selectedReasoningValue),
-    );
+    ) ??
+    (selectedModelOptions.reasoning === "persistent"
+      ? powerSettings.find((setting) =>
+          isSameModelSelection(setting.model, selectedModel),
+        )
+      : undefined);
   const steps = useMemo(
     () =>
       powerSettings.map((setting) => {

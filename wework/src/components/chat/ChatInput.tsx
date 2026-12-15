@@ -272,7 +272,7 @@ export interface ChatInputProps {
   onSelectCloudProject?: (project: CloudProject) => void
   isStreaming?: boolean
   isPersistentTurnActive?: boolean
-  inlineGuidanceMessageIds?: ReadonlySet<string>
+  inlineGuidanceMessageIds?: Pick<ReadonlySet<string>, 'has'>
   showPauseButton?: boolean
   onPause?: () => void
   showWorkspaceMenu?: boolean

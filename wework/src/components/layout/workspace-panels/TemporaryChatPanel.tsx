@@ -99,10 +99,10 @@ import {
 import { PersistentWorkingTimer } from '@/components/chat/composer/PersistentWorkingTimer'
 import {
   deriveRuntimePaneStatus,
-  inlineGuidanceMessageIds,
   isRuntimeTaskBusyError,
   persistentTurnTiming,
 } from '@/features/workbench/runtimePaneStatus'
+import { runtimeConversationTurnGuidanceIds } from '@wegent/chat-core/runtime-conversation-turns'
 import {
   appendAcceptedRuntimeConversationMessage,
   appendOptimisticRuntimeConversationGuidance,
@@ -672,13 +672,9 @@ export function TemporaryChatPanel({
       }),
     [address, messages, taskLifecycle]
   )
-  const inlineGuidanceIds = useMemo(
-    () =>
-      paneStatus.isPersistentTurnActive
-        ? inlineGuidanceMessageIds(visibleQueuedMessages, presentation.turns.at(-1))
-        : undefined,
-    [paneStatus.isPersistentTurnActive, presentation.turns, visibleQueuedMessages]
-  )
+  const inlineGuidanceIds = paneStatus.isPersistentTurnActive
+    ? runtimeConversationTurnGuidanceIds(scopedHistory.turns.at(-1))
+    : undefined
   const busy = sending || paneStatus.isBusy
   const persistentTiming =
     active && !hideProcessing && paneStatus.isPersistentTurnActive

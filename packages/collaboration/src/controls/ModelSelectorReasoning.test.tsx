@@ -441,6 +441,140 @@ describe("Catalog reasoning and independent recommended presets", () => {
     expect(document.querySelector('[data-testid="model-persistent-mode-toggle"]')).toBeNull()
   })
 
+  it('keeps an explicit-effort recommended preset active in persistent mode and unlocks back to sibling models', () => {
+    const luna = modelNamed('gpt-6-luna', ['low', 'high'])
+    const presetAstra: UnifiedModel = {
+      ...astra,
+      config: {
+        ...astra.config,
+        ui: {
+          ...((astra.config as { ui: Record<string, unknown> }).ui),
+          defaultModel: true,
+          sliderModelsConfig: {
+            defaultPreset: 'recommended',
+            presets: [
+              {
+                name: 'recommended',
+                models: [
+                  { modelName: luna.name, reasoningEffort: 'high' },
+                  { modelName: astra.name, reasoningEffort: 'high' },
+                  { modelName: astra.name, reasoningEffort: 'ultra' },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    }
+    const presetKey = `runtime:${presetAstra.name}:recommended`
+    const onSelectModelAndOptions = vi.fn()
+    function Harness({ initialOptions }: { initialOptions: ModelOptions }) {
+      const [currentModel, setCurrentModel] = useState<UnifiedModel>(presetAstra)
+      const [selection, setSelection] = useState<ModelOptions>(() =>
+        normalizeModelOptions(presetAstra, initialOptions)
+      )
+      return (
+        <ModelSelector
+          translate={createCollaborationTranslator('en')}
+          isMobile={false}
+          persistentModeEnabled
+          models={[luna, presetAstra]}
+          selectedModel={currentModel}
+          selectedModelOptions={selection}
+          disabled={false}
+          onSelectModel={next => {
+            if (next) setCurrentModel(next)
+          }}
+          onSelectModelAndOptions={(nextModel, nextOptions) => {
+            const normalized = normalizeModelOptions(nextModel, nextOptions)
+            onSelectModelAndOptions(nextModel, normalized)
+            setCurrentModel(nextModel)
+            setSelection(normalized)
+          }}
+          onSelectModelOption={(key, value) =>
+            setSelection(current =>
+              normalizeModelOptions(currentModel, { ...current, [key]: value })
+            )
+          }
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    }
+
+    act(() =>
+      root.render(
+        <Harness
+          initialOptions={{
+            reasoning: 'persistent',
+            reasoningBeforePersistent: 'high',
+            modelSelection: presetKey,
+          }}
+        />
+      )
+    )
+    act(() => element('model-selector-button').click())
+    expect(element('model-simple-header').getAttribute('data-explicit-model')).toBe('false')
+
+    const dragLeftToFirstStop = () => {
+      const toggle = element('model-persistent-mode-toggle') as HTMLButtonElement
+      toggle.setPointerCapture = vi.fn()
+      vi.spyOn(toggle, 'getBoundingClientRect').mockReturnValue(new DOMRect(200, 0, 28, 28))
+      const pointer = (type: string, x: number) => {
+        act(() => {
+          toggle.dispatchEvent(
+            new PointerEvent(type, {
+              pointerId: 1,
+              pointerType: 'mouse',
+              isPrimary: true,
+              clientX: x,
+              buttons: type === 'pointerup' ? 0 : 1,
+              bubbles: true,
+            })
+          )
+        })
+      }
+      pointer('pointerdown', 214)
+      const track = document.querySelector<HTMLElement>('[data-slot="slider-track"]')!
+      vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 24))
+      pointer('pointermove', 0)
+      pointer('pointerup', 0)
+    }
+
+    dragLeftToFirstStop()
+
+    expect(onSelectModelAndOptions).toHaveBeenCalledWith(
+      luna,
+      expect.objectContaining({
+        reasoning: 'high',
+        modelSelection: presetKey,
+      })
+    )
+    expect(onSelectModelAndOptions.mock.calls[0]?.[1]?.reasoningBeforePersistent).toBeUndefined()
+    expect(element('model-selection-mode').textContent).toBe('Recommended model set')
+
+    // Restored persistent state without reasoningBeforePersistent still stays in the preset.
+    onSelectModelAndOptions.mockClear()
+    act(() =>
+      root.render(
+        <Harness
+          key="restored"
+          initialOptions={{ reasoning: 'persistent', modelSelection: presetKey }}
+        />
+      )
+    )
+    act(() => element('model-selector-button').click())
+    expect(element('model-simple-header').getAttribute('data-explicit-model')).toBe('false')
+    dragLeftToFirstStop()
+    expect(onSelectModelAndOptions).toHaveBeenCalledWith(
+      luna,
+      expect.objectContaining({
+        reasoning: 'high',
+        modelSelection: presetKey,
+      })
+    )
+    expect(element('model-selection-mode').textContent).toBe('Recommended model set')
+  })
+
   it.each(["zh-CN", "en"] as const)(
     "names the fixed-model slider and preserves keyboard value changes in %s",
     (locale) => {

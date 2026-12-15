@@ -25,7 +25,7 @@ export interface ConversationQueuePanelProps {
   queuedMessages: QueuedWorkbenchMessage[]
   guidanceMessages: GuidanceWorkbenchMessage[]
   inlineGuidance?: boolean
-  inlineGuidanceIds?: ReadonlySet<string>
+  inlineGuidanceIds?: Pick<ReadonlySet<string>, 'has'>
   onCancelQueuedMessage?: (id: string) => void
   canCancelQueuedMessage?: (id: string) => boolean
   onForceStartQueuedMessage?: (id: string) => void
