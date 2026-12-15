@@ -237,6 +237,7 @@ impl ApprovalLease<'_> {
         if transcript.closed {
             return;
         }
+        transcript.approval_expired |= self.status == "expired";
         transcript.record(&event);
         sink.emit(kind, data);
     }
@@ -336,6 +337,10 @@ impl ShellRuntimeEventSink {
             revision: self.permission_revision,
             requires_task_link: self.requires_task_link,
         }
+    }
+
+    pub(in crate::runtime_work::handler) fn approval_expired(&self) -> bool {
+        self.transcript.lock().unwrap().approval_expired
     }
 
     pub(in crate::runtime_work::handler) fn decide_acp(

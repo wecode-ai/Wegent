@@ -631,9 +631,12 @@ export function createDesktopScenario({
         )
       } finally {
         releaseTeamSlot.resolve()
-        await cloud.updateRuntimeSettings({
-          max_concurrent_stand_in_tasks: previousSettings.max_concurrent_stand_in_tasks,
-        })
+        // A failed beforeSpawn leaves the isolated executor stopped. Preserve that failure.
+        if (cloud.remoteExecutor.exitCode === null && cloud.remoteExecutor.signalCode === null) {
+          await cloud.updateRuntimeSettings({
+            max_concurrent_stand_in_tasks: previousSettings.max_concurrent_stand_in_tasks,
+          })
+        }
       }
       await control.command('waitFor', row, {
         text: english ? 'Cancelled' : '已取消',

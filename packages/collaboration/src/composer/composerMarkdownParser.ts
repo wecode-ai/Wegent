@@ -364,7 +364,15 @@ export function parseComposerMarkdown(
       }),
   );
   if (!rich) return plainDocument(value, true);
-  const blocks = tree.children.map(block);
+  const blocks = tree.children.map(node => {
+    if (node.type !== 'code') return block(node)
+    // Markdown removes the first indent. Preserve it for top-level snippets, including
+    // the final newline of a whole-file drop, without parsing code as links or mentions.
+    const source = raw(node)
+    if (!/^[ \t]/.test(source)) return block(node)
+    const text = (tree.children.length === 1 ? value : source).replace(/\r\n?/g, '\n')
+    return schema.node('code_block', { fenced: false }, schema.text(text))
+  })
   if (blocks.at(-1)?.type.name !== "paragraph")
     blocks.push(schema.node("paragraph", { trailing: true }));
   return schema.node("doc", null, blocks);

@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { parseComposerClipboardHtml } from "./composerClipboard";
+import { parseComposerClipboardHtml, serializeComposerClipboardHtml } from './composerClipboard'
 import { createComposerLinkElement } from "./composerLinks";
 import { composerMarkdownText } from "./composerMarkdownParser";
 import {
   createComposerDocument,
   serializeComposerDocument,
 } from "./composerProseMirrorModel";
+
+it('preserves literal code URLs when a selected code block is copied into another draft', () => {
+  const value = '    url = "https://github.com/wecode-ai/Wegent/pull/5305"'
+  const doc = createComposerDocument(value)
+  const html = serializeComposerClipboardHtml(doc.slice(0, doc.firstChild!.nodeSize))
+  const pasted = parseComposerClipboardHtml(html)
+  expect(serializeComposerDocument(pasted!)).toBe(value)
+})
 
 it("allows long composer link labels to wrap", () => {
   const element = createComposerLinkElement({

@@ -1,3 +1,4 @@
+import { RefreshButton } from '@/components/common/RefreshButton'
 import { Tooltip } from '@/components/ui/tooltip'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
@@ -9,7 +10,7 @@ import type {
 } from '@/types/workspace-files'
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Code2, Eye, Folders, Loader2, RefreshCw } from 'lucide-react'
+import { Code2, Eye, Folders, Loader2 } from 'lucide-react'
 import { useCallback, useImperativeHandle, useMemo, useSyncExternalStore, type Ref } from 'react'
 import { createFileWorkspacePanelState } from './fileWorkspacePanelState'
 import { useWorkspaceMarkdownFileNavigation } from './useWorkspaceFileNavigation'
@@ -176,7 +177,11 @@ export function FileWorkspacePanel({
     selectedFilePath !== null &&
     retainedPreview.path !== selectedFilePath
   const displayedPreview =
-    preview && canEditPreview && !editing ? { ...preview, content: editedContent } : preview
+    previewMode === 'preview' && preview?.htmlContent !== undefined
+      ? { ...preview, content: preview.htmlContent, truncated: false }
+      : preview && canEditPreview && !editing
+        ? { ...preview, content: editedContent }
+        : preview
 
   return (
     <div
@@ -203,7 +208,7 @@ export function FileWorkspacePanel({
           else source.selectFile(entry)
         }}
       >
-        {previewTransitionVisible || (previewLoading && retainedPreview) || previewTransitioning ? (
+        {previewTransitionVisible || previewTransitioning ? (
           <span
             data-testid="workspace-file-preview-loading-indicator"
             className="flex h-4 w-4 items-center justify-center text-text-secondary"
@@ -223,17 +228,14 @@ export function FileWorkspacePanel({
         )}
         {selectedFilePath && !selectedPathIsDirectory && (
           <Tooltip label={t('workbench.workspace_file_refresh_preview')} side="bottom">
-            <ControlButton
-              variant="unstyled"
-              type="button"
-              data-testid="workspace-file-refresh-preview-button"
-              disabled={previewLoading || previewTransitionVisible}
-              onClick={source.refreshFile}
+            <RefreshButton
+              testId="workspace-file-refresh-preview-button"
+              label={t('workbench.workspace_file_refresh_preview')}
+              disabled={previewTransitionVisible}
+              loading={previewLoading && !previewTransitionVisible}
+              onRefresh={source.refreshFile}
               className="flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-muted hover:text-text-primary disabled:opacity-40 md:h-8 md:w-8"
-              aria-label={t('workbench.workspace_file_refresh_preview')}
-            >
-              <RefreshCw className="h-4 w-4" />
-            </ControlButton>
+            />
           </Tooltip>
         )}
         {preview && isPreviewableTextFile(preview.name) && (

@@ -957,29 +957,31 @@ export const RuntimeTaskRow = memo(function RuntimeTaskRow({
             data-testid={`runtime-local-task-archive-toast-${task.taskId}`}
             role="status"
             aria-live="polite"
-            className="electron-titlebar-interactive-region pointer-events-auto fixed left-1/2 top-5 z-[200] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-1 rounded-2xl border border-border bg-surface px-4 py-2 text-sm text-text-primary shadow-lg"
+            className="electron-titlebar-interactive-region pointer-events-auto fixed left-1/2 top-5 z-[200] flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-2 rounded-xl border border-border bg-popover py-1 pl-3 pr-1 text-sm text-text-primary shadow-lg"
           >
+            <Archive className="h-4 w-4 shrink-0 text-text-secondary" aria-hidden="true" />
+            <span className="min-w-0 max-w-sm truncate" title={task.title}>
+              {t('workbench.archive_runtime_task_pending', { title: task.title })}
+            </span>
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid={`runtime-local-task-archive-undo-${task.taskId}`}
               onClick={handleUndoArchive}
-              className="font-medium text-primary hover:underline"
+              className="h-11 shrink-0 rounded-lg border border-border px-2 font-medium hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus dark:bg-text-primary dark:text-background dark:hover:bg-text-primary/90 md:h-7"
             >
               {t('workbench.archive_runtime_task_undo', '撤销')}
             </ControlButton>
-            <span>{t('workbench.archive_runtime_task_pending', '，稍后将归档')}</span>
             <Tooltip
               label={t('workbench.archive_runtime_task_notice_close', '关闭归档提示')}
               testId={`runtime-local-task-archive-toast-close-${task.taskId}-tooltip`}
-              className="ml-2"
             >
               <ControlButton
                 variant="unstyled"
                 type="button"
                 data-testid={`runtime-local-task-archive-toast-close-${task.taskId}`}
                 onClick={handleDismissArchiveNotice}
-                className="flex h-5 w-5 items-center justify-center rounded-full text-text-muted hover:bg-muted hover:text-text-primary"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:h-7 md:w-7"
                 aria-label={t('workbench.archive_runtime_task_notice_close', '关闭归档提示')}
               >
                 <X className="h-3.5 w-3.5" />

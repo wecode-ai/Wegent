@@ -49,6 +49,7 @@ import { createRuntimeChatStream } from '@/api/runtime/runtimeChatStream'
 import { REMOTE_TEAM_BACKEND_UNSUPPORTED } from '@/api/runtimeWork'
 import type { ChatStreamHandlers } from '@/stream/chatStream'
 import { createCloudProjectSpaceApi } from './cloudProjectSpaceApi'
+import { createCloudArchiveCache } from './cloudArchiveCache'
 import { createModelCatalog } from './modelCatalog'
 import {
   canonicalCloudTaskPort,
@@ -57,7 +58,7 @@ import {
 } from './canonicalCloudTaskPort'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import {
-  notifyWorkbenchCloudArchivesChanged,
+  notifyWorkbenchArchivesChanged,
   notifyWorkbenchCloudSearchResults,
   notifyWorkbenchAutomationsChanged,
 } from '@/features/workbench/workbenchCloudDataEvents'
@@ -73,9 +74,7 @@ import { EMPTY_RUNTIME_WORK } from '@/features/workbench/workbenchCloudStatus'
 import { supportsCloudExecution } from '@/features/cloud-connection/modelExecution'
 import type {
   Attachment,
-  ArchivedConversationItem,
   ArchivedConversationsListRequest,
-  ArchivedConversationsListResponse,
   DeleteDeviceWorkspaceRequest,
   DeviceCommandResponse,
   DeviceInfo as RuntimeDeviceInfo,
@@ -112,7 +111,6 @@ import type { DeviceInfo } from '@/types/devices'
 import { mergeProjectPluginCatalogs } from '@/features/plugins/projectPluginCatalog'
 
 const LOCAL_DEVICE_ID = 'local-device'
-const CLOUD_BACKGROUND_CACHE_TTL_MS = 30_000
 
 async function uploadLocalAttachmentToCloud(
   attachment: Attachment,
@@ -256,10 +254,6 @@ function removeCurrentAppCloudRuntimeWork(
   }
 }
 
-function emptyArchiveList(): ArchivedConversationsListResponse {
-  return { items: [], projectGroups: [], total: 0 }
-}
-
 function emptyCleanupResponse(): RuntimeArchivedConversationCleanupResponse {
   return {
     success: true,
@@ -272,27 +266,6 @@ function emptyCleanupResponse(): RuntimeArchivedConversationCleanupResponse {
     bytes: 0,
     results: [],
   }
-}
-
-function mergeArchiveLists(
-  localList: ArchivedConversationsListResponse,
-  cloudList: ArchivedConversationsListResponse
-): ArchivedConversationsListResponse {
-  const items = [...localList.items, ...cloudList.items]
-  return {
-    items: items.sort(compareArchivedConversationUpdatedAt),
-    projectGroups: [...localList.projectGroups, ...cloudList.projectGroups],
-    total: localList.total + cloudList.total,
-  }
-}
-
-function compareArchivedConversationUpdatedAt(
-  left: ArchivedConversationItem,
-  right: ArchivedConversationItem
-): number {
-  const leftTime = left.updatedAt ? new Date(left.updatedAt).getTime() : 0
-  const rightTime = right.updatedAt ? new Date(right.updatedAt).getTime() : 0
-  return rightTime - leftTime
 }
 
 function mergeSearchResults(
@@ -493,9 +466,7 @@ export function createHybridWorkbenchServices(
   })
   const rememberedCloudSearch = new Map<string, RuntimeWorkSearchResponse>()
   const cloudSearchRequests = new Map<string, Promise<void>>()
-  const rememberedCloudArchives = new Map<string, ArchivedConversationsListResponse>()
-  const cloudArchiveRequests = new Map<string, Promise<void>>()
-  const cloudArchiveFetchedAt = new Map<string, number>()
+  const cloudArchives = createCloudArchiveCache(notifyWorkbenchArchivesChanged)
   const projectDevicePluginApis = new Map<string, ProjectDevicePluginApi>()
   const observeProjectPluginDevices = () => {
     const resolver = createWorkbenchDeviceResolver([
@@ -627,16 +598,13 @@ export function createHybridWorkbenchServices(
     })
     return { api, route }
   }
-  const invalidateCloudArchiveCache = () => {
-    rememberedCloudArchives.clear()
-    cloudArchiveFetchedAt.clear()
-  }
   const archiveAllCloudConversationsInBackground = () => {
     void Promise.resolve()
       .then(() => cloudServices.runtimeWorkApi!.archiveAllConversations())
-      .then(() => {
-        invalidateCloudArchiveCache()
-        notifyWorkbenchCloudArchivesChanged()
+      .then(response => {
+        if (!response.accepted && !response.acceptedCount) return
+        cloudArchives.invalidate()
+        notifyWorkbenchArchivesChanged()
       })
       .catch(error => {
         console.warn('[Wework] Failed to archive cloud conversations in background', error)
@@ -1019,38 +987,6 @@ export function createHybridWorkbenchServices(
         cloudSearchRequests.delete(key)
       })
     cloudSearchRequests.set(key, pending)
-  }
-  const listCloudArchivesInBackground = (
-    data: ArchivedConversationsListRequest,
-    forceRefresh: boolean
-  ) => {
-    const request = withoutArchiveSource(data)
-    const key = requestCacheKey(request)
-    const fetchedAt = cloudArchiveFetchedAt.get(key)
-    if (
-      cloudArchiveRequests.has(key) ||
-      (!forceRefresh &&
-        fetchedAt !== undefined &&
-        Date.now() - fetchedAt < CLOUD_BACKGROUND_CACHE_TTL_MS)
-    ) {
-      return
-    }
-    const pending = Promise.resolve()
-      .then(() =>
-        cloudServices.runtimeWorkApi!.listArchivedConversations({ ...request, source: 'cloud' })
-      )
-      .then(response => {
-        rememberedCloudArchives.set(key, response)
-        cloudArchiveFetchedAt.set(key, Date.now())
-        notifyWorkbenchCloudArchivesChanged()
-      })
-      .catch(error => {
-        console.warn('[Wework] Failed to refresh cloud archives in background', error)
-      })
-      .finally(() => {
-        cloudArchiveRequests.delete(key)
-      })
-    cloudArchiveRequests.set(key, pending)
   }
 
   const hybridDeviceApi: WorkbenchServices['deviceApi'] = {
@@ -1445,7 +1381,7 @@ export function createHybridWorkbenchServices(
       const request = routeByAddress(address).archiveRuntimeTask(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
+        if (response.accepted) cloudArchives.invalidate()
         return response
       })
     },
@@ -1467,17 +1403,16 @@ export function createHybridWorkbenchServices(
         ...request,
         source: 'local',
       })
-      listCloudArchivesInBackground(request, options?.forceRefresh === true)
-      const cloudResult =
-        rememberedCloudArchives.get(requestCacheKey(request)) ?? emptyArchiveList()
-      return mergeArchiveLists(localResult, cloudResult)
+      const loadCloud = () =>
+        cloudServices.runtimeWorkApi!.listArchivedConversations({ ...request, source: 'cloud' })
+      return cloudArchives.read(requestCacheKey(request), localResult, loadCloud, options)
     },
     archiveConversation(address: RuntimeTaskArchiveRequest) {
       const request = routeByAddress(address).archiveConversation(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
-        return response
+        if (response.accepted) cloudArchives.invalidate()
+        return { ...response, source: 'cloud' as const }
       })
     },
     archiveProjectConversations(data) {
@@ -1487,7 +1422,7 @@ export function createHybridWorkbenchServices(
       return isLocalProject
         ? localServices.runtimeWorkApi!.archiveProjectConversations(data)
         : cloudServices.runtimeWorkApi!.archiveProjectConversations(data).then(response => {
-            invalidateCloudArchiveCache()
+            if (response.accepted || response.acceptedCount) cloudArchives.invalidate()
             return response
           })
     },
@@ -1500,7 +1435,7 @@ export function createHybridWorkbenchServices(
       const request = routeByAddress(address).unarchiveConversation(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
+        if (response.accepted) cloudArchives.clear()
         return response
       })
     },
@@ -1508,7 +1443,7 @@ export function createHybridWorkbenchServices(
       const request = routeByAddress(address).deleteArchivedConversation(address)
       if (isLocalDeviceId(address.deviceId)) return request
       return request.then(response => {
-        invalidateCloudArchiveCache()
+        if (response.accepted) cloudArchives.clear()
         return response
       })
     },
@@ -1527,7 +1462,7 @@ export function createHybridWorkbenchServices(
         const response = await cloudServices.runtimeWorkApi!.deleteArchivedConversationsBulk({
           items: cloudItems,
         })
-        invalidateCloudArchiveCache()
+        if (response.accepted || response.acceptedCount) cloudArchives.clear()
         return response
       }
       return {

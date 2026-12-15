@@ -31,6 +31,7 @@ import {
 import { WebSearchActivityRows } from './WebSearchSources'
 import { getWebSearchActivityItems } from './webSearchActivity'
 import { truncate } from './toolBlockText'
+import { diffAddition, diffDeletion } from './toolDiffStyles'
 
 export function renderBlockDetail(block: ToolBlock) {
   const name = block.toolName.toLowerCase()
@@ -478,12 +479,16 @@ function FileEditDetail({ block }: { block: ToolBlock }) {
           className="space-y-1"
         >
           {preview.oldText && (
-            <pre className="max-h-24 max-w-full overflow-auto rounded-lg bg-red-50 px-3 py-2 text-xs leading-5 text-red-700">
+            <pre
+              className={`max-h-24 max-w-full overflow-auto rounded-lg px-3 py-2 font-mono text-xs leading-5 text-text-primary ${diffDeletion}`}
+            >
               {truncate(preview.oldText, 300)}
             </pre>
           )}
           {preview.newText && (
-            <pre className="max-h-24 max-w-full overflow-auto rounded-lg bg-green-50 px-3 py-2 text-xs leading-5 text-green-700">
+            <pre
+              className={`max-h-24 max-w-full overflow-auto rounded-lg px-3 py-2 font-mono text-xs leading-5 text-text-primary ${diffAddition}`}
+            >
               {truncate(preview.newText, 300)}
             </pre>
           )}
