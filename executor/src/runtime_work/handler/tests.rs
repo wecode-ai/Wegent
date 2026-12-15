@@ -6078,6 +6078,24 @@ async fn task_bound_archive_snapshots_only_its_managed_worktree() {
     assert!(result["cleanupError"].is_null(), "{result}");
     assert!(!path.exists());
     assert!(source.join("tracked.txt").exists());
+    let archived = handler.store.get_task("archive-owned").unwrap();
+    let list = archived_conversations_response(vec![archived], "device-1", &handler.worktrees);
+    let row = &list["items"][0];
+    assert_eq!(result["projectKey"], row["projectKey"]);
+    assert_eq!(result["projectName"], row["projectName"]);
+    // A stored task can outlive the checkout that supplied its project.
+    handler.upsert_local_task(RuntimeTaskLink::new_pending(
+        "archive-missing".to_owned(),
+        prepared.path.clone(),
+        "Missing checkout".to_owned(),
+    ));
+    let missing = handler
+        .archive_task(json!({"taskId":"archive-missing"}))
+        .await
+        .unwrap();
+    assert_eq!(missing["accepted"], true, "{missing}");
+    assert_eq!(missing["projectKey"], row["projectKey"]);
+    assert_eq!(missing["projectName"], row["projectName"]);
     handler.worktrees.restore(&path).unwrap();
     assert_eq!(
         fs::read_to_string(path.join("uncommitted.txt")).unwrap(),

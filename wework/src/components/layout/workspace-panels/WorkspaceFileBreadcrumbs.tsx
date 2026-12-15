@@ -1,6 +1,8 @@
 import type { MenuPosition } from '@/components/common/ActionMenu'
+import { cn } from '@/lib/utils'
 import type { WorkspaceFileApi, WorkspaceFileEntry, WorkspaceTarget } from '@/types/workspace-files'
 import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/controls/Popover'
+import { controlPopupSurface } from '@wegent/collaboration/controls/recipes'
 import { ChevronRight } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { WorkspaceDirectoryPicker } from './WorkspaceDirectoryPicker'
@@ -84,7 +86,7 @@ export function WorkspaceFileBreadcrumbs({
                         const rect = event.currentTarget.getBoundingClientRect()
                         onPathContextMenu(crumb.path, !file, { left: rect.left, top: rect.bottom })
                       }}
-                      className="flex h-7 shrink-0 items-center whitespace-nowrap rounded px-1 text-sm hover:bg-muted data-[open]:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-primary"
+                      className="flex h-11 shrink-0 items-center whitespace-nowrap rounded-md px-1.5 text-sm hover:bg-muted data-[open]:bg-muted focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus md:h-7"
                     />
                   }
                 >
@@ -109,7 +111,10 @@ export function WorkspaceFileBreadcrumbs({
                     align="start"
                     sideOffset={1}
                     collisionPadding={8}
-                    className="z-popover h-80 max-h-[var(--available-height)] w-80 max-w-[calc(100vw-1rem)] rounded-lg border border-border bg-popover p-1 text-text-primary shadow-sm outline-none"
+                    className={cn(
+                      controlPopupSurface,
+                      'h-80 max-h-[var(--available-height)] w-80 max-w-[calc(100vw-1rem)] p-1'
+                    )}
                   >
                     <WorkspaceDirectoryPicker
                       directoryPath={crumb.directoryPath}

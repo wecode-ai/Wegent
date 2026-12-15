@@ -322,7 +322,7 @@ fn cancelled_assistant_projection_preserves_final_and_narrative_visibility() {
 
         let regions = codex_turn_search_regions(
             &turn,
-            &HashMap::new(),
+            &Default::default(),
             None,
             &mut AsyncReplySearchProjection::default(),
         );

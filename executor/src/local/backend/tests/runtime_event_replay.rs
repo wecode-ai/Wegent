@@ -37,6 +37,7 @@ async fn receive_through(
 #[test]
 fn connection_replacement_preserves_runtime_event_delivery_progress() {
     let _guard = env_lock();
+    let _broker = crate::plugin_account_auth::broker::test_lock().blocking_lock();
     let home = tempfile::tempdir().unwrap();
     let previous_home = env::var_os("WEGENT_EXECUTOR_HOME");
     env::set_var("WEGENT_EXECUTOR_HOME", home.path());

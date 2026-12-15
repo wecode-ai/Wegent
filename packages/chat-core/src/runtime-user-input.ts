@@ -374,9 +374,17 @@ function asyncQuestionTurn<TAttachment, TFileChanges>(
 function asyncReplyCanAnswerTurn(reply: AsyncReplyMessage, question: AsyncQuestionTurn): boolean {
   if (question.clientUserMessageId && reply.id === question.clientUserMessageId) return false
   const replyTime = Date.parse(reply.createdAt)
-  if (Number.isFinite(replyTime) && question.createdAtMs != null && replyTime < question.createdAtMs)
-    return false
   const replyTurnId = reply.turnId
+  if (question.createdAtMs != null && replyTime < question.createdAtMs) {
+    // Restored prompts can inherit a whole-second turn start. Only a distinct
+    // following turn in that same second can use transcript order to break the tie.
+    return Boolean(
+      question.turnId &&
+        replyTurnId &&
+        question.turnId !== replyTurnId &&
+        replyTime === Math.floor(question.createdAtMs / 1_000) * 1_000
+    )
+  }
   if (!question.turnId || !replyTurnId || question.turnId !== replyTurnId) return true
   return reply.runtimeGuidance === true
 }
