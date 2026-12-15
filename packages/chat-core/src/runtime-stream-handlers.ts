@@ -1031,7 +1031,7 @@ export function createRuntimeTaskStreamHandlers(
         !unsettledAssistantTurnIds.has(payload.turnId)
       ) {
         unsettledAssistantTurnIds.add(payload.turnId);
-        handlers.onAssistantStart?.(payload.turnId);
+        startAssistantTurn(payload.turnId);
         handlers.onMessageAction({
           type: "assistant_started",
           taskId: payload.taskId,
