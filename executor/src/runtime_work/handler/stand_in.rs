@@ -757,27 +757,28 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         }
-        let matching = super::personal_stand_in::matching_personal_roles(configs, issue);
-        if matching.is_empty() {
+        let matched = super::personal_stand_in::match_personal_roles(configs, issue);
+        if matched.roles.is_empty() {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
         // A concurrent dispatch can finish while we wait for the issue gate.
         // Check the actual owner before consulting per-role history and tombstones:
         // eligibility at assignment time can differ from today's role priority.
-        let handled_role = (matching.len() > 1)
-            .then(|| self.store.accepted_matching_role(&matching, issue, binding))
+        let handled_role = (matched.roles.len() > 1)
+            .then(|| {
+                self.store
+                    .accepted_matching_role(&matched.roles, issue, binding)
+            })
             .flatten()
             .or_else(|| {
-                super::personal_stand_in::automatic_assignment_roles(configs, issue)
-                    .into_iter()
-                    .find(|role| {
-                        self.stand_in_assignment_is_handled(
-                            role,
-                            &self.stand_in_task_id(role, issue),
-                            binding,
-                        )
-                    })
+                matched.automatic_role.filter(|role| {
+                    self.stand_in_assignment_is_handled(
+                        role,
+                        &self.stand_in_task_id(role, issue),
+                        binding,
+                    )
+                })
             });
         if let Some(role) = handled_role {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
@@ -818,20 +819,15 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         };
-        let eligible_configs: Vec<Value> = matching
-            .into_iter()
-            .filter(|config| issue_after_enable(assignment, config, issue))
-            .cloned()
-            .collect();
-        let eligible =
-            super::personal_stand_in::automatic_assignment_roles(&eligible_configs, issue);
-        if eligible.is_empty() {
+        let Some(eligible_role) = matched
+            .select_automatic_role(issue, |role| issue_after_enable(assignment, role, issue))
+        else {
             self.log_stand_in_decision(config, issue, "assignment_before_role_enabled", json!({
                 "assignedAt":assignment["created_at"],
                 "roleEnableTimes":configs.iter().map(|role|json!({"id":role["id"],"enabledAfter":role["enabledAfter"]})).collect::<Vec<_>>()
             }));
             return Ok(());
-        }
+        };
         let existing = self
             .runtime_http(
                 reqwest::Method::GET,
@@ -854,16 +850,15 @@ impl RuntimeWorkRpcHandler {
             );
             return Ok(());
         }
-        if eligible.iter().any(|role| {
-            existing
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|row| self.assignment_handled_by_another_role(role, issue, binding, row))
-        }) {
+        if existing
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| self.assignment_handled_by_another_role(eligible_role, issue, binding, row))
+        {
             return Ok(());
         }
-        self.dispatch_cloud_stand_in_roles(&eligible, issue, binding, &existing)
+        self.dispatch_cloud_stand_in_roles(&[eligible_role], issue, binding, &existing)
             .await
     }
 

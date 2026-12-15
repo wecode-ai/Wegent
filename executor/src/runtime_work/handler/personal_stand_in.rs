@@ -1203,13 +1203,81 @@ impl RuntimeWorkRpcHandler {
     }
 }
 
+pub(super) struct MatchedPersonalRoles<'a> {
+    pub(super) roles: Vec<&'a Value>,
+    pub(super) automatic_role: Option<&'a Value>,
+}
+
+impl<'a> MatchedPersonalRoles<'a> {
+    pub(super) fn select_automatic_role(
+        &self,
+        issue: &Value,
+        mut predicate: impl FnMut(&Value) -> bool,
+    ) -> Option<&'a Value> {
+        let best = self.automatic_role?;
+        if predicate(best) {
+            return Some(best);
+        }
+        let mut fallback = None;
+        for &role in &self.roles {
+            if std::ptr::eq(role, best)
+                || !dispatch_authorizes_role(role, issue)
+                || !predicate(role)
+            {
+                continue;
+            }
+            if role_match_priority(role, issue) == Some(0) {
+                return Some(role);
+            }
+            fallback.get_or_insert(role);
+        }
+        fallback
+    }
+}
+
+fn role_match_priority(role: &Value, issue: &Value) -> Option<u8> {
+    let scope_priority = |scope: &Value| {
+        if !issue_tags_match(scope, issue) {
+            return None;
+        }
+        let has_tags = scope["tags"]
+            .as_array()
+            .is_some_and(|tags| !tags.is_empty());
+        Some(if has_tags { 0 } else { 1 })
+    };
+    match role["issueScopeTags"].as_array() {
+        Some(scopes) => scopes.iter().filter_map(scope_priority).min(),
+        None => scope_priority(role),
+    }
+}
+
+pub(super) fn match_personal_roles<'a>(
+    configs: &'a [Value],
+    issue: &Value,
+) -> MatchedPersonalRoles<'a> {
+    let mut roles = Vec::new();
+    let mut automatic_role = None;
+    let mut best_priority = u8::MAX;
+    for role in configs {
+        let Some(priority) = role_match_priority(role, issue) else {
+            continue;
+        };
+        roles.push(role);
+        if priority < best_priority && dispatch_authorizes_role(role, issue) {
+            best_priority = priority;
+            automatic_role = Some(role);
+        }
+    }
+    MatchedPersonalRoles {
+        roles,
+        automatic_role,
+    }
+}
+
 pub(super) fn matching_personal_roles<'a>(configs: &'a [Value], issue: &Value) -> Vec<&'a Value> {
     configs
         .iter()
-        .filter(|role| match role["issueScopeTags"].as_array() {
-            Some(scopes) => scopes.iter().any(|scope| issue_tags_match(scope, issue)),
-            None => issue_tags_match(role, issue),
-        })
+        .filter(|role| role_match_priority(role, issue).is_some())
         .collect()
 }
 
@@ -1226,26 +1294,13 @@ pub(super) fn automatic_assignment_roles<'a>(
     configs: &'a [Value],
     issue: &Value,
 ) -> Vec<&'a Value> {
-    matching_personal_roles(configs, issue)
-        .into_iter()
+    configs
+        .iter()
         .filter(|role| dispatch_authorizes_role(role, issue))
+        .filter_map(|role| role_match_priority(role, issue).map(|priority| (role, priority)))
         // One automatic assignment selects one role; explicit role dispatch is separate.
-        .min_by_key(|role| {
-            let tagged = |scope: &Value| {
-                scope["tags"]
-                    .as_array()
-                    .is_some_and(|tags| !tags.is_empty())
-                    && issue_tags_match(scope, issue)
-            };
-            if role["issueScopeTags"]
-                .as_array()
-                .map_or_else(|| tagged(role), |scopes| scopes.iter().any(tagged))
-            {
-                0
-            } else {
-                1
-            }
-        })
+        .min_by_key(|(_, priority)| *priority)
+        .map(|(role, _)| role)
         .into_iter()
         .collect()
 }
@@ -1352,5 +1407,40 @@ mod automatic_role_selection_tests {
             })
         )
         .is_empty());
+    }
+
+    #[test]
+    fn matched_personal_roles_reuse_single_pass_priority_and_filter_fallback() {
+        let roles = vec![
+            json!({"id":"general-a"}),
+            json!({"id":"review-a","tags":["review"]}),
+            json!({"id":"general-b"}),
+            json!({"id":"review-b","tags":["review"]}),
+            json!({"id":"other","tags":["other"]}),
+        ];
+        let issue = json!({"tags":["review"]});
+        let matched = match_personal_roles(&roles, &issue);
+        let ids: Vec<_> = matched
+            .roles
+            .iter()
+            .filter_map(|role| role["id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["general-a", "review-a", "general-b", "review-b"]);
+        assert_eq!(matched.automatic_role.unwrap()["id"], "review-a");
+        assert_eq!(
+            matched
+                .select_automatic_role(&issue, |role| role["id"] != "review-a")
+                .unwrap()["id"],
+            "review-b"
+        );
+        assert_eq!(
+            matched
+                .select_automatic_role(&issue, |role| {
+                    role["id"] != "review-a" && role["id"] != "review-b"
+                })
+                .unwrap()["id"],
+            "general-a"
+        );
+        assert!(matched.select_automatic_role(&issue, |_| false).is_none());
     }
 }
