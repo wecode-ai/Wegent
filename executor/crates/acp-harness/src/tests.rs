@@ -400,3 +400,231 @@ echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"protected"}}'
     );
     assert!(!cwd.join("workspace-boundary").exists());
 }
+
+#[test]
+fn approval_adapter_resolves_modes_and_extracts_antigravity_auto_review_metadata() {
+    let with_auto = json!({
+        "modes": {
+            "currentModeId": "default",
+            "availableModes": [
+                {"id": "default"},
+                {"id": "accept-edits"},
+                {"id": "auto"}
+            ]
+        }
+    });
+    let without_auto = json!({
+        "modes": {
+            "currentModeId": "default",
+            "availableModes": [
+                {"id": "default"},
+                {"id": "accept-edits"}
+            ]
+        }
+    });
+    let grouped_config = json!({
+        "configOptions": [{
+            "id": "mode",
+            "type": "select",
+            "currentValue": "auto",
+            "options": [{
+                "group": "Execution",
+                "options": [{"value": "default"}, {"value": "auto"}]
+            }]
+        }]
+    });
+    let auto_cap = json!({"_meta": {"antigravity": {"autoReview": true}}});
+
+    assert!(SessionProfile::Antigravity.supports_auto_review(&Value::Null, &with_auto));
+    assert!(!SessionProfile::Antigravity.supports_auto_review(&auto_cap, &without_auto));
+    assert!(SessionProfile::Antigravity.supports_auto_review(&Value::Null, &grouped_config));
+    // Empty resume metadata falls back to advertised initialize capability.
+    assert!(SessionProfile::Antigravity.supports_auto_review(&auto_cap, &json!({})));
+    assert!(!SessionProfile::Antigravity.supports_auto_review(&Value::Null, &json!({})));
+    assert!(!SessionProfile::Standard.supports_auto_review(&auto_cap, &with_auto));
+    assert_eq!(current_mode_id(&grouped_config), Some("auto"));
+
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(
+            ApprovalMode::Default,
+            &Value::Null,
+            &with_auto
+        ),
+        Some("default")
+    );
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(
+            ApprovalMode::WorkspaceEdits,
+            &Value::Null,
+            &with_auto
+        ),
+        Some("accept-edits")
+    );
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(
+            ApprovalMode::AutoReview,
+            &Value::Null,
+            &with_auto
+        ),
+        Some("auto")
+    );
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(
+            ApprovalMode::AutoReview,
+            &auto_cap,
+            &without_auto
+        ),
+        Some("accept-edits")
+    );
+    assert_eq!(
+        SessionProfile::Antigravity.approval_mode_id(
+            ApprovalMode::AutoReview,
+            &auto_cap,
+            &json!({})
+        ),
+        Some("auto")
+    );
+    assert_eq!(
+        SessionProfile::Standard.approval_mode_id(ApprovalMode::AutoReview, &auto_cap, &with_auto),
+        None
+    );
+
+    let params = json!({
+        "_meta": {
+            "antigravity": {
+                "autoReview": {
+                    "decision": "escalated",
+                    "mode": "auto",
+                    "trigger": {"type": "default_grant", "detail": "write_file(/)"}
+                }
+            }
+        }
+    });
+    assert_eq!(
+        SessionProfile::Antigravity.approval_metadata(&params),
+        Some(ApprovalMetadata {
+            decision: Some("escalated".into()),
+            mode: Some("auto".into()),
+            trigger_type: Some("default_grant".into()),
+            trigger_detail: Some("write_file(/)".into()),
+        })
+    );
+    assert_eq!(SessionProfile::Standard.approval_metadata(&params), None);
+}
+
+#[tokio::test]
+async fn configure_approval_mode_handles_fallback_resume_and_prompt_updates() {
+    // 1. Unavailable "auto" falls back to "accept-edits" and propagates prompt updates/metadata.
+    let script = r#"
+expect() {
+    IFS= read -r line || exit 10
+    case "$line" in
+        *"$1"*) ;;
+        *) exit 11 ;;
+    esac
+}
+expect '"method":"initialize"'
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"autoReview":true}}}}}'
+expect '"method":"session/new"'
+echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"agy-1","modes":{"currentModeId":"default","availableModes":[{"id":"default"},{"id":"accept-edits"}]}}}'
+expect '"modeId":"accept-edits"'
+echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+expect '"method":"session/prompt"'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}'
+echo '{"jsonrpc":"2.0","id":"perm","method":"session/request_permission","params":{"sessionId":"agy-1","toolCall":{"toolCallId":"c1","name":"run_command"},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}],"_meta":{"antigravity":{"autoReview":{"decision":"escalated","mode":"auto","trigger":{"type":"default_fallback"}}}}}}'
+expect '"optionId":"allow"'
+echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
+"#;
+    let mut launch = Launch::antigravity("/bin/sh".into(), std::env::current_dir().unwrap());
+    launch.args = vec!["-c".into(), script.into()];
+    let mut session = AcpSession::launch(&launch, None).await.unwrap();
+    assert!(!session.supports_auto_review());
+
+    session
+        .configure_approval_mode(ApprovalMode::AutoReview)
+        .await
+        .unwrap();
+    // Repeated call with same resolved target must not emit another RPC.
+    session
+        .configure_approval_mode(ApprovalMode::WorkspaceEdits)
+        .await
+        .unwrap();
+    assert_eq!(
+        session.session_metadata()["modes"]["currentModeId"],
+        "accept-edits"
+    );
+
+    let (tx, controls) = mpsc::channel(4);
+    let mut seen_meta = None;
+    let outcome = session
+        .prompt(
+            vec![json!({"type":"text","text":"go"})],
+            controls,
+            |event| {
+                if let Event::Permission {
+                    request_id,
+                    approval_metadata,
+                    ..
+                } = event
+                {
+                    seen_meta = approval_metadata;
+                    tx.try_send(Control::Approve {
+                        request_id,
+                        option_id: "allow".into(),
+                    })
+                    .unwrap();
+                }
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.stop_reason, "end_turn");
+    assert_eq!(session.session_metadata()["modes"]["currentModeId"], "auto");
+    assert_eq!(
+        seen_meta,
+        Some(ApprovalMetadata {
+            decision: Some("escalated".into()),
+            mode: Some("auto".into()),
+            trigger_type: Some("default_fallback".into()),
+            trigger_detail: None,
+        })
+    );
+
+    // 2. Empty session/resume response retains auto via initialize capability and honors setup current_mode_update.
+    let resume_script = r#"
+expect() {
+    IFS= read -r line || exit 10
+    case "$line" in
+        *"$1"*) ;;
+        *) exit 11 ;;
+    esac
+}
+expect '"method":"initialize"'
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}},"_meta":{"antigravity":{"autoReview":true}}}}}'
+expect '"method":"session/resume"'
+echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-resumed","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"}}}'
+echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+expect '"modeId":"accept-edits"'
+echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+"#;
+    let mut resume_launch = Launch::antigravity("/bin/sh".into(), std::env::current_dir().unwrap());
+    resume_launch.args = vec!["-c".into(), resume_script.into()];
+    let mut resumed = AcpSession::launch(&resume_launch, Some("agy-resumed"))
+        .await
+        .unwrap();
+    assert!(resumed.supports_auto_review());
+    // Already in "auto" from setup current_mode_update -> must NOT send a redundant session/set_mode.
+    resumed
+        .configure_approval_mode(ApprovalMode::AutoReview)
+        .await
+        .unwrap();
+    // Switching to WorkspaceEdits sends session/set_mode("accept-edits").
+    resumed
+        .configure_approval_mode(ApprovalMode::WorkspaceEdits)
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed.session_metadata()["modes"]["currentModeId"],
+        "accept-edits"
+    );
+}

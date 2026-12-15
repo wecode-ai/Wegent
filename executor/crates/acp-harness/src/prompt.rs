@@ -139,6 +139,10 @@ async fn handle_frame(
                 && update["availableCommands"].is_array()
             {
                 session.metadata["availableCommands"] = update["availableCommands"].clone();
+            } else if update["sessionUpdate"] == "current_mode_update" {
+                if let Some(mode_id) = update["currentModeId"].as_str() {
+                    session.metadata["modes"]["currentModeId"] = json!(mode_id);
+                }
             }
             emit(Event::Update(update));
         }
@@ -171,6 +175,7 @@ async fn register_permission(
     pending: &mut Pending,
     emit: &mut impl FnMut(Event),
 ) -> Result<(), AcpError> {
+    let approval_metadata = session.profile.approval_metadata(&params);
     let Ok(mut options) = serde_json::from_value::<Vec<PermissionOption>>(params["options"].take())
     else {
         return session.transport.reject(native_id, -32602).await;
@@ -212,6 +217,7 @@ async fn register_permission(
         request_id,
         tool_call: params["toolCall"].take(),
         options,
+        approval_metadata,
     });
     Ok(())
 }

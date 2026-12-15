@@ -149,6 +149,8 @@ impl AcpProvider {
     }
 
     fn public_models<'a>(&'a self, discovery: &'a Discovery) -> impl Iterator<Item = Value> + 'a {
+        let supported_command_approvals =
+            supported_command_approvals(&self.kind, &discovery.capabilities);
         discovery
             .models
             .iter()
@@ -159,6 +161,7 @@ impl AcpProvider {
                     "model_id": model.id, "local_model_id": model.id, "label": model.label,
                     "account_label": self.label, "is_default": model.is_default,
                     "supported_permission_modes": ["full-access"],
+                    "supported_command_approvals": supported_command_approvals,
                 });
                 if index == 0 && !discovery.provider_model_aliases.is_empty() {
                     entry["provider_model_aliases"] = json!(discovery.provider_model_aliases);
@@ -691,12 +694,31 @@ fn store_error(_: impl std::fmt::Display) -> AppIpcError {
     )
 }
 
+pub(super) fn supported_command_approvals(
+    provider_kind: &str,
+    capabilities: &Value,
+) -> Vec<&'static str> {
+    let auto_review = capabilities.get("autoReview").and_then(Value::as_bool);
+    if provider_kind == ANTIGRAVITY_ID {
+        if auto_review == Some(false) {
+            vec!["manual", "automatic"]
+        } else {
+            vec!["manual", "ai", "automatic"]
+        }
+    } else if auto_review == Some(true) {
+        vec!["manual", "ai"]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(super) async fn discover(launch: &Launch) -> Discovery {
     match tokio::time::timeout(PROBE_TIMEOUT, AcpSession::launch(launch, None)).await {
         Ok(Ok(session)) => Discovery {
             error: None,
             capabilities: json!({
                 "loadSession": session.can_resume(),
+                "autoReview": session.supports_auto_review(),
                 "promptCapabilities": {
                     "image": session.agent_capabilities()["promptCapabilities"]["image"] == true,
                     "audio": session.agent_capabilities()["promptCapabilities"]["audio"] == true,
@@ -802,6 +824,7 @@ mod tests {
                 "local_model_id": "configured/model", "label": "Configured model",
                 "account_label": "Antigravity", "is_default": true,
                 "supported_permission_modes": ["full-access"],
+                "supported_command_approvals": ["manual", "ai", "automatic"],
                 "provider_model_aliases": ["configured"],
                 "model_family": {
                     "id": "configured",
@@ -809,6 +832,29 @@ mod tests {
                     "effort": {"id": "low", "label": "Lower", "order": 0}
                 },
             })
+        );
+    }
+
+    #[test]
+    fn supported_command_approvals_reflect_provider_auto_review_capability() {
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &json!({"autoReview": true})),
+            vec!["manual", "ai", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &json!({"autoReview": false})),
+            vec!["manual", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals(ANTIGRAVITY_ID, &Value::Null),
+            vec!["manual", "ai", "automatic"]
+        );
+        assert_eq!(
+            supported_command_approvals("acp", &json!({"autoReview": true})),
+            vec!["manual", "ai"]
+        );
+        assert!(
+            supported_command_approvals(OPENCODE_KIND, &json!({"autoReview": false})).is_empty()
         );
     }
 

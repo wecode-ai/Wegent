@@ -2199,6 +2199,7 @@
     "command_approval_manual_help": "每次由你决定是否执行",
     "command_approval_ai": "AI 审核高危命令",
     "command_approval_ai_help": "由 Codex 审核并决定是否执行",
+    "command_approval_ai_help_acp": "由 AI 预审安全命令，高危操作由你确认",
     "command_approval_automatic": "自动执行高危命令",
     "command_approval_automatic_help": "无需逐次确认",
     "command_approval_title": "高危命令处理方式",

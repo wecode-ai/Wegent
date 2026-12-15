@@ -8,7 +8,7 @@ mod models;
 mod prompt;
 
 mod providers;
-pub use providers::AntigravityLogin;
+pub use providers::{AntigravityLogin, ApprovalMetadata, ApprovalMode};
 mod transport;
 
 use std::{collections::BTreeMap, fs::File, io, path::PathBuf, sync::Arc, time::Duration};
@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::{sync::mpsc, time::timeout};
 
-use models::{config_options, Models};
+use models::{config_options, select_config, Models};
 pub use models::{SessionModel, SessionModelEffort, SessionModelFamily};
 use providers::SessionProfile;
 use transport::Transport;
@@ -254,6 +254,7 @@ pub enum Event {
         request_id: u64,
         tool_call: Value,
         options: Vec<PermissionOption>,
+        approval_metadata: Option<ApprovalMetadata>,
     },
     PermissionSettled {
         request_id: u64,
@@ -403,6 +404,36 @@ impl AcpSession {
         &self.metadata
     }
 
+    pub fn supports_auto_review(&self) -> bool {
+        self.profile
+            .supports_auto_review(self.agent_capabilities(), &self.metadata)
+    }
+
+    /// Translate a Wework approval mode into the provider's native ACP session mode.
+    pub async fn configure_approval_mode(&mut self, mode: ApprovalMode) -> Result<(), AcpError> {
+        if !self.ready {
+            return Err(AcpError::Closed);
+        }
+        let Some(target) =
+            self.profile
+                .approval_mode_id(mode, self.agent_capabilities(), &self.metadata)
+        else {
+            return Ok(());
+        };
+        if current_mode_id(&self.metadata) == Some(target) {
+            return Ok(());
+        }
+        let params = json!({"sessionId": self.session_id, "modeId": target});
+        if let Err(error) =
+            complete_request(&mut self.transport, "session/set_mode", params, |_| {}).await
+        {
+            self.close();
+            return Err(error);
+        }
+        self.metadata["modes"]["currentModeId"] = json!(target);
+        Ok(())
+    }
+
     pub async fn select_model(&mut self, model_id: &str) -> Result<(), AcpError> {
         if !self.ready {
             return Err(AcpError::Closed);
@@ -550,6 +581,20 @@ fn response(method: &'static str, mut frame: Value) -> Result<Value, AcpError> {
         .ok_or(AcpError::InvalidResponse("missing result"))
 }
 
+fn current_mode_id(metadata: &Value) -> Option<&str> {
+    metadata["modes"]["currentModeId"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .or_else(|| {
+            select_config(metadata, "mode").and_then(|option| {
+                option["currentValue"]
+                    .as_str()
+                    .or_else(|| option["current_value"].as_str())
+                    .filter(|value| !value.is_empty())
+            })
+        })
+}
+
 fn remember_setup_update(updates: &mut Value, mut params: Value) {
     let Some(session_id) = params["sessionId"].as_str().map(str::to_owned) else {
         return;
@@ -568,6 +613,12 @@ fn remember_setup_update(updates: &mut Value, mut params: Value) {
             updates["sessionId"] = json!(session_id);
             updates["availableCommands"] = params["update"]["availableCommands"].take();
         }
+        Some("current_mode_update") => {
+            if let Some(mode_id) = params["update"]["currentModeId"].as_str() {
+                updates["sessionId"] = json!(session_id);
+                updates["currentModeId"] = json!(mode_id);
+            }
+        }
         _ => {}
     }
 }
@@ -585,6 +636,11 @@ fn apply_setup_updates(metadata: &mut Value, mut updates: Value, session_id: &st
         };
         if !updates[key].is_null() && missing {
             metadata[key] = updates[key].take();
+        }
+    }
+    if let Some(mode_id) = updates["currentModeId"].as_str() {
+        if metadata["modes"]["currentModeId"].is_null() {
+            metadata["modes"]["currentModeId"] = json!(mode_id);
         }
     }
 }

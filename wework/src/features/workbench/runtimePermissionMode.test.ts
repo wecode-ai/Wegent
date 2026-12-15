@@ -3,10 +3,13 @@
 import { describe, expect, test } from 'vitest'
 import {
   DEFAULT_RUNTIME_PERMISSION_MODE,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
   runtimePermissionProfile,
+  supportedRuntimeCommandApprovals,
 } from './runtimePermissionMode'
+import { antigravityCatalogModels } from './antigravityCatalogModels'
 import { normalizeModelOptions } from '@/lib/model-ui'
 import type { UnifiedModel } from '@/types/api'
 
@@ -56,5 +59,62 @@ describe('runtimePermissionMode', () => {
     expect(normalizeModelOptions(model, { permissionMode: 'full-access' })).toMatchObject({
       permissionMode: 'full-access',
     })
+  })
+
+  test('resolves ACP command approvals from model capabilities with Antigravity fallback', () => {
+    expect(
+      supportedRuntimeCommandApprovals({
+        name: 'acp:["antigravity","model"]',
+        type: 'runtime',
+        runtime: { family: 'acp', provider: 'antigravity' },
+        config: { supportedCommandApprovals: ['manual', 'automatic'] },
+      })
+    ).toEqual(['manual', 'automatic'])
+
+    expect(
+      supportedRuntimeCommandApprovals({
+        name: 'acp:["antigravity","catalog"]',
+        type: 'public',
+        runtime: { family: 'acp', provider: 'antigravity' },
+      })
+    ).toEqual(['manual', 'ai', 'automatic'])
+
+    expect(
+      supportedRuntimeCommandApprovals({
+        name: 'acp:["custom","model"]',
+        type: 'runtime',
+        runtime: { family: 'acp', provider: 'custom' },
+        config: { supportedCommandApprovals: ['manual', 'ai', 'automatic'] },
+      })
+    ).toEqual(['manual', 'ai', 'automatic'])
+
+    expect(
+      supportedRuntimeCommandApprovals({
+        name: 'acp:["acp-opencode","model"]',
+        type: 'runtime',
+        runtime: { family: 'acp', provider: 'acp-opencode' },
+      })
+    ).toEqual([])
+
+    const projected = antigravityCatalogModels([
+      {
+        name: 'cloud-openai',
+        type: 'public',
+        config: { interfaceProtocols: ['openai-chat-completions'] },
+      },
+      {
+        name: 'acp:["antigravity","native"]',
+        type: 'runtime',
+        runtime: { family: 'acp', provider: 'antigravity' },
+        config: { supportedCommandApprovals: ['manual', 'automatic'] },
+      },
+    ])
+    expect(supportedRuntimeCommandApprovals(projected[0])).toEqual(['manual', 'automatic'])
+    expect(runtimeCommandApprovalAiHelp(projected[0], (_key, fallback) => fallback)).toBe(
+      '由 AI 预审安全命令，高危操作由你确认'
+    )
+    expect(
+      runtimeCommandApprovalAiHelp({ name: 'gpt-5', type: 'runtime' }, (_key, fallback) => fallback)
+    ).toBeUndefined()
   })
 })

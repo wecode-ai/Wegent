@@ -5,7 +5,17 @@ import type { UnifiedModel } from '@/types/api'
 const protocol = 'openai-chat-completions'
 
 /** Project the same model identity into Antigravity's existing model picker. */
-export function antigravityCatalogModels(models: UnifiedModel[]): UnifiedModel[] {
+export function antigravityCatalogModels(
+  models: UnifiedModel[],
+  sourceModels: readonly UnifiedModel[] = models
+): UnifiedModel[] {
+  const nativeApprovals = sourceModels.find(
+    candidate =>
+      candidate.runtime?.family === 'acp' &&
+      candidate.runtime?.provider === 'antigravity' &&
+      Array.isArray(candidate.config?.supportedCommandApprovals)
+  )?.config?.supportedCommandApprovals
+
   return models.flatMap(model => {
     if (model.isActive === false || model.compatibilityDisabled || model.runtime?.family === 'acp')
       return []
@@ -29,6 +39,7 @@ export function antigravityCatalogModels(models: UnifiedModel[]): UnifiedModel[]
           nativeModelId: id,
           harnessProviderLabel: 'Antigravity',
           weworkAntigravityModel: model.name,
+          ...(nativeApprovals ? { supportedCommandApprovals: nativeApprovals } : {}),
           ui: { modelLabel: model.displayName ?? model.name },
         },
       },

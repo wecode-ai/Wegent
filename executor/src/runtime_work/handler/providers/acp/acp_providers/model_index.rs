@@ -232,14 +232,62 @@ pub(in crate::runtime_work::handler) fn pinned_model(
     provider: &str,
     model_id: &str,
 ) -> Result<Option<Value>, AppIpcError> {
-    Ok(read_pinned_model(provider, model_id)?.map(|model| {
-        json!({
-            "runtime": "acp", "provider": provider, "provider_instance_id": provider,
-            "model_id": model_id, "local_model_id": model_id, "label": model.label,
-            "account_label": model.provider_label, "is_default": model.is_default,
-            "supported_permission_modes": ["full-access"],
-        })
-    }))
+    if !provider_db_path().try_exists().map_err(store_error)? {
+        return Ok(None);
+    }
+    pinned_model_detail_from(&provider_db()?, provider, model_id)
+}
+
+const PINNED_MODEL_DETAIL_QUERY: &str = "
+    SELECT
+        model.label,
+        json_extract(provider.config, '$.label'),
+        model.is_default,
+        COALESCE(json_extract(provider.config, '$.kind'), ''),
+        json_extract(provider.snapshot, '$.capabilities')
+    FROM provider_models AS model INDEXED BY provider_models_pinned
+    JOIN providers AS provider ON provider.id = model.provider_id
+    WHERE model.model_id = ?1 COLLATE BINARY AND model.provider_id = ?2
+    ORDER BY model.ordinal LIMIT 1
+";
+
+fn pinned_model_detail_from(
+    db: &Connection,
+    provider: &str,
+    model_id: &str,
+) -> Result<Option<Value>, AppIpcError> {
+    db.query_row(
+        PINNED_MODEL_DETAIL_QUERY,
+        params![model_id, provider],
+        |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+            ))
+        },
+    )
+    .optional()
+    .map_err(store_error)?
+    .map(
+        |(label, provider_label, is_default, provider_kind, raw_capabilities)| {
+            let capabilities = raw_capabilities
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .unwrap_or(Value::Null);
+            let approvals = supported_command_approvals(&provider_kind, &capabilities);
+            Ok(json!({
+                "runtime": "acp", "provider": provider, "provider_instance_id": provider,
+                "model_id": model_id, "local_model_id": model_id, "label": label,
+                "account_label": provider_label, "is_default": is_default,
+                "supported_permission_modes": ["full-access"],
+                "supported_command_approvals": approvals,
+            }))
+        },
+    )
+    .transpose()
 }
 
 const PINNED_MODEL_QUERY: &str = "
@@ -584,6 +632,60 @@ mod tests {
             .prepare(&format!("EXPLAIN QUERY PLAN {PINNED_MODEL_QUERY}"))
             .unwrap()
             .query_map(["Shared", "one"], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+            .join("\n");
+        assert!(
+            plan.contains("USING INDEX provider_models_pinned (provider_id=? AND model_id=?)")
+                && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+    }
+
+    #[test]
+    fn pinned_model_detail_projects_supported_command_approvals_in_one_indexed_query() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE providers (id TEXT PRIMARY KEY, config TEXT NOT NULL, snapshot TEXT NOT NULL);",
+        )
+        .unwrap();
+        initialize(&mut db).unwrap();
+        db.execute_batch(
+            r#"INSERT INTO providers VALUES
+               ('agy-auto', '{"label":"Antigravity","kind":"antigravity"}', '{"capabilities":{"autoReview":true}}'),
+               ('agy-no-auto', '{"label":"Antigravity","kind":"antigravity"}', '{"capabilities":{"autoReview":false}}'),
+               ('acp-opencode', '{"label":"OpenCode","kind":"opencode"}', '{"capabilities":{"autoReview":false}}');
+               INSERT INTO provider_models VALUES
+               ('agy-auto', 0, 'm1', 'Model 1', TRUE, '{}'),
+               ('agy-no-auto', 0, 'm1', 'Model 1', TRUE, '{}'),
+               ('acp-opencode', 0, 'm1', 'Model 1', TRUE, '{}');"#,
+        )
+        .unwrap();
+
+        let auto_model = pinned_model_detail_from(&db, "agy-auto", "m1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            auto_model["supported_command_approvals"],
+            json!(["manual", "ai", "automatic"])
+        );
+        let no_auto = pinned_model_detail_from(&db, "agy-no-auto", "m1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            no_auto["supported_command_approvals"],
+            json!(["manual", "automatic"])
+        );
+        let opencode = pinned_model_detail_from(&db, "acp-opencode", "m1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(opencode["supported_command_approvals"], json!([]));
+
+        let plan = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {PINNED_MODEL_DETAIL_QUERY}"))
+            .unwrap()
+            .query_map(["m1", "agy-auto"], |row| row.get::<_, String>(3))
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap()

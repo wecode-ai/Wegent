@@ -233,4 +233,21 @@ describe('PermissionModeSelector', () => {
     await user.click(cancel)
     expect(trigger).toHaveFocus()
   })
+
+  test('displays provider-specific AI review help copy in confirmation dialog', async () => {
+    const user = userEvent.setup()
+    render(
+      <PermissionModeSelector
+        value="full-access"
+        commandApproval="ai"
+        aiCommandApprovalHelp="AI approves safe commands; risky ones ask you"
+        onChange={vi.fn()}
+        onCommandApprovalChange={vi.fn()}
+      />
+    )
+
+    await user.click(screen.getByTestId('permission-mode-menu-button'))
+    await user.click(screen.getByTestId('command-approval-automatic'))
+    expect(screen.getByText('AI approves safe commands; risky ones ask you')).toBeVisible()
+  })
 })

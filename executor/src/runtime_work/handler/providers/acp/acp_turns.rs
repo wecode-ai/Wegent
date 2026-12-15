@@ -420,9 +420,8 @@ impl RuntimeWorkRpcHandler {
             if protected_broker.is_none() && !model.is_empty() && model != "acp-default" {
                 session.select_model(model).await?;
             }
-            session
-                .configure_antigravity_edits(personal_full_access)
-                .await?;
+            let approval_mode = acp_approval_mode(personal_full_access, request);
+            session.configure_approval_mode(approval_mode).await?;
             trace_stage("model_ready");
             Ok::<_, wegent_acp_harness::AcpError>(session)
         };
@@ -581,8 +580,36 @@ impl RuntimeWorkRpcHandler {
                         request_id,
                         tool_call,
                         options,
+                        approval_metadata,
                     } => {
                         permission_count += 1;
+                        if let Some(meta) = approval_metadata.as_ref() {
+                            log_executor_event(
+                                "ACP permission metadata",
+                                &[
+                                    ("task_id", id.to_owned()),
+                                    ("execution_id", execution_id.to_string()),
+                                    (
+                                        "decision",
+                                        antigravity::diagnostic_id(
+                                            meta.decision.as_deref().unwrap_or_default(),
+                                        ),
+                                    ),
+                                    (
+                                        "mode",
+                                        antigravity::diagnostic_id(
+                                            meta.mode.as_deref().unwrap_or_default(),
+                                        ),
+                                    ),
+                                    (
+                                        "trigger_type",
+                                        antigravity::diagnostic_id(
+                                            meta.trigger_type.as_deref().unwrap_or_default(),
+                                        ),
+                                    ),
+                                ],
+                            );
+                        }
                         if protected_broker.is_some() {
                             let _ = control.try_send(Control::Dismiss { request_id });
                             return;
@@ -850,6 +877,19 @@ pub(super) fn unsupported_acp_policy() -> AppIpcError {
         "unsupported_execution_policy",
         "This ACP agent cannot enforce the selected workspace restrictions",
     )
+}
+
+fn acp_approval_mode(
+    personal_full_access: bool,
+    request: &ExecutionRequest,
+) -> wegent_acp_harness::ApprovalMode {
+    if !personal_full_access {
+        return wegent_acp_harness::ApprovalMode::Default;
+    }
+    match crate::agents::codex_full_access_command_approval(request) {
+        Some("ai") => wegent_acp_harness::ApprovalMode::AutoReview,
+        _ => wegent_acp_harness::ApprovalMode::WorkspaceEdits,
+    }
 }
 
 fn acp_failure(error: &wegent_acp_harness::AcpError, antigravity: bool) -> ExecutionOutcome {

@@ -6,8 +6,11 @@ import type { Attachment } from '@wegent/chat-core/runtime'
 import {
   RUNTIME_COMMAND_APPROVAL_OPTION,
   RUNTIME_PERMISSION_MODE_OPTION,
+  restrictedRuntimePermissionModes,
+  runtimeCommandApprovalAiHelp,
   runtimeCommandApprovalMode,
   runtimePermissionMode,
+  supportedRuntimeCommandApprovals,
 } from '@wegent/chat-core/runtime-permission'
 import { ModelSelector } from '../controls/ModelSelector'
 import { PermissionModeSelector } from '../controls/PermissionModeSelector'
@@ -328,8 +331,15 @@ export function BrowserIssueCommentComposer({
               <PermissionModeSelector
                 translate={t}
                 value={runtimePermissionMode(options)}
+                supportedModes={restrictedRuntimePermissionModes(selectedModel)}
+                supportedCommandApprovals={supportedRuntimeCommandApprovals(selectedModel)}
+                aiCommandApprovalHelp={runtimeCommandApprovalAiHelp(selectedModel, t)}
                 commandApproval={runtimeCommandApprovalMode(options)}
-                onCommandApprovalChange={mode => setOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)}
+                onCommandApprovalChange={
+                  supportedRuntimeCommandApprovals(selectedModel)?.length === 0
+                    ? undefined
+                    : mode => setOption(RUNTIME_COMMAND_APPROVAL_OPTION, mode)
+                }
                 disabled={draft.busy}
                 onChange={(mode, approval) =>
                   draft.setSelection({

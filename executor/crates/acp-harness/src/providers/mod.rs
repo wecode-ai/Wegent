@@ -8,6 +8,21 @@ use serde_json::Value;
 
 pub use antigravity::AntigravityLogin;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalMode {
+    Default,
+    WorkspaceEdits,
+    AutoReview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalMetadata {
+    pub decision: Option<String>,
+    pub mode: Option<String>,
+    pub trigger_type: Option<String>,
+    pub trigger_detail: Option<String>,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SessionProfile {
     Standard,
@@ -24,5 +39,35 @@ impl SessionProfile {
 
     pub(crate) fn reports_prompt_progress(self) -> bool {
         matches!(self, Self::Antigravity)
+    }
+
+    pub(crate) fn supports_auto_review(self, capabilities: &Value, metadata: &Value) -> bool {
+        match self {
+            Self::Standard => false,
+            Self::Antigravity => antigravity::supports_auto_review(capabilities, metadata),
+        }
+    }
+
+    pub(crate) fn approval_mode_id(
+        self,
+        requested: ApprovalMode,
+        capabilities: &Value,
+        metadata: &Value,
+    ) -> Option<&'static str> {
+        match self {
+            Self::Standard => None,
+            Self::Antigravity => Some(antigravity::approval_mode_id(
+                requested,
+                capabilities,
+                metadata,
+            )),
+        }
+    }
+
+    pub(crate) fn approval_metadata(self, params: &Value) -> Option<ApprovalMetadata> {
+        match self {
+            Self::Standard => None,
+            Self::Antigravity => antigravity::approval_metadata(params),
+        }
     }
 }

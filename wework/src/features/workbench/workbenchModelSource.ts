@@ -187,7 +187,7 @@ export function createWorkbenchModelSource(api: ModelApi, traceId: string) {
           'wework',
           'llm'
         )
-        if (managedModel && model) model = antigravityCatalogModels([model])[0] ?? null
+        if (managedModel && model) model = antigravityCatalogModels([model], models)[0] ?? null
         if (stale()) return false
         verified = true
         if (

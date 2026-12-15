@@ -179,7 +179,7 @@ fn interruption(outcome: &ExecutionOutcome, expired: bool) -> Option<(&'static s
     expired.then_some(("approval_expired", "Antigravity tool approval expired"))
 }
 
-fn diagnostic_id(value: &str) -> String {
+pub(in crate::runtime_work::handler) fn diagnostic_id(value: &str) -> String {
     if (1..=96).contains(&value.len())
         && value
             .bytes()
