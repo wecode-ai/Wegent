@@ -85,15 +85,21 @@ def require_manager_turn(
 
 
 def coordination_activity(
-    db: Session, item: LoopItem, dispatch_id: str, group: dict | None = None
+    db: Session,
+    item: LoopItem,
+    dispatch_id: str,
+    group: dict | None = None,
+    *,
+    for_update: bool = False,
 ) -> ProjectChatMessage | None:
     identity = json.dumps(
         [str(item.cloud_project_id), item.id, dispatch_id], separators=(",", ":")
     )
     message_id = hashlib.sha256(b"issue_coordination\0" + identity.encode()).hexdigest()
-    activity = (
-        db.query(ProjectChatMessage).filter_by(message_id=message_id).one_or_none()
-    )
+    query = db.query(ProjectChatMessage).filter_by(message_id=message_id)
+    if for_update:
+        query = query.populate_existing().with_for_update()
+    activity = query.one_or_none()
     if activity is None and group is not None:
         # Coordination metadata is outside the public project timeline. The stable
         # key includes the project, Issue and assignment; all writers lock the Issue.

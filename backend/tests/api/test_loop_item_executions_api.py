@@ -704,6 +704,45 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
     intent["origin_context"]["dispatch_protocol_version"] = 2
     scenario.execution.execution_payload = json.dumps(intent)
     test_db.commit()
+    from app.mcp_server.auth import authenticate_mcp_token
+    from app.mcp_server.tools.wework_space_assignment import prepare_manager_handoff
+    from app.services.auth.task_token import create_task_token
+
+    token = authenticate_mcp_token(
+        create_task_token(
+            0,
+            0,
+            test_user.id,
+            test_user.user_name,
+            device_manager_execution_id=scenario.execution.id,
+        )
+    )
+    with test_db.begin_nested() as savepoint:
+        selected, completed = prepare_manager_handoff(
+            test_db, token, scenario.project.id, scenario.parent.id, worker.id
+        )
+        assert selected.model.model_id == model["model_id"]
+        assert selected.execution_policy.environment_id == str(device.id)
+        assert completed is scenario.execution
+        assert completed.status == "completed"
+        # Failed assignment must leave the dispatch runnable.
+        savepoint.rollback()
+    test_db.refresh(scenario.execution)
+    assert scenario.execution.status == "running"
+    # A completed dispatch in storage must supersede the cached running row.
+    dispatch_row = test_db.query(LoopItemExecution).filter_by(id=scenario.execution.id)
+    with test_db.begin_nested() as savepoint:
+        dispatch_row.update({"status": "completed"}, synchronize_session=False)
+        assert scenario.execution.status == "running"
+        with pytest.raises(ValueError, match="no longer current"):
+            prepare_manager_handoff(
+                test_db, token, scenario.project.id, scenario.parent.id, worker.id
+            )
+        savepoint.rollback()
+    test_db.refresh(scenario.execution)
+    assert prepare_manager_handoff(
+        test_db, token, scenario.project.id, "other", worker.id
+    ) == (None, None)
     command = LoopItemExecutionBatchItem(
         assignment_id="human:1",
         title="Review",
@@ -849,6 +888,11 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
     )
     assert claimed is None or claimed.id != execution_id
     assert member.status == "queued"
+    with pytest.raises(HTTPException) as stale:
+        prepare_manager_handoff(
+            test_db, token, scenario.project.id, scenario.parent.id, worker.id
+        )
+    assert stale.value.status_code == 409
 
 
 def test_human_leader_submits_and_finishes_round_from_issue(
