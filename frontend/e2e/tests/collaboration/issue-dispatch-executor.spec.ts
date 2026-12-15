@@ -295,7 +295,7 @@ test.describe('Collaboration group Executor coordination', () => {
     )
     const me = await apiRequest<{ id: number }>(request, model.token, '/api/users/me')
     const agent = await createProjectAgent(page, 'Release reviewer', model.modelName)
-    const group = await createCollaborationGroup(page, 'Release group', {
+    const group = await createCollaborationGroup(page, fixture.projectId, 'Release group', {
       agentIds: [String(agent.wegentTeamId)],
       humanId: String(me.id),
       leader: { id: String(me.id), type: 'human' },
@@ -553,7 +553,7 @@ test.describe('Collaboration group Executor coordination', () => {
       model.modelName
     )
     const groupName = `Coordinate Group ${suffix}`
-    const groupId = await createCollaborationGroup(page, groupName, {
+    const groupId = await createCollaborationGroup(page, fixture.projectId, groupName, {
       agentIds: [leader, collector, reviewer].map(agent => String(agent.wegentTeamId)),
       humanId: '',
       leader: { id: String(leader.wegentTeamId), type: 'agent' },

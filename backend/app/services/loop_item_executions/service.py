@@ -59,6 +59,12 @@ from app.services.project_automation_domain import (
     TERMINAL_RUN_STATUSES,
     status_automation_target,
 )
+from app.services.project_runner_grants import (
+    checked_offers,
+    project_model_options,
+    resolve_execution_device,
+    resolved_environment,
+)
 from app.services.workspaces.storage import workspace_id_for_project
 
 logger = logging.getLogger(__name__)
@@ -522,14 +528,13 @@ def _execution_is_claimable_by_device(
     """Check current execution authority, resource grants, and Issue affinity."""
 
     from app.services.collaboration_revocation import execution_authorized
-    from app.services.device.identity import resolve_owned_device_alias
     from app.services.runner_routing import execution_device_authorized
 
     if execution.assignment_pending or execution.execution_environment == "wegent":
         return False
 
-    runner = resolve_owned_device_alias(
-        db, user_id=owner_user_id, device_id=submitted_device_id
+    runner = resolve_execution_device(
+        db, execution, user_id=owner_user_id, device_id=submitted_device_id
     )
     if (
         not execution_authorized(db, execution)
@@ -538,13 +543,9 @@ def _execution_is_claimable_by_device(
     ):
         return False
     if execution.uses_runner_routing:
-        from app.services.device.identity import resolve_owned_device_alias
         from app.services.runner_routing import eligible_runner
 
-        runner = resolve_owned_device_alias(
-            db, user_id=owner_user_id, device_id=submitted_device_id
-        )
-        device_permitted = runner is not None and eligible_runner(db, execution, runner)
+        device_permitted = eligible_runner(db, execution, runner)
     else:
         device_permitted = _matches_issue_device_affinity(
             db,
@@ -1431,15 +1432,12 @@ class LoopItemExecutionService:
         ):
             return None
 
-        from app.services.device.identity import (
-            lock_device_owner,
-            resolve_owned_device_alias,
-        )
+        from app.services.device.identity import lock_device_owner
         from app.services.runner_routing import claim_routing
 
         lock_device_owner(db, owner_user_id)
-        runner = resolve_owned_device_alias(
-            db, user_id=owner_user_id, device_id=execution_device_id
+        runner = resolve_execution_device(
+            db, candidate, user_id=owner_user_id, device_id=execution_device_id
         )
         if runner is None or not claim_routing(db, candidate, runner):
             db.rollback()
@@ -1551,15 +1549,12 @@ class LoopItemExecutionService:
         )
         if candidate is None:
             return None
-        from app.services.device.identity import (
-            lock_device_owner,
-            resolve_owned_device_alias,
-        )
+        from app.services.device.identity import lock_device_owner
         from app.services.runner_routing import claim_routing
 
         lock_device_owner(db, owner_user_id)
-        runner = resolve_owned_device_alias(
-            db, user_id=owner_user_id, device_id=execution_device_id
+        runner = resolve_execution_device(
+            db, candidate, user_id=owner_user_id, device_id=execution_device_id
         )
         if runner is None or not claim_routing(db, candidate, runner):
             db.rollback()
@@ -3575,10 +3570,9 @@ class LoopItemExecutionService:
         """Build either an App intent or a materialized Executor payload."""
 
         if execution.uses_runner_routing:
-            from app.services.runner_routing import active_device, eligible_runner
+            from app.services.runner_routing import eligible_runner
 
-            environment_id = execution.runtime_selection.get("resolved_environment_id")
-            device = active_device(db, environment_id) if environment_id else None
+            device = resolved_environment(db, execution)
             if device is None or not eligible_runner(db, execution, device):
                 raise WeworkRuntimeConfigurationError(
                     "RUNNER_CONFIGURATION_CONFLICT: runner authorization or model "
@@ -3639,6 +3633,7 @@ class LoopItemExecutionService:
                 user_id=execution.executor_owner_user_id,
                 request=request,
                 **execution_actor_options(execution),
+                **project_model_options(db, execution, request),
             ).payload
             version = origin_context.get("dispatch_protocol_version", 1)
             member_runtime_profiles = (
@@ -3707,6 +3702,7 @@ class LoopItemExecutionService:
                 user_id=execution.executor_owner_user_id,
                 request=request,
                 **execution_actor_options(execution),
+                **project_model_options(db, execution, request),
             )
             execution_request = compiled.payload.get("executionRequest")
             model_config = (
@@ -3883,20 +3879,30 @@ class LoopItemExecutionService:
             )
             .all()
         )
+        routes = execution.runtime_selection.get("group_runner_requirements") or {}
+        offers = dict(
+            zip(
+                routes,
+                checked_offers(db, execution.cloud_project_id, list(routes.items())),
+                strict=True,
+            )
+        )
+        runner = (
+            resolved_environment(db, execution)
+            if execution.uses_runner_routing
+            else None
+        )
+        by_id = {}
+        for candidate in agents:
+            by_id.setdefault(str(candidate.id), candidate)
+            if team_id := bot_config(candidate).get("wegent_team_id"):
+                by_id.setdefault(str(team_id), candidate)
+        reference_ids = {str(ref.get("id") or "") for ref in references}
         profiles: list[dict[str, Any]] = []
         compiled_agent_ids: set[str] = set()
         for reference in references:
             member_id = str(reference.get("id") or "")
-            agent = next(
-                (
-                    candidate
-                    for candidate in agents
-                    if str(candidate.id) == member_id
-                    or str(bot_config(candidate).get("wegent_team_id") or "")
-                    == member_id
-                ),
-                None,
-            )
+            agent = by_id.get(member_id)
             if agent is None:
                 raise WeworkRuntimeConfigurationError(
                     f"Collaboration group agent '{member_id}' is unavailable"
@@ -3905,19 +3911,11 @@ class LoopItemExecutionService:
                 continue
             compiled_agent_ids.add(agent.id)
             aliases = sorted(
-                {
-                    str(agent.id),
-                    *[
-                        str(value.get("id") or "")
-                        for value in references
-                        if (
-                            str(value.get("id") or "") == str(agent.id)
-                            or str(bot_config(agent).get("wegent_team_id") or "")
-                            == str(value.get("id") or "")
-                        )
-                    ],
-                }
-                - {""}
+                {str(agent.id)}
+                | (
+                    {str(bot_config(agent).get("wegent_team_id") or "")}
+                    & reference_ids - {""}
+                )
             )
             profile = replace(
                 WeworkExecutionProfile.for_project_robot(
@@ -3928,7 +3926,7 @@ class LoopItemExecutionService:
                 execution_prompt="Collaboration member task",
             )
             if execution.uses_runner_routing:
-                from app.services.runner_routing import profile_for_runner
+                from app.services.project_runner_grants import profile_for_runner
 
                 requirements = execution.runtime_selection.get(
                     "group_runner_requirements", {}
@@ -3937,7 +3935,15 @@ class LoopItemExecutionService:
                     raise WeworkRuntimeConfigurationError(
                         "Configure every group member's environment and model policies"
                     )
-                profile = profile_for_runner(db, profile, execution, requirements)
+                profile = profile_for_runner(
+                    db,
+                    profile,
+                    execution,
+                    requirements,
+                    agent_id=agent.id,
+                    authorized=offers.get(agent.id),
+                    runner=runner,
+                )
             template_task_id = (
                 f"{execution.runtime_task_id or runtime_task_id_for(execution.id)}"
                 f"-member-profile-{agent.id}"
@@ -3968,6 +3974,13 @@ class LoopItemExecutionService:
                 ),
                 request=request,
                 **execution_actor_options(execution),
+                **project_model_options(
+                    db,
+                    execution,
+                    request,
+                    member_id=agent.id,
+                    authorized=offers.get(agent.id),
+                ),
             ).payload
             self._detach_collaboration_member_payload(payload)
             profiles.append(
@@ -4033,7 +4046,7 @@ class LoopItemExecutionService:
                 workspace_binding_override=origin_context.get("workspace_binding"),
             )
             if execution.uses_runner_routing:
-                from app.services.runner_routing import profile_for_runner
+                from app.services.project_runner_grants import profile_for_runner
 
                 profile = profile_for_runner(db, profile, execution)
             assigned_prompt = origin_context.get("execution_prompt")
@@ -4090,7 +4103,7 @@ class LoopItemExecutionService:
                 workspace_binding_override=origin_context.get("workspace_binding"),
             )
             if execution.uses_runner_routing:
-                from app.services.runner_routing import profile_for_runner
+                from app.services.project_runner_grants import profile_for_runner
 
                 profile = profile_for_runner(db, profile, execution)
             assigned_prompt = origin_context.get("execution_prompt")

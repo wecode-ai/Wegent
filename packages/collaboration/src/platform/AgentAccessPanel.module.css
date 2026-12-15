@@ -1,0 +1,246 @@
+/* SPDX-FileCopyrightText: 2026 Weibo, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.panel {
+  container: agent-access / inline-size;
+  min-width: 0;
+  max-width: 64em;
+  color: rgb(var(--color-text-primary));
+  line-height: 1.52;
+  overflow-wrap: anywhere;
+}
+
+.panel :is(h3, p) {
+  margin: 0;
+}
+
+.section {
+  display: grid;
+  grid-template-columns: minmax(8em, 21%) minmax(0, 1fr);
+  gap: 1.25em;
+  align-items: start;
+  padding-block: 1.04em;
+}
+
+.section:first-child {
+  padding-block: 0.05em 1em;
+}
+
+.section + .section,
+.note {
+  border-top: 1px solid rgb(var(--color-border));
+}
+
+.section h3 {
+  padding-top: 0.3em;
+  font-size: 1.07em;
+}
+
+.line,
+.actions,
+.row,
+.result {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.line,
+.actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.hint,
+.note,
+.feedback {
+  color: rgb(var(--color-text-secondary));
+  line-height: 1.6;
+}
+
+.hint {
+  flex: 1 1 15em;
+  font-size: 0.906em;
+  line-height: 1.54;
+  padding-block: 4px;
+}
+
+.line + .hint {
+  padding-block: 8px 0;
+}
+
+.note {
+  display: grid;
+  gap: 4px;
+  padding-top: 12px;
+  font-size: var(--text-xs);
+}
+
+.row,
+.result {
+  gap: 0.68em;
+  min-height: 2.73em;
+  padding-block: 0.25em;
+}
+
+.row + .row {
+  border-top: 1px solid rgb(var(--color-border) / 70%);
+}
+
+.provisions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(63%, 37em);
+  gap: 0.6em;
+}
+
+.row > button {
+  color: rgb(var(--color-text-secondary));
+}
+
+.row > button:hover {
+  color: rgb(var(--color-destructive));
+  background: rgb(var(--color-destructive) / 8%);
+}
+
+.avatar,
+.group {
+  display: grid;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  background: rgb(var(--color-text-primary) / 7%);
+  border-radius: 50%;
+  font-size: var(--text-sm);
+  font-weight: 550;
+}
+
+.group {
+  border-radius: 8px;
+  color: rgb(var(--color-link));
+  background: rgb(var(--color-link) / 10%);
+}
+
+.panel .segments {
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+
+.panel .segments button {
+  flex: 1 0 auto;
+  max-width: 100%;
+  padding-inline: 12px;
+}
+
+.picker {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid rgb(var(--color-border));
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgb(var(--color-text-primary) / 4%);
+}
+
+.picker .segments button {
+  padding-inline: 8px;
+  font-size: var(--text-xs);
+}
+
+.feedback {
+  padding: 8px 4px;
+  font-size: var(--text-sm);
+}
+
+.result {
+  width: 100%;
+  padding-inline: 8px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.result:hover {
+  background: rgb(var(--color-text-primary) / 5%);
+}
+
+.actions {
+  justify-content: flex-end;
+  padding-top: 16px;
+}
+
+.actions p {
+  margin-right: auto;
+  flex: 1 1 14em;
+}
+
+@container agent-access (width < 730px) {
+  .row {
+    flex-wrap: wrap;
+  }
+  .provisions {
+    order: 1;
+    width: 100%;
+  }
+  .section {
+    grid-template-columns: 7.7em minmax(0, 1fr);
+    gap: 0.98em;
+  }
+}
+
+@container agent-access (width < 560px) {
+  .section :focus-visible {
+    scroll-margin-bottom: calc(44px + 1.2em);
+  }
+
+  .actions {
+    position: sticky;
+    border-top: 1px solid rgb(var(--color-border));
+    bottom: 0;
+    padding-block: 0.6em;
+    background: rgb(var(--color-bg-base));
+  }
+
+  .section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.74em;
+  }
+
+  .section h3 {
+    padding-top: 0;
+  }
+
+  .picker {
+    padding: 8px;
+  }
+
+  .panel .segments button {
+    padding-inline: 8px;
+  }
+}
+
+@media (width <= 767px) {
+  .panel .result {
+    min-height: 44px;
+  }
+}
+
+.provisions > div {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0.2em;
+}
+
+.provisions button:has(.resourceLabel) {
+  height: 100%;
+  min-height: calc(0.8em + 1lh + var(--text-xs) * 1.5 + 2px);
+  padding-block: 0.4em;
+}
+
+.resourceLabel {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}

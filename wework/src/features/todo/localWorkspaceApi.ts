@@ -331,14 +331,18 @@ export function createLocalWorkspaceApi(
   const projectChatClient = detailServices?.projectChatClient
   const localAgentResources = async (
     _workspaceId?: string,
-    options?: { forceRefresh?: boolean }
+    options?: { forceRefresh?: boolean; market?: boolean }
   ) => {
     const listedAgents = projectAgentApi
       ? await loadWorkspaceCatalog('agents', () =>
           options?.forceRefresh
             ? projectAgentApi.list(DEFAULT_WORK_ITEM_PROJECT_ID, { forceRefresh: true })
             : projectAgentApi.list(DEFAULT_WORK_ITEM_PROJECT_ID)
-        ).catch(() => [])
+        ).catch(error => {
+          // The market distinguishes an unavailable source from an empty directory.
+          if (options?.market) throw error
+          return []
+        })
       : []
     const defaultAgent = projectAgentApi
       ? await loadWorkspaceCatalog('default-agent', () =>
@@ -362,9 +366,14 @@ export function createLocalWorkspaceApi(
       location: 'local' as const,
       version: agent.version,
       capability_description: agent.capabilityDescription,
+      hasFixedDevice: agent.executionPolicy
+        ? agent.executionPolicy.mode === 'fixed'
+        : Boolean(agent.executionDeviceId?.trim()),
+      hasFixedModel: agent.modelPolicy?.mode === 'fixed',
       system_prompt: agent.systemPrompt,
       systemPrompt: agent.systemPrompt,
       capabilityDescription: agent.capabilityDescription,
+      category: agent.category,
       runtime: agent.runtime,
       owner_type: 'workspace' as const,
       owner_id: LOCAL_WORKSPACE_ID,
@@ -690,9 +699,9 @@ export function createLocalWorkspaceApi(
     },
     resources: {
       devices: { local: executionEnvironments },
-      list: async () => ({
-        agents: await localAgentResources(),
-        execution_environments: await executionEnvironments(),
+      list: async options => ({
+        agents: await localAgentResources(undefined, { market: options?.market }),
+        execution_environments: options?.market ? [] : await executionEnvironments(),
       }),
       async removeAgent(agent) {
         if (!projectAgentApi || agent.version == null) {
@@ -757,6 +766,7 @@ export function createLocalWorkspaceApi(
         },
     projects: {
       ...delivery.projects,
+      location: 'local',
       list: () => loadWorkspaceCatalog('navigation-projects', projects),
       get: async projectId => decorateProject(await delivery.projects.get(projectId)),
       create: async input => {

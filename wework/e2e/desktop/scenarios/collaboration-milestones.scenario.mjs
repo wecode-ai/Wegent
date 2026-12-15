@@ -417,6 +417,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       )
       assert.ok(localProject)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
+      await selectCollaborationProjectView(control, CONTENT, 'board', uiTimeoutMs)
       await openMilestones(control)
       await control.command('waitFor', scoped('milestones-page'), { text: '暂无里程碑' })
       await captureScreenshot(control, 'milestones-04-local-empty.png', 'body')

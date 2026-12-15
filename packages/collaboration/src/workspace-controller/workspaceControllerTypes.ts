@@ -125,7 +125,7 @@ export interface CollaborationWorkspaceControllerCommands {
   ): Promise<CollaborationIssue | null>
   archiveIssue(issueId: string, options?: { throwOnError?: boolean }): Promise<boolean>
   refreshSelectedIssue(): Promise<void>
-  refreshProjectAgents(projectId: string): Promise<void>
+  refreshProjectAgents(projectId: string, roster?: CollaborationAgent[]): Promise<void>
   replaceProject(project: CollaborationProject): void
   appendIssue(issue: CollaborationIssue): void
   replaceIssue(issue: CollaborationIssue): void

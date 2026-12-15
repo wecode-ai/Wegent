@@ -12,6 +12,7 @@ import { DialogForm } from '../controls/DialogForm'
 import { GroupTemplateActions } from '../templates/GroupTemplateActions'
 import { templateMessages } from '../templates/messages'
 import { GroupConfigurationError as ErrorMessage } from './GroupConfigurationFeedback'
+import { ProjectLeaderRoster } from './ProjectLeaderRoster'
 import { GroupCreationDialog } from './GroupCreationDialog'
 import { GroupParticipantsEditor } from './GroupParticipantsEditor'
 import { GroupRulesSection } from './GroupRulesSection'
@@ -98,8 +99,8 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
           subject={selectedGroup.name}
           description={
             locale === 'zh-CN'
-              ? '返回列表会放弃当前小组的未保存更改。继续编辑可以保留它们。'
-              : "Returning to the list discards this group's unsaved changes. Continue editing to keep them."
+              ? '返回列表会放弃未保存的分工更改。继续编辑可以保留它们。'
+              : "Returning to the list discards unsaved role changes. Continue editing to keep them."
           }
           labels={{
             cancel: locale === 'zh-CN' ? '继续编辑' : 'Continue editing',
@@ -169,7 +170,13 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                 >
                   ← {messages.backToGroups}
                 </ControlButton>
-                <h2>{selectedGroup.name}</h2>
+                <h2>
+                  {model.projectRoles
+                    ? displayName(selectedGroup.leader.kind, selectedGroup.leader.id) ||
+                      selectedGroup.leader.name || selectedGroup.name
+                    : selectedGroup.name}
+                </h2>
+                {model.projectRoles && <p>{selectedGroup.name}</p>}
                 {selectedGroup.owner_type === 'workspace' ? <p>{messages.workspaceOwned}</p> : null}
               </div>
             </div>
@@ -266,10 +273,12 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
               >
                 {sourceManaged && <p data-testid="collaboration-group-source-roster">
                   {locale === 'zh-CN'
-                    ? '名称、负责人、成员和职责由来源助理团队维护。需要更换项目智能体时，请由团队所有者重新绑定。'
-                    : 'Edit the name, lead, members and duties in the source assistant team. The team owner can rebind its project Agents.'}
+                    ? '名称、负责人、成员和职责由来源智能体维护。更换项目智能体时，请联系所有者重新绑定。'
+                    : 'Edit the name, lead, members and duties on the source agent. Its owner can rebind project agents.'}
                 </p>}
                 <GroupParticipantsEditor
+                  fixedLeader={model.fixedLeader}
+                  agentLeadOnly={model.projectRoles}
                   inline
                   readOnly={!canManage || sourceManaged}
                   candidates={candidates}
@@ -386,7 +395,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                   name="sharing"
                   label={templateMessages[locale].configuration}
                   summary={
-                    locale === 'zh-CN' ? '保存或导出小组配置' : 'Save or export group configuration'
+                    locale === 'zh-CN' ? '保存或导出协作分工' : 'Save or export assignments'
                   }
                 >
                   <GroupTemplateActions
@@ -464,7 +473,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
         </div>
       ) : (
         <>
-          {showGroupCollection ? (
+          {showGroupCollection && !(workspace && model.projectRoles) ? (
             <div className="collaboration-resource-heading">
               <div>
                 <h2>{messages.collaborationGroups}</h2>
@@ -488,7 +497,12 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
             </div>
           ) : null}
           {canManage && formOpen ? <GroupCreationDialog model={model} /> : null}
-          {showGroupCollection ? (
+          {showGroupCollection && model.projectRoles ? (
+            <>
+              {(!loadParticipants || participants.data) && <ProjectLeaderRoster model={model} />}
+              <ErrorMessage message={error} />
+            </>
+          ) : showGroupCollection ? (
             <>
               <div className={workspace ? undefined : 'collaboration-resource-section'}>
                 {groups.length ? (
@@ -516,8 +530,8 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                           {group.binding_required && (
                             <p role="status" data-testid={`collaboration-group-binding-needed-${group.id}`}>
                             {locale === 'zh-CN'
-                              ? '此小组需要重新绑定。请由来源团队所有者在桌面的「采用我的助理团队」中检查名称冲突或补齐项目智能体后重新保存。'
-                              : 'This group needs rebinding. The source team owner can use Adopt my assistant team on desktop to resolve a name conflict or map missing project Agents, then save again.'}
+                              ? '此团队需要重新绑定。请由来源团队所有者在桌面的「采用我的助理团队」中检查名称冲突或补齐项目智能体后重新保存。'
+                              : 'This team needs rebinding. The source team owner can use Adopt my assistant team on desktop to resolve a name conflict or map missing project Agents, then save again.'}
                             </p>
                           )}
                           <p>
@@ -580,7 +594,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                   </div>
                 ) : collectionState === 'loading' ? (
                   <p className="py-5 text-sm text-text-secondary" role="status">
-                    {locale === 'zh-CN' ? '正在加载协作小组…' : 'Loading collaboration groups…'}
+                    {locale === 'zh-CN' ? '正在加载团队…' : 'Loading teams…'}
                   </p>
                 ) : null}
               </div>
@@ -731,7 +745,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
           : 'collaboration-group-settings'
       }
     >
-      {loadParticipants && (formOpen || selectedGroupId) ? (
+      {loadParticipants && (model.projectRoles || formOpen || selectedGroupId) ? (
         <PanelFeedback
           state={participants}
           translate={translate}

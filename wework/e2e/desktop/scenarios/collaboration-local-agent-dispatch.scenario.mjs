@@ -70,6 +70,30 @@ function advertisedToolNames(body) {
     .filter(name => typeof name === 'string' && name)
 }
 
+async function verifyProjectAgentPicker(control) {
+  // The current-device Agent belongs to the workspace and can be invited into a new project.
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="collaboration-project-settings-members"]')
+  )
+  await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'))
+  const deviceOption =
+    '[data-testid="project-agent-wegent-team"] [role="radio"][aria-label="当前设备智能体"]'
+  await control.command('waitFor', deviceOption, { visible: true })
+  await control.command('fill', '[data-testid="project-agent-search"]', {
+    value: 'no-such-agent-e2e',
+  })
+  await control.command('clickWhenEnabled', '[data-testid="project-agent-search-clear"]', {
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', deviceOption, { visible: true })
+  await control.command('waitFor', '[data-testid="project-agent-selection-summary"]', {
+    text: '当前设备智能体',
+  })
+  await control.command('click', '[data-testid="project-agent-dialog-cancel"]')
+  await control.command('waitFor', '[data-testid="project-agent-dialog"]', { visible: false })
+}
+
 async function addLocalAgent(control, timeoutMs) {
   const projectNavId = await waitForTestIdByText(
     control,
@@ -79,24 +103,13 @@ async function addLocalAgent(control, timeoutMs) {
     timeoutMs
   )
   await openWorkspaceAgentConfiguration(control, CONTENT, 'wework-local-workspace')
+  await control.command('waitFor', scoped('[data-testid="project-agent-list"]'), {
+    text: '当前设备智能体',
+  })
   await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'), {
     timeoutMs,
   })
-  await control.command('waitFor', '[data-testid="project-agent-wegent-team"]', { timeoutMs })
-  const existingAgents = await control.command(
-    'getText',
-    '[data-testid="project-agent-wegent-team"]'
-  )
-  assert.ok(
-    existingAgents.includes('当前设备智能体'),
-    'The current-device Agent must remain selectable'
-  )
-  await control.command('fill', '[data-testid="project-agent-search"]', {
-    value: 'no-such-agent-e2e',
-  })
-  await control.command('waitFor', '[data-testid="project-agent-search-clear"]')
-  await control.command('click', '[data-testid="project-agent-search-clear"]')
-  await control.command('waitFor', '[data-testid="project-agent-wegent-team"]')
+  await control.command('waitFor', '[data-testid="project-agent-wegent-empty"]', { visible: true })
   await control.command('click', '[data-testid="project-agent-mode-create"]')
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]', { timeoutMs })
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
@@ -387,6 +400,7 @@ export async function createDesktopScenario({
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await createLocalCollaborationProject(control, CONTENT, PROJECT)
       await configureFirstProjectExecutionEnvironment(control, CONTENT, uiTimeoutMs)
+      await verifyProjectAgentPicker(control)
       const agentId = await addLocalAgent(control, uiTimeoutMs)
       const fixture = await createIssueAndAssignAgent(control, agentId, uiTimeoutMs)
 

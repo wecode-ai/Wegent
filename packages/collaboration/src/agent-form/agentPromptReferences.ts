@@ -2,20 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AgentCapabilitySkill } from './AgentCapabilitiesSelector'
-import type { UnifiedAgentPluginRef } from './types'
+import type { UnifiedAgentPluginRef, UnifiedAgentSkillRef } from './types'
 
 export function resolveAgentPromptCapabilityReferences(
   value: string,
   plugins: UnifiedAgentPluginRef[],
-  skills: AgentCapabilitySkill[]
+  skills: AgentCapabilitySkill[],
+  retained?: ReadonlyMap<string, UnifiedAgentSkillRef>
 ): {
   pluginIds: Set<string>
   skillIds: Set<number>
   skillKeys: Set<string>
+  retainedSkillNames: Set<string>
 } {
   const pluginIds = new Set<string>()
   const skillKeys = new Set<string>()
   const skillIds = new Set<number>()
+  const retainedSkillNames = new Set<string>()
 
   for (const match of value.matchAll(/\[\$[^\]]+]\(([^)\n]+)\)/g)) {
     const href = match[1] ?? ''
@@ -42,6 +45,12 @@ export function resolveAgentPromptCapabilityReferences(
     if (separator <= 0) continue
     const namespace = path.slice(0, separator)
     const name = path.slice(separator + 1)
+    const saved = retained?.get(name)
+    if (saved) {
+      if (saved.legacyNameOnly || (saved.namespace || 'default') === namespace)
+        retainedSkillNames.add(name)
+      continue
+    }
     const skill = skills.find(
       candidate => candidate.name === name && (candidate.namespace || 'default') === namespace
     )
@@ -51,7 +60,7 @@ export function resolveAgentPromptCapabilityReferences(
     }
   }
 
-  return { pluginIds, skillIds, skillKeys }
+  return { pluginIds, skillIds, skillKeys, retainedSkillNames }
 }
 
 function agentPromptSkillKey(skill: AgentCapabilitySkill): string {

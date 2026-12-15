@@ -926,6 +926,7 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
     );
     let server = AppIpcServer::new()
         .with_device_id(app_ipc_device_id)
+        .with_device_name(backend_config.device_name)
         .with_runtime_instance_id(runtime_instance_id)
         .with_device_route_id_slot(device_route_id)
         .with_shared_runtime_work_handler(runtime_work_handler, runtime_event_tx, event_hub)

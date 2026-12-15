@@ -206,11 +206,9 @@ export function createDesktopScenario({
           timeoutMs: modelResponseTimeoutMs,
         })
       const send = async story => {
-        await control.command(
-          'fill',
-          `${CHAT} ${testId('chat-message-input')}[contenteditable="true"]`,
-          { value: story.request, timeoutMs: uiTimeoutMs }
-        )
+        const input = `${CHAT} ${testId('chat-message-input')}[contenteditable="true"]`
+        await control.command('waitFor', input, { visible: true, timeoutMs: uiTimeoutMs })
+        await control.command('fill', input, { value: story.request, timeoutMs: uiTimeoutMs })
         await control.command('clickWhenEnabled', `${CHAT} ${testId('send-message-button')}`)
         return waitForReply(story.reply)
       }

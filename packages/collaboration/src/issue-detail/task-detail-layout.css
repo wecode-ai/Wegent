@@ -2829,12 +2829,12 @@
   }
 
   @container issue-comment (width < 360px) {
-    /* Start a row with the pickers and leave the trailing space for Send. */
-    .task-detail-comment-pending-actions:not(:empty) {
+    /* Keep a single assignee inline. Move paired actions together when needed. */
+    .task-detail-comment-pending-actions:has(> :nth-child(2)) {
       flex-basis: 60%;
     }
 
-    .task-detail-comment-pending-actions:has(> .has-action-value) {
+    .task-detail-comment-pending-actions:has(> :nth-child(2)):has(> .has-action-value) {
       flex-basis: 100%;
       order: -1;
     }

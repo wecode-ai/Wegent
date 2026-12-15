@@ -233,7 +233,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               {!workspacePanel && <Folder className="h-3.5 w-3.5" />}
               {workspacePanel && item ? (
                 <>
-                  <span className="truncate">
+                  <span className="truncate" title={editProps?.project?.name}>
                     {editProps?.project?.name ?? t('independentIssues.noProject', '独立事项')}
                   </span>
                   <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
@@ -257,14 +257,19 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                       <ChevronRight className="shrink-0" size={14} aria-hidden="true" />
                     </>
                   ) : null}
-                  <span className="truncate font-mono" title={item.id}>
-                    {item.id}
+                  <span
+                    className={
+                      item.sequence_number > 0 ? 'shrink-0 font-mono' : 'truncate font-mono'
+                    }
+                    title={item.id}
+                  >
+                    {item.sequence_number > 0 ? `#${item.sequence_number}` : item.id}
                   </span>
                 </>
               ) : (
-                <span className="truncate">
+                <span className="truncate" title={item?.id}>
                   {item
-                    ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.id}`
+                    ? `${editProps?.project?.name ?? (item.cloud_project_id ? t('todo.project_space', '项目空间') : t('independentIssues.noProject', '独立事项'))} / ${item.cloud_project_id ? item.id : item.title}`
                     : (draftForm?.heading ??
                       `${createProps?.project?.name ?? ''} · ${
                         createProps?.initialParent

@@ -547,6 +547,12 @@ export function createWebSharedWorkspaceApi(
         )
       },
       update(projectId, input) {
+        if (input.leaderAgentId !== undefined) {
+          return client.put(
+            `/v1/cloud-projects/${encoded(projectId)}/leader-agent`,
+            keysToSnakeCase(input)
+          )
+        }
         return client.patch(`/v1/cloud-projects/${encoded(projectId)}`, keysToSnakeCase(input))
       },
       archive(projectId, version) {

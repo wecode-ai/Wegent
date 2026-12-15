@@ -338,7 +338,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                           label={
                             boardParent || isMyTasksBoard
                               ? t('todo.search_tasks', '搜索任务')
-                              : t('todo.search_issues', '搜索 Issue')
+                              : t('todo.search_issues', '搜索事项')
                           }
                           side="bottom"
                           align="end"
@@ -351,7 +351,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             aria-label={
                               boardParent || isMyTasksBoard
                                 ? t('todo.search_tasks', '搜索任务')
-                                : t('todo.search_issues', '搜索 Issue')
+                                : t('todo.search_issues', '搜索事项')
                             }
                             onClick={() => setProjectSearchOpen(current => !current)}
                             className="electron-titlebar-interactive-region relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border bg-background px-2.5 text-xs text-text-secondary transition hover:bg-muted"
@@ -360,7 +360,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             {showLabels
                               ? boardParent || isMyTasksBoard
                                 ? t('todo.search_tasks', '搜索任务')
-                                : t('todo.search_issues', '搜索 Issue')
+                                : t('todo.search_issues', '搜索事项')
                               : null}
                           </ControlButton>
                         </Tooltip>
@@ -369,7 +369,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                             label={
                               boardParent || isMyTasksBoard
                                 ? t('todo.new_task', '新建任务')
-                                : t('todo.new_issue', '新建 Issue')
+                                : t('todo.new_issue', '新建事项')
                             }
                             side="bottom"
                             align="end"
@@ -382,7 +382,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                               aria-label={
                                 boardParent || isMyTasksBoard
                                   ? t('todo.new_task', '新建任务')
-                                  : t('todo.new_issue', '新建 Issue')
+                                  : t('todo.new_issue', '新建事项')
                               }
                               onClick={() =>
                                 boardParent ? openTodoCreation(boardParent) : openIssueCreation()
@@ -393,7 +393,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                               {showLabels
                                 ? boardParent || isMyTasksBoard
                                   ? t('todo.new_task', '新建任务')
-                                  : t('todo.new_issue', '新建 Issue')
+                                  : t('todo.new_issue', '新建事项')
                                 : null}
                             </ControlButton>
                           </Tooltip>
@@ -424,7 +424,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                                   label:
                                     boardParent || isMyTasksBoard
                                       ? t('todo.search_tasks', '搜索任务')
-                                      : t('todo.search_issues', '搜索 Issue'),
+                                      : t('todo.search_issues', '搜索事项'),
                                   icon: Search,
                                   testId: 'cloud-project-header-more-search',
                                   onSelect: () => setProjectSearchOpen(true),
@@ -439,7 +439,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                         label={
                           boardParent || isMyTasksBoard
                             ? t('todo.new_task', '新建任务')
-                            : t('todo.new_issue', '新建 Issue')
+                            : t('todo.new_issue', '新建事项')
                         }
                         side="bottom"
                         align="end"
@@ -452,7 +452,7 @@ export function CloudTodoWorkspaceView({ model }: { model: CloudTodoWorkspaceVie
                           aria-label={
                             boardParent || isMyTasksBoard
                               ? t('todo.new_task', '新建任务')
-                              : t('todo.new_issue', '新建 Issue')
+                              : t('todo.new_issue', '新建事项')
                           }
                           onClick={() =>
                             boardParent ? openTodoCreation(boardParent) : openIssueCreation()

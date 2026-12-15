@@ -1,12 +1,12 @@
 import { AlertCircle, Bot, LoaderCircle, UsersRound } from 'lucide-react'
 import { useId, useMemo, useState, type ReactNode } from 'react'
+import type { CollaborationIssue } from '../types'
 import { taskExecutionStatusLabel } from './taskBindingPresentation'
 import { Button as ControlButton } from '../markdown/Button'
 import { ExecutionConfigurationNotice } from '../runtime-profile/ExecutionConfigurationNotice'
 import { IssueDeliveries, IssueLinkedTasks } from './IssueExecutionLists'
 import { columnDotClasses, memberNameById } from './issueEditorSupport'
 import type { SharedIssueDetailTaskBinding } from './createSharedIssueDetailPort'
-import type { CollaborationIssue } from '../types'
 import type { IssueDetailViewModel } from './IssueDetailMainView'
 
 const EMPTY_CHILDREN: CollaborationIssue[] = []
@@ -153,10 +153,13 @@ export function IssueDetailWorkSummary({
         </div>
       ) : !coordination && item.execution_state !== 'waiting_runtime' && showIdle ? (
         <>
-          {!hasExecutionDetails && effectiveTasks.length === 0 ? (
+          {!hasExecutionDetails &&
+          effectiveTasks.length === 0 &&
+          item.status !== 'completed' &&
+          item.status !== 'cancelled' ? (
             <div className="desktop-issue-work-idle">
               <Bot size={15} aria-hidden="true" />
-              {t('todo.no_one_working', '还没有人处理')}
+              {t('todo.no_linked_task', '暂无关联任务')}
             </div>
           ) : null}
           {startAction ? (
@@ -200,7 +203,7 @@ export function IssueDetailWorkSummary({
         key={`tasks-${item.id}`}
         tasks={displayedTasks}
         compact={compactPanel('tasks')}
-        createTaskLabel={t('todo.create_personal_task', '创建任务')}
+        createTaskLabel={props.createTaskLabel ?? t('todo.create_personal_task', '创建任务')}
         childItems={EMPTY_CHILDREN}
         statusOptions={statusOptions}
         statusDotClasses={columnDotClasses}
@@ -229,7 +232,7 @@ export function IssueDetailWorkSummary({
           statusDotClasses={columnDotClasses}
           onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}
           onCreateTask={addChild}
-          createTaskLabel={t('todo.sub_issues_short', '子 Issue')}
+          createTaskLabel={t('todo.sub_issues_short', '子事项')}
           translate={t}
         />
       ) : null}

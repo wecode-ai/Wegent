@@ -6,6 +6,7 @@ import { toWorkspaceRuntimeTaskAddress } from '@/features/workbench/projectTaskT
 import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useWorkbenchAttachments } from '@/features/workbench/useWorkbenchAttachments'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { codeWorkspaceLabels } from './codeWorkspaceLabels'
 import { useTranslation } from '@/hooks/useTranslation'
 import { resolveProjectRuntimeWorkspaceTarget } from '@/lib/workspace-target'
 import { truncateRuntimeTaskTitle } from '@wegent/chat-core/runtime-task-title'
@@ -135,15 +136,7 @@ function ProjectTaskComposer({
     [session]
   )
   const projectWork: ProjectWorkControls = {
-    projectSelectorLabel: t('personalHome.codeWorkspace'),
-    projectMenuLabels: {
-      search: t('personalHome.codeWorkspaceSearch'),
-      empty: t('personalHome.codeWorkspaceEmpty'),
-      emptyHint: t('personalHome.codeWorkspaceHint'),
-      noResults: t('personalHome.codeWorkspaceNoResults'),
-      clear: t('personalHome.codeWorkspaceNone'),
-      addLocal: t('personalHome.codeWorkspaceAdd'),
-    },
+    ...codeWorkspaceLabels(t),
     projects: state.projects,
     devices: state.devices,
     runtimeWork: state.runtimeWork,

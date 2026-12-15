@@ -220,11 +220,9 @@ export interface ProjectCreateLabels {
   peopleSearchFailed: string;
   importGroupDescription: string;
   availableAgents: string;
-  availableGroups: string;
   noAvailablePeople: string;
   searchPeopleHint: string;
   noAvailableAgents: string;
-  noAvailableGroups: string;
   noMatchingCollaborators: string;
   collaboratorsOptionalHint: string;
   close: string;

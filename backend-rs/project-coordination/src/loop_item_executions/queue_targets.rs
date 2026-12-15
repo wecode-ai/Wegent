@@ -5,7 +5,9 @@
 //! The consumer has its own session, without a retained caller or issue view.
 use super::{
     executions::{ExecutionRow, QueueExecution},
-    runner_annotation::{IssueMeta, device_grants, legacy_project_environment_ids, route_id},
+    runner_annotation::{
+        IssueMeta, RunnerContext, device_grants, legacy_project_environment_ids, route_id,
+    },
     runner_eligibility::eligible_runner,
 };
 use crate::{
@@ -142,6 +144,15 @@ pub(crate) async fn visible_environment(
 }
 
 async fn visible(mysql: &impl Mysql, execution: &QueueExecution) -> MysqlResult<Vec<i64>> {
+    // Discovery only nominates a candidate. eligible_runner revalidates
+    // authorizations for the exact agent, device and model before delivery.
+    let policy = &execution.selection["runner_routing"]["execution_policy"];
+    if policy["mode"] == "fixed" {
+        return Ok(super::runner_annotation::integer(&policy["environment_id"])
+            .filter(|id| *id > 0)
+            .into_iter()
+            .collect());
+    }
     let user = execution.assigner_user_id;
     #[derive(FromMysqlRow)]
     struct DeviceId {
@@ -313,18 +324,35 @@ async fn routed(
         .fetch_all(
             format!(
                 "SELECT {KIND_COLUMNS} FROM kinds WHERE {} AND kinds.kind = 'Device' AND \
-         kinds.namespace = 'default' AND kinds.is_active IS true",
+         kinds.is_active IS true",
                 id_filter(&all.order())
             ),
             (),
         )
         .await?;
     let devices: HashMap<_, _> = rows.into_iter().map(|d| (d.id, d)).collect();
+    let offers = super::agent_offer::DiscoveryOffers::load(
+        &mut &*mysql,
+        queued.iter().map(|(execution, _)| execution),
+    )
+    .await?;
     for (execution, ids) in queued {
         for id in ids {
             if let Some(d) = devices.get(&id)
+                && (d.namespace == "default"
+                    || execution.selection["runner_routing"]
+                        .get("project_device_offer")
+                        .is_some())
                 && !route_id(d).is_empty()
-                && eligible_runner(mysql, redis, cloud, &execution, d, None, None).await?
+                && eligible_runner(
+                    mysql,
+                    redis,
+                    cloud,
+                    &execution,
+                    d,
+                    RunnerContext::Discovery(&offers),
+                )
+                .await?
             {
                 add_device(targets, d);
             }
@@ -542,6 +570,41 @@ mod tests {
         assert!(targets.is_empty());
         assert_eq!(mysql.queries().len(), 1);
         assert_eq!(id_filter(&[]), "kinds.id IN (NULL) AND (1 != 1)");
+    }
+
+    #[tokio::test]
+    async fn fixed_offer_discovery_batches_duplicate_agents_and_denies_missing_grants() {
+        use super::super::agent_offer::DiscoveryOffers;
+        use crate::sql_test_support::KindQueryCapture;
+        let route = json!({"execution_policy":{"mode":"fixed","environment_id":"82"},"project_device_offer":"28","model":{"source":"cloud"}});
+        let execution = QueueExecution {
+            id: 1,
+            loop_item_id: "10".into(),
+            cloud_project_id: "11".into(),
+            agent_id: Some("100".into()),
+            team_id: None,
+            assigner_user_id: 12,
+            status: "queued".into(),
+            execution_environment: "local".into(),
+            executor_owner_user_id: 12,
+            execution_device_id: None,
+            runtime_device_id: None,
+            automation_run_id: None,
+            selection: json!({"runner_routing":route,"group_runner_requirements":{"101":route}}),
+            origin: Value::Null,
+            runtime_request: Value::Null,
+        };
+        for count in [1, 400] {
+            let mysql = KindQueryCapture::default();
+            assert_eq!(visible(&mysql, &execution).await.unwrap(), vec![82]);
+            assert!(mysql.queries().is_empty());
+            let offers = DiscoveryOffers::load(&mut &mysql, std::iter::repeat_n(&execution, count))
+                .await
+                .unwrap();
+            assert_eq!(mysql.queries().len(), 1);
+            assert!(offers.checked("11", "100", &route).is_none());
+            assert!(offers.checked("11", "101", &route).is_none());
+        }
     }
 
     #[tokio::test]

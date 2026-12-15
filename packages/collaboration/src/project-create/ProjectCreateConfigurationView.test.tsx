@@ -124,7 +124,7 @@ it.each(['result', 'failure', 'result-back', 'failure-back', 'result-outside', '
             onBack={() => {}}
             backLabel="Back to project"
             testId="configuration"
-            focusLabel="Organize a collaboration group"
+            focusLabel="Plan team roles"
             focusTarget={stage === 'working' ? null : `[data-testid="${stage}"]`}
           >
             {stage === 'input' ? (
@@ -149,7 +149,7 @@ it.each(['result', 'failure', 'result-back', 'failure-back', 'result-outside', '
       const configuration = container.querySelector<HTMLElement>('[data-testid="configuration"]')!
       expect(input.isConnected).toBe(false)
       expect(document.activeElement).toBe(configuration)
-      expect(configuration.getAttribute('aria-label')).toBe('Organize a collaboration group')
+      expect(configuration.getAttribute('aria-label')).toBe('Plan team roles')
       const back = container.querySelector<HTMLElement>(
         '[data-testid="collaboration-project-create-configuration-back"]'
       )!

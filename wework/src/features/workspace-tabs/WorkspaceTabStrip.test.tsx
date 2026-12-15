@@ -521,7 +521,9 @@ describe('WorkspaceTabStrip', () => {
       rendered.rerender(tree(count))
       const title = language === 'zh-CN' ? `待你处理（${count}）` : `Needs your input (${count})`
       const button = screen.getByTestId('workspace-tab-select-pending-interactions')
-      expect(button).toHaveTextContent(title)
+      expect(button).toHaveTextContent(
+        (language === 'zh-CN' ? '待你处理' : 'Needs your input') + count
+      )
       expect(button).toHaveAttribute('title', title)
       expect(
         screen.getByTestId('workspace-tab-pending-count-pending-interactions')

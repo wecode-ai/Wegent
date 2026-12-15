@@ -1,0 +1,20 @@
+/* SPDX-FileCopyrightText: 2026 Weibo, Inc.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+.form {
+  font-size: calc(var(--text-base) + 0.5px);
+  max-width: calc(49em + 2.5rem);
+}
+
+/* Keep the same type scale inside the workbench and in the dialog portal. */
+.form .title {
+  font-size: var(--text-heading-sm);
+  font-weight: 500;
+  line-height: 1.375;
+}
+
+.form .description {
+  font-size: var(--text-lg);
+  line-height: 1.625;
+}

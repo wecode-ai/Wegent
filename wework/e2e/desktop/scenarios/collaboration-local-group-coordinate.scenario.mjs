@@ -22,16 +22,21 @@ import {
   responseCreated,
   requestContainsToolOutput,
 } from '../modules/response-protocol.mjs'
+import { streamingEvents, textDeltaEvents } from '../modules/streaming-text-fixture.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   createLocalCollaborationProject,
   configureFirstProjectExecutionEnvironment,
   openProjectAgentCreator,
+  reloadMainWindow,
   inCollaborationSidebar,
   selectProjectRunnerModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 import { openWorkspaceAgentConfiguration } from '../modules/workspace-agent-setup.mjs'
 import {
   verifyAgentDialogKeyboard,
@@ -135,14 +140,80 @@ async function addAgent(control, name, prompt, timeoutMs) {
   })
 }
 
+async function verifyProjectLeader(control, timeoutMs, captureScreenshot) {
+  const projectNavId = await waitForTestIdByText(
+    control,
+    inCollaborationSidebar('[data-testid="collaboration-project-tree"]', CONTENT),
+    'collaboration-workspace-project-',
+    PROJECT,
+    timeoutMs
+  )
+  const row = name =>
+    waitForTestIdByText(
+      control,
+      scoped('[data-testid="project-agent-list"]'),
+      'project-agent-row-',
+      name,
+      timeoutMs
+    )
+  const leaderRow = await row(LEADER)
+  const childRow = await row(COLLECTOR)
+  const id = leaderRow.slice('project-agent-row-'.length)
+  const trigger = scoped('[data-testid="project-agent-leader"]')
+  const click = selector => control.command('clickWhenEnabled', selector, { timeoutMs })
+  const wait = selector => control.command('waitFor', selector, { visible: true, timeoutMs })
+  const verifySelected = async () => {
+    await wait(`${trigger}[data-value="${id}"]`)
+    await wait(scoped(`[data-testid="${leaderRow}"][data-depth="0"]`))
+    await wait(scoped(`[data-testid="${childRow}"][data-depth="1"][data-leader-id="${id}"]`))
+  }
+  await captureScreenshot(control, 'leader-01-roster.png')
+  await click(trigger)
+  await wait(`[data-testid="project-agent-leader-option-${id}"]`)
+  await captureScreenshot(control, 'leader-02-options.png')
+  await click(`[data-testid="project-agent-leader-option-${id}"]`)
+  await verifySelected()
+  await captureScreenshot(control, 'leader-03-tree.png')
+  const reopen = async () => {
+    await reloadMainWindow(
+      control,
+      'The workbench did not reconnect after saving the project leader'
+    )
+    await click('[data-testid="workspace-tab-select-fixed-board"]')
+    await click(inCollaborationSidebar(`[data-testid="${projectNavId}"]`, CONTENT))
+    await selectCollaborationProjectView(control, CONTENT, 'manage')
+    await click(scoped('[data-testid="collaboration-project-settings-members"]'))
+  }
+  await reopen()
+  await verifySelected()
+  await captureScreenshot(control, 'leader-04-reopened.png')
+  await click(trigger)
+  await click('[data-testid="project-agent-leader-clear"]')
+  const verifyCleared = async () => {
+    await wait(`${trigger}[data-value=""]`)
+    await wait(scoped(`[data-testid="${childRow}"][data-depth="0"]:not([data-leader-id])`))
+  }
+  await verifyCleared()
+  await captureScreenshot(control, 'leader-05-cleared.png')
+  await reopen()
+  await verifyCleared()
+  await captureScreenshot(control, 'leader-05-reopened-cleared.png')
+  await click(trigger)
+  await click(`[data-testid="project-agent-leader-option-${id}"]`)
+  await verifySelected()
+  await captureScreenshot(control, 'leader-05-restored.png')
+}
+
 async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs) {
   await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'), {
     timeoutMs,
   })
   const defaultAgentOption =
-    '[data-testid="project-agent-wegent-team"] label:has([role="radio"][aria-label="当前设备智能体"])'
+    '[data-testid="project-agent-wegent-team"] [role="radio"][aria-label="当前设备智能体"]'
   await control.command('waitFor', defaultAgentOption, { timeoutMs })
+  await captureScreenshot(control, 'leader-06-invite-options.png')
   await control.command('click', defaultAgentOption)
+  await captureScreenshot(control, 'leader-07-selected-device-agent.png')
   await control.command('clickWhenEnabled', '[data-testid="project-agent-wegent-create"]', {
     timeoutMs,
   })
@@ -158,6 +229,7 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
     timeoutMs
   )
   const agentId = rowTestId.slice('project-agent-row-'.length)
+  await captureScreenshot(control, 'leader-07-invited-device-agent.png')
   const projectNavId = await waitForTestIdByText(
     control,
     inCollaborationSidebar('[data-testid="collaboration-project-tree"]', CONTENT),
@@ -184,6 +256,7 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
     'scrollIntoView',
     `[data-testid="cloud-project-chat-agent-model-${ALTERNATE_MODEL}"]`
   )
+  await captureScreenshot(control, 'local-coordinate-01-device-model-options.png')
   await control.command('click', '[data-testid="cloud-project-chat-agent-editor-tab-runtime"]')
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-system-prompt"]', {
     visible: true,
@@ -192,11 +265,7 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
   await control.command('fill', '[data-testid="cloud-project-chat-agent-system-prompt"]', {
     value: `${REVIEWER_ROLE_MARKER}。你是当前设备上的执行成员，只完成负责人分配的复核任务并返回证据。`,
   })
-  await captureScreenshot(
-    control,
-    'local-coordinate-01-default-device-model-range.png',
-    '[data-testid="cloud-project-chat-agent-editor"]'
-  )
+  await captureScreenshot(control, 'local-coordinate-01-default-device-model-range.png')
   await control.command('clickWhenEnabled', '[data-testid="cloud-project-chat-agent-save"]', {
     timeoutMs,
   })
@@ -204,7 +273,50 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
     visible: false,
     timeoutMs,
   })
-  await verifyAgentDialogKeyboard(control, scoped, `project-agent-edit-${agentId}`)
+  await captureScreenshot(control, 'local-coordinate-01-saved-model-range.png')
+  await verifyAgentDialogKeyboard(control, scoped, `project-agent-edit-${agentId}`, async () => {
+    const runtime = '[data-testid="cloud-project-chat-agent-editor-tab-runtime"]'
+    await control.command('clickWhenEnabled', runtime, { timeoutMs })
+    for (const name of [MODEL, ALTERNATE_MODEL]) {
+      const checkbox = `[data-testid="cloud-project-chat-agent-model-${name}"]`
+      await control.command('scrollIntoView', checkbox)
+      await control.command('waitFor', `${checkbox}[aria-checked="true"]`, {
+        timeoutMs,
+        visible: true,
+      })
+    }
+    await control.command('clickWhenEnabled', runtime, { timeoutMs })
+    await control.command(
+      'waitFor',
+      '[data-testid="cloud-project-chat-agent-editor-runtime-summary"]',
+      {
+        text: 'Desktop E2E Responses',
+        timeoutMs,
+      }
+    )
+    await captureScreenshot(control, 'local-coordinate-01-reopened-model-range.png')
+  })
+  await control.command(
+    'clickWhenEnabled',
+    scoped('[data-testid="collaboration-workspace-participants-tab-groups"]'),
+    { timeoutMs }
+  )
+  await control.command('waitFor', scoped(`[data-testid="project-leader-agent:${agentId}"]`), {
+    visible: true,
+    text: REVIEWER,
+    timeoutMs,
+  })
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        scoped('[data-testid="collaboration-group-open-create"]')
+      )
+    ),
+    0,
+    'Personal group settings must add collaborators under an agent'
+  )
+  await captureScreenshot(control, 'local-coordinate-01-personal-leaders.png')
   await control.command(
     'clickWhenEnabled',
     inCollaborationSidebar(`[data-testid="${projectNavId}"]`, CONTENT)
@@ -216,7 +328,7 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
 async function createCoordinateGroup(control, timeoutMs) {
   const form = '[data-testid="collaboration-group-form"]'
   const members = `${form} [data-testid="collaboration-group-create-add-members"]`
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT, timeoutMs)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', form, {
     visible: true,
@@ -252,9 +364,11 @@ async function createCoordinateGroup(control, timeoutMs) {
   )
   // The first selected member becomes leader. Start with the collector so the
   // test still exercises promoting the intended coordinator below.
-  await control.command('click', `[data-testid="${collectorTestId}"]`)
-  await control.command('click', `[data-testid="${leaderMemberTestId}"]`)
-  await control.command('click', `[data-testid="${reviewerTestId}"]`)
+  for (const id of [collectorTestId, leaderMemberTestId, reviewerTestId]) {
+    await control.command('setExpanded', members, { value: 'true', timeoutMs })
+    await control.command('clickWhenEnabled', `[data-testid="${id}"]`, { timeoutMs })
+  }
+  await control.command('setExpanded', members, { value: 'true', timeoutMs })
   const candidates = JSON.parse(await control.command('snapshot', 'body'))
   const humanTestIds = candidates.testIds.filter(testId =>
     testId.startsWith('collaboration-group-create-member-human-')
@@ -298,6 +412,9 @@ async function createCoordinateGroup(control, timeoutMs) {
     }
   )
   return {
+    id: (
+      await waitForTestIdByText(control, CONTENT, 'collaboration-group-detail-', GROUP, timeoutMs)
+    ).slice('collaboration-group-detail-'.length),
     leaderId,
     collectorId: collectorTestId.slice('collaboration-group-create-member-agent-'.length),
     reviewerId: reviewerTestId.slice('collaboration-group-create-member-agent-'.length),
@@ -308,8 +425,9 @@ async function createCoordinateGroup(control, timeoutMs) {
 async function createIssueAndAssignGroup(
   control,
   timeoutMs,
+  captureScreenshot,
   title = ISSUE,
-  groupName = GROUP,
+  groupId,
   description = `${MARKER}。负责人必须并发分配两个子任务，等待结果后显式更新 Issue 状态。`
 ) {
   await selectCollaborationProjectView(control, CONTENT, 'board')
@@ -328,18 +446,19 @@ async function createIssueAndAssignGroup(
     timeoutMs,
   })
   await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
-  const groupOption = await waitForTestIdByText(
-    control,
-    'body',
-    'cloud-todo-detail-assignee-option-group:',
-    groupName,
-    timeoutMs
-  )
-  await control.command('click', `[data-testid="${groupOption}"]`)
-  await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: groupName,
+  const groupOption = `cloud-todo-detail-assignee-option-group:${groupId}`
+  const leaderName = title === pipelineIssue ? COLLECTOR : LEADER
+  await control.command('waitFor', `[data-testid="${groupOption}"]`, {
+    text: leaderName,
     timeoutMs,
   })
+  if (title === ISSUE) await captureScreenshot(control, 'leader-08-issue-options.png')
+  await control.command('click', `[data-testid="${groupOption}"]`)
+  await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
+    text: leaderName,
+    timeoutMs,
+  })
+  if (title === ISSUE) await captureScreenshot(control, 'leader-09-issue-assigned.png')
 }
 
 async function waitForActivityText(control, text, timeoutMs) {
@@ -584,13 +703,16 @@ export async function createDesktopScenario({
         if (childRequests === 2) resolveBothChildrenStarted()
         await (childOrdinal === 1 ? firstChildRelease : secondChildRelease)
         childCompletions += 1
-        writeEvents(response, responseId, [
-          assistantMessage(
-            childOrdinal === 1
-              ? `${FIRST_TASK} 已完成：证据完整。`
-              : `${SECOND_TASK} 已完成：复核通过。`
-          ),
-        ])
+        // The current-device runtime may consume Responses via the Claude streaming adapter.
+        const text =
+          childOrdinal === 1
+            ? `${FIRST_TASK} 已完成：证据完整。`
+            : `${SECOND_TASK} 已完成：复核通过。`
+        const stream = streamingEvents(responseId, text)
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        response.end(
+          createSse([...stream.start, ...textDeltaEvents(stream.itemId, text), ...stream.finish])
+        )
         return true
       }
 
@@ -671,7 +793,7 @@ export async function createDesktopScenario({
 
       await control.command(
         'click',
-        scoped('[data-testid="collaboration-project-settings-agents"]')
+        scoped('[data-testid="collaboration-project-settings-members"]')
       )
       await addAgent(
         control,
@@ -685,14 +807,15 @@ export async function createDesktopScenario({
         `${COLLECTOR_ROLE_MARKER}。你是执行成员，只完成负责人分配的采集任务并返回证据。`,
         uiTimeoutMs
       )
+      await verifyProjectLeader(control, uiTimeoutMs, captureScreenshot)
       await configureDefaultDeviceAgent(control, captureScreenshot, uiTimeoutMs)
       const group = await createCoordinateGroup(control, uiTimeoutMs)
       collectorAgentId = group.collectorId
       reviewerAgentId = group.reviewerId
       humanUserId = group.humanId
-      await captureScreenshot(control, 'local-coordinate-02-default-device-in-group.png', CONTENT)
+      await captureScreenshot(control, 'local-coordinate-02-default-device-in-group.png')
       await verifyLocalSettingsProjectVersion(control, { scoped, projectName: PROJECT })
-      await createIssueAndAssignGroup(control, uiTimeoutMs)
+      await createIssueAndAssignGroup(control, uiTimeoutMs, captureScreenshot, ISSUE, group.id)
 
       await waitForPromise(
         bothChildrenStarted,
@@ -720,7 +843,7 @@ export async function createDesktopScenario({
         'in_progress',
         '第一轮执行期间 Issue 没有保持进行中'
       )
-      await captureScreenshot(control, 'local-coordinate-03-two-member-tasks-running.png', CONTENT)
+      await captureScreenshot(control, 'local-coordinate-03-two-member-tasks-running.png')
 
       releaseFirstChild()
       await waitForCondition(
@@ -735,7 +858,7 @@ export async function createDesktopScenario({
         'in_progress',
         '只完成一个子任务时 Issue 状态被错误迁移'
       )
-      await captureScreenshot(control, 'local-coordinate-04-one-member-task-finished.png', CONTENT)
+      await captureScreenshot(control, 'local-coordinate-04-one-member-task-finished.png')
 
       releaseSecondChild()
       await waitForCompletedMemberTasks(control, 2, modelResponseTimeoutMs)
@@ -749,14 +872,16 @@ export async function createDesktopScenario({
       assert.equal(managerRuns, 2, '本轮 barrier 后应恰好启动一次新的负责人运行')
       assert.equal(childRequests, 2, '应仅启动最初派发的两个成员任务')
       assert.equal(childCompletions, 2, '两个成员任务都应完成')
-      await captureScreenshot(
-        control,
-        'local-coordinate-05-agent-owner-awaiting-review.png',
-        CONTENT
-      )
+      await captureScreenshot(control, 'local-coordinate-05-agent-owner-awaiting-review.png')
 
       await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
-      await createIssueAndAssignGroup(control, uiTimeoutMs, HUMAN_ISSUE)
+      await createIssueAndAssignGroup(
+        control,
+        uiTimeoutMs,
+        captureScreenshot,
+        HUMAN_ISSUE,
+        group.id
+      )
       await waitForPromise(
         humanManagerStarted,
         modelResponseTimeoutMs,
@@ -813,18 +938,15 @@ export async function createDesktopScenario({
       assert.equal(readReceipts[0].id, receipts[0].id)
       assert.ok(readReceipts[0].human_read_at)
       assert.equal(readReceipts[0].stand_in_received_at, null)
-      await captureScreenshot(
-        control,
-        'local-coordinate-07-human-notification-opened-issue.png',
-        CONTENT
-      )
+      await captureScreenshot(control, 'local-coordinate-07-human-notification-opened-issue.png')
       await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
       const adoptionOptions = {
         content: CONTENT,
         projectName: PROJECT,
         captureScreenshot,
         resultDir,
-        assignIssue: (...args) => createIssueAndAssignGroup(control, uiTimeoutMs, ...args),
+        assignIssue: (...args) =>
+          createIssueAndAssignGroup(control, uiTimeoutMs, captureScreenshot, ...args),
         uiTimeoutMs,
         modelResponseTimeoutMs,
       }

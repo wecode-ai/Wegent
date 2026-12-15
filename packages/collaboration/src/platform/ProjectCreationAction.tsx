@@ -62,7 +62,7 @@ export function ProjectCreationAction({
         ]
       : []),
   ]
-  const triggerClassName = `${className} collaboration-project-create-trigger`
+  const triggerClassName = cn(className, 'collaboration-project-create-trigger hover:opacity-90')
 
   if (items.length === 1) {
     return (
@@ -90,6 +90,7 @@ export function ProjectCreationAction({
       placement="bottom-end"
       showTriggerTooltip={false}
       testId={testId}
+      unstyledTrigger
       triggerClassName={triggerClassName}
       triggerLabel={
         <>

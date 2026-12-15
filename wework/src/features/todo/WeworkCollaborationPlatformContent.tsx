@@ -1,3 +1,4 @@
+import type { InitialIssueAssignee } from '@wegent/collaboration/platform'
 import { reportInvitedIssueViewed } from '@/telemetry/businessEvents'
 import { useScopedDraft } from '@/features/workbench/scopedDraftStore'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
@@ -32,7 +33,7 @@ import { WorkspaceRunnerRegistrationDialog } from '@/features/collaboration/Work
 
 import { navigateTo } from '@/lib/navigation'
 import { createLocalWorkspaceApi, LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
-import { createWeworkPlatformApi, withoutDefaultWorkItemProject } from './weworkPlatformApi'
+import { createWeworkPlatformApi, adaptWeworkWorkspaceApi } from './weworkPlatformApi'
 import {
   CollaborationTemplateStore,
   browserTemplatePersistence,
@@ -115,6 +116,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       defaultSelection,
     }
   }, [props.services.modelApi, props.user])
+  const [mainPanel, setMainPanel] = useState<HTMLElement | null>(null)
   const [issueSearchOpen, setIssueSearchOpen] = useState(false)
   const [issueSearchQuery, setIssueSearchQuery] = useState('')
   useWindowEvent(
@@ -137,6 +139,9 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const [independentSelection, setIndependentSelection] = useState<{
     scope: string
     selection: string | null | undefined
+    delegated?: boolean
+    assignee?: InitialIssueAssignee
+    projectId?: string
   }>({ scope: '', selection: undefined })
   const focusKey = props.focusedPersonalIssueId
     ? (props.focusedCommentRequestKey ?? props.focusedPersonalIssueId)
@@ -173,7 +178,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const independentIssueSelection =
     independentSelection.scope === templateScope ? independentSelection.selection : undefined
   const setIndependentIssueSelection = (selection: string | null | undefined) =>
-    setIndependentSelection({ scope: templateScope, selection })
+    setIndependentSelection({
+      scope: templateScope,
+      selection,
+      delegated:
+        selection != null &&
+        independentSelection.scope === templateScope &&
+        independentSelection.delegated,
+    })
   const templateStore = useMemo(
     () =>
       new CollaborationTemplateStore({
@@ -369,9 +381,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     () =>
       [
         localProjectApi,
-        cloudConnection.isConnected && api?.workspaces
-          ? withoutDefaultWorkItemProject(api)
-          : undefined,
+        cloudConnection.isConnected && api?.workspaces ? adaptWeworkWorkspaceApi(api) : undefined,
       ].filter((candidate): candidate is SharedWorkspaceApi => Boolean(candidate)),
     [api, cloudConnection.isConnected, localProjectApi]
   )
@@ -569,12 +579,20 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
         collaborationApi={api ?? undefined}
         userId={Number(cloudConnection.user?.id ?? props.user.id)}
         selection={independentIssueSelection}
+        mainPanel={mainPanel}
+        projectId={
+          independentSelection.scope === templateScope ? independentSelection.projectId : undefined
+        }
+        assignee={
+          independentSelection.scope === templateScope ? independentSelection.assignee : undefined
+        }
         onSelect={setIndependentIssueSelection}
         onLogin={() => setCloudLoginIntent('issue')}
         onOpenProjectIssue={openIndependentIssueProject}
       >
         <CollaborationPlatformApp
           api={platformApi}
+          delegationOpen={independentIssueSelection !== undefined && independentSelection.delegated}
           refreshKey={`${Boolean(props.startupActive)}:${migrationRevision}`}
           navigationApis={navigationApis}
           locale={locale}
@@ -584,6 +602,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             <DesktopCollaborationShell {...shell} active={props.workspaceActive !== false} />
           )}
           host={{
+            mainRef: setMainPanel,
             settingsPages: DesktopProjectSettingsPages,
             onInvitedIssueViewed: reportInvitedIssueViewed,
             convertLocalProjectToCloud: project => {
@@ -594,6 +613,16 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             issueHomeDraft,
             templateStore,
             templateNavigation: true,
+            delegateIssue: (assignee, projectId) =>
+              personalIssuesApi
+                ? setIndependentSelection({
+                    scope: templateScope,
+                    selection: null,
+                    delegated: true,
+                    assignee,
+                    projectId,
+                  })
+                : setCloudLoginIntent('issue'),
             createIndependentIssue: () =>
               personalIssuesApi ? setIndependentIssueSelection(null) : setCloudLoginIntent('issue'),
             renderIssueList: list => (
@@ -624,6 +653,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
             ),
             renderPersonalHome: ({ contentVisible, ...home }) => (
               <WeworkPersonalHome
+                onSearchIssues={() => setIssueSearchOpen(true)}
                 key={templateScope}
                 entryRequestKey={personalHomeEntryKey}
                 userId={Number(props.user.id)}
@@ -684,7 +714,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
               )
             },
             currentUser: {
-              id: Number(props.user.id),
+              id: Number(cloudConnection.user?.id ?? props.user.id),
               name: collaborationUserName,
             },
             cloudAccess: {
@@ -783,9 +813,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                       {locale === 'zh-CN' ? '本地设备' : 'Local device'}
                     </h2>
                     <p className="mt-2 text-sm leading-6 text-text-secondary">
-                      {locale === 'zh-CN'
-                        ? '当前设备已自动加入个人分组，无需重复创建。安装并启用本机执行环境后，智能体和协作小组即可在这台设备上运行。'
-                        : 'This device is already part of your personal group. Install and enable its execution environments to run Agents and teams locally.'}
+                      {t('collaboration.local_device_hint')}
                     </p>
                     <div className="mt-5 flex justify-end">
                       <ControlButton
@@ -883,12 +911,12 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 }
               : undefined,
             sidebarHeaderActions: (
-              <Tooltip label={t('todo.search_issues', '搜索 Issue')}>
+              <Tooltip label={t('todo.search_issues', '搜索事项')}>
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="collaboration-issue-search-open"
-                  aria-label={t('todo.search_issues', '搜索 Issue')}
+                  aria-label={t('todo.search_issues', '搜索事项')}
                   onClick={() => setIssueSearchOpen(true)}
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
                 >

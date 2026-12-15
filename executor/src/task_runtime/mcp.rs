@@ -5124,6 +5124,7 @@ mod tests {
                     model_namespace: None,
                     allowed_models: Some(Vec::new()),
                     capability_description: None,
+                    category: None,
                     capability_mode: Some("follow_device".to_owned()),
                     system_prompt: None,
                     visibility: Some("creator_admin".to_owned()),

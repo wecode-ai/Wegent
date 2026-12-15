@@ -3,13 +3,7 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import {
-  useCallback,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-  type Ref,
-} from 'react'
+import { useCallback, useState, useSyncExternalStore, type ReactNode, type Ref } from 'react'
 import { FlatProjectViewSwitcher } from './FlatProjectViewSwitcher'
 import { ProjectViewLabel } from './ProjectViewLabel'
 import { ProjectViewMenu } from './ProjectViewMenu'
@@ -30,6 +24,7 @@ export interface ProjectViewSwitcherProps<
 > {
   ariaLabel?: string
   compact: boolean
+  workbench?: boolean
   options: CollaborationProjectViewOption<View>[]
   value: View
   compactIcon?: ReactNode

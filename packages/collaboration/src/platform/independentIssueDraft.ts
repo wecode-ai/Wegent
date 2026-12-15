@@ -1,3 +1,4 @@
+import type { InitialIssueAssignee } from './types'
 import {
   independentIssueInput,
   type IndependentIssue,
@@ -6,11 +7,19 @@ import {
 } from './personalIssuesApi'
 import { participantKey, resourceInvitations, type IssueParticipant } from './issueParticipants'
 
-interface IssueDraftState {
+export interface IssueDraftState {
   draft: IndependentIssueInput
   people: IssueParticipant[]
   projectId: string
   projectStatus: string
+  implicitAssignee?: string
+}
+
+export type IndependentIssueDraft = ReturnType<typeof createIndependentIssueDraft>
+
+export interface IssueCreationStash {
+  model: IndependentIssueDraft
+  files: File[]
 }
 
 export function issueAssigneeKey(draft: IndependentIssueInput) {
@@ -30,9 +39,16 @@ function assigneeFields(person?: IssueParticipant | null) {
 export function createIndependentIssueDraft(
   issue: IndependentIssue | null,
   userId: number,
-  share?: Pick<TaskIssueShareDraft, 'title' | 'projectPreference'>
+  share?: Pick<TaskIssueShareDraft, 'title' | 'projectPreference'>,
+  delegation?: {
+    initialAssignee?: InitialIssueAssignee
+    initialProjectId?: string
+  }
 ) {
-  const initialProjectId = share?.projectPreference?.read() ?? ''
+  const initialProjectId = share?.projectPreference?.read() ?? delegation?.initialProjectId ?? ''
+  const initial = issue ? undefined : delegation?.initialAssignee
+  const human = initial?.kind === 'human' && initial.id !== userId ? initial : undefined
+  const target = initial && initial.kind !== 'human' ? initial : undefined
   let autoAssign = Boolean(share && !issue)
   const owner = issue?.creator_id ?? userId
   const draft: IndependentIssueInput = issue
@@ -42,17 +58,18 @@ export function createIndependentIssueDraft(
         description: '',
         status: 'pending',
         priority: 'medium',
-        assignee_id: userId,
-        participants: [],
-        resource_participants: [],
+        assignee_id: target ? null : (human?.id ?? userId),
+        assignee_resource: target ?? null,
+        participants: human ? [human.id] : [],
+        resource_participants: target ? [target] : [],
         archived: false,
         due_at: null,
       }
-  const baseline = JSON.stringify(draft)
   let state: IssueDraftState = {
     draft,
     projectId: initialProjectId,
     projectStatus: '',
+    implicitAssignee: human ? participantKey(human) : target && participantKey(target),
     people: [
       {
         key: `human:${owner}`,
@@ -74,17 +91,33 @@ export function createIndependentIssueDraft(
         id: resource.id,
         name: resource.name,
       })),
+      ...(human ? [{ ...human, key: participantKey(human) }] : []),
+      ...(target ? [{ ...target, key: participantKey(target), name: '' }] : []),
     ],
   }
+  const baselinePeople = state.people
+  let peopleChanged = false
   const observers = new Map<
     () => void,
     { onDirtyChange?: (dirty: boolean) => void; last: boolean }
   >()
   const dirty = () =>
-    JSON.stringify(state.draft) !== baseline ||
+    peopleChanged ||
+    issueAssigneeKey(state.draft) !== issueAssigneeKey(draft) ||
+    state.draft.title !== draft.title ||
+    state.draft.description !== draft.description ||
+    state.draft.due_at !== draft.due_at ||
+    state.draft.priority !== draft.priority ||
+    state.draft.status !== draft.status ||
+    state.draft.archived !== draft.archived ||
     state.projectId !== initialProjectId ||
     Boolean(state.projectStatus)
   const update = (changes: Partial<IssueDraftState>) => {
+    if (changes.people) {
+      peopleChanged =
+        changes.people.length !== baselinePeople.length ||
+        changes.people.some((person, index) => person.key !== baselinePeople[index].key)
+    }
     state = { ...state, ...changes }
     const changed = dirty()
     for (const [listener, observation] of observers) {
@@ -93,6 +126,27 @@ export function createIndependentIssueDraft(
       observation.last = changed
       observation.onDirtyChange?.(changed)
     }
+  }
+  const setPeople = (
+    people: IssueParticipant[],
+    assigned?: IssueParticipant | null,
+    implicitAssignee?: string
+  ) => {
+    const participants = people
+      .filter(person => person.kind === 'human' && person.id !== owner)
+      .map(person => person.id)
+    const key = autoAssign ? `human:${participants[0] ?? owner}` : issueAssigneeKey(state.draft)
+    const assignee = assigned === undefined ? people.find(person => person.key === key) : assigned
+    update({
+      people,
+      implicitAssignee: assigned === undefined ? state.implicitAssignee : implicitAssignee,
+      draft: {
+        ...state.draft,
+        participants,
+        resource_participants: resourceInvitations(people),
+        ...assigneeFields(assignee),
+      },
+    })
   }
   return {
     getSnapshot: () => state,
@@ -107,27 +161,21 @@ export function createIndependentIssueDraft(
     setField<K extends keyof IndependentIssueInput>(key: K, value: IndependentIssueInput[K]) {
       update({ draft: { ...state.draft, [key]: value } })
     },
-    setPeople(people: IssueParticipant[]) {
-      const participants = people
-        .filter(person => person.kind === 'human' && person.id !== owner)
-        .map(person => person.id)
-      const key = autoAssign ? `human:${participants[0] ?? owner}` : issueAssigneeKey(state.draft)
-      const assignee = people.find(person => person.key === key)
-      update({
-        people,
-        draft: {
-          ...state.draft,
-          participants,
-          resource_participants: resourceInvitations(people),
-          ...assigneeFields(assignee),
-        },
-      })
+    setPeople: (people: IssueParticipant[]) => setPeople(people),
+    delegateTo(person: IssueParticipant | null) {
+      if (person?.key === issueAssigneeKey(state.draft)) return
+      autoAssign = false
+      // Replacing a delegate must not grant the former delegate access to the new issue.
+      const people = state.people.filter(item => item.key !== state.implicitAssignee)
+      const invite = person && !people.some(item => item.key === person.key)
+      if (invite) people.push(person)
+      setPeople(people, person, invite ? person.key : undefined)
     },
     setAssignee(person: IssueParticipant | null) {
       autoAssign = false
       update({ draft: { ...state.draft, ...assigneeFields(person) } })
     },
-    setProjectId: (projectId: string) => update({ projectId }),
+    setProjectId: (projectId: string) => update({ projectId, projectStatus: '' }),
     setProjectStatus: (projectStatus: string) => update({ projectStatus }),
   }
 }

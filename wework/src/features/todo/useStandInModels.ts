@@ -98,7 +98,8 @@ function publishedSource(previous: SourceState, result: CatalogResult): SourceSt
 function createStandInModelCatalog(
   services: WorkbenchServices | undefined,
   deviceId: string | undefined,
-  loadDefaultNativeInitially: boolean
+  loadDefaultNativeInitially: boolean,
+  cloudOnly: boolean
 ) {
   let includeDefaultNative = loadDefaultNativeInitially
   let snapshot = { native: emptySource(), cloud: emptySource() }
@@ -134,7 +135,7 @@ function createStandInModelCatalog(
     }
   }
   const loadNative = (invalidate = false) => {
-    if (!listeners.size || !services?.standInApi || !deviceId) return
+    if (cloudOnly || !listeners.size || !services?.standInApi || !deviceId) return
     void loadSource(
       'native',
       async () => {
@@ -170,6 +171,10 @@ function createStandInModelCatalog(
       loadNative()
       loadCloud(true)
     },
+    retry(missing?: CatalogSource) {
+      if (!snapshot.native.pending && (missing === 'native' || snapshot.native.error)) loadNative()
+      if (!snapshot.cloud.pending && (missing === 'cloud' || snapshot.cloud.error)) loadCloud(true)
+    },
     openPicker(revalidateCloud: boolean) {
       includeDefaultNative = true
       loadNative()
@@ -179,7 +184,7 @@ function createStandInModelCatalog(
     },
     subscribe(listener: () => void) {
       listeners.add(listener)
-      if (listeners.size === 1 && services?.standInApi && deviceId) {
+      if (listeners.size === 1 && services && (cloudOnly || (services.standInApi && deviceId))) {
         unsubscribe = services.modelApi.subscribe?.(() => loadCloud())
         const initialRevision = revisions.native
         queueMicrotask(() => {
@@ -211,15 +216,16 @@ export function useStandInModels(
   services: WorkbenchServices | undefined,
   draft: WorkspaceStandInSettings,
   active = true,
-  backgroundPurpose?: 'review' | 'learning'
+  backgroundPurpose?: 'review' | 'learning' | 'cloudOnly'
 ) {
-  const deviceId = draft.executionDeviceId
+  const cloudOnly = backgroundPurpose === 'cloudOnly'
+  const deviceId = cloudOnly ? undefined : draft.executionDeviceId
   const loadDefaultNativeInitially =
     !draft.model ||
     resolveRuntimeProvider(draft.model.runtime).standInPolicy.loadNativeCatalogInitially
   const store = useMemo(
-    () => createStandInModelCatalog(services, deviceId, loadDefaultNativeInitially),
-    [services, deviceId, loadDefaultNativeInitially]
+    () => createStandInModelCatalog(services, deviceId, loadDefaultNativeInitially, cloudOnly),
+    [services, deviceId, loadDefaultNativeInitially, cloudOnly]
   )
   const catalog = useSyncExternalStore(
     active ? store.subscribe : subscribeIdleResource,
@@ -232,7 +238,7 @@ export function useStandInModels(
   const refresh = () => {
     if (active) store.refresh()
   }
-  const readyCatalog = services?.standInApi && deviceId ? catalog : null
+  const readyCatalog = cloudOnly || (services?.standInApi && deviceId) ? catalog : null
   const defaultProvider = getDefaultRuntimeProvider()
   const defaultRuntimeId = defaultProvider.id
   const preferredRuntime = backgroundPurpose === 'review' ? defaultRuntimeId : draft.model?.runtime
@@ -357,15 +363,16 @@ export function useStandInModels(
     if (!active) return true
     const state = readyCatalog?.[source]
     const native = readyCatalog?.native
-    const waitingForRunner = source === 'cloud' && native && !native.valid && !native.error
+    const waitingForRunner =
+      !cloudOnly && source === 'cloud' && native && !native.valid && !native.error
     return Boolean(
-      services?.standInApi &&
-      deviceId &&
+      (cloudOnly || (services?.standInApi && deviceId)) &&
       (!state || state.pending || (!state.valid && !state.error) || waitingForRunner)
     )
   }
   const isLoadingModel = (model: UnifiedModel | null) => {
     if (!active) return true
+    if (cloudOnly) return isSourceLoading('cloud')
     if (!model && !draft.model && waitingForCloud) return true
     if (model && resolve(model)) return false
     const source: CatalogSource =
@@ -384,6 +391,11 @@ export function useStandInModels(
   }
   return {
     refresh,
+    retryCatalog: () => {
+      if (!active) return
+      const missing = identity && !selectedEntry
+      store.retry(missing ? (identity.source === 'cloud' ? 'cloud' : 'native') : undefined)
+    },
     cloudCatalog: {
       models: cloudValid ? cloudModels : undefined,
       loading: Boolean(

@@ -137,6 +137,7 @@ export function workbenchDevicesShareRuntimeIdentity(
 
 function runtimeRouteFromDevice(device: DeviceIdentity): DeviceRuntimeRoute {
   return {
+    record_id: device.id,
     kind: runtimeRouteKind(device),
     device_id: device.device_id,
     runtime_device_id: device.socket_device_id || device.device_id,
