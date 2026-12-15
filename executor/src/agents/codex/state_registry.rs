@@ -4,7 +4,10 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
-    sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex, Weak},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, Mutex, Weak,
+    },
     time::Instant,
 };
 
@@ -15,6 +18,7 @@ use super::{
 
 pub(super) struct SharedCodexState {
     shutdown_requested: Arc<AtomicBool>,
+    config_gate_preparing_waiters: AtomicUsize,
     inner: tokio::sync::Mutex<CodexAppServerSharedState>,
 }
 
@@ -22,8 +26,28 @@ impl SharedCodexState {
     pub(super) fn new(state: CodexAppServerSharedState) -> SharedState {
         Arc::new(Self {
             shutdown_requested: Arc::clone(&state.executor_shutdown_requested),
+            config_gate_preparing_waiters: AtomicUsize::new(0),
             inner: tokio::sync::Mutex::new(state),
         })
+    }
+
+    pub(super) fn begin_config_gate_preparing_wait(&self) {
+        self.config_gate_preparing_waiters
+            .fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(super) fn end_config_gate_preparing_wait(&self) {
+        let previous = self
+            .config_gate_preparing_waiters
+            .fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(
+            previous > 0,
+            "config gate preparing waiter counter underflowed"
+        );
+    }
+
+    pub(super) fn config_gate_preparing_waiters(&self) -> usize {
+        self.config_gate_preparing_waiters.load(Ordering::Acquire)
     }
 
     pub(super) async fn lock(&self) -> tokio::sync::MutexGuard<'_, CodexAppServerSharedState> {

@@ -1077,34 +1077,7 @@ impl CodexAppServerClient {
 
     pub async fn restart_if_idle(&self) -> Result<(), (usize, usize)> {
         let mut state = self.state.lock().await;
-        let pending_methods = match state.process.as_ref() {
-            Some(process) => process
-                .pending
-                .lock()
-                .await
-                .values()
-                .map(|request| request.method.clone())
-                .collect::<Vec<_>>(),
-            None => Vec::new(),
-        };
-        // A retained app owns its MCP connection between individual RPCs.
-        let mut active_threads = state.active_threads_snapshot();
-        for (thread_id, _, _) in &state.mcp_app_sessions {
-            active_threads.entry(thread_id.clone()).or_insert(1);
-        }
-        let active_task_count =
-            active_threads.values().sum::<usize>() + state.preparing_turns.count();
-        if active_task_count > 0 || !pending_methods.is_empty() {
-            log_executor_event(
-                "codex idle restart deferred",
-                &[
-                    ("active_task_count", active_task_count.to_string()),
-                    ("pending_methods", pending_methods.join(",")),
-                ],
-            );
-            return Err((active_task_count, pending_methods.len()));
-        }
-        stop_codex_app_server_process(&mut state, None).await;
+        restart_state_if_idle(&mut state, None, 0, None, None).await?;
         Ok(())
     }
 
@@ -1998,11 +1971,80 @@ struct CodexAppServerSharedState {
     process_environment: BTreeMap<String, String>,
 }
 
+async fn restart_state_if_idle(
+    state: &mut CodexAppServerSharedState,
+    ignored_pending_request_ids: Option<&HashSet<u64>>,
+    ignored_preparing_turns: usize,
+    pending_error: Option<&str>,
+    stop_timeout: Option<Duration>,
+) -> Result<bool, (usize, usize)> {
+    let stop_deadline = stop_timeout.map(|budget| tokio::time::Instant::now() + budget);
+    let pending_methods = match state.process.as_ref() {
+        Some(process) => {
+            let pending_guard = match stop_deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err((0, 1));
+                    }
+                    match tokio::time::timeout(remaining, process.pending.lock()).await {
+                        Ok(guard) => guard,
+                        Err(_) => return Err((0, 1)),
+                    }
+                }
+                None => process.pending.lock().await,
+            };
+            pending_guard
+                .iter()
+                .filter(|(id, _)| {
+                    ignored_pending_request_ids.is_none_or(|ignored| !ignored.contains(id))
+                })
+                .map(|(_, request)| request.method.clone())
+                .collect::<Vec<_>>()
+        }
+        None => Vec::new(),
+    };
+    // A retained app owns its MCP connection between individual RPCs.
+    let mut active_threads = state.active_threads_snapshot();
+    for (thread_id, _, _) in &state.mcp_app_sessions {
+        active_threads.entry(thread_id.clone()).or_insert(1);
+    }
+    let preparing_count = state
+        .preparing_turns
+        .count()
+        .saturating_sub(ignored_preparing_turns);
+    let active_task_count = active_threads.values().sum::<usize>() + preparing_count;
+    if active_task_count > 0 || !pending_methods.is_empty() {
+        log_executor_event(
+            "codex idle restart deferred",
+            &[
+                ("active_task_count", active_task_count.to_string()),
+                ("pending_methods", pending_methods.join(",")),
+            ],
+        );
+        return Err((active_task_count, pending_methods.len()));
+    }
+    let had_process = state.process.is_some();
+    let remaining_stop_timeout = stop_deadline
+        .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
+    stop_codex_app_server_process_with_timeout(state, pending_error, remaining_stop_timeout).await;
+    Ok(had_process)
+}
+
 // The caller holds the admission lock until the old process has exited.
 async fn stop_codex_app_server_process(
     state: &mut CodexAppServerSharedState,
     pending_error: Option<&str>,
 ) -> bool {
+    stop_codex_app_server_process_with_timeout(state, pending_error, None).await
+}
+
+async fn stop_codex_app_server_process_with_timeout(
+    state: &mut CodexAppServerSharedState,
+    pending_error: Option<&str>,
+    stop_timeout: Option<Duration>,
+) -> bool {
+    let stop_deadline = stop_timeout.map(|budget| tokio::time::Instant::now() + budget);
     state.process_environment.clear();
     state.thread_context_configurations.clear();
     let Some(mut process) = state.process.take() else {
@@ -2034,14 +2076,55 @@ async fn stop_codex_app_server_process(
             .then_some(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN)
     });
     if let Some(error) = effective_pending_error {
-        fail_all_pending(&process.pending, error.to_owned()).await;
+        match stop_deadline {
+            Some(deadline) => {
+                let _ = tokio::time::timeout_at(
+                    deadline,
+                    fail_all_pending(&process.pending, error.to_owned()),
+                )
+                .await;
+            }
+            None => fail_all_pending(&process.pending, error.to_owned()).await,
+        }
     }
     process.reader_task.abort();
-    let _ = (&mut process.reader_task).await;
+    match stop_deadline {
+        Some(deadline) => {
+            let _ = tokio::time::timeout_at(deadline, &mut process.reader_task).await;
+        }
+        None => {
+            let _ = (&mut process.reader_task).await;
+        }
+    }
     checkpoint("reader_stopped");
-    notify_shared_process_closed(&process.notifications, "codex app-server stopped").await;
+    let runtime_notify_timeout = stop_deadline.map(|deadline| {
+        deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .min(Duration::from_millis(250))
+    });
+    notify_shared_process_closed_with_timeout(
+        &process.notifications,
+        "codex app-server stopped",
+        runtime_notify_timeout,
+    )
+    .await;
     checkpoint("exit_notified");
-    let terminated = terminate_codex_app_server_child(&mut process.child).await;
+    let terminated = match stop_deadline {
+        Some(deadline) => match tokio::time::timeout_at(
+            deadline,
+            terminate_codex_app_server_child(&mut process.child),
+        )
+        .await
+        {
+            Ok(terminated) => terminated,
+            Err(_) => {
+                signal_codex_app_server_child(&mut process.child);
+                checkpoint("child_kill_timed_out");
+                false
+            }
+        },
+        None => terminate_codex_app_server_child(&mut process.child).await,
+    };
     if terminated {
         checkpoint("child_terminated");
     }
@@ -2216,6 +2299,15 @@ impl CodexNotificationHub {
             .any(|entry| entry.timed_out)
     }
 
+    fn timed_out_config_write_ids(&self) -> HashSet<u64> {
+        self.active_config_writes
+            .lock()
+            .expect("Codex active config writes registry should not be poisoned")
+            .iter()
+            .filter_map(|(id, entry)| entry.timed_out.then_some(*id))
+            .collect()
+    }
+
     fn release_config_write(&self, request_id: u64) {
         let guard = {
             let mut active = self
@@ -2280,6 +2372,10 @@ impl CodexNotificationHub {
     }
 
     async fn send(&self, message: Value) {
+        self.send_with_runtime_timeout(message, None).await;
+    }
+
+    async fn send_with_runtime_timeout(&self, message: Value, runtime_timeout: Option<Duration>) {
         self.mcp_recovery.observe(&message);
         self.update_native_activity(|activity| activity.observe(&message));
         let message =
@@ -2333,7 +2429,8 @@ impl CodexNotificationHub {
             .as_deref()
             .is_some_and(|id| self.is_prediction_notification(id, &message))
         {
-            self.send_runtime(message.clone()).await;
+            self.send_runtime_with_timeout(message.clone(), runtime_timeout)
+                .await;
         }
         let _ = self.all.send(message.clone());
         let mut threads = self
@@ -2353,6 +2450,15 @@ impl CodexNotificationHub {
     }
 
     async fn send_runtime(&self, message: CodexNotification) {
+        self.send_runtime_with_timeout(message, None).await;
+    }
+
+    async fn send_runtime_with_timeout(
+        &self,
+        message: CodexNotification,
+        timeout: Option<Duration>,
+    ) {
+        let deadline = timeout.map(|budget| tokio::time::Instant::now() + budget);
         let message = message.with_process_generation(self.process_generation);
         let subscribers = {
             let mut subscribers = self
@@ -2364,7 +2470,20 @@ impl CodexNotificationHub {
         };
         // The lifecycle owner applies backpressure instead of dropping native events.
         for subscriber in subscribers {
-            let _ = subscriber.send(message.clone()).await;
+            match deadline {
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        let _ = subscriber.try_send(message.clone());
+                    } else {
+                        let _ =
+                            tokio::time::timeout(remaining, subscriber.send(message.clone())).await;
+                    }
+                }
+                None => {
+                    let _ = subscriber.send(message.clone()).await;
+                }
+            }
         }
     }
 
@@ -3072,6 +3191,14 @@ fn log_codex_mcp_startup_status(message: &Value, process_generation: u64) {
 }
 
 async fn notify_shared_process_closed(notifications: &CodexNotificationHub, message: &str) {
+    notify_shared_process_closed_with_timeout(notifications, message, None).await;
+}
+
+async fn notify_shared_process_closed_with_timeout(
+    notifications: &CodexNotificationHub,
+    message: &str,
+    runtime_timeout: Option<Duration>,
+) {
     notifications
         .closed
         .store(true, std::sync::atomic::Ordering::Release);
@@ -3081,12 +3208,15 @@ async fn notify_shared_process_closed(notifications: &CodexNotificationHub, mess
         .unwrap()
         .clear();
     notifications
-        .send(json!({
-            "method": "codex/app-server/exited",
-            "params": {
-                "message": message,
-            }
-        }))
+        .send_with_runtime_timeout(
+            json!({
+                "method": "codex/app-server/exited",
+                "params": {
+                    "message": message,
+                }
+            }),
+            runtime_timeout,
+        )
         .await;
 }
 
@@ -3368,9 +3498,13 @@ async fn drive_codex_turn(
     let config_home =
         super::instance_home::request_home(&prepared.request).unwrap_or_else(wework_codex_home);
     let mut launch_config = {
-        let _config_read =
-            read_codex_config_file_gate_for_client(&config_home, client, cancellation.as_mut())
-                .await?;
+        let _config_read = read_codex_config_file_gate_for_client(
+            &config_home,
+            client,
+            true,
+            cancellation.as_mut(),
+        )
+        .await?;
         build_codex_launch_config_for_prepared_request(&prepared, gateway_credentials)?
     };
     let mut fields = task_fields(&prepared.request.task_id, &prepared.request.subtask_id);

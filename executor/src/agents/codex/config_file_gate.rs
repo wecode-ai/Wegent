@@ -14,10 +14,10 @@ use std::{
 use tokio::sync::oneshot;
 
 use super::{
-    codex_rpc_timeout_seconds, log_executor_event, shared_codex_app_server_states,
+    codex_rpc_timeout_seconds, log_executor_event, restart_state_if_idle,
+    shared_codex_app_server_states,
     state_registry::{SharedCodexState, SharedState},
-    stop_codex_app_server_process, CodexAppServerClient, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN,
-    CODEX_APP_SERVER_TURN_CANCELLED,
+    CodexAppServerClient, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN, CODEX_APP_SERVER_TURN_CANCELLED,
 };
 
 const PRUNE_GATE_REGISTRY_WATERMARK: usize = 64;
@@ -25,6 +25,29 @@ const CODEX_CONFIG_GATE_STALLED_WRITE_GRACE: Duration = Duration::from_secs(5);
 const CODEX_CONFIG_GATE_RECOVERY_BUDGET: Duration = Duration::from_secs(5);
 const CODEX_CONFIG_GATE_RECOVERY_RETRY_TIMEOUT: Duration = Duration::from_secs(2);
 const CODEX_CONFIG_GATE_SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+pub(crate) struct CodexConfigFileReadGuard {
+    // Release the inner RwLock read guard before dropping the outer gate Arc.
+    _guard: tokio::sync::OwnedRwLockReadGuard<()>,
+    _gate: Arc<CodexConfigFileGate>,
+}
+
+struct ConfigGatePreparingWaiter<'a> {
+    state: &'a SharedCodexState,
+}
+
+impl<'a> ConfigGatePreparingWaiter<'a> {
+    fn new(state: &'a SharedCodexState) -> Self {
+        state.begin_config_gate_preparing_wait();
+        Self { state }
+    }
+}
+
+impl Drop for ConfigGatePreparingWaiter<'_> {
+    fn drop(&mut self) {
+        self.state.end_config_gate_preparing_wait();
+    }
+}
 
 pub(super) struct CodexConfigFileGate {
     lock: Arc<tokio::sync::RwLock<()>>,
@@ -109,17 +132,27 @@ impl CodexConfigFileGate {
             let Ok(mut state) = tokio::time::timeout(remaining, state_handle.lock()).await else {
                 continue;
             };
-            if state
-                .process
-                .as_ref()
-                .is_some_and(|process| process.notifications.has_timed_out_config_writes())
+            let timed_out_ids = match state.process.as_ref() {
+                Some(process) if process.notifications.has_timed_out_config_writes() => {
+                    process.notifications.timed_out_config_write_ids()
+                }
+                _ => continue,
+            };
+            let ignored_preparing_turns = state_handle.config_gate_preparing_waiters();
+            let remaining_stop = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining_stop.is_zero() {
+                break;
+            }
+            if let Ok(true) = restart_state_if_idle(
+                &mut state,
+                Some(&timed_out_ids),
+                ignored_preparing_turns,
+                Some("codex app-server stopped after stalled config.toml write"),
+                Some(remaining_stop),
+            )
+            .await
             {
                 log_executor_event("codex app-server stopped after stalled config write", &[]);
-                stop_codex_app_server_process(
-                    &mut state,
-                    Some("codex app-server stopped after stalled config.toml write"),
-                )
-                .await;
                 recovered = true;
             }
         }
@@ -226,8 +259,9 @@ async fn read_codex_config_file_gate_with_options(
     timeout: Duration,
     stalled_grace: Duration,
     shutdown_requested: &AtomicBool,
+    caller_preparing_state: Option<&SharedState>,
     mut cancellation: Option<&mut oneshot::Receiver<()>>,
-) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+) -> Result<CodexConfigFileReadGuard, String> {
     if cancellation
         .as_deref_mut()
         .is_some_and(|rx| rx.try_recv().is_ok())
@@ -238,58 +272,27 @@ async fn read_codex_config_file_gate_with_options(
         return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
     }
     let gate = codex_config_file_gate(codex_home);
+    let wrap_guard = |guard| CodexConfigFileReadGuard {
+        _guard: guard,
+        _gate: Arc::clone(&gate),
+    };
     if let Ok(guard) = gate.lock().try_read_owned() {
-        return Ok(guard);
+        return Ok(wrap_guard(guard));
     }
+    let _preparing_waiter =
+        caller_preparing_state.map(|state| ConfigGatePreparingWaiter::new(state));
     let overall_deadline = tokio::time::Instant::now() + timeout;
-    match await_read_gate(
-        &gate,
-        overall_deadline,
-        Some(stalled_grace),
-        shutdown_requested,
-        cancellation.as_deref_mut(),
-    )
-    .await
-    {
-        ReadGateWaitOutcome::Acquired(guard) => return Ok(guard),
-        ReadGateWaitOutcome::Cancelled => return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned()),
-        ReadGateWaitOutcome::Shutdown => {
-            return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
-        }
-        ReadGateWaitOutcome::TimedOut => {}
-    }
-
-    if let Ok(guard) = gate.lock().try_read_owned() {
-        return Ok(guard);
-    }
-    let recovered = if gate.has_stalled_writes() {
-        gate.recover_stalled_processes(CODEX_CONFIG_GATE_RECOVERY_BUDGET)
-            .await
-    } else {
-        false
-    };
-    if let Ok(guard) = gate.lock().try_read_owned() {
-        return Ok(guard);
-    }
-    let now = tokio::time::Instant::now();
-    let retry_deadline = if recovered {
-        Some(overall_deadline.max(now + CODEX_CONFIG_GATE_RECOVERY_RETRY_TIMEOUT))
-    } else if !gate.has_stalled_writes() && now < overall_deadline {
-        Some(overall_deadline)
-    } else {
-        None
-    };
-    if let Some(retry_deadline) = retry_deadline {
+    loop {
         match await_read_gate(
             &gate,
-            retry_deadline,
-            None,
+            overall_deadline,
+            Some(stalled_grace),
             shutdown_requested,
-            cancellation,
+            cancellation.as_deref_mut(),
         )
         .await
         {
-            ReadGateWaitOutcome::Acquired(guard) => return Ok(guard),
+            ReadGateWaitOutcome::Acquired(guard) => return Ok(wrap_guard(guard)),
             ReadGateWaitOutcome::Cancelled => {
                 return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
             }
@@ -298,9 +301,49 @@ async fn read_codex_config_file_gate_with_options(
             }
             ReadGateWaitOutcome::TimedOut => {}
         }
-    }
-    if let Ok(guard) = gate.lock().try_read_owned() {
-        return Ok(guard);
+
+        if let Ok(guard) = gate.lock().try_read_owned() {
+            return Ok(wrap_guard(guard));
+        }
+        let recovered = if gate.has_stalled_writes() {
+            gate.recover_stalled_processes(CODEX_CONFIG_GATE_RECOVERY_BUDGET)
+                .await
+        } else {
+            false
+        };
+        if let Ok(guard) = gate.lock().try_read_owned() {
+            return Ok(wrap_guard(guard));
+        }
+        let now = tokio::time::Instant::now();
+        if recovered {
+            let retry_deadline =
+                overall_deadline.max(now + CODEX_CONFIG_GATE_RECOVERY_RETRY_TIMEOUT);
+            match await_read_gate(
+                &gate,
+                retry_deadline,
+                None,
+                shutdown_requested,
+                cancellation.as_deref_mut(),
+            )
+            .await
+            {
+                ReadGateWaitOutcome::Acquired(guard) => return Ok(wrap_guard(guard)),
+                ReadGateWaitOutcome::Cancelled => {
+                    return Err(CODEX_APP_SERVER_TURN_CANCELLED.to_owned());
+                }
+                ReadGateWaitOutcome::Shutdown => {
+                    return Err(CODEX_APP_SERVER_EXECUTOR_SHUTDOWN.to_owned());
+                }
+                ReadGateWaitOutcome::TimedOut => {}
+            }
+            if let Ok(guard) = gate.lock().try_read_owned() {
+                return Ok(wrap_guard(guard));
+            }
+            break;
+        }
+        if now >= overall_deadline {
+            break;
+        }
     }
 
     Err(format!(
@@ -311,13 +354,14 @@ async fn read_codex_config_file_gate_with_options(
 
 pub(crate) async fn read_codex_config_file_gate(
     codex_home: &Path,
-) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+) -> Result<CodexConfigFileReadGuard, String> {
     let shutdown_requested = shared_codex_app_server_states().shutdown_flag();
     read_codex_config_file_gate_with_options(
         codex_home,
         Duration::from_secs(codex_rpc_timeout_seconds()),
         CODEX_CONFIG_GATE_STALLED_WRITE_GRACE,
         &shutdown_requested,
+        None,
         None,
     )
     .await
@@ -326,14 +370,16 @@ pub(crate) async fn read_codex_config_file_gate(
 pub(super) async fn read_codex_config_file_gate_for_client(
     codex_home: &Path,
     client: &CodexAppServerClient,
+    caller_is_preparing_turn: bool,
     cancellation: Option<&mut oneshot::Receiver<()>>,
-) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, String> {
+) -> Result<CodexConfigFileReadGuard, String> {
     let shutdown_requested = client.state.shutdown_flag();
     read_codex_config_file_gate_with_options(
         codex_home,
         Duration::from_secs(codex_rpc_timeout_seconds()),
         CODEX_CONFIG_GATE_STALLED_WRITE_GRACE,
         &shutdown_requested,
+        caller_is_preparing_turn.then_some(&client.state),
         cancellation,
     )
     .await
@@ -770,9 +816,11 @@ mod tests {
             Duration::from_millis(80),
             &shutdown,
             None,
+            None,
         )
         .await
-        .expect_err("read gate must fail with timeout instead of blocking forever");
+        .err()
+        .expect("read gate must fail with timeout instead of blocking forever");
         assert!(
             timeout_error.contains("timed out"),
             "expected timeout error, got: {timeout_error}"
@@ -787,6 +835,7 @@ mod tests {
                 Duration::from_secs(30),
                 Duration::from_secs(5),
                 &shutdown,
+                None,
                 Some(&mut cancel_rx),
             )
             .await
@@ -797,7 +846,8 @@ mod tests {
             .await
             .expect("cancellation must unblock config read gate promptly")
             .expect("join cancelled reader")
-            .expect_err("cancelled reader must return error");
+            .err()
+            .expect("cancelled reader must return error");
         assert_eq!(cancel_error, CODEX_APP_SERVER_TURN_CANCELLED);
     }
 
@@ -842,6 +892,7 @@ mod tests {
                 Duration::from_millis(120),
                 &shutdown,
                 None,
+                None,
             ),
         )
         .await
@@ -856,5 +907,172 @@ mod tests {
             !codex_config_file_gate(&home).has_stalled_writes(),
             "stalled write counter must return to zero after recovery"
         );
+    }
+
+    #[tokio::test]
+    async fn read_guard_keeps_gate_alive_before_app_server_starts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+
+        let read_guard = read_codex_config_file_gate(&home)
+            .await
+            .expect("acquire initial prewarm read guard");
+        let writer_gate = codex_config_file_gate(&home);
+        assert!(
+            writer_gate.lock().try_write_owned().is_err(),
+            "held read guard must keep the outer gate alive so subsequent writers share the same lock"
+        );
+        drop(read_guard);
+        assert!(
+            writer_gate.lock().try_write_owned().is_ok(),
+            "dropping read guard must release the shared write lock"
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_config_write_recovery_defers_while_other_task_is_active() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let received_marker = dir.path().join("received-busy-hang");
+        let script = format!(
+            "while IFS= read -r line; do\n\
+               : > '{}'\n\
+               sleep 60\n\
+             done\n",
+            received_marker.display(),
+        );
+        let client = client_with_shell_script(home.clone(), &script).await;
+        client.mark_thread_active("active-thread-1").await;
+
+        let params = json!({"edits": [], "reloadUserConfig": true});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &params)
+            .await
+            .expect("prepare config/batchWrite");
+        let rpc_error = CodexAppServerClient::send_request_and_wait(
+            "config/batchWrite",
+            params,
+            1,
+            request_id,
+            handle,
+            response_rx,
+            None,
+        )
+        .await
+        .expect_err("hung server must trigger RPC timeout");
+        assert!(rpc_error.contains("timed out"));
+
+        let shutdown = client.state.shutdown_flag();
+        let busy_error = read_codex_config_file_gate_with_options(
+            &home,
+            Duration::from_millis(250),
+            Duration::from_millis(80),
+            &shutdown,
+            None,
+            None,
+        )
+        .await
+        .err()
+        .expect("busy process must not be stopped while another task is active");
+        assert!(busy_error.contains("timed out"));
+        assert!(
+            client.state.lock().await.process.is_some(),
+            "recovery must defer stopping the shared process while an active thread is running"
+        );
+
+        let _ = client.mark_thread_idle("active-thread-1", false).await;
+        let _turn_prep = client.state.lock().await.preparing_turns.begin();
+        let _read_guard = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_codex_config_file_gate_with_options(
+                &home,
+                Duration::from_secs(5),
+                Duration::from_millis(80),
+                &shutdown,
+                Some(&client.state),
+                None,
+            ),
+        )
+        .await
+        .expect("once active task finishes, new preparing turn must recover the idle hung server")
+        .expect("reader must acquire config gate after idle recovery");
+        assert!(client.state.lock().await.process.is_none());
+    }
+
+    #[tokio::test]
+    async fn stalled_config_write_recovery_completes_within_budget_when_exit_notification_blocks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let received_marker = dir.path().join("received-blocked-notify");
+        let script = format!(
+            "while IFS= read -r line; do\n\
+               : > '{}'\n\
+               sleep 60\n\
+             done\n",
+            received_marker.display(),
+        );
+        let client = client_with_shell_script(home.clone(), &script).await;
+        // Fill a runtime subscriber's bounded channel without draining so an unbounded
+        // `notify_shared_process_closed` would block indefinitely.
+        let _stalled_rx = {
+            let state = client.state.lock().await;
+            let notifications = state
+                .process
+                .as_ref()
+                .expect("process")
+                .notifications
+                .clone();
+            let rx = notifications.subscribe_runtime();
+            let sender = notifications
+                .runtime
+                .lock()
+                .expect("runtime subscribers")
+                .last()
+                .expect("subscribed sender")
+                .clone();
+            while sender
+                .try_send(CodexNotification::from(json!({"method": "noop"})))
+                .is_ok()
+            {}
+            rx
+        };
+
+        let params = json!({"edits": [], "reloadUserConfig": true});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &params)
+            .await
+            .expect("prepare config/batchWrite");
+        let rpc_error = CodexAppServerClient::send_request_and_wait(
+            "config/batchWrite",
+            params,
+            1,
+            request_id,
+            handle,
+            response_rx,
+            None,
+        )
+        .await
+        .expect_err("hung server must trigger RPC timeout");
+        assert!(rpc_error.contains("timed out"));
+
+        let shutdown = client.state.shutdown_flag();
+        let _read_guard = tokio::time::timeout(
+            Duration::from_secs(3),
+            read_codex_config_file_gate_with_options(
+                &home,
+                Duration::from_secs(3),
+                Duration::from_millis(80),
+                &shutdown,
+                None,
+                None,
+            ),
+        )
+        .await
+        .expect("blocked runtime notification subscriber must not stall config gate recovery")
+        .expect("reader must acquire config gate after bounded stop");
+        assert!(client.state.lock().await.process.is_none());
     }
 }
