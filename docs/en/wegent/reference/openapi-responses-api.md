@@ -35,12 +35,12 @@ All endpoints require authentication via one of the following methods:
 
 ### List selectable models for an agent
 
-`GET /api/v1/models` uses the same authentication as the Responses API. The required
+`GET /api/v1/agent-models` uses the same authentication as the Responses API. The required
 `agent` query parameter uses the format `namespace#team_name`. Encode `#` as `%23`
 in the URL.
 
 ```bash
-curl -G 'https://your-domain/api/v1/models' \
+curl -G 'https://your-domain/api/v1/agent-models' \
   -H "X-API-Key: $WEGENT_API_KEY" \
   --data-urlencode 'agent=default#my-assistant'
 ```

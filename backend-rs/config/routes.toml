@@ -1258,7 +1258,7 @@ path = "/api/v1/responses"
 
 [[routes]]
 methods = ["GET"]
-path = "/api/v1/models"
+path = "/api/v1/agent-models"
 
 # Project milestone management is Rust-owned.
 [[routes]]

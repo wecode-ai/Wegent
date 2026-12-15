@@ -13,7 +13,7 @@ use crate::{
     rate_limit::{self, RateLimit},
 };
 
-const MODELS_PATH: &str = "/api/v1/models";
+const MODELS_PATH: &str = "/api/v1/agent-models";
 
 #[derive(Deserialize)]
 struct ModelsQuery {
@@ -25,7 +25,7 @@ struct ModelsResponse {
     models: Vec<String>,
 }
 
-#[brz_http_server::get("/api/v1/models")]
+#[brz_http_server::get("/api/v1/agent-models")]
 async fn list_models(
     #[inject(state)] state: &ResponsesState,
     #[auth] user: ResponsesUser,

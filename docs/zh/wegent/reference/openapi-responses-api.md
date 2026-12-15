@@ -35,11 +35,11 @@ sidebar_position: 1
 
 ### 获取智能体可选模型
 
-`GET /api/v1/models` 使用与 Responses API 相同的认证。必填参数 `agent` 格式为
+`GET /api/v1/agent-models` 使用与 Responses API 相同的认证。必填参数 `agent` 格式为
 `namespace#team_name`。在 URL 中将 `#` 编码为 `%23`。
 
 ```bash
-curl -G 'https://your-domain/api/v1/models' \
+curl -G 'https://your-domain/api/v1/agent-models' \
   -H "X-API-Key: $WEGENT_API_KEY" \
   --data-urlencode 'agent=default#my-assistant'
 ```

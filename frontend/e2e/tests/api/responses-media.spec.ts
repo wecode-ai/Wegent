@@ -100,7 +100,7 @@ test('lists model IDs that can override an agent model in the Responses API', as
 }) => {
   const cleanup: string[] = []
   const headers = await mediaTestHeaders(request)
-  const path = '/api/v1/models'
+  const path = '/api/v1/agent-models'
   try {
     const agent = await createMediaAgent(request, 'image', headers, cleanup, undefined, true)
     const modelId = agent.slice('default#'.length)
