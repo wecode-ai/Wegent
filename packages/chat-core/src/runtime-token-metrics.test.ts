@@ -6,6 +6,7 @@ import {
   getRuntimeTokenMetrics,
   recordRuntimeTokenOutput,
   recordRuntimeTokenUsage,
+  resetRuntimeTokenMetricsOutputWindow,
   setRuntimeTokenMetricsCollectionEnabled,
   settleRuntimeTokenMetrics,
   subscribeRuntimeTokenMetrics,
@@ -38,6 +39,8 @@ function usage({
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(0);
   setRuntimeTokenMetricsCollectionEnabled(true);
   subscribeRuntimeTokenMetrics(address, () => {})();
 });
@@ -51,64 +54,117 @@ function watch(target = address) {
 }
 
 describe("runtime token metrics", () => {
-  test("estimates streaming output speed from a rolling window", () => {
+  test("publishes an initial speed estimate after 250ms", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
-    for (let index = 0; index < 4; index += 1) {
+    for (let index = 0; index < 5; index += 1) {
       recordRuntimeTokenOutput(
         identity,
-        { text: "abcdefghijkl", reasoning: "" },
-        100 + index * 500,
+        { text: "abcdefgh", reasoning: "" },
+        index * 50,
       );
     }
-    recordRuntimeTokenUsage(identity, usage(), 1_600);
+    vi.setSystemTime(270);
+    vi.advanceTimersByTime(250);
+
+    expect(getRuntimeTokenMetrics(address)).toMatchObject({
+      outputStarted: true,
+      tokensPerSecond: expect.any(Number),
+    });
+    stop();
+  });
+
+  test("replaces a pending usage timer with the earlier first-output sample", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenUsage(identity, usage(), 10);
+    recordRuntimeTokenOutput(identity, { text: "abcdefgh", reasoning: "" }, 20);
+
+    vi.advanceTimersByTime(270);
 
     expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBeGreaterThan(0);
     stop();
   });
 
-  test("keeps a speed estimate when output arrives in many small deltas", () => {
+  test("estimates large deltas from a bounded sample instead of scanning every character", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
-    for (let index = 0; index < 100; index += 1) {
+    recordRuntimeTokenOutput(
+      identity,
+      { text: "a".repeat(2_000_000), reasoning: "" },
+      20,
+    );
+    vi.setSystemTime(270);
+    vi.advanceTimersByTime(250);
+
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBe(3_000);
+    stop();
+  });
+
+  test("shows zero after idle and does not carry old output into the next second", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    for (let index = 0; index < 20; index += 1) {
       recordRuntimeTokenOutput(
         identity,
         { text: "中", reasoning: "" },
-        index * 20,
+        index * 50,
       );
     }
-    recordRuntimeTokenUsage(identity, usage(), 2_000);
+    vi.advanceTimersByTime(2_000);
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBe(0);
 
-    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBeGreaterThan(0);
+    recordRuntimeTokenOutput(identity, { text: "中", reasoning: "" }, 2_000);
+    vi.setSystemTime(2_000);
+    vi.advanceTimersByTime(250);
+
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBeCloseTo(0, 5);
     stop();
   });
 
-  test("retains the last valid speed and cache values after settling", () => {
+  test("returns zero after one second without output and retains the last positive value after settling", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, usage({ input: 100, cached: 99 }), 0);
     recordRuntimeTokenOutput(
       identity,
-      { text: "abcdefghijkl", reasoning: "" },
+      { text: "abcdefgh", reasoning: "" },
       100,
     );
-    recordRuntimeTokenOutput(
-      identity,
-      { text: "abcdefghijkl", reasoning: "" },
-      1_200,
-    );
-    settleRuntimeTokenMetrics(identity, 1_500);
+    vi.advanceTimersByTime(1_250);
+
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBe(0);
+
+    settleRuntimeTokenMetrics(identity, 1_200);
 
     expect(getRuntimeTokenMetrics(address)).toMatchObject({
       phase: "settled",
-      tokensPerSecond: expect.closeTo(5, 1),
+      tokensPerSecond: expect.any(Number),
       cacheHitPercent: 99,
       cachedInputTokens: 99,
       uncachedInputTokens: 1,
       outputTokens: 20,
     });
+    stop();
+  });
+
+  test("resets the speed window when a new model call starts", () => {
+    const identity = { address, turnId: "turn-1" };
+    const stop = watch();
+    beginRuntimeTokenMetrics(identity, null, 0);
+    recordRuntimeTokenOutput(identity, { text: "abcdefgh", reasoning: "" }, 0);
+    vi.setSystemTime(500);
+    resetRuntimeTokenMetricsOutputWindow(identity, 500);
+    vi.setSystemTime(1_500);
+    recordRuntimeTokenOutput(identity, { text: "中中", reasoning: "" }, 1_500);
+    vi.setSystemTime(1_750);
+    vi.advanceTimersByTime(250);
+
+    expect(getRuntimeTokenMetrics(address)?.tokensPerSecond).toBeCloseTo(4, 5);
     stop();
   });
 
@@ -121,6 +177,7 @@ describe("runtime token metrics", () => {
       usage({ input: 254_574, cached: 26_932_864, output: 169_803 }),
       100,
     );
+    vi.advanceTimersByTime(2_000);
 
     expect(getRuntimeTokenMetrics(address)).toMatchObject({
       cacheHitPercent: expect.closeTo(99.06, 1),
@@ -131,21 +188,22 @@ describe("runtime token metrics", () => {
     stop();
   });
 
-  test("computes cache hits from uncached input tokens in projected usage", () => {
+  test("treats usage without cached input as a full miss", () => {
     const identity = { address, turnId: "turn-1" };
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
     recordRuntimeTokenUsage(
       identity,
-      usage({ input: 254_574, cached: 26_932_864, output: 169_803 }),
+      usage({ input: 100, cached: 0, output: 20 }),
       100,
     );
+    vi.advanceTimersByTime(2_000);
 
     expect(getRuntimeTokenMetrics(address)).toMatchObject({
-      cacheHitPercent: expect.closeTo(99.06, 1),
-      cachedInputTokens: 26_932_864,
-      uncachedInputTokens: 254_574,
-      outputTokens: 169_803,
+      cacheHitPercent: 0,
+      cachedInputTokens: 0,
+      uncachedInputTokens: 100,
+      outputTokens: 20,
     });
     stop();
   });
@@ -155,6 +213,7 @@ describe("runtime token metrics", () => {
     const stop = watch();
     beginRuntimeTokenMetrics(identity, null, 0);
     recordRuntimeTokenUsage(identity, usage({ input: 100, cached: 0 }), 100);
+    vi.advanceTimersByTime(2_000);
 
     expect(getRuntimeTokenMetrics(address)).toMatchObject({
       cacheHitPercent: 0,

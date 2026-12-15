@@ -48,7 +48,7 @@ import type {
   RuntimeSupervisorEventPayload,
 } from "./runtime-stream-types";
 
-import type { MessageSource } from "./runtime-conversation";
+import type { MessageSource, ProcessingBlock } from "./runtime-conversation";
 
 import {
   mergeTurnFileChanges,
@@ -61,6 +61,8 @@ import {
 
 export const MAX_RUNTIME_TASK_STREAM_HANDLERS = 50;
 export const MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS = 256;
+const MAX_TRACKED_STREAM_BLOCKS = 64;
+const MAX_TOOL_ARGUMENT_DELTA_CHARS = 4_096;
 
 export type RuntimePaneMessageAction = WorkbenchMessageAction<
   Attachment,
@@ -92,6 +94,7 @@ export interface RuntimeTaskStreamHandlers {
     turnId: string,
     usage: RuntimeContextUsage,
   ) => void;
+  onAssistantGenerationStarted?: (turnId: string) => void;
   onSubagentActivity?: (payload: RuntimeSubagentActivityPayload) => void;
   onRuntimeTaskTitleUpdated?: (payload: RuntimeTaskTitleUpdatedPayload) => void;
   onRuntimeGoalUpdated?: (payload: RuntimeGoalEventPayload) => void;
@@ -141,6 +144,10 @@ export interface RuntimeConversationStreamHandlers {
     address: RuntimeTaskAddress,
     turnId: string,
     usage: RuntimeContextUsage,
+  ) => void;
+  onAssistantGenerationStarted?: (
+    address: RuntimeTaskAddress,
+    turnId: string,
   ) => void;
   onSubagentActivity?: (
     address: RuntimeTaskAddress,
@@ -255,6 +262,8 @@ export function createRuntimeConversationStreamHandlers(
           handlers.onContextUsageUpdated?.(address, usage),
         onAssistantUsageUpdated: (turnId, usage) =>
           handlers.onAssistantUsageUpdated?.(address, turnId, usage),
+        onAssistantGenerationStarted: (turnId) =>
+          handlers.onAssistantGenerationStarted?.(address, turnId),
         onSubagentActivity: (payload) =>
           handlers.onSubagentActivity?.(address, payload),
         onRuntimeTaskTitleUpdated: (payload) =>
@@ -338,6 +347,93 @@ export function createRuntimeTaskStreamHandlers(
   const firstTokenSent = new Set<string>();
   const unsettledAssistantTurnIds = new Set<string>();
   const settledAssistantTurnIds = new Set<string>();
+  const blockKinds = new Map<string, "thinking" | "text" | "tool">();
+  const startedTurnIds = new Set<string>();
+  const startAssistantTurn = (turnId: string) => {
+    if (startedTurnIds.has(turnId)) return;
+    startedTurnIds.add(turnId);
+    while (startedTurnIds.size > MAX_RUNTIME_SETTLED_ASSISTANT_TURN_IDS) {
+      const oldest = startedTurnIds.values().next().value;
+      if (oldest === undefined) break;
+      startedTurnIds.delete(oldest);
+    }
+    handlers.onAssistantStart?.(turnId);
+  };
+  let generationKey = "";
+  const generationStarted = (subtaskId: string) => {
+    if (generationKey === subtaskId) return;
+    generationKey = subtaskId;
+    handlers.onAssistantGenerationStarted?.(subtaskId);
+  };
+  const clearTokenMetricBlockState = () => {
+    blockKinds.clear();
+    generationKey = "";
+  };
+  const rememberBlockKind = (
+    blockId: string,
+    type: "thinking" | "text" | "tool",
+  ) => {
+    blockKinds.delete(blockId);
+    blockKinds.set(blockId, type);
+    while (blockKinds.size > MAX_TRACKED_STREAM_BLOCKS) {
+      const oldest = blockKinds.keys().next().value;
+      if (oldest === undefined) break;
+      blockKinds.delete(oldest);
+    }
+  };
+  const recordBlockCreatedOutput = (
+    subtaskId: string,
+    block: ProcessingBlock,
+  ) => {
+    if (block.status === "done" || block.status === "error") return;
+    if (block.type === "thinking" && block.content)
+      handlers.onAssistantOutputDelta?.(subtaskId, {
+        text: "",
+        reasoning: block.content,
+        contentMode: "delta",
+      });
+    else if (block.type === "text" && block.content)
+      handlers.onAssistantOutputDelta?.(subtaskId, {
+        text: block.content,
+        reasoning: "",
+        contentMode: "delta",
+      });
+  };
+  const recordToolInputDelta = (
+    subtaskId: string,
+    toolInputDelta: string | undefined,
+  ) => {
+    if (!toolInputDelta) return;
+    handlers.onAssistantOutputDelta?.(subtaskId, {
+      text: "x".repeat(
+        Math.min(toolInputDelta.length, MAX_TOOL_ARGUMENT_DELTA_CHARS),
+      ),
+      reasoning: "",
+      contentMode: "delta",
+    });
+  };
+  const recordBlockOutputDelta = (
+    subtaskId: string,
+    blockId: string,
+    contentDelta: string | undefined,
+  ) => {
+    const knownKind = blockKinds.get(blockId);
+    if (contentDelta) {
+      if (knownKind === "text")
+        handlers.onAssistantOutputDelta?.(subtaskId, {
+          text: contentDelta,
+          reasoning: "",
+          contentMode: "delta",
+        });
+      else if (knownKind !== "tool")
+        handlers.onAssistantOutputDelta?.(subtaskId, {
+          text: "",
+          reasoning: contentDelta,
+          contentMode: "delta",
+        });
+      return;
+    }
+  };
   const rememberSettledAssistantTurn = (turnId: string) => {
     settledAssistantTurnIds.delete(turnId);
     settledAssistantTurnIds.add(turnId);
@@ -356,6 +452,7 @@ export function createRuntimeTaskStreamHandlers(
     errorType?: ChatErrorType,
   ) => {
     if (settledAssistantTurnIds.has(terminalTurnId)) return;
+    clearTokenMetricBlockState();
 
     let lifecycleTurnId = terminalTurnId;
     if (unsettledAssistantTurnIds.has(terminalTurnId)) {
@@ -367,6 +464,8 @@ export function createRuntimeTaskStreamHandlers(
     }
     firstTokenSent.delete(terminalTurnId);
     firstTokenSent.delete(lifecycleTurnId);
+    startedTurnIds.delete(terminalTurnId);
+    startedTurnIds.delete(lifecycleTurnId);
     rememberSettledAssistantTurn(terminalTurnId);
     rememberSettledAssistantTurn(lifecycleTurnId);
     if (errorType) {
@@ -376,8 +475,10 @@ export function createRuntimeTaskStreamHandlers(
     }
   };
   const recoverAssistantTurn = (turnId: string) => {
+    clearTokenMetricBlockState();
     unsettledAssistantTurnIds.delete(turnId);
     firstTokenSent.delete(turnId);
+    startedTurnIds.delete(turnId);
     rememberSettledAssistantTurn(turnId);
     handlers.onAssistantRecovered?.(turnId);
   };
@@ -432,7 +533,7 @@ export function createRuntimeTaskStreamHandlers(
       }
       if (settledAssistantTurnIds.has(identity.subtaskId)) return;
       unsettledAssistantTurnIds.add(identity.subtaskId);
-      handlers.onAssistantStart?.(identity.subtaskId);
+      startAssistantTurn(identity.subtaskId);
       handlers.onMessageAction({
         type: "assistant_started",
         taskId: payload.taskId,
@@ -469,6 +570,7 @@ export function createRuntimeTaskStreamHandlers(
         return;
       }
       if (settledAssistantTurnIds.has(identity.subtaskId)) return;
+      startAssistantTurn(identity.subtaskId);
       const blocks = getResultBlocks(identity.subtaskId, payload.result);
       if (
         !payload.content &&
@@ -491,6 +593,7 @@ export function createRuntimeTaskStreamHandlers(
         handlers.onContextUsageUpdated?.(contextUsage);
       }
       if (payload.content || reasoningChunk) {
+        generationStarted(identity.subtaskId);
         handlers.onAssistantOutputDelta?.(identity.subtaskId, {
           text: payload.content ?? "",
           reasoning: reasoningChunk ?? "",
@@ -570,6 +673,7 @@ export function createRuntimeTaskStreamHandlers(
         hasFileChanges: Boolean(fileChanges),
         blockCount: blocks?.length ?? 0,
       });
+      startAssistantTurn(identity.subtaskId);
       if (payload.result.contextUsage) {
         handlers.onContextUsageUpdated?.(payload.result.contextUsage);
       }
@@ -728,6 +832,17 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       if (!block) return;
+      startAssistantTurn(identity.subtaskId);
+      if (settledAssistantTurnIds.has(identity.subtaskId)) return;
+      if (
+        block.type === "thinking" ||
+        block.type === "text" ||
+        block.type === "tool"
+      ) {
+        rememberBlockKind(block.id, block.type);
+        generationStarted(identity.subtaskId);
+        recordBlockCreatedOutput(identity.subtaskId, block);
+      }
       if (block.type === "file_changes") {
         rememberStreamedFileChanges(
           streamedFileChanges,
@@ -760,6 +875,24 @@ export function createRuntimeTaskStreamHandlers(
         });
         return;
       }
+      startAssistantTurn(identity.subtaskId);
+      if (settledAssistantTurnIds.has(identity.subtaskId)) return;
+      if (!snapshot && payload.content !== undefined) {
+        const normalized = normalizeChatBlock(identity.subtaskId, {
+          id: payload.blockId,
+          type: "text",
+        });
+        if (normalized) rememberBlockKind(payload.blockId, "text");
+      }
+      if (payload.contentDelta && !blockKinds.has(payload.blockId))
+        rememberBlockKind(payload.blockId, "thinking");
+      if (payload.toolInputDelta && !blockKinds.has(payload.blockId))
+        rememberBlockKind(payload.blockId, "tool");
+      if (
+        blockKinds.get(payload.blockId) === "tool" &&
+        (payload.status === "done" || payload.status === "error")
+      )
+        generationKey = "";
       debugRuntimeStreamEvent(
         diagnostics,
         "block:updated",
@@ -783,6 +916,12 @@ export function createRuntimeTaskStreamHandlers(
         },
       );
       const fileChanges = normalizeTurnFileChanges(payload.fileChanges);
+      recordBlockOutputDelta(
+        identity.subtaskId,
+        payload.blockId,
+        payload.contentDelta,
+      );
+      recordToolInputDelta(identity.subtaskId, payload.toolInputDelta);
       if (fileChanges) {
         rememberStreamedFileChanges(
           streamedFileChanges,

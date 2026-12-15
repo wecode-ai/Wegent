@@ -9,6 +9,7 @@ import type { RuntimeTokenMetricsSnapshot } from "@wegent/chat-core/runtime-toke
 const baseSnapshot: RuntimeTokenMetricsSnapshot = {
   turnId: "turn-1",
   phase: "streaming",
+  outputStarted: true,
   tokensPerSecond: 32.4,
   cacheHitPercent: 99.06,
   cachedInputTokens: 26_932_864,
@@ -79,7 +80,20 @@ it("keeps an explicit zero cache hit visible", async () => {
   expect(query("runtime-token-summary")?.textContent).toContain("缓存命中 0%");
 });
 
-it("shows a measuring state until the first speed sample is ready", async () => {
+it("shows a waiting state before the first model output", async () => {
+  await render({
+    ...baseSnapshot,
+    outputStarted: false,
+  });
+
+  expect(query("runtime-token-summary")?.textContent).toBe("— · 缓存命中 99%");
+  await act(async () => query("runtime-token-metrics-trigger")!.click());
+  expect(query("runtime-token-metrics-popover")?.textContent).toContain(
+    "等待模型首个输出",
+  );
+});
+
+it("shows a measuring state during the first 250ms of output", async () => {
   await render({ ...baseSnapshot, tokensPerSecond: null });
 
   expect(query("runtime-token-summary")?.textContent).toBe(
@@ -90,6 +104,31 @@ it("shows a measuring state until the first speed sample is ready", async () => 
     "正在计算输出速度",
   );
 });
+
+it("shows an explicit zero speed while the turn is still running", async () => {
+  await render({ ...baseSnapshot, tokensPerSecond: 0 });
+
+  expect(query("runtime-token-summary")?.textContent).toBe(
+    "0 tok/s · 缓存命中 99%",
+  );
+});
+
+it.each([
+  [99.06, "99%"],
+  [99.5, "99.5%"],
+  [99.95, "99.95%"],
+  [99.995, "99.995%"],
+  [100, "100%"],
+])(
+  "formats %s%% cache hits without rounding to a false 100%%",
+  async (value, label) => {
+    await render({ ...baseSnapshot, cacheHitPercent: value });
+
+    expect(query("runtime-token-summary")?.textContent).toContain(
+      `缓存命中 ${label}`,
+    );
+  },
+);
 
 it("shows token details only in the popover", async () => {
   await render(baseSnapshot);

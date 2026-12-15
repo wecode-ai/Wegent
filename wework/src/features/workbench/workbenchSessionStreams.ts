@@ -37,6 +37,7 @@ import {
   clearRuntimeTokenMetrics,
   recordRuntimeTokenOutput,
   recordRuntimeTokenUsage,
+  resetRuntimeTokenMetricsOutputWindow,
   runtimeTokenMetricsCollectionEnabled,
   runtimeTokenMetricsTaskHasListeners,
   settleRuntimeTokenMetrics,
@@ -140,6 +141,11 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       if (!owner.isHeld()) return
       if (activeTokenMetricsTurn(address) === turnId)
         recordRuntimeTokenOutput({ address, turnId }, output)
+    },
+    onAssistantGenerationStarted: (address, turnId) => {
+      if (!owner.isHeld()) return
+      if (activeTokenMetricsTurn(address) === turnId)
+        resetRuntimeTokenMetricsOutputWindow({ address, turnId })
     },
     onAssistantResponseSize: (address, turnId, bytes) => {
       if (owner.isHeld()) owner.telemetry.onAssistantResponseSize(address, turnId, bytes)

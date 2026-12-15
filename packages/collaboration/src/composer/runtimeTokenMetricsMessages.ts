@@ -12,6 +12,9 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_speed_value": "约 {{speed}} tok/s",
     "workbench.runtime_token_metrics_speed_pending_short": "测速中",
     "workbench.runtime_token_metrics_speed_pending": "正在计算输出速度",
+    "workbench.runtime_token_metrics_speed_waiting_short": "—",
+    "workbench.runtime_token_metrics_speed_waiting": "等待模型首个输出",
+    "workbench.runtime_token_metrics_speed_zero_short": "0 tok/s",
     "workbench.runtime_token_metrics_cache": "缓存命中",
     "workbench.runtime_token_metrics_cache_short": "缓存命中 {{percent}}%",
     "workbench.runtime_token_metrics_percent_value": "{{percent}}%",
@@ -20,7 +23,7 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_output": "输出",
     "workbench.runtime_token_metrics_unavailable": "暂不可用",
     "workbench.runtime_token_metrics_estimate_note":
-      "速度由流式文本估算；缓存数据对应最近一次模型调用。",
+      "速度按最近 1 秒的输出估算；缓存数据对应最近一次模型调用。",
   },
   en: {
     "workbench.runtime_token_metrics_aria": "Latest model call: {{summary}}",
@@ -30,6 +33,10 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_speed_value": "About {{speed}} tok/s",
     "workbench.runtime_token_metrics_speed_pending_short": "measuring",
     "workbench.runtime_token_metrics_speed_pending": "Measuring output speed",
+    "workbench.runtime_token_metrics_speed_waiting_short": "—",
+    "workbench.runtime_token_metrics_speed_waiting":
+      "Waiting for the first model output",
+    "workbench.runtime_token_metrics_speed_zero_short": "0 tok/s",
     "workbench.runtime_token_metrics_cache": "Cache hit",
     "workbench.runtime_token_metrics_cache_short": "cache {{percent}}%",
     "workbench.runtime_token_metrics_percent_value": "{{percent}}%",
@@ -38,6 +45,6 @@ export const runtimeTokenMetricsMessages: Record<
     "workbench.runtime_token_metrics_output": "Output",
     "workbench.runtime_token_metrics_unavailable": "Unavailable",
     "workbench.runtime_token_metrics_estimate_note":
-      "Speed is estimated from streamed text. Cache metrics cover the latest model call.",
+      "Speed is estimated from the last second of output. Cache metrics cover the latest model call.",
   },
 };

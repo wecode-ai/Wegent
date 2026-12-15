@@ -622,6 +622,7 @@ function RuntimeTokenMetricsPreview() {
       snapshot: {
         turnId: 'turn-live',
         phase: 'streaming' as const,
+        outputStarted: true,
         tokensPerSecond: 32.4,
         cacheHitPercent: 99.06,
         cachedInputTokens: 26_932_864,
@@ -635,6 +636,7 @@ function RuntimeTokenMetricsPreview() {
       snapshot: {
         turnId: 'turn-cache-miss',
         phase: 'streaming' as const,
+        outputStarted: true,
         tokensPerSecond: 18.2,
         cacheHitPercent: 0,
         cachedInputTokens: 0,
@@ -648,6 +650,7 @@ function RuntimeTokenMetricsPreview() {
       snapshot: {
         turnId: 'turn-settled',
         phase: 'settled' as const,
+        outputStarted: true,
         tokensPerSecond: 27.8,
         cacheHitPercent: 84.2,
         cachedInputTokens: 8_400,

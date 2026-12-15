@@ -24,15 +24,26 @@ export function RuntimeTokenMetricsIndicator({
   );
   const speed = formatSpeed(snapshot.tokensPerSecond);
   const cacheHit = formatPercent(snapshot.cacheHitPercent);
-  const speedPending = snapshot.phase === "streaming" && speed === null;
+  const speedWaiting =
+    snapshot.phase === "streaming" && !snapshot.outputStarted;
+  const speedMeasuring =
+    snapshot.phase === "streaming" && snapshot.outputStarted && speed === null;
+  const shownSpeed = speedWaiting ? null : speed;
   const summaryParts = [
-    speed
-      ? t("workbench.runtime_token_metrics_speed_short", "~{{speed}} tok/s", {
-          speed,
-        })
-      : speedPending
-        ? t("workbench.runtime_token_metrics_speed_pending_short", "measuring")
-        : null,
+    snapshot.tokensPerSecond === 0 && !speedWaiting
+      ? t("workbench.runtime_token_metrics_speed_zero_short", "0 tok/s")
+      : shownSpeed
+        ? t("workbench.runtime_token_metrics_speed_short", "~{{speed}} tok/s", {
+            speed: shownSpeed,
+          })
+        : speedWaiting
+          ? t("workbench.runtime_token_metrics_speed_waiting_short", "—")
+          : speedMeasuring
+            ? t(
+                "workbench.runtime_token_metrics_speed_pending_short",
+                "measuring",
+              )
+            : null,
     cacheHit
       ? t("workbench.runtime_token_metrics_cache_short", "cache {{percent}}%", {
           percent: cacheHit,
@@ -104,21 +115,28 @@ export function RuntimeTokenMetricsIndicator({
             {t("workbench.runtime_token_metrics_speed", "Output speed")}
           </dt>
           <dd className="text-right tabular-nums text-text-primary">
-            {speed
-              ? t(
-                  "workbench.runtime_token_metrics_speed_value",
-                  "About {{speed}} tok/s",
-                  { speed },
-                )
-              : speedPending
+            {snapshot.tokensPerSecond === 0 && !speedWaiting
+              ? t("workbench.runtime_token_metrics_speed_zero_short", "0 tok/s")
+              : shownSpeed
                 ? t(
-                    "workbench.runtime_token_metrics_speed_pending",
-                    "Measuring",
+                    "workbench.runtime_token_metrics_speed_value",
+                    "About {{speed}} tok/s",
+                    { speed: shownSpeed },
                   )
-                : t(
-                    "workbench.runtime_token_metrics_unavailable",
-                    "Unavailable",
-                  )}
+                : speedWaiting
+                  ? t(
+                      "workbench.runtime_token_metrics_speed_waiting",
+                      "Waiting for the first model output",
+                    )
+                  : speedMeasuring
+                    ? t(
+                        "workbench.runtime_token_metrics_speed_pending",
+                        "Measuring",
+                      )
+                    : t(
+                        "workbench.runtime_token_metrics_unavailable",
+                        "Unavailable",
+                      )}
           </dd>
           <dt className="text-text-muted">
             {t("workbench.runtime_token_metrics_cache", "Cache hit")}
@@ -169,12 +187,18 @@ export function RuntimeTokenMetricsIndicator({
 
 function formatSpeed(value: number | null): string | null {
   if (value === null || !Number.isFinite(value) || value < 0) return null;
-  return value < 1 ? value.toFixed(1) : String(Math.round(value));
+  return value < 10 ? value.toFixed(1) : String(Math.round(value));
 }
 
 function formatPercent(value: number | null): string | null {
   if (value === null || !Number.isFinite(value) || value < 0) return null;
-  return String(Math.round(value));
+  if (value >= 100) return "100";
+  for (let decimals = 0; decimals < 3; decimals += 1) {
+    const factor = 10 ** decimals;
+    const rounded = Math.round(value * factor) / factor;
+    if (rounded < 100) return rounded.toFixed(decimals);
+  }
+  return value.toFixed(3).replace(/\.?0+$/, "");
 }
 
 function formatTokens(value: number | null): string {

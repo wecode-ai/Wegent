@@ -3579,7 +3579,7 @@
     "general_settings_performance_recording": "Record performance data",
     "general_settings_performance_recording_description": "Continuously record local CPU, memory, and Wework process usage to investigate slowdowns. Data stays on this device, and turning this off stops recording. Export past recordings through diagnostics in feedback.",
     "general_settings_runtime_token_metrics": "Show model speed and cache hits",
-    "general_settings_runtime_token_metrics_description": "Show estimated output speed and the latest model call's cache-hit rate in the main task composer. On by default and hidden in narrow windows; model execution is unaffected.",
+    "general_settings_runtime_token_metrics_description": "Show output speed estimated from the last second and the latest model call's cache-hit rate in the main task composer. On by default and hidden in narrow windows; model execution is unaffected.",
     "project_chat_agent_max_concurrent_executions": "Maximum concurrent robot tasks",
     "project_chat_agent_max_concurrent_executions_relation": "This limit is shared across devices.",
     "project_chat_agent_workspace_policy": "Task workspace",

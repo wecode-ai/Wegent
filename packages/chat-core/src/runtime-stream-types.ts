@@ -124,6 +124,7 @@ export interface ChatBlockUpdatedPayload {
   tool_output_truncated?: boolean;
   tool_output_original_bytes?: number;
   toolInput?: Record<string, unknown>;
+  toolInputDelta?: string;
   renderPayload?: unknown;
   fileChanges?: TurnFileChangesSummary;
   output?: string;

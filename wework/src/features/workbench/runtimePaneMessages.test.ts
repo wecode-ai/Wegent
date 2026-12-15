@@ -1645,6 +1645,152 @@ describe('createRuntimeTaskStreamHandlers', () => {
     ])
   })
 
+  test('counts thinking block deltas as model output', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantOutputDelta,
+    })
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: { id: 'thinking-1', type: 'thinking', status: 'streaming' },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'thinking-1',
+      contentDelta: '正在分析',
+      status: 'streaming',
+    })
+
+    expect(onAssistantOutputDelta).toHaveBeenCalledWith('turn-1', {
+      text: '',
+      reasoning: '正在分析',
+      contentMode: 'delta',
+    })
+  })
+
+  test('counts text deltas but not cumulative content snapshots', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantOutputDelta,
+    })
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: { id: 'text-1', type: 'text', status: 'streaming' },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'text-1',
+      contentDelta: 'next',
+      status: 'streaming',
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'text-1',
+      content: 'all of the text',
+      status: 'done',
+    })
+
+    expect(onAssistantOutputDelta).toHaveBeenCalledTimes(1)
+    expect(onAssistantOutputDelta).toHaveBeenCalledWith('turn-1', {
+      text: 'next',
+      reasoning: '',
+      contentMode: 'delta',
+    })
+  })
+
+  test('does not count cumulative tool input or tool execution output without an argument delta', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantOutputDelta,
+    })
+
+    handlers.onBlockCreated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      block: {
+        id: 'tool-1',
+        type: 'tool',
+        tool_name: 'exec_command',
+        tool_input: { command: 'p' },
+        status: 'generating_arguments',
+      },
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      toolInput: { command: 'pnpm test' },
+      status: 'generating_arguments',
+    })
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      toolOutputDelta: 'command output',
+      status: 'streaming',
+    })
+
+    expect(onAssistantOutputDelta).not.toHaveBeenCalled()
+  })
+
+  test('counts explicit tool argument deltas without serializing cumulative input', () => {
+    const address: RuntimeTaskAddress = {
+      deviceId: 'device-1',
+      taskId: 'runtime-task-1',
+    }
+    const onAssistantOutputDelta = vi.fn()
+    const handlers = createRuntimeTaskStreamHandlers(address, {
+      onMessageAction: vi.fn(),
+      onAssistantOutputDelta,
+    })
+
+    handlers.onBlockUpdated?.({
+      taskId: 'runtime-task-1',
+      subtaskId: 'turn-1',
+      deviceId: 'device-1',
+      blockId: 'tool-1',
+      toolInput: { command: 'pnpm test' },
+      toolInputDelta: ' test',
+      status: 'generating_arguments',
+    })
+
+    expect(onAssistantOutputDelta).toHaveBeenCalledWith('turn-1', {
+      text: 'xxxxx',
+      reasoning: '',
+      contentMode: 'delta',
+    })
+  })
+
   test('emits onAssistantFirstToken once per turn on the first content chunk', () => {
     const address: RuntimeTaskAddress = {
       deviceId: 'device-1',

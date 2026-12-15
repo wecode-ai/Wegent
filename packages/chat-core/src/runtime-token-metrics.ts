@@ -5,6 +5,8 @@ export type RuntimeTokenMetricsPhase = "streaming" | "settled";
 export interface RuntimeTokenMetricsSnapshot {
   turnId: string;
   phase: RuntimeTokenMetricsPhase;
+  /** Whether the current model call has produced at least one delta. */
+  outputStarted: boolean;
   tokensPerSecond: number | null;
   cacheHitPercent: number | null;
   cachedInputTokens: number | null;
@@ -31,25 +33,52 @@ interface CacheUsage {
 
 interface TurnState {
   turnId: string;
+  firstDeltaAt: number | null;
   lastDeltaAt: number | null;
+  outputStarted: boolean;
   lastTokensPerSecond: number | null;
   liveWindow: OutputBucket[];
   cacheUsage: CacheUsage | null;
   lastPublishAt: number;
 }
 
-const LIVE_WINDOW_MS = 4_000;
+const LIVE_WINDOW_MS = 1_000;
 const LIVE_BUCKET_MS = 250;
 const STREAMING_PUBLISH_INTERVAL_MS = 1_000;
 const MAX_OUTPUT_BUCKETS = Math.ceil(LIVE_WINDOW_MS / LIVE_BUCKET_MS) + 1;
 const MAX_RETAINED_TASKS = 64;
-const MIN_LIVE_WINDOW_MS = 1_000;
-const MIN_LIVE_TOKENS = 3;
+const FIRST_SPEED_SAMPLE_MS = 250;
+const MAX_TOKENS_PER_SECOND = 3_000;
+const MAX_ESTIMATED_TEXT_CHARS = 512;
+
+function estimateTextTokens(text: string): number {
+  const boundedLength = text.length;
+  const sampleStride = Math.max(
+    1,
+    Math.ceil(boundedLength / MAX_ESTIMATED_TEXT_CHARS),
+  );
+  let tokens = 0;
+  let sampledChars = 0;
+  for (let index = 0; index < boundedLength; index += sampleStride) {
+    sampledChars += 1;
+    const codePoint = text.codePointAt(index) ?? 0;
+    if (codePoint <= 0x20) continue;
+    const isCjk =
+      (codePoint >= 0x3000 && codePoint <= 0x303f) ||
+      (codePoint >= 0x3400 && codePoint <= 0x4dbf) ||
+      (codePoint >= 0x4e00 && codePoint <= 0x9fff) ||
+      (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+      (codePoint >= 0xff00 && codePoint <= 0xffef);
+    tokens += isCjk ? 1 : 0.25;
+  }
+  return sampledChars === 0 ? 0 : (tokens / sampledChars) * boundedLength;
+}
 
 const turnsByTask = new Map<string, TurnState>();
 const listenersByTask = new Map<string, Set<() => void>>();
 const snapshotsByTask = new Map<string, RuntimeTokenMetricsSnapshot>();
 const pendingPublishTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingPublishDeadlines = new Map<string, number>();
 let collectionEnabled = false;
 
 export function setRuntimeTokenMetricsCollectionEnabled(
@@ -77,6 +106,7 @@ export function runtimeTokenMetricsTaskHasListeners(
 function clearAllRuntimeTokenMetrics(): void {
   pendingPublishTimers.forEach((timer) => clearTimeout(timer));
   pendingPublishTimers.clear();
+  pendingPublishDeadlines.clear();
   turnsByTask.clear();
   snapshotsByTask.clear();
   listenersByTask.forEach((listeners) =>
@@ -108,6 +138,7 @@ function hasListeners(taskKey: string): boolean {
 }
 
 function publish(taskKey: string, snapshot: RuntimeTokenMetricsSnapshot): void {
+  const previous = snapshotsByTask.get(taskKey);
   snapshotsByTask.delete(taskKey);
   snapshotsByTask.set(taskKey, snapshot);
   while (snapshotsByTask.size > MAX_RETAINED_TASKS) {
@@ -115,13 +146,49 @@ function publish(taskKey: string, snapshot: RuntimeTokenMetricsSnapshot): void {
     if (oldest === undefined) break;
     snapshotsByTask.delete(oldest);
   }
-  listenersByTask.get(taskKey)?.forEach((listener) => listener());
+  if (
+    !previous ||
+    previous.turnId !== snapshot.turnId ||
+    previous.phase !== snapshot.phase ||
+    previous.outputStarted !== snapshot.outputStarted ||
+    previous.cachedInputTokens !== snapshot.cachedInputTokens ||
+    previous.uncachedInputTokens !== snapshot.uncachedInputTokens ||
+    previous.outputTokens !== snapshot.outputTokens ||
+    displaySignature(previous) !== displaySignature(snapshot)
+  )
+    listenersByTask.get(taskKey)?.forEach((listener) => listener());
+}
+
+function displaySignature(snapshot: RuntimeTokenMetricsSnapshot): string {
+  const speed =
+    snapshot.phase === "streaming" && !snapshot.outputStarted
+      ? "waiting"
+      : snapshot.tokensPerSecond === null
+        ? "empty"
+        : snapshot.tokensPerSecond === 0
+          ? "0"
+          : snapshot.tokensPerSecond < 10
+            ? snapshot.tokensPerSecond.toFixed(1)
+            : String(Math.round(snapshot.tokensPerSecond));
+  const cache = formatDisplayPercent(snapshot.cacheHitPercent);
+  return `${snapshot.phase}:${speed}:${cache}:${snapshot.cachedInputTokens}:${snapshot.uncachedInputTokens}:${snapshot.outputTokens}`;
+}
+
+function formatDisplayPercent(value: number | null): string {
+  if (value === null || !Number.isFinite(value) || value < 0) return "empty";
+  if (value >= 100) return "100";
+  for (let decimals = 0; decimals < 3; decimals += 1) {
+    const rounded = Number(value.toFixed(decimals));
+    if (rounded < 100) return rounded.toFixed(decimals);
+  }
+  return value.toFixed(3).replace(/\.?0+$/, "");
 }
 
 function clearPublishTimer(taskKey: string): void {
   const timer = pendingPublishTimers.get(taskKey);
   if (timer !== undefined) clearTimeout(timer);
   pendingPublishTimers.delete(taskKey);
+  pendingPublishDeadlines.delete(taskKey);
 }
 
 function publishNow(
@@ -143,37 +210,49 @@ function scheduleStreamingPublish(
   now: number,
 ): void {
   const taskKey = runtimeTokenMetricsKey(identity.address);
-  if (!hasListeners(taskKey) || pendingPublishTimers.has(taskKey)) return;
+  if (!hasListeners(taskKey)) return;
   const regularDelay = Math.max(
     0,
     STREAMING_PUBLISH_INTERVAL_MS - (now - turn.lastPublishAt),
   );
-  const staleDelay =
+  const idleDelay =
     turn.lastDeltaAt === null
       ? regularDelay
       : Math.max(0, turn.lastDeltaAt + LIVE_WINDOW_MS - now);
-  const timer = setTimeout(
-    () => {
-      pendingPublishTimers.delete(taskKey);
-      if (turnsByTask.get(taskKey) !== turn) return;
-      const publishedAt = Date.now();
-      publish(taskKey, buildSnapshot(turn, "streaming", publishedAt));
-      turn.lastPublishAt = publishedAt;
-      if (
-        turn.lastDeltaAt !== null &&
-        publishedAt - turn.lastDeltaAt < LIVE_WINDOW_MS
-      )
-        scheduleStreamingPublish(identity, turn, publishedAt);
-    },
-    Math.min(regularDelay, staleDelay),
-  );
+  const firstWindowDelay =
+    turn.firstDeltaAt === null
+      ? regularDelay
+      : now - turn.firstDeltaAt < FIRST_SPEED_SAMPLE_MS
+        ? Math.max(0, turn.firstDeltaAt + FIRST_SPEED_SAMPLE_MS - now)
+        : regularDelay;
+  const delay = Math.min(regularDelay, idleDelay, firstWindowDelay);
+  const deadline = now + delay;
+  const pendingDeadline = pendingPublishDeadlines.get(taskKey);
+  if (pendingDeadline !== undefined && pendingDeadline <= deadline) return;
+  const timer = setTimeout(() => {
+    pendingPublishTimers.delete(taskKey);
+    pendingPublishDeadlines.delete(taskKey);
+    if (turnsByTask.get(taskKey) !== turn) return;
+    const publishedAt = Date.now();
+    publish(taskKey, buildSnapshot(turn, "streaming", publishedAt));
+    turn.lastPublishAt = publishedAt;
+    if (
+      turn.lastDeltaAt !== null &&
+      publishedAt - turn.lastDeltaAt < LIVE_WINDOW_MS
+    )
+      scheduleStreamingPublish(identity, turn, publishedAt);
+  }, delay);
+  const previousTimer = pendingPublishTimers.get(taskKey);
+  if (previousTimer !== undefined) clearTimeout(previousTimer);
   pendingPublishTimers.set(taskKey, timer);
 }
 
 function createTurn(turnId: string, now: number): TurnState {
   return {
     turnId,
+    firstDeltaAt: null,
     lastDeltaAt: null,
+    outputStarted: false,
     lastTokensPerSecond: null,
     liveWindow: [],
     cacheUsage: null,
@@ -198,30 +277,33 @@ function ensureTurn(
   return turn;
 }
 
-function estimateTextTokens(text: string): number {
-  let tokens = 0;
-  for (const character of text) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (codePoint <= 0x20) continue;
-    const isCjk =
-      (codePoint >= 0x3000 && codePoint <= 0x303f) ||
-      (codePoint >= 0x3400 && codePoint <= 0x4dbf) ||
-      (codePoint >= 0x4e00 && codePoint <= 0x9fff) ||
-      (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
-      (codePoint >= 0xff00 && codePoint <= 0xffef);
-    tokens += isCjk ? 1 : 0.25;
-  }
-  return tokens;
-}
-
 function addOutput(turn: TurnState, tokens: number, now: number): void {
   if (tokens <= 0) return;
   turn.lastDeltaAt = now;
+  if (turn.firstDeltaAt === null) turn.firstDeltaAt = now;
   const bucketStart = Math.floor(now / LIVE_BUCKET_MS) * LIVE_BUCKET_MS;
   const last = turn.liveWindow.at(-1);
   if (last?.at === bucketStart) last.tokens += tokens;
   else turn.liveWindow.push({ at: bucketStart, tokens });
   while (turn.liveWindow.length > MAX_OUTPUT_BUCKETS) turn.liveWindow.shift();
+}
+
+export function resetRuntimeTokenMetricsOutputWindow(
+  identity: RuntimeTokenMetricsTurnIdentity,
+  now = Date.now(),
+): void {
+  const taskKey = runtimeTokenMetricsKey(identity.address);
+  const turn = turnsByTask.get(taskKey);
+  if (!turn || turn.turnId !== identity.turnId) return;
+  // Publish once for each model call, including the first 250ms sample.
+  // Keeping lastDeltaAt lets the next delta own the new speed window.
+  if (turn.firstDeltaAt !== null || turn.liveWindow.length > 0) {
+    clearPublishTimer(taskKey);
+    turn.lastPublishAt = now - STREAMING_PUBLISH_INTERVAL_MS;
+  }
+  turn.firstDeltaAt = null;
+  turn.liveWindow = [];
+  turn.outputStarted = false;
 }
 
 function pruneLiveWindow(turn: TurnState, now: number): void {
@@ -231,19 +313,22 @@ function pruneLiveWindow(turn: TurnState, now: number): void {
 }
 
 function observeTokensPerSecond(turn: TurnState, now: number): number | null {
-  if (turn.lastDeltaAt === null || now - turn.lastDeltaAt > LIVE_WINDOW_MS)
-    return turn.lastTokensPerSecond;
+  if (turn.firstDeltaAt === null || turn.lastDeltaAt === null) return null;
+  const firstDeltaAge = now - turn.firstDeltaAt;
+  if (firstDeltaAge < FIRST_SPEED_SAMPLE_MS) return null;
+  if (now - turn.lastDeltaAt >= LIVE_WINDOW_MS) return 0;
   pruneLiveWindow(turn, now);
-  if (turn.liveWindow.length === 0) return turn.lastTokensPerSecond;
-  const first = turn.liveWindow[0];
-  const elapsed = turn.lastDeltaAt - first.at;
-  if (elapsed < MIN_LIVE_WINDOW_MS) return turn.lastTokensPerSecond;
+  if (turn.liveWindow.length === 0) return 0;
+  const elapsed =
+    firstDeltaAge < LIVE_WINDOW_MS ? firstDeltaAge : LIVE_WINDOW_MS;
   const tokens = turn.liveWindow.reduce(
     (sum, sample) => sum + sample.tokens,
     0,
   );
-  if (tokens < MIN_LIVE_TOKENS) return turn.lastTokensPerSecond;
-  turn.lastTokensPerSecond = tokens / (elapsed / 1000);
+  turn.lastTokensPerSecond = Math.min(
+    MAX_TOKENS_PER_SECOND,
+    tokens / (elapsed / 1000),
+  );
   return turn.lastTokensPerSecond;
 }
 
@@ -290,7 +375,11 @@ function buildSnapshot(
   return {
     turnId: turn.turnId,
     phase,
-    tokensPerSecond: observeTokensPerSecond(turn, now),
+    outputStarted: turn.outputStarted,
+    tokensPerSecond:
+      phase === "settled"
+        ? turn.lastTokensPerSecond
+        : observeTokensPerSecond(turn, now),
     cacheHitPercent: cacheHitPercent(turn.cacheUsage),
     cachedInputTokens: turn.cacheUsage?.cachedInputTokens ?? null,
     uncachedInputTokens: turn.cacheUsage?.uncachedInputTokens ?? null,
@@ -328,11 +417,18 @@ export function recordRuntimeTokenOutput(
   // inflate the estimate and create a false burst near the end of a turn.
   if (output.contentMode === "snapshot") return;
   const turn = ensureTurn(identity, now);
-  addOutput(
-    turn,
-    estimateTextTokens(output.text) + estimateTextTokens(output.reasoning),
-    now,
-  );
+  const tokens =
+    estimateTextTokens(output.text) + estimateTextTokens(output.reasoning);
+  if (tokens <= 0) return;
+  const startsModelCall = !turn.outputStarted;
+  addOutput(turn, tokens, now);
+  turn.outputStarted = true;
+  // A brand-new model call gets its first snapshot and a 250ms sample without
+  // bypassing the scheduler for every delta or usage update.
+  if (startsModelCall) {
+    publish(taskKey, buildSnapshot(turn, "streaming", now));
+    turn.lastPublishAt = now;
+  }
   scheduleStreamingPublish(identity, turn, now);
 }
 
@@ -349,7 +445,7 @@ export function recordRuntimeTokenUsage(
   const turn = turnsByTask.get(taskKey);
   if (!turn || turn.turnId !== identity.turnId) return;
   turn.cacheUsage = cacheUsage;
-  publishNow(identity, turn, "streaming", now);
+  scheduleStreamingPublish(identity, turn, now);
 }
 
 export function settleRuntimeTokenMetrics(

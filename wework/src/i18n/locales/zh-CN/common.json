@@ -3570,7 +3570,7 @@
     "general_settings_performance_recording": "记录性能数据",
     "general_settings_performance_recording_description": "持续记录本机 CPU、内存和 Wework 进程资源，用于分析卡顿。数据仅保存在本机，关闭后停止记录；历史数据可通过问题反馈中的诊断导出获取。",
     "general_settings_runtime_token_metrics": "显示模型速度与缓存命中",
-    "general_settings_runtime_token_metrics_description": "在主任务输入框显示估算的输出速度和最近一次模型调用的缓存命中率。默认开启，窗口较窄时自动隐藏，不影响模型执行。",
+    "general_settings_runtime_token_metrics_description": "在主任务输入框显示最近 1 秒估算的输出速度和最近一次模型调用的缓存命中率。默认开启，窗口较窄时自动隐藏，不影响模型执行。",
     "project_chat_agent_max_concurrent_executions": "机器人最大并发任务数",
     "project_chat_agent_max_concurrent_executions_relation": "同一机器人跨设备共享此上限。",
     "project_chat_agent_workspace_policy": "任务工作区",

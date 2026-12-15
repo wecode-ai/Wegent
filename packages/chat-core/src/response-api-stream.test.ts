@@ -58,6 +58,26 @@ describe("native text item offsets", () => {
 });
 
 describe("positioned process text", () => {
+  it("forwards native tool argument deltas without requiring a parsed input snapshot", () => {
+    const onBlockUpdated = vi.fn();
+    emitResponseApiEvent(
+      { onBlockUpdated },
+      "response.function_call_arguments.delta",
+      {
+        data: { item_id: "tool-1", delta: "{\"command\":" },
+      },
+      createResponseApiStreamState(),
+    );
+
+    expect(onBlockUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        blockId: "tool-1",
+        toolInputDelta: "{\"command\":",
+        status: "generating_arguments",
+      }),
+    );
+  });
+
   it("delivers a block attached to an update without decoding unused changes", () => {
     const read = vi.fn();
     const onBlockCreated = vi.fn();
