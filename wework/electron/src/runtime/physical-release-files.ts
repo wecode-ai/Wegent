@@ -480,7 +480,22 @@ ${WINDOWS_PROBE}
     recursive:true,
     verbatimSymlinks:true,
   })
-  else if (operation === 'remove') await fs.rm(source, {recursive:true,force:true})
+  else if (operation === 'remove') {
+    const budgetMs = Number(finalDestination)
+    const retryDeadline = Date.now() + (Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : 1_000)
+    const retryable = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'])
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await fs.rm(source, {recursive:true,force:true,maxRetries:0})
+        break
+      } catch (error) {
+        const delayMs = 100 * attempt
+        if (!retryable.has(error?.code) || attempt > 3 || Date.now() + delayMs > retryDeadline)
+          throw error
+        await new Promise(resolve => setTimeout(resolve, delayMs))
+      }
+    }
+  }
   else if (operation === 'extract' && process.platform === 'win32') {
     const path = require('node:path')
     const systemRoot = process.env.SystemRoot
@@ -533,31 +548,72 @@ export const copyWindowsReleaseTree = (
   return compiledWindowsCopyTree(source, destination, fs, path, windowsProbe, finalDestination)
 }
 
+interface ExecFileFailure extends Error {
+  code?: number | string | null
+  signal?: NodeJS.Signals | null
+  killed?: boolean
+  stdout?: string
+  stderr?: string
+}
+
+function formatPhysicalOperationError(
+  operation: 'copy' | 'extract' | 'remove',
+  source: string,
+  destination: string,
+  error: unknown,
+  timeoutMs: number
+): Error {
+  const target = destination ? `${source} -> ${destination}` : source
+  const failure = error as ExecFileFailure | null
+  const stderr = typeof failure?.stderr === 'string' ? failure.stderr.trim() : ''
+  const stdout = typeof failure?.stdout === 'string' ? failure.stdout.trim() : ''
+  let detail = stderr || stdout
+  if (!detail) {
+    if (failure?.killed && failure.signal === 'SIGTERM')
+      detail = `process timed out after ${timeoutMs}ms`
+    else if (failure?.killed && failure.signal) detail = `process terminated (${failure.signal})`
+    else if (failure?.signal) detail = `process exited with signal ${failure.signal}`
+    else if (typeof failure?.code === 'number') detail = `process exited with code ${failure.code}`
+    else if (failure instanceof Error && !failure.message.includes('--eval'))
+      detail = failure.message
+    else detail = 'unknown error'
+  }
+  return new Error(`Physical release ${operation} failed for ${target}: ${detail}`, {
+    cause: error,
+  })
+}
+
 async function physicalOperation(
   operation: 'copy' | 'extract' | 'remove',
   source: string,
   destination = '',
-  finalDestination = ''
+  finalDestination = '',
+  timeoutMs = 300_000
 ): Promise<void> {
-  await execute(
-    process.execPath,
-    [
-      '--input-type=commonjs',
-      '--eval',
-      SCRIPT,
-      operation,
-      source,
-      destination,
-      require.resolve('tar'),
-      finalDestination,
-    ],
-    {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-      timeout: 300_000,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-    }
-  )
+  const boundedTimeoutMs = Math.max(1, Math.ceil(timeoutMs))
+  try {
+    await execute(
+      process.execPath,
+      [
+        '--input-type=commonjs',
+        '--eval',
+        SCRIPT,
+        operation,
+        source,
+        destination,
+        require.resolve('tar'),
+        finalDestination,
+      ],
+      {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        timeout: boundedTimeoutMs,
+        maxBuffer: 1024 * 1024,
+        windowsHide: true,
+      }
+    )
+  } catch (error) {
+    throw formatPhysicalOperationError(operation, source, destination, error, boundedTimeoutMs)
+  }
 }
 
 export const copyPhysicalRelease = (
@@ -567,5 +623,12 @@ export const copyPhysicalRelease = (
 ): Promise<void> => physicalOperation('copy', source, destination, options.finalDestination ?? '')
 export const extractPhysicalRelease = (source: string, destination: string): Promise<void> =>
   physicalOperation('extract', source, destination)
-export const removePhysicalRelease = (source: string): Promise<void> =>
-  physicalOperation('remove', source)
+export const removePhysicalRelease = (
+  source: string,
+  options: { timeoutMs?: number; retryBudgetMs?: number } = {}
+): Promise<void> => {
+  const timeoutMs = options.timeoutMs ?? 300_000
+  const retryBudgetMs =
+    options.retryBudgetMs ?? Math.min(1_000, Math.max(0, Math.floor(timeoutMs - 200)))
+  return physicalOperation('remove', source, '', String(retryBudgetMs), timeoutMs)
+}

@@ -1702,6 +1702,7 @@ impl RuntimeWorkRpcHandler {
                     | "runtime.connections.catalog"
                     | "runtime.connections.readiness"
                     | "runtime.connections.resources"
+                    | "runtime.connections.email.accounts"
                     | "runtime.connections.mcp"
                     | "runtime.connections.cli"
             )
