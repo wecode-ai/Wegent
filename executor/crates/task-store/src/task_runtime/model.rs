@@ -174,6 +174,7 @@ pub struct ChatAgentCreate {
     #[serde(default)]
     pub allowed_models: Option<Vec<Value>>,
     pub capability_description: Option<String>,
+    pub category: Option<String>,
     #[serde(default)]
     pub capability_mode: Option<String>,
     pub system_prompt: Option<String>,
@@ -211,6 +212,7 @@ pub struct ChatAgentUpdate {
     pub model_namespace: Option<String>,
     pub allowed_models: Option<Vec<Value>>,
     pub capability_description: Option<String>,
+    pub category: Option<String>,
     pub capability_mode: Option<String>,
     pub system_prompt: Option<String>,
     pub status: Option<String>,
@@ -245,6 +247,7 @@ pub struct ChatAgent {
     pub model_namespace: String,
     pub allowed_models: Vec<Value>,
     pub capability_description: String,
+    pub category: String,
     pub capability_mode: String,
     pub system_prompt: String,
     pub status: String,

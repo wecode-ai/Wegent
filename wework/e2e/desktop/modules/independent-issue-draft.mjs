@@ -4,6 +4,126 @@ import { waitForAttribute } from './workspace-flows.mjs'
 
 const testId = id => `[data-testid="${id}"]`
 
+export async function verifyDelegationSettings(control, { fixed = false } = {}) {
+  const runtime = testId('independent-issue-delegation-runtime')
+  const device = testId(fixed ? 'issue-run-device-readonly' : 'issue-run-device')
+  const model = testId('issue-run-model') + (fixed ? '[disabled]' : '')
+  await control.command('waitFor', `${testId('independent-issue-options')}[aria-expanded="false"]`)
+  await control.command('waitFor', `${runtime} ${device}`, { visible: true })
+  await control.command('waitFor', `${runtime} ${model}`, { visible: true })
+  const [title] = JSON.parse(
+    await control.command('getElementMetrics', `input${testId('independent-issue-title')}`)
+  )
+  const [assignee] = JSON.parse(
+    await control.command('getElementMetrics', testId('independent-issue-assignee'))
+  )
+  assert.ok(title.bottom < assignee.top, 'The Issue title must appear above the assignee')
+}
+
+async function verifyMaintainerAccess(control, agent, { click, wait, sharing }) {
+  const { participant, participantToken, outsiderToken, request } = sharing
+  const endpoint = `/api/v1/collaboration-agents/${agent.id}`
+  const save = async () => {
+    await click(control, 'agent-access-save')
+    await wait(control, `${testId('agent-access-panel')} [role="status"]`, { visible: true })
+  }
+  await click(control, 'agent-studio-tab-access')
+  await wait(control, testId('agent-access-owner'), { visible: true })
+  await click(control, 'agent-access-add-maintainer')
+  await control.command('fill', testId('agent-access-search'), { value: participant.user_name })
+  const add = `agent-access-add-user-${participant.id}`
+  const remove = `agent-access-remove-user-${participant.id}`
+  await wait(control, testId(add), { visible: true })
+  await click(control, add)
+  await wait(control, testId(remove), { visible: true })
+  await save()
+  const profile = await request(`${endpoint}/profile`, 'GET', undefined, participantToken)
+  assert.equal(profile.display_name, agent.name)
+  assert.deepEqual(Object.keys(profile).sort(), [
+    'category',
+    'description',
+    'display_name',
+    'instructions',
+    'version',
+  ])
+  await request(`${endpoint}/access`, 'GET', undefined, participantToken, 404)
+  await request(`${endpoint}/profile`, 'GET', undefined, outsiderToken, 404)
+  await click(control, remove)
+  await save()
+  await request(`${endpoint}/profile`, 'GET', undefined, participantToken, 404)
+}
+
+async function verifyAgentManagementPages(control, agent, { click, wait, sharing }) {
+  const search = testId('collaboration-agents-search')
+  const page = `main section${testId('wework-agent-resource-creator')}`
+  const openEditor = async trigger => {
+    await wait(control, testId(trigger), { visible: true })
+    await click(control, trigger)
+    await wait(control, `${page} ${testId('agent-studio-tab-basics')}[aria-selected="true"]`, {
+      visible: true,
+    })
+    await wait(control, `${page} ${testId('wework-agent-display-name')}`, { visible: true })
+    await wait(control, `${page} ${testId('wework-agent-resource-create')}`, { visible: true })
+    assert.equal(
+      Number(
+        await control.command('getElementCount', testId('wework-agent-resource-creator-backdrop'))
+      ),
+      0
+    )
+  }
+  await openEditor('collaboration-agents-create')
+  await click(control, 'agent-studio-tab-team')
+  await wait(control, `${page} ${testId('agent-team-panel')}`, { visible: true })
+  await click(control, 'wework-agent-resource-creator-close')
+  await wait(control, search, { visible: true })
+  await control.command('fill', search, { value: agent.name })
+  await wait(control, testId(`collaboration-agents-profile-${agent.id}`), { visible: true })
+  const card = testId(`collaboration-agents-row-${agent.id}`)
+  assert.equal(
+    Number(await control.command('getElementCount', `${card} button`)),
+    1,
+    'A discovery card must offer a single action to open its profile'
+  )
+  await click(control, `collaboration-agents-profile-${agent.id}`)
+  await openEditor(`collaboration-agent-profile-manage-${agent.id}`)
+  await verifyMaintainerAccess(control, agent, { click, wait, sharing })
+  await click(control, 'wework-agent-resource-creator-close')
+  await wait(control, testId('collaboration-agent-profile'), { visible: true, text: agent.name })
+  await click(control, 'collaboration-agent-profile-back')
+  await wait(control, search, { visible: true })
+  assert.equal(await control.command('getValue', search), agent.name)
+}
+
+/** Return from both Agent pages and delegate from the original search result. */
+export async function verifyCatalogDelegation(
+  control,
+  { agent, project, click, navigate, sidebar, wait, sharing }
+) {
+  await navigate(control, 'collaboration-primary-projects')
+  await wait(control, testId(`collaboration-projects-board-${project.id}`))
+  assert.equal(
+    Number(await control.command('getElementCount', sidebar('collaboration-management-toggle'))),
+    0
+  )
+  await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="false"]`)
+  // The selected project's store determines which Agent editor creates the new draft.
+  await click(control, `collaboration-projects-board-${project.id}`)
+  await wait(control, testId('cloud-project-header-title'), { text: project.name })
+  await navigate(control, 'collaboration-primary-agents')
+  await verifyAgentManagementPages(control, agent, { click, wait, sharing })
+  await wait(control, testId(`collaboration-agents-profile-${agent.id}`), { visible: true })
+  await click(control, `collaboration-agents-profile-${agent.id}`)
+  await wait(control, testId(`collaboration-agent-profile-invite-${agent.id}`), { visible: true })
+  await click(control, `collaboration-agent-profile-invite-${agent.id}`)
+  await wait(control, testId('agent-invite-project'))
+  await click(control, 'agent-invite-cancel')
+  await wait(control, testId('agent-invite-dialog'), { visible: false })
+  await click(control, `collaboration-agent-profile-delegate-${agent.id}`)
+  await verifyDelegationSettings(control)
+  await click(control, 'independent-issue-close')
+  await wait(control, testId('independent-issue-dialog'), { visible: false })
+}
+
 /** Delegate to a group after its leader has changed from selectable to fixed routing. */
 export async function verifyAgentLedIssue(
   control,
@@ -25,7 +145,7 @@ export async function verifyAgentLedIssue(
   })
   const workspace = `/api/v1/workspaces/${project.workspace_id}`
   await request(`${workspace}/agents`, 'POST', { team_id: agent.id }, undefined, 201)
-  const leader = { kind: 'agent', id: String(agent.id) }
+  const leader = { kind: 'agent', id: String(agent.id), name: agent.name }
   const group = await request(
     `${workspace}/collaboration-groups`,
     'POST',
@@ -40,12 +160,13 @@ export async function verifyAgentLedIssue(
 
   await navigate(control, 'collaboration-primary-create-issue')
   await control.command('fill', testId('independent-issue-title'), { value: group.name })
+  await click(control, 'issue-participant-tab-agent')
   await click(control, 'issue-participant-tab-group')
   await wait(control, testId(`issue-participant-invite-group:${group.id}`))
   await click(control, `issue-participant-invite-group:${group.id}`)
   await click(control, `issue-participant-assignee-group:${group.id}`)
-  await wait(control, testId('issue-run-device-readonly'))
-  await wait(control, `${testId('issue-run-model')}[disabled]`)
+  await verifyDelegationSettings(control, { fixed: true })
+  await wait(control, testId('independent-issue-delegation-crew'), { text: agent.name })
   await click(control, 'independent-issue-save')
   await wait(control, testId('independent-issue-actions'))
   const issue = (await request('/api/v1/personal-issues?scope=created')).items.find(

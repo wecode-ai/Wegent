@@ -349,7 +349,7 @@ test('settings skip the board snapshot, retry the real candidate catalog, and re
   try {
     await page.goto(`${path}?view=manage`)
     await expect(page.getByTestId('project-settings-shell')).toBeVisible()
-    await page.getByTestId('collaboration-project-settings-agents').click()
+    await page.getByTestId('collaboration-project-settings-members').click()
     await expect(page.getByTestId('project-agent-add')).toBeEnabled()
     expect(snapshots).toHaveLength(0)
     await page.getByTestId('project-agent-add').click()
@@ -430,6 +430,7 @@ test('member transport failure preserves groups, allows persisted edits, and rec
   await page.route(memberUrl, loseRealResponse)
   try {
     await page.goto(`${path}?view=manage`)
+    await page.getByTestId('collaboration-project-settings-members').click()
     await page.getByTestId('collaboration-project-settings-groups').click()
     await expect(page.getByTestId('project-group-members-error')).toBeVisible()
     await expect(page.getByTestId(`collaboration-group-${group.id}`)).toContainText(
@@ -482,6 +483,13 @@ for (const outcome of ['success', 'failure'] as const) {
     expect(candidate.id).not.toBe(secondCandidate.id)
     const groupPath = (id: string) => `/api/v1/cloud-projects/${id}/collaboration-groups`
     const agentPath = (id: string) => `/api/v1/cloud-projects/${id}/chat-agents`
+    const expectTeamRolesSelected = async () => {
+      await expect(page.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
+        'aria-current',
+        'page'
+      )
+      await expect(page.getByTestId('collaboration-project-groups-page')).toBeVisible()
+    }
     for (const team of [candidate, secondCandidate]) {
       await webApi(page, `/api/v1/workspaces/${a.workspaceId}/agents`, {
         method: 'POST',
@@ -584,10 +592,7 @@ for (const outcome of ['success', 'failure'] as const) {
           message: 'A groups must reach the real API before switching',
         })
         .toBe(true)
-      await expect(page.getByTestId('collaboration-project-settings-groups')).toHaveAttribute(
-        'aria-current',
-        'page'
-      )
+      await expectTeamRolesSelected()
       const settingsPanel = await page.getByTestId('project-settings-shell-content').elementHandle()
       expect(settingsPanel).not.toBeNull()
       const bLoaded =
@@ -607,10 +612,7 @@ for (const outcome of ['success', 'failure'] as const) {
         await expect(
           page.getByTestId(`collaboration-group-${createdGroups[b.project.id].id}`)
         ).toContainText('Group B')
-      await expect(page.getByTestId('collaboration-project-settings-groups')).toHaveAttribute(
-        'aria-current',
-        'page'
-      )
+      await expectTeamRolesSelected()
       const aFinished = page.waitForEvent('requestfinished', request =>
         aUrl(new URL(request.url()))
       )

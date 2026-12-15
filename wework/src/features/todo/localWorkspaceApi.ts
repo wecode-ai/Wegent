@@ -373,6 +373,7 @@ export function createLocalWorkspaceApi(
       system_prompt: agent.systemPrompt,
       systemPrompt: agent.systemPrompt,
       capabilityDescription: agent.capabilityDescription,
+      category: agent.category,
       runtime: agent.runtime,
       owner_type: 'workspace' as const,
       owner_id: LOCAL_WORKSPACE_ID,

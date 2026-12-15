@@ -174,7 +174,7 @@ async function addAgent(control, request, projectId, name, prompt, timeoutMs, en
     environments.some(environment => environment.id === String(environmentId)),
     'The remote execution environment must be authorized before creating its Agent'
   )
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await openProjectAgentCreator(
     control,
     scoped('[data-testid="project-agent-add"]'),

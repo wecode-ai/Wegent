@@ -32,7 +32,25 @@ it('keeps project invitations scoped to workspace grants when a foreign Agent la
   })
 })
 
-it('restricts independent delegation to selectable personal cloud Teams', () => {
+it('keeps use and maintenance separate from owner and project privileges', () => {
+  const shared = mapCollaborationOwnedAgentDto({
+    owner_id: 8,
+    team_id: 12,
+    status: 'unchecked',
+    shared: true,
+    can_delegate: true,
+  })
+  expect(marketPermissions(shared, 7)).toMatchObject({ delegate: true, manage: false })
+  expect(marketPermissions({ ...shared, canMaintain: true }, 7)).toMatchObject({
+    delegate: true,
+    manage: true,
+    remove: false,
+    bind: false,
+    invite: false,
+  })
+})
+
+it('restricts independent delegation to selectable personal cloud Teams without a grant', () => {
   const local = {
     ...personal,
     location: 'local' as const,

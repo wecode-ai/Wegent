@@ -25,19 +25,23 @@ export function marketPermissions(agent: CollaborationOwnedAgent, currentUserId?
     (agent.location !== 'local' &&
       !personal &&
       (agent.owner_type === 'user' || agent.can_edit === false))
-  // The personal catalog identifies owners directly. Workspace grants never
-  // confer the right to publish or delegate someone else's Team.
-  const manage = !shared && (personal || agent.can_edit !== false)
+  // A project binding and a personal grant are independent. Only the owner
+  // can delete or grant access, including when a maintainer edits the profile.
+  const owner = !shared && (personal || agent.can_edit !== false)
   const selectable = isSelectableAgentResource(agent)
   const cloudTeam =
     agent.location !== 'local' && Number.isSafeInteger(agent.team_id) && Number(agent.team_id) > 0
   return {
     shared,
-    manage,
-    delegate: selectable && cloudTeam && personal && !shared,
-    invite: selectable && (cloudTeam || Boolean(agent.project_binding_input)),
-    remove: manage && agent.deletable !== false,
-    bind: manage && cloudTeam,
+    manage: owner || (shared && cloudTeam && agent.canMaintain === true),
+    delegate: selectable && cloudTeam && (shared ? agent.canDelegate === true : personal),
+    invite:
+      selectable &&
+      (cloudTeam
+        ? !shared || Boolean(agent.workspaceIds?.length)
+        : Boolean(agent.project_binding_input)),
+    remove: owner && agent.deletable !== false,
+    bind: owner && cloudTeam,
   }
 }
 

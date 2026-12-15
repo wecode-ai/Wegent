@@ -249,7 +249,9 @@ export function ProjectManageView<
     setError(cause instanceof Error ? cause.message : fallback)
   }, [])
 
-  const canManageMembers = project.access_role === 'Owner' || project.access_role === 'Maintainer'
+  const canManageMembers =
+    project.project_store !== 'local' &&
+    (project.access_role === 'Owner' || project.access_role === 'Maintainer')
   const memberController = useProjectMembers({
     api,
     host,
@@ -746,6 +748,7 @@ export function ProjectManageView<
             project={project}
             host={host}
             controller={memberController}
+            inRoster={embedded && section === 'members'}
             canManage={canManageMembers}
             membershipModeBusy={visibilityBusy}
             onMembershipModeChange={mode => void saveAccessSettings({ membership_mode: mode })}

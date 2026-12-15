@@ -180,7 +180,7 @@ function AgentResourceFormContent({
   if (detail && initializedDetail !== detail) {
     setInitializedDetail(detail)
     setName(detail.name)
-    setDisplayName(detail.displayName)
+    setDisplayName(detail.displayName.trim() || detail.name)
     setDescription(detail.description ?? '')
     setCategory(detail.category || 'other')
     if (detail.runtime) setRuntime(detail.runtime)
@@ -661,20 +661,30 @@ function AgentResourceFormContent({
       }
       prompt={prompt}
       promptEditor={
-        <AgentPromptEditor
-          onFocus={() => setCapabilitiesActive(true)}
-          busy={busy}
-          field={prompt}
-          reference={{
-            label: supportsPlugins ? copy.reference : copy.referenceSkill,
-            hint: copy.referenceHint,
-          }}
-          plugins={supportsPlugins ? availablePlugins : EMPTY_PLUGIN_REFS}
-          skills={availableSkills}
-          translate={(key, fallback, options) =>
-            String(t(key, { ...options, defaultValue: fallback ?? key }))
-          }
-        />
+        <>
+          <AgentPromptEditor
+            onFocus={() => setCapabilitiesActive(true)}
+            busy={busy}
+            field={prompt}
+            reference={{
+              label: supportsPlugins ? copy.reference : copy.referenceSkill,
+              hint: copy.referenceHint,
+            }}
+            plugins={supportsPlugins ? availablePlugins : EMPTY_PLUGIN_REFS}
+            skills={availableSkills}
+            translate={(key, fallback, options) =>
+              String(t(key, { ...options, defaultValue: fallback ?? key }))
+            }
+          />
+          {detail?.supplementalInstructions && (
+            <div className="mt-3 text-sm">
+              <p className="font-medium">{t('workbench.agent_editor_supplemental_instructions')}</p>
+              <p className="mt-1 whitespace-pre-wrap break-words text-text-secondary">
+                {detail.supplementalInstructions}
+              </p>
+            </div>
+          )}
+        </>
       }
       saveDisabled={
         !routingReady ||

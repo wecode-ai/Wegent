@@ -1,6 +1,7 @@
 import type { CollaborationExecutionEnvironment, SharedWorkspaceApi } from '@wegent/collaboration'
 import { isDefaultWorkItemProject, type CloudProject } from '@/api/deliveries'
 import { ApiError } from '@/api/http'
+import { getRuntimeProviderByShell } from '@/providers'
 import { LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
 
 function executionEnvironmentIdentity(environment: CollaborationExecutionEnvironment): string {
@@ -35,9 +36,29 @@ export function mergeExecutionEnvironmentResources(
   })
 }
 
-export function withoutDefaultWorkItemProject(api: SharedWorkspaceApi): SharedWorkspaceApi {
+export function adaptWeworkWorkspaceApi(api: SharedWorkspaceApi): SharedWorkspaceApi {
+  const resources = api.resources
   return {
     ...api,
+    resources: resources && {
+      ...resources,
+      async list(options) {
+        const catalog = await resources.list(options)
+        if (!options?.market || options.projectId) return catalog
+        // Personal cloud editors need a registered shell. Local agents use
+        // provider IDs and shared profiles never expose the owner's shell.
+        return {
+          ...catalog,
+          agents: catalog.agents.filter(
+            agent =>
+              agent.location === 'local' ||
+              agent.shared ||
+              agent.runtime === undefined ||
+              getRuntimeProviderByShell(agent.runtime)
+          ),
+        }
+      },
+    },
     projects: {
       ...api.projects,
       async list(workspaceId) {
@@ -54,9 +75,9 @@ export function createWeworkPlatformApi(
   localWorkspaceApi: SharedWorkspaceApi | null,
   getProjectStore?: (projectId: string) => 'local' | 'cloud' | undefined
 ): SharedWorkspaceApi | null {
-  if (!localWorkspaceApi) return cloudApi ? withoutDefaultWorkItemProject(cloudApi) : null
+  if (!localWorkspaceApi) return cloudApi ? adaptWeworkWorkspaceApi(cloudApi) : null
   const localApi = localWorkspaceApi
-  if (!cloudApi?.workspaces) return withoutDefaultWorkItemProject(localApi)
+  if (!cloudApi?.workspaces) return adaptWeworkWorkspaceApi(localApi)
 
   const isLocalWorkspace = (workspaceId: string | undefined) => workspaceId === LOCAL_WORKSPACE_ID
   const localProject = async (projectId: string) => {
@@ -87,7 +108,7 @@ export function createWeworkPlatformApi(
   }
   const issueLocation = async (issueId: string) => ((await localIssue(issueId)) ? 'local' : 'cloud')
 
-  return withoutDefaultWorkItemProject({
+  return adaptWeworkWorkspaceApi({
     ...cloudApi,
     workspaces: {
       ...cloudApi.workspaces,
@@ -458,6 +479,7 @@ export function createWeworkPlatformApi(
       },
     },
     resources: {
+      agentAccess: cloudApi.resources?.agentAccess,
       listIssueGroups: cloudApi.resources?.listIssueGroups,
       async removeDevice(device) {
         if (!cloudApi.resources?.removeDevice) {

@@ -3,6 +3,8 @@ import { verifyLocalProjectMigration } from '../modules/local-project-migration.
 import {
   verifyIndependentIssueDraft,
   verifyAgentLedIssue,
+  verifyCatalogDelegation,
+  verifyDelegationSettings,
   verifyIssueConflictRecovery,
   verifyIssueCreationColumns,
   verifyIssueDeviceLayout,
@@ -19,6 +21,7 @@ import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
+import { verifyPersonalHomeComposerToggle } from '../modules/collaboration-personal-home.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { verifyIssueChildMode, verifyIssueSendModes } from '../modules/issue-comment-workflow.mjs'
 import {
@@ -218,24 +221,22 @@ export function createDesktopScenario({
         timeoutMs: workbenchReadyTimeoutMs,
       })
       await click(control, 'workspace-tab-select-fixed-board')
-      await navigate(control, 'collaboration-primary-projects')
-      await wait(control, `[data-testid="collaboration-projects-board-${project.id}"]`)
-      await navigate(control, 'collaboration-primary-agents')
-      await wait(control, '[data-testid="collaboration-agents-search"]')
-      await control.command('fill', '[data-testid="collaboration-agents-search"]', {
-        value: agent.name,
+      await verifyCatalogDelegation(control, {
+        agent,
+        project,
+        click,
+        navigate,
+        sidebar,
+        wait,
+        sharing: { participant, participantToken, outsiderToken, request },
       })
-      await wait(control, `[data-testid="collaboration-agents-invite-${agent.id}"]`)
-      await click(control, `collaboration-agents-invite-${agent.id}`)
-      await wait(control, '[data-testid="agent-invite-project"]')
-      await click(control, 'agent-invite-cancel')
-      await click(control, `collaboration-agents-delegate-${agent.id}`)
-      await wait(control, '[data-testid="issue-run-device"]')
-      await wait(control, '[data-testid="issue-run-model"]')
-      await click(control, 'independent-issue-close')
-      await wait(control, '[data-testid="independent-issue-dialog"]', { visible: false })
       await navigate(control, 'collaboration-primary-home')
+      await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="true"]`)
+      for (const scope of ['assigned', 'created', 'participating']) {
+        await wait(control, sidebar(`collaboration-primary-issues-${scope}`), { visible: true })
+      }
       const homeList = '[data-testid="personal-home-items-region"]'
+      await verifyPersonalHomeComposerToggle(control, homeList)
       const activeHome = '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert])'
       for (const id of [
         `independent-issue-${homeIssue.id}`,
@@ -594,7 +595,7 @@ export function createDesktopScenario({
       await request(`/api/v1/personal-issues/${issue.id}`, 'GET', undefined, participantToken, 404)
       await navigate(control, 'collaboration-primary-home')
       await wait(control, '[data-testid="personal-home"]')
-      await wait(control, '[data-testid="personal-home-create"]')
+      await wait(control, '[data-testid="personal-home-create"][hidden]')
       await wait(control, '[data-testid="personal-home-stand-in"]')
       for (const scope of ['assigned', 'created', 'participating']) {
         await navigate(control, `collaboration-primary-issues-${scope}`)
@@ -732,8 +733,7 @@ export function createDesktopScenario({
       await wait(control, `[data-testid="issue-participant-invite-group:${group.id}"]`)
       await click(control, `issue-participant-invite-group:${group.id}`)
       await click(control, `issue-participant-assignee-agent:${agent.id}`)
-      await wait(control, '[data-testid="issue-run-device"]')
-      await wait(control, '[data-testid="issue-run-model"]')
+      await verifyDelegationSettings(control)
       await click(control, 'independent-issue-save')
       await wait(control, '[data-testid="independent-issue-actions"]')
       const typed = (await request('/api/v1/personal-issues?scope=created')).items.find(

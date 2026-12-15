@@ -11,7 +11,6 @@ import {
   Monitor,
   PanelsTopLeft,
   Search,
-  Settings,
   SquareTerminal,
   Trash2,
 } from 'lucide-react'
@@ -91,38 +90,28 @@ function MarketStatus({ item: { agent }, messages }: Pick<AgentProps, 'item' | '
   )
 }
 
-function AgentActions(props: AgentProps & { profile?: boolean }) {
-  const {
-    item: { agent, permissions, name },
-    profile,
-    copy,
-    actions,
-    scope,
-  } = props
+function ProfileActions({ item: { agent, permissions, name }, copy, actions }: AgentProps) {
   const invite = permissions.invite ? actions.onInviteAgent : undefined
   const delegate = permissions.delegate ? actions.onDelegateAgent : undefined
-  const testId = profile ? 'collaboration-agent-profile' : 'collaboration-agents'
-  const manage = permissions.manage && (profile || scope === 'mine') && (
-    <Button
-      type="button"
-      size="sm"
-      variant="outline"
-      data-testid={`${testId}-manage-${agent.id}`}
-      onClick={() => actions.onManage(agent)}
-    >
-      {copy.manage}
-    </Button>
-  )
   return (
     <div className={styles.actions}>
-      {profile && manage}
-      {invite && (profile || scope !== 'mine') && (
+      {permissions.manage && (
         <Button
           type="button"
-          variant={profile ? 'outline' : 'ghost'}
           size="sm"
-          className={profile ? undefined : styles.invite}
-          data-testid={`${testId}-invite-${agent.id}`}
+          variant="outline"
+          data-testid={`collaboration-agent-profile-manage-${agent.id}`}
+          onClick={() => actions.onManage(agent)}
+        >
+          {copy.manage}
+        </Button>
+      )}
+      {invite && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid={`collaboration-agent-profile-invite-${agent.id}`}
           aria-label={`${copy.invite} · ${name}`}
           showTooltip={false}
           onClick={() => invite(agent)}
@@ -133,78 +122,47 @@ function AgentActions(props: AgentProps & { profile?: boolean }) {
       {delegate && (
         <Button
           type="button"
-          variant={profile ? 'primary' : 'outline'}
+          variant="primary"
           size="sm"
-          data-testid={`${testId}-delegate-${agent.id}`}
-          aria-label={`${profile ? copy.delegateOnce : copy.delegate} · ${name}`}
+          data-testid={`collaboration-agent-profile-delegate-${agent.id}`}
+          aria-label={`${copy.delegateOnce} · ${name}`}
           showTooltip={false}
           onClick={() => delegate(agent)}
         >
-          {profile ? copy.delegateOnce : copy.delegate}
+          {copy.delegateOnce}
         </Button>
       )}
-      {!profile && manage}
     </div>
   )
 }
 
-function ManagementActions({
-  item,
-  actions,
-  messages,
-  profile,
-  scope,
-}: AgentProps & { profile?: boolean }) {
+function ManagementActions({ item, actions, messages }: AgentProps) {
   const { agent, permissions } = item
-  if (!permissions.manage) return null
-  const testId = profile ? 'collaboration-agent-profile' : 'collaboration-agents'
+  if (!permissions.bind && !permissions.remove) return null
   return (
     <div className={styles.management}>
-      {!profile && scope !== 'mine' && (
-        <Button
-          type="button"
-          variant="unstyled"
-          className="collaboration-resource-settings-button"
-          aria-label={messages.resourceSettings}
-          title={messages.resourceSettings}
-          data-testid={`collaboration-agents-settings-${agent.id}`}
-          onClick={() => actions.onManage(agent)}
-        >
-          <Settings aria-hidden="true" />
-        </Button>
-      )}
       {permissions.bind && (
         <Button
           type="button"
-          variant={profile ? 'ghost' : 'unstyled'}
+          variant="ghost"
           size="sm"
-          className={profile ? undefined : 'collaboration-resource-settings-button'}
-          data-testid={`${testId}-bind-${agent.id}`}
-          aria-label={messages.addToSpace}
-          showTooltip={!profile}
+          data-testid={`collaboration-agents-bind-${agent.id}`}
           onClick={() => actions.onBind(agent.id)}
         >
           <FolderPlus aria-hidden="true" />
-          {profile && messages.addToSpace}
+          {messages.addToSpace}
         </Button>
       )}
       {permissions.remove && (
         <Button
           type="button"
-          variant={profile ? 'destructive-ghost' : 'unstyled'}
+          variant="destructive-ghost"
           size="sm"
-          className={
-            profile
-              ? undefined
-              : 'collaboration-resource-settings-button collaboration-resource-delete-button'
-          }
-          data-testid={`${testId}-delete-${agent.id}`}
-          aria-label={messages.deleteAgent}
-          showTooltip={!profile}
+          data-testid={`collaboration-agents-delete-${agent.id}`}
           onClick={() => actions.onDelete(agent.id)}
         >
           <Trash2 aria-hidden="true" />
-          {profile && messages.deleteAgent}
+          {messages.deleteAgent}
         </Button>
       )}
     </div>
@@ -223,6 +181,8 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
   const { item, copy, scope, onOpen, showCategory } = props
   const { agent, name, categoryName, permissions } = item
   const extra = showCategory ? categoryName : permissions.shared ? copy.sharedWithMe : ''
+  const manage = scope === 'mine' && permissions.manage
+  const action = manage ? copy.manage : copy.details
   const version = scope === 'mine' && agent.version != null ? `V${agent.version} · ` : ''
   return (
     <article
@@ -235,7 +195,9 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
         variant="unstyled"
         className={styles.preview}
         data-testid={`collaboration-agents-profile-${agent.id}`}
-        onClick={onOpen}
+        onClick={manage ? () => props.actions.onManage(agent) : onOpen}
+        aria-label={action + ' · ' + name}
+        showTooltip={false}
       >
         <MarketAvatar item={item} />
         <span className={styles.summary}>
@@ -247,15 +209,17 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
               {attribution(props)}
               {extra && ` · ${extra}`}
             </span>
-            <MarketStatus {...props} />
           </span>
           <ResourceFlags {...props} />
         </span>
+        <span
+          className={styles.cardAction}
+          aria-hidden="true"
+          data-testid={manage ? `collaboration-agents-manage-${agent.id}` : undefined}
+        >
+          {action}
+        </span>
       </Button>
-      <div className={styles.cardActions}>
-        <AgentActions {...props} />
-        <ManagementActions {...props} />
-      </div>
     </article>
   )
 }
@@ -267,7 +231,9 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
   useFocusRequest(back, agent.id, { restoreFocus: true, preventScroll: true })
   const access =
     permissions.delegate && props.actions.onDelegateAgent
-      ? copy.canManage
+      ? permissions.manage
+        ? copy.canManage
+        : copy.canDelegate
       : permissions.manage
         ? ''
         : copy.readOnly
@@ -299,7 +265,7 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
               {agent.location === 'local' ? messages.localSource : messages.cloudSource}
             </p>
           </div>
-          <AgentActions {...props} profile />
+          <ProfileActions {...props} />
         </div>
         <p className={styles.about}>{item.description || copy.noDescription}</p>
         <div className={styles.details}>
@@ -317,7 +283,7 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
           </section>
         )}
         {access && <p className={styles.access}>{access}</p>}
-        <ManagementActions {...props} profile />
+        <ManagementActions {...props} />
       </section>
     </div>
   )

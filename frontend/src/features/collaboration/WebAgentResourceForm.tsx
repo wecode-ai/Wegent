@@ -12,6 +12,7 @@ import {
   AgentCapabilityModeSelector,
   AgentFormDialog,
   AgentPromptEditor,
+  agentEditorMessages,
   agentPluginBinding,
   buildInstalledPluginProjectCatalog,
   createAgentResourceName,
@@ -46,12 +47,15 @@ export function WebAgentResourceForm({
   ownerOptions?: ProjectAgentOwnerOption[]
   workspaceName: string
 }) {
-  const { t } = useTranslation('common')
+  const { t, getCurrentLanguage } = useTranslation('common')
+  const profile = agentEditorMessages[getCurrentLanguage().startsWith('zh') ? 'zh-CN' : 'en']
   const [selectedNamespace, setSelectedNamespace] = useState(namespace)
   const scope = selectedNamespace === 'default' ? 'personal' : 'group'
   const groupName = selectedNamespace === 'default' ? undefined : selectedNamespace
   const [name] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
+  const [description, setDescription] = useState('')
+  const [category, setCategory] = useState('other')
   const runtime = 'Codex'
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
@@ -236,7 +240,8 @@ export function WebAgentResourceForm({
       const savedTeam = await teamApis.createTeam({
         name: name.trim(),
         displayName: displayName.trim() || undefined,
-        description: '',
+        description: description.trim(),
+        collaboration_category: category,
         namespace: selectedNamespace,
         workflow: { mode: 'solo', leader_bot_id: savedBot.id },
         bind_mode: ['chat', 'code', 'task'],
@@ -329,6 +334,20 @@ export function WebAgentResourceForm({
         placeholder: t('agent_form.display_name_placeholder'),
         testId: 'web-agent-display-name',
         value: displayName,
+      }}
+      introduction={{
+        label: profile.introduction,
+        onChange: setDescription,
+        placeholder: profile.introHint,
+        testId: 'web-agent-description',
+        value: description,
+      }}
+      category={{
+        label: profile.category,
+        onChange: setCategory,
+        options: Object.entries(profile.categories).map(([value, label]) => ({ value, label })),
+        testId: 'web-agent-category',
+        value: category,
       }}
       error={error}
       capabilityMode={

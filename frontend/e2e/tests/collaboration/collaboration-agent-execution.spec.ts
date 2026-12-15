@@ -656,7 +656,7 @@ test.describe('Collaboration agent execution', () => {
     const displayName = 'Wegent capability agent'
     await page.goto(`/collaboration/workspaces/${workspace!.id}/projects/${projectId}`)
     await selectCollaborationProjectView(page, 'manage')
-    await page.getByTestId('collaboration-project-settings-agents').click()
+    await page.getByTestId('collaboration-project-settings-members').click()
     await expect(page.getByTestId('project-agent-config')).toBeVisible()
     await page.getByTestId('project-agent-add').click()
     await expect(page.getByTestId('project-agent-dialog')).toBeVisible()

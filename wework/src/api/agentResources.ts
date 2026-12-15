@@ -57,6 +57,7 @@ export interface AgentResourceDetail {
     namespace?: string
   }
   systemPrompt: string
+  supplementalInstructions?: string
   skills: UnifiedAgentSkillRef[]
   plugins: UnifiedAgentPluginRef[]
   mcpServers: Record<string, unknown>
@@ -94,7 +95,7 @@ interface TeamDetailResponse {
   name: string
   displayName?: string | null
   namespace?: string | null
-  bots?: { bot: TeamDetailBot; role?: string | null }[] | null
+  bots?: { bot: TeamDetailBot; role?: string | null; bot_prompt?: string | null }[] | null
 }
 
 export interface AgentResourceOwnerGroup {
@@ -151,13 +152,13 @@ function botCapabilityPayload(spec: UnifiedAgentSpec): Record<string, unknown> {
   }
 }
 
-function leaderBot(team: TeamDetailResponse): TeamDetailBot {
+function leaderMember(team: TeamDetailResponse) {
   const entries = team.bots ?? []
   const leader = entries.find(entry => entry.role === 'leader') ?? entries[0]
   if (!leader?.bot) {
     throw new Error(`Agent ${team.name} has no bot to edit`)
   }
-  return leader.bot
+  return leader
 }
 
 export const agentRuntimeByShell = Object.fromEntries(
@@ -315,9 +316,15 @@ export function createAgentResourceApi(
       }>(`/teams/${teamId}`)
       return { id, name, namespace, userId: user_id }
     },
+    async getIssueAgentRouting(teamId: number) {
+      const { execution_policy, model_policy } = await client.get<
+        Pick<TeamDetailBot, 'execution_policy' | 'model_policy'>
+      >(`/v1/collaboration-agents/${teamId}/routing`, { cache: 'no-store' })
+      return { executionPolicy: execution_policy, modelPolicy: model_policy }
+    },
     async getAgent(teamId: number): Promise<AgentResourceDetail> {
       const team = await client.get<TeamDetailResponse>(`/teams/${teamId}`)
-      const bot = leaderBot(team)
+      const { bot, bot_prompt } = leaderMember(team)
       const config = bot.agent_config ?? {}
       const shellName = bot.shell_name ?? ''
       return {
@@ -340,6 +347,7 @@ export function createAgentResourceApi(
               : 'default',
         },
         systemPrompt: bot.system_prompt ?? '',
+        supplementalInstructions: bot_prompt || undefined,
         skills: detailSkills(bot),
         plugins: bot.plugins ?? [],
         mcpServers: bot.mcp_servers ?? {},

@@ -206,13 +206,13 @@ export function createCloudTodoBoardSlots(
       <ProjectSettingsShell
         pageRenderer={DesktopProjectSettingsPages}
         scopeKey={`${selectedProject.location}:${selectedProject.id}`}
-        ariaLabel={t('todo.project_settings', '项目设置')}
+        ariaLabel={t('todo.project_settings')}
         selectedSectionId={projectSettingsSectionId}
         onSectionChange={setProjectSettingsSectionId}
         sections={[
           {
             id: 'project',
-            label: t('todo.basic_information', '基本信息'),
+            label: boardTranslate('todo.project_basic_information'),
             testId: 'cloud-project-settings-project',
             content:
               selectedProject.location === 'cloud' ? (
@@ -238,8 +238,7 @@ export function createCloudTodoBoardSlots(
               ),
           },
           ...createProjectParticipantSections({
-            translate: (key, fallback, options) =>
-              fallback === undefined ? t(key, options) : t(key, fallback, options),
+            translate: boardTranslate,
             membersContent: (
               <CollaborationSettings
                 api={
@@ -251,12 +250,8 @@ export function createCloudTodoBoardSlots(
                 onQuickAddRequestConsumed={consumeAssigneeQuickAddRequest}
                 section="members"
                 onChange={updated => replaceProject(selectedProject, updated as CloudProject)}
-                onError={() =>
-                  setBoardError(t('todo.project_members_save_failed', '项目成员保存失败'))
-                }
-                translate={(key, fallback, options) =>
-                  fallback === undefined ? t(key, options) : t(key, fallback, options)
-                }
+                onError={() => setBoardError(t('todo.project_members_save_failed'))}
+                translate={boardTranslate}
               />
             ),
             agentsContent: (
@@ -271,9 +266,7 @@ export function createCloudTodoBoardSlots(
                 onQuickAddRequestConsumed={consumeAssigneeQuickAddRequest}
                 section="agents"
                 onChange={updated => replaceProject(selectedProject, updated as CloudProject)}
-                onError={() =>
-                  setBoardError(t('todo.project_agents_save_failed', '项目智能体保存失败'))
-                }
+                onError={() => setBoardError(t('todo.project_agents_save_failed'))}
                 onAgentsChange={() => {
                   if (selectedProject.location === 'cloud') {
                     void cloudWorkspace.commands.refreshProjectAgents(String(selectedProject.id))
@@ -281,9 +274,7 @@ export function createCloudTodoBoardSlots(
                   }
                   setBoardRefreshNonce(value => value + 1)
                 }}
-                translate={(key, fallback, options) =>
-                  fallback === undefined ? t(key, options) : t(key, fallback, options)
-                }
+                translate={boardTranslate}
               />
             ),
             groupsContent: (
@@ -322,15 +313,15 @@ export function createCloudTodoBoardSlots(
                 className="rounded-xl border border-border bg-surface-subtle px-5 py-4 text-sm text-text-muted"
                 data-testid="cloud-project-groups-unavailable"
               >
-                {t('todo.collaboration_groups_unavailable', '协作小组服务当前不可用。')}
+                {boardTranslate('todo.collaboration_groups_unavailable_description')}
               </div>
             ),
             testIdPrefix: 'cloud-project-settings',
           }),
           {
             id: 'environments',
-            group: projectAiSettingsGroup((key, fallback) => t(key, fallback ?? key)),
-            label: t('todo.project_execution_environments', '执行环境'),
+            group: projectAiSettingsGroup(boardTranslate),
+            label: boardTranslate('todo.project_run_arrangements'),
             testId: 'cloud-project-settings-environments',
             content: (
               <ProjectExecutionEnvironments
@@ -341,9 +332,7 @@ export function createCloudTodoBoardSlots(
                   replaceProject(selectedProject, updated as CloudProject)
                 }
                 project={selectedProject}
-                translate={(key, fallback, options) =>
-                  fallback === undefined ? t(key, options) : t(key, fallback, options)
-                }
+                translate={boardTranslate}
               />
             ),
           },
@@ -354,7 +343,7 @@ export function createCloudTodoBoardSlots(
             ? [
                 {
                   id: 'automatic-processing',
-                  label: t('todo.automatic_processing', '自动处理'),
+                  label: boardTranslate('todo.automatic_processing'),
                   testId: 'cloud-project-settings-automatic-processing',
                   content: (
                     <ProjectAutomaticProcessing
@@ -372,9 +361,7 @@ export function createCloudTodoBoardSlots(
                         ...(agent.wegentTeamId == null ? {} : { team_id: agent.wegentTeamId }),
                       }))}
                       locale={i18n.language.startsWith('zh') ? 'zh-CN' : 'en'}
-                      translate={(key, fallback, options) =>
-                        fallback === undefined ? t(key, options) : t(key, fallback, options)
-                      }
+                      translate={boardTranslate}
                     />
                   ),
                 },

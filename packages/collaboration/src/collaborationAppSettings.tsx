@@ -161,10 +161,7 @@ export function renderCollaborationAppSettings({
               className="rounded-xl border border-border bg-surface-subtle px-5 py-4 text-sm text-text-muted"
               data-testid="collaboration-project-groups-unavailable"
             >
-              {translate(
-                'todo.collaboration_groups_unavailable_description',
-                '协作小组服务当前不可用。'
-              )}
+              {translate('todo.collaboration_groups_unavailable_description')}
             </div>
           ),
           testIdPrefix: 'collaboration-project-settings',

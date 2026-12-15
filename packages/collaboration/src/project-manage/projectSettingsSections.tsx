@@ -2,18 +2,42 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ReactNode } from 'react'
+import { ArrowLeft } from 'lucide-react'
+import { useContext, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
+import { Button } from '../markdown/Button'
 import type { ProjectSettingsSection } from './ProjectSettingsShell'
-import {
-  projectSettingsContentClassName,
-  projectSettingsPageClassName,
-} from './ProjectSettingsPage'
+import { projectSettingsContentClassName } from './ProjectSettingsPage'
+import { ProjectRosterContext } from './projectRunSettingsContext'
+
+function TeamSettings({ children }: { children: ReactNode }) {
+  const roster = useContext(ProjectRosterContext)
+  return (
+    <div className="px-5 pb-6 pt-6 text-sm" data-testid="collaboration-project-groups-page">
+      <div className={projectSettingsContentClassName}>
+        {roster && !roster.teamId && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="mb-4 gap-1"
+            data-testid={roster.rosterTestId}
+            onClick={roster.openRoster}
+          >
+            <ArrowLeft aria-hidden="true" />
+            {roster.rosterTitle}
+          </Button>
+        )}
+        {children}
+      </div>
+    </div>
+  )
+}
 
 export function projectAiSettingsGroup(translate: CollaborationTranslate) {
   return {
-    id: 'ai-team',
-    label: translate('todo.ai_configuration', 'AI 配置'),
+    id: 'environments',
+    label: translate('todo.project_run_arrangements', '运行安排'),
   }
 }
 
@@ -30,36 +54,35 @@ export function createProjectParticipantSections({
   testIdPrefix: string
   translate: CollaborationTranslate
 }): ProjectSettingsSection[] {
-  const group = projectAiSettingsGroup(translate)
-  const pages = [
+  const group = {
+    id: 'members',
+    label: translate('todo.project_members', '项目成员'),
+    testId: `${testIdPrefix}-members`,
+  }
+  // The members and agents routes share one roster. Groups own a separate
+  // editor so its requests and retained drafts follow the active page.
+  return [
     {
       id: 'agents',
-      label: translate('todo.project_agents', '智能体'),
-      content: agentsContent,
-    },
-    {
-      id: 'members',
-      label: translate('todo.project_members', '项目成员'),
-      content: membersContent,
+      group,
+      agentSettings: agentsContent,
+      label: group.label,
+      testId: `${testIdPrefix}-agents`,
+      content: (
+        <div className="px-5 pb-6 pt-6 text-sm" data-testid="collaboration-project-members-page">
+          <div className={projectSettingsContentClassName}>
+            <div data-testid="collaboration-project-agents-page">{agentsContent}</div>
+            <div className="mt-6 border-t border-border pt-6">{membersContent}</div>
+          </div>
+        </div>
+      ),
     },
     {
       id: 'groups',
-      label: translate('todo.collaboration_groups', '协作小组'),
-      content: groupsContent,
+      group,
+      label: translate('todo.project_team_roles', '团队分工'),
+      testId: `${testIdPrefix}-groups`,
+      content: <TeamSettings>{groupsContent}</TeamSettings>,
     },
   ]
-  return pages.map(page => ({
-    id: page.id,
-    group: page.id === 'members' ? undefined : group,
-    label: page.label,
-    testId: `${testIdPrefix}-${page.id}`,
-    content: (
-      <div
-        className={projectSettingsPageClassName}
-        data-testid={`collaboration-project-${page.id}-page`}
-      >
-        <div className={projectSettingsContentClassName}>{page.content}</div>
-      </div>
-    ),
-  }))
 }

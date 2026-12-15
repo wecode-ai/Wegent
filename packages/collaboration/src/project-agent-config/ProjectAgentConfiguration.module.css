@@ -6,37 +6,17 @@
 
 .header {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
 }
 
-.addButton,
 .closeButton {
   flex: none;
   border: 0;
   cursor: pointer;
   font: inherit;
-}
-
-.addButton {
-  min-height: 32px;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 8px;
-  padding: 0 12px;
-  color: rgb(var(--color-bg-base));
-  background: rgb(var(--color-text-primary));
-  font-size: var(--text-sm);
-  font-weight: 500;
-}
-
-.addButton:hover {
-  opacity: 0.9;
-}
-
-.addButton:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
 }
 
 .title {
@@ -94,7 +74,7 @@
   display: grid;
   overflow: hidden;
   border-top: 1px solid rgb(var(--color-border));
-  margin-top: 24px;
+  margin-top: 12px;
   background: rgb(var(--color-bg-base));
 }
 
@@ -103,23 +83,23 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 12px;
-  min-height: 72px;
+  min-height: 64px;
   padding: 12px 8px;
   background: rgb(var(--color-bg-base));
 }
 
-.agent + .agent {
+.agentEntry + .agentEntry {
   border-top: 1px solid rgb(var(--color-border));
 }
 
 .agentAvatar {
   display: inline-flex;
-  width: 36px;
-  height: 36px;
-  flex: 0 0 36px;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: 50%;
   color: rgb(var(--color-text-secondary));
   background: rgb(var(--color-bg-subtle));
   font-size: var(--text-xs);
@@ -135,7 +115,7 @@
   display: block;
   overflow: hidden;
   color: rgb(var(--color-text-primary));
-  font-size: var(--text-base);
+  font-size: var(--text-sm);
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -172,15 +152,14 @@
 }
 
 .capabilitySummary {
-  flex: none;
+  max-width: 100%;
   color: rgb(var(--color-text-muted));
   font-size: var(--text-xs);
-  white-space: nowrap;
 }
 
 .agentActions {
   display: flex;
-  flex: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
@@ -268,27 +247,14 @@
 }
 
 .empty {
-  margin: 10px 0 0;
-  padding: 18px;
-  border: 1px dashed rgb(var(--color-border));
-  border-radius: 10px;
-  background: rgb(var(--color-bg-surface));
+  margin: 12px 0 0;
+  padding-block: 12px;
 }
 
 @media (max-width: 767px) {
-  .header {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
   .closeButton {
     width: 44px;
     height: 44px;
-  }
-
-  .addButton {
-    min-height: 44px;
-    width: 100%;
   }
 
   .modalBackdrop {
@@ -318,7 +284,6 @@
 }
 
 @media (max-width: 767px) {
-  .addButton,
   .retryButton {
     min-height: 44px;
   }

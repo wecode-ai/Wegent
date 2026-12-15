@@ -1,6 +1,8 @@
 // @vitest-environment node
 
 import { describe, expect, it, vi } from 'vitest'
+import { createAgentResourceApi } from '@/api/agentResources'
+import type { HttpClient } from '@/api/http'
 import { localDeviceSnapshot } from '@/features/workbench/workbenchDataRefreshHelpers'
 import { mergeDeviceLists } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
@@ -35,13 +37,13 @@ describe('delegated Issue execution targets', () => {
       agentResourceApi: { getAgent },
     } as unknown as WorkbenchServices)
     const [first, , concurrent] = await Promise.all([
-      session.routing(group.team_id),
-      session.routing(22),
-      session.routing(group.team_id),
+      session.routing(group.team_id, group.kind),
+      session.routing(22, group.kind),
+      session.routing(group.team_id, group.kind),
     ])
     expect(first.environment).toBeUndefined()
     expect(concurrent).toBe(first)
-    const policy = await session.routing(group.team_id)
+    const policy = await session.routing(group.team_id, group.kind)
     expect(policy).toEqual({ environment: '7', model })
     expect(
       resolveIssueRunTarget(
@@ -53,6 +55,30 @@ describe('delegated Issue execution targets', () => {
       ).problem
     ).toBe('stale')
     expect(selectedIssueRun(run, { ...group, team_id: 22 })).toBeUndefined()
+  })
+
+  it('isolates simultaneous group and personal use of one Team and rechecks a revoked grant', async () => {
+    let revoked = false
+    const get = vi.fn(async (path: string) => {
+      if (path === '/teams/21')
+        return { bots: [{ bot: { execution_policy: { mode: 'fixed', environment_id: '7' } } }] }
+      if (path !== '/v1/collaboration-agents/21/routing') throw new Error('Unexpected resource')
+      if (revoked) throw new Error('Agent routing unavailable')
+      return { execution_policy: { mode: 'user_select' }, model_policy: { mode: 'user_select' } }
+    })
+    const agentResourceApi = createAgentResourceApi({ get } as unknown as HttpClient)
+    const session = createIssueRunSession({ agentResourceApi } as WorkbenchServices)
+    const [group, personal, same] = await Promise.all([
+      session.routing(21, 'group'),
+      session.routing(21, 'agent'),
+      session.routing(21, 'agent'),
+    ])
+    expect(group.environment).toBe('7')
+    expect(personal).toEqual({ environment: undefined, model: undefined })
+    expect(same).toBe(personal)
+    revoked = true
+    await expect(session.routing(21, 'agent')).rejects.toThrow('Agent routing unavailable')
+    expect(get.mock.calls.filter(([path]) => path === '/teams/21')).toHaveLength(1)
   })
 
   it('resolves a fixed App registration to the local executor after device discovery', () => {

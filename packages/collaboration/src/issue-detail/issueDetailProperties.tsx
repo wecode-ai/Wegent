@@ -368,7 +368,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     ...projectGroups.map(group => ({
       value: `group:${group.id}` as IssueAssigneeTarget,
       label: group.name,
-      group: t('issue_creation.group', '协作小组'),
+      group: t('issue_creation.group', '带团队的智能体'),
     })),
     ...(item?.assignee_group_id &&
     !projectGroups.some(group => group.id === item.assignee_group_id) &&
@@ -380,7 +380,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           {
             value: `group:${item.assignee_group_id}` as IssueAssigneeTarget,
             label: item.assignee_group_name || item.assignee_group_id,
-            group: t('issue_creation.group', '协作小组'),
+            group: t('issue_creation.group', '带团队的智能体'),
           },
         ]
       : []),

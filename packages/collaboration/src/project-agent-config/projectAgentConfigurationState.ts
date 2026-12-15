@@ -19,6 +19,7 @@ export interface ProjectAgentConfigurationScope {
   projectStore: CollaborationProject['project_store']
   role: CollaborationProject['workspace_access_role']
   canManage: boolean
+  allowInvitations?: boolean
   scope: 'project' | 'workspace'
 }
 export interface ProjectAgentConfigurationInput {
@@ -57,8 +58,9 @@ interface Observer {
 /** One permission/storage scope owns its configured Agents, deferred candidates and editor workflow. */
 export function createProjectAgentConfigurationState(identity: ProjectAgentConfigurationScope) {
   const { api, projectId, workspaceId, projectStore, role, canManage, scope } = identity
+  const canInvite = canManage && identity.allowInvitations !== false
   const requiresLegacyAccess =
-    canManage &&
+    canInvite &&
     scope === 'project' &&
     projectStore !== 'local' &&
     role === undefined &&
@@ -83,7 +85,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
     archivingId: null,
     error: null,
     canBrowseSources:
-      canManage && (scope === 'workspace' || projectStore === 'local' || Boolean(role)),
+      canInvite && (scope === 'workspace' || projectStore === 'local' || Boolean(role)),
     legacySourceAccessPending: requiresLegacyAccess,
   }
   let started = false
@@ -231,9 +233,20 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       .then(([personal, workspace]) => {
         if (!current()) return
         const selectable = new Map<string, CollaborationOwnedAgent>()
-        for (const agent of [...personal.agents, ...workspace]) {
+        const localBindings =
+          projectStore === 'local'
+            ? new Set(state.agents.map(agent => agent.teamRef ?? agent.id))
+            : null
+        // A personal use grant does not let the recipient invite the agent
+        // elsewhere. The workspace catalog supplies its own authorized entries.
+        const resources = personal.agents.filter(
+          agent => !agent.shared || (workspaceId && agent.workspaceIds?.includes(workspaceId))
+        )
+        for (const agent of [...resources, ...workspace]) {
           const locationMatches =
             projectStore === 'local' ? agent.location === 'local' : agent.location !== 'local'
+          const teamRef = agent.project_binding_input?.team_ref
+          if (typeof teamRef === 'string' && localBindings?.has(teamRef)) continue
           if (
             locationMatches &&
             isSelectableAgentResource(agent) &&
@@ -508,7 +521,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
           throw new Error(
             translate(
               'todo.project_agent_in_use',
-              '该智能体仍被协作小组引用，请先在小组中替换或移除，再删除。'
+              '该智能体仍有团队分工，请先替换或移除成员，再删除。'
             ),
             { cause }
           )

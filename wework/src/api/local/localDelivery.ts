@@ -161,6 +161,7 @@ export interface LocalProjectChatAgent {
   modelNamespace: string
   allowedModels?: LocalProjectChatAgentModel[]
   capabilityDescription: string
+  category: string
   capabilityMode: 'follow_device' | 'manual'
   systemPrompt: string
   additionalSkills: UnifiedAgentSkillRef[]
@@ -199,6 +200,7 @@ export interface LocalProjectChatAgentCreateInput {
   modelNamespace?: string
   allowedModels?: LocalProjectChatAgentModel[]
   capabilityDescription?: string
+  category?: string
   capabilityMode?: LocalProjectChatAgent['capabilityMode']
   systemPrompt?: string
   additionalSkills?: UnifiedAgentSkillRef[]
@@ -483,6 +485,7 @@ type LocalAgentRecord = Record<string, unknown> & {
   model_namespace?: string
   allowed_models?: LocalProjectChatAgentModel[]
   capability_description?: string
+  category?: string
   capability_mode?: 'follow_device' | 'manual'
   system_prompt?: string
   additional_skills?: UnifiedAgentSkillRef[]
@@ -542,6 +545,7 @@ export function projectChatAgentFromRecord(record: LocalAgentRecord): LocalProje
           ]
         : [],
     capabilityDescription: record.capability_description ?? '',
+    category: record.category || 'other',
     capabilityMode:
       record.capability_mode === 'manual'
         ? 'manual'
@@ -606,6 +610,7 @@ export function createLocalProjectChatAgentApi(
     model_namespace: input.modelNamespace ?? 'default',
     allowed_models: input.allowedModels ?? [],
     capability_description: input.capabilityDescription ?? '',
+    category: input.category,
     capability_mode: input.capabilityMode ?? 'follow_device',
     system_prompt: input.systemPrompt ?? '',
     additional_skills: input.additionalSkills ?? [],
@@ -679,32 +684,9 @@ export function createLocalProjectChatAgentApi(
     async update(
       projectId: string,
       agentId: string,
-      input: {
+      input: Partial<LocalProjectChatAgentCreateInput> & {
         version: number
-        executionPolicy?: AgentExecutionPolicy
-        modelPolicy?: AgentModelPolicy
-        runtime?: LocalProjectChatAgent['runtime']
-        name?: string
-        displayName?: string
-        namespace?: string
-        model?: string | null
-        modelType?: ModelType | null
-        modelNamespace?: string
-        allowedModels?: LocalProjectChatAgentModel[]
-        capabilityDescription?: string
-        capabilityMode?: LocalProjectChatAgent['capabilityMode']
-        systemPrompt?: string
-        additionalSkills?: UnifiedAgentSkillRef[]
-        mcpServers?: Record<string, unknown>
-        status?: 'active' | 'archived'
-        visibility?: LocalProjectChatAgent['visibility']
-        executionEnvironment?: LocalProjectChatAgent['executionEnvironment']
-        executionMode?: LocalProjectChatAgent['executionMode']
-        executionDeviceId?: string | null
-        localProjectId?: number | null
-        maxConcurrentExecutions?: number
-        workspacePolicy?: LocalProjectChatAgent['workspacePolicy']
-        plugins?: RuntimeProjectPluginRef[]
+        status?: LocalProjectChatAgent['status']
       }
     ): Promise<LocalProjectChatAgent> {
       const record = await request<LocalAgentRecord>('chat_agents.update', {
@@ -723,6 +705,7 @@ export function createLocalProjectChatAgentApi(
           model_namespace: input.modelNamespace,
           allowed_models: input.allowedModels,
           capability_description: input.capabilityDescription,
+          category: input.category,
           capability_mode: input.capabilityMode,
           system_prompt: input.systemPrompt,
           additional_skills: input.additionalSkills,

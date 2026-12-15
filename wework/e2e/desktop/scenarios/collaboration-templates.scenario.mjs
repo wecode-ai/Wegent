@@ -1,6 +1,7 @@
-import { revealCollaborationSidebarElement } from '../modules/collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { openCollaborationCatalog } from '../modules/collaboration-sidebar-navigation.mjs'
+import { openProjectTeamRoles } from '../modules/collaboration-project-navigation.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
   confirmProjectDraftDiscard,
@@ -318,8 +319,7 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('click', '[data-testid="workspace-tab-select-fixed-board"]')
       await wait(control, 'collaboration-platform-root')
       await expandCollaborationSpaces(control, CONTENT)
-      await revealCollaborationSidebarElement(control, testId('collaboration-primary-templates'))
-      await click(control, 'collaboration-primary-templates')
+      await openCollaborationCatalog(control, 'templates')
       await click(control, 'template-tab-available')
       await wait(
         control,
@@ -425,18 +425,18 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await fillTemplateRoleBindings(control, 3)
       await capture(control, '08-import-bindings')
       await applyBindings(control)
-      await click(control, 'collaboration-project-settings-groups')
+      await openProjectTeamRoles(control, CONTENT, uiTimeoutMs)
       await wait(control, 'collaboration-project-groups-page', '调研分析小组')
       await wait(control, 'collaboration-project-groups-page', '产品全流程小组')
       await capture(control, '09-imported-groups')
       await reloadMainWindow(control, 'Template-created project did not reload')
       await wait(control, 'cloud-project-header-title', projectName, workbenchReadyTimeoutMs)
       await selectCollaborationProjectView(control, CONTENT, 'manage', uiTimeoutMs)
-      await click(control, 'collaboration-project-settings-groups')
+      await openProjectTeamRoles(control, CONTENT, uiTimeoutMs)
       await wait(control, 'collaboration-project-groups-page', '调研分析小组')
       await capture(control, '10-persisted')
       await verifyDeferredCreationRule(control)
-      await click(control, 'collaboration-project-settings-groups')
+      await openProjectTeamRoles(control, CONTENT, uiTimeoutMs)
       await click(control, 'collaboration-group-open-create')
       await click(control, 'group-template-create')
       await click(control, 'template-details-content-creation')

@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { createIndependentIssueDraft } from './independentIssueDraft'
 import { IndependentIssueDialog } from './IndependentIssueDialog'
+import { IssueParticipantPicker } from './IssueParticipantPicker'
 import {
   createPersonalIssuesApi,
   unlinkedIssueFromDetail,
@@ -820,6 +821,158 @@ it('ignores a late project grant after switching to a project without that agent
       '',
       expect.any(String)
     )
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('pages matching teams once in directory order and selects every hit, including off-page leads', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const find = (id: string) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const teams = Array.from({ length: 67 }, (_, i) => ({
+    id: String(i + 1),
+    workspace_id: '7',
+    name: i < 2 ? 'Review' : i === 2 ? 'Dev' : `Team ${i}`,
+    leader: { kind: 'agent', name: i === 3 ? 'Other' : 'Dev Lead', id: String(i + 10) },
+    members: [],
+  }))
+  const collaborationApi = {
+    resources: { listIssueGroups: async () => teams },
+  } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
+  const selected = [6, 1, 3].map(id => ({
+    key: `group:${id}`,
+    kind: 'group' as const,
+    id,
+    name: teams[id - 1].name,
+  }))
+  const api = createPersonalIssuesApi({
+    get: vi.fn(),
+    post: vi.fn(),
+    patch: vi.fn(),
+    delete: vi.fn(),
+  })
+  const onChange = vi.fn()
+  try {
+    await act(async () => {
+      root.render(
+        <IssueParticipantPicker
+          api={api}
+          collaborationApi={collaborationApi}
+          initialTab="group"
+          userId={7}
+          ownerId={7}
+          disabled={false}
+          selected={selected}
+          onChange={onChange}
+          assigneeKey=""
+          onAssign={vi.fn()}
+        />
+      )
+    })
+    const input = find('independent-issue-search-people')!
+    const search = (term: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, term)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    await search('  EV  ')
+    expect(find('issue-participants-select-results')?.textContent).toContain('63')
+    expect(find('issue-participant-invite-group:54')).not.toBeNull()
+    expect(find('issue-participant-invite-group:55')).toBeNull()
+    await act(async () => find('issue-participants-select-results')!.click())
+    expect(onChange.mock.calls[0][0].map(({ id }: { id: number }) => id)).toEqual([
+      6, 1, 3, 2, 5, ...teams.slice(6).map(team => Number(team.id)),
+    ])
+    await act(async () => find('issue-participants-more')!.click())
+    expect(find('issue-participant-invite-group:67')).not.toBeNull()
+    await search('#2')
+    expect(find('issue-participant-invite-group:2')).not.toBeNull()
+    expect(find('issue-participant-invite-group:3')).toBeNull()
+    expect(find('issue-participants-select-results')).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})
+
+it('waits for project scope and ignores a late team roster after unlinking the draft', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const click = (id: string) => act(async () => find(id)!.click())
+  const projects = Promise.withResolvers<unknown>()
+  const roster = Promise.withResolvers<unknown>()
+  const team = (id: string, name: string) => {
+    const leader = { kind: 'agent', id, name, responsibility: 'Edit' }
+    return { id: '52', workspace_id: '7', name: 'Editors', leader, members: [leader] }
+  }
+  const previous = team('15', 'Previous lead')
+  const current = team('16', 'Current lead')
+  const list = vi.fn().mockResolvedValue({ agents: [] })
+  const listIssueGroups = vi.fn(async (projectId?: string, groupId?: number) => {
+    if (!groupId) return [{ ...previous, members: [] }]
+    return projectId ? roster.promise : [current]
+  })
+  const collaborationApi = {
+    taskBindings: { list: async () => [] },
+    resources: { list, listIssueGroups },
+  } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
+  const api = {
+    ...createPersonalIssuesApi({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }),
+    projects: vi.fn().mockReturnValue(projects.promise),
+  }
+  try {
+    await act(async () => {
+      root.render(
+        <IndependentIssueDialog
+          api={api}
+          collaborationApi={collaborationApi}
+          issueId={null}
+          userId={7}
+          initialProjectId="41"
+          presentation="embedded"
+          renderExecutionSettings={(_, __, resource) => resource && <span>{resource.team_id}</span>}
+          onClose={() => {}}
+          onSaved={() => {}}
+          saveAttachment={async () => {}}
+        />
+      )
+    })
+    await click('issue-participant-tab-agent')
+    await click('issue-participant-tab-group')
+    expect(list).not.toHaveBeenCalled()
+    expect(listIssueGroups).not.toHaveBeenCalled()
+    await act(async () =>
+      projects.resolve({
+        items: [{ id: '41', name: 'Release', task_provider: 'backend', access_role: 'Developer' }],
+      })
+    )
+    expect(listIssueGroups).toHaveBeenCalledExactlyOnceWith('41', undefined)
+    expect(find('issue-participant-invite-group:52')?.textContent).toContain(previous.leader.name)
+    await click('issue-participant-invite-group:52')
+    await click('issue-participant-assignee-group:52')
+    expect(find('independent-issue-delegation-runtime')).toBeNull()
+    await click('independent-issue-project')
+    await click('independent-issue-project-option-empty')
+    await act(async () => roster.resolve([previous]))
+    expect(listIssueGroups).toHaveBeenCalledTimes(3)
+    expect(listIssueGroups).toHaveBeenLastCalledWith(undefined, 52)
+    expect(find('independent-issue-delegation-crew')?.textContent).toContain(current.leader.name)
+    expect(find('independent-issue-delegation-runtime')?.textContent).toContain(current.leader.id)
+    expect(host.textContent).not.toContain(previous.leader.name)
   } finally {
     await act(async () => root.unmount())
     host.remove()

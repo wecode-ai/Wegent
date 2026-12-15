@@ -24,6 +24,7 @@ export interface ProjectManageCardDisplay {
 
 export interface ProjectManageProject {
   id: string
+  project_store?: 'local' | 'backend'
   access_role?: ProjectManageRole
   workspace_context?: { id: string; name: string } | null
   current_user_id?: number

@@ -36,6 +36,28 @@ export async function selectCollaborationProjectView(
   })
 }
 
+/** Team roles open from the project roster and keep Members selected in the sidebar. */
+export async function openProjectTeamRoles(
+  control,
+  contentSelector,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  const members = `${contentSelector} [data-testid="collaboration-project-settings-members"]`
+  const roster = `${contentSelector} [data-testid="collaboration-project-members-page"]`
+  await control.command('clickWhenEnabled', members, { timeoutMs })
+  await control.command(
+    'clickWhenEnabled',
+    `${roster} [data-testid="collaboration-project-settings-groups"]`,
+    { visible: true, timeoutMs }
+  )
+  await control.command(
+    'waitFor',
+    `${contentSelector} [data-testid="collaboration-project-groups-page"]`,
+    { visible: true, timeoutMs }
+  )
+  await control.command('waitFor', `${members}[aria-current="page"]`, { visible: true, timeoutMs })
+}
+
 export async function waitForProjectIdentity(
   control,
   contentSelector,

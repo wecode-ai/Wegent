@@ -38,11 +38,12 @@ function useIssueRun(
   const { state } = useWorkbench()
   const { t } = useTranslation('common')
   const team = fixedRouting === false ? null : resource.team_id
+  const kind = resource.kind
   const identity = useSyncExternalStore(session.local.subscribe, session.local.getSnapshot)
   const local = identity.data ?? ''
   const policySource = useMemo(
-    () => createAsyncResource('issue-agent-routing', () => session.routing(team!)),
-    [team, session]
+    () => createAsyncResource('issue-agent-routing', () => session.routing(team!, kind)),
+    [team, kind, session]
   )
   const policy = useSyncExternalStore(
     team ? policySource.subscribe : subscribeIdleResource,

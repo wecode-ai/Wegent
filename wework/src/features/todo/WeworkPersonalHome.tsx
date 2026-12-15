@@ -125,6 +125,8 @@ export function WeworkPersonalHome({
   const { t, i18n } = useTranslation('common')
   const isDesktop = useIsDesktop(1024)
   const panelId = useId()
+  // Mount the project editor on demand, then keep local drafts and attachments across toggles.
+  const [composerOpen, setComposerOpen] = useState<boolean>()
   const composerRegion = useRef<HTMLDivElement>(null)
   const composerFocusTarget = useMemo(
     () => ({
@@ -138,7 +140,9 @@ export function WeworkPersonalHome({
             taskMode
               ? '[data-testid="personal-home-task-content"]'
               : '[data-testid="collaboration-home-issue-content"]'
-          ) ?? null
+          ) ??
+          region?.querySelector<HTMLElement>('[data-testid="collaboration-first-issue-create"]') ??
+          null
         )
       },
     }),
@@ -148,7 +152,7 @@ export function WeworkPersonalHome({
     () => composerFocusTarget.current?.focus(),
     [composerFocusTarget]
   )
-  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: Boolean(entryRequestKey) })
+  useFocusRequest(composerFocusTarget, entryRequestKey, { enabled: composerOpen === true })
   const [showCompleted, setShowCompleted] = useState(false)
   const [assignedOnly, setAssignedOnly] = useState(true)
   const [order, setOrder] = useState<PersonalHomeIssueOrder>('attention')
@@ -359,9 +363,9 @@ export function WeworkPersonalHome({
       createdIssue.project.project_store === 'local'
         ? (localUserIds ?? [userId])
         : [createdIssue.project.current_user_id ?? userId]
-    const scope =
-      assignedOnly && ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
+    const scope = ownIds.some(id => String(id) === String(createdIssue.issue.assignee_user_id))
     setAssignedOnly(scope)
+    setShowCompleted(false)
     setRecentCreation({
       issueId: createdIssue.issue.id,
       projectId: createdIssue.issue.cloud_project_id,
@@ -392,7 +396,6 @@ export function WeworkPersonalHome({
       setWorkspaceFocus({ target: next === 'stand-in' ? 'list' : 'detail' })
     }
   }
-  const firstUse = !projects.length && !independent?.api
   const handleViewportScroll = (event: UIEvent<HTMLDivElement>) => {
     const el = event.currentTarget
     if (isPersonalHomeProgrammaticScroll(el)) return
@@ -421,9 +424,10 @@ export function WeworkPersonalHome({
           workbench
           onSearchIssues={onSearchIssues}
           composerRegion={composerRegion}
+          composerOpen={composerOpen}
+          onToggleComposer={() => setComposerOpen(open => !open)}
           focusComposer={focusComposer}
           createIssue={createIssue}
-          firstUse={firstUse}
           setAssignedOnly={setAssignedOnly}
           setShowCompleted={setShowCompleted}
           setOrder={setOrder}

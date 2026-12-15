@@ -5,7 +5,10 @@ import { join } from 'node:path'
 import { requestExecutor } from './executor-rpc.mjs'
 import { disconnectDesktopCloud } from './desktop-cloud-login.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
-import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from './collaboration-project-navigation.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
 
 const privateSkill = 'personal-release-approval'
@@ -96,7 +99,7 @@ export async function verifyLocalPersonalTeamAdoption(
     return item.metadata.collaboration_groups.filter(group => group.name === source.name)
   }
   await selectCollaborationProjectView(control, content, 'manage')
-  await click('collaboration-project-settings-groups')
+  await openProjectTeamRoles(control, content, uiTimeoutMs)
   let group
   for (let attempt = 0; attempt < (pipeline ? 1 : 2); attempt++) {
     await click('project-personal-team-open')

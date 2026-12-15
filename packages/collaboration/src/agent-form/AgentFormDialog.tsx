@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Bot, ChevronRight, LoaderCircle, X } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import { useContext, useRef, useState, type ReactNode } from 'react'
 import { DialogForm } from '../controls/DialogForm'
 import { DialogSurface } from '../controls/DialogSurface'
 import { SelectField } from '../controls/SelectField'
 import { TextField as ControlInput } from '../controls/TextField'
 import { Textarea as ControlTextarea } from '../controls/Textarea'
 import { Button as ControlButton } from '../markdown/Button'
+
+import { AgentManagementPage, AgentStudioContext } from './AgentManagementPage'
 
 function classes(...values: Array<string | undefined>): string {
   return values.filter(Boolean).join(' ')
@@ -149,6 +151,164 @@ export function AgentFormDialog({
     </>
   )
 
+  const studio = useContext(AgentStudioContext)
+  const controls = (
+    <>
+      {' '}
+      {hasCapabilities ? (
+        <ConfigurationDisclosure
+          title={labels.advanced}
+          open={advancedOpen}
+          busy={busy}
+          testId={`${testIds.dialog}-advanced-toggle`}
+          panelId={`${testIds.dialog}-panel-capabilities`}
+          summary={
+            advancedSummary ? (
+              <>
+                <span className="block text-sm text-text-primary">{advancedSummary.title}</span>
+                <span className="mt-1 block text-sm leading-5 text-text-secondary">
+                  {advancedSummary.description}
+                </span>
+              </>
+            ) : (
+              <span className="text-xs text-text-secondary">{labels.advancedDescription}</span>
+            )
+          }
+          onToggle={() => {
+            if (!advancedOpen) onAdvancedOpen?.()
+            setAdvancedOpen(value => !value)
+          }}
+        >
+          {capabilityMode}
+          {capabilities}
+          {mcp ? <TextareaInput busy={busy} code field={mcp} /> : null}
+        </ConfigurationDisclosure>
+      ) : null}
+      {runtimeSettings ? (
+        <section>
+          <ConfigurationDisclosure
+            title={runtimeSettings.label}
+            open={runtimeOpen}
+            busy={busy}
+            keepMounted
+            testId={`${testIds.dialog}-tab-runtime`}
+            panelId={`${testIds.dialog}-panel-runtime`}
+            summary={
+              <span className="block space-y-1" data-testid={`${testIds.dialog}-runtime-summary`}>
+                {[runtimeSettings.environment, runtimeSettings.model]
+                  .filter(Boolean)
+                  .map((field, index) => (
+                    <span
+                      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-sm"
+                      key={index}
+                    >
+                      <span className="text-text-secondary">{field!.label}</span>
+                      <span className="min-w-0 break-words text-text-primary">{field!.value}</span>
+                    </span>
+                  ))}
+              </span>
+            }
+            onToggle={() => {
+              if (!runtimeOpen) runtimeSettings.onOpen?.()
+              setRuntimeOpen(value => !value)
+            }}
+          >
+            {runtimeControls}
+          </ConfigurationDisclosure>
+          {runtimeSettings.hint ? (
+            <p
+              className="text-sm leading-5 text-text-secondary"
+              data-testid={`${testIds.dialog}-runtime-hint`}
+            >
+              {runtimeSettings.hint}
+            </p>
+          ) : null}
+          {runtimeSettings.error && !runtimeOpen ? (
+            <p className="mt-2 text-sm text-destructive" role="alert">
+              {runtimeSettings.error}
+            </p>
+          ) : null}
+        </section>
+      ) : (
+        runtimeControls
+      )}
+    </>
+  )
+  const errorMessage = (
+    <>
+      {' '}
+      {error ? (
+        <div
+          className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          data-testid={testIds.error}
+          role="alert"
+        >
+          {error}
+          {retry ? (
+            <ControlButton
+              variant="outline"
+              size="sm"
+              type="button"
+              data-testid={`${testIds.dialog}-retry`}
+              disabled={busy}
+              onClick={retry.onClick}
+            >
+              {retry.label}
+            </ControlButton>
+          ) : null}
+        </div>
+      ) : null}{' '}
+    </>
+  )
+  const loadingMessage = (
+    <>
+      {' '}
+      {loading ? (
+        <p className="flex items-center gap-2 px-6 pb-5 text-sm text-text-secondary" role="status">
+          <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />
+          {loadingLabel}
+        </p>
+      ) : null}
+    </>
+  )
+
+  if (studio)
+    return (
+      <AgentManagementPage
+        studio={studio}
+        name={identityField?.value ?? ''}
+        title={title}
+        busy={busy}
+        loading={Boolean(loading || retry)}
+        feedback={
+          <>
+            {loadingMessage}
+            {errorMessage}
+          </>
+        }
+        saveDisabled={saveDisabled}
+        onClose={onClose}
+        onSave={onSave}
+        testIds={testIds}
+        saveLabel={saveLabel}
+        savingLabel={savingLabel}
+        identity={identityField ? <TextInput busy={busy} field={identityField} /> : null}
+        category={category ? <SelectInput busy={busy} field={category} /> : null}
+        owner={owner ? <SelectInput busy={busy} field={owner} /> : null}
+        about={introduction ? <TextareaInput busy={busy} field={introduction} /> : null}
+        instructions={
+          <>
+            {promptEditor ?? <TextareaInput busy={busy} field={prompt} />}
+            {advanced}
+          </>
+        }
+        controls={
+          runtimeSettings || hasCapabilities || modelField || runtime || executionControl
+            ? controls
+            : null
+        }
+      />
+    )
   return (
     <div
       className="fixed inset-0 z-modal flex items-center justify-center bg-black/[0.14] p-3 md:p-5"
@@ -205,15 +365,7 @@ export function AgentFormDialog({
             <X aria-hidden="true" className="h-4 w-4" />
           </ControlButton>
         </header>
-        {loading ? (
-          <p
-            className="flex items-center gap-2 px-6 pb-5 text-sm text-text-secondary"
-            role="status"
-          >
-            <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />
-            {loadingLabel}
-          </p>
-        ) : null}
+        {loadingMessage}
         <div className="min-h-0 overflow-y-auto px-4 pb-5 md:px-6" hidden={loading}>
           <div
             hidden={Boolean(retry)}
@@ -256,116 +408,10 @@ export function AgentFormDialog({
                   : 'min-w-0 divide-y divide-border border-t border-border'
               }
             >
-              {hasCapabilities ? (
-                <ConfigurationDisclosure
-                  title={labels.advanced}
-                  open={advancedOpen}
-                  busy={busy}
-                  testId={`${testIds.dialog}-advanced-toggle`}
-                  panelId={`${testIds.dialog}-panel-capabilities`}
-                  summary={
-                    advancedSummary ? (
-                      <>
-                        <span className="block text-sm text-text-primary">
-                          {advancedSummary.title}
-                        </span>
-                        <span className="mt-1 block text-sm leading-5 text-text-secondary">
-                          {advancedSummary.description}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-xs text-text-secondary">
-                        {labels.advancedDescription}
-                      </span>
-                    )
-                  }
-                  onToggle={() => {
-                    if (!advancedOpen) onAdvancedOpen?.()
-                    setAdvancedOpen(value => !value)
-                  }}
-                >
-                  {capabilityMode}
-                  {capabilities}
-                  {mcp ? <TextareaInput busy={busy} code field={mcp} /> : null}
-                </ConfigurationDisclosure>
-              ) : null}
-
-              {runtimeSettings ? (
-                <section>
-                  <ConfigurationDisclosure
-                    title={runtimeSettings.label}
-                    open={runtimeOpen}
-                    busy={busy}
-                    keepMounted
-                    testId={`${testIds.dialog}-tab-runtime`}
-                    panelId={`${testIds.dialog}-panel-runtime`}
-                    summary={
-                      <span
-                        className="block space-y-1"
-                        data-testid={`${testIds.dialog}-runtime-summary`}
-                      >
-                        {[runtimeSettings.environment, runtimeSettings.model]
-                          .filter(Boolean)
-                          .map((field, index) => (
-                            <span
-                              className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 text-sm"
-                              key={index}
-                            >
-                              <span className="text-text-secondary">{field!.label}</span>
-                              <span className="min-w-0 break-words text-text-primary">
-                                {field!.value}
-                              </span>
-                            </span>
-                          ))}
-                      </span>
-                    }
-                    onToggle={() => {
-                      if (!runtimeOpen) runtimeSettings.onOpen?.()
-                      setRuntimeOpen(value => !value)
-                    }}
-                  >
-                    {runtimeControls}
-                  </ConfigurationDisclosure>
-                  {runtimeSettings.hint ? (
-                    <p
-                      className="text-sm leading-5 text-text-secondary"
-                      data-testid={`${testIds.dialog}-runtime-hint`}
-                    >
-                      {runtimeSettings.hint}
-                    </p>
-                  ) : null}
-                  {runtimeSettings.error && !runtimeOpen ? (
-                    <p className="mt-2 text-sm text-destructive" role="alert">
-                      {runtimeSettings.error}
-                    </p>
-                  ) : null}
-                </section>
-              ) : (
-                runtimeControls
-              )}
+              {controls}
             </div>
           </div>
-          {error ? (
-            <div
-              className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-destructive/10 px-3 py-2 text-sm text-destructive"
-              data-testid={testIds.error}
-              role="alert"
-            >
-              {error}
-              {retry ? (
-                <ControlButton
-                  variant="outline"
-                  size="sm"
-                  type="button"
-                  data-testid={`${testIds.dialog}-retry`}
-                  disabled={busy}
-                  onClick={retry.onClick}
-                >
-                  {retry.label}
-                </ControlButton>
-              ) : null}
-            </div>
-          ) : null}
+          {errorMessage}
         </div>
         <footer className="flex flex-wrap items-center justify-end gap-3 border-t border-border bg-popover px-6 py-3">
           {footerHint ? (

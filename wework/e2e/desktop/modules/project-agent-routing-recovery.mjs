@@ -108,7 +108,7 @@ export async function verifyProjectAgentRoutingRecovery(
   assert.notEqual(agent.createdByUserId ?? agent.created_by_user_id, project.current_user_id)
   await reloadMainWindow(control, 'The project must reload after another member adds an Agent')
   await selectCollaborationProjectView(control, CONTENT, 'manage')
-  await control.command('click', selector('collaboration-project-settings-agents'))
+  await control.command('click', selector('collaboration-project-settings-members'))
   await control.command('waitFor', selector(`project-agent-row-${agent.id}`), { text: agent.name })
   await verifyProjectAgentEditing(control, CONTENT, project, agent, request)
   agent = (await request(`${base}/chat-agents?include_archived=true`)).find(
@@ -231,7 +231,7 @@ export async function verifyProjectAgentRoutingRecovery(
   await options.captureScreenshot(control, 'project-agent-runner-reassigned.png', CONTENT)
   await control.command('click', selector('cloud-todo-detail-close'))
   await selectCollaborationProjectView(control, CONTENT, 'manage')
-  await control.command('click', selector('collaboration-project-settings-agents'))
+  await control.command('click', selector('collaboration-project-settings-members'))
   await control.command('clickWhenEnabled', selector(`project-agent-edit-${conflict.id}`))
   await control.command('waitFor', '[data-testid="cloud-project-chat-agent-editor"]')
   await waitForBoardValue(

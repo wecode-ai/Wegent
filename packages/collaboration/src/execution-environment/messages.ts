@@ -11,8 +11,8 @@ export const executionEnvironmentMessages: Record<
   'zh-CN': {
     'workbench.runner_selection_cancelled': '已取消执行配置选择',
     'todo.runner_issue_conflict':
-      'Issue 的执行设备与本次分配不兼容。请在项目设置中检查智能体的运行设置和执行环境授权。',
-    'todo.runner_diagnostic_group': '协作小组：{{name}}。',
+      'Issue 的执行设备与本次分配不兼容。请到项目设置 → 运行安排检查智能体的设备选择和授权。',
+    'todo.runner_diagnostic_group': '团队：{{name}}。',
     'todo.runner_diagnostic_agent': '智能体：{{name}}。',
     'todo.runner_diagnostic_bound': 'Issue 已绑定设备：{{environment}}。',
     'todo.runner_diagnostic_fixed': '本次策略指定设备：{{environment}}。',
@@ -22,7 +22,7 @@ export const executionEnvironmentMessages: Record<
     'todo.runner_reason_workspace_authorization_missing':
       '所需设备缺少有效的分组使用授权，请先在分组设置 → 执行环境中授权，再检查项目授权。',
     'todo.runner_reason_project_authorization_missing':
-      '所需设备已获分组授权，但缺少有效的项目使用授权，请在项目设置 → 执行环境中添加。',
+      '所需设备已获分组授权，但缺少有效的项目使用授权。请到项目设置 → 运行安排添加设备。',
     'todo.runner_reason_environment_unavailable':
       '所需设备记录已停用或不存在，请联系设备所有者恢复设备。',
     'todo.runner_reason_no_authorized_environment':
@@ -30,7 +30,7 @@ export const executionEnvironmentMessages: Record<
     'todo.runner_reason_history_requires_configuration':
       '历史执行设备冲突或无法解析，需要核对历史执行记录和设备绑定。',
     'todo.runner_reason_group_no_common_environment':
-      '小组成员没有共同可用的设备，请调整以下成员的运行设置。',
+      '团队成员没有共同可用的设备。请调整以下成员的运行安排。',
     'gitAccount.configure': '配置 Git 账户',
     'gitAccount.openFailed': '无法打开配置页面，请重试。',
     'common:workbench.git_access_credentials_required':
@@ -47,7 +47,7 @@ export const executionEnvironmentMessages: Record<
       '目标设备无法启动 Git，请安装或修复 Git 后重试。',
     'common:workbench.git_access_invalid_url': '请使用不含凭据或查询参数的合法仓库地址。',
     'todo.runner_environment_not_authorized':
-      '任务未启动：尚未配置符合要求且获项目授权的运行环境。请到项目设置 → 执行环境添加或授权设备，并检查智能体的环境选择后重试。',
+      '任务未启动。没有符合要求且获项目授权的运行设备。请到项目设置 → 运行安排添加或授权设备，并检查智能体的设备选择后重试。',
     'todo.device_catalog_local_failed': '本地设备加载失败',
     'todo.device_catalog_cloud_failed': '云端设备加载失败',
     'todo.device_catalog_loading_more': '正在加载其他设备…',
@@ -161,8 +161,8 @@ export const executionEnvironmentMessages: Record<
   en: {
     'workbench.runner_selection_cancelled': 'Execution configuration cancelled',
     'todo.runner_issue_conflict':
-      'The Issue runner is incompatible with this assignment. Check the Agent runtime settings and execution environment authorization in Project settings.',
-    'todo.runner_diagnostic_group': 'Group: {{name}}.',
+      'The Issue runner is incompatible with this assignment. Check the agent’s device selection and access in Project settings → Run settings.',
+    'todo.runner_diagnostic_group': 'Team: {{name}}.',
     'todo.runner_diagnostic_agent': 'Agent: {{name}}.',
     'todo.runner_diagnostic_bound': 'Issue bound environment: {{environment}}.',
     'todo.runner_diagnostic_fixed': 'Policy environment: {{environment}}.',
@@ -172,7 +172,7 @@ export const executionEnvironmentMessages: Record<
     'todo.runner_reason_workspace_authorization_missing':
       'The required device has no valid group use grant. Authorize it in Group settings → Execution environments, then check project authorization.',
     'todo.runner_reason_project_authorization_missing':
-      'The required device is authorized for the group but has no valid project use grant. Add it in Project settings → Execution environments.',
+      'The group has authorized this device. To authorize it for this project, add it in Project settings → Run settings.',
     'todo.runner_reason_environment_unavailable':
       'The required device record is inactive or missing. Ask its owner to restore it.',
     'todo.runner_reason_no_authorized_environment':
@@ -180,7 +180,7 @@ export const executionEnvironmentMessages: Record<
     'todo.runner_reason_history_requires_configuration':
       'Historical runners conflict or cannot be resolved. Review execution history and the Issue device binding.',
     'todo.runner_reason_group_no_common_environment':
-      'Group members have no common eligible environment. Adjust the following members’ runtime settings.',
+      'Team members have no device they can all use. Adjust the following members’ run settings.',
     'gitAccount.configure': 'Configure Git accounts',
     'gitAccount.openFailed': 'Could not open Git settings. Try again.',
     'common:workbench.git_access_credentials_required':
@@ -198,7 +198,7 @@ export const executionEnvironmentMessages: Record<
     'common:workbench.git_access_invalid_url':
       'Use a valid repository URL without credentials or query parameters.',
     'todo.runner_environment_not_authorized':
-      'The task has not started: no project-authorized execution environment matches this Agent. Add or authorize a device in Project settings → Execution environments, check the Agent’s environment selection, then retry.',
+      'The task could not start. No device authorized for this project matches the agent’s requirements. Add or authorize a device in Project settings → Run settings, check the agent’s device selection, then retry.',
     'todo.device_catalog_local_failed': 'Failed to load local devices',
     'todo.device_catalog_cloud_failed': 'Failed to load cloud devices',
     'todo.device_catalog_loading_more': 'Loading more devices…',

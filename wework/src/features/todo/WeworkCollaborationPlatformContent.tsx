@@ -32,7 +32,7 @@ import { WorkspaceRunnerRegistrationDialog } from '@/features/collaboration/Work
 
 import { navigateTo } from '@/lib/navigation'
 import { createLocalWorkspaceApi, LOCAL_WORKSPACE_ID } from './localWorkspaceApi'
-import { createWeworkPlatformApi, withoutDefaultWorkItemProject } from './weworkPlatformApi'
+import { createWeworkPlatformApi, adaptWeworkWorkspaceApi } from './weworkPlatformApi'
 import {
   CollaborationTemplateStore,
   browserTemplatePersistence,
@@ -371,9 +371,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
     () =>
       [
         localProjectApi,
-        cloudConnection.isConnected && api?.workspaces
-          ? withoutDefaultWorkItemProject(api)
-          : undefined,
+        cloudConnection.isConnected && api?.workspaces ? adaptWeworkWorkspaceApi(api) : undefined,
       ].filter((candidate): candidate is SharedWorkspaceApi => Boolean(candidate)),
     [api, cloudConnection.isConnected, localProjectApi]
   )
@@ -795,9 +793,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                       {locale === 'zh-CN' ? '本地设备' : 'Local device'}
                     </h2>
                     <p className="mt-2 text-sm leading-6 text-text-secondary">
-                      {locale === 'zh-CN'
-                        ? '当前设备已自动加入个人分组，无需重复创建。安装并启用本机执行环境后，智能体和协作小组即可在这台设备上运行。'
-                        : 'This device is already part of your personal group. Install and enable its execution environments to run Agents and teams locally.'}
+                      {t('collaboration.local_device_hint')}
                     </p>
                     <div className="mt-5 flex justify-end">
                       <ControlButton

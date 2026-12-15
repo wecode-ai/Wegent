@@ -1,4 +1,7 @@
 use super::*;
+use crate::collaboration_agent_access::authorization::{agent_access, workspace_group_access};
+use crate::sql_support::id_in_clause;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -18,44 +21,147 @@ pub(super) struct ResourceParticipant {
     pub group_snapshot: Option<Value>,
 }
 
-#[derive(FromMysqlRow)]
 struct Resource {
     name: String,
     definition: Json<Value>,
 }
 
-// Resolve project participants in one read, scoped to the same project permission
-// statement as Issue creation. Project membership alone never grants workspace access.
-async fn project_groups(
+// Project creation and association retain their existing owner-only Team check.
+// Independent Issue grants never confer project resource access.
+enum AgentScope {
+    Independent,
+    Project,
+}
+
+async fn agent_names(
     tx: &mut impl MysqlTransaction,
-    target: &EditableTarget,
+    user: i32,
+    ids: impl Iterator<Item = i64>,
+    scope: AgentScope,
+) -> brz_mysql::MysqlResult<Option<HashMap<i64, String>>> {
+    let mut ids: Vec<_> = ids.collect();
+    if ids.is_empty() {
+        return Ok(Some(HashMap::new()));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    let (filter, args) = id_in_clause("k.id", &ids);
+    let access = match scope {
+        AgentScope::Independent => agent_access(user, false),
+        AgentScope::Project => format!("k.kind='Team' AND k.is_active=true AND k.user_id={user}"),
+    };
+    let rows: Vec<(i64, String)> = tx
+        .fetch_all(
+            format!(
+                "SELECT k.id,k.name FROM kinds k
+                 JOIN users u ON u.id=k.user_id AND u.is_active=TRUE
+                 WHERE {filter} AND {access}
+                 ORDER BY k.id FOR SHARE"
+            ),
+            args,
+        )
+        .await?;
+    Ok((rows.len() == ids.len()).then(|| rows.into_iter().collect()))
+}
+
+pub(super) async fn project_agents_owned(
+    tx: &mut impl MysqlTransaction,
+    user: i32,
+    metadata: &Metadata,
+) -> brz_mysql::MysqlResult<bool> {
+    let ids = metadata
+        .resource_participants
+        .iter()
+        .filter(|r| r.kind == "agent")
+        .map(|r| r.id)
+        .chain(
+            metadata
+                .assignee_resource
+                .iter()
+                .filter(|r| r.kind == "agent")
+                .map(|r| r.id),
+        );
+    Ok(agent_names(tx, user, ids, AgentScope::Project)
+        .await?
+        .is_some())
+}
+
+pub(super) async fn for_update(
+    tx: &mut impl MysqlTransaction,
+    user: i32,
+    previous: &Metadata,
+    body: &Input,
+) -> brz_mysql::MysqlResult<Option<Vec<ResourceParticipant>>> {
+    if references(&previous.resource_participants) != body.resource_participants {
+        return resolve(tx, user, &body.resource_participants, None).await;
+    }
+    // Retain the invitation history for unrelated edits. A new assignment to an
+    // already invited agent still requires the actor's current grant.
+    if previous.assignee_resource != body.assignee_resource
+        && let Some(agent) = body
+            .assignee_resource
+            .as_ref()
+            .filter(|r| r.kind == "agent")
+        && agent_names(tx, user, std::iter::once(agent.id), AgentScope::Independent)
+            .await?
+            .is_none()
+    {
+        return Ok(None);
+    }
+    Ok(Some(previous.resource_participants.clone()))
+}
+
+// Project membership alone never grants access to the parent workspace roster.
+async fn groups(
+    tx: &mut impl MysqlTransaction,
+    user: i32,
+    target: Option<&EditableTarget>,
     invitations: &[ResourceInvitation],
-) -> brz_mysql::MysqlResult<std::collections::HashMap<i64, Resource>> {
+) -> brz_mysql::MysqlResult<Option<HashMap<i64, Resource>>> {
     let ids = invitations
         .iter()
         .filter(|r| r.kind == "group")
         .map(|r| r.id.to_string())
         .collect::<Vec<_>>();
     if ids.is_empty() {
-        return Ok(Default::default());
+        return Ok(Some(HashMap::new()));
     }
+    let count = ids.len();
     let ids = ids.join(",");
-    let project = target.id;
-    let workspace = target.member_workspace.map(|id| id.to_string());
-    let namespace = target.member_workspace.map(|id| format!("workspaces/{id}"));
-    let rows: Vec<(i64, String, Json<Value>)> = tx.fetch_all(
-        format!("SELECT k.id, k.name, k.`json` FROM kinds k
-            JOIN resource_members g ON g.resource_type='CollaborationGroup' AND g.resource_id=k.id
-            WHERE k.id IN ({ids}) AND k.is_active=true AND k.kind='CollaborationGroup'
-            AND g.status='approved' AND g.`role` IN ('Owner','Maintainer','Developer')
-            AND ((g.entity_type='project' AND g.entity_id='{project}' AND k.namespace='projects/{project}')
-              OR (g.entity_type='workspace' AND g.entity_id=? AND k.namespace=?))
-            FOR UPDATE"), (workspace, namespace),
-    ).await?;
-    Ok(rows
+    let rows: Vec<(i64, String, Json<Value>)> = if let Some(target) = target {
+        let project = target.id;
+        let workspace = target.member_workspace.map(|id| id.to_string());
+        let namespace = target.member_workspace.map(|id| format!("workspaces/{id}"));
+        tx.fetch_all(
+            format!(
+                "SELECT k.id,k.name,k.`json` FROM kinds k
+                 JOIN resource_members g ON g.resource_type='CollaborationGroup' AND g.resource_id=k.id
+                 WHERE k.id IN ({ids}) AND k.is_active=true AND k.kind='CollaborationGroup'
+                 AND g.status='approved' AND g.`role` IN ('Owner','Maintainer','Developer')
+                 AND ((g.entity_type='project' AND g.entity_id='{project}' AND k.namespace='projects/{project}')
+                   OR (g.entity_type='workspace' AND g.entity_id=? AND k.namespace=?))
+                 FOR UPDATE"
+            ),
+            (workspace, namespace),
+        )
+        .await?
+    } else {
+        let grant = workspace_group_access(user);
+        tx.fetch_all(
+            format!(
+                "SELECT k.id,k.name,k.`json` FROM kinds k
+                 WHERE k.id IN ({ids}) AND k.kind='CollaborationGroup' AND k.is_active=true
+                 AND {grant} FOR UPDATE"
+            ),
+            (),
+        )
+        .await?
+    };
+    let groups: HashMap<_, _> = rows
         .into_iter()
         .map(|(id, name, definition)| (id, Resource { name, definition }))
-        .collect())
+        .collect();
+    Ok((target.is_none() || groups.len() == count).then_some(groups))
 }
 
 // Invitations retain explicit identities, never live membership or credential grants.
@@ -65,57 +171,70 @@ pub(super) async fn resolve<T: MysqlTransaction>(
     invitations: &[ResourceInvitation],
     project: Option<&EditableTarget>,
 ) -> brz_mysql::MysqlResult<Option<Vec<ResourceParticipant>>> {
-    let mut groups = match project {
-        Some(target) => Some(project_groups(tx, target, invitations).await?),
-        None => None,
+    let Some(groups) = groups(tx, user, project, invitations).await? else {
+        return Ok(None);
+    };
+    let scope = if project.is_some() {
+        AgentScope::Project
+    } else {
+        AgentScope::Independent
+    };
+    let ids = invitations
+        .iter()
+        .filter(|r| r.kind == "agent")
+        .map(|r| r.id);
+    let Some(agents) = agent_names(tx, user, ids, scope).await? else {
+        return Ok(None);
     };
     let mut result = Vec::new();
     for invitation in invitations {
-        let row: Option<Resource> = if invitation.kind == "agent" {
-            tx.fetch_optional("SELECT name,`json` AS definition FROM kinds WHERE id=? AND kind='Team' AND user_id=? AND is_active=true FOR UPDATE",(invitation.id,user)).await?
-        } else if let Some(groups) = &mut groups {
-            groups.remove(&invitation.id)
-        } else {
-            tx.fetch_optional("SELECT k.name,k.`json` AS definition FROM kinds k WHERE k.id=? AND k.kind='CollaborationGroup' AND k.is_active=true AND EXISTS (SELECT 1 FROM resource_members grant_row JOIN kinds w ON CAST(grant_row.entity_id AS BINARY)=CAST(CAST(w.id AS CHAR) AS BINARY) AND w.kind='CollaborationWorkspace' AND w.is_active=true WHERE grant_row.resource_id=k.id AND grant_row.resource_type='CollaborationGroup' AND grant_row.entity_type='workspace' AND grant_row.status='approved' AND (w.user_id=? OR EXISTS (SELECT 1 FROM resource_members m WHERE m.resource_type='Workspace' AND m.resource_id=w.id AND m.entity_type='user' AND CAST(m.entity_id AS BINARY)=CAST(CAST(? AS CHAR) AS BINARY) AND m.status='approved' AND m.role IN ('Owner','Maintainer','Developer','Reporter','Viewer')))) FOR UPDATE",(invitation.id,user,user)).await?
-        };
-        let Some(row) = row else { return Ok(None) };
-        let spec = &row.definition.0["spec"];
-        let mut participant = ResourceParticipant {
-            kind: invitation.kind.clone(),
-            id: invitation.id,
-            name: row.name,
-            instructions: String::new(),
-            team_id: None,
-            human_ids: Vec::new(),
-            group_snapshot: None,
-        };
         if invitation.kind == "agent" {
-            participant.team_id = Some(invitation.id);
-        } else {
-            participant.instructions = spec["instructions"].as_str().unwrap_or_default().into();
-            let leader = &spec["leader"];
-            participant.group_snapshot = Some(
-                json!({"id":invitation.id.to_string(),"name":participant.name,"leader":leader,"members":spec["members"],"stages":spec["stages"],"instructions":spec["instructions"],"coordination_mode":"manager"}),
-            );
-            if leader["kind"] == "agent" {
-                participant.team_id = leader["id"].as_str().and_then(|id| id.parse().ok());
-            }
-            for member in spec["members"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .chain(std::iter::once(leader))
-            {
-                if member["kind"] == "human"
-                    && let Some(id) = member["id"].as_str().and_then(|id| id.parse().ok())
-                {
-                    participant.human_ids.push(id);
-                }
-            }
+            result.push(ResourceParticipant {
+                kind: invitation.kind.clone(),
+                id: invitation.id,
+                name: agents[&invitation.id].clone(),
+                team_id: Some(invitation.id),
+                ..Default::default()
+            });
+            continue;
         }
-        result.push(participant);
+        let Some(row) = groups.get(&invitation.id) else {
+            return Ok(None);
+        };
+        result.push(group_participant(invitation, row));
     }
     Ok(Some(result))
+}
+
+fn group_participant(invitation: &ResourceInvitation, row: &Resource) -> ResourceParticipant {
+    let spec = &row.definition.0["spec"];
+    let mut participant = ResourceParticipant {
+        kind: invitation.kind.clone(),
+        id: invitation.id,
+        name: row.name.clone(),
+        instructions: spec["instructions"].as_str().unwrap_or_default().into(),
+        ..Default::default()
+    };
+    let leader = &spec["leader"];
+    participant.group_snapshot = Some(
+        json!({"id":invitation.id.to_string(),"name":participant.name,"leader":leader,"members":spec["members"],"stages":spec["stages"],"instructions":spec["instructions"],"coordination_mode":"manager"}),
+    );
+    if leader["kind"] == "agent" {
+        participant.team_id = leader["id"].as_str().and_then(|id| id.parse().ok());
+    }
+    for member in spec["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(leader))
+    {
+        if member["kind"] == "human"
+            && let Some(id) = member["id"].as_str().and_then(|id| id.parse().ok())
+        {
+            participant.human_ids.push(id);
+        }
+    }
+    participant
 }
 
 pub(super) fn references(resources: &[ResourceParticipant]) -> Vec<ResourceInvitation> {

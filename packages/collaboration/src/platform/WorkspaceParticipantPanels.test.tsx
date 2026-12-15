@@ -127,7 +127,7 @@ it('shows the group list before fetching editor candidates, isolates their failu
       />
     )
   )
-  expect(container.textContent).toContain('No collaboration groups')
+  expect(container.textContent).toContain('No teams in this workspace')
   expect(api.workspaces!.listMembers).not.toHaveBeenCalled()
   expect(api.workspaces!.listAgents).not.toHaveBeenCalled()
   await click('collaboration-group-open-create')

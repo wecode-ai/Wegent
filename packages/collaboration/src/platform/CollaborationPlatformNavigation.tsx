@@ -610,13 +610,11 @@ export function CollaborationPlatformNavigation({
             </div>
           ) : null}
         </div>
-        {fullSidebar ? (
+        {fullSidebar && !workbench ? (
           <CollaborationManagementNavigation
             domain={domain}
             host={navigationHost}
             messages={messages}
-            locale={locale}
-            workbench={workbench}
           />
         ) : null}
         {footer ? <div className="collaboration-platform-sidebar-footer">{footer}</div> : null}

@@ -160,6 +160,7 @@ pub(crate) use wegent_project_coordination::{
 };
 mod assistant_messages;
 mod assistant_shares;
+mod collaboration_agent_access;
 mod issue_assignment;
 mod loop_tasks;
 mod mcp;

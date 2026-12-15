@@ -16,6 +16,7 @@ import {
   AgentCapabilityModeSelector,
   AgentFormDialog,
   AgentPromptEditor,
+  agentEditorMessages,
   agentPluginBinding,
   createAgentResourceName,
   resolveAgentPromptCapabilityReferences,
@@ -92,6 +93,7 @@ type ProjectChatAgentEditorProps = {
   api: ProjectChatAgentEditorApi
   deviceApi?: Pick<WorkbenchServices['deviceApi'], 'listDevices' | 'listSkills'>
   editingAgentId?: string
+  local: boolean
   modelApi: WorkbenchServices['modelApi']
   pluginApi?: ProjectPluginCatalogApi
   projectId?: string
@@ -120,6 +122,7 @@ function ProjectChatAgentEditorContent({
   api,
   deviceApi,
   editingAgentId,
+  local,
   modelApi,
   pluginApi,
   projectId = DEFAULT_WORK_ITEM_PROJECT_ID,
@@ -128,10 +131,13 @@ function ProjectChatAgentEditorContent({
   onSaved,
   ownerLabel,
 }: ProjectChatAgentEditorProps) {
-  const { t } = useTranslation('common')
+  const { t, i18n } = useTranslation('common')
+  const copy = agentEditorMessages[i18n.language.startsWith('zh') ? 'zh-CN' : 'en']
   const editing = Boolean(editingAgentId)
   const [name, setName] = useState(createAgentResourceName)
   const [displayName, setDisplayName] = useState('')
+  const [capabilityDescription, setCapabilityDescription] = useState('')
+  const [category, setCategory] = useState('other')
   const [namespace, setNamespace] = useState('default')
   const [systemPrompt, setSystemPrompt] = useState('')
   const [model, setModel] = useState('')
@@ -177,12 +183,10 @@ function ProjectChatAgentEditorContent({
       (!instanceBound ||
         (routing.executionPolicy?.mode === 'fixed' && routing.modelPolicy?.mode === 'fixed')))
   const [legacyConfig, setLegacyConfig] = useState<{
-    capabilityDescription: string
     maxConcurrentExecutions: number
     version: number
     visibility: LocalProjectChatAgent['visibility']
   }>({
-    capabilityDescription: '',
     maxConcurrentExecutions: 1,
     version: 1,
     visibility: 'creator_admin',
@@ -281,6 +285,8 @@ function ProjectChatAgentEditorContent({
     setInitializedAgent(detail)
     setName(detail.name)
     setDisplayName(detail.displayName || detail.name)
+    setCapabilityDescription(detail.capabilityDescription)
+    setCategory(detail.category)
     setNamespace(detail.namespace || 'default')
     setSystemPrompt(detail.systemPrompt)
     setModel(detail.model ?? '')
@@ -299,7 +305,6 @@ function ProjectChatAgentEditorContent({
     setSkillBindings(detail.additionalSkills)
     setSelectedPluginIds(detail.plugins.map(plugin => plugin.id))
     setLegacyConfig({
-      capabilityDescription: detail.capabilityDescription,
       maxConcurrentExecutions: detail.maxConcurrentExecutions,
       version: detail.version,
       visibility: detail.visibility,
@@ -421,7 +426,8 @@ function ProjectChatAgentEditorContent({
         displayName: definition.displayName,
         namespace: definition.namespace,
         runtime,
-        capabilityDescription: legacyConfig.capabilityDescription,
+        capabilityDescription,
+        ...(local ? { category } : {}),
         capabilityMode: definition.capabilityMode,
         systemPrompt: definition.systemPrompt,
         additionalSkills: definition.skills,
@@ -446,6 +452,20 @@ function ProjectChatAgentEditorContent({
     } finally {
       saveOperation.finish(token)
     }
+  }
+
+  const prompt = {
+    label: local ? copy.instructions : t('workbench.agent_creator_prompt'),
+    onChange: (value: string) => {
+      setSystemPrompt(value)
+      const references = resolveAgentPromptCapabilityReferences(value, plugins, skills)
+      if (references.pluginIds.size || references.skillKeys.size) setCapabilityMode('manual')
+    },
+    placeholder: local
+      ? copy.instructionsPlaceholder
+      : t('workbench.agent_creator_prompt_placeholder'),
+    testId: 'cloud-project-chat-agent-system-prompt',
+    value: systemPrompt,
   }
 
   return (
@@ -554,6 +574,28 @@ function ProjectChatAgentEditorContent({
           ? t('workbench.agent_editor_description', '修改执行环境、模型和提示词。')
           : t('workbench.agent_creator_description', '定义智能体的职责，按需调整运行设置。')
       }
+      introduction={
+        local
+          ? {
+              label: copy.introduction,
+              value: capabilityDescription,
+              placeholder: copy.introHint,
+              onChange: setCapabilityDescription,
+              testId: 'cloud-project-chat-agent-description',
+            }
+          : undefined
+      }
+      category={
+        local
+          ? {
+              label: copy.category,
+              value: category,
+              options: Object.entries(copy.categories).map(([value, label]) => ({ value, label })),
+              onChange: setCategory,
+              testId: 'cloud-project-chat-agent-category',
+            }
+          : undefined
+      }
       displayName={{
         label: t('workbench.agent_creator_display_name', '智能体名称'),
         onChange: setDisplayName,
@@ -637,6 +679,7 @@ function ProjectChatAgentEditorContent({
         />
       }
       labels={{
+        profile: local ? copy.profile : undefined,
         advanced: t('workbench.agent_creator_advanced', '高级设置'),
         advancedDescription: t(
           'workbench.agent_creator_advanced_description',
@@ -778,39 +821,12 @@ function ProjectChatAgentEditorContent({
       onClose={onClose}
       onSave={() => void save()}
       ownerLabel={ownerLabel ?? t('workbench.project_chat_agent_env_local')}
-      prompt={{
-        label: t('workbench.agent_creator_prompt', '提示词'),
-        onChange: value => {
-          setSystemPrompt(value)
-          const references = resolveAgentPromptCapabilityReferences(value, plugins, skills)
-          if (references.pluginIds.size || references.skillKeys.size) setCapabilityMode('manual')
-        },
-        placeholder: t(
-          'workbench.agent_creator_prompt_placeholder',
-          '定义智能体职责、约束和输出要求'
-        ),
-        testId: 'cloud-project-chat-agent-system-prompt',
-        value: systemPrompt,
-      }}
+      prompt={prompt}
       promptEditor={
         <AgentPromptEditor
           onFocus={() => setCapabilitiesActive(true)}
           busy={busy || loadingAgent}
-          field={{
-            label: t('workbench.agent_creator_prompt', '提示词'),
-            onChange: value => {
-              setSystemPrompt(value)
-              const references = resolveAgentPromptCapabilityReferences(value, plugins, skills)
-              if (references.pluginIds.size || references.skillKeys.size)
-                setCapabilityMode('manual')
-            },
-            placeholder: t(
-              'workbench.agent_creator_prompt_placeholder',
-              '定义智能体职责、约束和输出要求'
-            ),
-            testId: 'cloud-project-chat-agent-system-prompt',
-            value: systemPrompt,
-          }}
+          field={prompt}
           plugins={plugins}
           skills={skills}
           translate={(key, fallback, options) =>

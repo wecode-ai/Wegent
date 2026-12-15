@@ -2738,6 +2738,25 @@ describe('Wework collaboration workspace API', () => {
     ])
   })
 
+  it('excludes unsupported personal shells from discovery without hiding shared or project agents', async () => {
+    const agents = [
+      { id: 'chat', runtime: 'Chat' },
+      { id: 'missing-bot', runtime: '' },
+      { id: 'codex', runtime: 'Codex' },
+      { id: 'shared', shared: true, canDelegate: true },
+    ]
+    const api = createWeworkPlatformApi(
+      {
+        resources: { list: async () => ({ agents, execution_environments: [] }) },
+      } as unknown as SharedWorkspaceApi,
+      null
+    )!
+    const market = await api.resources!.list({ market: true })
+    expect(market.agents.map(agent => agent.id)).toEqual(['codex', 'shared'])
+    const project = await api.resources!.list({ market: true, projectId: 'project' })
+    expect(project.agents).toEqual(agents)
+  })
+
   it('keeps the local resource catalog available when default-Agent provisioning fails', async () => {
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const detailServices = {

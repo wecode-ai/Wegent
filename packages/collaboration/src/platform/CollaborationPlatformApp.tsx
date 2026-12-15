@@ -21,7 +21,12 @@ import { platformMessages } from './platformMessages'
 import { projectsLoading } from './platformNavigationCollections'
 import { CollaborationProjectsView } from './CollaborationProjectsView'
 import { InviteAgentToProject } from './InviteAgentToProject'
-import { PlatformAgentForm, type RootAgentForm } from './PlatformAgentForm'
+import {
+  createRootAgent,
+  editRootAgent,
+  PlatformAgentForm,
+  type RootAgentForm,
+} from './PlatformAgentForm'
 import { ResourceCatalogPage } from './ResourceCatalogPage'
 import type { ResourceCatalogKind, ResourceSource } from './resourceCatalogModel'
 import { CollaborationApp } from '../CollaborationApp'
@@ -126,6 +131,7 @@ function CollaborationPlatformAppContent({
   const [archiveProject, setArchiveProject] = useState<CollaborationProject | null>(null)
   const [workspaceGroupCreationRequested, setWorkspaceGroupCreationRequested] = useState(false)
   const [rootAgentForm, setRootAgentForm] = useState<RootAgentForm | null>(null)
+  if (rootAgentForm && !isMarketPage) setRootAgentForm(null)
   const [invitedAgent, setInvitedAgent] = useState<CollaborationOwnedAgent | null>(null)
   const [rootDeviceCreator, setRootDeviceCreator] = useState<{
     source: ResourceSource
@@ -372,32 +378,18 @@ function CollaborationPlatformAppContent({
       return
     }
     const agent = state.resources.agents.find(candidate => candidate.id === resourceId)
-    if (agent?.location === 'local') {
-      if (host.projectAgentConfiguration?.renderProjectAgentEditor) {
-        setRootAgentForm({
-          mode: 'edit',
-          source: 'local',
-          namespace: 'default',
-          ownerLabel: agent.owner_name,
-          resourceId: agent.id,
-        })
-      }
-      return
+    if (!agent) return
+    const config = host.projectAgentConfiguration
+    if (
+      config &&
+      (agent.location === 'local'
+        ? config.renderProjectAgentEditor
+        : agent.team_id && (config.renderAgentEditor || api.resources?.agentAccess))
+    ) {
+      setRootAgentForm(editRootAgent(agent, host))
+    } else {
+      host.manageResource?.('agents', resourceId, source)
     }
-    if (!agent?.team_id || !host.projectAgentConfiguration?.renderAgentEditor) {
-      host.manageResource?.('agents', resourceId)
-      return
-    }
-    const ownerLabel =
-      host.workspaceOwnerOptions?.find(option => option.namespace === agent.owner_id)?.label ??
-      agent.owner_name
-    setRootAgentForm({
-      mode: 'edit',
-      source: agent.location ?? 'cloud',
-      namespace: agent.owner_type === 'user' ? 'default' : agent.owner_id,
-      ownerLabel,
-      teamId: agent.team_id,
-    })
   }
   let content: React.ReactNode
   if (state.loading && !ownsPageRequests) {
@@ -510,6 +502,7 @@ function CollaborationPlatformAppContent({
       rootView === 'projects' ? (
         <CollaborationProjectsView
           host={host}
+          domain={collaborationDomain}
           projects={state.navigationProjects}
           messages={messages}
           locale={locale}
@@ -546,6 +539,7 @@ function CollaborationPlatformAppContent({
       ) : rootView === 'agents' || rootView === 'teams' || rootView === 'devices' ? (
         <ResourceCatalogPage
           api={api}
+          onNavigate={host.navigate}
           domain={collaborationDomain}
           cloudAccess={host.cloudAccess}
           kind={rootView}
@@ -594,25 +588,10 @@ function CollaborationPlatformAppContent({
           }
           onInviteAgent={host.projectAgentConfiguration ? setInvitedAgent : undefined}
           onCreateAgent={ownerOptions =>
-            setRootAgentForm({
-              mode: 'create',
-              source: 'cloud',
-              namespace: 'default',
-              ownerLabel:
-                ownerOptions.find(owner => owner.namespace === 'default')?.label ??
-                messages.personalOwner,
-              ownerOptions,
-            })
+            setRootAgentForm(createRootAgent('cloud', messages, ownerOptions))
           }
           onCreateDevice={(source, workspaceId) => setRootDeviceCreator({ source, workspaceId })}
-          onCreateLocalAgent={() =>
-            setRootAgentForm({
-              mode: 'create',
-              source: 'local',
-              namespace: 'default',
-              ownerLabel: messages.localWorkspaceResource,
-            })
-          }
+          onCreateLocalAgent={() => setRootAgentForm(createRootAgent('local', messages))}
           onCreateTeam={workspaceId => {
             setRootTeamEditingId(undefined)
             setRootTeamCreationWorkspaceId(workspaceId)
@@ -828,7 +807,32 @@ function CollaborationPlatformAppContent({
           </ControlButton>
         </div>
       )}
-      {content}
+      {isMarketPage ? (
+        <div className="h-full min-h-0" hidden={Boolean(rootAgentForm)}>
+          {content}
+        </div>
+      ) : (
+        content
+      )}
+      {rootAgentForm && isMarketPage && (
+        <PlatformAgentForm
+          form={rootAgentForm}
+          api={api}
+          locale={locale}
+          workspaces={state.workspaces}
+          host={host}
+          onEdit={agent => setRootAgentForm(editRootAgent(agent, host))}
+          onRefresh={commands.reload}
+          onInvite={setInvitedAgent}
+          isCurrent={creation.isAccountCurrent}
+          onClose={() => setRootAgentForm(null)}
+          onSaved={async () => {
+            if (!creation.isAccountCurrent()) return
+            setRootAgentForm(null)
+            await creation.resourceSaved(rootAgentForm.mode === 'create')
+          }}
+        />
+      )}
       {archiveProject && (
         <ProjectArchiveDialog
           project={archiveProject}
@@ -919,18 +923,6 @@ function CollaborationPlatformAppContent({
         projectEnvironmentLoading,
         projectEnvironmentError,
       })}
-      {rootAgentForm && (
-        <PlatformAgentForm
-          form={rootAgentForm}
-          configuration={host.projectAgentConfiguration}
-          onClose={() => setRootAgentForm(null)}
-          onSaved={async () => {
-            if (!creation.isAccountCurrent()) return
-            setRootAgentForm(null)
-            await creation.resourceSaved(rootAgentForm.mode === 'create')
-          }}
-        />
-      )}
       {invitedAgent && host.projectAgentConfiguration && (
         <InviteAgentToProject
           api={api}
@@ -980,6 +972,7 @@ function CollaborationPlatformAppContent({
               <RootTeamEditor
                 key={rootTeamEditingId ?? 'create'}
                 groupId={rootTeamEditingId}
+                onAgentAdded={teamAgents.refresh}
                 api={api}
                 host={host}
                 workspace={workspace}

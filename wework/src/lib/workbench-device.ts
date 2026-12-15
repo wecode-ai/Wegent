@@ -82,6 +82,7 @@ export function mapWorkbenchDeviceMetadata(
 
 /** Logical alias used by CLI open and local IPC routing before the real executor id is known. */
 export const LOCAL_WORKBENCH_DEVICE_ALIAS = 'local-device'
+export const LOCAL_EXECUTOR_PLACEHOLDER = 'Local Executor'
 
 export function getProjectDeviceId(project: ProjectWithTasks | null | undefined) {
   return project?.config?.execution?.deviceId ?? project?.config?.device_id
@@ -192,17 +193,20 @@ export function getWorkbenchDeviceDisplayName(
   deviceId: string | null | undefined,
   currentDeviceLabel?: string
 ) {
-  if (currentDeviceLabel && isSyntheticLocalDeviceName(device)) {
-    const registeredName = device?.runtime_routes?.find(
+  if (currentDeviceLabel && device && isLocalExecutor(device)) {
+    const registeredName = device.runtime_routes?.find(
       route => route.device_type === 'app' && route.name?.trim()
     )?.name
-    return registeredName?.trim() || currentDeviceLabel
+    return (
+      registeredName?.trim() ||
+      (device.name === LOCAL_EXECUTOR_PLACEHOLDER ? currentDeviceLabel : device.name)
+    )
   }
   return device?.name || deviceId || ''
 }
 
-function isSyntheticLocalDeviceName(device: DeviceInfo | null): boolean {
-  return device?.id === 0 && device.device_type === 'local' && device.name === 'Local Executor'
+function isLocalExecutor(device: DeviceInfo): boolean {
+  return device.id === 0 && device.device_type === 'local'
 }
 
 export function workbenchDeviceMatchesId(device: DeviceInfo, deviceId: string): boolean {
@@ -264,9 +268,9 @@ export function getIssueExecutionDeviceNames(
   for (const device of devices) {
     const name = getWorkbenchDeviceDisplayName(device, null, currentDeviceLabel)
     if (!name) continue
-    const syntheticLocalName = isSyntheticLocalDeviceName(device)
+    const local = isLocalExecutor(device)
     for (const id of getWorkbenchDeviceIds(device)) {
-      if (!names[id] || (syntheticLocalName && names[id] === device.name)) names[id] = name
+      if (!names[id] || (local && names[id] === LOCAL_EXECUTOR_PLACEHOLDER)) names[id] = name
     }
   }
   return names

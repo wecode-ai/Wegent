@@ -22,7 +22,7 @@ sidebar_position: 3
 
 <a id="external-agents"></a>
 
-Cloud project administrators can open **Project settings → AI configuration → Agents → Add agent → Connect external agent**. Enter a name and select a connection type.
+Cloud project administrators can open **Project settings → Project members → Invite agent → Connect external agent**. Enter a name and select a connection type.
 
 - **HTTP hook and callback**. Enter the hook URL, select the HTTP method and body format, and adjust the template for the service. Presets cover JSON, XML, form data, and plain text. Keep the callback URL, callback credential, invocation ID, and delivery ID in the payload. Save, then mention the agent in an Issue to trigger it.
 - **WebSocket worker**. Save and copy the connection URL and the credential shown at creation. Start the Worker in the external system. Invocations queued while the Worker is offline are available for up to one day. A running Worker can continue the same reply after a short disconnect.
@@ -33,38 +33,71 @@ Project members can follow progress, incremental output, and the final status in
 
 <a id="open-issue-by-reference"></a>
 
-In the collaboration workspace, click **Magnifying glass beside Collaboration at the top of the sidebar (Search issues)**, enter a full reference such as **WEG-123**, then click **Open Issue** or press **Enter** to query and open an accessible Issue directly. Opening its project or loading the board first is unnecessary. **⌘K (macOS) or Ctrl+K (Windows/Linux)** opens the same entry. Failures show the cause; check the reference, access, or connection and retry. Changing the reference or closing the dialog prevents stale navigation. If the same reference exists locally and in the cloud, results show Local or Cloud so you can choose the intended source. A failed source remains visible alongside successful matches and prevents automatic navigation; choose a known result explicitly or query again. Switching accounts or backend addresses invalidates old lookup results. Press **Esc** to close. The personal task workspace also offers a magnifying glass at the top of its expanded sidebar for loaded-item search, including **#123**, **123**, and Issue IDs.
+Choose **Collaboration → My work → Find issues** or the magnifying glass beside Collaboration in the sidebar (**Search issues**), enter a full reference such as **WEG-123**, then click **Open Issue** or press **Enter** to query and open an accessible Issue directly. Opening its project or loading the board first is unnecessary. **⌘K (macOS) or Ctrl+K (Windows/Linux)** opens the same entry. Failures show the cause. Check the reference, access, or connection and retry. Changing the reference or closing the dialog prevents stale navigation. If the same reference exists locally and in the cloud, results show Local or Cloud so you can choose the intended source. A failed source remains visible alongside successful matches and prevents automatic navigation. Choose a known result explicitly or query again. Switching accounts or backend addresses invalidates old lookup results. Press **Esc** to close. The personal task workspace also offers a magnifying glass at the top of its expanded sidebar for loaded-item search, including **#123**, **123**, and Issue IDs.
 
 ## Collaboration groups and global resource catalogs
 
 <a id="workspace-resource-controls"></a>
 
-The **Collaboration** sidebar offers three starting points. **My work** shows issues you need to handle or follow. **Projects** lists local and cloud projects. **Agents** lets you find, delegate to, and manage Agents. You can also open a project from its group. To return to the full list, select **Projects** next to the project name in the header.
+Open **Collaboration** on the desktop. Selecting **My work** or one of its issue lists automatically expands **Needs my action**, **Created by me** and **Participating** in the sidebar. On other pages, use the arrow beside **My work** to expand or collapse these lists.
+
+**Projects** lists local and cloud projects. Select **Templates** in the header to find reusable configurations. From an open project, select **Projects** next to its name to return to the list. Open **Agents** to find or manage an agent, delegate work or view **Execution devices**.
 
 Open **… → Pin project** on a project row to move it to **Favorite projects** near the top of the sidebar. Choose **Unpin project** in the same menu to return it to its original group. You can pin local and cloud projects. Pins are saved for the current account on this device.
 
-Personal group is the current account’s personal group. Choose **Personal group → … → New project** to create a local project when disconnected or a cloud project when connected. **Personal group → … → Group settings** opens the actual personal group owned by the account: the cloud personal group when connected, or the local personal group when disconnected. The Projects heading and individual project rows have no plus buttons. Project storage and execution devices are separate.
+Under **Collaboration groups**, select **Personal group → … → New project**. Projects default to local storage when disconnected and cloud storage when connected. **Personal group → … → Group settings** opens the corresponding personal group for your account. Project storage and the device that runs tasks are independent choices.
 
-Groups collapse and expand independently. Only the project region scrolls. Personal Issue shortcuts and Collaboration management stay visible below it. **Collaboration management** starts collapsed; expand it to access devices, templates and Teams. The home project picker fits the available window height and scrolls internally. Membership inheritance, project roles and administration permissions continue to apply. Seeing a parent group name does not grant group access.
+Select the arrow beside a group to expand or collapse its projects. The project list scrolls independently. The project picker on the home page fits the window and scrolls internally. People who only have project access can open that project directly. Seeing the parent group name does not grant access to the group.
 
 ### Delegate an issue or invite an Agent to a project
 
-1. Open **Collaboration → Agents → Discover**. Choose a category or search by name, description, or maintainer. Select both device and model filters to find Agents with both settings fixed. Authorization and availability are checked at execution.
-2. For a single issue, select **Delegate** on a cloud Agent you own. Describe the outcome. If **Use example** appears in the empty field, select it to insert the Agent’s first quick phrase and edit the text. The project, collaborators and due date are optional. You can choose a device and model for the new task on an independent issue. Start the task from issue details.
-3. For ongoing collaboration, select **Invite to project** and confirm the project and sharing scope. If the project list fails to load, select **Retry** in the dialog or choose a project that has already loaded. Authorized Agents join directly. Local Agents join local projects. Agents shared by a workspace are available only to projects in an authorized workspace.
-4. In **I maintain**, edit a cloud Agent’s description, category, instructions, skills, device, and model. Once shared, the Agent appears under **Shared with me** for members of that group. Personal accounts and credentials remain private.
+1. Open **Collaboration → Agents → Discover** and browse by category or search by name, public description or maintainer. **Shared with me** lists agents shared directly or through a workspace. Wework hides personal cloud agents that use runtimes the desktop editor does not support, such as Chat. Select both **Device included** and **Model included** to find agents with both settings fixed. Access and availability are checked at run time.
+2. In **Discover** or **Shared with me**, select **View details**. Depending on your permissions, you can **Delegate once**, **Invite to project** or **Manage**. When delegating, describe the outcome or select **Use example** to insert the agent’s first quick phrase and edit it. The project, collaborators and due date are optional. Start the task from the saved issue.
+3. For ongoing work, select **Invite to project** and confirm the project and sharing scope. If the project list fails to load, choose **Retry** or select a project that has already loaded. Local agents can join local projects. A personal grant lets you delegate work. Using a shared agent in a project also requires group authorization and a project binding.
+
+### Create and manage an agent
+
+<a id="agent-management"></a>
+
+<!-- ui-source: ../packages/collaboration/src/agent-form/AgentManagementPage.tsx -->
+
+Under **Collaboration → Agents**, select **New agent** or open **I maintain → Manage** for an existing agent. Both open the same page. The available tabs depend on ownership and your permissions.
+
+- In **Basic profile**, enter a name, category and public description. Owners can also configure work instructions, skills and tools, devices and models. After saving, select **Delegate work** if available.
+- In **Team**, this agent leads the team. It can work independently or ask members to help, then deliver the final result. Save the agent first and choose its workspace. If prompted to **Add to this workspace**, review who can use the agent before adding it.
+- If you can manage **Team roles**, select **Add role**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Assign in project**. Select **Save role** to apply the change. Confirming removal also clears related stage assignments.
+- **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
+
+### Give someone access or add a maintainer
+
+<a id="agent-access"></a>
+
+As the administrator (owner) of a personal cloud agent, open **Access and sharing** or select **Maintainers** in **Basic profile**. For either type of access, choose **People** or **Workspaces** to share directly with a person or a collaboration group.
+
+| Access | Where to grant it | What recipients can do |
+| --- | --- | --- |
+| Use | Who can use → Specific members → Add member | Find the agent and delegate work without editing it |
+| Maintain | Maintainers → Add maintainer | Delegate work and edit only the name, category, public description and additional instructions |
+
+Additional instructions apply to this agent alone. The owner controls the base prompt, skills, devices, models and sharing. Projects, devices and models have independent permissions. Sharing an agent does not transfer credentials or model quota.
+
+Creating an agent also saves the selected permissions. If the agent was created but sharing failed, choose **Retry**. When editing an existing agent, select **Save permissions** separately. Saving the profile leaves pending access changes unsaved.
+
+Switching back to **Only me** or **Maintainers only** clears the specific members list when you save. Removing one grant leaves other personal or workspace grants in effect.
+
+### Create a project and choose collaborators
 
 Open a project to switch between board, table, calendar, Gantt, and milestones. Open an issue for details. Project managers can manage members and Agents in **Settings**.
 
-For remote projects, **Choose a group** initially selects **Personal group**, or you can choose an existing group. The first use creates an independent personal group, which later requests reuse. Existing business groups and their projects are not adopted or moved. The add-folder button beside Projects creates a group. Switching groups preserves the project name and description and clears the previous group's member, agent, and template selections; configure these again in the target group before creating.
+For remote projects, **Choose a group** initially selects **Personal group**, or you can choose an existing group. The first use creates an independent personal group, which later requests reuse. Existing business groups and their projects are not adopted or moved. The add-folder button beside **Collaboration groups** creates a group. Switching groups preserves the project name and description and clears the previous group's member, agent, and template selections. Configure these again in the target group before creating.
 
-When creating a cloud project, open **Project collaborators → Add collaborators** to select group members, or enter a name or email in **Search people, Agents or groups** to find other existing users. After you select someone, the picker stays open so you can choose another result or start typing the next name. Selected people appear in the collaborator list and can be removed before creation. Clicking **Create project** grants project membership only, with the Developer role. Search failures display an error. Change the query to retry.
+When creating a cloud project, open **Project collaborators → Add collaborators** to select group members, or enter a name or email in **Search people, Agents or teams** to find other existing users. After you select someone, the picker stays open so you can choose another result or start typing the next name. Selected people appear in the collaborator list and can be removed before creation. Clicking **Create project** grants project membership only, with the Developer role. Search failures display an error. Change the query to retry.
 
-Start with the project name, then confirm its group, visibility and collaborators. Template discovery, member configuration and Team responsibilities use views within the same creation window. **Back to project** or Escape returns to the previous configuration level while preserving the project draft. After selecting a template, the main form shows a template and role-count summary; use **Configure members** to adjust roles. Missing members are identified beside their fields. Complete and confirm the configuration before creating the project.
+Start with the project name, then confirm its group, visibility and collaborators. Template discovery, member configuration and team roles use views within the same creation window. **Back to project** or Escape returns to the previous configuration level while preserving the project draft. After selecting a template, the main form shows a template and role-count summary. Use **Configure members** to adjust roles. Missing members are identified beside their fields. Complete and confirm the configuration before creating the project.
 
 Templates supply defaults only for empty project names and descriptions. Existing content remains intact when you select, leave or remove a template.
 
-If the model list fails to load while configuring Team responsibilities, select **Reload models**. Your instructions and participants remain intact. You can also return to the project and create it without that Team configuration.
+If the model list fails to load while configuring team roles, select **Reload models**. Your instructions and participants remain intact. You can also return to the project and create it without that team configuration.
 
 Generated responsibilities appear as separate entries on individual lines. Streaming previews, editable results and the saved project draft preserve the same entry boundaries for review and editing.
 
@@ -80,23 +113,23 @@ If a Git repository address has an invalid format, the creation window expands a
 
 Select a group name to open its home and review cross-project operations and items needing attention. When the content exceeds the window height, scroll down in the main content area on the right to reach the remaining projects and items.
 
-Global catalogs, group settings, and project settings remain separate levels. Code directories are separate resources, and project AI configuration settings do not replace group membership management.
+Collaboration groups manage membership and shared resources. Teams define who leads and what each member delivers. Groups and projects have separate access controls.
 
 | Feature                           | Entry and steps                                                                                                                              | Conditions and limits                                                                                                       |
 | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Agent, Team and device catalogs | Open **Agents** directly, or expand **Collaboration management** to see execution devices and Teams | Editing and deletion depend on your permissions |
-| Add resource to group             | Resource row → Add to group → choose group → confirm; Settings opens its configuration                                                       | Does not expand all project members' permissions or move code directories                                                   |
+| Agents and execution devices | Open **Collaboration → Agents** to browse agents or select **Execution devices** | Editing and deletion depend on your permissions |
+| Add an agent to a group | Open the agent’s details → Add to group → choose group → confirm | To use the agent in a project, add it to that project too |
 | Group name/description            | Group-name … → Group settings → Basic information → edit → Save                                                                              | Requires group management permission; not project renaming                                                                  |
 | Cloud group members               | Group settings → Collaboration members → Members → Invite → search/choose role → click result                                                | Clicking submits; role/removal actions request immediately and remain constrained by inherited membership/management rights |
 | Transfer ownership                | Owner selects a new owner on the group members page, reviews and transfers                                                                   | Previous owner retains administrator permissions; unrelated to assigning an Issue                                           |
-| Group agents/teams                | Group settings → Collaboration members → Agents / Teams; add/create and configure lead, members, rules and execution requirements, then save | Removing a shared association differs from deleting a project-owned group; inspect impact                                   |
+| Group agents and teams | Group settings → Collaboration members → Agents / Team and roles | Manage members, rules and execution requirements according to your permissions. Removing a shared team from a project keeps the original team |
 | Group execution environment       | Group settings → Execution environment → add/share                                                                                           | Separate from project repository initialization; depends on storage type and capabilities                                   |
 
 ### Offline registration retention
 
 <a id="offline-device-cleanup"></a>
 
-**Collaboration → Collaboration management → Execution devices** shows online devices only. Registrations offline for more than seven days, with no queued or running work, are automatically deactivated while preserving tasks and execution history. Unavailable online state prevents cleanup. Legacy records with no known last-online time start the retention period when first observed offline. Managed cloud host records are retained so their management and destruction controls remain available.
+**Collaboration → Agents → Execution devices** shows online devices only. Registrations offline for more than seven days, with no queued or running work, are automatically deactivated while preserving tasks and execution history. Unavailable online state prevents cleanup. Legacy records with no known last-online time start the retention period when first observed offline. Managed cloud host records are retained so their management and destruction controls remain available.
 
 ### Register a group Runner
 
@@ -112,30 +145,30 @@ In **Confirm collaboration setup**, choose **Apply template** directly or expand
 
 <a id="template-controls"></a>
 
-To delete an imported personal template, open **Collaboration → Collaboration management → Templates → My templates → Delete template** on its card, check its name and confirm. Cancel leaves it unchanged. Only your own personal templates have this action. Built-in and other users’ templates cannot be deleted. Unsynced drafts can be deleted offline. Synced templates require a cloud connection and are removed from your account and this device. Existing projects and groups are unaffected. On failure, the template remains available and you can retry in the dialog.
+To delete an imported personal template, open **Collaboration → Projects → Templates → My templates → Delete template** on its card, check its name and confirm. Cancel leaves it unchanged. Only your own personal templates have this action. Built-in and other users’ templates cannot be deleted. Unsynced drafts can be deleted offline. Synced templates require a cloud connection and are removed from your account and this device. Existing projects and teams are unaffected. On failure, the template remains available and you can retry in the dialog.
 
 | Action                            | UI steps and result                                                                                                                                                             |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Find templates                    | Collaboration → Collaboration management → Templates → Discover, Available or My templates. Search, refresh or use More                                                                    |
+| Find templates | Collaboration → Projects → Templates → Discover, Available or My templates. Search, refresh or use More |
 | Use                               | Open details → Use this template → choose the creation/application target and review configuration                                                                              |
 | Import YAML                       | Import → .yaml/.yml (up to 1 MiB) → preview → save to My templates; resolve validation errors                                                                                   |
 | Save/export project configuration | Project settings → Configuration sharing (requires template-store support) → import, save to My templates or export configuration YAML                                          |
-| Save/export group configuration   | Use save/export template in team details; inspect content and sensitive information before sharing                                                                              |
+| Save or export team settings | Open configuration sharing in the team details. Review files for sensitive information before sharing |
 | Sync/publish                      | Sync pending local content; publishing requires reviewing its confirmation before submitting. Save, sync and publish differ; unavailability does not mean content became public |
 
 ## New Issue content and assignee
-
-Record an issue directly at the top of **Collaboration → My work**; choose the project and enter content. Type **@** to select an available member, agent or team; explicitly assign with the assignee control below. A manually chosen assignee takes precedence over mentions: mentioning multiple people does not assign them all.
 
 <a id="personal-collaboration-home"></a>
 
 ### Personal collaboration home
 
+On the desktop, **Collaboration → My work** opens with the composer collapsed. If you have a project, select the pencil button **Record an issue or create a task** in the header. **Collapse the composer** hides it and retains your draft and attachments on this page.
+
 In a wide desktop window, drag the edge between the left Collaboration navigation and the content area to resize the navigation. Switching to Tasks uses the same width. Tab to the divider, use the Left and Right Arrow keys to resize, or use Home and End to reach the current minimum and maximum. Narrower windows reserve space for the content and restore the preferred width when space becomes available. Drag the divider toward the left edge to hide the navigation, select **Expand sidebar** in the content area to restore it, or use the configured sidebar shortcut (Command+B by default on macOS) to toggle it.
 
-In a narrow window, select **Collaboration navigation** above the page to reveal the complete Issue, project and management navigation. Selecting a destination closes it; select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus; Enter or Space activates it.
+In a narrow window, select **Collaboration navigation** above the page to reveal **My work**, **Projects**, **Agents** and your collaboration groups. Selecting a destination closes it. Select the entry again or press Escape to return to the content. The navigation temporarily occupies the content area while drafts remain intact. The top workspace strip reveals its current tab after switching or resizing. Arrow keys, Home and End move tab focus. Enter or Space activates it.
 
-With no projects yet, the home starts with **Start with your first issue**. **New issue** opens the existing independent-Issue form without requiring a project. Independent Issues belong to the signed-in account; if disconnected, complete the existing sign-in flow first. Project association remains optional. To create or import a project, open **Projects → Personal group → Create project** in the sidebar; blank projects, local folders and existing projects remain available.
+If you have no projects yet, select **Start work** in the header to see the first-use guide. You can also select **New issue** in the sidebar to create an independent issue without a project. To create a project, go to **Collaboration groups → Personal group → … → New project**. To import a local project, select **New project → Import existing project** in a local group’s project list.
 
 **Collaboration project** selects where the Issue is saved; **Code workspace (optional)** in **Create task** selects the code directory used for execution. These selections are independent. Work that does not need a repository can run without a code directory. The recording area stays compact; mode switches retain drafts and attachments.
 
@@ -143,11 +176,11 @@ Selecting, switching or clearing a code workspace on the home updates execution 
 
 Connection failures retain the entered address and explain how to check the service address and network or contact the team administrator. Expand **Technical details** to inspect the underlying error.
 
-When disconnected, **New issue** explains cloud storage and sign-in before authorization, then resumes the independent-Issue form on success. Cancelling returns to the current work. The disconnected first-use home omits empty-list filters when there are no projects; existing Issue filtering and recovery stay available. Use arrow keys, Home and End to switch creation modes; the selected tab participates in the Tab order.
+When disconnected, **New issue** explains cloud storage and sign-in. After you sign in, the independent issue form opens. Cancel to return to your work. Use arrow keys, Home and End to switch creation modes. Tab moves focus to the selected mode.
 
 Sidebar titles use a consistent type scale and wrap to display their full content. The original content remains in the description. Unsent text, goal mode, attachments and the selected collaboration project survive a round trip through global settings and remain isolated by account and service. Opening navigation pauses read receipts for the hidden assistant conversation. Narrow windows reveal and focus the opened Issue; **Back to issues** restores the previous list position, while assistant/Issue tab navigation keeps keyboard focus in the tablist. Issue rows avoid repeating the source text used as the title prefix, while narrow details group primary properties compactly. Comments remain in the activity section.
 
-On desktop, **Hide sidebar** beside the home heading gives the Issue list more space. **Show sidebar** restores the assistant or details without clearing unsent input. Opening or creating an Issue reveals the sidebar. Empty states identify the current assignment or unfinished scope. **View all participating items** selects Participating and All; when that scope is confirmed empty, **Start writing** focuses the current composer without submitting. Read failures retain the existing error and retry action rather than appearing empty.
+In a wide window, drag the right sidebar divider to resize the panel or double-click to reset its width. **Hide sidebar** beside the home heading gives the issue list more space. **Show sidebar** restores the assistant or details with unsent input intact. Opening or creating an issue reveals the sidebar. If the loaded issues do not match the current view and more results are available, keep loading. If a read fails, select **Retry**.
 
 The **Assistant tasks** entry above the chat shows pending items from the visible Issue list and running counts from known collaboration tasks. Counts appear only for known work; unread task sources are not treated as zero. Opening it uses the existing work list without additional background polling.
 
@@ -155,19 +188,21 @@ In the desktop Issue details, properties, linked tasks, discussion, and history 
 
 The Issue comment toolbar adapts to its own width: sending uses an arrow in narrow panes, while assignment and lane movement retain separate controls. Open either picker to inspect its selected target. Sending still commits staged changes together.
 
-The home defaults to a compact **Record an issue** composer. Choose a project, enter content, optionally assign it to a member, agent or team, and select **Record**. Recording does not directly launch a task; automatic handling of assigned Issues still follows the assistant settings. To begin immediately, select **Create task**; the draft and attachments carry into the Tasks composer with model, plugin, workspace, attachment, plan-mode and voice controls. Submitting automatically derives the Issue title from the content and creates the linked execution in one flow. Results use the existing Issue publication flow. The list stays visible and the new Issue and task open on the right. A rejected start retains the draft and retries the same Issue. Switching back to **Record an issue** preserves drafts.
+Expand the composer, choose **Record an issue**, select a project and enter the details. Type **@** to mention a member or an agent. An explicit assignee takes precedence over mentions. Select **Record** to create the issue. Automatic handling follows the assistant settings.
 
-Collaboration opens **My work** with **Needs my action** selected, showing Issues whose assignee is you. Choose **Following** for the broader participation list. Both scopes group issues by project and initially show **Unfinished** work. Choose **All** to include completed or cancelled issues. Select a project group header to collapse or expand it. When multiple groups are visible, the toolbar provides **Collapse all / Expand all**. Pending questions explicitly addressed to you show **Needs my input** in the same list.
+To begin immediately, switch to **Create task**. The draft and attachments carry over to the task composer with model, plugin, workspace, plan mode and voice controls. Submitting generates the issue title and starts the linked task. The list stays on the left and the new issue and task open on the right. If the task fails to start, retrying keeps the draft and reuses the same issue.
 
-**Needs my action** prioritizes questions, reviews and approvals addressed to you, followed by unstarted assignments, ongoing work and other unfinished issues. Within each category, priority precedes recent activity. Finished and cancelled issues come last. **Following** keeps issues needing your intervention first and otherwise uses recent activity. New comments and execution completion count as activity. Execution heartbeats do not. Projects needing intervention come first, with other projects retaining their existing order. Both local and cloud stores apply ordering before pagination. Use **Sort** above the list to select **Needs my attention**, **Longest assigned**, **Recent activity**, or **Priority**. The timer shows how long an issue has been assigned to you. It resets on reassignment and stays hidden when the assignment time is unknown. Newly created Issues appear near the top and open on the right. Use **Open in project** in the detail header to view the Issue in its project.
+The desktop **My work** page has three views. **Needs my action** opens by default and shows unfinished issues assigned to you. **Following** shows unfinished issues you participate in that are currently assigned elsewhere or unassigned. **Completed** only shows completed issues. All three exclude archived issues. Select a project heading to collapse or expand it, or use **Collapse all / Expand all** when multiple groups are visible.
+
+**Needs my action** prioritizes questions, reviews and approvals addressed to you, followed by unstarted assignments, ongoing work and other unfinished issues. Within each category, priority precedes recent activity. **Following** keeps issues needing your intervention first and otherwise uses recent activity. New comments and execution completion count as activity. Execution heartbeats do not. Projects needing intervention come first, with other projects retaining their existing order. Both local and cloud stores apply ordering before pagination. Use **Issue order** above the list to select **Needs my attention**, **Longest assigned**, **Recent activity**, or **Priority**. The timer shows how long an issue has been assigned to you. It resets on reassignment and stays hidden when the assignment time is unknown. Newly created Issues appear near the top and open on the right. Use **Open in project** in the detail header to view the Issue in its project.
 
 Starting work through **Create task** prevents assistants from automatically taking over that assignment or reserving extra role tasks. Once AI title generation finishes, its title updates the new Issue's provisional title, preserving any manual title edit. A later reassignment can be handled by assistants again. Ordinary assignments made through **Record an issue** still follow assistant settings; one automatic assignment selects one matching role. A reservation awaiting Runtime creation shows **Waiting for assistant** and cannot open as a running task. After the Runtime creates the task, its original conversation becomes available.
 
-**Record an issue** and **Create task** are two ways to start. You can switch between them without losing your draft. In both modes, select the collaboration project above the editor. The project selector has no background at rest and uses a subtle hover state. Issues appear in a project-grouped list with title, status and assignee kept together, followed by the summary, assignment comment and a linked-task summary. Select an issue for details or a linked task to open its execution.
+Select an issue in the home list for details or a linked task to open its execution. After creating an issue, the home page switches to **Needs my action** or **Following** based on the assignee.
 
-The right workspace uses the task interface's tab style and opens **Stand-in** by default. The assistant tab remains available alongside at most one Issue detail tab. Selecting another Issue replaces the current detail without navigating the list; selecting it again focuses that detail. The tab shows the Issue title, with its project and number in the tooltip. Closing the detail returns to the assistant. Unsubmitted edits are retained and restored when reopening the Issue. Only the visible stand-in conversation confirms messages as read. Details reuse the full board Issue workflow. Expand **My tasks** to see the linked executions. If you can create a task, select **Create task** in that section to open the conversation in the same right-hand tab. Linked tasks use the same second pane; closing the conversation returns to the Issue and closing the Issue returns to the home list.
+The right workspace uses the task interface's tab style and opens **Assistant** by default. The assistant tab remains available alongside at most one Issue detail tab. Selecting another Issue replaces the current detail without navigating the list. Selecting it again focuses that detail. The tab shows the Issue title, with its project and number in the tooltip. Closing the detail returns to the assistant. Unsubmitted edits are retained and restored when reopening the Issue. Only the visible stand-in conversation confirms messages as read. Details reuse the full board Issue workflow. Expand **My tasks** to see the linked executions. If you can create a task, select **Create task** in that section to open the conversation in the same right-hand tab. Linked tasks use the same second pane. Closing the conversation returns to the Issue and closing the Issue returns to the home list.
 
-The **Stand-in** tab opens a conversation using the default assistant’s identity, configuration, and execution device from My assistants, with separate collaboration history. This conversation stays in the home assistant and is excluded from the ordinary task sidebar. Send your request to discuss projects and Issues using existing collaboration tools and current permissions. No specific business workflow or automatic board subscription is preset. Select **Assistant tasks** to view Issue-related work grouped by assistant and processing status; select **Chat** to return without losing your draft. Open a work item to continue its original conversation, or a pending Issue to open its details. **Assistant settings** opens the default assistant settings. The work list retains board connection guidance; chatting does not require automatic processing to be enabled.
+The **Assistant** tab opens a conversation using the default assistant’s identity, configuration, and execution device from My assistants, with separate collaboration history. This conversation stays in the home assistant and is excluded from the ordinary task sidebar. Send your request to discuss projects and Issues using existing collaboration tools and current permissions. No specific business workflow or automatic board subscription is preset. Select **Assistant tasks** to view Issue-related work grouped by assistant and processing status. Select **Chat** to return without losing your draft. Open a work item to continue its original conversation, or a pending Issue to open its details. **Assistant settings** opens the default assistant settings. The work list retains board connection guidance. Chatting does not require automatic processing to be enabled.
 
 Issue rows show title, status, assignee, tags, date and a content excerpt. When an actual assignment comment exists, **Assignment comment** shows its text and author. Assignment context and task bindings load in the same bounded page without per-Issue requests. The linked-task summary shows the task count, the first two names and up to two live statuses. Narrow lists prioritize the count and status, wrapping them when needed. A single task opens directly. Select the summary to choose between multiple tasks. Collaboration items awaiting you show a bell and **Needs my input**, linking to the Issue. Projects use readable group names, cards use #numbers, and detail tabs show Issue titles, with project names and numbers in their tooltips.
 
@@ -202,7 +237,7 @@ An outside participant manages only the invited Issue: reading, commenting, edit
 
 | Feature                            | Steps                                                                                                                       | Conditions and result                                                                                              |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Add project member                 | Project settings → Project members → Add member → search username/email → choose role → click result                        | Clicking adds immediately; no extra Save button; requires management permission                                    |
+| Add a project member | Project settings → Project members → People → Invite member → search by username/email → choose role → select a result | Selecting the result adds the person immediately. Available to cloud project managers |
 | Responsibilities, role and removal | Edit responsibilities/capabilities on the row and blur to save; change role/remove where allowed                            | Inherited membership, effective role and permissions constrain actions; not every member can be removed            |
 | Discuss, assign or move            | Issue details → discussion composer → Assign to or Move to → select target → Send and update                                | Selection only stages changes; without text, select Update issue; use × to cancel a selection                      |
 | Close and reopen                   | Issue details → arrow beside Send inside the composer, bottom right → Close issue or Reopen issue                           | With a draft, the action is Comment and close; details stay open and closure uses the existing Completed state     |
@@ -307,7 +342,7 @@ After enabling **Settings → General → Experimental features**, open **Edit p
 
 ### Create a local or cloud project space
 
-The sidebar places projects without another group under **Personal group**. Open its **… → Create project** action. New projects default to the current device while disconnected and to the cloud while connected. The creation dialog configures a new project and does not offer folder creation or existing-project import buttons:
+The sidebar places projects without another group under **Personal group**. Select **… → New project** beside the group. New projects default to the current device while disconnected and to the cloud while connected. You can choose the storage location in the creation dialog.
 
 - A **local project** is stored on the current device and is available only on that device.
 - A **cloud project** is stored in Wegent Cloud and supports collaboration across devices signed in to the same account. Selecting it while signed out starts the sign-in flow. If the account has no cloud space after sign-in, Wework creates one before continuing project creation.
@@ -321,11 +356,11 @@ The storage location cannot be changed after the project is created. The task so
 
 Expand **Advanced settings** to edit the description or task source; the collapsed **Description, task source** summary previews its contents. After choosing an external task source, it also shows the selected provider and any missing required information. New cloud projects default to **Private**. Choosing **Public** gives all signed-in users read-only access to issues they can view; this is a fixed explanation, not another role selection. **Default visibility for new issues** independently offers **Visible to project users** or **Related people only**. These choices are saved when you click **Create project**.
 
-**Add collaborators** separates People, Agents, and Groups. Empty lists explain the current category. When directory search is available, search for people by name or email; if there are no matches, change the query or category. You may also create the project first and add collaborators in project settings later.
+**Add collaborators** separates People, Agents and Teams. Empty lists explain the current category. When directory search is available, search for people by name or email. If there are no matches, change the query or category. You may also create the project first and add collaborators in project settings later.
 
 ### Create a cloud collaboration project from a template
 
-Choose a template through **Discover templates** in project creation. **Add collaborator** stays available: People, Agents and Teams share one search query, and changing template roles preserves manually added collaborators.
+Choose a template through **Discover templates** in project creation. **Add collaborators** remains available. People, Agents and Teams share one search query. Changing template roles preserves collaborators you added manually.
 
 **Runtime (optional)** starts collapsed below collaborators. It lists online, usable devices; selecting one shares it with the parent group and grants it to the project. Creating a project or importing a template does not require a device or model. You may retry a failed inventory load or configure it later.
 
@@ -333,25 +368,37 @@ When importing into an existing project, choose **Apply template** directly or e
 
 ### Configure local project collaborators
 
-Wework automatically maintains a **Current device agent** in the local space, so users do not need to create an agent first. A new local project includes **Me** and the **Current device agent** by default. You can remove the agent before creation or add it again through **Add collaborator**. Creating a project does not automatically create a collaboration group.
+Wework automatically maintains a **Current device agent** in the local space, so users do not need to create an agent first. A new local project includes **Me** and the **Current device agent** by default. You can remove the agent before creation or add it again through **Add collaborators**. Agents work independently by default.
 
-When two or more agents are selected, the creation flow recommends organizing them into a collaboration group. After confirming, choose a generation model and optionally add collaboration instructions in the task composer. Wework progressively generates the leader, member responsibilities, assignment principles, and suggested workflow. You can edit the result before saving and update it later in project settings.
+When you select two or more agents, choose **Keep direct collaboration** or **Assign a lead**. Choose a model and optionally add instructions to generate a lead, member responsibilities, assignment guidelines and a suggested workflow. Review and edit the suggestions, then select **Save responsibilities**. You can adjust them later under **Project settings → Project members → Team roles**.
 
-### Use workspace agents in a project
+### Invite project members and assign team roles
 
-After creating or adding an agent under **Project settings → AI configuration → Agents**, an administrator can select it under **Assignee → Workspace agents** on a new or existing Issue. Assignment executes according to project configuration. Use **Add agent → Existing agents** on that settings page to enable it beforehand. Catalogs show the configured display name or the resource name when no display name is set.
+<a id="project-members"></a>
+
+Open **Project settings → Project members** to see agents, the teams they lead and your colleagues on one page. Actions depend on your project role.
+
+- Select **Invite agent** to search for an existing agent. Choose one and select **Add to project**, or create an agent in the picker. You can then assign issues to the agent or mention it with @.
+- Check roles, responsibilities and assignees below each lead. Select **Collaboration settings** beside a team to adjust its roles. Use **Team roles** to review all teams and assign roles marked **Unassigned**.
+- In a cloud project, managers can select **People → Invite member** to add colleagues. Project permissions and team responsibilities are separate.
 
 Local spaces save the agent configuration in the project, preserving its resource name, display name, model policy, and tools. In cloud spaces, workspace sharing grants use permission, while a project binding determines where the agent is available. Sharing does not grant permission to edit its source definition. Execution still requires an authorized project device and model.
+
+In cloud projects, maintainers can choose **Project settings → Project members → Team roles → Adopt my assistant team**. Select your team and map each role, including the lead, to a distinct project Agent running the corresponding Team. The form preselects unique account Team matches using resource ownership, namespace, name and the project binding. On save, the device exports the portable execution definitions, including Bot prompts, for server-side verification. Invite and authorize any missing agents under **Project members** first. Return to this entry to bind new source roles. After saving, you can assign issues to the team. Adopting the same team again reuses its existing assignments. The project operates through its virtual members. Personal connections, device routes and conversations stay with the personal assistant.
+
+Local projects can adopt a team stored on this device while offline. Grant a workspace Agent access to the project first. For a device-private Team, select an existing project Agent to execute the role definition with project identity and grants. If the source has only a remote role name and device route, import the role onto this device and select the local role in the source team before adopting it.
+
+In **Project settings → Project members**, select **Delete** beside the agent and confirm. Existing tasks, execution history and shared source resources remain intact. Reassign or remove the agent’s roles as team lead, member or stage executor first. You cannot delete the system-managed current device agent. Under **Team roles**, deleting a project team or removing a shared team from the project also requires confirmation.
 
 <a id="agent-capabilities"></a>
 
 ### Agent capabilities and disabled state
 
-Open **Project settings → AI configuration → Agents → Edit** on the relevant entry. Template-imported and manually created Agents use the same editing entry in both local and cloud projects. Project Maintainers can edit project-owned definitions, including entries created by other members; explicitly private definitions remain creator-only. Shared and personal Agent source definitions still require their original editing permission. Unchanged hidden MCP configuration is preserved; editing a project definition does not grant access to another person's private credentials. Click **Save** to apply changes and refresh the project list. A failed write keeps the form open with its values and an error. If the write succeeds but refreshing the list fails, the editor closes and the list offers a retry that only reloads data. Saving other fields preserves untouched routing; older Agents do not need a model-policy upgrade first.
+Open **Project settings → Project members → Edit** on the relevant entry. Template-imported and manually created Agents use the same editing entry in both local and cloud projects. Project Maintainers can edit project-owned definitions, including entries created by other members. Explicitly private definitions remain creator-only. Shared and personal Agent source definitions still require their original editing permission. Unchanged hidden MCP configuration is preserved. Editing a project definition does not grant access to another person's private credentials. Click **Save** to apply changes and refresh the project list. A failed write keeps the form open with its values and an error. If the write succeeds but refreshing the list fails, the editor closes and the list offers a retry that only reloads data. Saving other fields preserves untouched routing. Older Agents do not need a model-policy upgrade first.
 
 In **How it runs → Runtime**, choose Codex, Claude Code, or ACP. For ACP, choose a device with Antigravity or another ACP tool configured in **Execution environment**, then select the tool instance and model under **Model**. Select **Save** to apply the settings to new assignments.
 
-Assignment errors identify the Agent, the Issue's bound environment, the policy environment and the denial reason. For a policy conflict, open **How it runs** in the editor above and configure the Agent to use the Issue's bound device. For missing workspace or project authorization, restore the grant on the indicated **Execution environments** page, then assign again. When group members have no common runner, the error lists each member and its eligible devices. Rejected assignments preserve the saved assignee and do not automatically move historical sessions to another device.
+Assignment errors identify the agent, the issue’s current device, the device required by policy and the reason for rejection. For a conflict, open **How it runs** and choose the device already linked to the issue. If permission is missing, restore the grant under **Group settings → Execution environments** or **Project settings → Run settings** and assign again. If the team has no common device, the error lists the devices each member can use. Rejected assignments preserve the saved assignee and leave existing conversations on their original devices.
 
 In a global, space or project agent create/settings form, check resource ownership and choose the capability source:
 
@@ -369,8 +416,8 @@ In a global, space or project agent create/settings form, check resource ownersh
 
 ### Add and create Agents
 
-When adding an Agent, search existing Agents by name or owning space, or open
-the creation form. New Agents default to **Automatic selection** for execution
+Under **Project settings → Project members → Invite agent**, search by name or owning group, or select
+**New agent**. New Agents default to **Automatic selection** for execution
 and the first available cloud model. Enter the name and responsibilities first,
 then independently expand **Tools and skills** and **How it runs** as needed.
 Both sections preserve your draft. The collapsed runtime section labels the
@@ -387,9 +434,9 @@ device. Editing an existing Agent preserves its saved choices.
 
 Cloud model requests end after 10 seconds and release the pending cache entry,
 so refreshing starts a new request. You can still select and save a cloud model
-while device-native model discovery fails or remains pending. Collaboration groups
-load their member list independently. A member loading failure offers a retry;
-loaded groups, Agents, and group saves remain available.
+while device-native model discovery fails or remains pending. Teams
+load their member lists independently. If a list fails to load, select **Retry**.
+You can still view loaded teams and agents and save team changes.
 
 Basic project settings initially show project properties. Expand **Tags** to load
 task tags, with retry on failure. Once loaded, tags used by tasks remain manageable;
@@ -429,9 +476,9 @@ Project-space lists, default-space selection, and current-task links are resolve
 
 ### Initialize the project execution environment
 
-Creating and manually handling an issue does not require an initialized execution environment. Starting an AI execution task requires the project's execution environment to be initialized on at least one online device. If the collaboration home reports that the environment is not initialized, choose **Configure execution environment**, initialize an available device in project settings, and then return to the issue to continue execution.
+You can create and update issues manually without preparing a project directory. On the first agent run, Wework prepares it on an authorized online device. If the environment is not ready, open **Project settings → Run settings** to check the device and project setup.
 
-After initialization, the collaboration home reads the latest project configuration and device status again; reloading the page or reopening the project is not required. If the device is marked complete but the warning remains, confirm that the device is still online and reopen the execution-environment settings to check the initialization result.
+After setup, the collaboration home reloads project and device status. If a warning remains, check that the device is online and review the preparation result in **Run settings**.
 
 ## Board quick start
 
@@ -525,31 +572,41 @@ Use the project-space header to switch among **Board**, **Calendar**, **Gantt**,
 
 Calendar and Gantt filters, grouping, and sorting are first stored as personal settings on the current device. Choose **Restore project settings** to discard personal changes. Members with project-management permission can choose **Save as project settings** so other members open the project with the same defaults.
 
-## Execution environment in Project settings
+## Project members and run settings
 
-Switching between settings pages within the same project keeps unsaved drafts on visited pages, including execution-environment repositories and setup steps, and collaboration-group rules and stages. Returning lets you continue editing. Switching pages neither saves changes nor runs setup commands. Drafts are discarded when leaving project settings, switching projects, or reloading the app; use the owning page's Save action first.
+<a id="project-run-settings"></a>
 
-Opening a collaboration group shows its name and goal first, followed by summary rows for members, rules, environment requirements and sharing. Expand each row to edit; multiple regions can remain open. The footer shows whether changes are saved. **Discard changes** restores the saved configuration, and **Save** submits the changes. Expanding or collapsing a region never saves configuration.
+Use **Project settings → Project members** to invite people and agents and review team roles. Open **Project settings → Run settings** to check how agents run.
 
-Reference stages have a **Stage description** and an **Executor**. Choosing **Back to groups** with unsaved changes offers **Continue editing** or **Discard and return**. Group sharing uses the last saved version and explicitly identifies unsaved changes; save the group first to include them.
+- **Devices and models** shows each agent’s settings. A run can use the agent’s configuration, prompt you to choose when delegating, or draw from project devices. External agents run in their own systems.
+- Choose **Project devices → Add device** to authorize a device. Expand **Project setup** to configure repositories and setup steps. Wework prepares the project directory on the first run. Managers can also save the configuration and choose **More → Prepare project directory ahead of time** on an online device.
+- If available in your cloud project, use **My coordinator settings** to choose the device and model for your own coordinator in this project. Agents carrying out assignments keep their own configurations.
 
-Agent, group-creation and automatic-rule dialogs keep Tab / Shift+Tab inside the active dialog. Escape closes the topmost layer and focus returns to its trigger. Deleting an automatic rule requires confirmation; canceling preserves it. Users without project management access can inspect rules through a read-only editor.
+When you switch settings pages in the same project, unsaved drafts on visited pages are retained, including repositories, setup steps, team rules and reference stages. Switching does not save changes or run setup commands. Save on the relevant page before leaving project settings, switching projects or reloading the app.
 
-In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
+Open a team under **Project members → Team roles** to view its name and goal. Expand the rows for members, rules, execution requirements and sharing to edit them. You can keep several rows open. The footer shows whether your changes are saved. Select **Discard changes** to restore the saved settings or **Save** to submit changes.
+
+Reference stages have a **Stage description** and an **Executor**. Selecting **Back to team and roles** with unsaved changes offers **Continue editing** or **Discard and return**. Sharing uses the last saved version. Save first to include recent changes.
+
+Project dialogs for inviting agents, creating teams and configuring automatic rules keep Tab / Shift+Tab inside the active dialog. Escape closes the topmost layer and focus returns to its trigger. Deleting an automatic rule requires confirmation. Canceling preserves it. Users without project management access can inspect rules through a read-only editor.
+
+Under **Project settings → Automatic processing**, choose **Agent** or **Agent with a team** as the processing target. The lead coordinates the team, and each agent uses its own run settings. In the processing-target list, use arrow keys or Home / End to move focus and Enter to confirm. Escape closes the list and returns focus to its trigger. When the server rejects a Cron expression, the editor preserves the draft, opens advanced settings and focuses the invalid field. Correct the expression and save again.
 
 In narrow windows, **Collaboration navigation** above project settings expands Home, projects and the other collaboration entries. Selecting a location collapses it again to leave room for configuration.
 
-Each setup step has **Setup command** and **Working directory (optional)** fields. An incomplete repository associates the validation error with its empty fields and focuses the error message. Complete or remove the repository and save again. Editing or saving configuration in settings does not execute setup commands. Initialize starts environment preparation.
+Each setup step has **Setup command** and **Working directory (optional)** fields. An incomplete repository associates the validation error with its empty fields and focuses the error message. Complete or remove the repository and save again. Editing or saving configuration in settings does not execute setup commands.
 
-**Project members** manages human access. **AI configuration → Agents / Collaboration groups / Execution environments** manages execution and coordination. **Basic information → Tags → New tag** provides a persistent **Tag name** label; enter the name and submit **New tag**.
+Under **Basic information → Tags**, enter the **Tag name** and select **New tag** to submit it.
 
-After saving a collaboration group or automatic rule, you can return directly to Basic information without reloading. If **Configuration saved, but project details could not be refreshed. Retry the refresh.** appears, **Retry** only reads project details again; it never repeats the configuration write.
+After saving team roles or an automatic rule, you can return directly to Basic information without reloading. If **Configuration saved, but project details could not be refreshed. Retry the refresh.** appears, **Retry** only reads project details again. It never repeats the configuration write.
 
 An Agent's **How it runs → Automatic allocation** uses cloud models. When no models are available for this mode, choose **Specify device** to open the same execution-environment picker and select a device for its native models. No device is bound automatically.
 
 Opening a template under **Configuration sharing → Choose template** shows its details within the same dialog. Choose **Back to templates** to continue browsing. **Confirm collaboration configuration → Customize members** switches between the role summary and editing form. Use **Save to My templates** to retain the current configuration or **Export configuration (YAML)** to download it.
 
-In a collaboration project, open **Project settings → Execution environment** to add a repository and initialize an execution environment when needed. A project without a repository can use a blank workspace. Normally, selecting a repository or entering its Git URL is enough: the name and directory are derived automatically. Expand **Advanced options** only to customize the name, directory, or branch. Setup steps are optional; no placeholder fields are required to save the configuration.
+Use **Project settings → Run settings → Project setup** to add repositories and setup commands. Projects can use a blank working directory without a repository. Selecting a repository or entering its Git URL fills in its name and directory. Expand **Advanced options** to customize the name, directory or branch. Setup steps are optional.
+
+Once setup finishes, the device row in **Project settings → Run settings** shows **Project directory ready**. A version conflict preserves your draft. **Load latest configuration** replaces it with server values. **Keep draft and refresh version** retains your input without submitting it. Review the draft before clicking **Save configuration**. A failed read can be retried without repeating a write.
 
 Manual work does not require execution-environment initialization or an extra form. Choose status or assignee in Issue details; property changes save independently of unsaved description. See this page's [project operations](#project-controls) for discussion assignment, archive and restore.
 
@@ -557,7 +614,7 @@ Manual work does not require execution-environment initialization or an extra fo
 
 ## Message AI
 
-Select the always-visible **Ask AI** button on the right of the board to expand its conversation sidebar. The **New conversation** icon next to a project in the collaboration sidebar also opens it. No collaboration group, AI leader, or experimental feature is required. Both local and cloud projects are supported. New conversations run on the current computer with the current project board as their default context, subject to the user's actual access and execution permissions.
+Select the always-visible **Ask AI** button on the right of the board to expand its conversation sidebar. The **New conversation** icon next to a project in the collaboration sidebar also opens it. You can start without configuring a team, choosing an AI lead or enabling experimental features. Both local and cloud projects are supported. New conversations run on the current computer with the current project board as their default context, subject to the user's actual access and execution permissions.
 
 The sidebar keeps the current project and Issue capabilities visible. Ask **list issues** to query this project's Issues, or request Issue creation, status changes, or assignment changes. Results identify the project and Issue; an empty result explicitly states that no matching Issues were found in the current project. Say **list personal tasks** or **list my conversations** for personal execution tasks or conversations. The assistant asks for clarification only when the target is ambiguous. The home assistant has no implicitly selected project; name the project when needed.
 
@@ -565,7 +622,7 @@ The board filter toolbar adapts to its pane's available width. In a narrow pane,
 
 Send a message directly without selecting another project or working directory. The sidebar header identifies the current project. Start new conversations, switch between existing conversations, or reopen the sidebar and choose a previous conversation to continue it. Local and cloud project histories are kept separate. If the local execution environment is unavailable, the sidebar reports the error; send again after recovery. Creating the first conversation or refreshing the conversation list preserves a follow-up draft already being typed. Starting, returning to and switching conversations retain each conversation’s own draft.
 
-Opening a conversation does not enable background project coordination. For work that needs a tracked owner, status, and deliverables, create a board task and assign a member, robot, or collaboration group.
+Opening a conversation does not enable background project coordination. For work that needs a tracked owner, status, and deliverables, create a board task and assign a person, an agent or an agent with a team.
 
 ## Issue details and execution tasks
 
@@ -604,7 +661,7 @@ In the web interface, execution-activity replies retain unsent queued content. I
 
 The web comment composer tracks execution catalog and model discovery separately. Retry refreshes the execution catalog and models for the currently selected device. A failed refresh retains information from the same source, while failed or pending model discovery remains unready. Changing runtime connections clears the previous workspace selection and model results. Replies bound to an existing execution session do not depend on successful model discovery for a new task.
 
-For ordinary tasks linked to local issues, the Executor writes the issue status from the runtime lifecycle. The board and the issue summary above the task composer use lifecycle transitions to refresh the issue. An ordinary private task linked to a cloud issue marks it **In progress** after task creation is accepted. For collaboration groups, the manager agent evaluates member outcomes and changes the issue status; member task creation callbacks do not overwrite the manager's decision.
+For ordinary tasks linked to local issues, the Executor writes the issue status from the runtime lifecycle. The board and the issue summary above the task composer use lifecycle transitions to refresh the issue. An ordinary private task linked to a cloud issue marks it **In progress** after task creation is accepted. When an agent leads a team, it assesses the members’ results and updates the issue status. Creating a member task does not overwrite that decision.
 
 Use the UI's archive action for an unneeded Issue from its board card, table row or details' top-right Actions menu. Review subtasks and linked runs first; failure to stop a run means that merely submitting the request is not successful archival. Restore from the project's Archived list. Archival is not permanent deletion.
 
@@ -643,7 +700,7 @@ Automatic repair reuses the PR/MR monitoring state shown on the board and in the
 
 Automation rules can run on a schedule or be triggered by project events such as task creation and by webhooks. Rules can be enabled or disabled, run immediately, inspected through their run history, and cancelled while unfinished. Scheduling runs on the server, so the Wework client does not need to remain online.
 
-When a collaboration group handles an Issue, its lead plans work using the roster and stages saved at assignment. A human lead opens **Coordinate this round** in the Issue detail, adds assignments, selects recipients, enters instructions and chooses **Dispatch work**. Once results are in, choose **Submit decision**, select a status and give a reason. An Agent lead uses the same dispatch and result handling. The manager writes a specific execution prompt for each child task; members receive that assignment prompt rather than the static role description in group settings. After members report their outcomes, the manager decides whether to continue work, request review, or complete the issue. This flow does not depend on preset stages or a collaboration-mode option.
+An agent leading a team plans the work using the members and stages selected for the issue. It gives each member specific instructions for that assignment. After reviewing the results, it can continue work, request review or complete the issue. If an existing team has a human lead, the lead can open **Coordinate this round** in issue details, add work, select recipients, enter instructions and choose **Dispatch work**. Once results are in, select **Submit decision**, choose a status and give a reason.
 
 Issue activity describes assignments as “Project manager assigned ‘Task title’ to Member” without repeating a manager role label. When a linked execution is available, select **View execution** to open its details.
 
@@ -717,20 +774,20 @@ Wegent on the web has the same New Issue, Needs my action, Created by me, and Pa
 
 On the collaboration home and personal Issue pages, a small icon in the filter toolbar indicates loading and keeps existing rows in place during refresh.
 
-Select **Assigned**, **Created** or **Joined** below the project list in the Collaboration sidebar. Each view includes local and cloud project issues and independent cloud issues for your account. Use **Show archived independent Issues** in the filter toolbar to include archived items. Rows show the creation time. When the list narrows, the status and assignee move below the title.
+Select **Needs my action**, **Created by me** or **Participating** under **Collaboration → My work**. Each view includes local and cloud project issues and independent cloud issues for your account. Use **Show archived independent Issues** in the filter toolbar to include archived items. Rows show the creation time. When the list narrows, the status and assignee move below the title.
 
 On **My work**, selecting an issue opens a tab on the right. Saving a new or shared independent issue opens a detail drawer. In the three personal issue views, the drawer stays expanded when you switch issues. A linked task opens a second drawer. Close it to return to the issue, or select the project heading in the list to open its board.
 
 Connect a cloud account and choose **Collaboration → New issue**.
 
 1. Describe the outcome you want. Keep **No project** for an independent issue or choose a project.
-2. Select the assignee at the top and search **People**, **Agents** or **Teams**. After assigning the issue to someone else, an agent or a team, choose **Add collaborators** to invite others.
-3. Open **More settings** to set status, priority and due date. For an independent issue assigned to an agent or team, choose the device and model in the form. Project issues use project settings. Adding a device immediately updates project access, which persists even if you cancel the issue. See [Collaboration device settings](./devices.md#collaboration-device-defaults).
+2. Select the assignee at the top and search **People** or **Agents**. When team support is available, select **Solo** or **With a team** under **Agents**. For team work, check the lead and roles. Choose **Add collaborators** to invite others.
+3. Open **More settings** to set status, priority and due date. For an independent issue assigned to an agent, choose the device and model in the form. Project issues follow the project’s run settings. Adding a device immediately updates project access, which persists even if you cancel the issue. See [Collaboration device settings](./devices.md#collaboration-device-defaults).
 4. Add, preview or remove attachments as needed. Check the audience in the footer and select **Create Issue** or **Delegate**. You can start a task from the saved issue. **Save draft** keeps the issue and attachments in this session only. Choose run settings again when you resume the draft.
 
 Independent issues are private to the creator until invitations are added. Inviting a team grants access to its members at the time of invitation. Later membership changes do not expand access. If you close the form with unsaved changes, choose **Keep editing** to retain your input.
 
-Project and assignee pickers focus a search field when opened. Search projects by name, key or group; group names and project keys distinguish duplicate names. Assignees are grouped as People, Agents and Teams. Use Up/Down to browse candidates, Home/End to reach the first or last, and Enter on a focused candidate to select it. Enter in search does not submit the Issue. Escape closes the picker and restores trigger focus.
+Project and assignee pickers focus a search field when opened. Search projects by name, key or group. Group names and project keys distinguish duplicate names. Use Up/Down to browse candidates, Home/End to reach the first or last, and Enter on a focused candidate to select it. Enter in search does not submit the Issue. Escape closes the picker and restores trigger focus.
 
 The project list announces loading while title and description remain editable. Same-name participant candidates show identifiers, retained after selection and in the assignee picker. Invitations still use the original identities.
 
@@ -748,9 +805,9 @@ The creator can **Associate project** after reviewing the permission change: pro
 
 **Ask AI to help** creates a personal task from the currently authorized Issue content using the task page's selected device, workspace and model. It does not automatically change the Issue status or publish results; add the shareable conclusions as comments. Independent Issues are cloud-shared; cloud connection failures do not block local projects or the rest of the workbench.
 
-Open **Collaboration → Agents** for discovery. Execution devices, templates, and Teams are under **Collaboration → Collaboration management**. Your assistant remains on the right in My work.
+To find another agent you can use, open **Collaboration → Agents → Shared with me**. Your assistant remains on the right in **My work**.
 
-Independent Issue details show invited Agents and Teams. Before **Ask AI to help**, choose a processing Agent; the action rereads Issue access and starts a task with that Agent without requiring a project. Project Issues retain project access control. If project association fails, the form explicitly states that the Issue is saved and the association is incomplete. Correct the selection and retry without duplicate creation, or close to retain the saved Issue. Any later unsaved edits still require a discard decision.
+Independent Issue details show invited agents and teams. Before **Ask AI to help**, choose a processing agent. The action rereads Issue access and starts a task with that Agent without requiring a project. Project Issues retain project access control. If project association fails, the form explicitly states that the Issue is saved and the association is incomplete. Correct the selection and retry without duplicate creation, or close to retain the saved Issue. Any later unsaved edits still require a discard decision.
 
 If an edit encounters a version conflict, the local draft is retained. **Reload latest content** still lets you choose **Keep editing**; only **Discard changes and reload** discards local changes and reads the latest Issue. You can then edit the refreshed content.
 
@@ -763,11 +820,3 @@ In the Issue comment composer toolbar, use the **Assignment mode** branch icon a
 In Issue details, the action row beneath each top-level comment places **Create child Issue** beside **Reply**; replies within a thread retain their own **Create child Issue** action. Use the action on any existing visible comment, including comments with or without mentions. The popover pre-fills an editable title from the comment and lets you choose an assignee before clicking **Create** (or **Cancel** to dismiss); confirming also adds a discussion reply linking to the new child. Current Issue edit and comment permissions apply; mentions grant no additional access. Children retain the stricter of parent visibility and the project default so copied comments do not become project-public.
 
 The action row beneath an assistant reply provides **Copy** in the same row as **Create child Issue** and other comment actions. It copies the reply's original Markdown before rendering, preserving headings, lists, code blocks, and links for pasting into another task, conversation, or AI agent. The action briefly shows **Copied** after success. If copying fails, it shows **Copy failed**, and clicking again retries. User comments and execution events do not show this action.
-
-In cloud projects, maintainers can choose **Project settings → AI configuration → Collaboration groups → Adopt my assistant team**. Select your team and map each role, including the lead, to a distinct project Agent running the corresponding Team. The form preselects unique account Team matches using resource ownership, namespace, name and the project binding. On save, the device exports the portable execution definitions, including Bot prompts, for server-side verification. Add and authorize any missing Agent in project settings first. Return to this entry to bind new source roles. After saving, you can assign Issues to the group. Adopting the same team again reuses the project group. The project operates through its virtual members. Personal connections, device routes and conversations stay with the personal assistant.
-
-Local projects can adopt a team stored on this device while offline. Grant a workspace Agent access to the project first. For a device-private Team, select an existing project Agent to execute the role definition with project identity and grants. If the source has only a remote role name and device route, import the role onto this device and select the local role in the source team before adopting it.
-
-Project maintainers can choose **Project settings → AI configuration → Agents → Delete** and confirm removal. Existing tasks, execution history and shared source resources remain intact. Replace or remove all leader, member and stage references in collaboration groups first. System-managed current-device Agents cannot be deleted. Removing a collaboration group also requires confirmation; Cancel leaves it unchanged.
-
-Use **Project settings → AI configuration → Execution environments** to maintain AI devices, repositories and setup steps. Explicit preparation shows **Project directory ready** on completion. Version conflicts preserve your draft. **Load latest configuration** replaces the draft with server values; **Keep draft and refresh version** retains your input without submitting it. Review it before clicking **Save configuration**, which replaces the latest environment configuration. A failed read can be retried without repeating a write.

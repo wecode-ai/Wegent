@@ -35,6 +35,7 @@ export function createIssueDirectory(
 ) {
   const cache = createRequestCache()
   return {
+    supportsTeams: Boolean(api?.resources?.listIssueGroups),
     list(kind: IssueResourceInvitation['kind'], groupId?: number) {
       const load = () => listIssueResources(api, kind, userId, project, groupId)
       // Revalidate only the selected roster, without caching member lists.
@@ -45,7 +46,7 @@ export function createIssueDirectory(
 }
 
 /** Project-only groups are eligible only while creating an Issue in that project. */
-export async function listIssueResources(
+async function listIssueResources(
   api: SharedWorkspaceApi | undefined,
   kind: IssueResourceInvitation['kind'],
   userId: number,

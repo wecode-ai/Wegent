@@ -10,11 +10,12 @@ import logging
 import posixpath
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ from app.core.config import settings
 from app.core.constants import CLIENT_ORIGIN_WEWORK
 from app.db.session import get_db_session
 from app.models.im_session import IMPrivateSession
+from app.models.kind import Kind
 from app.models.project import Project
 from app.models.subtask_context import ContextStatus, ContextType, SubtaskContext
 from app.models.task import TaskResource
@@ -1682,6 +1684,7 @@ def compile_runtime_task_create(
         user_id=execution_user_id if execution_user_id is not None else user_id,
         request=request,
         target=target,
+        device_owner_id=user_id,
         allow_personal_runtime_control=allow_personal_runtime_control,
     )
 
@@ -1711,6 +1714,7 @@ def _compile_runtime_task_create(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    device_owner_id: int | None = None,
     allow_personal_runtime_control: bool = False,
 ) -> CompiledRuntimeTaskCreate:
     """Compile one already resolved runtime target."""
@@ -1737,25 +1741,17 @@ def _compile_runtime_task_create(
             }
         )
 
-    identity_request = request
-    if request.compile_on_device and request.model_type == RUNTIME_MODEL_TYPE:
-        # Native model credentials and provider configuration belong to the target device.
-        identity_request = request.model_copy(
-            update={
-                "provider_instance_id": _runtime_provider_instance(request),
-                "model_id": None,
-                "model_type": None,
-                "model_options": {},
-                "model_selection": None,
-            }
+    with _shared_runtime_agent(db, user_id, request) as shared_agent:
+        if shared_agent is not None and device_owner_id != user_id:
+            _ensure_owned_device(db, user_id, target.device_id)
+        execution_request = _build_runtime_execution_request(
+            db=db,
+            user_id=user_id,
+            request=_runtime_identity_request(request),
+            target=target,
+            shared_agent=shared_agent,
+            allow_personal_runtime_control=allow_personal_runtime_control,
         )
-    execution_request = _build_runtime_execution_request(
-        db=db,
-        user_id=user_id,
-        request=identity_request,
-        target=target,
-        allow_personal_runtime_control=allow_personal_runtime_control,
-    )
     return CompiledRuntimeTaskCreate(
         target=target,
         payload=_runtime_task_create_payload(
@@ -1764,8 +1760,26 @@ def _compile_runtime_task_create(
             request=request,
             target=target,
             execution_request=execution_request,
+            shared_agent=shared_agent is not None,
         ),
         team_id=request.wegent_team_id,
+    )
+
+
+def _runtime_identity_request(
+    request: RuntimeTaskCreateRequest,
+) -> RuntimeTaskCreateRequest:
+    """Keep native model credentials and provider configuration on the target device."""
+    if not request.compile_on_device or request.model_type != RUNTIME_MODEL_TYPE:
+        return request
+    return request.model_copy(
+        update={
+            "provider_instance_id": _runtime_provider_instance(request),
+            "model_id": None,
+            "model_type": None,
+            "model_options": {},
+            "model_selection": None,
+        }
     )
 
 
@@ -1776,6 +1790,7 @@ def _runtime_task_create_payload(
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
     execution_request: Any,
+    shared_agent: bool = False,
 ) -> dict[str, Any]:
     """Compile one validated create request into the Executor wire payload."""
 
@@ -1872,6 +1887,7 @@ def _runtime_task_create_payload(
                 user_id=user_id,
                 runtime=runtime,
                 supervisor=request.initial_supervisor,
+                shared_agent=shared_agent,
             )
         )
         if request.compile_on_device:
@@ -4522,17 +4538,36 @@ def _runtime_task_title(request: RuntimeTaskCreateRequest) -> str:
     return first_line[:80] or "Untitled runtime task"
 
 
+@contextmanager
+def _shared_runtime_agent(
+    db: Session, user_id: int, request: RuntimeTaskCreateRequest
+) -> Iterator[Kind | None]:
+    """Check the live use grant without granting general Team or Bot access."""
+    if request.wegent_team_id is None or not _personal_runtime_origin(request):
+        yield None
+        return
+    from app.services.share import team_share_service
+    from app.services.workspaces.agent_access import collaboration_agent_role
+
+    with team_share_service.execution_team_lookup(db, request.wegent_team_id) as team:
+        if team is not None and collaboration_agent_role(db, team, user_id) is not None:
+            yield team
+        else:
+            yield None
+
+
 def _build_runtime_execution_request(
     *,
     db: Session,
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    shared_agent: Kind | None = None,
     allow_personal_runtime_control: bool = False,
 ):
-    """Compile a Wework task intent without resolving Wegent CRDs."""
+    """Compile a Wework task intent under its original execution scope."""
     authorize_execution_origin(db, user_id, request.origin, request.cloud_project_id)
-    if request.wegent_team_id is not None:
+    if request.wegent_team_id is not None and shared_agent is None:
         return _build_team_runtime_execution_request(
             db=db,
             user_id=user_id,
@@ -4545,6 +4580,7 @@ def _build_runtime_execution_request(
         user_id=user_id,
         request=request,
         target=target,
+        shared_agent=shared_agent,
         allow_personal_runtime_control=allow_personal_runtime_control,
     )
 
@@ -4670,20 +4706,23 @@ def _build_direct_wework_runtime_execution_request(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
+    shared_agent: Kind | None,
     allow_personal_runtime_control: bool,
 ) -> ExecutionRequest:
-    """Build a direct Wework execution without resolving a Wegent Team."""
+    """Build a Wework execution with the current user's identity and resources."""
 
     from app.services.auth import create_skill_identity_token, create_task_token
 
+    if shared_agent is not None:
+        from app.services.execution.collaboration_agent import personal_agent_intent
+
+        request = personal_agent_intent(db, user_id, shared_agent, request)
     user = _get_user(db, user_id)
     generated_task_id, subtask_id = _runtime_execution_ids()
     task_id = request.local_task_id or str(generated_task_id)
     title = _runtime_task_title(request)
     runtime_model_config, _, _ = _runtime_model_override(
-        db,
-        user_id,
-        request,
+        db, user_id, request, shared_agent=shared_agent is not None
     )
     model_config = dict(request.runtime_model_config or runtime_model_config or {})
     first_bot = request.bot[0] if request.bot else {}
@@ -4712,9 +4751,9 @@ def _build_direct_wework_runtime_execution_request(
     execution_request = ExecutionRequest(
         task_id=task_id,
         subtask_id=subtask_id,
-        team_id=0,
-        team_name="Wework",
-        team_namespace="default",
+        team_id=shared_agent.id if shared_agent else 0,
+        team_name=shared_agent.name if shared_agent else "Wework",
+        team_namespace=shared_agent.namespace if shared_agent else "default",
         task_title=title,
         subtask_title=f"{title} - Assistant",
         user={
@@ -4737,7 +4776,11 @@ def _build_direct_wework_runtime_execution_request(
         enable_web_search=False,
         enable_deep_thinking=False,
         new_session=bool(getattr(request, "new_session", True)),
-        collaboration_model="single",
+        collaboration_model=(
+            shared_agent.json["spec"]["collaborationModel"]
+            if shared_agent
+            else "single"
+        ),
         mode="code",
         task_mode="code",
         mcp_servers=[],
@@ -4756,7 +4799,7 @@ def _build_direct_wework_runtime_execution_request(
                 runtime_name=f"wework-runtime-{task_id}",
             )
         ),
-        runtime_permission_profile=":danger-full-access",
+        runtime_permission_profile=(None if shared_agent else ":danger-full-access"),
     )
     _apply_runtime_task_target(execution_request, target)
     _apply_runtime_create_request(execution_request, request)
@@ -4964,10 +5007,13 @@ def _project_group_execution(request: RuntimeTaskCreateRequest) -> bool:
 
 
 def _unbound_personal_turn(request: RuntimeTaskCreateRequest) -> bool:
+    return request.wegent_team_id is None and _personal_runtime_origin(request)
+
+
+def _personal_runtime_origin(request: RuntimeTaskCreateRequest) -> bool:
     origin = request.origin or {}
     return (
-        request.wegent_team_id is None
-        and request.project_space is None
+        request.project_space is None
         and not request.cloud_project_id
         and not any(
             origin.get(field) is not None
@@ -5003,6 +5049,8 @@ def _runtime_model_override(
     db: Session,
     user_id: int,
     request: RuntimeTaskCreateRequest,
+    *,
+    shared_agent: bool = False,
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
     if request.runtime == "acp":
         instance_id = _runtime_provider_instance(request)
@@ -5032,6 +5080,7 @@ def _runtime_model_override(
         model_type=request.model_type,
         model_options=request.model_options,
         project_group_execution=_project_group_execution(request),
+        shared_agent=shared_agent,
     )
 
 
@@ -5044,6 +5093,7 @@ def _runtime_model_override_values(
     model_type: Optional[str],
     model_options: dict[str, Any],
     project_group_execution: bool = False,
+    shared_agent: bool = False,
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
     """Resolve one model selection without coupling it to a request container."""
 
@@ -5056,16 +5106,20 @@ def _runtime_model_override_values(
         )
     if not model_id:
         return None, None, False
-    if runtime == "codex" and model_type == RUNTIME_MODEL_TYPE:
+    if runtime == "codex" and (
+        model_type == RUNTIME_MODEL_TYPE or (shared_agent and model_type is None)
+    ):
         from app.services.chat.trigger.request_preparation import (
             _build_codex_runtime_model_config,
         )
 
+        # Native names must not load credentials from a same-named shared
+        # cloud Model. Explicit cloud identities go through the gateway below.
         config = _build_codex_runtime_model_config(
             model_id,
             dict(model_options),
-            db=db,
-            user_id=user_id,
+            db=None if shared_agent else db,
+            user_id=None if shared_agent else user_id,
         )
         return config, None, False
     if runtime in {"codex", "claude_code"} and model_type in CLOUD_MODEL_TYPES:
@@ -5139,6 +5193,7 @@ def _materialize_initial_supervisor(
     user_id: int,
     runtime: str,
     supervisor: RuntimeSupervisorCreateInput,
+    shared_agent: bool = False,
 ) -> dict[str, Any]:
     """Resolve the supervisor model before Executor task creation."""
 
@@ -5155,6 +5210,7 @@ def _materialize_initial_supervisor(
         model_id=selection.model_name,
         model_type=selection.model_type,
         model_options=selection.options,
+        shared_agent=shared_agent,
     )
     if model_config is None:
         raise HTTPException(
@@ -5446,13 +5502,15 @@ def _build_runtime_send_execution_request(
         origin=handle.get("origin"),
         cloudProjectId=handle.get("cloudProjectId"),
     )
-    execution_request = _build_runtime_execution_request(
-        db=db,
-        user_id=user_id,
-        request=request,
-        target=target,
-        allow_personal_runtime_control=handle.get("personalRuntimeControl") is True,
-    )
+    with _shared_runtime_agent(db, user_id, request) as shared_agent:
+        execution_request = _build_runtime_execution_request(
+            db=db,
+            user_id=user_id,
+            request=request,
+            target=target,
+            shared_agent=shared_agent,
+            allow_personal_runtime_control=handle.get("personalRuntimeControl") is True,
+        )
     execution_request.new_session = False
     return execution_request
 

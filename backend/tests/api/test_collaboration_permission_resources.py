@@ -214,6 +214,19 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
     invite(test_client, scope, "Developer")
     team = _native_team(test_db, test_user)
     pid, wid = scope["project"]["id"], scope["space"]["id"]
+    # The same Team and workspace IDs can carry two independent grants.
+    test_db.add(
+        ResourceMember.create(
+            resource_type="CollaborationAgent",
+            resource_id=team.id,
+            entity_type="workspace",
+            entity_id=str(wid),
+            invited_by_user_id=test_user.id,
+            role="Maintainer",
+            status="approved",
+        )
+    )
+    test_db.commit()
     body = {"name": "Scoped agent", "runtime": "wegent", "wegent_team_id": team.id}
     denied = test_client.post(
         f"/api/v1/cloud-projects/{pid}/chat-agents", headers=scope["owner"], json=body
@@ -266,6 +279,13 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
         ).status_code
         == 204
     )
+    market = test_client.get(
+        "/api/v1/resources?catalog=agents", headers=scope["member"]
+    )
+    assert market.status_code == 200, market.text
+    personal = next(row for row in market.json()["agents"] if row["team_id"] == team.id)
+    assert personal["can_delegate"] and personal["can_maintain"]
+    assert personal["workspace_ids"] == []
     visible = test_client.get(
         f"/api/v1/cloud-projects/{pid}/chat-agents", headers=scope["member"]
     ).json()

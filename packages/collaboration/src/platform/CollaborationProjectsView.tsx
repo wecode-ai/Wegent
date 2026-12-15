@@ -1,23 +1,25 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Folder, PanelsTopLeft } from 'lucide-react'
+import { useContext, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight, Folder, LayoutTemplate, PanelsTopLeft } from 'lucide-react'
 import { collaborationMessages, type CollaborationLocale } from '../i18n'
 import { Button } from '../markdown/Button'
 import { canAssignCollaborationIssue } from '../permissions'
+import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import type { CollaborationProject } from '../types'
 import { rootLocation } from './CollaborationPrimaryNavigation'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import { ProjectCreationAction } from './ProjectCreationAction'
 import { navigationMessages } from './navigationMessages'
 import type { PlatformMessages } from './platformMessages'
-import type { CollaborationPlatformHostAdapter } from './types'
+import type { CollaborationDomain, CollaborationPlatformHostAdapter } from './types'
 
 const projectsPerPage = 50
 
 interface ProjectsViewProps {
   host: CollaborationPlatformHostAdapter
+  domain: CollaborationDomain
   projects: CollaborationProject[]
   messages: PlatformMessages
   locale: CollaborationLocale
@@ -30,6 +32,7 @@ interface ProjectsViewProps {
 
 export function CollaborationProjectsView({
   host,
+  domain,
   projects,
   messages,
   locale,
@@ -39,6 +42,7 @@ export function CollaborationProjectsView({
   onOpenProject,
   onCreateProject,
 }: ProjectsViewProps) {
+  const workbench = useContext(ProjectWorkbenchContext)
   const list = useRef<HTMLUListElement>(null)
   const viewport = useRef<HTMLElement>(null)
   const [pageIndex, setPageIndex] = useState(0)
@@ -57,7 +61,26 @@ export function CollaborationProjectsView({
       className="h-full min-w-0 overflow-y-auto"
       data-testid="collaboration-projects-view"
     >
-      <CollaborationSectionHeader icon={Folder} title={messages.projects} />
+      <CollaborationSectionHeader
+        icon={Folder}
+        title={messages.projects}
+        actions={
+          workbench &&
+          host.templateStore &&
+          host.templateNavigation && (
+            <Button
+              variant="ghost"
+              size="sm"
+              type="button"
+              data-testid="collaboration-primary-templates"
+              onClick={() => host.navigate(rootLocation(domain, 'templates'))}
+            >
+              <LayoutTemplate aria-hidden="true" />
+              {messages.templates}
+            </Button>
+          )
+        }
+      />
       <div className="mx-auto max-w-[77em] px-4 py-4 md:px-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-heading-md font-medium">{messages.allProjects}</h2>

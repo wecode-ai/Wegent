@@ -1,4 +1,4 @@
-import { revealCollaborationSidebarElement } from './collaboration-sidebar-navigation.mjs'
+import { openCollaborationCatalog } from './collaboration-sidebar-navigation.mjs'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { reloadMainWindow, waitForNativeCollaborationPlatform } from './workspace-flows.mjs'
@@ -29,8 +29,7 @@ export async function verifyTemplateDeletion(control, { request, captureScreensh
   )
   const document = structuredClone(definitions[0])
   document.spec.displayName = `待删除的导入模板-${process.pid}`
-  await revealCollaborationSidebarElement(control, selector('collaboration-primary-templates'))
-  await control.command('click', selector('collaboration-primary-templates'))
+  await openCollaborationCatalog(control, 'templates')
   await control.command('click', selector('template-import-open'))
   await control.command('selectFile', selector('template-import-file'), {
     filename: 'imported.yaml',
@@ -65,9 +64,7 @@ export async function verifyTemplateDeletion(control, { request, captureScreensh
   await request(`/api/v1/collaboration-templates/${imported.id}`, 'DELETE')
   await reloadMainWindow(control, 'Deleted template must stay deleted after reload')
   await waitForNativeCollaborationPlatform(control, CONTENT)
-  await revealCollaborationSidebarElement(control, selector('collaboration-primary-templates'))
-  await control.command('click', selector('collaboration-primary-templates'))
-  await control.command('waitFor', selector('collaboration-template-page'))
+  await openCollaborationCatalog(control, 'templates')
   await control.command('click', selector('template-tab-mine'))
   assert.equal(Number(await control.command('getElementCount', cardSelector)), 0)
   await control.command('click', selector('template-tab-discover'))

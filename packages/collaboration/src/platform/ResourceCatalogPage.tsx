@@ -5,12 +5,15 @@ import { Button as ControlButton } from '../markdown/Button'
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+import { useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react'
+import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
+import { rootLocation } from './CollaborationPrimaryNavigation'
 import { PanelFeedback } from './usePanelData'
 import { AgentMarket } from './AgentMarket'
-import { marketPermissions } from './agentMarketModel'
+import { agentMarketMessages, marketPermissions } from './agentMarketModel'
 import { useWorkspaceMemberCatalog } from './useWorkspaceMemberCatalog'
 import {
+  ArrowLeft,
   Bot,
   Cloud,
   Monitor,
@@ -56,6 +59,7 @@ import {
 export function ResourceCatalogPage({
   api,
   domain,
+  onNavigate,
   cloudAccess,
   kind,
   agents,
@@ -90,6 +94,7 @@ export function ResourceCatalogPage({
   api: SharedWorkspaceApi
   preferences?: ReactNode
   domain: CollaborationDomain
+  onNavigate?: CollaborationPlatformHostAdapter['navigate']
   kind: ResourceCatalogKind
   cloudAccess: CollaborationPlatformHostAdapter['cloudAccess']
   agents: CollaborationOwnedAgent[]
@@ -124,6 +129,11 @@ export function ResourceCatalogPage({
   locale: string
   onManageResource(kind: ResourceCatalogKind, resourceId?: string, source?: ResourceSource): void
 }) {
+  const workbench = useContext(ProjectWorkbenchContext)
+  const openResource =
+    workbench && onNavigate
+      ? (target: ResourceCatalogKind) => onNavigate(rootLocation(domain, target))
+      : undefined
   const workspaceMembers = useWorkspaceMemberCatalog(api, workspaces, kind === 'teams')
   const agentNames = useMemo(() => {
     const names = new Map<string, string>()
@@ -353,6 +363,7 @@ export function ResourceCatalogPage({
           messages={messages}
           locale={locale}
           currentUserId={currentUserId}
+          onOpenResource={openResource}
           onCreate={canCreate ? startCreate : undefined}
           onDelegateAgent={onDelegateAgent}
           onInviteAgent={onInviteAgent}
@@ -483,6 +494,19 @@ export function ResourceCatalogPage({
       className="collaboration-platform-page collaboration-resource-catalog-page"
       data-testid={`collaboration-${kind}-page`}
     >
+      {openResource && (
+        <ControlButton
+          variant="ghost"
+          size="sm"
+          type="button"
+          className="-ml-3 mb-4 self-start text-text-secondary"
+          data-testid="collaboration-resources-back-to-agents"
+          onClick={() => openResource('agents')}
+        >
+          <ArrowLeft aria-hidden="true" />
+          {agentMarketMessages[locale === 'zh-CN' ? 'zh-CN' : 'en'].backToAgents}
+        </ControlButton>
+      )}
       <header className="collaboration-resource-collection-header">
         <span className="collaboration-resource-collection-icon">
           <PageIcon aria-hidden="true" />

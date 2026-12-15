@@ -35,6 +35,7 @@ jest.mock('@/components/ui/dropdown', () => ({
 const project: CollaborationProject = {
   id: 'project-1',
   workspace_id: 'workspace-1',
+  workspace_access_role: 'Owner',
   public_id: 'AUTO',
   project_key: 'AUTO',
   name: '自动化共享项目',
@@ -168,15 +169,22 @@ describe('CollaborationApp project collaboration groups', () => {
     })
   }
 
+  async function openTeamRoles() {
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('collaboration-project-settings-members'))
+    })
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
+    })
+  }
+
   it('adds a workspace collaboration group to the project', async () => {
     const addCollaborationGroup = jest.fn().mockResolvedValue(workspaceGroup)
     const api = projectApi({ addCollaborationGroup })
 
     await renderProject(api)
 
-    await act(async () => {
-      fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
-    })
+    await openTeamRoles()
     await act(async () => {
       fireEvent.click(await screen.findByTestId('collaboration-group-add-group-1'))
     })
@@ -202,7 +210,7 @@ describe('CollaborationApp project collaboration groups', () => {
 
     await renderProject(api)
 
-    fireEvent.click(await screen.findByTestId('collaboration-project-settings-groups'))
+    await openTeamRoles()
     fireEvent.click(await screen.findByTestId('collaboration-group-open-create'))
     fireEvent.change(await screen.findByTestId('collaboration-group-name'), {
       target: { value: '项目交付组' },
@@ -258,28 +266,35 @@ describe('CollaborationApp project collaboration groups', () => {
 
     const settings = await screen.findByTestId('project-settings-shell')
     expect(settings).toHaveTextContent('基本信息')
-    expect(settings).toHaveTextContent('AI 配置')
-    const aiConfiguration = screen.getByRole('navigation', { name: 'AI 配置' })
+    const navigation = screen.getByRole('navigation', { name: '项目设置' })
     expect(
       Array.from(
-        aiConfiguration.querySelectorAll('[data-testid^="collaboration-project-settings-"]')
+        navigation.querySelectorAll('[data-testid^="collaboration-project-settings-"]')
       ).map(element => element.getAttribute('data-testid'))
     ).toEqual([
-      'collaboration-project-settings-agents',
-      'collaboration-project-settings-groups',
+      'collaboration-project-settings-project',
+      'collaboration-project-settings-members',
       'collaboration-project-settings-environments',
+      'collaboration-project-settings-automatic-processing',
     ])
-    expect(settings).toHaveTextContent('执行环境')
-    expect(settings).toHaveTextContent('自动处理')
-    expect(screen.getByTestId('collaboration-project-settings-groups')).toHaveTextContent(
-      '协作小组'
-    )
+    expect(navigation).toHaveTextContent('项目成员')
+    expect(navigation).toHaveTextContent('运行安排')
+    expect(navigation).toHaveTextContent('自动处理')
 
+    await openTeamRoles()
+    expect(screen.getByTestId('collaboration-project-groups-page')).toBeInTheDocument()
+    expect(screen.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
+      'aria-current',
+      'page'
+    )
     await act(async () => {
       fireEvent.click(screen.getByTestId('collaboration-project-settings-agents'))
     })
     expect(await screen.findByTestId('collaboration-project-agents-page')).toBeInTheDocument()
-    expect(screen.getByTestId('collaboration-project-settings-agents')).toHaveAttribute(
+    expect(screen.getByTestId('collaboration-project-settings-groups')).toHaveTextContent(
+      '团队分工'
+    )
+    expect(screen.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
       'aria-current',
       'page'
     )
@@ -291,6 +306,7 @@ describe('CollaborationApp project collaboration groups', () => {
       await screen.findByTestId('collaboration-project-automatic-processing-page')
     ).toBeInTheDocument()
     expect(screen.queryByTestId('collaboration-project-agents-page')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('collaboration-project-groups-page')).not.toBeInTheDocument()
   })
 
   it('edits common schedules without exposing Cron as the primary control', async () => {

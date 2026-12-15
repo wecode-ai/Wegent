@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from './collaboration-project-navigation.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import { waitForBoardValue } from './collaboration-board-flows.mjs'
@@ -11,6 +14,43 @@ async function openProjectTags(control, find) {
     await control.command('clickWhenEnabled', toggle)
   }
   await control.command('waitFor', `${toggle}[aria-expanded="true"]`, { visible: true })
+}
+
+export async function verifyProjectSettingsNavigation(control, scoped, timeoutMs) {
+  const settings = scoped('[data-testid="project-settings-shell-group-settings"] + nav')
+  await control.command('waitFor', settings, { visible: true, timeoutMs })
+  const count = async selector => Number(await control.command('getElementCount', selector))
+  assert.equal(await count(scoped('[data-testid="project-settings-shell-group-ai-team"]')), 0)
+  const sections = ['project', 'sharing', 'members', 'environments', 'automatic-processing']
+  assert.equal(await count(`${settings} button`), sections.length)
+  for (const section of sections) {
+    assert.equal(
+      await count(`${settings} [data-testid="collaboration-project-settings-${section}"]`),
+      1,
+      `Project settings must have one navigation item for ${section}`
+    )
+  }
+}
+
+export async function returnToProjectMembers(control, scoped, timeoutMs) {
+  const roles = scoped('[data-testid="collaboration-project-groups-page"]')
+  await control.command(
+    'clickWhenEnabled',
+    `${roles} [data-testid="collaboration-project-settings-agents"]`,
+    { timeoutMs }
+  )
+  await control.command(
+    'waitFor',
+    scoped('[data-testid="collaboration-project-settings-members"][aria-current="page"]'),
+    { visible: true, timeoutMs }
+  )
+  const roster = scoped('[data-testid="collaboration-project-members-page"]')
+  for (const panel of ['collaboration-project-agents-page', 'cloud-project-members-panel']) {
+    await control.command('waitFor', `${roster} [data-testid="${panel}"]`, {
+      visible: true,
+      timeoutMs,
+    })
+  }
 }
 
 // Reuse shared-core's real project and backend; this flow never saves the environment draft.
@@ -237,7 +277,7 @@ async function createDisabledSchedule(control, scoped) {
 
 async function verifyGroupInlineMaintenance(control, scoped) {
   const find = id => scoped('[data-testid="' + id + '"]')
-  await control.command('click', find('collaboration-project-settings-groups'))
+  await openProjectTeamRoles(control, scoped('').trim())
   const rules = find('collaboration-group-detail-tab-rules')
   await control.command('waitFor', rules, { visible: true })
   if ((await control.command('getAttribute', rules, { value: 'aria-expanded' })) !== 'true')

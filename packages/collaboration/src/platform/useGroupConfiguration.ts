@@ -9,6 +9,7 @@ import { createCollaborationTranslator } from '../i18n'
 import { useCollaborationTemplateStore } from '../templates/context'
 
 import { usePanelData } from './usePanelData'
+import { canManageWorkspaceTeams, collaborationGroupAgentId } from './agentTeamRoles'
 import { type GroupAgentAction, type GroupCandidate } from './GroupParticipantsEditor'
 
 import type {
@@ -133,10 +134,9 @@ const copy = {
   'zh-CN': {
     remove: '移除',
     cancel: '取消',
-    collaborationGroups: '协作小组',
-    collaborationGroupHint:
-      '把分组中的人与智能体组织成可复用的协作小组。负责人负责分解、委派、收敛和最终汇报。',
-    groupName: '协作小组名称',
+    collaborationGroups: '团队与分工',
+    collaborationGroupHint: '指定负责人，安排参与的智能体和成员各自负责的工作。',
+    groupName: '团队名称',
     groupDescription: '协作目标与边界',
     groupRule: '协作规则',
     leader: '负责人',
@@ -150,34 +150,33 @@ const copy = {
     environmentTagPlaceholder: '输入标签后按回车',
     manageGroup: '管理',
     saveGroup: '保存',
-    backToGroups: '返回协作小组',
-    createGroup: '创建协作小组',
-    noGroups: '分组中还没有协作小组',
-    noProjectGroups: '当前项目还没有使用协作小组',
+    backToGroups: '返回团队与分工',
+    createGroup: '创建团队',
+    noGroups: '分组中还没有团队',
+    noProjectGroups: '当前项目还没有使用团队',
     availableWorkspaceGroups: '可从协作分组添加',
     workspaceOwned: '分组资源',
     projectOwned: '项目资源',
     removeFromProject: '移出项目',
     deleteProjectGroup: '删除',
-    deleteGroup: '删除协作小组',
-    deleteGroupConfirm: '删除后无法恢复。确认删除这个协作小组吗？',
-    removeGroupConfirm: '确认移除此协作小组关联吗？小组源资源会保留。',
+    deleteGroup: '删除团队',
+    deleteGroupConfirm: '删除后无法恢复。确认删除这个团队吗？',
+    removeGroupConfirm: '确定将团队移出项目吗？原团队会保留。',
     deleting: '删除中…',
     operationFailed: '操作失败，请稍后重试',
     createAgent: '新建智能体',
-    createAgentHint: '配置一个仅属于当前协作小组的智能体',
-    copyAgent: '复制其他小组的智能体',
-    copyAgentHint: '复制配置并加入当前协作小组',
+    createAgentHint: '配置一个智能体并加入当前团队',
+    copyAgent: '复制其他团队的智能体',
+    copyAgentHint: '复制配置并加入当前团队',
     copyAgentTitle: '复制智能体配置',
     noCopyableAgents: '没有可复制的智能体',
   },
   en: {
     remove: 'Remove',
     cancel: 'Cancel',
-    collaborationGroups: 'Collaboration groups',
-    collaborationGroupHint:
-      'Organize people and agents into reusable execution units. The leader plans, delegates, consolidates, and reports.',
-    groupName: 'Group name',
+    collaborationGroups: 'Team and roles',
+    collaborationGroupHint: 'Choose a lead and assign responsibilities to agents and people.',
+    groupName: 'Team name',
     groupDescription: 'Goal and boundaries',
     groupRule: 'Collaboration rules',
     leader: 'Leader',
@@ -191,24 +190,24 @@ const copy = {
     environmentTagPlaceholder: 'Enter a tag and press Enter',
     manageGroup: 'Manage',
     saveGroup: 'Save',
-    backToGroups: 'Back to groups',
-    createGroup: 'Create group',
-    noGroups: 'No collaboration groups in this workspace',
-    noProjectGroups: 'This project is not using a collaboration group',
+    backToGroups: 'Back to team and roles',
+    createGroup: 'Create team',
+    noGroups: 'No teams in this workspace',
+    noProjectGroups: 'No teams in this project',
     availableWorkspaceGroups: 'Available from workspace',
     workspaceOwned: 'Workspace resource',
     projectOwned: 'Project resource',
     removeFromProject: 'Remove from project',
     deleteProjectGroup: 'Delete',
-    deleteGroup: 'Delete group',
-    removeGroupConfirm: 'Remove this group association? The source group will be retained.',
-    deleteGroupConfirm: 'This cannot be undone. Delete this collaboration group?',
+    deleteGroup: 'Delete team',
+    removeGroupConfirm: 'Remove this team from the project? The original team will be retained.',
+    deleteGroupConfirm: 'This cannot be undone. Delete this team?',
     deleting: 'Deleting…',
     operationFailed: 'Operation failed. Please try again.',
     createAgent: 'Create agent',
-    createAgentHint: 'Configure an agent owned only by this group',
-    copyAgent: 'Copy agent from another group',
-    copyAgentHint: 'Copy its configuration into this collaboration group',
+    createAgentHint: 'Configure an agent and add it to this team',
+    copyAgent: 'Copy an agent from another team',
+    copyAgentHint: 'Copy its configuration into this team',
     copyAgentTitle: 'Copy agent configuration',
     noCopyableAgents: 'No agents are available to copy',
   },
@@ -225,6 +224,7 @@ export function useGroupConfiguration({
   locale,
   currentUserId,
   includeCurrentUserByDefault = true,
+  initialLeaderAgentId,
   commands,
   canManage: canManageOverride,
   initialCreateOpen = false,
@@ -249,6 +249,7 @@ export function useGroupConfiguration({
   locale: 'zh-CN' | 'en'
   currentUserId?: number
   includeCurrentUserByDefault?: boolean
+  initialLeaderAgentId?: string
   commands: WorkspaceResourceCommands
   canManage?: boolean
   initialCreateOpen?: boolean
@@ -264,7 +265,7 @@ export function useGroupConfiguration({
   const templateStore = useCollaborationTemplateStore()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [leader, setLeader] = useState('')
+  const [leader, setLeader] = useState(initialLeaderAgentId ? `agent:${initialLeaderAgentId}` : '')
   const [createMembers, setCreateMembers] = useState<CollaborationGroup['members']>([])
   const [formOpen, setFormOpenState] = useState(initialCreateOpen)
   const setFormOpen = (open: boolean) => {
@@ -303,19 +304,22 @@ export function useGroupConfiguration({
   const [copyAgentOpen, setCopyAgentOpen] = useState(false)
   const [agentActionBusy, setAgentActionBusy] = useState(false)
   const ruleEditorRef = useRef<HTMLTextAreaElement>(null)
-  const canManage =
-    canManageOverride ??
-    (workspace?.access_role === 'Owner' ||
-      workspace?.access_role === 'Maintainer' ||
-      workspace?.access_role === 'Developer')
-  const collaborationGroupAgentId = (agent: CollaborationAgent) => String(agent.team_id ?? agent.id)
+  const canManage = canManageOverride ?? canManageWorkspaceTeams(workspace)
   const allAgents = useMemo(() => {
     const byId = new Map<string, CollaborationAgent>()
     ;[...agents, ...createdAgents].forEach(agent => {
-      byId.set(String(agent.team_id ?? agent.id), agent)
+      byId.set(collaborationGroupAgentId(agent), agent)
     })
+    // Templates without an embedded lead use the first candidate of the required kind.
+    if (initialLeaderAgentId) {
+      const initial = byId.get(initialLeaderAgentId)
+      if (initial) {
+        byId.delete(initialLeaderAgentId)
+        return [initial, ...byId.values()]
+      }
+    }
     return [...byId.values()]
-  }, [agents, createdAgents])
+  }, [agents, createdAgents, initialLeaderAgentId])
   const candidates = [
     ...allAgents.map(agent => ({
       value: `agent:${collaborationGroupAgentId(agent)}`,

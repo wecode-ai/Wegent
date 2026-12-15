@@ -270,7 +270,7 @@ describe("ProjectAgentConfiguration", () => {
     await render(api);
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
-    expect(container.textContent).toContain("请先在小组中替换或移除");
+    expect(container.textContent).toContain("仍有团队分工，请先替换或移除成员");
     expect(
       container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',
@@ -443,10 +443,16 @@ describe("ProjectAgentConfiguration", () => {
   });
 
   it("adds an existing Agent without exposing a duplicate inline creator", async () => {
-    const { api, create } = createApi({ agents: [] });
+    const { api, create } = createApi({
+      agents: [],
+      resourceAgents: [
+        { ...workspaceAgent, team_id: 13, shared: true, canDelegate: true, workspaceIds: ['other'] },
+      ],
+    })
     await render(api);
 
     await click("project-agent-add");
+    expect(document.querySelector('[data-testid="project-agent-option-13"]')).toBeNull()
     await click("project-agent-option-12");
     await click("project-agent-wegent-create");
     expect(create).toHaveBeenNthCalledWith(1, project.id, {
@@ -584,7 +590,15 @@ describe("ProjectAgentConfiguration", () => {
       model: null,
     };
     const { api, create } = createApi({
+      agents: [projectAgent({ teamRef: 'bound-local-team', wegent_team_id: null })],
       resourceAgents: [
+        {
+          ...workspaceAgent,
+          id: 'existing',
+          location: 'local',
+          team_id: undefined,
+          project_binding_input: { team_ref: 'bound-local-team' },
+        },
         {
           ...workspaceAgent,
           id: "current-device-resource",
@@ -609,6 +623,7 @@ describe("ProjectAgentConfiguration", () => {
     });
 
     await click("project-agent-add");
+    expect(document.querySelector('[data-testid="project-agent-option-existing"]')).toBeNull()
     await click("project-agent-option-current-device-resource");
     await click("project-agent-wegent-create");
 

@@ -18,9 +18,12 @@ export interface ProjectAgentConfigurationRecord {
   status: "active" | "archived";
   version: number;
   wegentTeamId: number | null;
+  teamRef?: string
   capabilityDescription: string;
   executionEnvironment: "local" | "cloud";
   executionDeviceId: string | null;
+  executionPolicy?: WorkspaceProjectAgent['executionPolicy']
+  modelPolicy?: WorkspaceProjectAgent['modelPolicy']
   model: string | null;
   runtimeProfileId: string | null;
   additionalSkills: unknown[];
@@ -53,6 +56,7 @@ export function normalizeProjectAgent(
     "execution_environment",
   );
   const rawTeamId = value(row, "wegentTeamId", "wegent_team_id");
+  const teamRef = value(row, 'teamRef', 'team_ref')
   const rawDeviceId = value(row, "executionDeviceId", "execution_device_id");
   const name = String(row.name ?? "");
   const configuredDisplayName = String(
@@ -81,12 +85,19 @@ export function normalizeProjectAgent(
     status: status === "archived" ? "archived" : "active",
     version: Number(value(row, "version", "version") ?? 1),
     wegentTeamId: rawTeamId == null ? null : Number(rawTeamId),
+    teamRef: typeof teamRef === 'string' ? teamRef : undefined,
     capabilityDescription: String(
       value(row, "capabilityDescription", "capability_description") ?? "",
     ),
     executionEnvironment: executionEnvironment === "cloud" ? "cloud" : "local",
     executionDeviceId:
       rawDeviceId == null || rawDeviceId === "" ? null : String(rawDeviceId),
+    executionPolicy: value(
+      row,
+      'executionPolicy',
+      'execution_policy'
+    ) as WorkspaceProjectAgent['executionPolicy'],
+    modelPolicy: value(row, 'modelPolicy', 'model_policy') as WorkspaceProjectAgent['modelPolicy'],
     model: typeof row.model === "string" && row.model.trim() ? row.model : null,
     runtimeProfileId:
       String(

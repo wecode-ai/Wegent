@@ -12,11 +12,13 @@ from app.models.kind import Kind
 from app.models.resource_member import MemberStatus, ResourceMember
 from app.models.share_link import ResourceType
 from app.models.user import User
+from app.schemas.base_role import BaseRole
 from app.services.cloud_project_visibility import readable_workspace_grant_ids
 from app.services.collaboration_permissions import (
     RESOURCE_USE_ROLES,
     collaboration_permission_service,
 )
+from app.services.workspaces.agent_access import collaboration_agent_grants
 from app.services.workspaces.resource_mapping import agent_catalog_name
 from shared.telemetry.decorators import trace_sync
 
@@ -40,8 +42,8 @@ def _leader(owner: int, members: object) -> BotKey | None:
     return owner, namespace, name
 
 
-def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool]]:
-    """Project policy modes only. Never resolve Bot, Shell or Ghost credentials."""
+def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool, str]]:
+    """Read the editor's shell reference and routing modes without credentials."""
     if not keys:
         return {}
     spec = Kind.json["spec"]
@@ -52,6 +54,7 @@ def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool]]:
             Kind.name,
             spec["execution_policy"]["mode"].as_string(),
             spec["model_policy"]["mode"].as_string(),
+            spec["shellRef"]["name"].as_string(),
         ).where(
             Kind.kind == "Bot",
             Kind.is_active.is_(True),
@@ -64,26 +67,36 @@ def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool]]:
         )
     )
     return {
-        (owner, namespace, name): (device == "fixed", model == "fixed")
-        for owner, namespace, name, device, model in rows
+        (owner, namespace, name): (device == "fixed", model == "fixed", shell or "")
+        for owner, namespace, name, device, model, shell in rows
     }
 
 
-def _grants(db: Session, user_id: int) -> dict[int, list[str]]:
-    """Only a workspace grant confers discovery; project access alone does not."""
+def _grants(db: Session, user_id: int) -> tuple[dict[int, list[str]], dict[int, str]]:
+    """Read project bindings and personal delegation grants without mixing rights."""
+    workspaces = select(
+        ResourceMember.resource_id, ResourceMember.entity_id, literal(None)
+    ).where(
+        ResourceMember.resource_type == ResourceType.TEAM.value,
+        ResourceMember.entity_type == "workspace",
+        ResourceMember.entity_id.in_(readable_workspace_grant_ids(db, user_id)),
+        ResourceMember.status == MemberStatus.APPROVED.value,
+        ResourceMember.role.in_(RESOURCE_USE_ROLES),
+    )
+    personal = collaboration_agent_grants(db, user_id).subquery()
     rows = db.execute(
-        select(ResourceMember.resource_id, ResourceMember.entity_id).where(
-            ResourceMember.resource_type == ResourceType.TEAM.value,
-            ResourceMember.entity_type == "workspace",
-            ResourceMember.entity_id.in_(readable_workspace_grant_ids(db, user_id)),
-            ResourceMember.status == MemberStatus.APPROVED.value,
-            ResourceMember.role.in_(RESOURCE_USE_ROLES),
+        workspaces.union_all(
+            select(personal.c.resource_id, literal(None), personal.c.role)
         )
     )
-    grants: dict[int, list[str]] = defaultdict(list)
-    for team_id, workspace_id in rows:
-        grants[team_id].append(workspace_id)
-    return grants
+    bindings: dict[int, list[str]] = defaultdict(list)
+    roles: dict[int, str] = {}
+    for team_id, workspace_id, role in rows:
+        if workspace_id is not None:
+            bindings[team_id].append(workspace_id)
+        elif roles.get(team_id) != BaseRole.Maintainer.value:
+            roles[team_id] = role
+    return bindings, roles
 
 
 @trace_sync("workspace.agent_market", tracer_name="backend")
@@ -91,7 +104,7 @@ def list_agent_market(
     db: Session, user_id: int, project_id: str | None = None
 ) -> list[dict[str, object]]:
     """Read each visible Team once, independent of how many workspaces use it."""
-    grants = _grants(db, user_id) if project_id is None else {}
+    grants, roles = _grants(db, user_id) if project_id is None else ({}, {})
     # The owner and grant lookups use different indexes. Keep them separate so
     # discovery never needs to scan every Team to evaluate a cross-column OR.
     visible = select(Kind.id).where(Kind.user_id == user_id, Kind.kind == "Team")
@@ -102,9 +115,19 @@ def list_agent_market(
         if not allowed:
             return []
         visible = visible.where(Kind.id.in_(allowed))
-    elif grants:
-        visible = visible.union_all(select(Kind.id).where(Kind.id.in_(grants)))
+    elif grants or roles:
+        shared_ids = grants.keys() | roles.keys()
+        visible = visible.union_all(select(Kind.id).where(Kind.id.in_(shared_ids)))
     spec = Kind.json["spec"]
+    # Personal recipients supply their own execution resources. Keep the
+    # owner's member prompts out of the result, even with a project binding.
+    members = spec["members"]
+    if project_id is not None:
+        members = literal(None)
+    elif roles:
+        members = case(
+            ((Kind.user_id == user_id) | Kind.id.not_in(roles.keys()), members)
+        )
     rows = db.execute(
         select(
             Kind.id,
@@ -112,7 +135,7 @@ def list_agent_market(
             Kind.name,
             User.user_name,
             Kind.json["metadata"]["displayName"].label("display_name"),
-            (spec["members"] if project_id is None else literal(None)).label("members"),
+            members.label("members"),
             case((Kind.user_id == user_id, spec["quick_phrases"][0].as_string())).label(
                 "example"
             ),
@@ -133,19 +156,27 @@ def list_agent_market(
     leaders = {row.id: _leader(row.user_id, row.members) for row in rows}
     routing = _routing(db, {key for key in leaders.values() if key})
     agents = []
+    empty = (False, False, "")
     for row in rows:
         key = leaders[row.id]
-        device, model = routing.get(key, (False, False)) if key else (False, False)
+        device, model, shell = routing.get(key, empty) if key else empty
         agents.append(
             {
                 "id": str(row.id),
                 "team_id": row.id,
+                # Only the owner edits the underlying Bot. Shared profiles do
+                # not need the owner's shell name, which can be a private alias.
+                "runtime": (
+                    shell if project_id is None and row.user_id == user_id else None
+                ),
                 "name": agent_catalog_name(row.name, {"displayName": row.display_name}),
                 "owner_id": str(row.user_id),
                 "owner_type": "user",
                 "owner_name": row.user_name or "",
                 "status": "unchecked",
                 "shared": row.user_id != user_id,
+                "can_delegate": row.id in roles,
+                "can_maintain": roles.get(row.id) == BaseRole.Maintainer.value,
                 "workspace_ids": grants.get(row.id, []),
                 "capability_description": row.description,
                 "category": row.category,

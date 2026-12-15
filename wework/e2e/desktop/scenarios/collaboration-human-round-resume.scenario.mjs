@@ -670,7 +670,7 @@ export function createDesktopScenario({
 
       await control.command(
         'click',
-        scoped('[data-testid="collaboration-project-settings-agents"]')
+        scoped('[data-testid="collaboration-project-settings-members"]')
       )
       await createAgent(
         control,

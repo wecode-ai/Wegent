@@ -39,12 +39,12 @@ export const collaborationMessages = {
     files: "文件",
     settings: "项目设置",
     projectConfiguration: "基本信息",
-    projectMembers: "成员",
+    projectMembers: "项目成员",
     projectAgents: "智能体",
     collaborationParticipants: "协作成员",
-    projectEnvironments: "执行环境",
+    projectEnvironments: settingsMessages["zh-CN"]["todo.project_run_arrangements"],
     boardSettings: "看板设置",
-    collaborationGroups: "协作小组",
+    collaborationGroups: settingsMessages["zh-CN"]["todo.project_team_roles"],
     automaticProcessing: "自动处理",
     projectFiles: "文件与产物",
     currentUser: "我自己",
@@ -68,7 +68,7 @@ export const collaborationMessages = {
     emptyProjectStepIssue: "明确目标",
     emptyProjectStepIssueHint: "写下要解决的问题和预期结果",
     emptyProjectStepAssign: "选择负责人",
-    emptyProjectStepAssignHint: "分配给成员、智能体或协作小组",
+    emptyProjectStepAssignHint: "选择项目成员，也可以交给带团队的智能体",
     emptyProjectStepDeliver: "跟踪交付",
     emptyProjectStepDeliverHint: "进展和结果都沉淀在 Issue 中",
     assignments: "分配",
@@ -148,12 +148,12 @@ export const collaborationMessages = {
     files: "Files",
     settings: "Project settings",
     projectConfiguration: "Basic information",
-    projectMembers: "Members",
+    projectMembers: "Project members",
     projectAgents: "Agents",
     collaborationParticipants: "Collaboration members",
-    projectEnvironments: "Execution environments",
+    projectEnvironments: settingsMessages.en["todo.project_run_arrangements"],
     boardSettings: "Board settings",
-    collaborationGroups: "Collaboration groups",
+    collaborationGroups: settingsMessages.en["todo.project_team_roles"],
     automaticProcessing: "Automatic processing",
     projectFiles: "Files & deliverables",
     currentUser: "Me",
@@ -179,7 +179,7 @@ export const collaborationMessages = {
     emptyProjectStepIssueHint: "Describe the problem and expected outcome",
     emptyProjectStepAssign: "Choose an owner",
     emptyProjectStepAssignHint:
-      "Assign a member, agent, or collaboration group",
+      "Choose a project member, including an agent with a team",
     emptyProjectStepDeliver: "Track delivery",
     emptyProjectStepDeliverHint: "Keep progress and results in the issue",
     assignments: "Assignments",
@@ -337,9 +337,9 @@ const sharedMessages: Record<
     "issue_creation.owner": "分配给",
     "issue_creation.user": "成员",
     "issue_creation.agent": "智能体",
-    "issue_creation.group": "协作小组",
+    "issue_creation.group": settingsMessages["zh-CN"]["todo.target_collaboration_group"],
     "issue_creation.unassigned": "未分配",
-    "issue_creation.search_members": "搜索成员、智能体或协作小组",
+    "issue_creation.search_members": "搜索人员、智能体或团队",
     "issue_creation.invalid_reference":
       "引用不属于当前项目或已失效，请删除后重新 @ 或 # 选择。",
     "common.add": "添加",
@@ -471,12 +471,8 @@ const sharedMessages: Record<
     "todo.automatic_processing_issue_description": "新 Issue 说明（可选）",
     "todo.automatic_processing_human_description_hint":
       "触发后创建新 Issue，并将此内容写入事项说明，再指派给所选成员。",
-    "todo.automatic_processing_group_prompt_hint":
-      "新建 Issue 时写入事项说明。已有 Issue 的处理要求请写在 Issue 内容或小组协作规则中。",
     "todo.automatic_processing_human_hint":
       "触发后将 Issue 指派给所选成员。成员按 Issue 内容处理，此规则不会启动 AI 执行。",
-    "todo.automatic_processing_group_runner_hint":
-      "由小组负责人协调处理；AI 执行时使用小组与成员已配置的运行方式。",
     "todo.automatic_processing_agent_runner_hint":
       "AI 按智能体已保存的执行环境与模型策略运行，同一 Issue 的后续执行会沿用其绑定关系。",
     "todo.ai_configuration": "AI 配置",
@@ -863,7 +859,7 @@ const sharedMessages: Record<
     "todo.assignment_chain_unassigned": "未指派",
     "todo.assignment_chain_agent": "机器人",
     "todo.assignment_chain_team": "Wegent 智能体",
-    "todo.assignment_chain_group": "协作小组",
+    "todo.assignment_chain_group": settingsMessages["zh-CN"]["todo.target_collaboration_group"],
     "todo.assignment_action_assign": "指派",
     "todo.assignment_action_reassign": "转派",
     "todo.assignment_action_redeliver": "重新投递",
@@ -924,12 +920,6 @@ const sharedMessages: Record<
     "todo.deliverable_type_pull_request": "PR/MR",
     "todo.deliverable_type_text": "文本",
     "todo.deliverable_type_url": "链接",
-    "todo.collaboration_groups": "协作小组",
-    "todo.collaboration_groups_description":
-      "组织人与智能体共同处理 Issue，设置负责人、成员职责和可选工作阶段。",
-    "todo.collaboration_groups_unavailable": "暂时无法管理协作小组",
-    "todo.collaboration_groups_unavailable_description":
-      "协作小组服务当前不可用。Issue 的手动负责人设置不受影响。",
     "todo.current_user": "我自己",
     "todo.assignment_source": "分配来源",
     "todo.agent_executor_from_definition": "执行器由智能体定义",
@@ -944,11 +934,7 @@ const sharedMessages: Record<
     "todo.edit_project_agent": "编辑",
     "todo.delete_project_agent": "删除",
     "todo.delete_project_agent_title": "删除项目智能体？",
-    "todo.delete_project_agent_hint":
-      "删除后，已有任务和执行历史会保留，共享智能体不受影响。",
     "todo.delete_project_agent_failed": "删除失败，请重试",
-    "todo.project_agent_in_use":
-      "此智能体仍在协作小组中。请先替换或移除小组成员，再删除。",
     "todo.project_agent_managed": "当前设备智能体由系统管理，无法删除。",
     "todo.update_project_agent_failed": "更新项目智能体失败",
     "todo.codex_runtime_selection_hint":
@@ -1037,7 +1023,7 @@ const sharedMessages: Record<
     "issue_creation.owner": "Assign to",
     "issue_creation.user": "People",
     "issue_creation.agent": "Agents",
-    "issue_creation.group": "Teams",
+    "issue_creation.group": settingsMessages.en["todo.target_collaboration_group"],
     "issue_creation.unassigned": "Unassigned",
     "issue_creation.search_members": "Search people, agents or teams",
     "issue_creation.invalid_reference":
@@ -1180,12 +1166,8 @@ const sharedMessages: Record<
       "New Issue description (optional)",
     "todo.automatic_processing_human_description_hint":
       "When triggered, create a new Issue with this description and assign it to the selected member.",
-    "todo.automatic_processing_group_prompt_hint":
-      "Used as the description when creating an Issue. For an existing Issue, put handling requirements in its content or the collaboration group rules.",
     "todo.automatic_processing_human_hint":
       "Assign the Issue to the selected member. They work from the Issue content; this rule does not start an AI execution.",
-    "todo.automatic_processing_group_runner_hint":
-      "The group leader coordinates the work. AI execution uses the group and members’ configured runtime policies.",
     "todo.automatic_processing_agent_runner_hint":
       "AI uses the Agent’s saved environment and model policies. Follow-up execution for the same Issue retains its bindings.",
     "todo.ai_configuration": "AI configuration",
@@ -1594,7 +1576,7 @@ const sharedMessages: Record<
     "todo.assignment_chain_unassigned": "Unassigned",
     "todo.assignment_chain_agent": "Bot",
     "todo.assignment_chain_team": "Wegent Agent",
-    "todo.assignment_chain_group": "Collaboration group",
+    "todo.assignment_chain_group": settingsMessages.en["todo.target_collaboration_group"],
     "todo.assignment_action_assign": "Assign",
     "todo.assignment_action_reassign": "Reassign",
     "todo.assignment_action_redeliver": "Redeliver",
@@ -1663,13 +1645,6 @@ const sharedMessages: Record<
     "todo.deliverable_type_pull_request": "PR/MR",
     "todo.deliverable_type_text": "Text",
     "todo.deliverable_type_url": "URL",
-    "todo.collaboration_groups": "Collaboration groups",
-    "todo.collaboration_groups_description":
-      "Organize people and agents to handle issues, with trigger, coordination, and output policies in one group.",
-    "todo.collaboration_groups_unavailable":
-      "Collaboration groups are temporarily unavailable",
-    "todo.collaboration_groups_unavailable_description":
-      "The collaboration group service is unavailable. Manual Issue assignment is unaffected.",
     "todo.current_user": "Me",
     "todo.assignment_source": "Assignment source",
     "todo.agent_executor_from_definition": "Agent-defined executor",
@@ -1684,11 +1659,7 @@ const sharedMessages: Record<
     "todo.edit_project_agent": "Edit",
     "todo.delete_project_agent": "Delete",
     "todo.delete_project_agent_title": "Delete project Agent?",
-    "todo.delete_project_agent_hint":
-      "Existing tasks, execution history and the shared Agent will be kept.",
     "todo.delete_project_agent_failed": "Deletion failed. Please try again.",
-    "todo.project_agent_in_use":
-      "This Agent is still in a collaboration group. Replace or remove it from the group first.",
     "todo.project_agent_managed":
       "The current-device Agent is managed by the system and cannot be deleted.",
     "todo.update_project_agent_failed": "Failed to update the project agent",

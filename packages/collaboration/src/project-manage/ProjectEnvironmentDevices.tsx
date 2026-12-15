@@ -21,6 +21,7 @@ interface Props {
   translate: CollaborationTranslate
   isWorkspaceScope: boolean
   requireWorkspaceSharing: boolean
+  canAssignDevices: boolean
   canManage: boolean
   saving: boolean
   loading: boolean
@@ -51,6 +52,7 @@ export function ProjectEnvironmentDevices({
   translate,
   isWorkspaceScope,
   requireWorkspaceSharing,
+  canAssignDevices,
   canManage,
   saving,
   loading,
@@ -87,8 +89,8 @@ export function ProjectEnvironmentDevices({
               {translate(
                 isWorkspaceScope
                   ? 'todo.configured_workspace_execution_environments'
-                  : 'todo.project_available_environments',
-                isWorkspaceScope ? '共享环境' : '项目可用环境'
+                  : 'todo.project_run_devices',
+                isWorkspaceScope ? '共享环境' : '运行设备'
               )}
             </h2>
           </div>
@@ -118,7 +120,7 @@ export function ProjectEnvironmentDevices({
               </SelectRoot>
             </label>
           ) : null}
-          {canManage ? (
+          {canAssignDevices ? (
             <ControlButton
               variant="unstyled"
               type="button"
@@ -171,16 +173,16 @@ export function ProjectEnvironmentDevices({
                 '尚未添加运行设备'
               )}
             </p>
-            <p className="mt-0.5 text-xs text-text-secondary">
-              {translate(
-                'todo.execution_environment_empty_hint',
-                '通过「添加设备」选择可以运行任务的设备。'
-              )}
-            </p>
-            {pickerOpen &&
-            !pickerLoading &&
-            !pickerError &&
-            candidates.length === 0 &&
+            {canAssignDevices && (
+              <p className="mt-0.5 text-xs text-text-secondary">
+                {translate(
+                  'todo.execution_environment_empty_hint',
+                  '通过「添加设备」选择可以运行任务的设备。'
+                )}
+              </p>
+            )}
+            {((pickerOpen && !pickerLoading && !pickerError && candidates.length === 0) ||
+              !canAssignDevices) &&
             canManage &&
             onManageDevices ? (
               <ControlButton
@@ -272,7 +274,7 @@ export function ProjectEnvironmentDevices({
                       />
                     </span>
                   ) : null}
-                  {canManage ? (
+                  {canAssignDevices ? (
                     <ControlButton
                       variant="unstyled"
                       type="button"
@@ -291,7 +293,7 @@ export function ProjectEnvironmentDevices({
         )}
       </div>
 
-      {canManage ? (
+      {canAssignDevices ? (
         <div>
           {pickerOpen ? (
             <div

@@ -392,7 +392,7 @@ export function IndependentIssueEditor({
   )
   const executionSettings = (
     <>
-      {renderExecutionSettings && (
+      {renderExecutionSettings && (!delegation || !draft.assignee_resource) && (
         <CollapsibleRoot className="group min-w-0 border-t border-border pt-2">
           <CollapsibleTrigger
             data-testid="independent-issue-execution-settings"
@@ -448,16 +448,16 @@ export function IndependentIssueEditor({
   const blankCreation = creating && !shareDraft
   const description = (
     <label className={blankCreation ? 'flex min-h-0 flex-1 flex-col gap-1.5' : 'grid gap-1.5'}>
-      <span className="text-sm font-medium">
-        {delegation ? messages.note : t('taskIssueShare.description')}
+      <span className={delegation ? 'sr-only' : 'text-sm font-medium'}>
+        {t(delegation ? 'independentIssues.description' : 'taskIssueShare.description')}
       </span>
       <ControlTextarea
         data-testid="independent-issue-description"
         placeholder={delegation ? messages.outline : t('taskIssueShare.descriptionPlaceholder')}
         value={draft.description}
         onChange={event => set('description', event.target.value)}
-        rows={2}
-        className={`w-full resize-y rounded-lg border border-border bg-transparent px-3 py-2.5 text-sm leading-6 outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring ${creating ? 'min-h-28 flex-1' : ''}`}
+        rows={delegation ? 5 : 2}
+        className={`w-full resize-y rounded-lg border border-border bg-transparent px-3 py-2.5 text-sm leading-6 outline-none placeholder:text-text-secondary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-ring ${delegation ? 'min-h-[11.25em] md:min-h-[11.25em] text-[14.5px] px-4 py-3' : creating ? 'min-h-28 flex-1' : ''}`}
       />
     </label>
   )
@@ -495,7 +495,9 @@ export function IndependentIssueEditor({
         snapshot={snapshot}
         messages={messages}
         project={project}
-        projectUnavailable={Boolean(selectedProjectId && projectPage && !project)}
+        projectUnavailable={Boolean(
+          selectedProjectId && !project && (projectPage || projectError !== undefined)
+        )}
         projectPicker={audience}
         closeButton={closeButton}
         draftAction={draftAction}
@@ -504,7 +506,7 @@ export function IndependentIssueEditor({
         options={
           <>
             {issueOptions}
-            {!draft.assignee_resource && executionSettings}
+            {executionSettings}
           </>
         }
         description={description}
@@ -557,6 +559,8 @@ export function IndependentIssueEditor({
               <IssueParticipantPicker
                 api={api}
                 collaborationApi={collaborationApi}
+                project={project}
+                resolvingProject={resolvingProject}
                 userId={userId}
                 selected={people}
                 onChange={setPeople}

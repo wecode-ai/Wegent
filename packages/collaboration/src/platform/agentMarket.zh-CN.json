@@ -1,6 +1,8 @@
 {
   "unavailable": { "local": "本地智能体加载失败", "cloud": "云端智能体加载失败" },
   "retry": "重试",
+  "resources": "智能体资源",
+  "backToAgents": "返回智能体",
   "tabs": {
     "all": "发现",
     "shared": "分享给我的",
@@ -40,11 +42,13 @@
   "maintainedBy": "{{name}}维护",
   "sharedBy": "{{name}}分享",
   "sharedWithMe": "分享给我",
+  "details": "查看详情",
   "manage": "管理",
   "invite": "邀请到项目",
   "delegate": "委托",
   "delegateOnce": "委托一次",
   "canManage": "可维护和委托",
+  "canDelegate": "可委托，不能编辑配置",
   "readOnly": "不能编辑配置",
   "modelHint": "模型由你或项目提供。"
 }

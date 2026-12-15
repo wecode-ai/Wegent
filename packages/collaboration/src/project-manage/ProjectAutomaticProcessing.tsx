@@ -242,7 +242,7 @@ export function ProjectAutomaticProcessing({
   const targetKindLabel = {
     agent: translate('todo.target_agent', '智能体'),
     human: translate('todo.project_members', '项目成员'),
-    collaboration_group: translate('todo.target_collaboration_group', '协作小组'),
+    collaboration_group: translate('todo.target_collaboration_group', '带团队的智能体'),
   } satisfies Record<TargetKind, string>
   const selectedTargetName =
     targetOptions[draft.targetKind].find(option => option.id === draft.targetId)?.name ??
@@ -837,8 +837,8 @@ export function ProjectAutomaticProcessing({
                           )
                         : draft.targetKind === 'collaboration_group'
                           ? translate(
-                              'todo.automatic_processing_group_prompt_hint',
-                              '新建 Issue 时写入事项说明。已有 Issue 的处理要求请写在 Issue 内容或小组协作规则中。'
+                              'todo.automatic_processing_team_prompt_hint',
+                              '新建 Issue 时写入事项说明。已有 Issue 的处理要求可写在事项说明或团队协作规则里。'
                             )
                           : translate(
                               'todo.automatic_processing_prompt_hint',
@@ -858,8 +858,8 @@ export function ProjectAutomaticProcessing({
                       )
                     : draft.targetKind === 'collaboration_group'
                       ? translate(
-                          'todo.automatic_processing_group_runner_hint',
-                          '由小组负责人协调处理；AI 执行时使用小组与成员已配置的运行方式。'
+                          'todo.automatic_processing_team_runner_hint',
+                          '负责人按团队分工协调处理，智能体沿用各自的运行安排。'
                         )
                       : translate(
                           'todo.automatic_processing_agent_runner_hint',

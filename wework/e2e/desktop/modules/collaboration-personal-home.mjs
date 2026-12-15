@@ -128,18 +128,54 @@ export async function verifyCollaborationPersonalHome(
   )
 }
 
+/** Reopening the workbench can restore an expanded draft or mount a new, collapsed home. */
+export async function openPersonalHomeComposer(control, home) {
+  const toggle = `${home} [data-testid="personal-home-toggle-create"]`
+  await control.command('waitFor', toggle)
+  if ((await control.command('getAttribute', toggle, { value: 'aria-expanded' })) === 'false') {
+    await control.command('scrollIntoView', toggle)
+    await control.command('clickWhenEnabled', toggle, { visible: true })
+  }
+  await control.command('waitFor', `${toggle}[aria-expanded="true"]`)
+  await control.command('waitFor', `${home} [data-testid="personal-home-create"]:not([hidden])`, {
+    visible: true,
+  })
+}
+
+export async function verifyPersonalHomeComposerToggle(control, home) {
+  const toggle = `${home} [data-testid="personal-home-toggle-create"]`
+  const panel = `${home} [data-testid="personal-home-create"]`
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`, { visible: true })
+  await control.command('waitFor', `${panel}[hidden]`)
+  await control.command('waitFor', panel, { visible: false })
+  const target = await control.command('getAttribute', toggle, { value: 'aria-controls' })
+  assert.ok(target, 'The create control must identify its composer')
+  assert.equal(await control.command('getAttribute', panel, { value: 'id' }), target)
+  await openPersonalHomeComposer(control, home)
+  await control.command('waitFor', `${panel} [data-testid="personal-home-record-mode"]`, {
+    visible: true,
+  })
+  await control.command('clickWhenEnabled', toggle)
+  await control.command('waitFor', `${toggle}[aria-expanded="false"]`)
+  await control.command('waitFor', panel, { visible: false })
+}
+
 /** Recording stays inline on the personal collaboration home. */
 export async function openCollaborationIssueCreation(control, scoped) {
   await control.command(
     'click',
     inCollaborationSidebar('[data-testid="collaboration-primary-home"]')
   )
-  await control.command('waitFor', scoped('[data-testid="personal-home"]'))
-  const recordingMode = scoped('[data-testid="personal-home-record-mode"]')
+  const home = scoped('[data-testid="personal-home"]')
+  await openPersonalHomeComposer(control, home)
+  const recordingMode = `${home} [data-testid="personal-home-record-mode"]`
+  const firstIssue = `${home} [data-testid="collaboration-first-issue-starter"]`
+  await control.command('waitFor', `${recordingMode}, ${firstIssue}`, { visible: true })
   if (Number(await control.command('getElementCount', recordingMode)) > 0) {
-    await control.command('click', recordingMode)
+    await control.command('clickWhenEnabled', recordingMode)
+    await control.command('waitFor', `${recordingMode}[aria-selected="true"]`, { visible: true })
   } else {
-    await control.command('waitFor', scoped('[data-testid="collaboration-first-issue-starter"]'))
+    await control.command('waitFor', firstIssue, { visible: true })
   }
 }
 

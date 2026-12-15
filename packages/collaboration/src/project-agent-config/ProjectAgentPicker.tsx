@@ -15,6 +15,7 @@ export function ProjectAgentPicker({
   error,
   busy,
   scope,
+  localProject = false,
   translate: t,
   onSelect,
   onRetry,
@@ -31,6 +32,7 @@ export function ProjectAgentPicker({
   error: string | null
   busy: boolean
   scope: 'project' | 'workspace'
+  localProject?: boolean
   translate: CollaborationTranslate
   onSelect(id: string): void
   onRetry(): void
@@ -45,7 +47,9 @@ export function ProjectAgentPicker({
   const visibleAgents = useMemo(
     () =>
       agents.filter(agent =>
-        `${agent.name} ${agent.owner_name}`.toLocaleLowerCase().includes(normalizedQuery)
+        `${agent.name} ${agent.owner_name} ${agent.capabilityDescription ?? ''}`
+          .toLocaleLowerCase()
+          .includes(normalizedQuery)
       ),
     [agents, normalizedQuery]
   )
@@ -89,8 +93,14 @@ export function ProjectAgentPicker({
       </div>
       {onCreateExternal ? (
         <div className="px-5 pb-3">
-          <Button type="button" variant="ghost" size="sm" onClick={onCreateExternal}
-            disabled={busy} data-testid="project-agent-connect-external">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onCreateExternal}
+            disabled={busy}
+            data-testid="project-agent-connect-external"
+          >
             {t('todo.connect_external_agent', '接入外部智能体')}
           </Button>
         </div>
@@ -175,17 +185,22 @@ export function ProjectAgentPicker({
                 >
                   <span
                     aria-hidden="true"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-sm font-medium text-text-secondary"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-text-secondary"
                   >
                     {agent.name.trim().slice(0, 1).toUpperCase() || <Bot className="h-4 w-4" />}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span
-                      className="block truncate text-base font-medium text-text-primary"
+                      className="block truncate text-sm font-medium text-text-primary"
                       title={agent.name}
                     >
                       {agent.name}
                     </span>
+                    {agent.capabilityDescription && (
+                      <span className="mt-0.5 block truncate text-xs text-text-secondary">
+                        {agent.capabilityDescription}
+                      </span>
+                    )}
                     <span
                       title={agent.owner_name}
                       className="mt-0.5 block truncate text-xs text-text-secondary"
@@ -194,6 +209,10 @@ export function ProjectAgentPicker({
                         ? t('todo.agent_picker_shared', '分组共享')
                         : t('todo.agent_picker_personal', '我的智能体')}
                       {agent.owner_name ? ` · ${agent.owner_name}` : ''}
+                      {agent.hasFixedDevice &&
+                        ` · ${t('todo.project_run_provided_device', '自带设备')}`}
+                      {agent.hasFixedModel &&
+                        ` · ${t('todo.project_run_provided_model', '自带模型')}`}
                     </span>
                   </span>
                   {added ? (
@@ -276,10 +295,15 @@ export function ProjectAgentPicker({
                   'todo.agent_picker_workspace_share',
                   '添加后分组内项目可复用此智能体。原定义和私人凭据仍按原权限管理。'
                 )
-              : t(
-                  'todo.add_project_agent_description',
-                  '添加后会共享到父分组并向项目成员开放使用。原定义和私人凭据仍按原权限管理。'
-                )}
+              : localProject
+                ? t(
+                    'todo.local_agent_invitation_hint',
+                    '将智能体加入当前本地项目，沿用它在此设备上的配置。'
+                  )
+                : t(
+                    'todo.add_project_agent_description',
+                    '添加后会共享到父分组并向项目成员开放使用。原定义和私人凭据仍按原权限管理。'
+                  )}
           </span>
         </p>
         <div className="flex flex-wrap items-center justify-end gap-2">

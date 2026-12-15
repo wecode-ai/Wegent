@@ -44,6 +44,7 @@ interface AgentMarketProps extends MarketActions {
   currentUserId?: number
   unavailableSource?: 'local' | 'cloud'
   loadError?: string | null
+  onOpenResource?(kind: 'devices'): void
   onRetry?(): void
   onCreate?(): void
 }
@@ -204,6 +205,7 @@ export function AgentMarket({
   currentUserId,
   messages,
   locale,
+  onOpenResource,
   onCreate,
   unavailableSource,
   loadError,
@@ -364,6 +366,20 @@ export function AgentMarket({
               </TabsTab>
             ))}
           </TabsList>
+          {onOpenResource && (
+            <nav className={styles.resourceLinks} aria-label={copy.resources}>
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                data-testid="collaboration-primary-devices"
+                onClick={() => onOpenResource('devices')}
+              >
+                <Monitor aria-hidden="true" />
+                {messages.devices}
+              </Button>
+            </nav>
+          )}
           {onCreate && (
             <Button
               variant="primary"

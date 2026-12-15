@@ -224,7 +224,7 @@ export async function createProjectAgent(
     await expect(issueDetail).toHaveCount(0)
   }
   await selectCollaborationProjectView(page, 'manage')
-  await page.getByTestId('collaboration-project-settings-agents').click()
+  await page.getByTestId('collaboration-project-settings-members').click()
   await page.getByTestId('project-agent-add').click()
   await page.getByTestId('project-agent-mode-create').click()
   await expect(page.getByTestId('web-agent-resource-creator')).toBeVisible()
@@ -269,6 +269,7 @@ export async function createCollaborationGroup(
     leader: { id: string; type: 'agent' | 'human' }
   }
 ): Promise<string> {
+  await page.getByTestId('collaboration-project-settings-members').click()
   await page.getByTestId('collaboration-project-settings-groups').click()
   await page.getByTestId('collaboration-group-open-create').click()
   await page.getByTestId('collaboration-group-name').fill(name)

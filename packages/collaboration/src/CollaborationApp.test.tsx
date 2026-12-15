@@ -599,27 +599,32 @@ describe('CollaborationApp API boundary', () => {
       const shell = findByType(renderApp(host), CollaborationProjectViewShell)
       const settingsShell = findByType(shell?.props.slots.manage, ProjectSettingsShell)
       const sectionIds = settingsShell?.props.sections.map((section: { id: string }) => section.id)
-      const groupsSection = settingsShell?.props.sections.find(
-        (section: { id: string }) => section.id === 'groups'
-      )
-      const automaticProcessingSection = settingsShell?.props.sections.find(
-        (section: { id: string }) => section.id === 'automatic-processing'
-      )
 
       expect(sectionIds).toEqual([
         'project',
         'agents',
-        'members',
         'groups',
         'environments',
         'automatic-processing',
       ])
-      expect(groupsSection?.group).toEqual({ id: 'ai-team', label: 'AI 配置' })
+      const [, rosterSection, groupsSection, runSection, automaticProcessingSection] =
+        settingsShell?.props.sections
+      expect(groupsSection?.group).toEqual({
+        id: 'members',
+        label: '项目成员',
+        testId: 'collaboration-project-settings-members',
+      })
       expect(
         settingsShell?.props.sections
-          .filter((section: { group?: { id: string } }) => section.group?.id === 'ai-team')
+          .filter((section: { group?: { id: string } }) => section.group?.id === 'members')
           .map((section: { id: string }) => section.id)
-      ).toEqual(['agents', 'groups', 'environments'])
+      ).toEqual(['agents', 'groups'])
+      expect(
+        descendants(rosterSection?.content)
+          .filter(element => element.type === CollaborationSettings)
+          .map(element => element.props.section)
+      ).toEqual(['agents', 'members'])
+      expect(runSection?.group).toEqual({ id: 'environments', label: '运行安排' })
       const groups = findByType(groupsSection?.content.props.children, ProjectCollaborationGroups)
       expect(groups?.props.location).toBe(store === 'local' ? 'local' : 'cloud')
       expect(groups?.props.agentConfiguration).toBe(host.projectAgentConfiguration)
@@ -638,7 +643,7 @@ describe('CollaborationApp API boundary', () => {
       membersContent: <div data-testid="members-content" />,
       membersLabel: '项目成员',
       groupsContent: <div data-testid="groups-content" />,
-      groupsLabel: "协作小组",
+      groupsLabel: '团队分工',
     });
     const markup = renderToStaticMarkup(participants);
     const tabs = Array.from(
@@ -654,7 +659,7 @@ describe('CollaborationApp API boundary', () => {
     expect(tabs.map(([, , label]) => label)).toEqual([
       "智能体",
       "项目成员",
-      "协作小组",
+      '团队分工',
     ]);
     expect(
       tabs.map(([, attributes]) => attributes.match(/aria-selected="([^"]+)"/)?.[1]),

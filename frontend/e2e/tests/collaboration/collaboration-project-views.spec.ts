@@ -263,7 +263,7 @@ projectTest(
     await page.goto(path)
     await dragIssueToLane(page, created.id, 'inbox', 'in_progress')
     await expect(page.getByTestId('collaboration-board').getByRole('alert')).toContainText(
-      /项目设置 → 执行环境|Project settings → Execution environments/
+      /项目设置 → 运行安排|Project settings → Run settings/
     )
     await expect(
       page.getByTestId('cloud-todo-column-inbox').getByTestId(`cloud-todo-card-${created.id}`)
@@ -285,7 +285,7 @@ projectTest(
       value: 'in_progress',
     })
     await expect(page.getByTestId('cloud-todo-save-error')).toContainText(
-      /项目授权|project-authorized/
+      /获项目授权的运行设备|device authorized for this project/
     )
     await expect(page.getByTestId('cloud-todo-detail-status')).toHaveAttribute(
       'data-value',

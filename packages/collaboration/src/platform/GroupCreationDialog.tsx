@@ -31,7 +31,6 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
     messages,
     name,
     participantsPending,
-    persistedMemberName,
     saving,
     setCreateMembers,
     setDescription,
@@ -47,6 +46,7 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
     workspace,
   } = model
   const dialogRef = useRef<HTMLFormElement>(null)
+  const selectedLeader = candidates.find(candidate => candidate.value === leader)
   return (
     <div
       className="collaboration-dialog-backdrop"
@@ -72,26 +72,21 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
             data-testid="collaboration-group-form"
             onSubmit={event => {
               event.preventDefault()
-              if (!name.trim() || !leader) return
-              const [leaderKind, leaderId] = leader.split(':')
+              if (!name.trim() || !selectedLeader) return
+              const lead = withCandidateName({
+                kind: selectedLeader.kind,
+                id: selectedLeader.id,
+                responsibility: '',
+              })
               setSaving(true)
               setError(null)
               void commands
                 .createCollaborationGroup({
                   name: name.trim(),
                   description: description.trim(),
-                  leader: {
-                    kind: leaderKind as 'human' | 'agent',
-                    id: leaderId,
-                    name: persistedMemberName(leaderKind as 'human' | 'agent', leaderId),
-                    responsibility: '',
-                  },
+                  leader: lead,
                   members: [
-                    withCandidateName({
-                      kind: leaderKind as 'human' | 'agent',
-                      id: leaderId,
-                      responsibility: '',
-                    }),
+                    lead,
                     ...createMembers
                       .filter(member => `${member.kind}:${member.id}` !== leader)
                       .map(withCandidateName),
@@ -125,8 +120,8 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                   ? '已选择负责人，可在成员列表中调整。'
                   : 'A leader is selected and can be changed in the member list.'
                 : locale === 'zh-CN'
-                  ? '添加参与者并指定负责人后，即可创建小组。'
-                  : 'Add participants and choose a leader to create the group.'}
+                  ? '添加参与者并指定负责人后，即可创建团队。'
+                  : 'Add participants and choose a leader to create the team.'}
             </p>
           </div>
           <ControlButton
@@ -204,8 +199,8 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                       value={description}
                       placeholder={
                         locale === 'zh-CN'
-                          ? '简要说明这个小组负责什么'
-                          : 'Briefly describe what this group owns'
+                          ? '简要说明这个团队负责什么'
+                          : 'Briefly describe what this team owns'
                       }
                       onChange={event => setDescription(event.target.value)}
                     />
@@ -220,10 +215,9 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                   agentActions={agentActionBusy ? [] : groupAgentActions}
                   onLeaderChange={candidate => {
                     if (candidate.value === leader) return
-                    const previous = candidates.find(item => item.value === leader)
                     setCreateMembers(current => {
                       const next = [...current]
-                      for (const participant of [previous, candidate]) {
+                      for (const participant of [selectedLeader, candidate]) {
                         if (
                           participant &&
                           !next.some(member => `${member.kind}:${member.id}` === participant.value)
@@ -271,7 +265,7 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                 type="submit"
                 className="collaboration-primary-button"
                 data-testid="collaboration-group-create"
-                disabled={saving || participantsPending || !name.trim() || !leader}
+                disabled={saving || participantsPending || !name.trim() || !selectedLeader}
               >
                 {messages.createGroup}
               </ControlButton>

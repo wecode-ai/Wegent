@@ -681,7 +681,7 @@ describe("shared Issue threads", () => {
     expect(
       comment?.querySelector('[data-testid="cloud-task-activity-role-root"]')
         ?.textContent,
-    ).toBe("小组负责人");
+    ).toBe('团队负责人')
     expect(comment?.textContent).not.toContain("已完成任务规划");
   });
 

@@ -31,7 +31,10 @@ import {
   selectProjectRunnerModel,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
-import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
+import {
+  openProjectTeamRoles,
+  selectCollaborationProjectView,
+} from '../modules/collaboration-project-navigation.mjs'
 import { openWorkspaceAgentConfiguration } from '../modules/workspace-agent-setup.mjs'
 import {
   verifyAgentDialogKeyboard,
@@ -216,7 +219,7 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
 async function createCoordinateGroup(control, timeoutMs) {
   const form = '[data-testid="collaboration-group-form"]'
   const members = `${form} [data-testid="collaboration-group-create-add-members"]`
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-groups"]'))
+  await openProjectTeamRoles(control, CONTENT, timeoutMs)
   await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
   await control.command('waitFor', form, {
     visible: true,
@@ -671,7 +674,7 @@ export async function createDesktopScenario({
 
       await control.command(
         'click',
-        scoped('[data-testid="collaboration-project-settings-agents"]')
+        scoped('[data-testid="collaboration-project-settings-members"]')
       )
       await addAgent(
         control,

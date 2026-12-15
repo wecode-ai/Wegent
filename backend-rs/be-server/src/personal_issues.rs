@@ -517,7 +517,7 @@ async fn create_issue_record(
                 return Ok(Err(Admission::InvalidPeople));
             }
             let locked_target = if let Some(target) = project
-                && body.resource_participants.iter().any(|resource| resource.kind == "group")
+                && !body.resource_participants.is_empty()
             {
                 let Some(editable) = editable_target(tx, user_id, target).await? else {
                     return Ok(Err(Admission::InvalidPeople));
@@ -769,7 +769,9 @@ async fn update_issue(
         if result != Admission::Allowed { return Ok(result); }
         if body.assignee_id != row.assignee_id && !valid_people(tx, body.assignee_id.as_slice()).await? { return Ok(Admission::InvalidPeople); }
         let mut metadata = body.metadata();
-        let resources = if participants::references(&row.metadata.0.resource_participants) == body.resource_participants { row.metadata.0.resource_participants.clone() } else { let Some(resources) = participants::resolve(tx, user.0.id, &body.resource_participants, None).await? else { return Ok(Admission::InvalidPeople) }; resources };
+        let Some(resources) = participants::for_update(tx, user.0.id, &row.metadata.0, &body).await? else {
+            return Ok(Admission::InvalidPeople);
+        };
         metadata.set_resource_participants(resources);
         if !valid_people(tx, &metadata.participants).await? { return Ok(Admission::InvalidPeople); }
         invitations::sync(tx, issue_id, user.0.id, Some(&row.metadata.0), &metadata).await?;
@@ -1160,7 +1162,7 @@ struct EditableTarget {
     member_workspace: Option<i64>,
 }
 
-// Read the same CP13 authorization once, under the project lock. Group selection
+// Read the same CP13 authorization once, under the project lock. Resource selection
 // needs it before the Issue is inserted, other writes acquire it at association.
 async fn editable_target(
     tx: &mut impl MysqlTransaction,
@@ -1264,6 +1266,11 @@ async fn move_to_project(
         .unwrap_or("local");
     if !matches!(provider, "backend" | "local") {
         return Ok(Admission::InvalidTarget);
+    }
+    if mode == AssociationMode::Existing
+        && !participants::project_agents_owned(tx, user_id, &row.metadata.0).await?
+    {
+        return Ok(Admission::InvalidPeople);
     }
     if mode == AssociationMode::Share && !row.metadata.0.participants.is_empty() {
         let permits_issue_guests = if provider == "local" {
@@ -1437,18 +1444,30 @@ async fn processing_resource(
     kind: &str,
     resource_id: &str,
 ) -> Result<Value, FastApiError> {
-    let issue = read_issue(&state.mysql, issue_id, user.0.id, false).await?;
     let id = resource_id.parse::<i64>().map_err(|_| missing())?;
     let invitation = ResourceInvitation {
         kind: kind.into(),
         id,
     };
-    if !participants::references(&issue.metadata.0.resource_participants).contains(&invitation) {
-        return Err(missing());
-    }
+    let invited = collaborator_exists("loop_items.id", "?");
     let resources = state
         .mysql
         .with_transaction(async |tx| {
+            // Invitation changes lock this Issue. Check only the requested
+            // resource, without fetching other participants or their snapshots.
+            let allowed: Option<(i32,)> = tx
+                .fetch_optional(
+                    format!(
+                        "SELECT 1 FROM loop_items WHERE id=? AND {LIVE}
+                         AND (created_by_user_id=? OR {invited})
+                         AND JSON_CONTAINS(metadata, ?, '$.resource_participants') FOR SHARE"
+                    ),
+                    (issue_id, user.0.id, user.0.id, Json(&invitation)),
+                )
+                .await?;
+            if allowed.is_none() {
+                return Ok(None);
+            }
             participants::resolve(tx, user.0.id, &[invitation], None).await
         })
         .await

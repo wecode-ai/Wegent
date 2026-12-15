@@ -336,7 +336,7 @@ it('uses one search query across people, Agents and groups with keyboard navigat
   expect([...document.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual([
     '人员',
     '智能体',
-    '小组',
+    '团队',
   ])
   await input('missing')
   expect(get('collaboration-project-create-member-2')).toBeNull()

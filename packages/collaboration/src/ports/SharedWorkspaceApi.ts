@@ -838,7 +838,47 @@ export interface SharedCollaborationWorkspacesApi {
   ): Promise<CollaborationWorkspace>;
 }
 
+export interface AgentGrant {
+  entity_type: 'user' | 'workspace'
+  entity_id: string
+  display_name: string
+  role: 'Developer' | 'Maintainer'
+}
+
+export interface AgentProfile {
+  display_name: string
+  description: string
+  category: string
+  instructions: string
+  version: string
+}
+
+export type AgentGrantChange = Pick<AgentGrant, 'entity_type' | 'entity_id'> & {
+  role: AgentGrant['role'] | null
+}
+
+export interface AgentGrantPage {
+  items: AgentGrant[]
+  next_cursor?: Partial<Record<AgentGrant['role'], string>>
+}
+
+export type AgentGrantQuery =
+  | { role: AgentGrant['role']; cursor: string }
+  | { targets: Pick<AgentGrant, 'entity_type' | 'entity_id'>[] }
+
+export interface CollaborationAgentAccess {
+  list(teamId: number, query?: AgentGrantQuery): Promise<AgentGrantPage>
+  change(
+    teamId: number,
+    changes: AgentGrantChange[],
+    options?: { clearDevelopers: true }
+  ): Promise<void>
+  profile(teamId: number): Promise<AgentProfile>
+  saveProfile(teamId: number, profile: AgentProfile): Promise<void>
+}
+
 export interface SharedCollaborationResourcesApi {
+  agentAccess?: CollaborationAgentAccess
   list(options?: { market?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
   listIssueGroups?(projectId?: string, groupId?: number): Promise<
     Pick<import('../types').CollaborationGroup, 'id' | 'workspace_id' | 'name' | 'leader' | 'members'>[]

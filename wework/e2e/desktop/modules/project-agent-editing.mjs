@@ -22,7 +22,7 @@ export async function verifyProjectAgentEditing(control, content, project, agent
   const name = `${agent.name}（已编辑）`
   const prompt = 'Edited project Agent prompt: keep the original execution policy.'
   await selectCollaborationProjectView(control, content, 'manage')
-  await control.command('click', scoped('collaboration-project-settings-agents'))
+  await control.command('click', scoped('collaboration-project-settings-members'))
   await openProjectAgentEditor(control, content, agent)
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
     value: 'Cancelled draft',

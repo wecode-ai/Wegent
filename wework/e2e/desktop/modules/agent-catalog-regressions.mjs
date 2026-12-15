@@ -94,7 +94,7 @@ export async function verifyCloudSaveDuringNativeFaults(
   control,
   { projectId, device, request, proxy, waitForApiValue, timeoutMs }
 ) {
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   for (const fault of ['drop-response', 'hold-response']) {
     const name = `Cloud model with ${fault}-${process.pid}`
     proxy.rule = entry => nativeCatalogFault(entry, fault)
@@ -173,7 +173,7 @@ export async function verifyLocalBasicDefaultSave(control, timeoutMs, proxy) {
   const start = proxy.requests.length
   await createLocalCollaborationProject(control, CONTENT, `Default cloud model-${process.pid}`)
   await selectCollaborationProjectView(control, CONTENT, 'manage')
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await openProjectAgentCreator(control, scoped('[data-testid="project-agent-add"]'), timeoutMs)
   const name = `Local default model-${process.pid}`
   await control.command('fill', '[data-testid="cloud-project-chat-agent-display-name"]', {
@@ -204,7 +204,7 @@ export async function verifyLocalBasicDefaultSave(control, timeoutMs, proxy) {
   // Unmount the project settings before reading the persisted Agent again.
   await selectCollaborationProjectView(control, CONTENT, 'board')
   await selectCollaborationProjectView(control, CONTENT, 'manage')
-  await control.command('click', scoped('[data-testid="collaboration-project-settings-agents"]'))
+  await control.command('click', scoped('[data-testid="collaboration-project-settings-members"]'))
   await control.command(
     'clickWhenEnabled',
     scoped(`[data-testid="project-agent-edit-${agentId}"]`),

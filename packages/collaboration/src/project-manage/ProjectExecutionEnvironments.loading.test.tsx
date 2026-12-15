@@ -12,6 +12,10 @@ import type { CollaborationExecutionEnvironment, CollaborationProject } from '..
 import { useExecutionEnvironmentList } from '../execution-environment/useExecutionEnvironmentList'
 import { useDeviceCatalog } from '../platform/useDeviceCatalog'
 import { ProjectExecutionEnvironments } from './ProjectExecutionEnvironments'
+import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
+import { RuntimeConfigurationContext } from '../runtime-profile/context'
+import { ProjectSettingsShell } from './ProjectSettingsShell'
+import { createProjectParticipantSections, projectAiSettingsGroup } from './projectSettingsSections'
 
 const device = {
   id: 'runner-1',
@@ -82,6 +86,106 @@ afterEach(() => {
 })
 
 describe('execution environment settings loading', () => {
+  it.each(['local', 'cloud'] as const)(
+    'uses the %s project editor and existing devices without consuming a roster invitation',
+    async location => {
+      const api = apiFor()
+      api.projects.location = location
+      const target: CollaborationProject = {
+        ...project,
+        project_store: location === 'local' ? 'local' : 'backend',
+      }
+      const list = vi.fn(async () => [
+        {
+          id: 'agent-1',
+          name: 'Agent',
+          runtime: 'codex',
+          canEdit: true,
+          executionPolicy: { mode: 'fixed', environment_id: device.id },
+          modelPolicy: { mode: 'user_select' },
+          model: 'stale-model',
+        },
+      ])
+      Object.assign(api, {
+        agents: { list },
+        automationExecutionCatalog: { load: vi.fn() },
+        runtimeProfiles: {},
+      })
+      const consumed = vi.fn()
+      const openDefault = vi.fn()
+      const settings = (project: CollaborationProject) => (
+        <RuntimeConfigurationContext.Provider value={openDefault}>
+          <ProjectSettingsShell
+            ariaLabel="Settings"
+            selectedSectionId="environments"
+            sections={[
+              ...createProjectParticipantSections({
+                testIdPrefix: 'settings',
+                translate,
+                agentsContent: (
+                  <ProjectAgentConfiguration
+                    api={api}
+                    project={project}
+                    translate={translate}
+                    openComposerRequestId={1}
+                    onOpenComposerRequestConsumed={consumed}
+                    onError={vi.fn()}
+                    host={{
+                      renderDialog: () => null,
+                      renderProjectAgentEditor: ({ resourceId, projectId }) => (
+                        <div data-testid="bound-editor">
+                          {projectId}/{resourceId}
+                        </div>
+                      ),
+                    }}
+                  />
+                ),
+                membersContent: null,
+                groupsContent: null,
+              }),
+              {
+                id: 'environments',
+                label: 'Environments',
+                group: projectAiSettingsGroup(translate),
+                testId: 'settings-environments',
+                content: (
+                  <ProjectExecutionEnvironments api={api} project={project} translate={translate} />
+                ),
+              },
+            ]}
+          />
+        </RuntimeConfigurationContext.Provider>
+      )
+      container = document.createElement('div')
+      document.body.append(container)
+      root = createRoot(container)
+      const find = (id: string) =>
+        container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      await act(async () => root.render(settings(target)))
+      const details = find('project-agent-run-row-agent-1')!.textContent
+      expect(details).toContain(device.name)
+      expect(details).toContain('委托时选择')
+      expect(details).not.toContain('stale-model')
+      expect(consumed).not.toHaveBeenCalled()
+      expect(api.projects.listExecutionEnvironments).toHaveBeenCalledOnce()
+      expect(api.resources!.list).not.toHaveBeenCalled()
+      expect(api.automationExecutionCatalog!.load).not.toHaveBeenCalled()
+      expect(Boolean(element('-add'))).toBe(location === 'cloud')
+      const configure = find('project-run-settings-default')
+      expect(Boolean(configure)).toBe(location === 'cloud')
+      if (configure) {
+        await act(async () => configure.click())
+        expect(openDefault).toHaveBeenCalledOnce()
+      }
+      await act(async () => find('project-agent-run-edit-agent-1')!.click())
+      expect(find('bound-editor')!.textContent).toBe('project-1/agent-1')
+      await act(async () => root.render(settings({ ...target, access_role: 'Viewer' })))
+      expect(find('project-agent-run-edit-agent-1')).toBeNull()
+      expect(find('bound-editor')).toBeNull()
+      expect(find('project-run-settings-default')).toBeNull()
+    }
+  )
+
   it('reuses the device page snapshot across scoped APIs without granting local placeholder IDs', async () => {
     const api = apiFor()
     const registered = { ...device, id: 'registered-22', device_id: 22, device_key: 'runtime-22' }

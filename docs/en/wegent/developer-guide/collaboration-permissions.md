@@ -426,6 +426,26 @@ Connection details check installation on the current execution device using the 
 
 Plugins without MCP can reuse existing `localAuth.tool` declarations through the generic CLI read transport. Executable identity, Connector, command prefix and allowed arguments come from the exact dependency and the installed Wework adapter's read declaration. Callers cannot supply commands or grant parameters; neither shell code nor Skill prose is executed. DingTalk collection now uses this path and its dedicated read RPC has been removed. Replies retain existing source binding and confirmation requirements. Generic CLI contracts and the CI-registered `stand-in-cli` checkpoint cover write rejection, argument injection and removal of the old endpoint.
 
+### Agent access for independent Issues
+
+Personal delegation uses the Team ID and `resource_type='CollaborationAgent'` in `resource_members` for grants to users and workspaces. Only active, user-owned Teams outside `projects/` qualify. Each grant requires approval and must come from the current Team owner. A workspace grant also requires an active workspace and current ownership or membership in it. Direct and workspace grants apply independently. Any valid `Maintainer` grant permits maintenance. Revoking one source leaves the others in effect. Existing `Team` workspace shares, project bindings and memberships remain separate. No database migration is required.
+
+Rust enforces the following operations under `/api/v1/collaboration-agents/{team_id}`.
+
+| Operation | Authority and data scope |
+| --- | --- |
+| `GET/PATCH access` | Only the owner can read or change the grant list. New or updated grants require another active user or an active workspace where the owner has at least Developer access. Each batch locks the Team and commits in one transaction. Explicit `role: null` revokes a grant even if its target is no longer available. An omitted role or duplicate target invalidates the batch. |
+| `GET/PATCH profile` | The owner and authorized maintainers may read and change only the display name, description, category and lead Bot's additional instructions within this Team. Writes recheck authority and version. A stale version returns 409. Maintenance excludes grant administration, member replacement and editing Bot or Ghost source settings. |
+| `GET routing` | The owner can read the lead Bot's device and model policies. Other users with a `Developer` use grant or a `Maintainer` grant receive `user_select` for both policies and choose their own device and model. |
+
+Read the next page of grants by sending the `role` and its `next_cursor` value as `cursor`. Use `targets` separately for a batch lookup. On save, `clear_developers: true` revokes all Developer grants, including entries on unloaded pages, and preserves maintainers. The same request cannot add Developers.
+
+In the Agent catalog, `can_delegate` and `can_maintain` reflect personal grants. Only existing Team workspace shares populate `workspace_ids`. Creating an independent Issue, changing its resource invitations or assigning an already invited Agent rechecks the actor's right to use that Agent. Processing also checks current Issue access and the resource invitation in the same transaction. Retained snapshots confer no authority to delegate again. When the independent Issue API creates an Issue directly in a project or moves one into a project, the actor must still own each Agent participant and Agent assignee.
+
+Personal Runtime checks the grant and execution dependencies on creation and continuation. Recipients run under their own identity on their own device with a model they can use. Execution carries member roles, instructions and exclusive resource restrictions. It inherits no owner credentials, MCP settings, plugins or skills. Project dispatch still checks project and Issue access, Agent resource authorization, an enabled binding and device authority. Revoking a Team workspace share invalidates the corresponding project bindings even when the same workspace retains a personal maintenance grant.
+
+CP01–CP20 remain unchanged. Rust `collaboration_agent_access` and `personal_issues/mysql_tests/shared_agents.rs` cover grants, profiles, routing and Issue boundaries. `test_workspace_agent_discovery.py`, `test_workspace_shared_agents.py` and `test_collaboration_permission_resources.py` cover discovery, credential isolation and revocation with both grant types present.
+
 ### Local delivery metadata for external work
 
 Stand-in delegation and external-source work receive only `WEGENT_EXECUTOR_BINARY`,

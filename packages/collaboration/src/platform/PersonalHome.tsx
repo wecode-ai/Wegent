@@ -1,5 +1,13 @@
-import { ArrowUpDown, ChevronsDownUp, ChevronsUpDown, Inbox, Search } from 'lucide-react'
-import { useState, type ComponentProps, type ReactNode, type Ref, type UIEvent } from 'react'
+import {
+  ArrowUpDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  CircleCheck,
+  Inbox,
+  Search,
+  SquarePen,
+} from 'lucide-react'
+import { useId, useState, type ComponentProps, type ReactNode, type Ref, type UIEvent } from 'react'
 import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../controls/SelectParts'
 import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
@@ -12,16 +20,54 @@ import { usePersonalHomeGroups } from './personalHomeGroups'
 import { PersonalHomeGroupOverrides } from './personalHomeGroupLayout'
 import type { PersonalHomeIssueOrder } from './usePersonalHomeIssues'
 
+const homeScopes = ['assigned', 'participating'] as const
+const workbenchScopes = [...homeScopes, 'completed'] as const
+
+function WorkbenchEmptyState({
+  labels,
+  scope,
+  hasMore,
+}: {
+  labels: (typeof navigationMessages)[keyof typeof navigationMessages]
+  scope: (typeof workbenchScopes)[number]
+  hasMore: boolean
+}) {
+  return (
+    <div
+      data-testid={hasMore ? 'personal-home-no-matches-yet' : 'personal-home-empty'}
+      className="rounded-xl bg-text-primary/[0.034] px-4 py-3 text-base"
+    >
+      {hasMore ? (
+        labels.noMatchesYet
+      ) : scope === 'assigned' ? (
+        <>
+          <p className="flex items-center gap-2">
+            <CircleCheck aria-hidden="true" className="size-4 shrink-0" />
+            {labels.noPending}
+          </p>
+          <p className="mt-0.5 text-sm leading-5 text-text-secondary">{labels.noPendingHint}</p>
+        </>
+      ) : scope === 'participating' ? (
+        labels.noFollowing
+      ) : (
+        labels.noCompleted
+      )}
+    </div>
+  )
+}
+
 export function PersonalHome({
   list,
   createIssue,
   composerRegion,
+  composerOpen,
+  onToggleComposer,
   focusComposer,
   headerAction,
   workbench = false,
   onSearchIssues,
   subtitle,
-  firstUse,
+  firstUse = false,
   hideOnMobile,
   scrollOnMobile,
   setAssignedOnly,
@@ -34,12 +80,14 @@ export function PersonalHome({
   >
   createIssue: ReactNode
   composerRegion?: Ref<HTMLDivElement>
+  composerOpen?: boolean
+  onToggleComposer?(): void
   focusComposer(): void
   headerAction?: ReactNode
   workbench?: boolean
   onSearchIssues?(): void
   subtitle?: string
-  firstUse: boolean
+  firstUse?: boolean
   hideOnMobile?: boolean
   scrollOnMobile?: boolean
   setAssignedOnly(value: boolean): void
@@ -48,6 +96,9 @@ export function PersonalHome({
 }) {
   const { assignedOnly, showCompleted, order, state, translate: t } = list
   const labels = navigationMessages[list.language.startsWith('zh') ? 'zh-CN' : 'en']
+  const composerId = useId()
+  const openScope = assignedOnly ? 'assigned' : 'participating'
+  const activeScopeKey = workbench && showCompleted ? 'completed' : openScope
   const [collapseState, setCollapseState] = useState<{
     defaultCollapsed: boolean
     overrides: PersonalHomeGroupOverrides
@@ -77,6 +128,7 @@ export function PersonalHome({
   }
   const { groups, visibleCount, visibleOverrides } = usePersonalHomeGroups({
     ...list,
+    workbenchScope: workbench ? activeScopeKey : undefined,
     pages: state.pages,
     changeLog: state.changeLog,
     defaultCollapsed: collapseState.defaultCollapsed,
@@ -85,7 +137,6 @@ export function PersonalHome({
   const isGroupCollapsed = (key: string) =>
     collapseState.defaultCollapsed !== collapseState.overrides.has(key)
   const countFilterKey = `${list.userId}:${showCompleted}:${state.revision}`
-  const activeScopeKey = assignedOnly ? 'assigned' : 'participating'
   const settledCountText =
     !state.loading && !state.error ? `${visibleCount}${state.hasMore ? '+' : ''}` : undefined
   const [scopeCounts, setScopeCounts] = useState<{
@@ -93,17 +144,27 @@ export function PersonalHome({
     assigned?: string
     participating?: string
   }>({ filterKey: countFilterKey })
-  if (scopeCounts.filterKey !== countFilterKey) {
+  if (!workbench && scopeCounts.filterKey !== countFilterKey) {
     setScopeCounts({
       filterKey: countFilterKey,
-      ...(settledCountText !== undefined ? { [activeScopeKey]: settledCountText } : {}),
+      ...(settledCountText !== undefined ? { [openScope]: settledCountText } : {}),
     })
-  } else if (settledCountText !== undefined && scopeCounts[activeScopeKey] !== settledCountText) {
+  } else if (
+    !workbench &&
+    settledCountText !== undefined &&
+    scopeCounts[openScope] !== settledCountText
+  ) {
     setScopeCounts({
       ...scopeCounts,
-      [activeScopeKey]: settledCountText,
+      [openScope]: settledCountText,
     })
   }
+  // A mixed page cannot establish a total for the selected workbench filter.
+  const counts = workbench
+    ? {
+        [activeScopeKey]: visibleCount && !state.hasMore ? settledCountText : undefined,
+      }
+    : scopeCounts
   const hasMultipleGroups = groups.length >= 2
   const [hadMultipleGroups, setHadMultipleGroups] = useState(false)
   if (!state.loading && !state.error && hadMultipleGroups !== hasMultipleGroups) {
@@ -159,6 +220,27 @@ export function PersonalHome({
                   {labels.findIssues}
                 </ControlButton>
               )}
+              {onToggleComposer && createIssue && (
+                <ControlButton
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  data-testid="personal-home-toggle-create"
+                  aria-label={
+                    composerOpen
+                      ? labels.closeComposer
+                      : list.projects.length
+                        ? labels.openComposer
+                        : t('personalHome.newIssue')
+                  }
+                  aria-controls={composerId}
+                  aria-expanded={Boolean(composerOpen)}
+                  onClick={onToggleComposer}
+                  className="text-text-secondary aria-expanded:bg-muted aria-expanded:text-text-primary"
+                >
+                  <SquarePen aria-hidden="true" />
+                </ControlButton>
+              )}
               {headerAction}
             </>
           }
@@ -166,7 +248,7 @@ export function PersonalHome({
       )}
       <div
         className={
-          workbench ? 'mx-auto w-full max-w-[77em] px-4 py-4 md:px-6' : 'w-full max-w-6xl p-5'
+          workbench ? 'mx-auto w-full max-w-[77em] px-4 pt-4 pb-6 md:px-6' : 'w-full max-w-6xl p-5'
         }
       >
         {!workbench && (
@@ -180,47 +262,50 @@ export function PersonalHome({
             {headerAction}
           </header>
         )}
-        <div ref={composerRegion} className="mb-4" data-testid="personal-home-create">
-          {createIssue}
+        <div
+          ref={composerRegion}
+          id={composerId}
+          hidden={workbench && !composerOpen}
+          className="mb-4"
+          data-testid="personal-home-create"
+        >
+          {(!workbench || composerOpen !== undefined) && createIssue}
         </div>
         <div
           hidden={firstUse}
           className={
             firstUse
               ? 'hidden'
-              : `mb-3 flex flex-wrap items-center justify-between gap-2 ${workbench ? 'border-b border-border' : ''}`
+              : `flex flex-wrap items-center justify-between gap-2 ${workbench ? 'mb-4 border-b border-border' : 'mb-3'}`
           }
         >
           <div
             role="group"
             aria-label={t('personalHome.issueScope')}
-            className={`flex min-w-0 flex-wrap items-center ${workbench ? 'gap-x-5' : 'gap-1'}`}
+            className={`flex min-w-0 flex-wrap items-center ${workbench ? 'gap-x-4 text-[14.05px] leading-[1.45] md:gap-x-[20.88px]' : 'gap-1'}`}
           >
-            {[
-              { value: true, label: 'assigned' as const },
-              { value: false, label: 'participating' as const },
-            ].map(option => {
-              const selected = assignedOnly === option.value
-              const countBadge =
-                scopeCounts.filterKey === countFilterKey ? scopeCounts[option.label] : undefined
+            {(workbench ? workbenchScopes : homeScopes).map(scope => {
+              const selected = activeScopeKey === scope
+              const countBadge = scope === 'completed' ? undefined : counts[scope]
               return (
                 <ControlButton
                   variant="unstyled"
                   type="button"
-                  key={option.label}
-                  data-testid={`personal-home-scope-${option.label}`}
+                  key={scope}
+                  data-testid={`personal-home-scope-${scope}`}
                   aria-pressed={selected}
-                  onClick={() => setAssignedOnly(option.value)}
+                  onClick={() => {
+                    setAssignedOnly(scope === 'assigned')
+                    if (workbench) setShowCompleted(scope === 'completed')
+                  }}
                   className={
                     workbench
-                      ? 'inline-flex min-h-11 items-center gap-1.5 border-b-2 border-transparent text-base text-text-secondary transition-colors hover:text-text-primary aria-pressed:border-text-primary aria-pressed:font-medium aria-pressed:text-text-primary md:min-h-10'
+                      ? '-mb-px inline-flex min-h-11 items-center gap-1.5 border-b-2 border-transparent px-[0.1em] pt-1.5 pb-2.5 text-text-secondary transition-colors hover:text-text-primary aria-pressed:border-text-primary aria-pressed:font-[580] aria-pressed:text-text-primary md:min-h-[39.38px]'
                       : `inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors md:min-h-8 ${selected ? 'bg-muted text-text-primary' : 'text-text-secondary hover:bg-muted/70 hover:text-text-primary'}`
                   }
                 >
-                  <span>
-                    {workbench ? labels[option.label] : t(`personalHome.${option.label}`)}
-                  </span>
-                  {countBadge !== undefined && (!workbench || countBadge !== '0') ? (
+                  <span>{workbench ? labels[scope] : t(`personalHome.${scope}`)}</span>
+                  {countBadge !== undefined ? (
                     <span
                       className={
                         workbench
@@ -235,7 +320,13 @@ export function PersonalHome({
               )
             })}
           </div>
-          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
+          <div
+            className={
+              workbench && !visibleCount && !state.hasMore && !state.loading && !state.error
+                ? 'hidden'
+                : 'flex min-w-0 max-w-full flex-wrap items-center gap-1'
+            }
+          >
             <CompositedSpinner
               role="img"
               aria-label={t('personalHome.loading')}
@@ -273,28 +364,30 @@ export function PersonalHome({
                 ))}
               </SelectContent>
             </SelectRoot>
-            <SelectRoot
-              value={normalizeSelectValue(showCompleted ? 'all' : 'open')}
-              onValueChange={selectedValue => {
-                if (selectedValue !== null) return setShowCompleted(selectedValue === 'all')
-              }}
-            >
-              <SelectTrigger
-                density="dense"
-                appearance="plain"
-                aria-label={t('personalHome.filter')}
-                data-testid="personal-home-filter"
-                className="wework-native-select rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary"
-              />
-              <SelectContent align="end" className="min-w-28 p-1">
-                <SelectItem value="open" className="px-2 py-1 text-xs md:min-h-8">
-                  {t('personalHome.open')}
-                </SelectItem>
-                <SelectItem value="all" className="px-2 py-1 text-xs md:min-h-8">
-                  {t('personalHome.all')}
-                </SelectItem>
-              </SelectContent>
-            </SelectRoot>
+            {!workbench && (
+              <SelectRoot
+                value={normalizeSelectValue(showCompleted ? 'all' : 'open')}
+                onValueChange={selectedValue => {
+                  if (selectedValue !== null) return setShowCompleted(selectedValue === 'all')
+                }}
+              >
+                <SelectTrigger
+                  density="dense"
+                  appearance="plain"
+                  aria-label={t('personalHome.filter')}
+                  data-testid="personal-home-filter"
+                  className="wework-native-select rounded-md px-2 text-xs text-text-secondary hover:bg-muted hover:text-text-primary"
+                />
+                <SelectContent align="end" className="min-w-28 p-1">
+                  <SelectItem value="open" className="px-2 py-1 text-xs md:min-h-8">
+                    {t('personalHome.open')}
+                  </SelectItem>
+                  <SelectItem value="all" className="px-2 py-1 text-xs md:min-h-8">
+                    {t('personalHome.all')}
+                  </SelectItem>
+                </SelectContent>
+              </SelectRoot>
+            )}
             {reserveToggleAll ? (
               <ControlButton
                 variant="unstyled"
@@ -337,37 +430,45 @@ export function PersonalHome({
             isGroupCollapsed={isGroupCollapsed}
             onToggleGroup={toggleGroup}
             emptyState={
-              <div data-testid="personal-home-empty" className="py-6">
-                <p className="text-base text-text-secondary">
-                  {t(
-                    assignedOnly
-                      ? 'personalHome.emptyAssigned'
-                      : showCompleted
-                        ? 'personalHome.emptyParticipation'
-                        : 'personalHome.emptyUnfinished'
-                  )}
-                </p>
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="personal-home-empty-action"
-                  className="mt-2 min-h-11 rounded-md px-2 text-sm text-text-primary hover:bg-muted md:min-h-8"
-                  onClick={() => {
-                    if (assignedOnly || !showCompleted) {
-                      setAssignedOnly(false)
-                      setShowCompleted(true)
-                    } else {
-                      focusComposer()
-                    }
-                  }}
-                >
-                  {t(
-                    assignedOnly || !showCompleted
-                      ? 'personalHome.viewAllParticipation'
-                      : 'personalHome.startWriting'
-                  )}
-                </ControlButton>
-              </div>
+              workbench ? (
+                <WorkbenchEmptyState
+                  labels={labels}
+                  scope={activeScopeKey}
+                  hasMore={state.hasMore}
+                />
+              ) : (
+                <div data-testid="personal-home-empty" className="py-6">
+                  <p className="text-base text-text-secondary">
+                    {t(
+                      assignedOnly
+                        ? 'personalHome.emptyAssigned'
+                        : showCompleted
+                          ? 'personalHome.emptyParticipation'
+                          : 'personalHome.emptyUnfinished'
+                    )}
+                  </p>
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    data-testid="personal-home-empty-action"
+                    className="mt-2 min-h-11 rounded-md px-2 text-sm text-text-primary hover:bg-muted md:min-h-8"
+                    onClick={() => {
+                      if (assignedOnly || !showCompleted) {
+                        setAssignedOnly(false)
+                        setShowCompleted(true)
+                      } else {
+                        focusComposer()
+                      }
+                    }}
+                  >
+                    {t(
+                      assignedOnly || !showCompleted
+                        ? 'personalHome.viewAllParticipation'
+                        : 'personalHome.startWriting'
+                    )}
+                  </ControlButton>
+                </div>
+              )
             }
             {...list}
           />

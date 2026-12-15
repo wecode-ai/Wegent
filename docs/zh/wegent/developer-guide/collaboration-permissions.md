@@ -409,6 +409,26 @@ sequenceDiagram
 
 没有 MCP 的插件可通过通用 CLI 读取传输复用已有 `localAuth.tool`。可执行工具、Connector、固定命令和允许参数均来自精确依赖及已安装 Wework 适配插件的读取声明；调用者不能传入命令或增加参数，也不执行 Shell 或 Skill 文本。钉钉采集已使用该路径，专用读取 RPC 已删除；回复继续沿用原来源绑定及确认策略。通用 CLI 契约测试与 `stand-in-cli` CI checkpoint 覆盖写入拒绝、参数注入和旧入口删除。
 
+### 独立 Issue 的智能体授权
+
+个人委托复用 `resource_members`，以 `resource_type='CollaborationAgent'` 和 Team ID 记录当前所有者对个人或协作分组（`workspace`）的授权。只接受有效的、归用户所有且不在 `projects/` 下的 Team。授权必须已批准且由当前所有者签发。分组授权还要求分组有效，使用者当前是分组所有者或有效成员。个人授权和分组授权分别生效，有任一有效的 `Maintainer` 授权即可维护。移除一个来源后按剩余来源判断。现有 `Team` 空间共享、项目绑定及成员关系各自保留，无需迁移数据库。
+
+Rust 在 `/api/v1/collaboration-agents/{team_id}` 下校验以下操作。
+
+| 操作 | 权限和数据范围 |
+| --- | --- |
+| `GET/PATCH access` | 仅所有者可以查看或更改授权名单。新增或修改的对象限其他有效用户，以及所有者有 Developer 或更高权限的有效分组。批量变更锁定 Team 并在同一事务提交。显式传入 `role: null` 可撤销已失效对象的授权，省略角色或重复指定对象会拒绝整批变更。 |
+| `GET/PATCH profile` | 所有者和显式授权的维护者只可通过此接口读写显示名称、描述、分类和主机器人在该 Team 中的补充指令。写入复查授权及版本，版本冲突返回 409。维护权不包含授权管理、成员替换、Bot 或 Ghost 源配置编辑。 |
+| `GET routing` | 所有者可读取主机器人的设备和模型策略。获得 `Developer` 使用权或 `Maintainer` 维护权的其他用户只收到两项 `user_select`，自行选择设备和模型。 |
+
+授权名单按角色分页。用 `role` 和该角色的 `next_cursor` 值作为 `cursor` 继续读取，或单独用 `targets` 批量查询指定对象。保存时，`clear_developers: true` 会撤销所有使用者的授权，包括未加载的条目，同时保留维护者。该操作不能和新增使用者一起提交。
+
+智能体目录的 `can_delegate` 和 `can_maintain` 描述个人授权，`workspace_ids` 只反映原有 Team 空间共享。独立 Issue 创建、变更资源邀请或改派给已邀请的智能体时，服务端复查操作者的使用权。处理时还要在同一事务内核对当前 Issue 访问权和该资源的邀请。历史快照可以保留，不能据此再次委托。经独立 Issue 接口直接创建项目事项或将事项移入项目时，智能体参与者和负责人仍须属于操作者本人。
+
+个人 Runtime 在创建和续聊时复查授权及执行依赖。受权用户使用自己的身份、设备和有权使用的模型。执行请求保留成员职责、指令和独占资源限制，不继承所有者的凭据、MCP 配置、插件或技能。项目派发继续检查项目和 Issue 权限、智能体资源授权、启用绑定及设备授权。即使同一分组仍有个人维护权，撤销 Team 空间共享也会使相应项目绑定失效。
+
+CP01–CP20 保持不变。Rust 的 `collaboration_agent_access` 和 `personal_issues/mysql_tests/shared_agents.rs` 覆盖授权、资料、路由及事项边界。`test_workspace_agent_discovery.py`、`test_workspace_shared_agents.py` 和 `test_collaboration_permission_resources.py` 覆盖目录、凭据隔离及两种授权并存时的撤权。
+
 ### 外部工作本地交付元数据
 
 助理委派和外部来源工作仅向当前线程的 Shell 注入 `WEGENT_EXECUTOR_BINARY`、

@@ -212,6 +212,9 @@ impl LocalTaskStore {
         if let Some(description) = input.capability_description.as_ref() {
             metadata["capability_description"] = json!(description);
         }
+        if let Some(category) = input.category {
+            metadata["category"] = json!(category);
+        }
         if let Some(capability_mode) = input.capability_mode.as_ref() {
             metadata["capability_mode"] = json!(capability_mode);
         }

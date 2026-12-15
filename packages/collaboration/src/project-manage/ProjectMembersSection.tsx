@@ -7,7 +7,7 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { RotateCcw } from 'lucide-react'
+import { Plus, RotateCcw } from 'lucide-react'
 
 import { MemberSearchPicker } from '../controls/MemberSearchPicker'
 import { projectSettingsContentClassName } from './ProjectSettingsPage'
@@ -21,8 +21,6 @@ import type {
 import type { useProjectMembers } from './useProjectMembers'
 
 const grid = 'collaboration-project-member-grid'
-const focus =
-  'focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/70 keyboard:focus-visible:ring-offset-2'
 const roles = ['Maintainer', 'Developer', 'Viewer'] as const
 
 function roleLabel(role: ProjectManageRole, host: ProjectManageHost) {
@@ -55,6 +53,7 @@ export function ProjectMembersSection<
   project,
   host,
   controller,
+  inRoster = false,
   canManage,
   membershipModeBusy,
   onMembershipModeChange,
@@ -63,6 +62,7 @@ export function ProjectMembersSection<
   project: ProjectManageProject
   host: ProjectManageHost
   controller: ReturnType<typeof useProjectMembers<ProjectManageProject, Member, User>>
+  inRoster?: boolean
   canManage: boolean
   membershipModeBusy: boolean
   onMembershipModeChange(mode: 'inherit' | 'restricted'): void
@@ -107,11 +107,19 @@ export function ProjectMembersSection<
   return (
     <section ref={memberPanelRef} className={className} data-testid="cloud-project-members-panel">
       <div className={projectSettingsContentClassName}>
-        <header className="flex items-start justify-between gap-4">
+        <header className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="heading-base text-text-primary">
-                {host.translate('todo.project_members', '项目成员')}
+              <h2
+                className={
+                  inRoster
+                    ? 'text-sm font-medium text-text-primary'
+                    : 'heading-base text-text-primary'
+                }
+              >
+                {inRoster
+                  ? host.translate('todo.project_people', '人员')
+                  : host.translate('todo.project_members', '项目成员')}
               </h2>
               {!loading && !loadError && (
                 <span
@@ -122,9 +130,11 @@ export function ProjectMembersSection<
                 </span>
               )}
             </div>
-            <p className="mt-1 text-sm text-text-muted">
-              {host.translate('todo.project_members_intro', '管理项目访问权限与成员职责。')}
-            </p>
+            {!inRoster && (
+              <p className="mt-1 text-sm text-text-muted">
+                {host.translate('todo.project_members_intro', '管理项目访问权限与成员职责。')}
+              </p>
+            )}
           </div>
           {canManage && (
             <div className="relative shrink-0" ref={memberComposerRef}>
@@ -164,19 +174,20 @@ export function ProjectMembersSection<
                 <PopoverTrigger
                   render={
                     <ControlButton
-                      variant="unstyled"
+                      variant={inRoster ? 'outline' : 'primary'}
+                      size="sm"
                       type="button"
                       data-testid="cloud-project-members-toggle"
                       aria-expanded={membersOpen}
                       aria-controls="cloud-project-member-picker"
-                      className={`min-h-11 rounded-lg bg-text-primary px-3 text-sm font-medium text-background transition-colors hover:opacity-90 md:min-h-8 ${focus}`}
+                      className="gap-1"
                     />
                   }
                 >
-                  <span aria-hidden="true" className="mr-1">
-                    ＋
-                  </span>
-                  {host.translate('todo.add_member', '添加成员')}
+                  <Plus aria-hidden="true" />
+                  {inRoster
+                    ? host.translate('todo.invite_project_member', '邀请成员')
+                    : host.translate('todo.add_project_member', '添加成员')}
                 </PopoverTrigger>
                 {membersOpen && (
                   <PopoverContent
@@ -233,7 +244,7 @@ export function ProjectMembersSection<
         </header>
 
         {project.membership_mode !== undefined && (
-          <div className="mt-6 flex flex-col gap-3 rounded-lg bg-muted/40 px-4 py-3 md:flex-row md:items-center md:justify-between">
+          <div className="mt-3 flex flex-col gap-3 rounded-lg bg-muted/40 px-4 py-3 md:flex-row md:items-center md:justify-between">
             <div className="min-w-0">
               <label
                 htmlFor="cloud-project-membership-mode"
@@ -277,7 +288,7 @@ export function ProjectMembersSection<
         )}
 
         <div
-          className="collaboration-project-members-table mt-6"
+          className="collaboration-project-members-table mt-4"
           role="table"
           aria-label={host.translate('todo.project_members', '项目成员')}
           data-testid="cloud-project-members-table"

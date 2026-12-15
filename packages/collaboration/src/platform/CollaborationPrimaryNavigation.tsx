@@ -17,6 +17,7 @@ import {
   UsersRound,
 } from 'lucide-react'
 import { useId, useMemo, useState } from 'react'
+import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import { Button } from '../markdown/Button'
 import type { CollaborationLocale } from '../i18n'
@@ -33,8 +34,6 @@ type NavigationProps = {
   domain: CollaborationDomain
   host: CollaborationPlatformHostAdapter
   messages: PlatformMessages
-  locale: CollaborationLocale
-  workbench: boolean
 }
 
 export function rootLocation(
@@ -81,68 +80,103 @@ export function ProjectWorkbench({
   )
 }
 
+function currentRootView({ workspaceId, projectId, rootView }: CollaborationPlatformLocation) {
+  return workspaceId || projectId ? null : (rootView ?? 'home')
+}
+
 function NavigationLink({
   domain,
   host,
   view,
   label,
   icon: Icon,
-  shortLabel,
+  disclosure,
 }: Pick<NavigationProps, 'domain' | 'host'> & {
   view: CollaborationPlatformRootView
   label: string
   icon: typeof Bot
-  shortLabel?: string
+  disclosure?: { id: string; expanded: boolean }
 }) {
-  const selected =
-    !host.location.workspaceId &&
-    !host.location.projectId &&
-    (host.location.rootView ?? 'home') === view
+  const selected = currentRootView(host.location) === view
+  const current = selected ? 'page' : undefined
   return (
     <Button
       variant="unstyled"
       type="button"
-      className={selected ? 'active' : undefined}
-      aria-current={selected ? 'page' : undefined}
-      aria-label={shortLabel ? label : undefined}
+      className={current ? 'active' : undefined}
+      aria-current={current}
+      aria-expanded={disclosure?.expanded}
+      aria-controls={disclosure?.id}
       data-testid={`collaboration-primary-${view}`}
       onClick={() => host.navigate(rootLocation(domain, view))}
     >
       <Icon aria-hidden="true" />
-      <span className="truncate">{shortLabel ?? label}</span>
+      <span className="truncate">{label}</span>
     </Button>
   )
 }
 
-function PersonalIssueLinks({ host, domain, messages, workbench, locale }: NavigationProps) {
-  if (!host.renderIssueList) return null
+function PersonalIssueLinks({ host, domain, messages }: NavigationProps) {
   const entries = [
     ['issues-assigned', messages.assignedIssues, CircleUserRound],
     ['issues-created', messages.createdIssues, SquarePen],
     ['issues-participating', messages.participatingIssues, MessageSquare],
   ] as const
-  const links = entries.map(([view, label, icon]) => (
-    <NavigationLink
-      key={view}
-      domain={domain}
-      host={host}
-      view={view}
-      label={label}
-      icon={icon}
-      shortLabel={workbench ? navigationMessages[locale].shortcuts[view] : undefined}
-    />
+  return entries.map(([view, label, icon]) => (
+    <NavigationLink key={view} domain={domain} host={host} view={view} label={label} icon={icon} />
   ))
-  return workbench ? (
-    <nav className="collaboration-work-shortcuts" aria-label={messages.myIssues}>
-      {links}
-    </nav>
-  ) : (
-    <>{links}</>
+}
+
+function MyWorkNavigation({
+  host,
+  domain,
+  messages,
+  locale,
+}: NavigationProps & { locale: CollaborationLocale }) {
+  const labels = navigationMessages[locale]
+  const menuId = useId()
+  const view = currentRootView(host.location)
+  const active = view === 'home' || Boolean(view?.startsWith('issues-'))
+  const [expandedElsewhere, setExpandedElsewhere] = useState(false)
+  if (active && expandedElsewhere) setExpandedElsewhere(false)
+  const home = { domain, host, view: 'home', label: labels.myWork, icon: Inbox } as const
+  if (!host.renderIssueList) return <NavigationLink {...home} />
+
+  const expanded = active || expandedElsewhere
+  const toggleLabel = expanded ? labels.collapseMyWork : labels.expandMyWork
+  return (
+    <CollapsibleRoot open={expanded} onOpenChange={setExpandedElsewhere}>
+      <div className="collaboration-my-work-row">
+        <NavigationLink {...home} disclosure={{ id: menuId, expanded }} />
+        {active ? (
+          <ChevronRight aria-hidden="true" className="size-4 rotate-90 place-self-center" />
+        ) : (
+          <CollapsibleTrigger
+            className="collaboration-my-work-toggle"
+            data-testid="collaboration-my-work-toggle"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+          />
+        )}
+      </div>
+      <CollapsiblePanel>
+        <div
+          id={menuId}
+          role="group"
+          aria-label={messages.myIssues}
+          className="collaboration-my-work-links"
+        >
+          <PersonalIssueLinks domain={domain} host={host} messages={messages} />
+        </div>
+      </CollapsiblePanel>
+    </CollapsibleRoot>
   )
 }
 
-export function CollaborationPrimaryNavigation(props: NavigationProps) {
-  const { domain, host, messages, locale, workbench } = props
+export function CollaborationPrimaryNavigation(
+  props: NavigationProps & { locale: CollaborationLocale; workbench: boolean }
+) {
+  const { domain, host, messages, workbench } = props
   const personal = Boolean(host.renderPersonalHome || host.createIndependentIssue)
   const CreateIcon = workbench ? Plus : FilePlus2
   const createIssue = host.createIndependentIssue && (
@@ -160,22 +194,10 @@ export function CollaborationPrimaryNavigation(props: NavigationProps) {
   )
   return (
     <nav className="collaboration-primary-navigation" aria-label={messages.collaborationHome}>
-      {workbench && createIssue}
-      <NavigationLink
-        domain={domain}
-        host={host}
-        view="home"
-        label={
-          workbench
-            ? navigationMessages[locale].myWork
-            : personal
-              ? messages.personalHome
-              : messages.home
-        }
-        icon={workbench ? Inbox : personal ? CircleUserRound : FilePlus2}
-      />
       {workbench ? (
         <>
+          {createIssue}
+          <MyWorkNavigation {...props} />
           <NavigationLink
             domain={domain}
             host={host}
@@ -193,49 +215,52 @@ export function CollaborationPrimaryNavigation(props: NavigationProps) {
         </>
       ) : (
         <>
+          <NavigationLink
+            domain={domain}
+            host={host}
+            view="home"
+            label={personal ? messages.personalHome : messages.home}
+            icon={personal ? CircleUserRound : FilePlus2}
+          />
           {createIssue}
-          <PersonalIssueLinks {...props} />
+          {host.renderIssueList && <PersonalIssueLinks {...props} />}
         </>
       )}
     </nav>
   )
 }
 
-export function CollaborationManagementNavigation(props: NavigationProps) {
-  const { domain, host, messages, workbench } = props
+export function CollaborationManagementNavigation({ domain, host, messages }: NavigationProps) {
   const [expanded, setExpanded] = useState(false)
   const menuId = useId()
   const link = (view: CollaborationPlatformRootView, label: string, icon: typeof Bot) => (
     <NavigationLink domain={domain} host={host} view={view} label={label} icon={icon} />
   )
   return (
-    <>
-      {workbench && <PersonalIssueLinks {...props} />}
-      <nav
-        className="collaboration-primary-navigation collaboration-management"
-        aria-label={messages.collaborationManagement}
+    <nav
+      className="collaboration-primary-navigation collaboration-management"
+      aria-label={messages.collaborationManagement}
+    >
+      <Button
+        variant="unstyled"
+        type="button"
+        data-testid="collaboration-management-toggle"
+        aria-expanded={expanded}
+        aria-controls={menuId}
+        onClick={() => setExpanded(value => !value)}
       >
-        <Button
-          variant="unstyled"
-          type="button"
-          data-testid="collaboration-management-toggle"
-          aria-expanded={expanded}
-          aria-controls={menuId}
-          onClick={() => setExpanded(value => !value)}
-        >
-          <Settings aria-hidden="true" />
-          <span className="truncate">{messages.collaborationManagement}</span>
-          <ChevronRight aria-hidden="true" className={expanded ? 'rotate-90' : undefined} />
-        </Button>
-        <div id={menuId} className="collaboration-management-navigation" hidden={!expanded}>
-          {link('devices', messages.devices, Monitor)}
-          {host.templateStore && host.templateNavigation
-            ? link('templates', messages.templates, LayoutTemplate)
-            : null}
-          {!workbench && link('agents', messages.agents, Bot)}
-          {link('teams', messages.teams, UsersRound)}
-        </div>
-      </nav>
-    </>
+        <Settings aria-hidden="true" />
+        <span className="truncate">{messages.collaborationManagement}</span>
+        <ChevronRight aria-hidden="true" className={expanded ? 'rotate-90' : undefined} />
+      </Button>
+      <div id={menuId} className="collaboration-management-navigation" hidden={!expanded}>
+        {link('devices', messages.devices, Monitor)}
+        {host.templateStore && host.templateNavigation
+          ? link('templates', messages.templates, LayoutTemplate)
+          : null}
+        {link('agents', messages.agents, Bot)}
+        {link('teams', messages.teams, UsersRound)}
+      </div>
+    </nav>
   )
 }

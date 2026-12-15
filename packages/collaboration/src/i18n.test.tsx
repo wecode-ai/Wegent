@@ -17,6 +17,11 @@ describe("collaboration i18n", () => {
     const labels = {
       "todo.project_basic_information": "Basic information",
       "todo.project_access": "Project access",
+      'todo.project_members': 'Project members',
+      'todo.project_team_roles': 'Team roles',
+      'todo.project_run_arrangements': 'Run settings',
+      'todo.target_collaboration_group': 'Agent with a team',
+      'todo.collaboration_groups_unavailable_description': 'Team roles are currently unavailable.',
       "todo.project_agents": "Agents",
       "todo.archive_project_agent": "Deactivate",
       "todo.project_execution_environments": "Execution environments",

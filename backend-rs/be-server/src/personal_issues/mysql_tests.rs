@@ -2,6 +2,8 @@
 use super::*;
 use brz_mysql::{MysqlService, MysqlServiceOptions};
 
+mod shared_agents;
+
 fn user(id: i32) -> SessionUser {
     let now = chrono::Utc::now().naive_utc();
     SessionUser(crate::auth::UserRow {
@@ -902,6 +904,7 @@ async fn verify(mysql: MysqlService) {
         }
     }
     verify_resource_invitations(&state).await;
+    shared_agents::verify(&state).await;
     verify_shared_attachment_record(&state).await;
     verify_issue_attachment_without_source(&state).await;
     verify_create_with_optional_project(&state).await;

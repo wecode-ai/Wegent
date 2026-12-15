@@ -377,12 +377,15 @@ class WorkspaceExecutionEnvironmentListResponse(BaseModel):
 
 
 class PersonalAgentResource(BaseModel):
+    runtime: str | None = None
     example: str | None = None
     capability_description: str | None = None
     category: str | None = None
     has_fixed_device: bool = False
     has_fixed_model: bool = False
     shared: bool = False
+    can_delegate: bool = False
+    can_maintain: bool = False
     id: SnowflakeId
     name: str
     team_id: int

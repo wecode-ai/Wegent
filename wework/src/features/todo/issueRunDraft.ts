@@ -62,25 +62,28 @@ export function selectedIssueRun(
 /** Coalesce in-flight reads, but always recheck the Agent when starting a conversation. */
 export function createIssueRunSession(services: WorkbenchServices) {
   const api = services.agentResourceApi
-  async function readRouting(team: number) {
+  async function readRouting(team: number, kind: IssueResourceParticipant['kind']) {
     if (!api) throw new Error('Agent configuration unavailable')
-    const { executionPolicy, modelPolicy } = await api.getAgent(team)
+    const { executionPolicy, modelPolicy } =
+      kind === 'agent' ? await api.getIssueAgentRouting(team) : await api.getAgent(team)
     return {
       environment: executionPolicy?.mode === 'fixed' ? executionPolicy.environment_id : undefined,
       model: modelPolicy?.mode === 'fixed' ? modelPolicy.model : undefined,
     }
   }
-  const pending = new Map<number, ReturnType<typeof readRouting>>()
+  const pending = new Map<string, ReturnType<typeof readRouting>>()
   return {
     local: createAsyncResource(
       'issue-local-device',
       async () => (await services.getLocalRuntimeSidebarIdentity?.())?.deviceId ?? ''
     ),
-    routing(team: number) {
-      const current = pending.get(team)
+    routing(team: number, kind: IssueResourceParticipant['kind']) {
+      // A group leader and an independently delegated Agent can share a Team id.
+      const key = `${kind}:${team}`
+      const current = pending.get(key)
       if (current) return current
-      const request = readRouting(team).finally(() => pending.delete(team))
-      pending.set(team, request)
+      const request = readRouting(team, kind).finally(() => pending.delete(key))
+      pending.set(key, request)
       return request
     },
   }

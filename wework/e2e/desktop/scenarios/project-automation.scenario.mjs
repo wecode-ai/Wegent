@@ -10,6 +10,10 @@ import {
   requestJson,
   runtimeDeviceId,
 } from '../modules/collaboration-cloud-story-checks.mjs'
+import {
+  returnToProjectMembers,
+  verifyProjectSettingsNavigation,
+} from '../modules/collaboration-settings-ux.mjs'
 import { createRemoteManagerCancellation } from '../modules/remote-manager-cancellation.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { encodeSseEvent } from '../modules/model-sse.mjs'
@@ -38,6 +42,7 @@ import {
 } from '../modules/agent-catalog-regressions.mjs'
 import {
   collaborationProjectViewSelector,
+  openProjectTeamRoles,
   selectCollaborationProjectView,
 } from '../modules/collaboration-project-navigation.mjs'
 
@@ -321,9 +326,7 @@ export function createDesktopScenario({
     await control.command('clickWhenEnabled', scoped('[data-testid="cloud-todo-detail-close"]'))
     await selectCollaborationProjectView(control, ACTIVE_WORKBENCH_SELECTOR, 'manage')
     // Restore the groups page before exercising its original removal flows.
-    const groupsTab = scoped('[data-testid="collaboration-project-settings-groups"]')
-    await control.command('clickWhenEnabled', groupsTab)
-    await control.command('waitFor', `${groupsTab}[aria-current="page"]`, { timeoutMs: uiTimeoutMs })
+    await openProjectTeamRoles(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
   }
 
   async function archiveFixture() {
@@ -377,7 +380,8 @@ export function createDesktopScenario({
       }
       const body = await readRequestBody(request)
       const kind = codexRequestKind(body)
-      if (kind === 'prewarm' || kind === 'compaction' || isReplyPredictionRequest(body)) return false
+      if (kind === 'prewarm' || kind === 'compaction' || isReplyPredictionRequest(body))
+        return false
       const input = JSON.stringify(body.input ?? body.messages ?? '')
       if (!input.includes(cancellation.title)) return false
       assert.ok(
@@ -577,59 +581,8 @@ export function createDesktopScenario({
           }
         )
         await selectCollaborationProjectView(control, ACTIVE_WORKBENCH_SELECTOR, 'manage')
-        await control.command(
-          'waitFor',
-          scoped('[data-testid="project-settings-shell-group-ai-team"]'),
-          { timeoutMs: uiTimeoutMs }
-        )
-        assert.equal(
-          Number(
-            await control.command(
-              'getElementCount',
-              scoped('[data-testid="project-settings-shell-group-ai-team"] + nav button')
-            )
-          ),
-          3,
-          'AI configuration must expose agents, collaboration groups and execution environments'
-        )
-        for (const section of ['agents', 'groups', 'environments']) {
-          assert.equal(
-            Number(
-              await control.command(
-                'getElementCount',
-                scoped(
-                  '[data-testid="project-settings-shell-group-ai-team"] + nav [data-testid="collaboration-project-settings-' +
-                    section +
-                    '"]'
-                )
-              )
-            ),
-            1,
-            'AI configuration must contain ' + section
-          )
-        }
-        assert.equal(
-          Number(
-            await control.command(
-              'getElementCount',
-              scoped(
-                '[data-testid="project-settings-shell-group-settings"] + nav [data-testid="collaboration-project-settings-members"]'
-              )
-            )
-          ),
-          1,
-          'Human project members must remain reachable in project settings'
-        )
-
-        await control.command(
-          'click',
-          scoped('[data-testid="collaboration-project-settings-groups"]')
-        )
-        await control.command(
-          'waitFor',
-          scoped('[data-testid="collaboration-project-settings-groups"][aria-current="page"]'),
-          { timeoutMs: uiTimeoutMs }
-        )
+        await verifyProjectSettingsNavigation(control, scoped, uiTimeoutMs)
+        await openProjectTeamRoles(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
         assert.equal(
           Number(
             await control.command(
@@ -656,15 +609,7 @@ export function createDesktopScenario({
           uiTimeoutMs
         )
 
-        await control.command(
-          'click',
-          scoped('[data-testid="collaboration-project-settings-agents"]')
-        )
-        await control.command(
-          'waitFor',
-          scoped('[data-testid="collaboration-project-settings-agents"][aria-current="page"]'),
-          { timeoutMs: uiTimeoutMs }
-        )
+        await returnToProjectMembers(control, scoped, uiTimeoutMs)
         await openProjectAgentCreator(
           control,
           scoped('[data-testid="project-agent-add"]'),
@@ -821,15 +766,7 @@ export function createDesktopScenario({
           scoped(`[data-testid="project-agent-unavailable-${projectAgent.id}"]`),
           { visible: false, timeoutMs: uiTimeoutMs }
         )
-        await control.command(
-          'click',
-          scoped('[data-testid="collaboration-project-settings-groups"]')
-        )
-        await control.command(
-          'waitFor',
-          scoped('[data-testid="collaboration-project-settings-groups"][aria-current="page"]'),
-          { timeoutMs: uiTimeoutMs }
-        )
+        await openProjectTeamRoles(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
         await control.command('click', scoped('[data-testid="collaboration-group-open-create"]'))
         await control.command('waitFor', scoped('[data-testid="collaboration-group-form"]'), {
           timeoutMs: uiTimeoutMs,

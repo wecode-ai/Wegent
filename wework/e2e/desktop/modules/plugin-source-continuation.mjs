@@ -266,7 +266,7 @@ export async function verifyPluginSourceContinuation({
     assert.ok(projectId, 'The new local project is missing from the real project catalog')
     await configureFirstProjectExecutionEnvironment(control, CONTENT, workbenchReadyTimeoutMs)
     await selectCollaborationProjectView(control, CONTENT, 'manage')
-    await control.command('click', scoped(testId('collaboration-project-settings-agents')))
+    await control.command('click', scoped(testId('collaboration-project-settings-members')))
     const normal = await phase('healthy-before-fault')
     assert.ok(normal.passed, 'The healthy personal plugin selection/save precondition failed')
     report.preconditions.completed = true

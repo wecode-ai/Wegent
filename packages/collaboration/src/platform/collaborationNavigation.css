@@ -20,6 +20,7 @@
 }
 
 .collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation button.active,
+.collaboration-my-work-row:has(> button.active),
 .collaboration-platform-sidebar[data-workbench]
   .collaboration-workspace-project-list
   button.active {
@@ -101,48 +102,41 @@
   color: rgb(var(--color-text-secondary));
 }
 
-.collaboration-work-shortcuts {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 8px 4px;
-  container-type: inline-size;
+.collaboration-my-work-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px;
+  border-radius: 8px;
 }
 
-.collaboration-work-shortcuts button {
-  display: flex;
-  min-width: 0;
-  min-height: 30px;
-  flex: 1;
-  align-items: center;
+.collaboration-platform-sidebar[data-workbench] .collaboration-my-work-row > button.active {
+  background: transparent;
+}
+
+.collaboration-platform-sidebar[data-workbench]
+  .collaboration-my-work-row
+  .collaboration-my-work-toggle {
+  padding: 0;
   justify-content: center;
-  gap: 4px;
-  padding: 0 4px;
-  border-radius: 8px;
-  font-size: var(--text-xs);
   color: rgb(var(--color-text-secondary));
 }
 
-.collaboration-work-shortcuts button:hover,
-.collaboration-work-shortcuts button.active {
-  background: rgb(var(--color-sidebar-active));
-  color: rgb(var(--color-text-primary));
+.collaboration-my-work-links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-block-start: 3px;
+  padding-inline-start: 24px;
 }
 
-.collaboration-work-shortcuts svg {
-  width: 14px;
-  height: 14px;
-  flex: none;
-}
-
-@container (max-width: 260px) {
-  .collaboration-work-shortcuts svg {
-    display: none;
+@media (prefers-reduced-motion: reduce) {
+  .collaboration-my-work-toggle .collapsible-chevron {
+    transition: none;
   }
 }
 
 @media (min-width: 768px) and (hover: hover) {
-  .collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation > button {
+  .collaboration-platform-sidebar[data-workbench] .collaboration-primary-navigation > button,
+  .collaboration-platform-sidebar[data-workbench] .collaboration-my-work-row > button {
     min-height: 34px;
   }
 
@@ -170,8 +164,11 @@
     height: 44px;
   }
 
-  .collaboration-platform-sidebar[data-workbench] .collaboration-project-offline,
-  .collaboration-work-shortcuts button {
+  .collaboration-my-work-row {
+    grid-template-columns: minmax(0, 1fr) 44px;
+  }
+
+  .collaboration-platform-sidebar[data-workbench] .collaboration-project-offline {
     min-width: 44px;
     min-height: 44px;
   }

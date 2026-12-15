@@ -422,7 +422,7 @@ describe('CollaborationApp shared project board', () => {
       const card = screen.getByTestId('collaboration-issue-issue-1')
       await dragCardTo(card, screen.getByTestId('cloud-todo-column-dropzone-in_progress'))
       const operationMessage =
-        failure === 'runner' ? '请到项目设置 → 执行环境添加或授权设备' : 'Card move failed'
+        failure === 'runner' ? '请到项目设置 → 运行安排添加或授权设备' : 'Card move failed'
       expect(await screen.findByText(operationMessage, { exact: false })).toBeVisible()
       expect(screen.getByText(migrationMessage)).toBeVisible()
       expect(within(screen.getByTestId('collaboration-root')).getAllByRole('alert')).toHaveLength(2)
@@ -477,9 +477,9 @@ describe('CollaborationApp shared project board', () => {
     await waitFor(() =>
       expect(
         screen
-          .getByText('请到项目设置 → 执行环境添加或授权设备', { exact: false })
+          .getByText('请到项目设置 → 运行安排添加或授权设备', { exact: false })
           .closest('[role="alert"]')
-      ).toHaveTextContent('请到项目设置 → 执行环境添加或授权设备')
+      ).toHaveTextContent('请到项目设置 → 运行安排添加或授权设备')
     )
     expect(update).toHaveBeenCalledTimes(1)
     expect(update).toHaveBeenCalledWith(current.id, {

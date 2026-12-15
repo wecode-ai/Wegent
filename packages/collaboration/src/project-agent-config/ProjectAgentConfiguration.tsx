@@ -3,16 +3,29 @@ import { Button as ControlButton } from '../markdown/Button'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { X } from 'lucide-react'
-import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Plus, X } from 'lucide-react'
+import {
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react'
 import { useDocumentEvent } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
+import {
+  ProjectAgentRunDevicesContext,
+  ProjectRosterContext,
+} from '../project-manage/projectRunSettingsContext'
 import type { CollaborationProject } from '../types'
 import type { ProjectAgentConfigurationHost } from './types'
 import type { ProjectAgentConfigurationRecord } from './model'
 import styles from './ProjectAgentConfiguration.module.css'
 import { ProjectAgentPicker } from './ProjectAgentPicker'
+import { ProjectAgentRunDetails, indexDeviceNames } from './ProjectAgentRunDetails'
+import { ProjectAgentTeams, useProjectAgentTeams } from './ProjectAgentTeams'
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { createProjectAgentConfigurationState } from './projectAgentConfigurationState'
 
@@ -40,7 +53,7 @@ type ProjectAgentConfigurationProps = {
   host?: ProjectAgentConfigurationHost
   project: Pick<
     CollaborationProject,
-    'id' | 'workspace_id' | 'project_store' | 'workspace_access_role'
+    'id' | 'workspace_id' | 'project_store' | 'workspace_access_role' | 'access_role'
   > & {
     name?: string
     namespace?: string
@@ -59,20 +72,32 @@ type ProjectAgentConfigurationProps = {
 
 export function ProjectAgentConfiguration({
   api,
-  canManage = true,
+  canManage: canManageOverride,
   host,
   project,
   resourceContext,
   onError,
   onAgentsChange,
-  openComposerRequestId,
+  openComposerRequestId: requestedComposerId,
   onOpenComposerRequestConsumed,
   scope = 'project',
   translate,
 }: ProjectAgentConfigurationProps) {
+  const devices = useContext(ProjectAgentRunDevicesContext)
+  const navigation = useContext(ProjectRosterContext)
+  const runSettings = scope === 'project' && devices !== null
+  const roster = scope === 'project' && !runSettings ? navigation : null
+  const deviceNames = useMemo(() => indexDeviceNames(devices), [devices])
+  const testId = runSettings ? 'project-agent-run' : 'project-agent'
+  const openComposerRequestId = runSettings ? undefined : requestedComposerId
   const workspaceId = project.workspace_id
   const projectId = project.id
   const projectStore = project.project_store
+  const canManage =
+    canManageOverride ??
+    (project.access_role === undefined ||
+      project.access_role === 'Owner' ||
+      project.access_role === 'Maintainer')
   const role = project.workspace_access_role
   const namespace = resourceContext?.namespace ?? project.namespace ?? 'default'
   const resource = useMemo(
@@ -84,10 +109,11 @@ export function ProjectAgentConfiguration({
         projectStore,
         role,
         canManage,
+        allowInvitations: !runSettings,
         scope,
         namespace,
       }),
-    [api, projectId, workspaceId, projectStore, role, canManage, scope, namespace]
+    [api, projectId, workspaceId, projectStore, role, canManage, scope, namespace, runSettings]
   )
   const supportsExistingAgentSelection = host?.supportsExistingAgentSelection ?? true
   const input = useMemo(
@@ -131,6 +157,8 @@ export function ProjectAgentConfiguration({
     error,
     canBrowseSources,
   } = useSyncExternalStore(subscribe, resource.getSnapshot, resource.getSnapshot)
+  const showTeamRoles = Boolean(roster && api.projects.listCollaborationGroups)
+  const teams = useProjectAgentTeams(api, projectId, showTeamRoles, agents)
   const usesLocalAgentCreator = projectStore === 'local' && Boolean(host?.renderLocalAgentCreator)
   const usesProjectAgentEditor = Boolean(host?.renderProjectAgentEditor)
   const supportsAgentCreation =
@@ -151,16 +179,31 @@ export function ProjectAgentConfiguration({
     projectStore === 'backend' && scope === 'project' && canManage
       ? host?.renderExternalAgentCreator
       : undefined
-  const configuringExternal = Boolean(externalCreator && externalComposerVersion === composerVersion)
+  const configuringExternal = Boolean(
+    externalCreator && externalComposerVersion === composerVersion
+  )
+  const inviteLabel =
+    scope === 'workspace'
+      ? translate('todo.add_project_agent', '添加智能体')
+      : supportsExistingAgentSelection
+        ? translate('todo.invite_project_agent', '邀请智能体')
+        : translate('todo.create_agent', '新建智能体')
   const dialogTitle = configuringExternal
     ? translate('todo.connect_external_agent', '接入外部智能体')
-    : translate('todo.add_project_agent', '添加智能体')
-  const dialogDescription =
-    configuringExternal
-      ? translate('todo.connect_external_agent_description', '配置后可在事项中 @ 此智能体，调用外部系统并查看回复。')
-      : scope === 'workspace'
-        ? translate('todo.agent_picker_workspace_description', '选择一个智能体，供分组内项目复用。')
-      : translate('todo.agent_picker_description', '选择一个智能体，加入后即可分配项目任务。')
+    : scope === 'project' && project.name && supportsExistingAgentSelection
+      ? translate('todo.project_agent_invite_title', '邀请加入「{{name}}」', { name: project.name })
+      : inviteLabel
+  const dialogDescription = configuringExternal
+    ? translate(
+        'todo.connect_external_agent_description',
+        '配置后可在事项中 @ 此智能体，调用外部系统并查看回复。'
+      )
+    : scope === 'workspace'
+      ? translate('todo.agent_picker_workspace_description', '选择一个智能体，供分组内项目复用。')
+      : translate(
+          'todo.project_agent_invitation_hint',
+          '选择一位智能体加入项目，之后就能把事项交给它。'
+        )
   const closeLabel = translate('common.close', '关闭')
 
   function renderDialog(children: ReactNode) {
@@ -250,53 +293,101 @@ export function ProjectAgentConfiguration({
   }
 
   const customAgentCreator = composerOpen ? renderCustomAgentCreator() : null
+  function renderTeamRoles(entries?: typeof teams.other) {
+    return roster && entries?.length ? (
+      <ProjectAgentTeams
+        teams={entries}
+        people={teams.people}
+        openTeam={roster.openTeam}
+        translate={translate}
+      />
+    ) : null
+  }
 
   return (
-    <section className={styles.section} data-testid="project-agent-config">
-      <div className={styles.header}>
+    <section className={styles.section} data-testid={`${testId}-config`}>
+      <header className={styles.header}>
         <div>
           <div className={styles.titleRow}>
-            <h2 className={styles.title}>
-              {scope === 'workspace'
-                ? translate('todo.workspace_agents', '分组智能体')
-                : translate('todo.project_agents', '项目智能体')}
-            </h2>
-            {!loading && !loadError ? <span className={styles.count}>{agents.length}</span> : null}
+            {roster ? (
+              <h1 className="heading-base text-text-primary">{roster.rosterTitle}</h1>
+            ) : (
+              <h2
+                className={
+                  scope === 'workspace' ? styles.title : 'text-sm font-medium text-text-primary'
+                }
+              >
+                {runSettings
+                  ? translate('todo.project_agent_routing', '设备和模型')
+                  : scope === 'workspace'
+                    ? translate('todo.workspace_agents', '分组智能体')
+                    : translate('todo.project_agents', '智能体')}
+              </h2>
+            )}
+            {!roster && !loading && !loadError ? (
+              <span className={styles.count}>{agents.length}</span>
+            ) : null}
           </div>
-          <p className={styles.description}>
-            {scope === 'workspace'
-              ? translate(
-                  'todo.workspace_agents_description',
-                  '管理分组共享智能体，分组内项目可以直接复用。'
-                )
-              : translate(
-                  'todo.project_agents_description',
-                  '直接管理这个项目的智能体；既可使用我的智能体，也可复用分组共享的智能体。'
-                )}
-          </p>
+          {scope === 'workspace' && (
+            <p className={styles.description}>
+              {translate(
+                'todo.workspace_agents_description',
+                '管理分组共享智能体，分组内项目可以直接复用。'
+              )}
+            </p>
+          )}
         </div>
-        {canBrowseSources ? (
-          <ControlButton
-            variant="unstyled"
-            className={styles.addButton}
-            data-testid="project-agent-add"
-            disabled={loading || loadError !== null}
-            onClick={resource.openComposer}
-            type="button"
-          >
-            {translate('todo.add_project_agent', '添加智能体')}
-          </ControlButton>
-        ) : null}
-      </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {roster && showTeamRoles && (
+            <ControlButton
+              variant="ghost"
+              size="sm"
+              type="button"
+              data-testid={roster.rolesTestId}
+              onClick={() => roster.openTeam()}
+            >
+              {roster.rolesTitle}
+            </ControlButton>
+          )}
+          {!runSettings && canBrowseSources ? (
+            <ControlButton
+              variant="primary"
+              size="sm"
+              className="shrink-0 gap-1"
+              data-testid="project-agent-add"
+              disabled={loading || loadError !== null}
+              onClick={resource.openComposer}
+              type="button"
+            >
+              <Plus aria-hidden="true" />
+              {inviteLabel}
+            </ControlButton>
+          ) : null}
+        </div>
+      </header>
 
+      {teams.failed && (
+        <div role="alert" className={styles.error}>
+          {translate('todo.project_team_roles_load_failed', '无法加载团队分工。')}
+          <ControlButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="project-agent-team-retry"
+            onClick={() => void teams.reload()}
+          >
+            {translate('common.retry', '重试')}
+          </ControlButton>
+        </div>
+      )}
       {loadError ? (
-        <div role="alert" className={styles.error} data-testid="project-agent-config-error">
+        <div role="alert" className={styles.error} data-testid={`${testId}-config-error`}>
           {loadError}
           <ControlButton
             variant="unstyled"
             type="button"
             className={styles.retryButton}
-            data-testid="project-agent-config-retry"
+            data-testid={`${testId}-config-retry`}
             onClick={resource.retryList}
           >
             {translate('common.retry', '重试')}
@@ -304,137 +395,160 @@ export function ProjectAgentConfiguration({
         </div>
       ) : null}
       {loading && agents.length === 0 ? (
-        <p className={styles.empty} data-testid="project-agent-config-loading">
+        <p className={styles.empty} data-testid={`${testId}-config-loading`}>
           {translate('common.loading', '加载中…')}
         </p>
       ) : !loadError || agents.length > 0 ? (
         <>
           {agents.length ? (
-            <div className={styles.list} data-testid="project-agent-list">
+            <div className={styles.list} data-testid={`${testId}-list`}>
               {agents.map(agent => (
                 <div
-                  className={styles.agent}
-                  data-testid={`project-agent-row-${agent.id}`}
+                  className={styles.agentEntry}
                   key={agent.id}
+                  data-testid={`${testId}-row-${agent.id}`}
                 >
-                  <span className={styles.agentAvatar} aria-hidden="true">
-                    {agent.displayName.trim().slice(0, 1).toUpperCase() || 'AI'}
-                  </span>
-                  <div className={styles.agentIdentity}>
-                    <span className={styles.agentName}>{agent.displayName}</span>
-                    <span className={styles.agentDetails}>
-                      <span className={styles.runtimeBadge}>
-                        {executorLabel(agent.executorType, translate)}
+                  <div className={styles.agent}>
+                    <span className={styles.agentAvatar} aria-hidden="true">
+                      {agent.displayName.trim().slice(0, 1).toUpperCase() || 'AI'}
+                    </span>
+                    <div className={styles.agentIdentity}>
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className={styles.agentName}>{agent.displayName}</span>
+                        {teams.byAgent.has(agent.id) && (
+                          <span className="shrink-0 rounded-md bg-muted px-1.5 py-0.5 text-xs text-text-secondary">
+                            {translate('todo.project_team_lead', '负责人')}
+                          </span>
+                        )}
                       </span>
-                      <span className={styles.metadata}>
-                        {agent.definitionSource === 'shared_agent'
-                          ? translate('todo.shared_agent', '共享智能体')
-                          : agent.capabilityDescription ||
-                            translate('todo.project_owned_agent', '项目智能体')}
-                      </span>
-                      {agent.definitionSource === 'project' && agent.executorType !== 'external' ? (
-                        <span
-                          className={styles.capabilitySummary}
-                          data-testid={`project-agent-capabilities-${agent.id}`}
-                        >
-                          {agent.additionalSkills.length} Skill · 项目空间 MCP
-                          {Object.keys(agent.mcpServers).length
-                            ? ` + ${Object.keys(agent.mcpServers).length} MCP`
-                            : ''}
+                      {runSettings ? (
+                        <ProjectAgentRunDetails
+                          agent={agent}
+                          deviceNames={deviceNames}
+                          translate={translate}
+                        />
+                      ) : (
+                        <span className={styles.agentDetails}>
+                          <span className={styles.runtimeBadge}>
+                            {executorLabel(agent.executorType, translate)}
+                          </span>
+                          <span className={styles.metadata}>
+                            {agent.capabilityDescription ||
+                              (agent.definitionSource === 'shared_agent'
+                                ? translate('todo.shared_agent', '共享智能体')
+                                : translate('todo.project_owned_agent', '项目智能体'))}
+                          </span>
+                          {agent.definitionSource === 'project' &&
+                          agent.executorType !== 'external' ? (
+                            <span
+                              className={styles.capabilitySummary}
+                              data-testid={`project-agent-capabilities-${agent.id}`}
+                            >
+                              {agent.additionalSkills.length}{' '}
+                              {translate('todo.project_agent_skills', 'Skill · 项目空间 MCP')}
+                              {Object.keys(agent.mcpServers).length
+                                ? ` + ${Object.keys(agent.mcpServers).length} MCP`
+                                : ''}
+                            </span>
+                          ) : null}
                         </span>
-                      ) : null}
-                    </span>
-                  </div>
-                  {agent.status === 'archived' || !agent.canUse ? (
-                    <span data-testid={`project-agent-unavailable-${agent.id}`}>
-                      {agent.status === 'archived'
-                        ? translate('todo.agent_disabled', '已停用')
-                        : agent.unavailableReason
-                          ? translate('todo.agent_authorization_revoked', '资源授权已失效')
-                          : translate('todo.agent_permission_readonly', '只读账号无法执行')}
-                      {agent.unavailableReason === 'resource_sharing_required'
-                        ? translate(
-                            'todo.agent_resource_sharing_required',
-                            '需要资源所有者共享到分组'
-                          )
-                        : agent.unavailableReason === 'private_binding_requires_explicit_share'
-                          ? translate(
-                              'todo.agent_private_share_required',
-                              '原私有绑定需要明确共享后启用'
-                            )
-                          : ''}
-                    </span>
-                  ) : null}
-                  {canManage ? (
-                    <div className={styles.agentActions}>
-                      {scope === 'project' && agent.status === 'archived' ? (
-                        <ControlButton
-                          variant="unstyled"
-                          type="button"
-                          data-testid={`project-agent-reactivate-${agent.id}`}
-                          disabled={archivingId === agent.id}
-                          onClick={() => void resource.archiveAgent(agent, true)}
-                        >
-                          {translate('todo.agent_reactivate_share', '授权并重新启用')}
-                        </ControlButton>
-                      ) : null}
-                      {agent.canEdit &&
-                      ((agent.definitionSource === 'project' && agent.executorType !== 'external' && usesProjectAgentEditor) ||
-                        (agent.definitionSource === 'shared_agent' &&
-                          host?.renderAgentEditor &&
-                          agent.wegentTeamId !== null)) ? (
-                        <ControlButton
-                          variant="unstyled"
-                          className={styles.archiveButton}
-                          data-testid={`project-agent-edit-${agent.id}`}
-                          disabled={archivingId === agent.id}
-                          onClick={() => resource.editAgent(agent.id)}
-                          type="button"
-                        >
-                          {translate('todo.edit_project_agent', '编辑')}
-                        </ControlButton>
-                      ) : null}
-                      {agent.deletable && agent.status !== 'archived' ? (
-                        <ControlButton
-                          variant="unstyled"
-                          className={styles.archiveButton}
-                          data-testid={`project-agent-archive-${agent.id}`}
-                          disabled={archivingId === agent.id}
-                          onClick={() => void resource.archiveAgent(agent)}
-                          type="button"
-                        >
-                          {archivingId === agent.id
-                            ? translate('common.saving', '处理中…')
-                            : scope === 'workspace'
-                              ? translate('todo.remove_workspace_agent', '移出分组')
-                              : translate('todo.archive_project_agent', '停用')}
-                        </ControlButton>
-                      ) : null}
-                      {scope === 'project' && agent.deletable && (
-                        <ControlButton
-                          variant="unstyled"
-                          type="button"
-                          className={styles.archiveButton}
-                          data-testid={`project-agent-delete-${agent.id}`}
-                          disabled={archivingId === agent.id}
-                          onClick={() => resource.requestRemoval(agent)}
-                        >
-                          {translate('todo.delete_project_agent', '删除')}
-                        </ControlButton>
                       )}
                     </div>
-                  ) : null}
+                    {agent.status === 'archived' || !agent.canUse ? (
+                      <span data-testid={`${testId}-unavailable-${agent.id}`}>
+                        {agent.status === 'archived'
+                          ? translate('todo.agent_disabled', '已停用')
+                          : agent.unavailableReason
+                            ? translate('todo.agent_authorization_revoked', '资源授权已失效')
+                            : translate('todo.agent_permission_readonly', '只读账号无法执行')}
+                        {agent.unavailableReason === 'resource_sharing_required'
+                          ? translate(
+                              'todo.agent_resource_sharing_required',
+                              '需要资源所有者共享到分组'
+                            )
+                          : agent.unavailableReason === 'private_binding_requires_explicit_share'
+                            ? translate(
+                                'todo.agent_private_share_required',
+                                '原私有绑定需要明确共享后启用'
+                              )
+                            : ''}
+                      </span>
+                    ) : null}
+                    {canManage ? (
+                      <div className={styles.agentActions}>
+                        {!runSettings && scope === 'project' && agent.status === 'archived' ? (
+                          <ControlButton
+                            variant="unstyled"
+                            type="button"
+                            data-testid={`project-agent-reactivate-${agent.id}`}
+                            disabled={archivingId === agent.id}
+                            onClick={() => void resource.archiveAgent(agent, true)}
+                          >
+                            {translate('todo.agent_reactivate_share', '授权并重新启用')}
+                          </ControlButton>
+                        ) : null}
+                        {agent.canEdit &&
+                        ((agent.definitionSource === 'project' &&
+                          agent.executorType !== 'external' &&
+                          usesProjectAgentEditor) ||
+                          (agent.definitionSource === 'shared_agent' &&
+                            host?.renderAgentEditor &&
+                            agent.wegentTeamId !== null)) ? (
+                          <ControlButton
+                            variant="unstyled"
+                            className={styles.archiveButton}
+                            data-testid={`${testId}-edit-${agent.id}`}
+                            disabled={archivingId === agent.id}
+                            onClick={() => resource.editAgent(agent.id)}
+                            type="button"
+                          >
+                            {translate('todo.edit_project_agent', '编辑')}
+                          </ControlButton>
+                        ) : null}
+                        {!runSettings && agent.deletable && agent.status !== 'archived' ? (
+                          <ControlButton
+                            variant="unstyled"
+                            className={styles.archiveButton}
+                            data-testid={`project-agent-archive-${agent.id}`}
+                            disabled={archivingId === agent.id}
+                            onClick={() => void resource.archiveAgent(agent)}
+                            type="button"
+                          >
+                            {archivingId === agent.id
+                              ? translate('common.saving', '处理中…')
+                              : scope === 'workspace'
+                                ? translate('todo.remove_workspace_agent', '移出分组')
+                                : translate('todo.archive_project_agent', '停用')}
+                          </ControlButton>
+                        ) : null}
+                        {!runSettings && scope === 'project' && agent.deletable && (
+                          <ControlButton
+                            variant="unstyled"
+                            type="button"
+                            className={styles.archiveButton}
+                            data-testid={`project-agent-delete-${agent.id}`}
+                            disabled={archivingId === agent.id}
+                            onClick={() => resource.requestRemoval(agent)}
+                          >
+                            {translate('todo.delete_project_agent', '删除')}
+                          </ControlButton>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                  {renderTeamRoles(teams.byAgent.get(agent.id))}
                 </div>
               ))}
             </div>
           ) : (
-            <p className={styles.empty} data-testid="project-agent-list-empty">
+            <p className={styles.empty} data-testid={`${testId}-list-empty`}>
               {translate(
                 scope === 'workspace' ? 'todo.no_workspace_agents' : 'todo.no_project_agents',
                 scope === 'workspace' ? '当前分组还没有智能体。' : '当前项目还没有智能体。'
               )}
             </p>
           )}
+          {renderTeamRoles(teams.other)}
 
           {pendingRemoval && (
             <ConfirmationDialog
@@ -443,7 +557,7 @@ export function ProjectAgentConfiguration({
               subject={pendingRemoval.displayName}
               description={translate(
                 'todo.delete_project_agent_hint',
-                '将删除此项目中的智能体配置。共享资源、已有任务和执行历史会保留。若协作小组仍在引用它，请先替换或移除成员。'
+                '将删除此项目中的智能体配置。共享资源、已有任务和执行历史会保留。若团队分工中仍有它，请先替换或移除成员。'
               )}
               labels={{
                 cancel: translate('common.cancel', '取消'),
@@ -459,35 +573,43 @@ export function ProjectAgentConfiguration({
           {composerOpen
             ? (customAgentCreator ??
               renderDialog(
-                configuringExternal && externalCreator
-                  ? externalCreator({
-                      projectId: project.id,
-                      onBack: () => setExternalComposerVersion(undefined),
-                      onCreated: keepOpen => resource.finishProjectAgentCreation(composerVersion, !keepOpen),
-                    })
-                  : <ProjectAgentPicker
-                  agents={workspaceAgents}
-                  addedTeamIds={
-                    new Set(
-                      agents.flatMap(agent =>
-                        agent.wegentTeamId === null ? [] : [agent.wegentTeamId]
+                configuringExternal && externalCreator ? (
+                  externalCreator({
+                    projectId: project.id,
+                    onBack: () => setExternalComposerVersion(undefined),
+                    onCreated: keepOpen =>
+                      resource.finishProjectAgentCreation(composerVersion, !keepOpen),
+                  })
+                ) : (
+                  <ProjectAgentPicker
+                    agents={workspaceAgents}
+                    addedTeamIds={
+                      new Set(
+                        agents.flatMap(agent =>
+                          agent.wegentTeamId === null ? [] : [agent.wegentTeamId]
+                        )
                       )
-                    )
-                  }
-                  selectedId={selectedTeamId}
-                  loading={candidateLoading}
-                  loadError={candidateError}
-                  error={error}
-                  busy={busy}
-                  scope={scope}
-                  translate={translate}
-                  onSelect={resource.selectTeam}
-                  onRetry={resource.retryCandidates}
-                  onCreate={supportsAgentCreation ? resource.createAgent : undefined}
-                  onCreateExternal={externalCreator ? () => setExternalComposerVersion(composerVersion) : undefined}
-                  onClose={() => resource.closeComposer(composerVersion)}
-                  onAdd={() => void resource.addExistingAgent(composerVersion)}
-                />
+                    }
+                    selectedId={selectedTeamId}
+                    loading={candidateLoading}
+                    loadError={candidateError}
+                    error={error}
+                    busy={busy}
+                    scope={scope}
+                    localProject={scope === 'project' && projectStore === 'local'}
+                    translate={translate}
+                    onSelect={resource.selectTeam}
+                    onRetry={resource.retryCandidates}
+                    onCreate={supportsAgentCreation ? resource.createAgent : undefined}
+                    onCreateExternal={
+                      externalCreator
+                        ? () => setExternalComposerVersion(composerVersion)
+                        : undefined
+                    }
+                    onClose={() => resource.closeComposer(composerVersion)}
+                    onAdd={() => void resource.addExistingAgent(composerVersion)}
+                  />
+                )
               ))
             : null}
 
@@ -525,7 +647,7 @@ export function ProjectAgentConfiguration({
         </>
       ) : null}
       {error && !composerOpen ? (
-        <p className={styles.error} data-testid="project-agent-config-error">
+        <p className={styles.error} data-testid={`${testId}-config-error`}>
           {error}
         </p>
       ) : null}

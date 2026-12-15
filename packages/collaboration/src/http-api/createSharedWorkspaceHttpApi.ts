@@ -16,6 +16,8 @@ import { filterClaudeCodeDevices } from "@wegent/chat-core/device-capabilities";
 import type { DeviceInfo } from "@wegent/chat-core/execution-project";
 import { getClientRequestCache } from "@wegent/chat-core/request-cache";
 import type {
+  AgentGrantPage,
+  AgentProfile,
   SharedCollaborationResourcesApi,
   SharedCollaborationWorkspacesApi,
   SharedWorkspaceAgentsApi,
@@ -475,6 +477,35 @@ export function createSharedWorkspaceHttpApi(
       },
     },
     resources: {
+      agentAccess: {
+        list(teamId, query) {
+          const path = `/v1/collaboration-agents/${teamId}/access`
+          if (!query) return transport.get<AgentGrantPage>(path)
+          const params = new URLSearchParams()
+          if ('targets' in query) {
+            const targets = query.targets.map(target => target.entity_type + ':' + target.entity_id)
+            params.set('targets', targets.join(','))
+          } else {
+            params.set('role', query.role)
+            params.set('cursor', query.cursor)
+          }
+          return transport.get<AgentGrantPage>(path + '?' + params)
+        },
+        async change(teamId, changes, options) {
+          const body = options?.clearDevelopers ? { changes, clear_developers: true } : { changes }
+          await transport.patch(`/v1/collaboration-agents/${teamId}/access`, body)
+          cache.invalidate('/v1/resources')
+        },
+        profile(teamId) {
+          return transport.get<AgentProfile>(`/v1/collaboration-agents/${teamId}/profile`)
+        },
+        async saveProfile(teamId, profile) {
+          await transport.patch(`/v1/collaboration-agents/${teamId}/profile`, profile)
+          cache.invalidate('/v1/resources')
+          cache.invalidate('/v1/workspaces/')
+          cache.invalidate('/v1/cloud-projects/')
+        },
+      },
       devices: {
         async cloud() {
           const response = await transport.get<{ items: DeviceInfo[] }>(

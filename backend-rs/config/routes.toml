@@ -1324,6 +1324,17 @@ path = "/api/v1/assistant-shares/owner-sync"
 methods = ["POST"]
 path = "/api/v1/assistant-shares/:owner/:kind/:source/copied"
 
+# Only the Team owner can manage collaboration-specific grants.
+[[routes]]
+methods = ["GET", "PATCH"]
+path = "/api/v1/collaboration-agents/:team_id/access"
+[[routes]]
+methods = ["GET", "PATCH"]
+path = "/api/v1/collaboration-agents/:team_id/profile"
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/collaboration-agents/:team_id/routing"
+
 # First-class independent Issues have no project or space.
 [[routes]]
 methods = ["GET", "POST"]

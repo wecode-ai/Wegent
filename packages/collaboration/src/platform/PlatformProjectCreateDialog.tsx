@@ -241,8 +241,8 @@ export function renderPlatformProjectCreateDialog({
                 if (!api.projects.createCollaborationGroup) {
                   throw new Error(
                     locale === 'zh-CN'
-                      ? '当前项目不支持创建协作小组'
-                      : 'This project does not support collaboration groups'
+                      ? '当前项目不支持创建团队'
+                      : 'This project does not support teams'
                   )
                 }
                 const mapParticipant = (participant: typeof groupDraft.leader) => {
@@ -256,7 +256,7 @@ export function renderPlatformProjectCreateDialog({
                   if (!projectAgent) {
                     throw new Error(
                       locale === 'zh-CN'
-                        ? '协作小组中的智能体未成功加入项目'
+                        ? '团队中的智能体未成功加入项目'
                         : 'An Agent in the group was not added to the project'
                     )
                   }

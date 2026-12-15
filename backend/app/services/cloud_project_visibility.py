@@ -16,7 +16,7 @@ from sqlalchemy import (
     union_all,
 )
 from sqlalchemy.orm import Query, Session
-from sqlalchemy.sql import Select
+from sqlalchemy.sql import ColumnElement, Select
 from sqlalchemy.sql.selectable import CTE
 
 from app.models.cloud_project import CloudProject
@@ -91,15 +91,21 @@ def readable_workspace_ids(user_id: int) -> Select:
     return select(readable.c.id)
 
 
-def readable_workspace_grant_ids(db: Session, user_id: int) -> Select:
+def workspace_grant_key(
+    db: Session, workspace_id: ColumnElement[int]
+) -> ColumnElement[str]:
     """Match the textual grant key without applying a function to its index."""
-    workspaces = readable_workspace_ids(user_id).subquery()
-    key = cast(workspaces.c.id, String)
+    key = cast(workspace_id, String)
     if db.get_bind().dialect.name in {"mysql", "mariadb"}:
         # CAST AS CHAR inherits the connection collation, which can differ from
         # resource_members on databases upgraded to MySQL 8.
         key = key.collate(ResourceMember.__table__.dialect_options["mysql"]["collate"])
-    return select(key)
+    return key
+
+
+def readable_workspace_grant_ids(db: Session, user_id: int) -> Select:
+    workspaces = readable_workspace_ids(user_id).subquery()
+    return select(workspace_grant_key(db, workspaces.c.id))
 
 
 def workspace_project_ids(workspace_id: int) -> Select:

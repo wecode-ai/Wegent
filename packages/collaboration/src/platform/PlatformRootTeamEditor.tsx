@@ -9,32 +9,49 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import { X } from 'lucide-react'
 import { templateMessages } from '../templates/messages'
 import { applyWorkspaceTemplate } from '../templates/workspaceConfiguration'
-import { readTemplateAgents } from '../templates/agents'
+import { readTemplateAgents, templateModelTargets } from '../templates/agents'
+import { PartialTemplateApplyError } from '../templates/apply'
 import type { CollaborationLocale } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import type { CollaborationWorkspace, CollaborationGroup } from '../types'
+import type { CollaborationWorkspace, CollaborationGroup, CollaborationOwnedAgent } from '../types'
 import type { CollaborationPlatformHostAdapter } from './types'
+import { collaborationGroupAgentId, loadTeamParticipants } from './agentTeamRoles'
 import {
   WorkspaceCollaborationGroupsConfiguration,
   type WorkspaceResourceCommands,
 } from './WorkspaceResourceConfiguration'
 
-function createTeamParticipants(api: SharedWorkspaceApi, workspaceId: string) {
+export function createTeamParticipants(
+  api: SharedWorkspaceApi,
+  workspaceId: string,
+  userId?: number
+) {
+  return {
+    ...createAsyncResource(workspaceId, () => loadTeamParticipants(api, workspaceId), {
+      refreshOnSubscribe: true,
+    }),
+    api,
+    userId,
+  }
+}
+
+type TeamParticipants = ReturnType<typeof createTeamParticipants>
+
+function createEditorSession(resource: TeamParticipants) {
+  // The parent can still be subscribed after this dialog closes.
+  let open = false
   let createdGroups = false
-  const resource = createAsyncResource(
-    workspaceId,
-    async () => {
-      if (!api.workspaces) throw new Error('Workspace API is unavailable')
-      const [members, agents] = await Promise.all([
-        api.workspaces.listMembers(workspaceId),
-        api.workspaces.listAgents(workspaceId),
-      ])
-      return { members, agents }
-    },
-    { refreshOnSubscribe: true }
-  )
   return {
     ...resource,
+    subscribe(listener: () => void) {
+      open = true
+      const detach = resource.subscribe(listener)
+      return () => {
+        open = false
+        detach()
+      }
+    },
+    isOpen: () => open,
     recordCreatedGroup() {
       createdGroups = true
     },
@@ -54,7 +71,10 @@ export function RootTeamEditor({
   locale,
   onClose,
   onCreated,
+  onAgentAdded,
   groupId,
+  teamLeader,
+  participantSource,
 }: {
   api: SharedWorkspaceApi
   host: CollaborationPlatformHostAdapter
@@ -63,9 +83,21 @@ export function RootTeamEditor({
   locale: CollaborationLocale
   onClose(): void
   onCreated(): Promise<void>
+  onAgentAdded?(): Promise<void>
   groupId?: string
+  teamLeader?: CollaborationOwnedAgent
+  participantSource?: TeamParticipants
 }) {
-  const participants = useMemo(() => createTeamParticipants(api, workspace.id), [api, workspace.id])
+  const userId = host.currentUser?.id
+  const participants = useMemo(() => {
+    const shared =
+      participantSource?.api === api &&
+      participantSource.key === workspace.id &&
+      participantSource.userId === userId
+    return createEditorSession(
+      shared ? participantSource : createTeamParticipants(api, workspace.id, userId)
+    )
+  }, [api, workspace.id, userId, participantSource])
   const participantSnapshot = useSyncExternalStore(
     participants.subscribe,
     participants.getSnapshot,
@@ -74,10 +106,23 @@ export function RootTeamEditor({
   const members = participantSnapshot.data?.members ?? []
   const agents = participantSnapshot.data?.agents ?? []
   const loading = !participantSnapshot.settled
+  const messages = platformMessages[locale]
+  const leader = !groupId ? teamLeader : undefined
+  const leaderId = leader && collaborationGroupAgentId(leader)
+  // Only the workspace roster can authorize a lead. A market entry can be
+  // visible even when the selected workspace has no grant for that agent.
+  const leaderAvailable = useMemo(
+    () => !leaderId || agents.some(agent => collaborationGroupAgentId(agent) === leaderId),
+    [agents, leaderId]
+  )
   const error =
     participantSnapshot.status === 'error'
-      ? platformMessages[locale].teamParticipantsLoadFailed
-      : null
+      ? messages.teamParticipantsLoadFailed
+      : !loading &&
+          leader &&
+          (!leaderAvailable || workspace.location !== (leader.location ?? 'cloud'))
+        ? messages.teamLeaderUnavailable.replace('{{name}}', () => leader.name)
+        : null
   const commands = useMemo<WorkspaceResourceCommands>(() => {
     if (!api.workspaces) {
       throw new Error('Workspace API is unavailable')
@@ -91,7 +136,7 @@ export function RootTeamEditor({
             })
             if (!participants.hasSubscribers()) return
             await onCreated()
-            if (participants.hasSubscribers()) onClose()
+            if (participants.isOpen()) onClose()
           }
         : undefined,
       searchUsers: query => api.members.searchUsers(query),
@@ -113,6 +158,16 @@ export function RootTeamEditor({
         )
       },
       async createTemplateGroups(document, drafts, resolveRouting) {
+        const refreshBindings = () => {
+          if (
+            !participants.hasSubscribers() ||
+            !document.spec.resources.collaboration.agents?.length ||
+            !templateModelTargets(document, drafts).size
+          )
+            return
+          void onAgentAdded?.()
+          if (participantSource) void participants.reload()
+        }
         const created = await applyWorkspaceTemplate(
           api,
           workspace,
@@ -126,7 +181,11 @@ export function RootTeamEditor({
           templateMessages[locale].unsupportedPolicy,
           locale,
           resolveRouting
-        )
+        ).catch(error => {
+          if (error instanceof PartialTemplateApplyError) refreshBindings()
+          throw error
+        })
+        refreshBindings()
         return created
       },
       async createCollaborationGroup(input) {
@@ -138,17 +197,27 @@ export function RootTeamEditor({
         const updated = await api.workspaces!.updateCollaborationGroup(workspace.id, groupId, input)
         if (!participants.hasSubscribers()) return updated
         await onCreated()
-        if (participants.hasSubscribers()) onClose()
+        if (participants.isOpen()) onClose()
         return updated
       },
       async removeCollaborationGroup(groupId) {
         await api.workspaces!.removeCollaborationGroup(workspace.id, groupId)
         if (!participants.hasSubscribers()) return
         await onCreated()
-        if (participants.hasSubscribers()) onClose()
+        if (participants.isOpen()) onClose()
       },
     }
-  }, [participants, api, workspace, host.projectAgentConfiguration, locale, onClose, onCreated])
+  }, [
+    participants,
+    api,
+    workspace,
+    host.projectAgentConfiguration,
+    locale,
+    onClose,
+    onCreated,
+    onAgentAdded,
+    participantSource,
+  ])
 
   if (loading || error) {
     return (
@@ -165,22 +234,22 @@ export function RootTeamEditor({
           <header>
             <div>
               <h2 id="root-team-editor-status-title">
-                {groupId
-                  ? locale === 'zh-CN'
-                    ? '协作小组设置'
-                    : 'Team settings'
-                  : locale === 'zh-CN'
-                    ? '新建协作小组'
-                    : 'New team'}
+                {groupId ? messages.teams : messages.createTeam}
               </h2>
-              <p>
+              <p role={error ? 'alert' : 'status'} data-testid="collaboration-team-editor-status">
                 {error ??
                   (locale === 'zh-CN'
                     ? '正在加载分组成员与智能体…'
                     : 'Loading workspace members and agents…')}
               </p>
             </div>
-            <ControlButton variant="unstyled" type="button" onClick={onClose}>
+            <ControlButton
+              variant="unstyled"
+              type="button"
+              aria-label={locale === 'zh-CN' ? '关闭' : 'Close'}
+              data-testid="collaboration-team-editor-status-close"
+              onClick={onClose}
+            >
               <X aria-hidden="true" />
             </ControlButton>
           </header>
@@ -198,6 +267,8 @@ export function RootTeamEditor({
       agents={agents}
       locale={locale}
       currentUserId={host.currentUser?.id}
+      includeCurrentUserByDefault={!leader}
+      initialLeaderAgentId={leaderId}
       commands={commands}
       agentActions={{
         ...(workspace.location === 'cloud' && host.projectAgentConfiguration?.renderAgentCreator
@@ -212,12 +283,13 @@ export function RootTeamEditor({
                       teamId: resource.teamId,
                     })
                     if (!participants.hasSubscribers()) return
+                    void onAgentAdded?.()
                     const nextAgents = await api.workspaces!.listAgents(workspace.id)
                     if (!participants.hasSubscribers()) return
                     participants.update(current =>
                       current ? { ...current, agents: nextAgents } : current
                     )
-                    await onCreated(created)
+                    if (participants.isOpen()) await onCreated(created)
                   },
                 }),
             }
@@ -245,14 +317,14 @@ export function RootTeamEditor({
         render={
           <section
             className="collaboration-resource-dialog collaboration-team-settings-dialog"
-            aria-label={locale === 'zh-CN' ? '协作小组设置' : 'Team settings'}
+            aria-label={messages.teams}
             data-testid="collaboration-team-settings-dialog"
           />
         }
       >
         <header className="collaboration-team-settings-header">
           <div>
-            <h2>{locale === 'zh-CN' ? '设置协作小组' : 'Team settings'}</h2>
+            <h2>{messages.teams}</h2>
             <p>
               {locale === 'zh-CN'
                 ? '编辑基本信息、成员分工和协作方式'

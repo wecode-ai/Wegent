@@ -272,6 +272,19 @@ describe('CollaborationPage platform routing', () => {
     expect(mockPush).toHaveBeenCalledWith('/devices?deviceId=device%2F21')
   })
 
+  it('keeps agent creation separate from managing an existing resource in the library', () => {
+    render(<CollaborationPage />)
+
+    capturedHost?.manageResource?.('agents', '41')
+    expect(mockPush).toHaveBeenLastCalledWith(
+      '/resource-library?tab=mine&type=agent&scope=personal'
+    )
+    capturedHost?.manageResource?.('agents')
+    expect(mockPush).toHaveBeenLastCalledWith(
+      '/resource-library?tab=mine&type=agent&scope=personal&action=create-agent'
+    )
+  })
+
   it.each([
     ['projects', '/collaboration/projects'],
     ['agents', '/collaboration/agents'],

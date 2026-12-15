@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
 from app.models.kind import Kind
+from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.project_chat.service import compiled_bot_config
 from app.services.share import team_share_service
@@ -156,6 +157,7 @@ def test_market_only_projects_approved_grants_and_routing_modes(
     owner = test_client.get(market, headers=_auth(test_token))
     mine = next(row for row in owner.json()["agents"] if row["team_id"] == team.id)
     assert mine["example"] == "Explain this invoice"
+    assert mine["runtime"] == bot.json["spec"]["shellRef"]["name"]
 
     def visible():
         result = test_client.get(market, headers=_auth(token))
@@ -181,6 +183,8 @@ def test_market_only_projects_approved_grants_and_routing_modes(
     )
     [row] = visible()
     assert row["shared"] is True
+    assert row["runtime"] is None
+    assert not row["can_delegate"] and not row["can_maintain"]
     assert row["workspace_ids"] == [str(workspace["id"])]
     assert row["has_fixed_device"] is True
     assert row["has_fixed_model"] is False
@@ -191,6 +195,37 @@ def test_market_only_projects_approved_grants_and_routing_modes(
         ).status_code
         == 204
     )
+    assert not visible()
+
+    def share(kind: str, target: str, role: str) -> ResourceMember:
+        return ResourceMember.create(
+            resource_type="CollaborationAgent",
+            resource_id=team.id,
+            entity_type=kind,
+            entity_id=target,
+            role=role,
+            status="approved",
+            invited_by_user_id=test_user.id,
+        )
+
+    direct = share("user", str(maintainer.id), "Developer")
+    inherited = share("workspace", str(workspace["id"]), "Maintainer")
+    test_db.add_all([direct, inherited])
+    test_db.commit()
+    [row] = visible()
+    assert row["can_delegate"] and row["can_maintain"]
+    assert not row["has_fixed_device"]
+    assert not row["workspace_ids"]
+    test_user.is_active = False
+    test_db.commit()
+    assert not visible()
+    test_user.is_active = True
+    test_db.delete(inherited)
+    test_db.commit()
+    [row] = visible()
+    assert row["can_delegate"] and not row["can_maintain"]
+    direct.invited_by_user_id = maintainer.id
+    test_db.commit()
     assert not visible()
 
 

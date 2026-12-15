@@ -2,21 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
-import {
-  Bot,
-  ChevronDown,
-  Info,
-  LockKeyhole,
-  Plus,
-  Settings2,
-  UserRound,
-  UsersRound,
-  X,
-} from 'lucide-react'
+import { Bot, ChevronDown, Info, LockKeyhole, Plus, Settings2, UserRound, X } from 'lucide-react'
 import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { DialogForm } from '../controls/DialogForm'
 import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
-import { Textarea } from '../controls/Textarea'
+import { TextField } from '../controls/TextField'
 import { Tooltip } from '../controls/Tooltip'
 import { Button } from '../markdown/Button'
 import type { CollaborationProject } from '../types'
@@ -67,6 +57,20 @@ type PeopleProps = Pick<
   people: IssueParticipant[]
   assigneeKey: string
   resources: ReturnType<typeof createIssueDirectory>
+  resolvingProject: boolean
+}
+
+function delegateName(
+  person: IssueParticipant,
+  people: IssueParticipant[],
+  userId: number,
+  t: ReturnType<typeof usePersonalIssueTranslation>
+) {
+  const name = participantLabel(person, people, {
+    id: userId,
+    name: t('personalHome.me'),
+  })
+  return person.kind === 'group' ? `${name} · ${t('issue_creation.participant_group')}` : name
 }
 
 function DelegationPicker({
@@ -91,6 +95,7 @@ function DelegationPicker({
     assigneeKey,
     model,
     resources,
+    resolvingProject,
     messages,
   } = context
   const testId = assign ? 'independent-issue-assignee' : 'independent-issue-add-collaborator'
@@ -132,6 +137,7 @@ function DelegationPicker({
           api={api}
           collaborationApi={collaborationApi}
           project={project}
+          resolvingProject={resolvingProject}
           userId={userId}
           ownerId={userId}
           disabled={busy}
@@ -165,10 +171,8 @@ const DelegationCrew = memo(function DelegationCrew({
   userId,
   messages,
   assignee,
-  written,
 }: Pick<PeopleProps, 'people' | 'assigneeKey' | 'model' | 'userId' | 'messages'> & {
   assignee?: IssueResourceCandidate
-  written: boolean
 }) {
   const t = usePersonalIssueTranslation()
   const extra = useMemo(() => {
@@ -177,41 +181,44 @@ const DelegationCrew = memo(function DelegationCrew({
       .filter(person => person.key !== assigneeKey && person.key !== `human:${userId}`)
       .map(identify)
   }, [people, assigneeKey, userId])
-  const members = assignee?.group?.members
-  const showRoles = Boolean(written && members?.length)
-  if (!showRoles && !extra.length) return null
+  const group = assignee?.group
+  if (!group && !extra.length) return null
   return (
     <section
       className="grid min-w-0 gap-2 border-t border-border py-3 text-sm"
       data-testid="independent-issue-delegation-crew"
     >
-      {showRoles && (
+      {group && (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-text-secondary">{messages.contributors}</span>
-          {members?.map((member, index) => (
-            <span
-              key={`${member.kind}:${member.id}:${index}`}
-              className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg bg-muted px-2.5 py-2"
-            >
-              {member.kind === 'agent' ? (
-                <Bot aria-hidden="true" className="size-4 shrink-0" />
-              ) : (
-                <UserRound aria-hidden="true" className="size-4 shrink-0" />
-              )}
-              <span className="break-words">
-                {[member.name || `#${member.id}`, member.responsibility]
-                  .filter(Boolean)
-                  .join(' · ')}
+          {group.members.map(member => {
+            const lead = member.kind === group.leader.kind && member.id === group.leader.id
+            const Icon = member.kind === 'agent' ? Bot : UserRound
+            const name = member.name || (lead && group.leader.name) || `#${member.id}`
+            return (
+              <span
+                key={`${member.kind}:${member.id}`}
+                className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg bg-muted px-2.5 py-2"
+              >
+                <Icon aria-hidden="true" className="size-4 shrink-0" />
+                <span className="min-w-0 break-words">
+                  {[
+                    lead ? t('issue_creation.team_lead', { name }) : name,
+                    member.responsibility || (lead && group.leader.responsibility),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
               </span>
-            </span>
-          ))}
+            )
+          })}
         </div>
       )}
       {extra.length > 0 && (
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="text-text-secondary">{messages.collaborators}</span>
           {extra.map(person => {
-            const name = participantLabel(person, [])
+            const name = delegateName(person, [], userId, t)
             return (
               <Button
                 key={person.key}
@@ -273,25 +280,24 @@ export function IndependentIssueDelegation({
   )
   const resolving = Boolean(projectId && !project)
   const directory = usePanelData(loadCandidates, Boolean(kind && !resolving))
+  const eligible = resolving ? undefined : directory.data
   const assignee: IssueResourceCandidate | undefined = useMemo(
     () =>
-      resource
-        ? directory.data?.get(assigneeKey)
-        : people.find(person => person.key === assigneeKey),
-    [resource, directory.data, assigneeKey, people]
+      resource ? eligible?.get(assigneeKey) : people.find(person => person.key === assigneeKey),
+    [resource, eligible, assigneeKey, people]
   )
   const checking = Boolean(resource && (directory.loading || (resolving && !projectUnavailable)))
   const invalid = Boolean(resource && !checking && (!assignee || directory.error !== undefined))
   const self = assigneeKey === `human:${userId}`
   const personal = self || !assigneeKey
   const who = useMemo(() => {
-    if (checking) return t('independentIssues.loading')
+    if (checking) return t('issue_creation.participants_loading')
     if (invalid) return messages.replace
     if (!assignee) return t('independentIssues.unassigned')
-    return participantLabel(assignee, people, { id: userId, name: t('personalHome.me') })
+    return delegateName(assignee, people, userId, t)
   }, [assignee, checking, invalid, messages.replace, people, t, userId])
   const heading = personal ? t('independentIssues.assignee') : messages.delegateTo
-  const Icon = kind === 'agent' ? Bot : kind === 'group' ? UsersRound : UserRound
+  const Icon = resource && assignee?.group?.leader.kind !== 'human' ? Bot : UserRound
   const selected = useMemo(
     () =>
       !resource
@@ -312,12 +318,13 @@ export function IndependentIssueDelegation({
     people: selected,
     assigneeKey,
     resources,
+    resolvingProject: resolving,
   }
   const [more, setMore] = useState(false)
-  const input = useRef<HTMLTextAreaElement>(null)
+  const input = useRef<HTMLInputElement>(null)
   const example =
     !checking && !invalid && assignee?.example && assignee.example.length <= 255
-      ? assignee.example
+      ? assignee.example.replace(/\r\n?|\n/g, ' ')
       : undefined
   const statuses = project?.board_config?.statuses
   const statusById = useMemo(
@@ -352,7 +359,7 @@ export function IndependentIssueDelegation({
   }, [resource, assignee, invalid, checking, renderExecutionSettings, projectId, busy])
   return (
     <DialogForm
-      className={`flex min-h-0 min-w-0 flex-col overflow-hidden px-4 md:px-6 ${personal ? 'h-[min(532px,calc(100dvh-2rem-2px))]' : ''}`}
+      className={`flex min-h-0 min-w-0 flex-col overflow-hidden px-4 text-[14.5px] md:px-6 ${personal ? 'h-[min(532px,calc(100dvh-2rem-2px))]' : ''}`}
       data-testid="independent-issue-delegation"
       onSubmit={event => {
         event.preventDefault()
@@ -364,49 +371,29 @@ export function IndependentIssueDelegation({
         className="mx-auto min-h-0 w-full max-w-[49em] flex-1 overflow-y-auto pt-4 pb-3 md:pt-5 [container-type:inline-size]"
       >
         <fieldset disabled={busy} className="min-w-0">
-          <header className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1">
-            <div className="flex min-w-0 max-w-full items-center gap-1">
-              <h2
-                id="independent-issue-dialog-title"
-                className="shrink-0 text-heading-sm font-medium md:text-heading-md"
-              >
-                {heading}
-              </h2>
-              <DelegationPicker context={context} assign label={`${heading} · ${who}`}>
-                <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted">
-                  <Icon aria-hidden="true" />
-                </span>
-                <span className="truncate text-heading-sm font-semibold md:text-heading-md">
-                  {who}
-                </span>
-                <ChevronDown aria-hidden="true" className="text-text-secondary" />
-              </DelegationPicker>
-            </div>
-            <div className="ml-auto flex min-w-0 max-w-full items-center gap-1">
-              {projectPicker}
-              {closeButton}
-            </div>
-          </header>
-          {draftAction}
-          <div className="relative">
-            <Textarea
+          <header className="mb-2 flex min-w-0 items-center gap-2 border-b border-border pb-2 text-[18px]">
+            <h2 id="independent-issue-dialog-title" className="sr-only">
+              {t('independentIssues.create')}
+            </h2>
+            <TextField
               ref={input}
+              type="text"
+              appearance="plain"
               data-testid="independent-issue-title"
-              aria-label={messages.work}
-              placeholder={example ? messages.examplePrompt(example) : messages.prompt}
+              aria-label={t('independentIssues.title')}
+              placeholder={example ? messages.examplePrompt(example) : t('independentIssues.title')}
               required
-              rows={4}
               maxLength={255}
               value={draft.title}
               onChange={event => model.setField('title', event.target.value)}
-              className={`block w-full min-h-32 resize-y rounded-xl px-4 py-4 text-base leading-relaxed shadow-sm md:min-h-[10rem] md:text-lg${example ? ' pb-14 md:pb-12' : ''}`}
+              className="min-w-0 flex-1 rounded-md px-1 text-[18px] font-[580] hover:bg-muted/40 md:min-h-10"
             />
             {example && !draft.title.trim() && (
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="absolute bottom-2 right-4 text-text-link hover:underline"
+                className="shrink-0 text-text-link hover:underline"
                 data-testid="independent-issue-use-example"
                 onClick={() => {
                   model.setField('title', example)
@@ -416,14 +403,38 @@ export function IndependentIssueDelegation({
                 {messages.useExample}
               </Button>
             )}
+            {closeButton}
+          </header>
+          {draftAction}
+          <div className="mb-3 flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1">
+            <div className="flex min-w-0 max-w-full items-center gap-1">
+              <span className="shrink-0 text-heading-md font-semibold text-text-primary">
+                {heading}
+              </span>
+              <DelegationPicker context={context} assign label={`${heading} · ${who}`}>
+                <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted">
+                  <Icon aria-hidden="true" />
+                </span>
+                <span className="truncate text-heading-md font-semibold">{who}</span>
+                <ChevronDown aria-hidden="true" className="text-text-secondary" />
+              </DelegationPicker>
+            </div>
+            <div className="ml-auto min-w-0 max-w-full">{projectPicker}</div>
           </div>
-          {personal && (
-            <div className="mt-3 grid min-w-0 grid-cols-1 gap-4 [@container_(min-width:620px)]:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">
+          <div
+            className={
+              personal
+                ? 'grid min-w-0 grid-cols-1 gap-4 [@container_(min-width:620px)]:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]'
+                : 'min-w-0'
+            }
+          >
+            {personal && (
               <IssueParticipantPicker
                 api={api}
                 collaborationApi={collaborationApi}
                 directory={resources}
                 project={project}
+                resolvingProject={resolving}
                 userId={userId}
                 ownerId={userId}
                 selected={people}
@@ -432,9 +443,9 @@ export function IndependentIssueDelegation({
                 onAssign={model.delegateTo}
                 disabled={busy}
               />
-              {description}
-            </div>
-          )}
+            )}
+            {description}
+          </div>
           <CollapsibleRoot open={more} onOpenChange={setMore}>
             <div className="my-2 flex min-w-0 flex-wrap items-center gap-2">
               {!personal && !checking && !invalid && (
@@ -454,28 +465,19 @@ export function IndependentIssueDelegation({
               {summary && <span className="ml-auto text-sm text-text-secondary">{summary}</span>}
             </div>
             <CollapsiblePanel data-testid="independent-issue-options-panel">
-              <div className="grid min-w-0 gap-3 border-t border-border py-3">
-                {!personal && description}
-                {options}
-              </div>
+              <div className="grid min-w-0 gap-3 border-t border-border py-3">{options}</div>
             </CollapsiblePanel>
           </CollapsibleRoot>
-          {!personal && (
-            <DelegationCrew
-              people={selected}
-              assigneeKey={assigneeKey}
-              model={model}
-              userId={userId}
-              messages={messages}
-              assignee={assignee}
-              written={Boolean(draft.title.trim())}
-            />
+          {checking && renderExecutionSettings && (
+            <p role="status" className="pt-3 text-sm text-text-secondary">
+              {projectId ? messages.projectRuntimeLoading : messages.runtimeLoading}
+            </p>
           )}
           {runtime && (
             <div
               key={`${assigneeKey}:${projectId}`}
               data-testid="independent-issue-delegation-runtime"
-              className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 border-t border-border py-2.5 text-sm"
+              className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 border-t border-border py-3 text-sm"
             >
               {runtime}
               <p className="w-full text-xs text-text-secondary">
@@ -484,6 +486,16 @@ export function IndependentIssueDelegation({
                   : messages.runtimeHint}
               </p>
             </div>
+          )}
+          {!personal && (
+            <DelegationCrew
+              people={selected}
+              assigneeKey={assigneeKey}
+              model={model}
+              userId={userId}
+              messages={messages}
+              assignee={assignee}
+            />
           )}
           {(invalid || projectUnavailable) && (
             <div

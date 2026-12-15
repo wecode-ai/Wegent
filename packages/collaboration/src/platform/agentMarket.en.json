@@ -4,6 +4,8 @@
     "cloud": "Cloud agents could not be loaded"
   },
   "retry": "Retry",
+  "resources": "Agent resources",
+  "backToAgents": "Back to agents",
   "tabs": {
     "all": "Discover",
     "shared": "Shared with me",
@@ -43,11 +45,13 @@
   "maintainedBy": "Maintained by {{name}}",
   "sharedBy": "Shared by {{name}}",
   "sharedWithMe": "Shared with me",
+  "details": "View details",
   "manage": "Manage",
   "invite": "Invite to project",
   "delegate": "Delegate",
   "delegateOnce": "Delegate once",
   "canManage": "You can manage this agent and delegate work.",
+  "canDelegate": "You can delegate work. Only maintainers can edit settings.",
   "readOnly": "Only maintainers can edit settings.",
   "modelHint": "Use your model or the project’s model."
 }

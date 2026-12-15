@@ -1540,47 +1540,52 @@ describe('CollaborationPlatformApp real component flow', () => {
       container.querySelector(`[data-testid="collaboration-project-menu-${project.id}"]`)
     ).toBeNull()
   })
-  it.each(['agents', 'devices'] as const)(
-    'uses a real accessible settings icon in the %s catalog',
-    async kind => {
-      const { api } = createApi()
-      const manageResource = vi.fn()
-      await render(<PlatformHarness api={api} manageResource={manageResource} />)
-      await click(byTestId(`collaboration-primary-${kind}`))
-      const button = byTestId(`collaboration-${kind}-page`).querySelector<HTMLButtonElement>(
-        '.collaboration-resource-settings-button'
-      )!
-      expect(button).not.toBeNull()
-      expect(button.textContent).toBe('')
-      expect(button.getAttribute('aria-label')).toBe('设置')
-      expect(button.getAttribute('title')).toBe('设置')
-      expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
-      await click(button)
-      expect(manageResource).toHaveBeenCalledOnce()
-    }
-  )
-  it('shows catalog Agents as selectable without claiming execution readiness', async () => {
+  it('uses a real accessible settings icon in the device catalog', async () => {
+    const kind = 'devices'
+    const { api } = createApi()
+    const manageResource = vi.fn()
+    await render(<PlatformHarness api={api} manageResource={manageResource} />)
+    await click(byTestId(`collaboration-primary-${kind}`))
+    const button = byTestId(`collaboration-${kind}-page`).querySelector<HTMLButtonElement>(
+      '.collaboration-resource-settings-button'
+    )!
+    expect(button).not.toBeNull()
+    expect(button.textContent).toBe('')
+    expect(button.getAttribute('aria-label')).toBe('设置')
+    expect(button.getAttribute('title')).toBe('设置')
+    expect(button.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
+    await click(button)
+    expect(manageResource).toHaveBeenCalledOnce()
+  })
+  it('shows readiness and management in the profile, keeping the card focused on delegation', async () => {
     const { api } = createApi({
       initialResources: {
         agents: [{ ...agent, status: 'unchecked' }],
         execution_environments: [],
       },
     })
-    await render(<PlatformHarness api={api} />)
+    const manageResource = vi.fn()
+    await render(<PlatformHarness api={api} manageResource={manageResource} />)
     await click(byTestId('collaboration-primary-agents'))
 
-    const status = byTestId(`collaboration-agents-row-${agent.id}`).querySelector(
+    const row = byTestId(`collaboration-agents-row-${agent.id}`)
+    expect(row.querySelector('.collaboration-resource-settings-button')).toBeNull()
+    await click(byTestId(`collaboration-agents-profile-${agent.id}`))
+    const status = byTestId('collaboration-agent-profile').querySelector(
       '.collaboration-resource-row-status'
     )
     expect(status?.textContent).toBe('可选择')
     expect(status?.getAttribute('data-tone')).toBe('unchecked')
     expect(status?.getAttribute('title')).toBe('执行时会检查智能体配置及当前权限。')
+    await click(byTestId(`collaboration-agent-profile-manage-${agent.id}`))
+    expect(manageResource).toHaveBeenCalledOnce()
   })
 
   it('deletes an agent resource after confirmation', async () => {
     const { api } = createApi()
     await render(<PlatformHarness api={api} />)
     await click(byTestId('collaboration-primary-agents'))
+    await click(byTestId(`collaboration-agents-profile-${agent.id}`))
     await click(byTestId(`collaboration-agents-delete-${agent.id}`))
     expect(byTestId('collaboration-delete-agent-dialog').textContent).toContain(agent.name)
     vi.mocked(api.resources!.removeAgent!).mockResolvedValueOnce(undefined)
@@ -1612,6 +1617,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     await render(<PlatformHarness api={api} />)
     await click(byTestId('collaboration-primary-agents'))
 
+    await click(byTestId(`collaboration-agents-profile-${protectedAgent.id}`))
     expect(
       container.querySelector(`[data-testid="collaboration-agents-delete-${protectedAgent.id}"]`)
     ).toBeNull()
@@ -1966,7 +1972,11 @@ describe('CollaborationPlatformApp real component flow', () => {
     async role => {
       const sharedProject = {
         ...project,
-        workspace_context: { id: workspace.id, public_id: 'workspace-public', name: workspace.name },
+        workspace_context: {
+          id: workspace.id,
+          public_id: 'workspace-public',
+          name: workspace.name,
+        },
       }
       const { api } = createApi({
         initialProjects: [sharedProject],
@@ -1979,7 +1989,12 @@ describe('CollaborationPlatformApp real component flow', () => {
         </output>
       )
       const page = (refreshKey: string) => (
-        <PlatformHarness api={api} start={start} renderProject={renderProject} refreshKey={refreshKey} />
+        <PlatformHarness
+          api={api}
+          start={start}
+          renderProject={renderProject}
+          refreshKey={refreshKey}
+        />
       )
       await render(page('initial'))
       const renderedProject = byTestId('project-workspace-role')
@@ -2876,7 +2891,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     }
 
     expect(byTestId('collaboration-project-create-group-recommendation').textContent).toContain(
-      '建议组织成协作小组'
+      '建议由一个智能体带队'
     )
     await click(byTestId('collaboration-project-create-organize-group'))
     expect(
@@ -2886,7 +2901,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       portalByTestId('collaboration-project-create-model-picker')
         .closest('[role="dialog"]')
         ?.querySelector('h2')?.textContent
-    ).toBe('组织协作小组')
+    ).toBe('安排团队分工')
     expect(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).toHaveLength(1)
     expect(byTestId('collaboration-project-name-input').closest('form')?.hidden).toBe(true)
     expect(
@@ -2919,7 +2934,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       'AI 正在自动安排'
     )
     expect(portalByTestId('collaboration-project-create-assignment-queue').textContent).toContain(
-      '完成后会加入下方小组'
+      '完成后会加入下方团队'
     )
     expect(
       portalByTestId('collaboration-project-create-generation-workflow').textContent
@@ -2954,12 +2969,12 @@ describe('CollaborationPlatformApp real component flow', () => {
     ).toBeNull()
     expect(
       document.body
-        .querySelector('[aria-label="编辑分工 小组名称"]')
+        .querySelector('[aria-label="编辑分工 团队名称"]')
         ?.closest('.collaboration-project-create-hover-editable')
         ?.classList.contains('is-edit-affordance-visible')
     ).toBe(true)
     await click(portalByTestId('collaboration-project-create-group-name'))
-    expect(document.body.querySelector('input[aria-label="编辑分工 小组名称"]')).not.toBeNull()
+    expect(document.body.querySelector('input[aria-label="编辑分工 团队名称"]')).not.toBeNull()
     expect(portalByTestId('collaboration-project-create-model-picker').textContent).toContain(
       '保存后仍可在项目设置中更新'
     )
@@ -3982,34 +3997,37 @@ describe('CollaborationPlatformApp real component flow', () => {
   it.each([
     ['collaboration-workspace-project-create', 'collaboration-workspace-starter-create-project'],
     ['collaboration-workspace-starter-create-project', 'collaboration-workspace-project-create'],
-  ])('restores focus to the project creation button used to open it (%s)', async (triggerId, otherId) => {
-    const { api } = createApi({
-      initialWorkspaces: [{ ...workspace, project_count: 0 }],
-      initialProjects: [],
-      initialIssues: [],
-    })
-    await render(
-      <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
-    )
+  ])(
+    'restores focus to the project creation button used to open it (%s)',
+    async (triggerId, otherId) => {
+      const { api } = createApi({
+        initialWorkspaces: [{ ...workspace, project_count: 0 }],
+        initialProjects: [],
+        initialIssues: [],
+      })
+      await render(
+        <PlatformHarness api={api} start={{ ...initialLocation, workspaceId: workspace.id }} />
+      )
 
-    const trigger = byTestId(triggerId)
-    const other = byTestId(otherId)
-    other.focus()
-    expect(document.activeElement).toBe(other)
+      const trigger = byTestId(triggerId)
+      const other = byTestId(otherId)
+      other.focus()
+      expect(document.activeElement).toBe(other)
 
-    // Activating a button need not move document.activeElement before its click handler.
-    await click(trigger)
-    const name = portalByTestId('collaboration-project-name-input')
-    expect(document.activeElement).toBe(name)
-    await act(async () => {
-      name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    })
-    await flush()
-    expect(
-      document.body.querySelector('[data-testid="collaboration-project-create-dialog"]')
-    ).toBeNull()
-    expect(document.activeElement).toBe(trigger)
-  })
+      // Activating a button need not move document.activeElement before its click handler.
+      await click(trigger)
+      const name = portalByTestId('collaboration-project-name-input')
+      expect(document.activeElement).toBe(name)
+      await act(async () => {
+        name.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      await flush()
+      expect(
+        document.body.querySelector('[data-testid="collaboration-project-create-dialog"]')
+      ).toBeNull()
+      expect(document.activeElement).toBe(trigger)
+    }
+  )
 
   it('uses the unified project creation menu when the local workspace is empty', async () => {
     const { api } = createApi({
@@ -4107,7 +4125,7 @@ describe('CollaborationPlatformApp real component flow', () => {
     expect(brand?.textContent).toBe('协作')
     expect(byTestId('collaboration-primary-home').textContent).toContain('新建 Issue')
     expect(byTestId('collaboration-primary-agents').textContent).toContain('智能体')
-    expect(byTestId('collaboration-primary-teams').textContent).toContain('协作小组')
+    expect(byTestId('collaboration-primary-teams').textContent).toContain('团队与分工')
     expect(byTestId('collaboration-primary-devices').textContent).toContain('设备')
     expect(spacesTitle.textContent).toBe('协作分组')
     expect(
@@ -4570,7 +4588,7 @@ describe('CollaborationPlatformApp real component flow', () => {
       id: 'project-group-1',
       owner_type: 'project',
       owner_id: project.id,
-      name: '新产品研发协作小组',
+      name: '新产品研发团队',
     }
     const { api } = createApi({ initialGroups: [collaborationGroup] })
     api.projects.listCollaborationGroups = vi.fn(async () => [projectGroup])

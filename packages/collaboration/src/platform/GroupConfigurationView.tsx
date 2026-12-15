@@ -98,8 +98,8 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
           subject={selectedGroup.name}
           description={
             locale === 'zh-CN'
-              ? '返回列表会放弃当前小组的未保存更改。继续编辑可以保留它们。'
-              : "Returning to the list discards this group's unsaved changes. Continue editing to keep them."
+              ? '返回列表会放弃当前团队的未保存更改。继续编辑可以保留它们。'
+              : "Returning to the list discards this team's unsaved changes. Continue editing to keep them."
           }
           labels={{
             cancel: locale === 'zh-CN' ? '继续编辑' : 'Continue editing',
@@ -386,7 +386,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                   name="sharing"
                   label={templateMessages[locale].configuration}
                   summary={
-                    locale === 'zh-CN' ? '保存或导出小组配置' : 'Save or export group configuration'
+                    locale === 'zh-CN' ? '保存或导出团队配置' : 'Save or export team configuration'
                   }
                 >
                   <GroupTemplateActions
@@ -516,8 +516,8 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                           {group.binding_required && (
                             <p role="status" data-testid={`collaboration-group-binding-needed-${group.id}`}>
                             {locale === 'zh-CN'
-                              ? '此小组需要重新绑定。请由来源团队所有者在桌面的「采用我的助理团队」中检查名称冲突或补齐项目智能体后重新保存。'
-                              : 'This group needs rebinding. The source team owner can use Adopt my assistant team on desktop to resolve a name conflict or map missing project Agents, then save again.'}
+                              ? '此团队需要重新绑定。请由来源团队所有者在桌面的「采用我的助理团队」中检查名称冲突或补齐项目智能体后重新保存。'
+                              : 'This team needs rebinding. The source team owner can use Adopt my assistant team on desktop to resolve a name conflict or map missing project Agents, then save again.'}
                             </p>
                           )}
                           <p>
@@ -580,7 +580,7 @@ export function GroupConfigurationView({ model }: { model: GroupConfigurationMod
                   </div>
                 ) : collectionState === 'loading' ? (
                   <p className="py-5 text-sm text-text-secondary" role="status">
-                    {locale === 'zh-CN' ? '正在加载协作小组…' : 'Loading collaboration groups…'}
+                    {locale === 'zh-CN' ? '正在加载团队…' : 'Loading teams…'}
                   </p>
                 ) : null}
               </div>

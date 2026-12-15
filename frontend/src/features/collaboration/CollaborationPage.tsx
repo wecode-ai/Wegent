@@ -550,7 +550,8 @@ export function CollaborationPage({
       },
       manageResource(kind, resourceId) {
         if (kind === 'agents') {
-          router.push('/resource-library?tab=mine&type=agent&scope=personal&action=create-agent')
+          const library = paths.settings.team.getHref()
+          router.push(resourceId ? library : `${library}&action=create-agent`)
           return
         }
         router.push(
@@ -569,7 +570,6 @@ export function CollaborationPage({
     }),
     [
       accountScope,
-      api,
       issueId,
       pathname,
       projectId,
