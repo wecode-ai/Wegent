@@ -16,6 +16,7 @@ async fn rpc(
     )
     .await
     .unwrap()
+    .into_value()
 }
 
 async fn tool(

@@ -34,7 +34,7 @@ function createReminderProjection() {
   }
   return (
     items: RuntimeTaskReminderItem[],
-    loaded: ReadonlyMap<string, RuntimeTaskReminderItem>,
+    loaded: { values(): Iterable<RuntimeTaskReminderItem> },
     tasks: RuntimeTaskLifecycleStoreSnapshot['tasks'],
     visible: ReadonlySet<string>
   ) => {
@@ -143,7 +143,7 @@ export function useUnlistedStandInTasks(
   snapshot: RuntimeTaskLifecycleStoreSnapshot,
   store: RuntimeTaskLifecycleStore,
   reader?: Pick<StandInExecutorApi, 'readTask'>
-): RuntimeTaskReminderItem[] {
+) {
   const source = useMemo(() => createStandInDiscovery(store, reader), [store, reader])
   const projection = useMemo(() => createReminderProjection(), [])
   const visible = useMemo(() => new Set(items.map(item => item.key)), [items])
@@ -153,8 +153,9 @@ export function useUnlistedStandInTasks(
   )
   const loaded = useSyncExternalStore(subscribe, source.getSnapshot, source.getSnapshot)
 
-  return useMemo(
+  const rows = useMemo(
     () => projection(items, loaded, snapshot.tasks, visible),
     [projection, items, loaded, snapshot.tasks, visible]
   )
+  return { rows, loaded }
 }
