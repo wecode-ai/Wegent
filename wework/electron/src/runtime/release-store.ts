@@ -8,7 +8,44 @@ import { planReleaseCleanup } from './release-cleanup.js'
 import { isJsonObject, LocalJsonReadError, readLocalJson } from './local-json.js'
 import { recordReleaseDiagnostic } from './release-diagnostics.js'
 
-export type ReleasePruneResult = { status: 'completed' } | { status: 'skipped'; reason: string }
+export interface ReleasePruneFailure {
+  kind: 'marker' | 'release' | 'snapshot'
+  path: string
+  reason: string
+}
+
+export interface ReleasePruneOptions {
+  budgetMs?: number
+  now?: () => number
+}
+
+export type ReleasePruneResult =
+  | { status: 'completed' }
+  | { status: 'partial'; failures: ReleasePruneFailure[] }
+  | { status: 'skipped'; reason: string }
+
+const DEFAULT_PRUNE_BUDGET_MS = 15_000
+const RETRYABLE_REMOVE_CODES = new Set(['EBUSY', 'EMFILE', 'ENFILE', 'ENOTEMPTY', 'EPERM'])
+
+async function removeMarkerWithBoundedRetry(
+  path: string,
+  budgetMs: number,
+  now: () => number
+): Promise<void> {
+  const deadline = now() + Math.min(1_000, Math.max(0, budgetMs))
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await rm(path, { force: true, maxRetries: 0 })
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      const delayMs = 100 * attempt
+      if (!code || !RETRYABLE_REMOVE_CODES.has(code) || attempt > 3 || now() + delayMs > deadline)
+        throw error
+      await new Promise(resolve => setTimeout(resolve, delayMs))
+    }
+  }
+}
 
 export interface DesktopRelease {
   schemaVersion: 1
@@ -509,15 +546,18 @@ export class ReleaseStore {
     return activation
   }
 
-  async prune(): Promise<ReleasePruneResult> {
-    return this.serial(() => this.pruneReleases('all'))
+  async prune(options?: ReleasePruneOptions): Promise<ReleasePruneResult> {
+    return this.serial(() => this.pruneReleases('all', options))
   }
 
-  async pruneSnapshots(): Promise<ReleasePruneResult> {
-    return this.serial(() => this.pruneReleases('snapshots'))
+  async pruneSnapshots(options?: ReleasePruneOptions): Promise<ReleasePruneResult> {
+    return this.serial(() => this.pruneReleases('snapshots', options))
   }
 
-  private async pruneReleases(scope: 'all' | 'snapshots'): Promise<ReleasePruneResult> {
+  private async pruneReleases(
+    scope: 'all' | 'snapshots',
+    options: ReleasePruneOptions = {}
+  ): Promise<ReleasePruneResult> {
     let plan
     try {
       plan = await planReleaseCleanup(this, scope)
@@ -528,10 +568,70 @@ export class ReleaseStore {
         reason: error instanceof Error ? error.message : 'Release ownership is unavailable',
       }
     }
-    for (const marker of plan.markers) await rm(marker, { force: true })
-    for (const release of plan.releases) await removePhysicalRelease(release)
-    for (const snapshot of plan.snapshots) await rm(snapshot, { recursive: true, force: true })
-    return { status: 'completed' }
+    const now = options.now ?? Date.now
+    const budgetMs = options.budgetMs ?? DEFAULT_PRUNE_BUDGET_MS
+    const deadline = now() + Math.max(0, budgetMs)
+    const failures: ReleasePruneFailure[] = []
+    let budgetExhausted = false
+    const remove = async (
+      kind: ReleasePruneFailure['kind'],
+      path: string,
+      operation: (remainingMs: number) => Promise<void>
+    ): Promise<boolean> => {
+      const remainingMs = deadline - now()
+      if (remainingMs <= 0) {
+        budgetExhausted = true
+        failures.push({
+          kind,
+          path,
+          reason: `Release cleanup time budget (${budgetMs}ms) exhausted`,
+        })
+        return false
+      }
+      try {
+        await operation(remainingMs)
+        return true
+      } catch (error) {
+        failures.push({
+          kind,
+          path,
+          reason: error instanceof Error ? error.message : String(error),
+        })
+        return false
+      }
+    }
+    for (const marker of plan.markers) {
+      await remove('marker', marker, remainingMs =>
+        removeMarkerWithBoundedRetry(marker, remainingMs, now)
+      )
+      if (budgetExhausted) break
+    }
+    if (!budgetExhausted) {
+      for (const release of plan.releases) {
+        if (release.stage) {
+          // Keep the obsolete slot until its macOS stage is gone so future prunes
+          // retry the stage instead of orphaning it for pruneAbandonedStages.
+          const removedStage = await remove('release', release.stage, remainingMs =>
+            removePhysicalRelease(release.stage!, { timeoutMs: remainingMs })
+          )
+          if (budgetExhausted) break
+          if (!removedStage) continue
+        }
+        await remove('release', release.slot, remainingMs =>
+          removePhysicalRelease(release.slot, { timeoutMs: remainingMs })
+        )
+        if (budgetExhausted) break
+      }
+    }
+    if (!budgetExhausted) {
+      for (const snapshot of plan.snapshots) {
+        await remove('snapshot', snapshot, remainingMs =>
+          removePhysicalRelease(snapshot, { timeoutMs: remainingMs })
+        )
+        if (budgetExhausted) break
+      }
+    }
+    return failures.length > 0 ? { status: 'partial', failures } : { status: 'completed' }
   }
 
   private serial<Result>(operation: () => Promise<Result>): Promise<Result> {
