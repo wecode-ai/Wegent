@@ -29,6 +29,8 @@ pub async fn list_models<M: Mysql + Sync, R: Redis>(
     let (user_id, user_name) = user;
     let mut group = None;
     if namespace != "default" {
+        // A public namespace lets callers discover its agents. Execution still
+        // requires an effective group role to resolve group-owned models.
         let roles = crate::permissions::effective_roles_for_names(
             mysql,
             resolvers,

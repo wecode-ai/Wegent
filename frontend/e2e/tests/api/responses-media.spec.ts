@@ -148,7 +148,12 @@ test('lists model IDs that can override an agent model in the Responses API', as
 
     const response = await request.post('/api/v1/responses', {
       headers,
-      data: { model: `${agent}#${body.models[0]}`, input: 'Draw a red square.', stream: true },
+      data: {
+        model: `${agent}#${body.models[0]}`,
+        input: 'Draw a red square.',
+        stream: true,
+        wegent_options: { generation: { size: '1536x1024' } },
+      },
       timeout: 15_000,
     })
     const stream = await response.text()
