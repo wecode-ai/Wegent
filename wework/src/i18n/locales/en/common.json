@@ -3989,6 +3989,7 @@
     "add_device_cloud_create_failed": "Creation failed. Try again.",
     "remote_docker_title": "Remote Docker device",
     "remote_docker_description": "Generate a Docker startup command for the current environment. You manage the container lifecycle.",
+    "remote_docker_version_notice": "We recommend Docker Engine 20.10.10 or later. Older versions may fail to start the container. Run docker version on the remote host and check the Server version.",
     "remote_docker_generate": "Generate command",
     "remote_docker_generating": "Generating…",
     "remote_docker_generate_failed": "Failed to generate the remote device command. Try again.",
