@@ -134,7 +134,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
   const draftForm = props.mode === 'create' ? props.draftForm : undefined
   const showStandaloneTags = !twoColumn && (!draftForm || Boolean(project))
   const showInlineCreateTags = isCreate && showStandaloneTags && !draftForm?.propertiesDisclosure
-  const desktopIssueLayout = workspacePanel && props.desktopIssueLayout
   const coordinationPanel = editProps &&
     item?.coordination &&
     (item.coordination.canCoordinate || item.coordination.waitingForMembers) &&
@@ -154,9 +153,9 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
     <p
       role="alert"
       data-testid="cloud-todo-save-error"
-      className={desktopIssueLayout ? 'desktop-issue-save-error' : 'mt-2 text-xs text-destructive'}
+      className={workspacePanel ? 'desktop-issue-save-error' : 'mt-2 text-xs text-destructive'}
     >
-      {desktopIssueLayout ? <AlertCircle size={16} aria-hidden="true" /> : null}
+      {workspacePanel ? <AlertCircle size={16} aria-hidden="true" /> : null}
       <span className="flex-1">
         {saveError ??
           runnerEnvironmentError(fieldSaves.error, t) ??
@@ -209,7 +208,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           className="task-detail-workspace-description flex items-center gap-3 text-sm text-text-secondary"
           translate={t}
           retry={loadNotice.retry}
-          desktop={desktopIssueLayout}
+          desktop={workspacePanel}
         />
       ) : null}
       {!loadNotice?.bodyMissing && !isAITableEdit ? (
@@ -282,22 +281,15 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                   void pasteAttachments(files)
                 }}
                 className={cn(
-                  desktopIssueLayout && readFirst && !editingContent
+                  readFirst && !editingContent
                     ? 'task-detail-description-readonly desktop-issue-description-preview'
                     : 'w-full resize-y rounded-lg border border-border bg-transparent p-3 text-sm text-text-primary outline-none focus:border-text-muted',
-                  !isCreate &&
-                    !(desktopIssueLayout && readFirst && !editingContent) &&
-                    'min-h-[240px]',
-                  readFirst && !editingContent && 'task-detail-description-readonly'
+                  !isCreate && !(readFirst && !editingContent) && 'min-h-[240px]'
                 )}
               />
             )}
           </div>
-          {!readFirst ||
-          (workspacePanel && !desktopIssueLayout && editable) ||
-          editingContent ||
-          descriptionCanExpand ||
-          descriptionExpanded ? (
+          {!readFirst || editingContent || descriptionCanExpand || descriptionExpanded ? (
             <div className={cn('task-detail-desc-footer', isCreate && 'mt-1.5')}>
               {twoColumn && !editingContent && (descriptionCanExpand || descriptionExpanded) ? (
                 <ControlButton
@@ -344,18 +336,6 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
               >
                 {t('todo.issue_markdown_hint')}
               </p>
-              {workspacePanel && !desktopIssueLayout && editable && !editingContent ? (
-                <span className="task-detail-desc-actions">
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    data-testid="issue-description-edit"
-                    onClick={() => beginContentEditing('description')}
-                  >
-                    {t('todo.edit_description', '编辑描述')}
-                  </ControlButton>
-                </span>
-              ) : null}
               {workspacePanel && editingContent ? (
                 <span
                   className="task-detail-desc-actions"
@@ -567,19 +547,19 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           </div>
         ) : null}
 
-        {desktopIssueLayout && !editable ? (
+        {workspacePanel && !editable ? (
           <p className="desktop-issue-readonly">
             <LockKeyhole size={14} aria-hidden="true" />
             {t('todo.issue_readonly', '此事项为只读')}
           </p>
         ) : null}
-        {desktopIssueLayout && saveErrorNotice}
-        {desktopIssueLayout ? (
+        {workspacePanel && saveErrorNotice}
+        {workspacePanel ? (
           <IssueDetailWorkSummary model={model} coordination={coordinationPanel} />
         ) : null}
         {draftForm?.beforeDescription}
         {props.detailActions}
-        {desktopIssueLayout && !isAITableEdit ? (
+        {workspacePanel && !isAITableEdit ? (
           <IssueDetailDescriptionSection
             t={t}
             displayCreator={item ? displayCreator : null}
@@ -616,7 +596,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
           </CollapsibleRoot>
         ) : null}
         {draftForm?.afterDescription}
-        {!desktopIssueLayout && item && props.onOpenRelatedIssue ? (
+        {!workspacePanel && item && props.onOpenRelatedIssue ? (
           <IssueHierarchySummary
             item={item}
             allItems={[
@@ -627,7 +607,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             onAddChild={editable ? editProps?.onAddChild : undefined}
             translate={t}
           />
-        ) : !desktopIssueLayout && item && parentItem && props.onOpenChildTask ? (
+        ) : !workspacePanel && item && parentItem && props.onOpenChildTask ? (
           <IssueHierarchySummary
             item={item}
             allItems={[parentItem]}
@@ -635,53 +615,47 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             translate={t}
           />
         ) : null}
-        {!desktopIssueLayout && saveErrorNotice}
-        {workspacePanel && item ? (
-          <>
-            {visibleAttachments.length > 0 ||
-            (desktopIssueLayout && attachmentError) ||
-            (editingContent && editorPort.attachments.canUpload !== false) ? (
-              <section
-                className="task-detail-context-attachments"
-                data-testid={
-                  item.cloud_project_id
-                    ? 'cloud-todo-attachment-footer'
-                    : 'independent-issue-attachments'
-                }
-              >
-                <TodoAttachmentSection
-                  attachments={visibleAttachments}
-                  busy={attachmentBusy}
-                  error={attachmentError}
-                  editable={
-                    editable && editingContent && editorPort.attachments.canUpload !== false
-                  }
-                  compactRail
-                  openTestId={
-                    item.cloud_project_id ? undefined : id => `independent-issue-attachment-${id}`
-                  }
-                  openLabel={
-                    extensions?.openAttachment
-                      ? undefined
-                      : name => t('todo.download_name', '下载 {{name}}', { name })
-                  }
-                  totalCount={visibleAttachments.length}
-                  downloadingId={downloadingAttachmentId}
-                  onAdd={addAttachments}
-                  onReadPreview={editorPort.attachments.read}
-                  onOpen={openAttachment}
-                  onDownload={extensions?.openAttachment ? downloadAttachment : undefined}
-                  onRemove={removeAttachment}
-                  translate={t}
-                />
-              </section>
-            ) : null}
-
-            {!desktopIssueLayout ? <IssueDetailWorkSummary model={model} /> : null}
-          </>
+        {!workspacePanel && saveErrorNotice}
+        {workspacePanel && item &&
+          (visibleAttachments.length > 0 || attachmentError ||
+            (editingContent && editorPort.attachments.canUpload !== false)) ? (
+          <section
+            className="task-detail-context-attachments"
+            data-testid={
+              item.cloud_project_id
+                ? 'cloud-todo-attachment-footer'
+                : 'independent-issue-attachments'
+            }
+          >
+            <TodoAttachmentSection
+              attachments={visibleAttachments}
+              busy={attachmentBusy}
+              error={attachmentError}
+              editable={
+                editable && editingContent && editorPort.attachments.canUpload !== false
+              }
+              compactRail
+              openTestId={
+                item.cloud_project_id ? undefined : id => `independent-issue-attachment-${id}`
+              }
+              openLabel={
+                extensions?.openAttachment
+                  ? undefined
+                  : name => t('todo.download_name', '下载 {{name}}', { name })
+              }
+              totalCount={visibleAttachments.length}
+              downloadingId={downloadingAttachmentId}
+              onAdd={addAttachments}
+              onReadPreview={editorPort.attachments.read}
+              onOpen={openAttachment}
+              onDownload={extensions?.openAttachment ? downloadAttachment : undefined}
+              onRemove={removeAttachment}
+              translate={t}
+            />
+          </section>
         ) : null}
 
-        {!desktopIssueLayout ? coordinationPanel : null}
+        {!workspacePanel ? coordinationPanel : null}
         {twoColumn && item && editProps?.project?.task_provider !== 'dingtalk_aitable'
           ? (activityView ?? (
               <section

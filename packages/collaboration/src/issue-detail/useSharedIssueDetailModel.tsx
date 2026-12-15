@@ -3,7 +3,7 @@ import { useIssueDetailAttachmentActions } from './useIssueDetailAttachmentActio
 import { useIssueDescriptionOverflow } from './useIssueDescriptionOverflow'
 import { IssueDescriptionLoadContext } from './IssueDescriptionLoad'
 import { useIssuePendingFiles } from './issuePendingFiles'
-import { useElementGeometry, useEditorFocusRequest } from '../dom-events'
+import { useEditorFocusRequest } from '../dom-events'
 import { useIssueDetailCollections } from './useIssueDetailCollections'
 import { useCommentChildIssue } from './useCommentChildIssue'
 import { composerMarkdownText } from '../composer/composerMarkdownParser'
@@ -366,26 +366,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const [statusHistoryOpen, setStatusHistoryOpen] = useState(false)
   const [statusHistoryAnchor, setStatusHistoryTrigger] = useState<HTMLButtonElement | null>(null)
   const detailScrollRef = useRef<HTMLDivElement>(null)
-  const personalTaskActionRef = useRef<HTMLButtonElement>(null)
-  const canPinPersonalTaskAction = Boolean(
-    workspacePanel &&
-    !props.desktopIssueLayout &&
-    item &&
-    props.onCreateTask &&
-    extensions?.renderPersonalTaskAction
-  )
-
-  const personalTaskGeometry = useElementGeometry(
-    [personalTaskActionRef, detailScrollRef],
-    canPinPersonalTaskAction
-  )
-  const [personalAnchor, personalRoot] = personalTaskGeometry?.elements ?? []
-  const personalTaskActionPinned = Boolean(
-    canPinPersonalTaskAction &&
-    personalAnchor &&
-    personalRoot &&
-    personalAnchor.bottom <= personalRoot.top
-  )
   const titleRef = useIssueTitleSize({
     value: title,
     issueId: item?.id ?? null,
@@ -494,19 +474,30 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
   const childIssueId = item?.id
   const childIssueProjectId = item?.cloud_project_id
-  const childItems = useMemo(
-    () =>
-      childIssueId
-        ? [
-            ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
-          ].filter(
-            candidate =>
-              candidate.parent_id === childIssueId &&
-              candidate.cloud_project_id === childIssueProjectId
-          )
-        : [],
-    [allItems, commentChildren, childIssueId, childIssueProjectId]
-  )
+  const { childItems, childProgress } = useMemo(() => {
+    const childItems: CloudLoopItem[] = []
+    const childProgress = { approval: 0, active: 0, idle: 0, done: 0 }
+    if (!childIssueId) return { childItems, childProgress }
+
+    const byId = new Map<string, CloudLoopItem>()
+    for (const child of commentChildren) byId.set(child.id, child)
+    for (const child of allItems) byId.set(child.id, child)
+    for (const child of byId.values()) {
+      if (
+        child.parent_id !== childIssueId ||
+        child.cloud_project_id !== childIssueProjectId ||
+        (workspacePanel && child.can_view_detail === false)
+      ) {
+        continue
+      }
+      childItems.push(child)
+      if (child.status === 'completed') childProgress.done++
+      else if (child.status === 'in_progress' || child.status === 'in_review')
+        childProgress.active++
+      else childProgress.idle++
+    }
+    return { childItems, childProgress }
+  }, [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel])
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -798,7 +789,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
     if (event.key === 'Escape' && !createModal) {
       event.stopPropagation()
-      if (props.desktopIssueLayout && editingContent && !savingDescription) {
+      if (workspacePanel && editingContent && !savingDescription) {
         event.preventDefault()
         setEditingContent(false)
         setDescriptionExpanded(false)
@@ -822,7 +813,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   }
   const resourcePeople = item?.resource_participants
   const participantDisplay = useMemo(() => {
-    if (!workspacePanel || !props.desktopIssueLayout) return null
+    if (!workspacePanel) return null
     const faces = collaborators.slice(0, 4).map(person => ({
       key: 'user:' + person.id,
       name: person.user_name,
@@ -838,7 +829,7 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
       }
     }
     return { faces, people, teams }
-  }, [collaborators, props.desktopIssueLayout, resourcePeople, workspacePanel])
+  }, [collaborators, resourcePeople, workspacePanel])
   return {
     ...assigneeController,
     ...attachmentActions,
@@ -936,8 +927,6 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     statusHistoryAnchor,
     setStatusHistoryTrigger,
     detailScrollRef,
-    personalTaskActionRef,
-    personalTaskActionPinned,
     titleRef,
     descriptionWidget,
     descriptionOverflowing,
@@ -955,6 +944,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     effectiveTasks,
     parentOptions,
     childItems,
+    childProgress,
+    completedChildCount: childProgress.done,
     displayedTasks,
     executionChildItems,
     executionTaskCount,

@@ -109,7 +109,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     setStatusHistoryOpen,
     statusHistoryAnchor,
     detailScrollRef,
-    personalTaskActionPinned,
     titleRef,
     propertiesTriggerRef,
     hasDraftContent,
@@ -125,11 +124,9 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
     statusValue,
     fullScreenReadingColumn,
     fullScreenSectionPadding,
-    personalTaskAction,
     parentItem,
   } = viewModel
   const draftForm = createProps?.draftForm
-  const desktopIssueLayout = workspacePanel && props.desktopIssueLayout
   const embedded = props.presentation === 'embedded'
   const issueActions = [...(props.issueActions ?? [])]
   if (editable && props.onDelete) {
@@ -188,9 +185,8 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
         aria-busy={fieldSaves.pending || undefined}
         className={cn(
           'flex flex-col overflow-hidden rounded-2xl bg-background shadow-2xl',
-          desktopIssueLayout && 'desktop-issue-detail',
           workspacePanel
-            ? 'todo-floating-panel-surface h-full w-full max-w-none'
+            ? 'desktop-issue-detail todo-floating-panel-surface h-full w-full max-w-none'
             : embedded
               ? 'h-full min-h-0 w-full rounded-none shadow-none'
               : fullScreen
@@ -234,8 +230,8 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
             titleRef={titleRef}
           >
             <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs text-text-secondary">
-              {!desktopIssueLayout && <Folder className="h-3.5 w-3.5" />}
-              {desktopIssueLayout && item ? (
+              {!workspacePanel && <Folder className="h-3.5 w-3.5" />}
+              {workspacePanel && item ? (
                 <>
                   <span className="truncate" title={editProps?.project?.name}>
                     {editProps?.project?.name ?? t('independentIssues.noProject', '独立事项')}
@@ -284,7 +280,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
               )}
             </span>
           </IssueHeaderContext>
-          {desktopIssueLayout && <span className="flex-1" />}
+          {workspacePanel && <span className="flex-1" />}
           {item && <IssueCopyIdButton key={item.id} id={item.id} t={t} />}
           {!isCreate &&
           (issueDirty || fieldSaves.pending || fieldSaves.saved || fieldSaves.error) ? (
@@ -301,14 +297,6 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                     ? t('todo.unsaved_changes')
                     : t('todo.saved')}
             </span>
-          ) : null}
-          {personalTaskAction && personalTaskActionPinned && !desktopIssueLayout ? (
-            <div
-              className="task-detail-persistent-action shrink-0"
-              data-testid="issue-persistent-task-action"
-            >
-              {personalTaskAction}
-            </div>
           ) : null}
           {props.headerActions}
           {workspacePanel && item && issueActions.length ? (

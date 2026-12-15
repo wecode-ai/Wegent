@@ -937,7 +937,14 @@ def test_delivery_flow_creates_immutable_snapshot(
         headers=_auth(test_token),
         json={
             "markdown": "# Handoff\nContinue from here.",
-            "chat": {"scope": "conversation", "messages": [{"role": "user"}]},
+            "chat": {
+                "scope": "conversation",
+                "messages": [
+                    {"role": "user", "content": "question"},
+                    {"sender": {"type": "agent"}, "content": "reply"},
+                    {"role": "user"},
+                ],
+            },
             "source_task": source_task,
         },
     )
@@ -974,6 +981,14 @@ def test_delivery_flow_creates_immutable_snapshot(
     assert item.status == "inbox"
     assert item.completed_at is None
     assert item.current_delivery_id == delivery_id
+    listed = test_client.get(
+        f"/api/v1/loop-items/{item_id}/deliveries", headers=_auth(test_token)
+    )
+    assert listed.status_code == 200
+    summary = listed.json()["items"][0]
+    assert summary["has_notes"] is True
+    assert summary["message_count"] == 2
+    assert "markdown" not in summary and "chat" not in summary
     assert (item.metadata_json or {}).get("status_history", []) == initial_history
 
     detail = test_client.get(

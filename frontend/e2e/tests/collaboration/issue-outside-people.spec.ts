@@ -4,6 +4,7 @@
 import { expect } from '@playwright/test'
 import { projectTest, type Resource } from '../../utils/collaboration-project-fixture'
 import {
+  openIssueParticipants,
   selectCollaborationProjectView,
   showAllProjectIssues,
   webApi,
@@ -84,7 +85,8 @@ for (const visibility of ['private', 'public'] as const) {
       await expect(page.getByTestId('collaboration-issue-detail')).toHaveCount(0)
       await selectCollaborationProjectView(page, 'manage')
       await page.goto(`${path}/issues/${issueId}`)
-      await page.getByTestId('cloud-todo-add-collaborator').click()
+      const participants = await openIssueParticipants(page)
+      await participants.getByTestId('cloud-todo-add-collaborator').click()
       const members = await webApi<Array<{ user_id: number; user_name: string }>>(
         page,
         `${projectPath}/members`
@@ -147,11 +149,10 @@ for (const visibility of ['private', 'public'] as const) {
             await expect(guestPage).toHaveURL(new RegExp(`${sharePath}$`))
           }
           await guestPage.goto(page.url())
-          await expect(
-            guestPage
-              .getByTestId('issue-primary-metadata')
-              .getByTestId('cloud-todo-add-collaborator')
-          ).toBeEnabled()
+          const guestParticipants = await openIssueParticipants(guestPage)
+          const addParticipant = guestParticipants.getByTestId('cloud-todo-add-collaborator')
+          await expect(addParticipant).toBeEnabled()
+          await guestPage.keyboard.press('Escape')
           await expect(guestPage.getByTestId('cloud-todo-detail-assignee')).toBeEnabled()
           const comment = `Invited participant comment ${crypto.randomUUID()}`
           await writeSharedComposer(guestPage.getByTestId('collaboration-issue-comment'), comment)
@@ -160,8 +161,9 @@ for (const visibility of ['private', 'public'] as const) {
           await expect.poll(() => received.some(message => message.content === comment)).toBe(true)
           await guestPage.reload()
           await expect(guestPage.getByTestId('collaboration-comments')).toContainText(comment)
+          await openIssueParticipants(guestPage)
           await expect(
-            guestPage.getByRole('button', {
+            guestParticipants.getByRole('button', {
               name: new RegExp(`移除参与者.*${outsider.user_name}|Remove.*${outsider.user_name}`),
             })
           ).toBeVisible()
@@ -182,11 +184,7 @@ for (const visibility of ['private', 'public'] as const) {
             fullPage: true,
           })
           await guestPage.setViewportSize({ width: 390, height: 844 })
-          await expect(
-            guestPage
-              .getByTestId('issue-primary-metadata')
-              .getByTestId('cloud-todo-add-collaborator')
-          ).toBeVisible()
+          await expect(addParticipant).toBeVisible()
           expect(
             await guestPage.evaluate(
               () => document.documentElement.scrollWidth <= window.innerWidth
@@ -223,10 +221,8 @@ for (const visibility of ['private', 'public'] as const) {
             204
           )
           await guestPage.reload()
-          await guestPage
-            .getByTestId('issue-primary-metadata')
-            .getByTestId('cloud-todo-add-collaborator')
-            .click()
+          await openIssueParticipants(guestPage)
+          await addParticipant.click()
           await guestPage.getByTestId('cloud-todo-collaborator-select').fill(owner.user_name)
           await guestPage.getByTestId(`cloud-todo-collaborator-option-${owner.user_id}`).click()
           await guestPage.getByTestId('cloud-todo-confirm-collaborator').click()
@@ -255,7 +251,8 @@ for (const visibility of ['private', 'public'] as const) {
         await webApi(page, `${projectPath}/members/${outsider.id}`, { method: 'DELETE' })
         expect((await guest.get(issuePath)).status).toBe(200)
         await page.reload()
-        await page
+        await openIssueParticipants(page)
+        await participants
           .getByRole('button', {
             name: new RegExp(`移除参与者.*${outsider.user_name}|Remove.*${outsider.user_name}`),
           })
