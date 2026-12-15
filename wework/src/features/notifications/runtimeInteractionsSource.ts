@@ -1,3 +1,9 @@
+import {
+  createQuestionIssueIndex,
+  EMPTY_ISSUE_KEYS,
+  issueKey,
+  type ProjectIssueKeys,
+} from './projectIssueMembership'
 import { createRuntimeInteractionSettlements } from './runtimeInteractionSettlements'
 import { createNativeInteractionReplies } from './nativeInteractionReplies'
 import { selectPendingRuntimeInteractions } from './runtimeInteractionsProjection'
@@ -815,6 +821,8 @@ export function createRuntimeInteractionsSource(
     setSubmitted(submitted)
   }
 
+  const collectQuestionIssues = createQuestionIssueIndex()
+  let questionIssues = EMPTY_ISSUE_KEYS
   let pending: RuntimeInteraction[] = []
   let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
   const commandApprovalKey = (
@@ -878,8 +886,11 @@ export function createRuntimeInteractionsSource(
     ]
     if (changed(pendingInputs, nextPendingInputs)) {
       pendingInputs = nextPendingInputs
+      const questionIndex = collectQuestionIssues()
       const approvals = new Map<string, RuntimeInteraction>()
       const next = computePending(item => {
+        const project = item.project
+        if (project) questionIndex.add(issueKey(project.store, project.projectId, project.issueId))
         if (
           item.answered ||
           item.cached ||
@@ -894,6 +905,7 @@ export function createRuntimeInteractionsSource(
         const first = approvals.get(key)
         if (!first || item.createdAt > first.createdAt) approvals.set(key, item)
       })
+      questionIssues = questionIndex.finish()
       if (changed(pending, next)) pending = next
       if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
         pendingCommandApprovals = approvals
@@ -926,7 +938,7 @@ export function createRuntimeInteractionsSource(
         registerView,
       }
     }
-    return { value, replyNotice, nativeItems }
+    return { value, replyNotice, nativeItems, questionIssues }
   }
   let snapshot = buildSnapshot()
   const nativeReplies = createNativeInteractionReplies(accountKey, {
@@ -949,6 +961,7 @@ export function createRuntimeInteractionsSource(
     const next = buildSnapshot()
     const snapshotChanged =
       next.value !== snapshot.value ||
+      next.questionIssues !== snapshot.questionIssues ||
       next.replyNotice !== snapshot.replyNotice ||
       next.nativeItems !== snapshot.nativeItems
     if (snapshotChanged) snapshot = next
@@ -1053,6 +1066,7 @@ export function createRuntimeInteractionsSource(
 }
 
 interface RuntimeInteractionSourceSnapshot {
+  questionIssues: ProjectIssueKeys
   value: InteractionSnapshot
   replyNotice: string | null
   nativeItems: RuntimeInteraction[]

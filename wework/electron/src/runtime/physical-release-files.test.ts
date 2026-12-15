@@ -88,6 +88,26 @@ test('rejects extraction through an archive symlink pointing outside the destina
   await expect(readFile(join(outside, 'escaped'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
+test('reports concise operation diagnostics without embedding the inline eval script', async () => {
+  const { destination, archive } = await fixture()
+  const header = new Header({ path: '../escaped', size: 0, type: 'File' })
+  header.encode()
+  await writeFile(archive, Buffer.concat([header.block!, Buffer.alloc(1024)]))
+
+  const error = await extractPhysicalRelease(archive, destination).catch(failure => failure)
+  expect(error).toBeInstanceOf(Error)
+  const prefix = `Physical release extract failed for ${archive} -> ${destination}: `
+  expect(error.message.startsWith(prefix)).toBe(true)
+  const detail = error.message.slice(prefix.length)
+  const causeStderr = typeof error.cause?.stderr === 'string' ? error.cause.stderr.trim() : ''
+  expect(causeStderr.length).toBeGreaterThan(0)
+  expect(detail).toBe(causeStderr)
+  expect(error.message).not.toContain('--eval')
+  expect(error.message).not.toContain('copyWindowsTree')
+  expect(error.message).not.toContain('process.noAsar')
+  expect(error.message.slice(0, 500)).toContain(causeStderr.split(/\r?\n/, 1)[0]!.slice(0, 120))
+})
+
 interface VirtualLinkSpec {
   target: string
   kind: 'junction' | 'dir' | 'file'

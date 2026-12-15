@@ -175,6 +175,18 @@ test('Lite input declarations are checked even when top-level tools is absent', 
   )
 })
 
+test('only native questions may use the message_user namespace at bootstrap', () => {
+  const body = request('responses')
+  const tool = { type: 'function', name: 'request_user_input' }
+  body.tools.push({ type: 'namespace', name: 'message_user', tools: [tool] })
+  const check = () => assertProgressiveHi(body, { protocol: 'responses' }, budget)
+  expect(check()).toEqual(budget)
+  body.tools.push({ type: 'function', name: 'message_user__request_user_input' })
+  expect(check).toThrow('duplicate native question')
+  tool.name = 'exec'
+  expect(check).toThrow('undiscovered tool')
+})
+
 test('the native context budget rejects its exact threshold', () => {
   expect(() =>
     assertProgressiveHi(
