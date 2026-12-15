@@ -5197,6 +5197,7 @@ async fn prepare_codex_fork_launch_config(
     source_thread_id: &str,
 ) -> Result<CodexLaunchConfig, String> {
     ensure_codex_mcp_endpoints().await?;
+    let _launch = crate::services::capability_activation::begin_execution().await;
     build_codex_launch_config_for_fork(request, source_thread_id)
 }
 

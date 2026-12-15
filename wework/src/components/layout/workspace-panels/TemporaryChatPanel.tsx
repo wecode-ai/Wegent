@@ -17,6 +17,8 @@ import {
 } from './assistantMessageMotion'
 import './AssistantConversation.css'
 import { createTemporaryChatSession } from './temporaryChatSession'
+import { createAssistantProgress } from './assistantProgress'
+import { AssistantProgressIndicator } from './AssistantProgressIndicator'
 import { useEditorFocusRequest } from '@wegent/collaboration/dom-events'
 import { RequestUserInputComposer } from '@/components/chat/RequestUserInputComposer'
 import { Button } from '@/components/ui/button'
@@ -152,6 +154,7 @@ export function TemporaryChatPanel({
   showModelSelector = true,
   hideProcessing: hideProcessingRequested = false,
   isAssistantView = false,
+  isDefaultAssistant = false,
   initialAssistantMessageMotion,
   markReadWhenActive = false,
   nativeConversation = false,
@@ -538,6 +541,19 @@ export function TemporaryChatPanel({
   const messageViewId = useId()
   const [chatSession] = useState(createTemporaryChatSession)
   const storedDraft = useScopedDraft(projectChat.draftStore, `pane:${instanceId}`)
+  const progressKey =
+    isDefaultAssistant &&
+    active &&
+    address &&
+    !readOnly &&
+    !taskLifecycle?.interactionStatus &&
+    taskLifecycle?.execution.phase !== 'stopping'
+      ? runtimeConversationKey(address)
+      : null
+  const assistantProgress = useMemo(
+    () => (progressKey ? createAssistantProgress() : undefined),
+    [progressKey]
+  )
   const observation = chatSession.observe({
     instanceId,
     address,
@@ -556,6 +572,7 @@ export function TemporaryChatPanel({
     sendEphemeral,
     historySource,
     hideProcessing,
+    assistantProgress,
     focusRequestKey,
     sourceMessageIds,
     onHistorySourceAvailabilityChange,
@@ -1112,11 +1129,10 @@ export function TemporaryChatPanel({
     pendingRequest &&
     (pendingSubmission?.pending || requestUserInputHost?.isSubmitting(pendingRequest))
   const messageGaps = renderMessageGaps?.(presentation.messages)
+  const canShowReplyFeedback =
+    hideProcessing && !readOnly && !pendingRequest && !taskLifecycle?.interactionStatus
   const showReplyWaitingIndicator =
-    hideProcessing &&
-    !readOnly &&
-    !pendingRequest &&
-    !taskLifecycle?.interactionStatus &&
+    canShowReplyFeedback &&
     (sending ||
       paneStatus.isResponseActive ||
       paneStatus.isWaitingForAssistantIndicator ||
@@ -1384,7 +1400,7 @@ export function TemporaryChatPanel({
         onLoadMoreBefore={historySource ? undefined : loadMoreHistory}
         transcriptError={messages.length ? historyError : null}
         onRetryTranscript={retryHistory}
-        isWaitingForAssistant={isWaitingForAssistant}
+        isWaitingForAssistant={isWaitingForAssistant && !isDefaultAssistant}
         waitingIndicatorStyle={isAssistantView ? 'dots' : undefined}
         animatedUserMessage={animatedUserMessage}
         devices={state.devices}
@@ -1399,6 +1415,15 @@ export function TemporaryChatPanel({
         timelineItem={timelineItem}
         contentFooter={
           <>
+            {assistantProgress &&
+              canShowReplyFeedback &&
+              taskLifecycle?.turn.phase === 'streaming' && (
+                <AssistantProgressIndicator
+                  progress={assistantProgress}
+                  turnId={taskLifecycle.turn.id}
+                  waiting={showReplyWaitingIndicator}
+                />
+              )}
             <TemporaryConnectionApprovals
               api={services.temporaryConnectionApprovalApi}
               address={active && !readOnly ? address : null}

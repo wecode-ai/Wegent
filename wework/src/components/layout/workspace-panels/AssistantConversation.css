@@ -17,6 +17,10 @@
     calc(100% * var(--conversation-text-bubble-max-width-ratio)),
     calc(100% - var(--conversation-text-bubble-min-clearance))
   );
+}
+
+.assistant-chat-transcript,
+.assistant-progress {
   --assistant-status-background: color-mix(
     in srgb,
     rgb(var(--color-assistant-reply-surface)),
@@ -75,7 +79,8 @@
   text-decoration: underline;
 }
 
-.assistant-chat-transcript [data-testid='message-assistant-waiting'] > [role='status'] {
+.assistant-chat-transcript [data-testid='message-assistant-waiting'] > [role='status'],
+.assistant-progress {
   padding-inline: 0.75rem;
   background: var(--assistant-status-background);
 }

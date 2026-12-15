@@ -593,10 +593,19 @@ The active-conversation capture is also normative:
   scale text bubbles to `min(88%, calc(100% - 72px))` of that column (`16px`
   horizontal padding) to keep clear opposite-edge separation. Assistant
   acknowledgements and replies appear as independent bubbles. While awaiting a
-  reply, the thread shows a compact thinking indicator. Tool timelines and
-  elapsed time stay in task conversations. On send, submitted text travels from
-  the composer to its user bubble with a short transition that respects reduced
-  motion.
+  reply, the thread shows a compact thinking indicator. In the default
+  assistant, a live start or progress update shows one icon and three dots for
+  up to six seconds. Select the icon locally from the latest activity. Use a
+  brain for thinking, a magnifying glass for search, a file for reading, a bot
+  for delegation, and an hourglass while waiting for results. Keep the dots
+  mounted when the icon changes. The first visible text replaces the indicator.
+  Replies use the same conversation cache and Markdown buffering as other
+  desktop chats. A new progress update can bring back the dots after an
+  acknowledgement.
+  Recent tasks remain in Assistant details. Tool timelines and elapsed time
+  stay in task conversations.
+  On send, submitted text travels from the composer to its
+  user bubble with a short transition that respects reduced motion.
 - Conversation prose and tool-process rows inherit the primary UI `445` weight; chat
   headings, strong text, and table headings use `500`. Keep document-preview
   typography separate. Tool summaries use tertiary text and expandable details,
