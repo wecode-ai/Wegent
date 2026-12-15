@@ -752,9 +752,21 @@ impl RuntimeWorkRpcHandler {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
-        if matching.iter().all(|role| {
-            self.stand_in_assignment_is_handled(role, &self.stand_in_task_id(role, issue), binding)
-        }) {
+        // A concurrent dispatch can finish while we wait for the issue gate.
+        // Check the actual owner before consulting per-role history and tombstones:
+        // eligibility at assignment time can differ from today's role priority.
+        if (matching.len() > 1
+            && self
+                .store
+                .matching_role_accepted_assignment(&matching, issue, binding))
+            || matching.iter().all(|role| {
+                self.stand_in_assignment_is_handled(
+                    role,
+                    &self.stand_in_task_id(role, issue),
+                    binding,
+                )
+            })
+        {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
             return Ok(());
         }

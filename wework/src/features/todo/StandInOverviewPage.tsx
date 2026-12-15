@@ -20,11 +20,8 @@ import type { WorkspaceNavigationDetail } from '@/lib/navigation'
 import { navigateTo, WORKSPACE_NAVIGATION_EVENT } from '@/lib/navigation'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import {
-  isStandInConversationInstance,
-  isStandInMemoryReviewTask,
-} from '@/lib/runtime-task-visibility'
-import { findWorkbenchDevice, getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { useDOMEvent, useFocusRequest } from '@wegent/collaboration/dom-events'
@@ -67,7 +64,7 @@ import type { StandInSettingsShortcut } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import { StandInTeamAndShareControls } from './StandInTeamAndShareControls'
-import { mergeStandInWorkItems, standInWorkRole } from './standInWork'
+import { collectStandInOverview, standInWorkRole } from './standInWork'
 import { StandInWorkList } from './StandInWorkList'
 import { usePersonalStandIn } from './usePersonalStandIn'
 import { useStandInInbox } from './useStandInInbox'
@@ -143,7 +140,7 @@ export function StandInOverviewPage({
   onSelectAssistantDevice?(deviceId: string): Promise<void>
 }) {
   const { t } = useTranslation('common')
-  const { items: taskReminderItems } = useWorkbenchTaskReminders()
+  const { items: taskReminderItems, unreadMessageCounts } = useWorkbenchTaskReminders()
   const state = usePersonalStandIn(
     props.services,
     props.userId,
@@ -498,7 +495,19 @@ export function StandInOverviewPage({
       (work.messageCount > 0 || work.task) &&
       !(work.task && isStandInMemoryReviewTask(work.task))
   )
-  const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, props.projects)
+  const { work, findConversation } = useMemo(
+    () =>
+      collectStandInOverview(
+        taskReminderItems,
+        inbox.items,
+        deviceId,
+        props.projects,
+        props.devices,
+        props.userId
+      ),
+    [taskReminderItems, inbox.items, deviceId, props.projects, props.devices, props.userId]
+  )
+  const items = work
     .filter(item => {
       const issue = standInIndependentIssueOrigin(item) ?? standInOrigin(item)
       if (typeof issue?.userId === 'number' && issue.userId !== props.userId) return false
@@ -511,18 +520,9 @@ export function StandInOverviewPage({
       )
     })
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
-  const identityTaskId = standInConversationTaskId(props.userId, roleId)
-  const aliases = getUnambiguousWorkbenchDeviceAliases(props.devices)
   const conversationTaskId =
-    taskReminderItems.find(
-      item =>
-        (aliases.get(item.address.deviceId) ?? item.address.deviceId) ===
-          (conversationDevice
-            ? (aliases.get(conversationDevice) ?? conversationDevice)
-            : undefined) &&
-        item.task.runtimeHandle?.standInIdentityHistorical !== true &&
-        isStandInConversationInstance(item.task, identityTaskId)
-    )?.address.taskId ?? identityTaskId
+    findConversation(conversationDevice, roleId)?.address.taskId ??
+    standInConversationTaskId(props.userId, roleId)
   const roleItems = items.filter(item => {
     const origin = item.task.runtimeHandle?.origin as
       | { roleDelegation?: { ancestors?: string[] } }
@@ -949,6 +949,13 @@ export function StandInOverviewPage({
           <StandInNavigation
             conversationName={shared ? `${shared.name} · ${shared.owner_name}` : team?.name}
             roles={roles}
+            unreadCount={role => {
+              const item = findConversation(
+                role?.executionDeviceId ?? primaryConversationDevice,
+                role?.id
+              )
+              return item ? (unreadMessageCounts?.get(item.key) ?? 0) : 0
+            }}
             projects={props.projects}
             roleId={roleId}
             deviceId={deviceId}
@@ -1183,7 +1190,8 @@ export function StandInOverviewPage({
                     setExampleDraft(current => (current?.id === id ? undefined : current))
                   }
                 }}
-                active={active}
+                // The retained chat subscribes before the overview handles a new sidebar entry.
+                active={active && view.entryRequestKey === entryRequestKey}
                 key={JSON.stringify([
                   activeConversationDevice,
                   standInConversationTaskId(

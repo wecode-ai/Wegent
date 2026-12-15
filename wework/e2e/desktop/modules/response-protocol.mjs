@@ -6,7 +6,7 @@ import {
   customToolCall,
   selectedToolCall,
 } from './model-tool-calls.mjs'
-import { wireDeclarations } from './model-wire-contract.mjs'
+import { nativeQuestionName, wireDeclarations } from './model-wire-contract.mjs'
 import {
   programmaticExecTools,
   programmaticSelection,
@@ -641,8 +641,11 @@ function requestAdvertisesViewImageTool(request) {
 
 function selectTool(request, name, argumentsValue, pluginDisplayName) {
   const tools = wireDeclarations(request, 'responses')
-  const matches = tools.filter(
-    tool => tool.name === name || (!tool.namespace && tool.name === `functions__${name}`)
+  const question = nativeQuestionName({ name })
+  const matches = tools.filter(tool =>
+    question
+      ? nativeQuestionName(tool) === question
+      : tool.name === name || (!tool.namespace && tool.name === `functions__${name}`)
   )
   if (!pluginDisplayName && requestAdvertisesProgrammaticExec(request) && matches.length === 0)
     return programmaticSelection(request, name, argumentsValue)
