@@ -542,6 +542,35 @@ describe('desktop process lifecycle', () => {
   )
 
   posixTest(
+    'a slow host Quit drains the writer whose identity was pinned before shutdown',
+    async () => {
+      const fixture = await sqliteProcesses(true)
+      const stopDesktopAppProcess = await loadDesktopStop()
+      const { processIsAlive } = await loadProcessLifecycle()
+      const now = Date.now
+      let clock: ReturnType<typeof vi.spyOn> | undefined
+      try {
+        await stopDesktopAppProcess(fixture.application, {
+          shutdownSnapshot: fixture.snapshot,
+          requestQuit: async () => {
+            const exit = once(fixture.application, 'exit')
+            fixture.application.kill('SIGTERM')
+            await exit
+            expect(processIsAlive(fixture.writerPid)).toBe(true)
+            clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + 10_001)
+          },
+        })
+        expect(clock).toBeDefined()
+        expect(processIsAlive(fixture.writerPid)).toBe(false)
+      } finally {
+        clock?.mockRestore()
+        await fixture.cleanup()
+      }
+    },
+    20_000
+  )
+
+  posixTest(
     'a controlled Quit snapshot still expires before independent writer cleanup',
     async () => {
       const fixture = await sqliteProcesses()
