@@ -1,7 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
-import diffAgainst from 'sorted-btree/extended/diffAgainst'
 import { EMPTY_ISSUE_KEYS, issueKey, type ProjectIssueKeys } from './projectIssueMembership'
 import {
   issueAwaitsUser,
@@ -49,8 +48,8 @@ function createIssueFilter(candidates: PendingProjectIssueWithAge[]) {
         if (!questions.has(key) && !running.has(key)) visible.set(index, candidates[index])
       }
     } else if (positions.size) {
-      if (questions !== previousQuestions) diffAgainst(previousQuestions, questions, update, update)
-      if (running !== previousRunning) diffAgainst(previousRunning, running, update, update)
+      if (questions !== previousQuestions) previousQuestions.diffAgainst(questions, update, update)
+      if (running !== previousRunning) previousRunning.diffAgainst(running, update, update)
     }
     previousQuestions = questions
     previousRunning = running

@@ -1,14 +1,14 @@
-import diffAgainst from 'sorted-btree/extended/diffAgainst'
+import { BTreeEx } from 'sorted-btree/extended/index.js'
 import { EmptyBTree } from 'sorted-btree'
 import type BTree from 'sorted-btree'
 
 /** Point lookups and insertion-order iteration over a copy-on-write snapshot. */
 export class RuntimeTaskSnapshotIndex<Value> implements Iterable<[string, Value]> {
-  readonly #byKey: BTree<string, { order: number; value: Value }>
+  readonly #byKey: BTreeEx<string, { order: number; value: Value }>
   readonly #byOrder: BTree<number, [string, Value]>
 
   constructor(
-    byKey: BTree<string, { order: number; value: Value }> = EmptyBTree.clone(),
+    byKey: BTreeEx<string, { order: number; value: Value }> = new BTreeEx(),
     byOrder: BTree<number, [string, Value]> = EmptyBTree.clone()
   ) {
     this.#byKey = byKey
@@ -58,7 +58,7 @@ export class RuntimeTaskSnapshotIndex<Value> implements Iterable<[string, Value]
     includeUpdates = true
   ): void {
     if (this !== previous)
-      diffAgainst(previous.#byKey, this.#byKey, visit, visit, includeUpdates ? visit : undefined)
+      previous.#byKey.diffAgainst(this.#byKey, visit, visit, includeUpdates ? visit : undefined)
   }
 
   recentKeys(limit: number): string[] {

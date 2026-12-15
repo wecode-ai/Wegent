@@ -1,14 +1,13 @@
-import diffAgainst from 'sorted-btree/extended/diffAgainst'
-import { EmptyBTree } from 'sorted-btree'
-import type BTree from 'sorted-btree'
+import { BTreeEx } from 'sorted-btree/extended/index.js'
 import { isRuntimeTaskExecutionRunning } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { RuntimeTaskSnapshotIndex } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskSnapshotIndex'
 import type { RuntimeTaskLifecycleSnapshot } from '@/features/workbench/runtimeTaskLifecycle'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import type { RuntimeWorkListResponse } from '@/types/api'
 
-export type ProjectIssueKeys = BTree<string, true>
-export const EMPTY_ISSUE_KEYS: ProjectIssueKeys = EmptyBTree
+export type ProjectIssueKeys = BTreeEx<string, true>
+export const EMPTY_ISSUE_KEYS = new BTreeEx<string, true>()
+EMPTY_ISSUE_KEYS.freeze()
 export function issueKey(store: string, projectId: string | number, itemId: string) {
   return JSON.stringify([store, String(projectId), itemId])
 }
@@ -46,7 +45,9 @@ function runningIssue(task: RuntimeTaskReminderItem['task'] | null | undefined) 
   )
 }
 
-type ListedIssues = BTree<string, string | null>
+type ListedIssues = BTreeEx<string, string | null>
+const EMPTY_LISTED_ISSUES = new BTreeEx<string, string | null>()
+EMPTY_LISTED_ISSUES.freeze()
 const listedIssues = new WeakMap<
   RuntimeWorkListResponse,
   { base: ListedIssues; changed: ProjectIssueKeys }
@@ -72,7 +73,7 @@ export function getListedIssueIndex(
   work: RuntimeWorkListResponse | null | undefined,
   rows: ReadonlyMap<string, RuntimeTaskReminderItem>
 ): ListedIssues {
-  if (!work) return EmptyBTree
+  if (!work) return EMPTY_LISTED_ISSUES
   const snapshot = listedIssues.get(work)
   let base: ListedIssues
   if (snapshot) {
@@ -87,7 +88,7 @@ export function getListedIssueIndex(
       }
     }
   } else {
-    base = EmptyBTree.clone()
+    base = new BTreeEx()
     for (const [key, row] of rows) base.set(key, runningIssue(row.task) ?? null)
   }
   listedIssues.set(work, { base, changed: EMPTY_ISSUE_KEYS })
@@ -99,7 +100,7 @@ type Loaded = RuntimeTaskSnapshotIndex<RuntimeTaskReminderItem>
 
 /** Match the reminder inventory's precedence: listed, discovered stand-in, then pending input. */
 export function createRunningIssueIndex() {
-  let listed: BTree<string, string | null> = EmptyBTree
+  let listed = EMPTY_LISTED_ISSUES
   let loaded: Loaded = new RuntimeTaskSnapshotIndex()
   let tasks: Tasks = new RuntimeTaskSnapshotIndex()
   let pending: Tasks = new RuntimeTaskSnapshotIndex()
@@ -111,7 +112,7 @@ export function createRunningIssueIndex() {
     const visit = (key: string) => {
       changes.add(key)
     }
-    if (listed !== nextListed) diffAgainst(listed, nextListed, visit, visit, visit)
+    if (listed !== nextListed) listed.diffAgainst(nextListed, visit, visit, visit)
     nextLoaded.visitChanges(loaded, visit)
     if (nextLoaded.size && nextTasks !== tasks)
       nextTasks.visitChanges(
