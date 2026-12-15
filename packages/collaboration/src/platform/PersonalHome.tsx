@@ -12,6 +12,7 @@ import { SelectContent, SelectItem, SelectRoot, SelectTrigger } from '../control
 import { normalizeSelectValue } from '../controls/selectValue'
 import { CompositedSpinner } from '../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../markdown/Button'
+import styles from './CollaborationSection.module.css'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import { navigationMessages } from './navigationMessages'
 import { PersonalIssueErrors } from './PersonalIssueErrors'
@@ -246,11 +247,7 @@ export function PersonalHome({
           }
         />
       )}
-      <div
-        className={
-          workbench ? 'mx-auto w-full max-w-[77em] px-4 pt-4 pb-6 md:px-6' : 'w-full max-w-6xl p-5'
-        }
-      >
+      <div className={workbench ? `w-full ${styles.body}` : 'w-full max-w-6xl p-5'}>
         {!workbench && (
           <header className="mb-4 flex items-center justify-between gap-4">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-1">
@@ -282,7 +279,7 @@ export function PersonalHome({
           <div
             role="group"
             aria-label={t('personalHome.issueScope')}
-            className={`flex min-w-0 flex-wrap items-center ${workbench ? 'gap-x-4 text-[14.05px] leading-[1.45] md:gap-x-[20.88px]' : 'gap-1'}`}
+            className={`flex min-w-0 flex-wrap items-center ${workbench ? styles.scopes : 'gap-1'}`}
           >
             {(workbench ? workbenchScopes : homeScopes).map(scope => {
               const selected = activeScopeKey === scope
@@ -300,7 +297,7 @@ export function PersonalHome({
                   }}
                   className={
                     workbench
-                      ? '-mb-px inline-flex min-h-11 items-center gap-1.5 border-b-2 border-transparent px-[0.1em] pt-1.5 pb-2.5 text-text-secondary transition-colors hover:text-text-primary aria-pressed:border-text-primary aria-pressed:font-[580] aria-pressed:text-text-primary md:min-h-[39.38px]'
+                      ? '-mb-px inline-flex items-center gap-1.5 rounded-none border border-transparent text-text-secondary transition-colors hover:text-text-primary aria-pressed:border-b-2 aria-pressed:border-b-text-primary aria-pressed:font-[580] aria-pressed:text-text-primary'
                       : `inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors md:min-h-8 ${selected ? 'bg-muted text-text-primary' : 'text-text-secondary hover:bg-muted/70 hover:text-text-primary'}`
                   }
                 >

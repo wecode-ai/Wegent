@@ -95,11 +95,7 @@
   margin-top: 4px;
 }
 
-.header .actions button,
-.filters button,
-.tabs button,
-.management button,
-.backBar button {
+.page :is(.actions, .filters, .tabs, .management, .backBar) button {
   font-size: var(--text-sm);
   font-weight: 500;
 }
@@ -158,7 +154,7 @@
   pointer-events: none;
 }
 
-.search input {
+.page .search input {
   width: 100%;
   min-height: 36px;
   padding-inline: 36px;
@@ -211,7 +207,7 @@
   margin-bottom: 16px;
 }
 
-.categories button {
+.page .categories button {
   flex: none;
   min-height: 30px;
   padding: 4px 12px;
@@ -437,8 +433,6 @@
 .identity .actions button {
   min-height: 37px;
   padding-inline: 16px;
-  font-size: var(--text-sm);
-  font-weight: 500;
   border-radius: 9px;
 }
 
