@@ -103,6 +103,20 @@ export function createPluginConnectorHealthState(key: string) {
       connectors.map(async ({ connector, target }) => {
         try {
           const health = await localConnectorAuthHealth(target, { bypassCache })
+          if (target.purpose === 'managed_recovery') {
+            // A background refresh must not undo a verified local login while export is pending.
+            if (health.localAvailable === true && !health.connectionId)
+              return [connector.slug, 'connected', null] as const
+            if (
+              health.managedState === 'unavailable' &&
+              health.probeOutcome === 'retryable_failure'
+            )
+              return [
+                connector.slug,
+                health.localAvailable === false ? 'disconnected' : null,
+                null,
+              ] as const
+          }
           const state = localConnectorAuthDisplayState(health)
           if (state === null)
             throw new Error(

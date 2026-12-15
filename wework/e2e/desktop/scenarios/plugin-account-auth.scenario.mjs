@@ -5,7 +5,10 @@ import {
 import { createCloudProjectFixture } from '../modules/cloud-checkpoint-flows.mjs'
 import { readCloudProjectTask } from '../modules/cloud-attachment-flow.mjs'
 import { verifyPluginAuthCoordination } from '../modules/plugin-auth-coordination.mjs'
-import { verifyAccountConversationChecks } from '../modules/plugin-auth-conversation-checks.mjs'
+import {
+  assertLocalLoginComplete,
+  verifyAccountConversationChecks,
+} from '../modules/plugin-auth-conversation-checks.mjs'
 import { createGithubAuthProtocol } from '../modules/github-auth-protocol.mjs'
 import { createGithubAuthBoundaries } from '../modules/github-auth-boundaries.mjs'
 import assert from 'node:assert/strict'
@@ -586,8 +589,9 @@ export async function createDesktopScenario({
               'clickWhenEnabled',
               `[data-testid="plugins-installed-strip-item-${installedId}"]`
             )
-            await control.command('waitFor', '[data-testid="plugin-connection-manage-group:sites"]')
-            await control.command('click', '[data-testid="plugin-connection-manage-group:sites"]')
+            const manageSites = '[data-testid="plugin-connection-manage-group:sites"]'
+            await control.command('waitFor', manageSites)
+            await control.command('click', manageSites)
             await control.command('select', '[data-testid="plugin-connector-source-select"]', {
               value: 'mail',
             })
@@ -597,10 +601,26 @@ export async function createDesktopScenario({
               10000,
               'Connector detail did not refresh the logged-out account'
             )
-            await control.command('click', '[data-testid="plugin-connector-source-continue"]')
-            await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
-              text: '已连接 · git.one.example',
-            })
+            const gate = join(homePath, 'account-auth-export-held')
+            await writeFile(gate, 'mail login')
+            try {
+              await control.command('click', '[data-testid="plugin-connector-source-continue"]')
+              await waitForValue(
+                () => marker(join(homePath, 'account-auth-export-inflight')),
+                value => value === 'mail login',
+                10_000,
+                'Mail login did not start background credential export'
+              )
+              await control.command('waitFor', '[data-testid="plugin-connector-section"]', {
+                text: '已连接 · git.one.example',
+              })
+              await control.command('waitFor', manageSites, { enabled: true })
+              await assertLocalLoginComplete(control)
+              assert.equal((await localAuth('health')).status, 'ok')
+              assert.equal((await connectionFor('mail')).status, 'disconnected')
+            } finally {
+              await rm(gate, { force: true })
+            }
             await waitForValue(
               () => connectionFor('mail'),
               item => item?.status === 'connected' && item.device_ids.includes(CLOUD_DEVICE_ID),
@@ -774,6 +794,7 @@ export async function createDesktopScenario({
               control,
               slug,
               homePath,
+              signalAutomaticRetry,
               captureScreenshot,
               waitForValue,
               uiTimeoutMs,

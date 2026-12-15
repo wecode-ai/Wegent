@@ -10,7 +10,7 @@ use crate::local::backend::LocalBackendTransport;
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -20,12 +20,101 @@ use std::{
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
+    time::{timeout_at, Instant},
 };
 
-pub(super) struct Request {
-    payload: Value,
-    account_scope: Option<Value>,
-    reply: oneshot::Sender<Result<Value, AuthError>>,
+type Reply = oneshot::Sender<Result<Value, AuthError>>;
+
+pub(super) enum Request {
+    Exchange {
+        payload: Value,
+        account_scope: Option<Value>,
+        reply: Reply,
+    },
+    LocalLogin {
+        root: PathBuf,
+        slug: String,
+        scope: AuthorizationScope,
+        deadline: Instant,
+    },
+}
+
+// Preserve FIFO order with logout, including while the installation is being resolved.
+pub(crate) fn queue_login(root: &Path, slug: &str, scope: AuthorizationScope) {
+    let result = super::broker::lifecycle_sender().and_then(|sender| {
+        sender
+            .try_send(Request::LocalLogin {
+                root: root.to_owned(),
+                slug: slug.to_owned(),
+                scope,
+                // Include queueing and preparation in the gateway's 15s budget.
+                deadline: Instant::now() + Duration::from_secs(15),
+            })
+            .map_err(|_| AuthError("plugin_auth_broker_unavailable"))
+    });
+    if let Err(error) = result {
+        log_login_failure(error);
+    }
+}
+
+fn log_login_failure(error: AuthError) {
+    crate::logging::log_executor_event(
+        "plugin auth background login failed",
+        &[("code", error.0.to_owned())],
+    );
+}
+
+impl Request {
+    async fn prepare(&mut self) -> Result<(Value, Option<Value>), AuthError> {
+        match self {
+            Self::Exchange {
+                payload,
+                account_scope,
+                ..
+            } => Ok((payload.take(), account_scope.take())),
+            Self::LocalLogin {
+                root,
+                slug,
+                scope,
+                deadline,
+            } => {
+                if Instant::now() >= *deadline {
+                    return Err(AuthError("plugin_auth_timeout"));
+                }
+                timeout_at(*deadline, async {
+                    scope.ensure_current()?;
+                    let connector = resolve(root, slug, false, true)
+                        .await?
+                        .ok_or(AuthError("plugin_auth_package_sync_required"))?;
+                    scope.ensure_current()?;
+                    let payload = connector.payload("login", &Value::Null, None).await?;
+                    Ok((payload, scope.account.take()))
+                })
+                .await
+                .map_err(|_| AuthError("plugin_auth_timeout"))?
+            }
+        }
+    }
+
+    async fn cancelled(&mut self) {
+        match self {
+            Self::Exchange { reply, .. } => reply.closed().await,
+            Self::LocalLogin { deadline, .. } => tokio::time::sleep_until(*deadline).await,
+        }
+    }
+
+    fn finish(self, result: Result<Value, AuthError>) {
+        match (self, result) {
+            (Self::Exchange { reply, .. }, result) => {
+                let _ = reply.send(result);
+            }
+            (_, Err(error)) => log_login_failure(error),
+            (_, Ok(value)) if value["status"] != "ok" => {
+                log_login_failure(AuthError("plugin_auth_invalid_response"))
+            }
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn start<T: super::PluginAuthTransport>(
@@ -42,17 +131,25 @@ pub(super) fn start<T: super::PluginAuthTransport>(
                 _ = cancelled.changed() => break,
                 request = receiver.recv() => match request { Some(value) => value, None => break },
             };
-            if request.reply.is_closed() {
+            let (payload, account_scope) = tokio::select! {
+                _ = cancelled.changed() => break,
+                result = request.prepare() => match result {
+                    Ok(call) => call,
+                    Err(error) => {
+                        request.finish(Err(error));
+                        continue;
+                    }
+                }
+            };
+            if matches!(&request, Request::Exchange {reply, ..} if reply.is_closed()) {
                 continue;
             }
-            if transport.account_scope() != request.account_scope {
-                let _ = request
-                    .reply
-                    .send(Err(AuthError("plugin_auth_execution_cancelled")));
+            if transport.account_scope() != account_scope {
+                request.finish(Err(AuthError("plugin_auth_execution_cancelled")));
                 continue;
             }
-            let installed_id = request.payload["installed_plugin_id"].as_u64();
-            let action = request.payload["action"].as_str();
+            let installed_id = payload["installed_plugin_id"].as_u64();
+            let action = payload["action"].as_str();
             let scoped = if let Some(id) = installed_id {
                 transport.for_plugin(id, true)
             } else {
@@ -62,11 +159,9 @@ pub(super) fn start<T: super::PluginAuthTransport>(
             let target = installed_id.filter(|_| action == Some("logout"));
             let login_target =
                 installed_id.filter(|_| action == Some("login") && !scoped.uses_native_http());
-            let login_slug = request.payload["connector_slug"]
-                .as_str()
-                .map(str::to_owned);
-            let result = if transport.account_scope() != request.account_scope
-                || scoped.account_scope() != request.account_scope
+            let login_slug = payload["connector_slug"].as_str().map(str::to_owned);
+            let result = if transport.account_scope() != account_scope
+                || scoped.account_scope() != account_scope
             {
                 Err(AuthError("plugin_auth_execution_cancelled"))
             } else if !transport.available(connected.load(Ordering::Acquire)) {
@@ -76,13 +171,13 @@ pub(super) fn start<T: super::PluginAuthTransport>(
                 tokio::select! {
                     biased;
                     _ = cancelled.changed() => break,
-                    _ = request.reply.closed() => continue,
+                    _ = request.cancelled() => Err(AuthError("plugin_auth_timeout")),
                     result = gateway.call(
-                        "plugin.auth.local_lifecycle", request.payload
+                        "plugin.auth.local_lifecycle", payload
                     ) => result,
                 }
             };
-            let result = if transport.account_scope() != request.account_scope {
+            let result = if transport.account_scope() != account_scope {
                 Err(AuthError("plugin_auth_execution_cancelled"))
             } else {
                 result
@@ -95,7 +190,7 @@ pub(super) fn start<T: super::PluginAuthTransport>(
                     let _ = reconcile.try_send(ReconciliationRequest::Target(id));
                 }
             }
-            let _ = request.reply.send(result);
+            request.finish(result);
         }
     });
     (sender, task)
@@ -265,7 +360,7 @@ impl ResolvedConnector<'_> {
         let sender = super::broker::lifecycle_sender()?;
         let (reply, result) = oneshot::channel();
         sender
-            .try_send(Request {
+            .try_send(Request::Exchange {
                 payload,
                 account_scope: self.scope.account.clone(),
                 reply,

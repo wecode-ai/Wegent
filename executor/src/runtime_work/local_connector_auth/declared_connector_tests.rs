@@ -18,3 +18,32 @@ fn an_explicit_connector_slug_must_match_the_declared_local_identity() {
     };
     assert_eq!(error.code, "local_auth_missing");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn local_login_preserves_the_plugin_result_without_a_cloud_broker() {
+    let _guard = crate::plugin_account_auth::broker::test_lock().lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path();
+    fs::create_dir(root.join(".codex-plugin")).unwrap();
+    fs::write(
+        root.join(".codex-plugin/plugin.json"),
+        json!({"name":"example","connectors":[{"slug":"mail","accountAuth":{},
+            "localAuth":{"kind":"local_qr","health":["auth.sh","need_login"],
+                "start":["auth.sh","error"],"poll":["auth.sh","ok"]}}]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(root.join("auth.sh"), r#"printf '{"status":"%s"}' "$1""#).unwrap();
+    let target = json!({"pluginKey":"example","connectorSlug":"mail","pluginRoot":root,
+        "purpose":"local_with_sync","actionScope":"managed"});
+    assert_eq!(
+        health(target.clone()).await.unwrap()["status"],
+        "need_login"
+    );
+    assert_eq!(start(target.clone()).await.unwrap()["status"], "error");
+    let result = poll(target).await.unwrap();
+    assert_eq!(result["status"], "ok");
+    assert!(result.get("managedState").is_none());
+    assert!(result.get("reasonCode").is_none());
+}

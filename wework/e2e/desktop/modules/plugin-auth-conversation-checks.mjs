@@ -5,6 +5,19 @@ import { managedRoot } from './managed-plugin-root.mjs'
 import { verifyPluginAuthDetailRefresh } from './plugin-auth-detail-refresh.mjs'
 import { verifyConversationQrAuthorization } from './plugin-conversation-auth.mjs'
 import { verifyLocalPluginLogin } from './plugin-auth-local-install.mjs'
+import { waitForLogPattern } from './shared.mjs'
+
+export async function assertLocalLoginComplete(control) {
+  const page = JSON.parse(await control.command('snapshot', 'body'))
+  for (const id of [
+    'local-connector-auth-dialog',
+    'local-connector-auth-retry',
+    'plugin-detail-action-error',
+  ]) {
+    assert.ok(!page.testIds.includes(id), `Cloud sync left ${id} on the plugin page`)
+  }
+  assert.ok(!page.text.includes('云端连接尚未就绪'), 'Cloud sync prompted for another login')
+}
 
 export async function verifyAccountConversationChecks({
   control,
@@ -20,6 +33,7 @@ export async function verifyAccountConversationChecks({
   executorHome,
   installedId,
   resultDir,
+  signalAutomaticRetry,
 }) {
   await control.command('localConnectorAuth', 'body', {
     value: JSON.stringify({
@@ -82,10 +96,26 @@ export async function verifyAccountConversationChecks({
     })(),
   })
   await verifyLocalPluginLogin({ control, homePath, resultDir, authModel })
-  await verifyScopedQrLogin({ control, slug, homePath, installedId, captureScreenshot })
+  await verifyScopedQrLogin({
+    control,
+    slug,
+    homePath,
+    installedId,
+    captureScreenshot,
+    executorLog: join(resultDir, 'executor.log'),
+    signalAutomaticRetry,
+  })
 }
 
-async function verifyScopedQrLogin({ control, slug, homePath, installedId, captureScreenshot }) {
+async function verifyScopedQrLogin({
+  control,
+  slug,
+  homePath,
+  installedId,
+  captureScreenshot,
+  executorLog,
+  signalAutomaticRetry,
+}) {
   const target = { pluginKey: slug, connectorSlug: 'scoped-qr' }
   const call = async (action, scope) =>
     JSON.parse(
@@ -112,46 +142,50 @@ async function verifyScopedQrLogin({ control, slug, homePath, installedId, captu
     'Explicit local QR login enabled managed synchronization'
   )
   assert.equal((await call('health', 'local')).status, 'ok')
+  await call('logout', 'local')
+  assert.equal((await call('health', 'local')).status, 'need_login')
   const failedExport = join(homePath, 'scoped-qr-export-rejected')
   const manage = '[data-testid="plugin-connection-manage-connector:scoped-qr"]'
+  const enrollment = `plugin auth automatic enrollment finished installed_plugin_id=${installedId} connector_slug=scoped-qr`
   await control.command('clickWhenEnabled', '[data-testid="plugins-button"]')
   await control.command('clickIfPresent', '[data-testid="plugin-detail-back-button"]')
   await control.command(
     'clickWhenEnabled',
     `[data-testid="plugins-installed-strip-item-${installedId}"]`
   )
+  const login = await control.command('waitFor', manage, { enabled: true, text: '登录' })
+  assert.equal(login.trim(), '登录')
+  let recoveryOffset
   try {
     await writeFile(failedExport, 'reject managed QR export')
+    const fromOffset = (await readFile(executorLog, 'utf8')).length
     await control.command('clickWhenEnabled', manage)
-    await control.command('waitFor', '[data-testid="local-connector-auth-retry"]', {
-      enabled: true,
-    })
-    await control.command('waitFor', '[data-testid="local-connector-auth-dialog"]', {
-      text: '本机授权已完成，云端连接尚未就绪。请重试连接。',
-    })
+    await waitForLogPattern(
+      executorLog,
+      new RegExp(`${enrollment} ok=false code=plugin_auth_provider_unavailable`),
+      { fromOffset }
+    )
+    await control.command('waitFor', manage, { enabled: true, text: '退出登录' })
+    await assertLocalLoginComplete(control)
     assert.equal(await readFile(join(homePath, 'scoped-qr-export-attempted'), 'utf8'), 'attempted')
     await assert.rejects(readFile(join(homePath, 'scoped-qr-exported')), { code: 'ENOENT' })
+    assert.equal((await call('health', 'managed')).managedState, 'needs_auth')
     assert.equal(
       (await call('health', 'local')).status,
       'ok',
       'Managed export failure lost local QR auth'
     )
     await captureScreenshot(control, 'plugin-auth-scoped-qr-managed-export-failure.png', 'body')
-    await rm(failedExport)
-    await control.command('clickWhenEnabled', '[data-testid="local-connector-auth-retry"]')
-    await control.command('waitFor', '[data-testid="local-connector-auth-dialog"]', {
-      visible: false,
-    })
-    await control.command('waitFor', manage, { enabled: true, text: '退出登录' })
+    recoveryOffset = (await readFile(executorLog, 'utf8')).length
   } finally {
     await rm(failedExport, { force: true })
   }
+  await signalAutomaticRetry()
+  await waitForLogPattern(executorLog, new RegExp(`${enrollment} ok=true`), {
+    fromOffset: recoveryOffset,
+  })
   const managedResult = await call('health', 'managed')
-  assert.equal(
-    managedResult.status,
-    'ok',
-    'Managed QR login returned before cloud registration was ready'
-  )
+  assert.equal(managedResult.status, 'ok', 'Background QR registration did not recover')
   assert.equal(managedResult.managedState, 'ready')
   assert.equal(await readFile(join(homePath, 'scoped-qr-exported'), 'utf8'), 'exported')
   await call('logout', 'managed')

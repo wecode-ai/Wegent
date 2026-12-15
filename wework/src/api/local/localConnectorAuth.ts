@@ -85,7 +85,7 @@ export interface LocalConnectorAuthTarget {
   marketplaceId?: string
   localAuth?: PluginLocalAuthDefinition | null
   pluginRoot?: string | null
-  purpose?: 'local' | 'managed_recovery'
+  purpose?: 'local' | 'local_with_sync' | 'managed_recovery'
   actionScope?: 'local' | 'managed'
   accountId?: string | null
   connectionId?: string | null

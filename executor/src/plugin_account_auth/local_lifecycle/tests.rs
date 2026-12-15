@@ -655,6 +655,16 @@ async fn registration_deadline_includes_target_admission_and_leaves_other_packag
         Ok(())
     }));
     held.await.unwrap();
+    let mut queued = Request::LocalLogin {
+        root: root.clone(),
+        slug: "mail".to_owned(),
+        scope: AuthorizationScope::capture(),
+        deadline: Instant::now(),
+    };
+    assert_eq!(
+        queued.prepare().await,
+        Err(AuthError("plugin_auth_timeout"))
+    );
     let (expired, available) = tokio::join!(
         register(&root, "mail", &Value::Null, None, Duration::from_millis(50)),
         tokio::time::timeout(Duration::from_secs(1), exchange(&other, "mail", "status")),
@@ -685,7 +695,7 @@ async fn late_login_success_from_previous_owner_does_not_register_or_report_succ
     );
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request {
+        .send(Request::Exchange {
             payload: json!({"installed_plugin_id":42,"connector_slug":"mail","action":"login"}),
             account_scope: scope,
             reply,
@@ -717,7 +727,7 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     let payload = json!({"installed_plugin_id":42,"connector_slug":"mail","action":"logout"});
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request {
+        .send(Request::Exchange {
             payload: payload.clone(),
             account_scope: Some(json!({"user_id": "previous-owner"})),
             reply,
@@ -731,7 +741,7 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     assert!(transport.0.lock().unwrap().is_empty());
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request {
+        .send(Request::Exchange {
             payload: payload.clone(),
             account_scope: None,
             reply,
@@ -742,7 +752,7 @@ async fn lifecycle_is_native_only_and_stops_when_the_backend_disconnects() {
     connected.store(false, Ordering::Release);
     let (reply, response) = oneshot::channel();
     sender
-        .send(Request {
+        .send(Request::Exchange {
             payload: payload.clone(),
             account_scope: None,
             reply,

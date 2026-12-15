@@ -15,8 +15,9 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
         return managed_health(&plugin_root, &spec, &payload).await;
     }
     // Locally owned credentials remain usable independently of cloud availability.
-    let local = probe_local_health(&plugin_root, &spec, payload["prepareRuntime"] == true).await;
-    if !intent.registers(spec.account_auth)
+    let local = probe_local_health(&plugin_root, &spec, &payload).await;
+    if intent == AuthIntent::LocalWithSync
+        || !intent.registers(spec.account_auth)
         || local.as_ref().is_ok_and(|result| result["status"] == "ok")
     {
         return local;
@@ -31,9 +32,11 @@ pub async fn health(payload: Value) -> Result<Value, AppIpcError> {
 async fn probe_local_health(
     root: &Path,
     spec: &LocalAuthSpec,
-    prepare: bool,
+    payload: &Value,
 ) -> Result<Value, AppIpcError> {
-    let tool = resolve_auth_tool(spec.tool.as_ref(), false).await?;
+    let prepare = payload["prepareRuntime"] == true;
+    let prepare_tool = prepare && AuthIntent::from_request(payload) == AuthIntent::LocalWithSync;
+    let tool = resolve_auth_tool(spec.tool.as_ref(), prepare_tool).await?;
     if !prepare
         && crate::python_runtime::managed_python_bridge_configured()
         && python::command_uses_python(root, &spec.health, tool.as_deref())?
@@ -79,8 +82,7 @@ async fn managed_health(
     let mut projected = match managed {
         Ok(Some(projected)) => projected,
         Ok(None) if payload["actionScope"] != "managed" => {
-            let mut local =
-                probe_local_health(root, spec, payload["prepareRuntime"] == true).await?;
+            let mut local = probe_local_health(root, spec, payload).await?;
             local["actionScope"] = json!("local");
             return Ok(local);
         }
@@ -91,15 +93,16 @@ async fn managed_health(
             ));
         }
         Err(error) => {
-            return Ok(
-                json!({"status":"error","localAvailable":null,"managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"}),
-            );
+            json!({"status":"error","managedState":"unavailable","probeOutcome":"retryable_failure","reasonCode":error.code,"actionScope":"managed"})
         }
     };
     projected["localAvailable"] = if projected["managedState"] == "needs_auth"
         || projected["status"] == "need_login" && projected["managedState"].is_null()
+        || payload["actionScope"] == "managed"
+            && (projected["probeOutcome"] == "retryable_failure"
+                || projected["reasonCode"] == "plugin_auth_disconnected")
     {
-        local_availability(&probe_local_health(root, spec, payload["prepareRuntime"] == true).await)
+        local_availability(&probe_local_health(root, spec, payload).await)
     } else {
         Value::Null
     };

@@ -297,7 +297,14 @@ export function usePluginWorkspaceConnectors({
       // A displayed logout action must not depend on a remote health probe.
       if (action !== 'logout') {
         try {
-          const health = await localConnectorAuthHealth(target, {
+          const stateBeforeLogin = localConnectorAuthBySlug[slug]
+          const localLogin =
+            target.purpose === 'managed_recovery' &&
+            (!stateBeforeLogin ||
+              stateBeforeLogin === 'disconnected' ||
+              stateBeforeLogin === 'disabled')
+          if (localLogin) operationTarget = { ...target, purpose: 'local_with_sync' }
+          const health = await localConnectorAuthHealth(operationTarget, {
             bypassCache: true,
             prepareRuntime: true,
           })
@@ -319,14 +326,19 @@ export function usePluginWorkspaceConnectors({
             )
             return
           }
-          action = nextAction === 'disabled' ? 'login' : nextAction
+          // Reconnecting a disabled account can find an independent local credential.
+          const reconnect = localLogin && stateBeforeLogin === 'disabled'
+          action = reconnect || nextAction === 'disabled' ? 'login' : nextAction
           const state = localConnectorAuthDisplayState(health)
-          if (state) connectorHealth.remember(slug, state)
-          operationTarget = {
-            ...target,
-            ...(health.actionScope ? { actionScope: health.actionScope } : {}),
-            ...(health.accountId ? { accountId: health.accountId } : {}),
-            ...(health.connectionId ? { connectionId: health.connectionId } : {}),
+          if (state && !reconnect) connectorHealth.remember(slug, state)
+          // A local probe describes the credential source, not the user's sync intent.
+          if (!localLogin || health.actionScope === 'managed') {
+            operationTarget = {
+              ...target,
+              ...(health.actionScope ? { actionScope: health.actionScope } : {}),
+              ...(health.accountId ? { accountId: health.accountId } : {}),
+              ...(health.connectionId ? { connectionId: health.connectionId } : {}),
+            }
           }
         } catch (error) {
           if (!detailIsCurrent()) return

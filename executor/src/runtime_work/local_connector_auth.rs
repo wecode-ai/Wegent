@@ -37,6 +37,7 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::local::app_ipc::AppIpcError;
+use crate::plugin_account_auth::{authorization::AuthorizationScope, local_lifecycle};
 
 use super::util::string_field;
 use tools::{parse_tool_spec, resolve_auth_tool, LocalAuthToolSpec};
@@ -285,6 +286,7 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
         return start_browser_auth(payload, plugin_root, spec).await;
     }
     let _operation = QrAuthOperation::begin(&plugin_root)?;
+    let sync = login_sync_scope(&payload, &spec);
     let tool = resolve_auth_tool(spec.tool.as_ref(), true).await?;
     let result = run_plugin_command(
         &plugin_root,
@@ -296,7 +298,9 @@ pub async fn start(payload: Value) -> Result<Value, AppIpcError> {
     let qr_image = read_qr_image(&result, &spec.qr_field)?;
     let response = normalize_status_response(&result, &spec, qr_image);
     if response["status"] == "ok" {
-        return Ok(complete_registration(&plugin_root, &spec, &payload, None, response, "").await);
+        return Ok(
+            complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
+        );
     }
     Ok(response)
 }
@@ -313,6 +317,7 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
         return poll_browser_auth(&payload).await;
     }
     let _operation = QrAuthOperation::begin(&plugin_root)?;
+    let sync = login_sync_scope(&payload, &spec);
     // Force non-blocking poll regardless of manifest args.
     let mut command = spec.poll.clone();
     ensure_wait_seconds_zero(&mut command);
@@ -327,7 +332,9 @@ pub async fn poll(payload: Value) -> Result<Value, AppIpcError> {
     let qr_image = read_qr_image(&result, &spec.qr_field).ok().flatten();
     let response = normalize_status_response(&result, &spec, qr_image);
     if response["status"] == "ok" {
-        return Ok(complete_registration(&plugin_root, &spec, &payload, None, response, "").await);
+        return Ok(
+            complete_registration(&plugin_root, &spec, &payload, None, response, "", sync).await,
+        );
     }
     Ok(response)
 }
@@ -400,7 +407,7 @@ async fn logout_with_spec(root: &Path, spec: &LocalAuthSpec) -> Result<Value, Ap
     if !spec.account_auth {
         return logout_local(root, spec).await;
     }
-    let scope = crate::plugin_account_auth::authorization::AuthorizationScope::capture();
+    let scope = AuthorizationScope::capture();
     let current = AtomicBool::new(true);
     logout::complete(
         async {
@@ -608,6 +615,7 @@ async fn start_browser_auth_prepared(
     let task_state = Arc::clone(&state);
     let task_session_id = session_id.clone();
     let reservation = BrowserAuthReservation(Arc::new(AtomicBool::new(true)));
+    let sync = login_sync_scope(&payload, &spec);
     let task = tokio::spawn(async move {
         let _reservation = reservation;
         let authorization_context =
@@ -637,6 +645,7 @@ async fn start_browser_auth_prepared(
                         Some(&proof),
                         browser_session_state("ok", "Authorization verified", &task_session_id),
                         &task_session_id,
+                        None,
                     )
                     .await;
                     response["sessionId"] = json!(task_session_id);
@@ -749,6 +758,7 @@ async fn start_browser_auth_prepared(
                 trusted_attempt.as_ref(),
                 final_state,
                 &task_session_id,
+                sync,
             )
             .await;
         }
@@ -786,6 +796,11 @@ async fn start_browser_auth_prepared(
     ))
 }
 
+fn login_sync_scope(target: &Value, spec: &LocalAuthSpec) -> Option<AuthorizationScope> {
+    (spec.account_auth && AuthIntent::from_request(target) == AuthIntent::LocalWithSync)
+        .then(AuthorizationScope::capture)
+}
+
 async fn complete_registration(
     root: &Path,
     spec: &LocalAuthSpec,
@@ -793,27 +808,26 @@ async fn complete_registration(
     proof: Option<&crate::plugin_account_auth::authorization::AuthorizedAttempt>,
     fallback: Value,
     session_id: &str,
+    sync: Option<AuthorizationScope>,
 ) -> Value {
+    if let Some(scope) = sync {
+        local_lifecycle::queue_login(root, &spec.connector_slug, scope);
+        return fallback;
+    }
     // QR responses complete synchronously; browser sessions report progress separately.
     let timeout = Duration::from_secs(if session_id.is_empty() { 10 } else { 90 });
     if !AuthIntent::from_request(target).registers(spec.account_auth) {
         return fallback;
     }
-    crate::plugin_account_auth::local_lifecycle::register(
-        root,
-        &spec.connector_slug,
-        target,
-        proof,
-        timeout,
-    )
-    .await
-    .map(completed_managed_result)
-    .unwrap_or_else(|error| {
-        let mut response = browser_session_state("error", error.0, session_id);
-        response["managedState"] = json!("unavailable");
-        response["reasonCode"] = json!(error.0);
-        completed_managed_result(response)
-    })
+    local_lifecycle::register(root, &spec.connector_slug, target, proof, timeout)
+        .await
+        .map(completed_managed_result)
+        .unwrap_or_else(|error| {
+            let mut response = browser_session_state("error", error.0, session_id);
+            response["managedState"] = json!("unavailable");
+            response["reasonCode"] = json!(error.0);
+            completed_managed_result(response)
+        })
 }
 
 /// Registration tasks have ended; a non-ready cloud result must not keep the UI polling.
