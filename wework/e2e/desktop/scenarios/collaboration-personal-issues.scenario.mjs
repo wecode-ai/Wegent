@@ -510,8 +510,7 @@ export function createDesktopScenario({
         control,
         selector => `[data-testid="independent-issue-dialog"] ${selector}`,
         owner.user_name,
-        uiTimeoutMs,
-        { expandedProperties: false }
+        uiTimeoutMs
       )
       const attachmentName = 'issue-discussion.txt'
       const attachmentContent = 'An attachment added from the shared Issue discussion.'
