@@ -8,7 +8,7 @@ export const navigationMessages = {
     collapseMyWork: '收起我的工作',
     findIssues: '查找事项',
     frequentProjects: '常用项目',
-    assigned: '等我处理',
+    assigned: '待我处理',
     participating: '我在跟进',
     completed: '已完成',
     noPending: '暂时没有待办。',

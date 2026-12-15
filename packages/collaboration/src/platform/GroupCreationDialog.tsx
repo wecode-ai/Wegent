@@ -46,7 +46,9 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
     workspace,
   } = model
   const dialogRef = useRef<HTMLFormElement>(null)
-  const selectedLeader = candidates.find(candidate => candidate.value === leader)
+  const selectedLeader = candidates.find(
+    candidate => candidate.value === leader && (!model.projectRoles || candidate.kind === 'agent')
+  )
   return (
     <div
       className="collaboration-dialog-backdrop"
@@ -117,11 +119,11 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
             <p>
               {leader
                 ? locale === 'zh-CN'
-                  ? '已选择负责人，可在成员列表中调整。'
-                  : 'A leader is selected and can be changed in the member list.'
+                  ? '添加协作成员，并填写各自的职责。'
+                  : 'Add assistants and describe their responsibilities.'
                 : locale === 'zh-CN'
-                  ? '添加参与者并指定负责人后，即可创建团队。'
-                  : 'Add participants and choose a leader to create the team.'}
+                  ? '选择负责人，再添加协作成员。'
+                  : 'Choose a lead and add assistants.'}
             </p>
           </div>
           <ControlButton
@@ -146,7 +148,7 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
           <div className="collaboration-group-create-main">
             <div className="collaboration-group-create-content">
               <section className="collaboration-group-create-panel">
-                <GroupTemplateCreator
+                {!model.fixedLeader && <GroupTemplateCreator
                   modelConfiguration={
                     agentConfiguration && workspace
                       ? {
@@ -181,7 +183,7 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                     setFormOpen(false)
                     setSelectedGroupId(created.at(-1)?.id ?? null)
                   }}
-                />
+                />}
                 <div className="collaboration-group-field-grid collaboration-group-create-fields">
                   <label>
                     <span>{messages.groupName}</span>
@@ -199,14 +201,16 @@ export function GroupCreationDialog({ model }: { model: GroupConfigurationModel 
                       value={description}
                       placeholder={
                         locale === 'zh-CN'
-                          ? '简要说明这个团队负责什么'
-                          : 'Briefly describe what this team owns'
+                          ? '描述工作目标与协助范围'
+                          : 'Describe the goal and responsibilities'
                       }
                       onChange={event => setDescription(event.target.value)}
                     />
                   </label>
                 </div>
                 <GroupParticipantsEditor
+                  fixedLeader={model.fixedLeader}
+                  agentLeadOnly={model.projectRoles}
                   candidates={candidates}
                   leader={leader}
                   members={createMembers}

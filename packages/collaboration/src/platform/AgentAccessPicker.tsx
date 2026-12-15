@@ -6,15 +6,15 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { Plus, Search, UsersRound, X } from 'lucide-react'
+import { Folder, Plus, Search, UsersRound } from 'lucide-react'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { IconButton } from '../controls/IconButton'
 import { SegmentedControl } from '../controls/SegmentedControl'
 import { TextField } from '../controls/TextField'
 import { useEscapeKey } from '../dom-events'
 import { Button } from '../markdown/Button'
 import type {
   AgentGrant,
+  AgentProjectOptions,
   CollaborationAgentAccess,
   SharedWorkspaceApi,
 } from '../ports/SharedWorkspaceApi'
@@ -26,12 +26,14 @@ import {
   type GrantRole,
   type GrantTarget,
 } from './agentAccessDraft'
+import { createAgentSearch, searchCandidates, useAgentSearch } from './agentSearch'
 import type { AccessCopy } from './agentAccessMessages'
 import styles from './AgentAccessPanel.module.css'
 
 interface PickerProps {
   access: CollaborationAgentAccess
   teamId?: number
+  projects?: AgentProjectOptions['projects']
   members: SharedWorkspaceApi['members']
   ownerId: number
   draft: AccessDraft
@@ -57,19 +59,24 @@ export function GrantIdentity({
   copy: AccessCopy
   detail?: string
 }) {
+  const project = target.entity_type === 'project'
   const group = target.entity_type === 'namespace'
   return (
     <>
       <span aria-hidden="true" className={group ? styles.group : styles.avatar}>
-        {group ? (
+        {project ? (
+          <Folder className="size-4" />
+        ) : group ? (
           <UsersRound className="size-4" />
         ) : (
           Array.from(target.display_name)[0]?.toUpperCase()
         )}
       </span>
-      <span className="min-w-0 break-words font-medium">{target.display_name}</span>
-      <span className="min-w-0 flex-1 break-words text-xs text-text-secondary">
-        {detail ?? (group ? copy.groupLabel : '')} #{target.entity_id}
+      <span className="min-w-0 flex-1 break-words">
+        <span className="block font-medium">{target.display_name}</span>
+        <span className="block text-xs text-text-secondary">
+          {detail ?? (project ? copy.project : group ? copy.groupLabel : '')} #{target.entity_id}
+        </span>
       </span>
     </>
   )
@@ -78,6 +85,7 @@ export function GrantIdentity({
 // A mixed result page can leave part of a group page for the next click.
 // Keep that tail with its server cursor, even when every visible grant is filtered out.
 interface CandidatePage {
+  projectOffset?: number
   previous?: CandidatePage
   remaining?: GrantTarget[]
   cursor?: string | null
@@ -102,7 +110,7 @@ function useLookup<T>(
 
 function useCandidates(props: PickerProps, filter: Filter, term: string, page: CandidatePage) {
   const { access, members, ownerId, draft, role } = props
-  const people = Boolean(term) && filter !== 'namespace' && !page.remaining
+  const people = Boolean(term) && filter !== 'namespace' && filter !== 'project' && !page.remaining
   const search = useMemo(
     () =>
       createAsyncResource('agent-grant-users', () => members.searchUsers(term), {
@@ -113,6 +121,7 @@ function useCandidates(props: PickerProps, filter: Filter, term: string, page: C
   const response = useLookup(people ? search : null, 'searchFailed')
   const groups =
     filter !== 'user' &&
+    filter !== 'project' &&
     groupQuery.test(term) &&
     page.cursor !== null &&
     (page.remaining?.length ?? 0) < pageSize
@@ -129,6 +138,15 @@ function useCandidates(props: PickerProps, filter: Filter, term: string, page: C
   const lookup = useLookup(groups ? groupSearch : null, 'groupSearchFailed')
   // People come first. Keep rows from moving under the pointer if groups arrive earlier.
   const groupPage = response.pending ? undefined : lookup.data
+  const projectTerm =
+    (filter === 'project' || filter === 'all') && role === 'Developer' && props.projects
+      ? term.toLocaleLowerCase()
+      : ''
+  const projectIndex = useMemo(
+    () => createAgentSearch(props.projects ?? [], item => [item.name]),
+    [props.projects]
+  )
+  const projectSearch = useAgentSearch(projectIndex, projectTerm)
   const leading = useMemo(() => {
     const eligible = (target: GrantTarget) =>
       isGrantTarget(target, ownerId) &&
@@ -152,12 +170,55 @@ function useCandidates(props: PickerProps, filter: Filter, term: string, page: C
     )
     const remaining = leading.overflow.concat(matches.slice(slots))
     const cursor = groups ? (groupPage?.next_cursor ?? null) : page.cursor
-    return {
-      // A full page is stable. Late groups affect only the next page, not its role probe.
-      targets: slots ? leading.targets.concat(matches.slice(0, slots)) : leading.targets,
-      next: remaining.length || cursor ? { previous: page, remaining, cursor } : undefined,
+    const rows = slots ? leading.targets.concat(matches.slice(0, slots)) : leading.targets
+    const showProjects =
+      (filter === 'project' || filter === 'all') &&
+      role === 'Developer' &&
+      !cursor &&
+      !remaining.length &&
+      !lookup.pending &&
+      !response.pending
+    const projects = !showProjects
+      ? []
+      : !projectTerm
+        ? (props.projects ?? [])
+        : projectSearch.data
+          ? searchCandidates(projectSearch.data, projectTerm)
+          : []
+    let projectOffset = page.projectOffset ?? 0
+    const pageTargets = [...rows]
+    const windowEnd = Math.min(projects.length, projectOffset + 192)
+    while (projectOffset < windowEnd && pageTargets.length < pageSize) {
+      const item = projects[projectOffset++]
+      if (projectTerm && !item.name.toLocaleLowerCase().includes(projectTerm)) continue
+      const target = {
+        entity_type: 'project' as const,
+        entity_id: item.id,
+        display_name: item.name,
+      }
+      if (leading.eligible(target)) pageTargets.push(target)
     }
-  }, [leading, slots, groups, groupPage, page])
+    return {
+      targets: pageTargets.length > rows.length ? pageTargets : rows,
+      next:
+        remaining.length || cursor || projectOffset < projects.length
+          ? { previous: page, remaining, cursor, projectOffset }
+          : undefined,
+    }
+  }, [
+    leading,
+    slots,
+    groups,
+    groupPage,
+    page,
+    filter,
+    role,
+    lookup.pending,
+    response.pending,
+    props.projects,
+    projectTerm,
+    projectSearch.data,
+  ])
   const grants = useCandidateGrants(
     props,
     targets,
@@ -165,7 +226,7 @@ function useCandidates(props: PickerProps, filter: Filter, term: string, page: C
   )
   return {
     ...grants,
-    pending: grants.pending || lookup.pending,
+    pending: grants.pending || lookup.pending || Boolean(projectTerm && !projectSearch.data),
     next,
     failure: response.failure ?? lookup.failure ?? grants.failure,
   }
@@ -215,13 +276,16 @@ export function AgentAccessPicker(props: PickerProps) {
   const { previous } = page
   const panel = useRef<HTMLDivElement>(null)
   useEscapeKey(onClose, true, panel)
-  const searchLabel = { all: copy.search, user: copy.searchPeople, namespace: copy.searchGroups }[
-    filter
-  ]
+  const searchLabel = {
+    all: role === 'Developer' && props.projects ? copy.searchAll : copy.search,
+    user: copy.searchPeople,
+    namespace: copy.searchGroups,
+    project: copy.searchProjects,
+  }[filter]
   const action = role === 'Maintainer' ? copy.addMaintainer : copy.add
   const prompt =
-    !term && filter !== 'namespace'
-      ? copy.searchPeople
+    !term && (filter === 'all' || filter === 'user')
+      ? searchLabel
       : filter === 'namespace' && !groupQuery.test(term)
         ? copy.groupQueryTooLong
         : copy.noMatches
@@ -253,32 +317,44 @@ export function AgentAccessPicker(props: PickerProps) {
             }}
           />
         </div>
-        <IconButton
+        <Button
+          size="sm"
+          variant="ghost"
           type="button"
           data-testid="agent-access-close-picker"
           aria-label={copy.closePicker}
           onClick={onClose}
         >
-          <X aria-hidden="true" />
-        </IconButton>
+          {copy.closePicker}
+        </Button>
       </div>
       <div className="mb-1 mt-3 flex flex-wrap items-center justify-between gap-2">
         <SegmentedControl<Filter>
           label={copy.filter}
           value={filter}
           className={styles.segments}
-          options={(['all', 'user', 'namespace'] as const).map(value => ({
-            value,
-            label: copy[value],
-            testId: 'agent-access-kind-' + value,
-          }))}
+          options={(['all', 'user', 'namespace', 'project'] as const)
+            .filter(
+              kind => kind !== 'project' || (role === 'Developer' && props.projects !== undefined)
+            )
+            .map(value => ({
+              value,
+              label: copy[value],
+              testId: 'agent-access-kind-' + value,
+            }))}
           onChange={next => {
             setFilter(next)
             setPage(firstPage)
           }}
         />
         <span className="text-xs text-text-secondary">
-          {role === 'Maintainer' ? copy.addMaintainer : copy.grantUse}
+          {filter === 'project'
+            ? copy.projectHint
+            : role === 'Maintainer'
+              ? copy.addMaintainer
+              : filter === 'all' && props.projects !== undefined
+                ? copy.recipientHint
+                : copy.grantUse}
         </span>
       </div>
       {pending && (

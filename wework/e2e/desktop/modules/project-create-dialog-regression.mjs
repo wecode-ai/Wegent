@@ -456,7 +456,7 @@ async function verifyGroupConfigurationDraft(control, scoped, workspace, agents)
   await control.command('click', back)
   await assertDraftRetained()
   await control.command('click', scoped(testId('collaboration-project-create-add-collaborator')))
-  await control.command('click', testId('collaboration-project-create-collaborator-tab-groups'))
+  await control.command('click', testId('collaboration-project-create-collaborator-tab-agents'))
   const menuEntry = `${MENU} ${testId('collaboration-project-create-new-group')}`
   await control.command('waitFor', `${menuEntry}:not(:disabled)`, { visible: true })
   await control.command('nativePress', menuEntry, { key: 'Enter' })

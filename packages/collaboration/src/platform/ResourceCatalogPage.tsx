@@ -9,12 +9,13 @@ import { useContext, useMemo, useState, type ComponentProps, type ReactNode } fr
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import { rootLocation } from './CollaborationPrimaryNavigation'
 import { PanelFeedback } from './usePanelData'
-import { canAccessCollaborationProjectView } from '../permissions'
 import { AgentMarket } from './AgentMarket'
-import { agentMarketMessages, marketPermissions } from './agentMarketModel'
+import { AgentMarketProjectFilter } from './AgentMarketProjectFilter'
+import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import section from './CollaborationSection.module.css'
+import { marketPermissions } from './agentMarketModel'
 import { useWorkspaceMemberCatalog } from './useWorkspaceMemberCatalog'
 import {
-  ArrowLeft,
   Bot,
   Cloud,
   Monitor,
@@ -28,7 +29,6 @@ import {
 } from 'lucide-react'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import type { ProjectAgentOwnerOption } from '../project-agent-config'
 import { agentOwnerOptions } from './agentOwnerOptions'
 import type {
   CollaborationExecutionEnvironment,
@@ -118,7 +118,7 @@ export function ResourceCatalogPage({
     kind: ResourceCatalogKind,
     resourceId: string
   ): Promise<void>
-  onCreateAgent?(ownerOptions: ProjectAgentOwnerOption[]): void
+  onCreateAgent?(): void
   onCreateDevice(source: ResourceSource, workspaceId?: string): void
   onCreateTeam(workspaceId: string): void
   onDelegateAgent?(agent: CollaborationOwnedAgent): void
@@ -152,13 +152,6 @@ export function ResourceCatalogPage({
     if (member.kind === 'agent') return agentNames.get(member.id) || member.name || messages.agent
     return workspaceMembers[workspaceId]?.get(member.id) ?? messages.human
   }
-  const hasTeamProjects = useMemo(
-    () =>
-      kind === 'agents' &&
-      !!api.projects.listCollaborationGroups &&
-      projects.some(project => canAccessCollaborationProjectView(project, 'manage')),
-    [kind, api, projects]
-  )
   const [scope, setScope] = useState<ResourceScope>('all')
   const [query, setQuery] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
@@ -177,7 +170,7 @@ export function ResourceCatalogPage({
     workspace => workspace.namespace !== 'default'
   )
   const resourceOwners = useMemo(
-    () => agentOwnerOptions(messages, workspaces, ownerOptions),
+    () => agentOwnerOptions(messages, ownerOptions, workspaces),
     [messages, workspaces, ownerOptions]
   )
   const normalizedQuery = query.trim().toLocaleLowerCase()
@@ -276,12 +269,8 @@ export function ResourceCatalogPage({
     setDeletingDevice(null)
   }
   const binding =
-    bindingResourceId &&
-    (kind === 'agents'
-      ? agents.find(
-          agent => agent.id === bindingResourceId && marketPermissions(agent, currentUserId).bind
-        )
-      : environments.find(resource => resource.id === bindingResourceId))
+    kind === 'devices' && bindingResourceId &&
+    environments.find(resource => resource.id === bindingResourceId)
   const deletingAgent =
     kind === 'agents' && deleteId
       ? agents.find(
@@ -332,7 +321,7 @@ export function ResourceCatalogPage({
     const createAgent =
       cloudAccess?.authenticated === false
         ? () => cloudAccess.requestLogin()
-        : onCreateAgent && (() => onCreateAgent(resourceOwners))
+        : onCreateAgent
     return (
       <>
         <AgentMarket
@@ -346,21 +335,26 @@ export function ResourceCatalogPage({
           locale={locale}
           currentUserId={currentUserId}
           onOpenResource={openResource}
-          onOpenTeams={
-            onNavigate && hasTeamProjects
-              ? () =>
+          projectFilter={
+            onNavigate && api.projects.listCollaborationGroups ? (
+              <AgentMarketProjectFilter
+                projects={projects}
+                value=""
+                locale={locale === 'zh-CN' ? 'zh-CN' : 'en'}
+                onChange={id =>
                   onNavigate({
                     ...rootLocation(domain, 'agents'),
-                    agentTeamProjectId: '',
+                    agentTeamProjectId: id || undefined,
                   })
-              : undefined
+                }
+              />
+            ) : undefined
           }
           onCreate={createAgent}
           onDelegateAgent={onDelegateAgent}
           onInviteAgent={onInviteAgent}
           onManage={agent => onManageResource('agents', agent.id, agent.location ?? 'cloud')}
           onDelete={setDeleteId}
-          onBind={setBindingResourceId}
         />
         {resourceDialogs}
       </>
@@ -490,285 +484,293 @@ export function ResourceCatalogPage({
           )
         : messages.notAddedToSpace
   return (
-    <div
-      className="collaboration-platform-page collaboration-resource-catalog-page"
-      data-testid={`collaboration-${kind}-page`}
-    >
-      {openResource && (
-        <ControlButton
-          variant="ghost"
-          size="sm"
-          type="button"
-          className="-ml-3 mb-4 self-start text-text-secondary"
-          data-testid="collaboration-resources-back-to-agents"
-          onClick={() => openResource('agents')}
-        >
-          <ArrowLeft aria-hidden="true" />
-          {agentMarketMessages[locale === 'zh-CN' ? 'zh-CN' : 'en'].backToAgents}
-        </ControlButton>
-      )}
-      <header className="collaboration-resource-collection-header">
-        <span className="collaboration-resource-collection-icon">
-          <PageIcon aria-hidden="true" />
-        </span>
-        <span className="collaboration-resource-collection-copy">
-          <span>
-            <h1>{pageCopy.title}</h1>
-            <em>
-              {deviceCatalog && !deviceCatalog.complete && !rowsInSource.length
-                ? '—'
-                : rowsInSource.length}
-            </em>
-          </span>
-          <p>{pageCopy.hint}</p>
-        </span>
-        {canCreate ? (
-          <ControlButton
-            variant="primary"
-            type="button"
-            className="collaboration-primary-button"
-            data-testid={`collaboration-${kind}-create`}
-            onClick={startCreate}
-          >
-            <Plus aria-hidden="true" />
-            {pageCopy.create}
-          </ControlButton>
-        ) : null}
-      </header>
-
-      {preferences && (
-        <section
-          className="mb-4 border-b border-border pb-4"
-          data-testid="collaboration-device-preferences"
-        >
-          {preferences}
-        </section>
-      )}
-      <div className="collaboration-resource-catalog-toolbar">
-        <div className="collaboration-resource-filter-stack">
-          <div
-            className="collaboration-resource-scope-filter"
-            role="group"
-            aria-label={messages.resourceSource}
-          >
-            {(['all', 'mine', 'shared'] as const).map(candidate => (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                className={scope === candidate ? 'active' : undefined}
-                aria-pressed={scope === candidate}
-                data-testid={`collaboration-${kind}-scope-${candidate}`}
-                key={candidate}
-                onClick={() => setScope(candidate)}
-              >
-                {candidate === 'all'
-                  ? messages.allSources
-                  : candidate === 'mine'
-                    ? messages.createdByMe
-                    : messages.teamShared}
-                <em>
-                  {deviceCatalog && !deviceCatalog.complete && !rows.length
-                    ? '—'
-                    : scopeCounts[candidate]}
-                </em>
-              </ControlButton>
-            ))}
-          </div>
-        </div>
-        <label className="collaboration-resource-catalog-search">
-          <Search aria-hidden="true" />
-          <ControlInput
-            data-testid={`collaboration-${kind}-search`}
-            placeholder={pageCopy.search}
-            value={query}
-            onChange={event => setQuery(event.target.value)}
-          />
-        </label>
-      </div>
-
-      {teamAgents && (
-        <PanelFeedback
-          state={teamAgents}
-          errorMessage={translate('todo.agent_picker_load_failed', '无法加载智能体')}
-          translate={translate}
-          testId="collaboration-teams-agents"
-        />
-      )}
-      {deviceCatalog ? (
-        <DeviceCatalogFeedback catalog={deviceCatalog} translate={translate} />
-      ) : null}
-      <section className="collaboration-resource-catalog-list" data-kind={kind}>
-        {visibleRows.length ? (
-          <div className="collaboration-resource-catalog-list-header">
-            <span>{pageCopy.title}</span>
-            {kind === 'teams' ? (
-              <>
-                <span>{messages.leader}</span>
-                <span>{messages.memberCount}</span>
-                <span>{messages.ownership}</span>
-                <span>{messages.usedBySpaces}</span>
-              </>
-            ) : (
-              <>
-                <span>{messages.runStatus}</span>
-                <span>{messages.lastSeen}</span>
-                <span>{messages.toolCount}</span>
-                <span>{messages.usedBySpaces}</span>
-              </>
-            )}
-            <span aria-hidden="true" />
-          </div>
-        ) : null}
-        {visibleRows.length ? (
-          visibleRows.map(row => (
-            <article
-              data-source={row.source}
-              data-testid={`collaboration-${kind}-row-${row.id}`}
-              key={row.id}
+    <div className="flex h-full min-w-0 flex-col" data-testid={`collaboration-${kind}-page`}>
+      <CollaborationSectionHeader
+        className="collaboration-resource-collection-header"
+        icon={PageIcon}
+        title={pageCopy.title}
+        parent={
+          openResource
+            ? {
+                icon: Bot,
+                label: messages.agents,
+                testId: 'collaboration-resources-back-to-agents',
+                onBack: () => openResource('agents'),
+              }
+            : undefined
+        }
+        actions={
+          canCreate ? (
+            <ControlButton
+              variant="primary"
+              type="button"
+              className="collaboration-primary-button"
+              data-testid={`collaboration-${kind}-create`}
+              onClick={startCreate}
             >
-              <span className="collaboration-resource-row-icon">
-                {kind === 'teams' ? (
-                  <UsersRound aria-hidden="true" />
-                ) : (
-                  <Monitor aria-hidden="true" />
-                )}
-              </span>
-              <span className="collaboration-resource-row-copy">
-                <strong>{row.name}</strong>
-                {row.detail ? <small>{row.detail}</small> : null}
-              </span>
-              {kind === 'teams' ? (
-                <>
-                  <span className="collaboration-resource-row-leader">
-                    {row.leaderKind === 'human' ? (
-                      <UserRound aria-hidden="true" />
-                    ) : (
-                      <Bot aria-hidden="true" />
-                    )}
-                    <span title={row.leader}>{row.leader}</span>
-                  </span>
-                  <span className="collaboration-resource-row-members">
-                    {row.participants.slice(0, 3).map(member => {
-                      const label = participantName(member, row.workspaceId)
-                      return (
-                        <span key={`${member.kind}:${member.id}`} title={label} aria-label={label}>
-                          {member.kind === 'human' ? (
-                            <UserRound aria-hidden="true" />
-                          ) : (
-                            <Bot aria-hidden="true" />
-                          )}
-                        </span>
-                      )
-                    })}
-                    {row.participants.length > 3 ? <em>+{row.participants.length - 3}</em> : null}
-                  </span>
-                  <span
-                    className="collaboration-resource-row-ownership"
-                    data-testid={`collaboration-team-owner-${row.id}`}
-                    title={row.ownership}
-                  >
-                    {row.ownership}
-                  </span>
-                  <span className="collaboration-resource-row-detail">{workspaceUsage(row)}</span>
-                </>
-              ) : (
-                <>
-                  <span className="collaboration-resource-row-status" data-tone={row.statusTone}>
-                    {row.status}
-                  </span>
-                  <DeviceLastSeen
-                    device={environments.find(device => device.id === row.id)!}
-                    locale={locale}
-                    messages={messages}
-                    now={now}
-                  />
-                  <span className="collaboration-resource-row-tools">
-                    {row.tools.slice(0, 3).map(tool => (
-                      <em key={tool}>{runtimeLabel(tool)}</em>
-                    ))}
-                    {row.tools.length > 3 ? <em>+{row.tools.length - 3}</em> : null}
-                  </span>
-                  <span className="collaboration-resource-row-detail">{workspaceUsage(row)}</span>
-                </>
-              )}
-              <span className="collaboration-resource-row-actions">
-                {kind === 'devices' &&
-                onDeleteDevice &&
-                canDeleteOfflineDevice(
-                  environments.find(device => device.id === row.id)!,
-                  currentUserId
-                ) ? (
-                  <Tooltip label={messages.deleteDevice}>
-                    <ControlButton
-                      variant="unstyled"
-                      type="button"
-                      className="collaboration-resource-settings-button collaboration-resource-delete-button"
-                      aria-label={messages.deleteDevice}
-                      data-testid={`collaboration-devices-delete-${row.id}`}
-                      onClick={() =>
-                        setDeletingDevice(environments.find(device => device.id === row.id)!)
-                      }
-                    >
-                      <Trash2 aria-hidden="true" />
-                    </ControlButton>
-                  </Tooltip>
-                ) : null}
-                {kind !== 'teams' && row.source === 'cloud' ? (
+              <Plus aria-hidden="true" />
+              {pageCopy.create}
+            </ControlButton>
+          ) : null
+        }
+      >
+        <span className="text-sm text-text-secondary">
+          {deviceCatalog && !deviceCatalog.complete && !rowsInSource.length
+            ? '—'
+            : rowsInSource.length}
+        </span>
+      </CollaborationSectionHeader>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className={`${section.body} collaboration-resource-catalog-page`}>
+          <p className="mb-4 text-sm text-text-secondary">{pageCopy.hint}</p>
+          {preferences && (
+            <section
+              className="mb-4 border-b border-border pb-4"
+              data-testid="collaboration-device-preferences"
+            >
+              {preferences}
+            </section>
+          )}
+          <div className="collaboration-resource-catalog-toolbar">
+            <div className="collaboration-resource-filter-stack">
+              <div
+                className="collaboration-resource-scope-filter"
+                role="group"
+                aria-label={messages.resourceSource}
+              >
+                {(['all', 'mine', 'shared'] as const).map(candidate => (
                   <ControlButton
                     variant="unstyled"
                     type="button"
-                    className="collaboration-resource-bind-button"
-                    data-testid={`collaboration-${kind}-bind-${row.id}`}
-                    onClick={() => {
-                      setBindingResourceId(row.id)
-                    }}
+                    className={scope === candidate ? 'active' : undefined}
+                    aria-pressed={scope === candidate}
+                    data-testid={`collaboration-${kind}-scope-${candidate}`}
+                    key={candidate}
+                    onClick={() => setScope(candidate)}
                   >
-                    {messages.addToSpace}
+                    {candidate === 'all'
+                      ? messages.allSources
+                      : candidate === 'mine'
+                        ? messages.createdByMe
+                        : messages.teamShared}
+                    <em>
+                      {deviceCatalog && !deviceCatalog.complete && !rows.length
+                        ? '—'
+                        : scopeCounts[candidate]}
+                    </em>
                   </ControlButton>
-                ) : null}
-                {
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    className="collaboration-resource-settings-button"
-                    aria-label={messages.resourceSettings}
-                    title={messages.resourceSettings}
-                    data-testid={`collaboration-${kind}-settings-${row.id}`}
-                    onClick={() => onManageResource(kind, row.id, row.source)}
-                  >
-                    <Settings aria-hidden="true" />
-                  </ControlButton>
-                }
-                {kind === 'teams' ? (
-                  <ControlButton
-                    variant="unstyled"
-                    type="button"
-                    className="collaboration-resource-settings-button collaboration-resource-delete-button"
-                    aria-label={messages.deleteTeam}
-                    title={messages.deleteTeam}
-                    data-testid={`collaboration-teams-delete-${row.id}`}
-                    onClick={() => setDeleteId(row.id)}
-                  >
-                    <Trash2 aria-hidden="true" />
-                  </ControlButton>
-                ) : null}
-              </span>
-            </article>
-          ))
-        ) : deviceCatalog && !deviceCatalog.complete ? null : (
-          <div className="collaboration-resource-catalog-empty">
-            <PageIcon aria-hidden="true" />
-            <strong>
-              {kind === 'devices'
-                ? translate('todo.device_catalog_empty', '尚未添加设备')
-                : domain === 'local'
-                  ? messages.noLocalTeams
-                  : messages.noCloudTeams}
-            </strong>
-            <p>{pageCopy.hint}</p>
+                ))}
+              </div>
+            </div>
+            <label className="collaboration-resource-catalog-search">
+              <Search aria-hidden="true" />
+              <ControlInput
+                data-testid={`collaboration-${kind}-search`}
+                placeholder={pageCopy.search}
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+              />
+            </label>
           </div>
-        )}
-      </section>
+
+          {teamAgents && (
+            <PanelFeedback
+              state={teamAgents}
+              errorMessage={translate('todo.agent_picker_load_failed', '无法加载智能体')}
+              translate={translate}
+              testId="collaboration-teams-agents"
+            />
+          )}
+          {deviceCatalog ? (
+            <DeviceCatalogFeedback catalog={deviceCatalog} translate={translate} />
+          ) : null}
+          <section className="collaboration-resource-catalog-list" data-kind={kind}>
+            {visibleRows.length ? (
+              <div className="collaboration-resource-catalog-list-header">
+                <span>{pageCopy.title}</span>
+                {kind === 'teams' ? (
+                  <>
+                    <span>{messages.leader}</span>
+                    <span>{messages.memberCount}</span>
+                    <span>{messages.ownership}</span>
+                    <span>{messages.usedBySpaces}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{messages.runStatus}</span>
+                    <span>{messages.lastSeen}</span>
+                    <span>{messages.toolCount}</span>
+                    <span>{messages.usedBySpaces}</span>
+                  </>
+                )}
+                <span aria-hidden="true" />
+              </div>
+            ) : null}
+            {visibleRows.length ? (
+              visibleRows.map(row => (
+                <article
+                  data-source={row.source}
+                  data-testid={`collaboration-${kind}-row-${row.id}`}
+                  key={row.id}
+                >
+                  <span className="collaboration-resource-row-icon">
+                    {kind === 'teams' ? (
+                      <UsersRound aria-hidden="true" />
+                    ) : (
+                      <Monitor aria-hidden="true" />
+                    )}
+                  </span>
+                  <span className="collaboration-resource-row-copy">
+                    <strong>{row.name}</strong>
+                    {row.detail ? <small>{row.detail}</small> : null}
+                  </span>
+                  {kind === 'teams' ? (
+                    <>
+                      <span className="collaboration-resource-row-leader">
+                        {row.leaderKind === 'human' ? (
+                          <UserRound aria-hidden="true" />
+                        ) : (
+                          <Bot aria-hidden="true" />
+                        )}
+                        <span title={row.leader}>{row.leader}</span>
+                      </span>
+                      <span className="collaboration-resource-row-members">
+                        {row.participants.slice(0, 3).map(member => {
+                          const label = participantName(member, row.workspaceId)
+                          return (
+                            <span
+                              key={`${member.kind}:${member.id}`}
+                              title={label}
+                              aria-label={label}
+                            >
+                              {member.kind === 'human' ? (
+                                <UserRound aria-hidden="true" />
+                              ) : (
+                                <Bot aria-hidden="true" />
+                              )}
+                            </span>
+                          )
+                        })}
+                        {row.participants.length > 3 ? (
+                          <em>+{row.participants.length - 3}</em>
+                        ) : null}
+                      </span>
+                      <span
+                        className="collaboration-resource-row-ownership"
+                        data-testid={`collaboration-team-owner-${row.id}`}
+                        title={row.ownership}
+                      >
+                        {row.ownership}
+                      </span>
+                      <span className="collaboration-resource-row-detail">
+                        {workspaceUsage(row)}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        className="collaboration-resource-row-status"
+                        data-tone={row.statusTone}
+                      >
+                        {row.status}
+                      </span>
+                      <DeviceLastSeen
+                        device={environments.find(device => device.id === row.id)!}
+                        locale={locale}
+                        messages={messages}
+                        now={now}
+                      />
+                      <span className="collaboration-resource-row-tools">
+                        {row.tools.slice(0, 3).map(tool => (
+                          <em key={tool}>{runtimeLabel(tool)}</em>
+                        ))}
+                        {row.tools.length > 3 ? <em>+{row.tools.length - 3}</em> : null}
+                      </span>
+                      <span className="collaboration-resource-row-detail">
+                        {workspaceUsage(row)}
+                      </span>
+                    </>
+                  )}
+                  <span className="collaboration-resource-row-actions">
+                    {kind === 'devices' &&
+                    onDeleteDevice &&
+                    canDeleteOfflineDevice(
+                      environments.find(device => device.id === row.id)!,
+                      currentUserId
+                    ) ? (
+                      <Tooltip label={messages.deleteDevice}>
+                        <ControlButton
+                          variant="unstyled"
+                          type="button"
+                          className="collaboration-resource-settings-button collaboration-resource-delete-button"
+                          aria-label={messages.deleteDevice}
+                          data-testid={`collaboration-devices-delete-${row.id}`}
+                          onClick={() =>
+                            setDeletingDevice(environments.find(device => device.id === row.id)!)
+                          }
+                        >
+                          <Trash2 aria-hidden="true" />
+                        </ControlButton>
+                      </Tooltip>
+                    ) : null}
+                    {kind !== 'teams' && row.source === 'cloud' ? (
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        className="collaboration-resource-bind-button"
+                        data-testid={`collaboration-${kind}-bind-${row.id}`}
+                        onClick={() => {
+                          setBindingResourceId(row.id)
+                        }}
+                      >
+                        {messages.addToSpace}
+                      </ControlButton>
+                    ) : null}
+                    {
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        className="collaboration-resource-settings-button"
+                        aria-label={messages.resourceSettings}
+                        title={messages.resourceSettings}
+                        data-testid={`collaboration-${kind}-settings-${row.id}`}
+                        onClick={() => onManageResource(kind, row.id, row.source)}
+                      >
+                        <Settings aria-hidden="true" />
+                      </ControlButton>
+                    }
+                    {kind === 'teams' ? (
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        className="collaboration-resource-settings-button collaboration-resource-delete-button"
+                        aria-label={messages.deleteTeam}
+                        title={messages.deleteTeam}
+                        data-testid={`collaboration-teams-delete-${row.id}`}
+                        onClick={() => setDeleteId(row.id)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </ControlButton>
+                    ) : null}
+                  </span>
+                </article>
+              ))
+            ) : deviceCatalog && !deviceCatalog.complete ? null : (
+              <div className="collaboration-resource-catalog-empty">
+                <PageIcon aria-hidden="true" />
+                <strong>
+                  {kind === 'devices'
+                    ? translate('todo.device_catalog_empty', '尚未添加设备')
+                    : domain === 'local'
+                      ? messages.noLocalTeams
+                      : messages.noCloudTeams}
+                </strong>
+                <p>{pageCopy.hint}</p>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
       {resourceDialogs}
       {deletingDevice && onDeleteDevice ? (
         <DeviceDeleteDialog

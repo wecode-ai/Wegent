@@ -244,7 +244,7 @@ function getCachedIssueSummary(
   return summary
 }
 
-function PersonalIssueStatusIcon({ status }: { status: string }) {
+export function PersonalIssueStatusIcon({ status }: { status: string }) {
   const Icon =
     status === 'completed'
       ? CheckCircle2

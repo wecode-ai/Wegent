@@ -19,7 +19,6 @@ import {
   Plus,
   UserRound,
   UserPlus,
-  UsersRound,
   X,
 } from 'lucide-react'
 import {
@@ -46,6 +45,7 @@ import { ScheduleRangeControl, AvatarMark } from './IssueEditorControls'
 import type { IssueDetailModel } from './useSharedIssueDetailModel'
 import {
   commentAssigneeValue,
+  isAgentAssignee,
   issueAssignmentOptions,
   issueAssignmentShortcuts,
   type IssueAssignmentShortcut,
@@ -362,13 +362,14 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       ? (item?.resource_participants ?? []).map(resource => ({
           value: `${resource.kind}:${resource.id}` as IssueAssigneeTarget,
           label: resource.name,
-          group: t(resource.kind === 'group' ? 'issue_creation.group' : 'todo.agents'),
+          group: t('issue_creation.agent'),
         }))
       : []),
-    ...projectGroups.map(group => ({
+    ...model.choices.leaders.map(({ group, name }) => ({
       value: `group:${group.id}` as IssueAssigneeTarget,
-      label: group.name,
-      group: t('issue_creation.group', '带团队的智能体'),
+      label: name,
+      description: group.leader.kind === 'agent' ? group.name : undefined,
+      group: t(group.leader.kind === 'human' ? 'todo.members' : 'issue_creation.agent'),
     })),
     ...(item?.assignee_group_id &&
     !projectGroups.some(group => group.id === item.assignee_group_id) &&
@@ -380,15 +381,14 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           {
             value: `group:${item.assignee_group_id}` as IssueAssigneeTarget,
             label: item.assignee_group_name || item.assignee_group_id,
-            group: t('issue_creation.group', '带团队的智能体'),
+            group: t('issue_creation.agent'),
           },
         ]
       : []),
     ...projectMembers
       .filter(
         member =>
-          member.can_be_assignee !== false ||
-          (nativeIssueProvider && member.role === 'Viewer')
+          member.can_be_assignee !== false || (nativeIssueProvider && member.role === 'Viewer')
       )
       .map(member => ({
         value: `user:${member.user_id}` as IssueAssigneeTarget,
@@ -405,18 +405,20 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         description: outsideLabel,
         searchText: directoryIds.has(user.id) ? assigneeQuery : undefined,
       })),
-    ...projectAgents.map(agent => ({
+    ...model.choices.standalone.map(agent => ({
       value: `agent:${agent.id}` as IssueAssigneeTarget,
       label: agent.name,
-      group: t('todo.agents', '机器人'),
+      group: t('issue_creation.agent'),
     })),
-    ...workspaceAgents.map(agent => ({
-      value: `resource:${agent.id}` as IssueAssigneeTarget,
-      label: agent.name,
-      group: t('todo.workspace_agents', '分组智能体'),
-    })),
+    ...workspaceAgents
+      .filter(agent => !model.choices.leaderIds.has(String(agent.team_id ?? agent.id)))
+      .map(agent => ({
+        value: `resource:${agent.id}` as IssueAssigneeTarget,
+        label: agent.name,
+        group: t('todo.workspace_agents', '分组智能体'),
+      })),
     ...wegentTeams
-      .filter(team => projectAgents.some(agent => agent.teamId === team.id))
+      .filter(team => model.choices.teamIds.has(team.id))
       .map(team => ({
         value: `team:${team.id}` as IssueAssigneeTarget,
         label: team.displayName || team.name,
@@ -490,6 +492,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
             canAssign || editable
               ? {
                   canAssignCurrent: canAssign,
+                  currentTarget: assigneeChanged ? undefined : assigneeTarget,
                   currentAssignee: assigneeChanged ? undefined : (assigneeName ?? undefined),
                   ...(editable && (editProps.project || !item.cloud_project_id)
                     ? {
@@ -611,11 +614,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
   )
   const assigneeValue = (
     <>
-      {assigneeTarget.startsWith('group:') ? (
-        <UsersRound aria-hidden="true" size={16} />
-      ) : assigneeTarget.startsWith('agent:') ||
-        assigneeTarget.startsWith('team:') ||
-        assigneeTarget.startsWith('resource:') ? (
+      {isAgentAssignee(assigneeTarget) ? (
         <Bot aria-hidden="true" size={16} />
       ) : desktopPropertyChip ? (
         assigneeName ? (
@@ -961,7 +960,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           key={resource.kind + ':' + resource.id}
           className="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-sm"
         >
-          <UsersRound className="h-4 w-4" aria-hidden="true" />
+          <Bot className="h-4 w-4" aria-hidden="true" />
           {resource.name}
         </span>
       ))}

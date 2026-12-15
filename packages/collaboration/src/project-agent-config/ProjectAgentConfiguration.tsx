@@ -28,6 +28,7 @@ import type { ProjectAgentConfigurationHost } from './types'
 import type { ProjectAgentConfigurationRecord } from './model'
 import styles from './ProjectAgentConfiguration.module.css'
 import { ProjectAgentPicker } from './ProjectAgentPicker'
+import { ProjectLeaderSelect } from './ProjectLeaderSelect'
 import { ProjectAgentList } from './ProjectAgentList'
 import { IconButton } from '../controls/IconButton'
 import { AgentSearchField } from '../platform/AgentSearchField'
@@ -44,6 +45,9 @@ type ProjectAgentConfigurationProps = {
   > & {
     name?: string
     namespace?: string
+    version?: number
+    leader_agent_id?: string | null
+    collaboration_groups?: CollaborationProject['collaboration_groups']
     task_provider?: string
   }
   resourceContext?: {
@@ -51,6 +55,7 @@ type ProjectAgentConfigurationProps = {
     namespace: string
   }
   onError(): void
+  onProjectChanged?(project: CollaborationProject): void
   onAgentsChange?(agents?: CollaborationAgent[]): void
   openComposerRequestId?: number
   onOpenComposerRequestConsumed?(requestId: number): void
@@ -66,6 +71,7 @@ export function ProjectAgentConfiguration({
   resourceContext,
   onError,
   onAgentsChange,
+  onProjectChanged,
   openComposerRequestId,
   onOpenComposerRequestConsumed,
   scope = 'project',
@@ -510,7 +516,25 @@ export function ProjectAgentConfiguration({
         </p>
       ) : !loadError || agents.length > 0 ? (
         <>
+          {scope === 'project' &&
+            project.version != null &&
+            onProjectChanged &&
+            (agents.length > 0 || project.leader_agent_id) && (
+              <ProjectLeaderSelect
+                key={projectId}
+                agents={agents}
+                api={api}
+                canManage={canManage}
+                projectId={projectId}
+                version={project.version}
+                leaderId={project.leader_agent_id}
+                onProjectChanged={onProjectChanged}
+                translate={translate}
+              />
+            )}
           <ProjectAgentList
+            leaderId={project.leader_agent_id}
+            localRoster={projectStore === 'local' ? project.collaboration_groups : undefined}
             agentRevision={agentRevision}
             api={api}
             projectId={projectId}
@@ -538,11 +562,11 @@ export function ProjectAgentConfiguration({
                 removingBinding
                   ? translate(
                       'todo.project_remove_binding_hint',
-                      '仅移除项目关联，保留源智能体、已有任务和执行历史。若团队仍在使用它，请先到「智能体 → 团队」调整。'
+                      '仅移除项目关联，保留源智能体、已有任务和执行历史。若它协助其他智能体，请先在对应智能体下调整分工。'
                     )
                   : translate(
                       'todo.delete_project_agent_hint',
-                      '将删除此项目中的智能体配置。已有任务和执行历史会保留。若团队仍在使用它，请先到「智能体 → 团队」调整。'
+                      '将删除此项目中的智能体配置。已有任务和执行历史会保留。若它协助其他智能体，请先在对应智能体下调整分工。'
                     )
               }
               labels={{

@@ -12,6 +12,7 @@ import type {
   CollaborationAgentAccess,
   SharedWorkspaceApi,
 } from '../ports/SharedWorkspaceApi'
+import { accessDraft, editGrant, accessChanges, hasAccessChanges } from './agentAccessDraft'
 import { AgentAccessPanel } from './AgentAccessPanel'
 
 const user = { entity_type: 'user', entity_id: '12' } as const
@@ -63,7 +64,9 @@ function editor() {
   const onDraftChange = vi.fn()
   const onSavingChange = vi.fn()
   const onSubmit = vi.fn((event: Event) => event.preventDefault())
-  const list = vi.fn<CollaborationAgentAccess['list']>(async () => ({ items: initial }))
+  const list = vi.fn<CollaborationAgentAccess['list']>(async () => ({
+    items: initial,
+  }))
   const listGroups = vi.fn<CollaborationAgentAccess['listGroups']>(async () => ({ items: [group] }))
   const change = vi.fn<CollaborationAgentAccess['change']>(async () => {})
   const searchUsers = vi.fn(async () => [
@@ -79,13 +82,15 @@ function editor() {
   }
   const members = { searchUsers } as unknown as SharedWorkspaceApi['members']
   container.addEventListener('submit', onSubmit)
-  const render = (teamId?: number, savingAgent = false) =>
+  const render = (teamId?: number, savingAgent = false, scope = 'default', revision = 0) =>
     act(async () =>
       root.render(
         <form>
           <AgentAccessPanel
             access={access}
             teamId={teamId}
+            namespace={scope}
+            revision={revision}
             ownerId={7}
             ownerLabel="Owner"
             members={members}
@@ -99,6 +104,7 @@ function editor() {
       )
     )
   return {
+    access,
     render,
     listGroups,
     list,
@@ -123,16 +129,23 @@ it('keeps creation grants local and distinct across people and authorized groups
   await click('kind-namespace')
   await input('design')
   await settleSearch()
-  expect(listGroups).toHaveBeenLastCalledWith({ q: 'design', signal: expect.any(AbortSignal) })
+  expect(listGroups).toHaveBeenLastCalledWith({
+    q: 'design',
+    signal: expect.any(AbortSignal),
+  })
   await click('add-namespace-12')
   expect(searchUsers).not.toHaveBeenCalled()
-  expect(element('private')?.textContent).toContain('仅维护者')
+  expect(element('private')?.textContent).toContain('管理员和维护者')
   await click('selected')
   await click('kind-user')
   listGroups.mockClear()
   await input('Da')
   await input('Dai')
-  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  const enter = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    bubbles: true,
+    cancelable: true,
+  })
   element('search')!.dispatchEvent(enter)
   expect(enter.defaultPrevented).toBe(true)
   expect([...container.querySelectorAll('button')].every(button => button.type === 'button')).toBe(
@@ -167,7 +180,10 @@ it('keeps creation grants local and distinct across people and authorized groups
 it('keeps the tail of a mixed page and resumes across sparse group searches without using stale results', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { render, listGroups, onDraftChange } = editor()
-  const items = [12, 13, 14, 15, 16].map(id => ({ ...group, entity_id: String(id) }))
+  const items = [12, 13, 14, 15, 16].map(id => ({
+    ...group,
+    entity_id: String(id),
+  }))
   let finish!: (page: AgentAccessGroupPage) => void
   listGroups
     .mockReturnValueOnce(
@@ -178,7 +194,10 @@ it('keeps the tail of a mixed page and resumes across sparse group searches with
     .mockResolvedValueOnce({ items, next_cursor: 'owner:16' })
     .mockResolvedValueOnce({ items: [], next_cursor: 'member:192' })
     .mockResolvedValueOnce({ items: [], next_cursor: 'member:384' })
-    .mockResolvedValueOnce({ items: [{ ...group, entity_id: '17' }], next_cursor: null })
+    .mockResolvedValueOnce({
+      items: [{ ...group, entity_id: '17' }],
+      next_cursor: null,
+    })
   await render()
   await click('selected')
   const previous = listGroups.mock.lastCall![0]!.signal!
@@ -231,7 +250,9 @@ it('never offers or submits old workspace or noncanonical grants as groups', asy
   list.mockResolvedValueOnce({
     items: invalid.map(target => ({ ...target, role: 'Maintainer' })),
   } as AgentGrantPage)
-  listGroups.mockResolvedValueOnce({ items: [...invalid, group] } as AgentAccessGroupPage)
+  listGroups.mockResolvedValueOnce({
+    items: [...invalid, group],
+  } as AgentAccessGroupPage)
   await render(42)
   expect(element('maintainers-list')).toBeNull()
   await click('selected')
@@ -245,7 +266,10 @@ it('keeps people pageable when group search fails and retries the current query 
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { render, listGroups, searchUsers } = editor()
   searchUsers.mockResolvedValue(
-    Array.from({ length: 6 }, (_, index) => ({ id: index + 1, user_name: 'D' + index }))
+    Array.from({ length: 6 }, (_, index) => ({
+      id: index + 1,
+      user_name: 'D' + index,
+    }))
   )
   listGroups.mockResolvedValueOnce({ items: [] }).mockRejectedValueOnce(new Error('offline'))
   await render()
@@ -257,7 +281,10 @@ it('keeps people pageable when group search fails and retries the current query 
   expect(element('add-user-6')).not.toBeNull()
   await click('picker-previous')
   await settleSearch()
-  expect(listGroups).toHaveBeenLastCalledWith({ q: 'D', signal: expect.any(AbortSignal) })
+  expect(listGroups).toHaveBeenLastCalledWith({
+    q: 'D',
+    signal: expect.any(AbortSignal),
+  })
   expect(container.querySelector('[role="alert"]')).toBeNull()
   expect(searchUsers).toHaveBeenCalledOnce()
   await click('more')
@@ -268,7 +295,10 @@ it('checks a full page of people once before slow groups arrive and checks the n
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const { render, list, listGroups, searchUsers } = editor()
   searchUsers.mockResolvedValue(
-    Array.from({ length: 5 }, (_, index) => ({ id: index + 1, user_name: 'D' + index }))
+    Array.from({ length: 5 }, (_, index) => ({
+      id: index + 1,
+      user_name: 'D' + index,
+    }))
   )
   let finish!: (page: AgentAccessGroupPage) => void
   listGroups.mockResolvedValueOnce({ items: [] }).mockReturnValueOnce(
@@ -277,15 +307,23 @@ it('checks a full page of people once before slow groups arrive and checks the n
     })
   )
   list
-    .mockResolvedValueOnce({ items: [], next_cursor: { Maintainer: 'user:25' } })
-    .mockResolvedValueOnce({ items: [{ ...initial[0], entity_id: '1', role: 'Maintainer' }] })
+    .mockResolvedValueOnce({
+      items: [],
+      next_cursor: { Maintainer: 'user:25' },
+    })
+    .mockResolvedValueOnce({
+      items: [{ ...initial[0], entity_id: '1', role: 'Maintainer' }],
+    })
     .mockResolvedValueOnce({ items: [] })
   await render(42)
   await click('selected')
   await input('D')
   await settleSearch()
   expect(list.mock.lastCall![1]).toMatchObject({
-    targets: ['1', '2', '3', '4', '5'].map(entity_id => ({ entity_type: 'user', entity_id })),
+    targets: ['1', '2', '3', '4', '5'].map(entity_id => ({
+      entity_type: 'user',
+      entity_id,
+    })),
   })
   expect(element('add-user-1')).toBeNull()
   expect(element('add-user-5')).not.toBeNull()
@@ -371,14 +409,20 @@ it('retains edits through a failed cursor read and only revokes the chosen subje
   await click('members-next')
   expect(container.querySelector('[role="alert"]')).not.toBeNull()
   await click('members-retry')
-  expect(list).toHaveBeenLastCalledWith(42, { role: 'Developer', cursor: 'user:12' })
+  expect(list).toHaveBeenLastCalledWith(42, {
+    role: 'Developer',
+    cursor: 'user:12',
+  })
   expect(element('remove-user-12')).toBeNull()
   expect(element('remove-namespace-12')).not.toBeNull()
   await click('save')
   expect(change).toHaveBeenCalledExactlyOnceWith(42, [{ ...user, role: null }])
   expect(element('members-next')).not.toBeNull()
   await click('maintainers-next')
-  expect(list).toHaveBeenLastCalledWith(42, { role: 'Maintainer', cursor: 'user:18' })
+  expect(list).toHaveBeenLastCalledWith(42, {
+    role: 'Maintainer',
+    cursor: 'user:18',
+  })
 })
 
 it('checks unpaged picker targets and preserves a promotion when explicitly clearing all members', async () => {
@@ -423,11 +467,130 @@ it('checks unpaged picker targets and preserves a promotion when explicitly clea
   await click('add-maintainer')
   await click('add-namespace-12')
   await click('private')
-  expect(container.textContent).toContain('保存后将清空指定成员名单')
+  expect(container.textContent).toContain('保存后将清空指定对象名单')
   await click('save')
   expect(change).toHaveBeenCalledExactlyOnceWith(42, [{ ...namespace, role: 'Maintainer' }], {
     clearDevelopers: true,
   })
   expect(element('remove-namespace-12')).not.toBeNull()
   expect(element('members-list')).toBeNull()
+})
+
+it('keeps per-subject resources distinct across role edits, clears and undo', () => {
+  const project = {
+    entity_type: 'project',
+    entity_id: '12',
+    display_name: 'Demo',
+  } as const
+  const saved = accessDraft(
+    { items: [{ ...initial[0], device_id: '2', model_id: '3' }, initial[1]] },
+    7
+  )
+  const cleared = editGrant(saved, saved, initial[0], 'Developer', {
+    device_id: null,
+  })
+  const promoted = editGrant(saved, cleared, initial[0], 'Maintainer')
+  const shared = editGrant(saved, promoted, project, 'Developer', {
+    model_id: '3',
+  })
+  expect(accessChanges(saved, shared)).toEqual([
+    { ...user, role: 'Maintainer', device_id: null },
+    {
+      entity_type: 'project',
+      entity_id: '12',
+      role: 'Developer',
+      model_id: '3',
+    },
+  ])
+  expect(editGrant(saved, shared, project, 'Maintainer')).toBe(shared)
+  const undone = editGrant(saved, promoted, initial[0], 'Developer', {
+    device_id: '2',
+  })
+  expect(hasAccessChanges(saved, undone)).toBe(false)
+  const fresh = accessDraft({ items: [] }, 7)
+  expect(
+    accessChanges(fresh, editGrant(fresh, fresh, group, 'Developer', { device_id: '2' }))
+  ).toEqual([{ ...namespace, role: 'Developer', device_id: '2' }])
+})
+
+it('offers bound projects only for use and keeps device and model controls separate', async () => {
+  const { access, render, change } = editor()
+  access.resourceOptions = async () => ({
+    devices: [{ id: '9', name: 'Laptop' }],
+    models: [],
+  })
+  access.projectOptions = vi.fn(async () => ({ projects: [{ id: '12', name: 'Demo' }] }))
+  await render(42)
+  await click('add-maintainer')
+  expect(access.projectOptions).not.toHaveBeenCalled()
+  expect(element('kind-project')).toBeNull()
+  await click('close-picker')
+  await click('add-member')
+  await click('kind-project')
+  await click('add-project-12')
+  await click('device_id-project-12')
+  await act(async () => {
+    document
+      .querySelector<HTMLElement>('[data-testid="agent-access-device_id-project-12-option-9"]')!
+      .click()
+  })
+  expect(element('device_id-project-12')?.textContent).toContain('Laptop')
+  expect(element('model_id-project-12')).not.toBeNull()
+  await click('save')
+  expect(change).toHaveBeenCalledExactlyOnceWith(42, [
+    {
+      entity_type: 'project',
+      entity_id: '12',
+      role: 'Developer',
+      device_id: '9',
+    },
+  ])
+})
+
+it('loads resources only for draft recipients and clears only group choices on namespace change', async () => {
+  const { access, render, onDraftChange, change } = editor()
+  access.resourceOptions = vi.fn(async () => ({
+    devices: [{ id: '9', name: 'Personal laptop' }],
+    models: [{ id: '8', name: 'Group model', namespace: 'research' }],
+  }))
+  await render(undefined, false, 'research')
+  await click('selected')
+  expect(access.resourceOptions).not.toHaveBeenCalled()
+  expect(element('kind-project')).toBeNull()
+  await click('add-namespace-12')
+  expect(onDraftChange.mock.lastCall![0]()).toEqual([{ ...namespace, role: 'Developer' }])
+  for (const [field, id] of [
+    ['device_id', '9'],
+    ['model_id', '8'],
+  ]) {
+    await click(field + '-namespace-12')
+    await act(async () => {
+      document
+        .querySelector<HTMLElement>(
+          `[data-testid="agent-access-${field}-namespace-12-option-${id}"]`
+        )!
+        .click()
+    })
+  }
+  expect(onDraftChange.mock.lastCall![0]()).toEqual([
+    { ...namespace, role: 'Developer', device_id: '9', model_id: '8' },
+  ])
+  expect(access.resourceOptions).toHaveBeenCalledWith(
+    undefined,
+    expect.any(AbortSignal),
+    'research'
+  )
+  expect(element('model_id-namespace-12')?.textContent).toContain('research')
+  await render(undefined, false, 'support', 1)
+  expect(access.resourceOptions).toHaveBeenLastCalledWith(
+    undefined,
+    expect.any(AbortSignal),
+    'support'
+  )
+  expect(onDraftChange.mock.lastCall![0](1)).toEqual([
+    { ...namespace, role: 'Developer', device_id: '9' },
+  ])
+  expect(element('device_id-namespace-12')?.textContent).toContain('个人')
+  expect(element('model_id-namespace-12')?.textContent).toContain('不提供')
+  expect(change).not.toHaveBeenCalled()
 })

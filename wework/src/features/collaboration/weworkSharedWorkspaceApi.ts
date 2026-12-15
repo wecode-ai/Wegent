@@ -445,6 +445,7 @@ export function createWeworkDeliverySharedWorkspaceApi(
                 DeliveryApi['updateCloudProject']
               >[1]['provider_config'],
               board_config: input.boardConfig,
+              leader_agent_id: input.leaderAgentId,
               board_views: input.boardViews,
               tag_change: input.tagChange,
               card_display: input.cardDisplay,

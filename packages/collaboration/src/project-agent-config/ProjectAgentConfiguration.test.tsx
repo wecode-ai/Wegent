@@ -270,7 +270,7 @@ describe("ProjectAgentConfiguration", () => {
     await render(api);
     await click("project-agent-delete-project-agent-1");
     await click("project-agent-delete-confirm");
-    expect(container.textContent).toContain("请先到「智能体 → 团队」替换或移除该智能体");
+    expect(container.textContent).toContain("请先在对应智能体下替换或移除该协作成员");
     expect(
       container.querySelector(
         '[data-testid="project-agent-delete-project-agent-1"]',
@@ -475,7 +475,8 @@ describe("ProjectAgentConfiguration", () => {
       name: "研发团队",
       runtime: "wegent",
       wegentTeamId: 12,
-      shareWithWorkspace: true,
+      shareWithWorkspace: false,
+      shareWithProject: true,
     });
     expect(element("project-agent-row-created-wegent")).toBeTruthy();
 
@@ -678,7 +679,8 @@ describe("ProjectAgentConfiguration", () => {
       name: "空间新智能体",
       runtime: "wegent",
       wegentTeamId: 91,
-      shareWithWorkspace: true,
+      shareWithWorkspace: false,
+      shareWithProject: true,
     });
     expect(element("project-agent-row-created-wegent")).toBeTruthy();
   });
@@ -1149,6 +1151,27 @@ describe("ProjectAgentConfiguration", () => {
     ).toBeNull();
     expect(element("project-agent-list")).toBeTruthy();
   });
+  it("only renews the project grant when reactivating a project-scoped Agent", async () => {
+    const { api, update } = createApi({
+      agents: [
+        projectAgent({
+          authorizationVersion: 3,
+          status: "archived",
+          canUse: false,
+          unavailableReason: "resource_sharing_required",
+        }),
+      ],
+    });
+    await render(api);
+    await click("project-agent-reactivate-project-agent-1");
+    expect(update).toHaveBeenCalledWith(project.id, "project-agent-1", {
+      version: 1,
+      status: "active",
+      shareWithProject: true,
+      shareWithWorkspace: false,
+    });
+  });
+
   it("CP09 exposes revoked bindings and allows administrators to share and re-enable them", async () => {
     const { api, update } = createApi({
       agents: [

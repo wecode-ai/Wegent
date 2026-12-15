@@ -271,7 +271,7 @@ export async function createCollaborationGroup(
   }
 ): Promise<string> {
   await page.goto('/collaboration/agents?teamProject=' + encodeURIComponent(projectId))
-  await expect(page.getByTestId('agent-team-project')).toHaveAttribute('data-value', projectId)
+  await expect(page.getByTestId('agent-market-project')).toHaveAttribute('data-value', projectId)
   await page.getByTestId('collaboration-group-open-create').click()
   await page.getByTestId('collaboration-group-name').fill(name)
   await page.getByTestId('collaboration-group-create-add-members').click()
@@ -282,6 +282,38 @@ export async function createCollaborationGroup(
     await page.getByTestId(`collaboration-group-create-member-human-${members.humanId}`).click()
   }
   await page.getByTestId('collaboration-group-create-add-members').click()
+  if (members.leader.type === 'human') {
+    // Human-led dispatch still needs to work for historical assignments.
+    // The editor can add a person as an assistant, but cannot promote one.
+    await expect(
+      page.getByTestId('collaboration-group-remove-member-human-' + members.leader.id)
+    ).toBeVisible()
+    await expect(
+      page.getByTestId('collaboration-group-leader-agent-' + members.agentIds[0])
+    ).toBeVisible()
+    await expect(
+      page.getByTestId('collaboration-group-leader-human-' + members.leader.id)
+    ).toHaveCount(0)
+    await page.getByTestId('collaboration-group-create-cancel').click()
+    const leader = { kind: 'human', id: members.leader.id, responsibility: '' }
+    const historical = await webApi<{ id: string }>(
+      page,
+      '/api/v1/cloud-projects/' + encodeURIComponent(projectId) + '/collaboration-groups',
+      {
+        method: 'POST',
+        body: {
+          name,
+          leader,
+          members: [
+            leader,
+            ...members.agentIds.map(id => ({ kind: 'agent', id, responsibility: '' })),
+          ],
+          coordination_mode: 'manager',
+        },
+      }
+    )
+    return historical.id
+  }
   await page.getByTestId('collaboration-group-leader').click()
   await page
     .getByTestId(`collaboration-group-leader-${members.leader.type}-${members.leader.id}`)

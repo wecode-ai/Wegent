@@ -55,7 +55,7 @@
   min-height: 0;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 0;
+  gap: 4px 12px;
   margin: 12px 0 0;
   padding: 0;
   font-size: var(--text-xs);
@@ -66,7 +66,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 0;
+  gap: 4px 12px;
   order: 1;
 }
 
@@ -595,6 +595,11 @@
   background: transparent;
 }
 
+.independent-issue-dialog .desktop-issue-detail .task-detail-comment-bar {
+  border-radius: 0;
+  background: rgb(var(--color-bg-base));
+}
+
 .desktop-issue-detail .task-detail-new-comment[data-workflow='true'],
 .desktop-issue-detail .task-detail-new-comment {
   padding: 12px 14px 8px;
@@ -989,6 +994,7 @@
 }
 
 .desktop-issue-work-idle {
+  margin-inline-end: 6px;
   padding-left: 6px;
   font-size: var(--text-sm);
   font-weight: 600;
@@ -1535,25 +1541,6 @@
 
 .desktop-issue-detail .task-detail-primary-metadata:empty {
   display: none;
-}
-
-.desktop-issue-detail
-  .task-detail-title-state:has(.task-detail-property-secondary:not(:empty))
-  .task-detail-primary-metadata::before,
-.desktop-issue-detail .task-detail-primary-metadata > :not(:first-child, :empty)::before,
-.desktop-issue-detail
-  .task-detail-title-state:has(
-    :is(.task-detail-primary-metadata, .task-detail-property-secondary):not(:empty)
-  )
-  .task-detail-expanded-properties::before {
-  width: 3px;
-  height: 3px;
-  flex: none;
-  margin-inline: 5px;
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.45;
-  content: '';
 }
 
 .desktop-issue-detail .task-detail-workspace-panel .is-timeline .task-detail-thread-message-header {

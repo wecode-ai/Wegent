@@ -33,6 +33,7 @@ pub(super) async fn eligible_runner<M: Mysql>(
     device: &KindRow,
     issues: Option<&HashMap<String, IssueMeta>>,
     viewer: Option<&wegent_identity::auth::UserRow>,
+    discovery: Option<&super::agent_offer::DiscoveryOffers>,
 ) -> MysqlResult<bool> {
     if execution_denial(mysql, redis, execution, issues, viewer.map(|v| v.id), None)
         .await?
@@ -72,19 +73,19 @@ pub(super) async fn eligible_runner<M: Mysql>(
     let primary = (execution.agent_id.as_deref().unwrap_or_default(), route);
     let automatic = execution.automatic();
     for (agent_id, route) in std::iter::once(primary).chain(groups) {
-        let policy = &route["execution_policy"];
         let model = &route["model"];
         let Ok(project_id) = execution.cloud_project_id.parse::<i64>() else {
             return Ok(false);
         };
-        let members = match candidates(
+        let (members, model_offer) = match candidates(
             mysql,
             project_id,
-            policy,
+            route,
             execution.assigner_user_id,
             agent_id,
             automatic,
             viewer.map(|v| v.id),
+            discovery,
         )
         .await
         {
@@ -98,7 +99,14 @@ pub(super) async fn eligible_runner<M: Mysql>(
             // checks still run. A routing denial is the Source's `HTTPException`
             // and drops the candidate; a dependency failure interrupts the read.
             match cloud_models
-                .require_cloud_model(execution.assigner_user_id, model, viewer)
+                .require_cloud_model(
+                    model_offer
+                        .as_ref()
+                        .map_or(execution.assigner_user_id, |m| m.grantor),
+                    model,
+                    viewer,
+                    model_offer.map(|m| m.resource),
+                )
                 .await
             {
                 Ok(()) => {}
@@ -252,13 +260,8 @@ pub(super) async fn check_execution<M: Mysql>(
     if device_id.is_empty() {
         return Ok(None);
     }
-    let Some(device) =
-        resolve_owned_device_alias(mysql, execution.executor_owner_user_id, device_id).await?
-    else {
-        return Ok(Some("device_authorization_revoked"));
-    };
     Ok(
-        (!execution_device_authorized(mysql, execution, device.id, read_access.workspace_id)
+        (!execution_device_authorized(mysql, execution, device_id, read_access.workspace_id)
             .await?)
             .then_some("device_authorization_revoked"),
     )
@@ -305,6 +308,7 @@ pub(super) async fn require_agent_use<M: Mysql>(
     mut team_id: Option<i64>,
     retained_agent: Option<&ChatAgentRow>,
 ) -> MysqlResult<bool> {
+    let mut project_only = false;
     if agent_id.is_empty() {
         // Assignments may reference a Team directly.
     } else if let Some(agent) = resolve_agent(mysql, agent_id, retained_agent).await? {
@@ -320,6 +324,7 @@ pub(super) async fn require_agent_use<M: Mysql>(
             return Ok(false);
         };
         let metadata = agent.metadata();
+        project_only = metadata["authorization_version"] == 3;
         team_id = integer(&metadata["wegent_team_id"]);
         let profile = execution.selection["runtime_profile_id"]
             .as_str()
@@ -341,8 +346,14 @@ pub(super) async fn require_agent_use<M: Mysql>(
         return Ok(false);
     }
     if let Some(team_id) = team_id.filter(|id| *id != 0) {
-        let Some(team) =
-            require_project_team(mysql, &execution.cloud_project_id, workspace_id, team_id).await?
+        let Some(team) = require_project_team(
+            mysql,
+            &execution.cloud_project_id,
+            workspace_id,
+            team_id,
+            project_only,
+        )
+        .await?
         else {
             return Ok(false);
         };
@@ -424,9 +435,15 @@ pub(crate) async fn require_project_agent(
         return Ok(None);
     }
     if let Some(team_id) = integer(&metadata["wegent_team_id"]).filter(|id| *id != 0) {
-        if require_project_team(mysql, project_id, workspace_id, team_id)
-            .await?
-            .is_none()
+        if require_project_team(
+            mysql,
+            project_id,
+            workspace_id,
+            team_id,
+            metadata["authorization_version"] == 3,
+        )
+        .await?
+        .is_none()
         {
             return Ok(None);
         }
@@ -459,6 +476,7 @@ pub(crate) async fn require_project_team(
     project_id: &str,
     workspace_id: Option<i64>,
     team_id: i64,
+    project_only: bool,
 ) -> MysqlResult<Option<KindRow>> {
     let Some(workspace) = workspace_kind(mysql, workspace_id).await? else {
         return Ok(None);
@@ -469,7 +487,11 @@ pub(crate) async fn require_project_team(
     let Some(workspace_id) = workspace_id else {
         return Ok(None);
     };
-    let grant = team_grant(mysql, team_id, workspace_id).await?;
+    let grant = if project_only {
+        crate::board_snapshot::permissions::project_team_grant(mysql, team_id, project_id).await?
+    } else {
+        team_grant(mysql, team_id, workspace_id).await?
+    };
     let Some(team) = kind_by_id(mysql, team_id).await? else {
         return Ok(None);
     };
@@ -478,6 +500,7 @@ pub(crate) async fn require_project_team(
     }
     let use_roles = ["Owner", "Maintainer", "Developer"];
     match grant.as_ref() {
+        None if project_only => return Ok(None),
         None => {
             if !legacy_team_binding(mysql, project_id, team_id, &team).await? {
                 return Ok(None);
@@ -489,7 +512,7 @@ pub(crate) async fn require_project_team(
             }
         }
     }
-    if !team_binding_exists(mysql, project_id, team_id).await? {
+    if !project_only && !team_binding_exists(mysql, project_id, team_id).await? {
         return Ok(None);
     }
     Ok(Some(team))
@@ -834,9 +857,30 @@ async fn recovery_available(
 async fn execution_device_authorized(
     mysql: &impl Mysql,
     execution: &QueueExecution,
-    device_id: i64,
+    device_id: &str,
     workspace_id: Option<i64>,
 ) -> MysqlResult<bool> {
+    let route = &execution.selection["runner_routing"];
+    let Some(offers) = super::agent_offer::checked_on(
+        &mut &*mysql,
+        &execution.cloud_project_id,
+        execution.agent_id.as_deref().unwrap_or_default(),
+        route,
+    )
+    .await?
+    else {
+        return Ok(false);
+    };
+    if let Some(device) = offers.device {
+        return device
+            .bound_on(&mut &*mysql, execution.executor_owner_user_id, device_id)
+            .await;
+    }
+    let Some(device) =
+        resolve_owned_device_alias(mysql, execution.executor_owner_user_id, device_id).await?
+    else {
+        return Ok(false);
+    };
     let authorized = execution_environment_ids(
         mysql,
         execution.cloud_project_id.parse().unwrap_or_default(),
@@ -846,7 +890,7 @@ async fn execution_device_authorized(
         execution.agent_id.as_deref().unwrap_or(""),
     )
     .await?;
-    Ok(authorized.contains(&device_id))
+    Ok(authorized.contains(&device.id))
 }
 
 /// `supports_model`: a native model must match the device catalog; a cloud

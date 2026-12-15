@@ -70,6 +70,11 @@ function fixture() {
 describe('template execution defaults', () => {
   it('routes new tasks to the persisted group and makes the stage view default without changing the status board', async () => {
     const { api, document, drafts, group, project } = fixture()
+    vi.mocked(api.projects.update).mockImplementationOnce(async () => ({
+      ...project,
+      version: 8,
+      leader_agent_id: 'coordinator',
+    }))
     project.board_config = {
       group_by: 'status',
       processing_start_status_id: 'in_progress',
@@ -93,7 +98,13 @@ describe('template execution defaults', () => {
         eventConfig: { executionTarget: 'existing_issue' },
       })
     )
-    const update = vi.mocked(api.projects.update).mock.calls[0][1]
+    expect(api.projects.update).toHaveBeenNthCalledWith(1, project.id, {
+      version: 7,
+      leaderAgentId: 'coordinator',
+    })
+    const update = vi.mocked(api.projects.update).mock.calls[1][1]
+    expect(update.version).toBe(8)
+    expect(update).not.toHaveProperty('leaderAgentId')
     expect(update.boardConfig).toEqual(project.board_config)
     const views = update.boardViews!
     expect(views.views[0].id).toBe('original')
@@ -150,6 +161,7 @@ describe('template execution defaults', () => {
 
   it('restores legacy tag grouping while preserving the configured status order and existing views', async () => {
     const { api, document, drafts, project } = fixture()
+    project.leader_agent_id = 'existing'
     project.board_config = {
       group_by: 'tag',
       processing_start_status_id: 'active',
@@ -172,7 +184,12 @@ describe('template execution defaults', () => {
     await applyProjectTemplate(api, project.id, document, drafts, 'zh-CN', 'Partial')
 
     const update = vi.mocked(api.projects.update).mock.calls[0][1]
-    expect(update.boardConfig).toEqual({ ...originalConfig, group_by: 'status' })
+    expect(api.projects.update).toHaveBeenCalledTimes(1)
+    expect(update).not.toHaveProperty('leaderAgentId')
+    expect(update.boardConfig).toEqual({
+      ...originalConfig,
+      group_by: 'status',
+    })
     expect(update.boardViews!.views.slice(0, originalViews!.views.length)).toEqual(
       originalViews!.views
     )

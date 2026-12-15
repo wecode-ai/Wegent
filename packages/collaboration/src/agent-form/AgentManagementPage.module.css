@@ -15,23 +15,11 @@
   --line: rgb(var(--color-border));
   --mid: rgb(var(--color-text-secondary));
 }
-.bar,
 .hero,
 .actions {
   display: flex;
   align-items: center;
   gap: 0.7em;
-}
-.bar {
-  min-height: 3.93em;
-  gap: 0.44em;
-  border-bottom: 1px solid var(--line);
-  padding: 0 1.28em;
-  color: var(--mid);
-}
-.bar > span {
-  border-inline-start: 1px solid var(--line);
-  padding-inline-start: 1em;
 }
 .scroll {
   min-height: 0;
@@ -40,9 +28,7 @@
   scrollbar-gutter: stable;
 }
 .body {
-  max-width: 77em;
-  margin: 0 auto;
-  padding: 1.2em 1.65em 1.5em;
+  composes: body from '../platform/CollaborationSection.module.css';
   container: studio / inline-size;
 }
 .hero {
@@ -87,12 +73,12 @@
   gap: 0.4em;
 }
 :is(.page, .settingsMenu) .tabs {
-  column-gap: 1.56em;
+  column-gap: 1.04em;
   overflow-x: auto;
   margin-bottom: 1.06em;
 }
 :is(.page, .settingsMenu) .tabs button {
-  padding: 0.41em 0.04em 0.78em;
+  padding: 0.41em 0.32em 0.78em;
   font-size: 0.969em;
   line-height: 1.47;
   letter-spacing: 0;
@@ -126,20 +112,10 @@
   font-weight: 600;
   flex: none;
 }
-.settingsProject {
-  margin-inline-start: auto;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 22%;
-  color: rgb(var(--color-text-secondary));
-  font-size: var(--text-sm);
+.settingsMenu > span {
+  max-width: 26%;
 }
-@container studio (max-width: 56rem) {
-  .settingsProject {
-    display: none;
-  }
-}
+
 @container studio (max-width: 41rem) {
   .settingsTitle {
     position: absolute;
@@ -175,14 +151,15 @@
 }
 .identity {
   display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(7.8em, 0.95fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.45fr) minmax(7.8em, 0.9fr) minmax(0, 1fr);
   align-items: start;
   gap: 0.75em;
 }
+.identity > div > span:first-child,
 .identity label > span,
 .about label > span,
 .maintainers > span,
-.basics > label > span {
+.basics > div > span:first-child {
   display: block;
   color: rgb(var(--color-text-primary));
   font-size: calc(var(--studio-font-size) * 0.93);
@@ -195,7 +172,7 @@
 .identity:has(> :nth-child(2):last-child) {
   grid-template-columns: 1.2fr 1fr;
 }
-.basics > label button,
+.basics > div > button,
 .basics .identity input,
 .basics .identity button,
 .basics .about textarea {
@@ -290,10 +267,10 @@
 .invitation {
   display: flex;
   flex-direction: column;
-  width: min(100%, 48em);
+  width: min(100%, 77em);
   min-height: 0;
   margin: 0 auto;
-  padding: 1.5em 0;
+  padding: 1.2em 0;
   overflow-y: auto;
 }
 @media (max-height: 520px) {

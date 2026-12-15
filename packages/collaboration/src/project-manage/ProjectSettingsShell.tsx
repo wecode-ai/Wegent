@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { ArrowLeft } from 'lucide-react'
+import { CollaborationParentLink } from '../platform/CollaborationSectionHeader'
+import { Folder } from 'lucide-react'
 import { createContext, useContext, useState, type ComponentType, type ReactNode } from 'react'
 import { TabsList, TabsRoot, TabsTab } from '../controls/Tabs'
 import studio from '../agent-form/AgentManagementPage.module.css'
@@ -76,18 +77,21 @@ export function ProjectSettingsShell({
       {layout === 'tabs' ? (
         <aside className={studio.settingsMenu}>
           {project && (
-            <ControlButton
-              type="button"
-              variant="ghost"
-              size="sm"
-              className="shrink-0"
-              data-testid={project.backTestId}
-              aria-label={project.backLabel}
-              title={project.backLabel}
-              onClick={project.onBack}
-            >
-              <ArrowLeft aria-hidden="true" />
-            </ControlButton>
+            <CollaborationParentLink
+              icon={Folder}
+              label={
+                <span
+                  data-testid={
+                    testId === 'project-settings-shell' ? 'cloud-project-header-title' : undefined
+                  }
+                >
+                  {project.name || project.backLabel}
+                </span>
+              }
+              backLabel={project.backLabel}
+              testId={project.backTestId}
+              onBack={project.onBack}
+            />
           )}
           <h2
             className={project ? studio.settingsTitle : 'sr-only'}
@@ -119,11 +123,6 @@ export function ProjectSettingsShell({
               </TabsList>
             </TabsRoot>
           </nav>
-          {project && (
-            <span className={studio.settingsProject} data-testid="cloud-project-header-title">
-              {project.name}
-            </span>
-          )}
         </aside>
       ) : (
         <aside className="collaboration-workspace-menu w-full shrink-0 overflow-x-auto border-b border-border px-3 py-2 md:w-44 md:overflow-y-auto md:border-b-0 md:border-r md:py-5">

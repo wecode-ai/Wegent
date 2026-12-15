@@ -12,7 +12,6 @@
     "mine": "I maintain"
   },
   "subtitle": "Delegate an issue to an agent or invite one to your project.",
-  "teams": "Teams",
   "info": "Agent information",
   "status": "Availability",
   "permissions": "My permissions",
@@ -24,11 +23,11 @@
   },
   "emptyHint": {
     "all": "Agents you can use will appear here.",
-    "shared": "Agents shared with you or your team will appear here.",
+    "shared": "Agents shared with you or your Wegent group will appear here.",
     "mine": "Agents you create or can maintain will appear here."
   },
   "category": "Agent category",
-  "search": "Search agents, responsibilities or teams",
+  "search": "Search agents, responsibilities or maintainers",
   "clearSearch": "Clear search",
   "device": "Device included",
   "model": "Model included",
@@ -36,13 +35,13 @@
   "clearFilters": "Clear filters",
   "noSearchMatch": "No matching agents",
   "otherMatches": "Other categories have matching agents.",
-  "searchHint": "Try another name, responsibility or team.",
+  "searchHint": "Try another name, responsibility or maintainer.",
   "allMatches": "See matches across all categories ({{count}})",
   "resetSearch": "Show all agents",
   "matchCount": "Matches ({{count}})",
   "showMore": "View all {{count}}",
   "unnamed": "Untitled agent",
-  "maintainedBy": "Maintained by {{name}}",
+  "createdBy": "Created by {{name}}",
   "sharedBy": "Shared by {{name}}",
   "sharedWithMe": "Shared with me",
   "details": "View details",
@@ -53,5 +52,13 @@
   "canManage": "You can manage this agent and delegate work.",
   "canDelegate": "You can delegate work. Only maintainers can edit settings.",
   "readOnly": "Only maintainers can edit settings.",
-  "modelHint": "Use your model or the project’s model."
+  "modelHint": "Use your own model when delegating.",
+  "resourcesForYou": "Resources for you",
+  "definitionOnly": "Only the agent definition is shared. Use your own device and model.",
+  "deviceHint": "Use your own device when delegating.",
+  "personalOnly": "These resources apply only when you use this agent. Inviting it to a project does not transfer access.",
+  "projectDevice": "Device provided for this project",
+  "projectModel": "Model provided for this project",
+  "assistantScope": "Each agent needs its own device and model permissions. Assistants do not inherit them from the lead agent.",
+  "projectScope": "Resources provided for this project apply only to this agent. Personal and group grants do not transfer to the project."
 }

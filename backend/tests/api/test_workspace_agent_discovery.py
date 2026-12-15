@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
 from app.models.kind import Kind
+from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.project_chat.service import compiled_bot_config
 from app.services.share import team_share_service
@@ -17,6 +18,7 @@ from tests.api.test_workspace_collaboration_api import (
     _workspace_project_with_maintainer,
 )
 from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
+from tests.utils.devices import create_app_device
 from tests.utils.namespace_members import add_group_member, group_namespace
 
 pytestmark = pytest.mark.usefixtures("python_reference_routes")
@@ -156,6 +158,7 @@ def test_market_only_projects_approved_grants_and_routing_modes(
 
     owner = test_client.get(market, headers=_auth(test_token))
     mine = next(row for row in owner.json()["agents"] if row["team_id"] == team.id)
+    assert mine["has_fixed_device"] is True
     assert mine["example"] == "Explain this invoice"
     assert mine["runtime"] == bot.json["spec"]["shellRef"]["name"]
 
@@ -186,7 +189,7 @@ def test_market_only_projects_approved_grants_and_routing_modes(
     assert row["runtime"] is None
     assert not row["can_delegate"] and not row["can_maintain"]
     assert row["workspace_ids"] == [str(workspace["id"])]
-    assert row["has_fixed_device"] is True
+    assert row["has_fixed_device"] is False
     assert row["has_fixed_model"] is False
     assert "model_policy" not in row and "members" not in row
     assert (
@@ -207,10 +210,42 @@ def test_market_only_projects_approved_grants_and_routing_modes(
     assert row["can_delegate"] and row["can_maintain"]
     assert not row["has_fixed_device"]
     assert not row["workspace_ids"]
+    device = create_app_device(test_db, user_id=test_user.id)
+    model = Kind(
+        kind="Model",
+        namespace="default",
+        name="private-model",
+        user_id=test_user.id,
+        is_active=True,
+        json={"spec": {"isWeworkAvailable": True}},
+    )
+    test_db.add(model)
+    test_db.flush()
+    for grant, resource in ((direct, device), (inherited, model)):
+        test_db.add(
+            ResourceMember(
+                resource_type="CollaborationAgent" + resource.kind,
+                resource_id=resource.id,
+                entity_type="agent_grant",
+                entity_id=str(grant.id),
+                invited_by_user_id=test_user.id,
+                role="Developer",
+                status="approved",
+            )
+        )
+    test_db.commit()
+    [row] = visible()
+    assert row["has_fixed_device"] and row["has_fixed_model"]
+    assert "private-model" not in str(row)
+    device.is_active = False
+    test_db.commit()
+    [row] = visible()
+    assert not row["has_fixed_device"] and row["has_fixed_model"]
     group.level = "organization"
     test_db.commit()
     [row] = visible()
     assert row["can_delegate"] and not row["can_maintain"]
+    assert not row["has_fixed_model"]
     group.level = "group"
     test_user.is_active = False
     test_db.commit()

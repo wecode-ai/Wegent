@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import section from './CollaborationSection.module.css'
 import { AgentSearchField } from './AgentSearchField'
 import { useAgentSearch } from './agentSearch'
-import { Bot, Check, ChevronRight, Layers, Monitor, Plus, UsersRound, SearchX } from 'lucide-react'
-import { useMemo, useRef, useState } from 'react'
+import { Bot, Check, ChevronRight, Layers, Monitor, Plus, SearchX } from 'lucide-react'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 import { ListPagination } from '../controls/ListPagination'
 import { SegmentedControl } from '../controls/SegmentedControl'
 import { TabsList, TabsPanel, TabsRoot, TabsTab } from '../controls/Tabs'
@@ -34,7 +36,7 @@ interface AgentMarketProps extends MarketActions {
   loadError?: string | null
   onOpenResource?(kind: 'devices'): void
   onRetry?(): void
-  onOpenTeams?(): void
+  projectFilter?: ReactNode
   onCreate?(): void
 }
 
@@ -46,11 +48,13 @@ const formatCount = (template: string, count: number) =>
   template.replace('{{count}}', String(count))
 
 function MarketSearch({
+  projectFilter,
   scope,
   filter,
   update,
   copy,
 }: {
+  projectFilter?: ReactNode
   scope: ResourceScope
   filter: MarketFilter
   update(change: Partial<MarketFilter>): void
@@ -66,6 +70,7 @@ function MarketSearch({
         testId="collaboration-agents-search"
         clearTestId="collaboration-agents-clear-search"
       />
+      {projectFilter}
       {scope !== 'mine' && (
         <div className={styles.filters}>
           {(['device', 'model'] as const).map(key => {
@@ -169,7 +174,7 @@ export function AgentMarket({
   messages,
   locale,
   onOpenResource,
-  onOpenTeams,
+  projectFilter,
   onCreate,
   unavailableSource,
   loadError,
@@ -296,164 +301,165 @@ export function AgentMarket({
         }}
         render={<div className={styles.list} hidden={Boolean(profile)} />}
       >
-        <header className={styles.header}>
-          <div>
-            <h1>{messages.agents}</h1>
-            <p>{copy.subtitle}</p>
-          </div>
-          <div className={styles.actions}>
-            {onOpenTeams && (
-              <Button
-                variant="outline"
-                size="sm"
-                type="button"
-                data-testid="collaboration-agents-teams"
-                onClick={onOpenTeams}
-              >
-                <UsersRound aria-hidden="true" />
-                {copy.teams}
-              </Button>
-            )}
-            {onOpenResource && (
-              <nav aria-label={copy.resources}>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  type="button"
-                  data-testid="collaboration-primary-devices"
-                  onClick={() => onOpenResource('devices')}
-                >
-                  <Monitor aria-hidden="true" />
-                  {messages.devices}
-                </Button>
-              </nav>
-            )}
-            {onCreate && (
-              <Button
-                variant="primary"
-                type="button"
-                size="sm"
-                data-testid="collaboration-agents-create"
-                onClick={onCreate}
-              >
-                <Plus aria-hidden="true" />
-                {messages.createAgent}
-              </Button>
-            )}
-          </div>
-        </header>
-        <div className={styles.toolbar}>
-          <TabsList appearance="surface" aria-label={messages.agents} className={styles.tabs}>
-            {tabs.map(tab => (
-              <TabsTab
-                appearance="surface"
-                key={tab}
-                type="button"
-                value={tab}
-                data-testid={`collaboration-agents-scope-${tab}`}
-              >
-                {copy.tabs[tab]}
-              </TabsTab>
-            ))}
-          </TabsList>
-          <MarketSearch filter={filter} scope={scope} update={update} copy={copy} />
-        </div>
-        <TabsPanel
-          key={scope}
-          ref={content}
-          value={scope}
-          className={styles.body}
-          data-testid={`collaboration-agents-panel-${scope}`}
-        >
-          {discover && catalog.sections.length > 1 && (
-            <SegmentedControl
-              className={styles.categories}
-              label={copy.category}
-              value={selected}
-              options={options}
-              onChange={select}
-            />
-          )}
-          {(loadError || unavailableSource) && (
-            <div role="alert" className="flex items-center gap-2 py-3 text-sm text-text-secondary">
-              {loadError || (unavailableSource && copy.unavailable[unavailableSource])}
-              <Button
-                variant="ghost"
-                type="button"
-                size="sm"
-                data-testid="collaboration-agents-retry"
-                onClick={onRetry}
-              >
-                {copy.retry}
-              </Button>
-            </div>
-          )}
-          {filter.query.trim() && !search.data ? (
-            <p className={styles.matches} role="status">
-              {messages.loading}
-            </p>
-          ) : !items.length ? (
-            !loadError &&
-            !unavailableSource && (
-              <EmptyMarket
-                scope={scope}
-                copy={copy}
-                filter={filter}
-                total={total}
-                update={update}
-                select={select}
-              />
-            )
-          ) : !discover || active ? (
+        <CollaborationSectionHeader
+          icon={Bot}
+          title={messages.agents}
+          actions={
             <>
-              {active && (
-                <p className={styles.matches} role="status">
-                  {formatCount(copy.matchCount, items.length)}
-                </p>
-              )}
-              {renderGrid(items, true)}
-            </>
-          ) : (
-            <div className={styles.groups}>
-              {catalog.sections.map(({ category: value, label, items: rows }) => {
-                if (selected && selected !== value) return null
-                const preview =
-                  !selected && catalog.sections.length > 1 && rows.length > previewSize
-                return (
-                  <section
-                    key={value}
-                    aria-label={label}
-                    data-testid={`collaboration-agents-section-${value}`}
+              {onOpenResource && (
+                <nav aria-label={copy.resources}>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    type="button"
+                    data-testid="collaboration-primary-devices"
+                    onClick={() => onOpenResource('devices')}
                   >
-                    <div className={styles.sectionTitle}>
-                      <h2>{label}</h2>
-                      <span>{rows.length}</span>
-                    </div>
-                    {renderGrid(preview ? rows.slice(0, previewSize) : rows, false)}
-                    {preview && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className={styles.more}
-                        data-testid={`collaboration-agents-more-${value}`}
-                        onClick={() => select(value)}
-                      >
-                        <span className={styles.faces}>
-                          {rows.slice(previewSize, previewSize + 3).map(item => (
-                            <MarketAvatar item={item} key={item.agent.id} />
-                          ))}
-                        </span>
-                        {formatCount(copy.showMore, rows.length)}
-                        <ChevronRight aria-hidden="true" />
-                      </Button>
-                    )}
-                  </section>
-                )
-              })}
-            </div>
-          )}
-        </TabsPanel>
+                    <Monitor aria-hidden="true" />
+                    {messages.devices}
+                  </Button>
+                </nav>
+              )}
+              {onCreate && (
+                <Button
+                  variant="primary"
+                  type="button"
+                  size="sm"
+                  data-testid="collaboration-agents-create"
+                  onClick={onCreate}
+                >
+                  <Plus aria-hidden="true" />
+                  {messages.createAgent}
+                </Button>
+              )}
+            </>
+          }
+        >
+          {' '}
+          <div className={styles.toolbar}>
+            <TabsList appearance="surface" aria-label={messages.agents} className={styles.tabs}>
+              {tabs.map(tab => (
+                <TabsTab
+                  appearance="surface"
+                  key={tab}
+                  type="button"
+                  value={tab}
+                  data-testid={`collaboration-agents-scope-${tab}`}
+                >
+                  {copy.tabs[tab]}
+                </TabsTab>
+              ))}
+            </TabsList>
+          </div>
+        </CollaborationSectionHeader>
+        <div className={`${section.body} flex w-full min-h-0 flex-1 flex-col`}>
+          <MarketSearch
+            projectFilter={projectFilter}
+            filter={filter}
+            scope={scope}
+            update={update}
+            copy={copy}
+          />
+          <TabsPanel
+            key={scope}
+            ref={content}
+            value={scope}
+            className={styles.body}
+            data-testid={`collaboration-agents-panel-${scope}`}
+          >
+            {discover && catalog.sections.length > 1 && (
+              <SegmentedControl
+                className={styles.categories}
+                label={copy.category}
+                value={selected}
+                options={options}
+                onChange={select}
+              />
+            )}
+            {(loadError || unavailableSource) && (
+              <div
+                role="alert"
+                className="flex items-center gap-2 py-3 text-sm text-text-secondary"
+              >
+                {loadError || (unavailableSource && copy.unavailable[unavailableSource])}
+                <Button
+                  variant="ghost"
+                  type="button"
+                  size="sm"
+                  data-testid="collaboration-agents-retry"
+                  onClick={onRetry}
+                >
+                  {copy.retry}
+                </Button>
+              </div>
+            )}
+            {filter.query.trim() && !search.data ? (
+              <p className={styles.matches} role="status">
+                {messages.loading}
+              </p>
+            ) : !items.length ? (
+              !loadError &&
+              !unavailableSource && (
+                <EmptyMarket
+                  scope={scope}
+                  copy={copy}
+                  filter={filter}
+                  total={total}
+                  update={update}
+                  select={select}
+                />
+              )
+            ) : !discover || active ? (
+              <>
+                {active && (
+                  <p className={styles.matches} role="status">
+                    {formatCount(copy.matchCount, items.length)}
+                  </p>
+                )}
+                {renderGrid(items, true)}
+              </>
+            ) : (
+              <div className={styles.groups}>
+                {catalog.sections.map(({ category: value, label, items: rows }) => {
+                  if (selected && selected !== value) return null
+                  const preview =
+                    !selected && catalog.sections.length > 1 && rows.length > previewSize
+                  return (
+                    <section
+                      key={value}
+                      aria-label={label}
+                      data-testid={`collaboration-agents-section-${value}`}
+                    >
+                      <div className={styles.sectionTitle}>
+                        <h2>{label}</h2>
+                        <span>{rows.length}</span>
+                      </div>
+                      {renderGrid(preview ? rows.slice(0, previewSize) : rows, false)}
+                      {preview && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className={styles.more}
+                          data-testid={`collaboration-agents-more-${value}`}
+                          onClick={() => select(value)}
+                        >
+                          <span className={styles.faces}>
+                            {rows.slice(previewSize, previewSize + 3).map(item => (
+                              <MarketAvatar item={item} key={item.agent.id} />
+                            ))}
+                          </span>
+                          {formatCount(copy.showMore, rows.length)}
+                          <ChevronRight aria-hidden="true" />
+                        </Button>
+                      )}
+                    </section>
+                  )
+                })}
+              </div>
+            )}
+          </TabsPanel>
+        </div>
       </TabsRoot>
     </div>
   )

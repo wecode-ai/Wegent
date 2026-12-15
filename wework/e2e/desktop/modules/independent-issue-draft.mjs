@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { verifyProjectGrant } from './agent-project-grant.mjs'
+import { verifyGroupCreation, verifyMarketAccess } from './agent-sharing-story.mjs'
 import { until } from './plugin-regression-fixture.mjs'
 import { waitForAttribute } from './workspace-flows.mjs'
 
@@ -36,22 +38,115 @@ export async function verifyDelegationSettings(control, { fixed = false } = {}) 
 }
 
 async function verifyMaintainerAccess(control, agent, { click, wait, sharing }) {
-  const { participant, participantToken, outsiderToken, request } = sharing
+  const {
+    participant,
+    participantToken,
+    outsiderToken,
+    request,
+    capture,
+    select,
+    group,
+    personal,
+    device,
+    shared,
+  } = sharing
   const endpoint = `/api/v1/collaboration-agents/${agent.id}`
   const save = async () => {
     await click(control, 'agent-access-save')
     await wait(control, `${testId('agent-access-panel')} [role="status"]`, { visible: true })
+    await capture('saved-grants')
   }
   await click(control, 'agent-studio-tab-access')
   await wait(control, testId('agent-access-owner'), { visible: true })
+  await capture('permissions')
   await click(control, 'agent-access-add-maintainer')
+  await wait(control, testId('agent-access-search'), { visible: true })
+  await capture('add-maintainer')
   await control.command('fill', testId('agent-access-search'), { value: participant.user_name })
   const add = `agent-access-add-user-${participant.id}`
   const remove = `agent-access-remove-user-${participant.id}`
   await wait(control, testId(add), { visible: true })
+  await capture('search-maintainer')
   await click(control, add)
   await wait(control, testId(remove), { visible: true })
+  await capture('new-maintainer')
   await save()
+  await verifyMarketAccess(agent, sharing, false, false)
+  const user = 'user-' + participant.id
+  const field = 'agent-access-device_id-' + user
+  await select(field, device, 'assign-device')
+  await click(control, 'agent-access-cancel')
+  await wait(control, testId(field) + '[data-value=""]', { visible: true })
+  await capture('cancel-offer')
+  await verifyMarketAccess(agent, sharing, false, false)
+  await select(field, device, 'save-device')
+  await save()
+  await verifyMarketAccess(agent, sharing, true, false)
+  const model = 'agent-access-model_id-' + user
+  await select(model, personal, 'save-model')
+  await save()
+  await verifyMarketAccess(agent, sharing, true, true)
+  await click(control, 'wework-agent-resource-creator-close')
+  await wait(control, testId('collaboration-agent-profile'), { visible: true })
+  await capture('after-close')
+  await click(control, 'collaboration-agent-profile-manage-' + agent.id)
+  await wait(control, testId('wework-agent-display-name'), { visible: true })
+  await capture('reopen-agent')
+  await click(control, 'agent-studio-tab-access')
+  await wait(control, testId(field) + `[data-value="${device}"]`, { visible: true })
+  await wait(control, testId(model) + `[data-value="${personal}"]`, { visible: true })
+  await capture('persisted-offers')
+  const previousSize = await control.command('setMainWindowSize', 'body', {
+    value: JSON.stringify({ width: 500, height: 700 }),
+  })
+  try {
+    await control.command('scrollIntoView', testId(model))
+    await capture('offers-narrow')
+    const [panel] = JSON.parse(
+      await control.command('getElementMetrics', testId('agent-access-panel'))
+    )
+    assert.ok(panel.scrollWidth <= panel.clientWidth + 1, 'Grant controls must fit a narrow editor')
+    for (const id of [field, model]) {
+      const [rect] = JSON.parse(await control.command('getElementMetrics', testId(id)))
+      assert.ok(
+        rect.left >= panel.left - 1 && rect.right <= panel.right + 1,
+        'Offer must fit the grant row: ' + id
+      )
+    }
+  } finally {
+    await control.command('setMainWindowSize', 'body', { value: previousSize })
+  }
+  await capture('offers-restored')
+  const direct = { entity_type: 'user', entity_id: String(participant.id), role: 'Maintainer' }
+  const invalid = {
+    changes: [
+      { ...direct, device_id: null },
+      {
+        entity_type: 'namespace',
+        entity_id: String(group.id),
+        role: 'Developer',
+        model_id: shared,
+      },
+    ],
+  }
+  await request(endpoint + '/access', 'PATCH', invalid, undefined, 404)
+  await verifyMarketAccess(agent, sharing, true, true)
+  assert.equal(
+    (await request(endpoint + '/access')).items.length,
+    1,
+    'A rejected batch must not add its other recipient'
+  )
+  await request(endpoint + '/resource-options', 'GET', undefined, participantToken, 404)
+  await request(
+    endpoint + '/access',
+    'PATCH',
+    { changes: [{ ...direct, model_id: personal }] },
+    participantToken,
+    404
+  )
+  await select(field, '', 'revoke-device')
+  await save()
+  await verifyMarketAccess(agent, sharing, false, true)
   const profile = await request(`${endpoint}/profile`, 'GET', undefined, participantToken)
   assert.equal(profile.display_name, agent.name)
   assert.deepEqual(Object.keys(profile).sort(), [
@@ -64,37 +159,65 @@ async function verifyMaintainerAccess(control, agent, { click, wait, sharing }) 
   await request(`${endpoint}/access`, 'GET', undefined, participantToken, 404)
   await request(`${endpoint}/profile`, 'GET', undefined, outsiderToken, 404)
   await click(control, remove)
+  await capture('revoke-user')
   await save()
   await request(`${endpoint}/profile`, 'GET', undefined, participantToken, 404)
 
   // A real Wegent group must confer the role independently of the removed personal grant.
-  const group = await request(
-    '/api/groups',
-    'POST',
-    { name: `agent-readers-${agent.id}` },
-    undefined,
-    201
-  )
-  await request(
-    `/api/groups/${group.name}/members`,
-    'POST',
-    { user_id: participant.id, role: 'Developer' },
-    undefined,
-    201
-  )
   await click(control, 'agent-access-add-maintainer')
+  await wait(control, testId('agent-access-search'), { visible: true })
+  await capture('open-group-picker')
   await click(control, 'agent-access-kind-namespace')
+  await capture('groups')
   await control.command('fill', testId('agent-access-search'), { value: group.name })
   const key = `namespace-${group.id}`
   await wait(control, testId(`agent-access-add-${key}`), { text: group.name, visible: true })
+  await capture('find-group')
   await click(control, `agent-access-add-${key}`)
+  await wait(control, testId('agent-access-device_id-' + key), { visible: true })
+  await capture('add-group')
+  await select('agent-access-device_id-' + key, device, 'group-device')
   await save()
+  await verifyMarketAccess(agent, sharing, true, false)
   assert.deepEqual(
     await request(`${endpoint}/profile`, 'GET', undefined, participantToken),
     profile
   )
   await request(`${endpoint}/profile`, 'GET', undefined, outsiderToken, 404)
+  await click(control, 'agent-access-add-maintainer')
+  await wait(control, testId('agent-access-search'), { visible: true })
+  await capture('add-direct-alongside-group')
+  await control.command('fill', testId('agent-access-search'), { value: participant.user_name })
+  await wait(control, testId(add), { visible: true })
+  await capture('find-direct-alongside-group')
+  await click(control, add)
+  await wait(control, testId(model), { visible: true })
+  await capture('two-recipients')
+  await select(model, personal, 'direct-model')
+  await save()
+  await verifyMarketAccess(agent, sharing, true, true)
+  await request(
+    '/api/groups/' + group.name + '/members/' + participant.id,
+    'DELETE',
+    undefined,
+    undefined,
+    204
+  )
+  await verifyMarketAccess(agent, sharing, false, true)
+  await click(control, remove)
+  await capture('remove-direct')
+  await save()
+  await request(endpoint + '/profile', 'GET', undefined, participantToken, 404)
+  await request(
+    '/api/groups/' + group.name + '/members',
+    'POST',
+    { user_id: participant.id, role: 'Developer' },
+    undefined,
+    201
+  )
+  await verifyMarketAccess(agent, sharing, true, false)
   await click(control, `agent-access-remove-${key}`)
+  await capture('remove-group')
   await save()
   await request(`${endpoint}/profile`, 'GET', undefined, participantToken, 404)
 }
@@ -102,6 +225,7 @@ async function verifyMaintainerAccess(control, agent, { click, wait, sharing }) 
 async function verifyAgentManagementPages(control, agent, { click, wait, sharing }) {
   const search = testId('collaboration-agents-search')
   const page = `main section${testId('wework-agent-resource-creator')}`
+  const { capture } = sharing
   const openEditor = async trigger => {
     await wait(control, testId(trigger), { visible: true })
     await click(control, trigger)
@@ -117,11 +241,48 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
       0
     )
   }
+  const discovery = testId('collaboration-agents-panel-all')
+  const section = discovery + ' [data-testid^="collaboration-agents-section-"]'
+  await wait(control, section + ' h2', { visible: true })
+  await wait(control, section + ' [data-testid^="collaboration-agents-row-"]', { visible: true })
+  const cards = async () =>
+    JSON.parse(await control.command('getTestIdOrder', discovery)).filter(id =>
+      id.startsWith('collaboration-agents-row-')
+    )
+  const allCards = await cards()
+  const supplied = 'collaboration-agents-row-' + sharing.modelOnlyAgent
+  assert.ok(allCards.includes(supplied))
+  await capture('market')
+  for (const [key, pressed] of [
+    ['device', true],
+    ['model', true],
+    ['device', false],
+    ['model', false],
+  ]) {
+    const id = 'collaboration-agents-filter-' + key
+    await click(control, id)
+    await wait(control, testId(id) + `[aria-pressed="${pressed}"]`, { visible: true })
+    const filtered = await cards()
+    if (key === 'device' && pressed) {
+      assert.equal(filtered.length, 1)
+      assert.notEqual(filtered[0], supplied)
+    } else if (key === 'model' && pressed) assert.deepEqual(filtered, [])
+    else if (key === 'device') assert.deepEqual(filtered, [supplied])
+    else assert.deepEqual(filtered, allCards)
+    await capture('toggle-' + key)
+  }
   await openEditor('collaboration-agents-create')
+  await capture('new-agent')
   await click(control, 'agent-studio-tab-team')
   await wait(control, `${page} ${testId('agent-team-panel')}`, { visible: true })
+  await capture('collaborators')
+  await click(control, 'agent-studio-tab-basics')
+  await wait(control, testId('wework-agent-display-name'), { visible: true })
+  await capture('basics')
+  await verifyGroupCreation(control, { click, wait, sharing })
   await click(control, 'wework-agent-resource-creator-close')
   await wait(control, search, { visible: true })
+  await capture('back-to-market')
   await control.command('fill', search, { value: agent.name })
   await wait(control, testId(`collaboration-agents-profile-${agent.id}`), { visible: true })
   const card = testId(`collaboration-agents-row-${agent.id}`)
@@ -130,14 +291,20 @@ async function verifyAgentManagementPages(control, agent, { click, wait, sharing
     1,
     'A discovery card must offer a single action to open its profile'
   )
+  await capture('search-agent')
   await click(control, `collaboration-agents-profile-${agent.id}`)
+  await wait(control, testId('collaboration-agent-profile'), { visible: true })
+  await capture('profile')
   await openEditor(`collaboration-agent-profile-manage-${agent.id}`)
+  await capture('manage-agent')
   await verifyMaintainerAccess(control, agent, { click, wait, sharing })
   await click(control, 'wework-agent-resource-creator-close')
   await wait(control, testId('collaboration-agent-profile'), { visible: true, text: agent.name })
+  await capture('after-edit')
   await click(control, 'collaboration-agent-profile-back')
   await wait(control, search, { visible: true })
   assert.equal(await control.command('getValue', search), agent.name)
+  await capture('return-to-results')
 }
 
 /** Return from both Agent pages and delegate from the original search result. */
@@ -152,22 +319,30 @@ export async function verifyCatalogDelegation(
     0
   )
   await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="false"]`)
+  await sharing.capture('projects')
   // Catalog creation always uses the cloud editor, even after visiting a project.
   await click(control, `collaboration-projects-board-${project.id}`)
   await wait(control, testId('cloud-project-header-title'), { text: project.name })
+  await sharing.capture('project')
   await navigate(control, 'collaboration-primary-agents')
   await verifyAgentManagementPages(control, agent, { click, wait, sharing })
   await wait(control, testId(`collaboration-agents-profile-${agent.id}`), { visible: true })
   await click(control, `collaboration-agents-profile-${agent.id}`)
   await wait(control, testId(`collaboration-agent-profile-invite-${agent.id}`), { visible: true })
+  await sharing.capture('invite-actions')
   await click(control, `collaboration-agent-profile-invite-${agent.id}`)
   await wait(control, testId('agent-invite-project'))
+  await sharing.capture('invite-project')
   await click(control, 'agent-invite-cancel')
   await wait(control, testId('agent-invite-dialog'), { visible: false })
+  await sharing.capture('cancel-project-invitation')
+  await verifyProjectGrant(control, { agent, project, sharing, click, wait })
   await click(control, `collaboration-agent-profile-delegate-${agent.id}`)
   await verifyDelegationSettings(control)
+  await sharing.capture('delegate-issue')
   await click(control, 'independent-issue-close')
   await wait(control, testId('independent-issue-dialog'), { visible: false })
+  await sharing.capture('close-delegation')
 }
 
 /** Delegate to a group after its leader has changed from selectable to fixed routing. */
@@ -208,8 +383,16 @@ export async function verifyAgentLedIssue(
   await control.command('fill', testId('independent-issue-title'), { value: group.name })
   await openIssueCollaborators(control)
   await click(control, 'issue-participant-tab-agent')
-  await click(control, 'issue-participant-tab-group')
   await wait(control, testId(`issue-participant-invite-group:${group.id}`))
+  await control.command('waitFor', testId(`issue-participant-invite-group:${group.id}`), {
+    text: agent.name,
+  })
+  assert.equal(
+    Number(
+      await control.command('getElementCount', testId(`issue-participant-invite-agent:${agent.id}`))
+    ),
+    0
+  )
   await click(control, `issue-participant-invite-group:${group.id}`)
   await click(control, `issue-participant-assignee-group:${group.id}`)
   await verifyDelegationSettings(control, { fixed: true })

@@ -61,6 +61,7 @@ export interface WorkspaceProjectUpdateInput {
   defaultIssueSecurity?: "open" | "related";
   providerConfig?: Record<string, unknown>;
   boardConfig?: CollaborationProject["board_config"];
+  leaderAgentId?: string | null;
   boardViews?: CollaborationProject["board_views"];
   cardDisplay?: CollaborationProject["card_display"];
   pullRequestAutomation?: Record<string, unknown>;
@@ -838,8 +839,22 @@ export interface SharedCollaborationWorkspacesApi {
   ): Promise<CollaborationWorkspace>;
 }
 
-export interface AgentGrant {
-  entity_type: 'user' | 'namespace'
+export interface AgentGrantResources {
+  device_id?: string | null
+  model_id?: string | null
+}
+
+export interface AgentResourceOptions {
+  devices: { id: string; name: string; namespace?: string }[]
+  models: { id: string; name: string; namespace?: string }[]
+}
+
+export interface AgentProjectOptions {
+  projects: { id: string; name: string }[]
+}
+
+export interface AgentGrant extends AgentGrantResources {
+  entity_type: 'user' | 'namespace' | 'project'
   entity_id: string
   display_name: string
   role: 'Developer' | 'Maintainer'
@@ -853,7 +868,7 @@ export interface AgentProfile {
   version: string
 }
 
-export type AgentGrantChange = Pick<AgentGrant, 'entity_type' | 'entity_id'> & {
+export type AgentGrantChange = AgentGrantResources & Pick<AgentGrant, 'entity_type' | 'entity_id'> & {
   role: AgentGrant['role'] | null
 }
 
@@ -872,6 +887,12 @@ export type AgentGrantQuery =
   | { targets: Pick<AgentGrant, 'entity_type' | 'entity_id'>[] }
 
 export interface CollaborationAgentAccess {
+  resourceOptions?(
+    teamId: number | undefined,
+    signal?: AbortSignal,
+    namespace?: string
+  ): Promise<AgentResourceOptions>
+  projectOptions?(teamId: number, signal?: AbortSignal): Promise<AgentProjectOptions>
   listGroups(query?: {
     q?: string
     cursor?: string

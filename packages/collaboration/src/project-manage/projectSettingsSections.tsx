@@ -5,7 +5,10 @@
 import type { ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import type { ProjectSettingsSection } from './ProjectSettingsShell'
-import { projectSettingsContentClassName } from './ProjectSettingsPage'
+import {
+  projectSettingsContentClassName,
+  projectSettingsPageClassName,
+} from './ProjectSettingsPage'
 
 export function projectAiSettingsGroup(translate: CollaborationTranslate) {
   return {
@@ -37,7 +40,10 @@ export function createProjectParticipantSections({
       label: group.label,
       testId: `${testIdPrefix}-agents`,
       content: (
-        <div className="px-5 pb-6 pt-6 text-sm" data-testid="collaboration-project-members-page">
+        <div
+          className={projectSettingsPageClassName}
+          data-testid="collaboration-project-members-page"
+        >
           <div className={projectSettingsContentClassName}>
             <div data-testid="collaboration-project-agents-page">{agentsContent}</div>
             <div className="mt-8">{membersContent}</div>

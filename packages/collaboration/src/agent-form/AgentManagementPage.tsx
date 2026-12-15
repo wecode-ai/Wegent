@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { AgentAvatar } from './AgentAvatar'
+import { CollaborationSectionHeader } from '../platform/CollaborationSectionHeader'
 import { ArrowLeft, Bot, ChevronRight, LoaderCircle } from 'lucide-react'
 import { isImeComposingEvent } from '@wegent/chat-core/ime'
 import { useFocusRequest } from '../dom-events'
@@ -16,28 +18,31 @@ const messages = {
   'zh-CN': {
     back: '返回智能体',
     basics: '基本资料',
-    team: '团队',
+    team: '协作成员',
     access: '权限与共享',
     projects: '项目与版本',
     unnamed: '未命名智能体',
     draft: '草稿',
     maintainers: '维护者',
     dirty: '未保存',
+    locationHint: '切换保存位置会清除已选的组资源，保留个人资源。',
     maintainerHint: '查看维护者与权限',
-    delegate: '委托一件事',
+    delegate: '委托一次',
   },
   en: {
     back: 'Back to agents',
     basics: 'Basic profile',
-    team: 'Team',
+    team: 'Assistants',
     access: 'Access and sharing',
     projects: 'Projects and versions',
     unnamed: 'Untitled agent',
     draft: 'Draft',
     maintainers: 'Maintainers',
     dirty: 'Unsaved',
+    locationHint:
+      'Changing the save location clears selected group resources and keeps personal resources.',
     maintainerHint: 'View maintainers and permissions',
-    delegate: 'Delegate work',
+    delegate: 'Delegate once',
   },
 }
 export type StudioTab = 'basics' | 'team' | 'access' | 'projects'
@@ -46,12 +51,14 @@ export interface AgentStudio {
   tab: StudioTab
   select(tab: StudioTab): void
   creating: boolean
+  ownerType?: string
   maintainer: string
   projectName?: string
   backLabel?: string
   dirtyAccess: boolean
   team?(name: string, save?: () => void): ReactNode
-  access?(busy: boolean): ReactNode
+  access?(busy: boolean, namespace?: string): ReactNode
+  onNamespaceChange?(): void
   projects?: ReactNode
   delegate?(): void
   savingAccess: boolean
@@ -78,36 +85,37 @@ function StudioPanel({
 
 export function AgentPageHeader({
   back,
+  parentTitle,
   title,
   busy,
   testId,
   onBack,
 }: {
   back: string
+  parentTitle: string
   title: string
   busy: boolean
   testId: string
   onBack(): void
 }) {
   return (
-    <header className={styles.bar}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        data-testid={testId}
-        onClick={onBack}
-        disabled={busy}
-      >
-        <ArrowLeft aria-hidden />
-        {back}
-      </Button>
-      <span>{title}</span>
-    </header>
+    <CollaborationSectionHeader
+      icon={Bot}
+      title={title}
+      parent={{
+        label: parentTitle,
+        backLabel: back,
+        icon: Bot,
+        testId,
+        onBack,
+        disabled: busy,
+      }}
+    />
   )
 }
 
 export function AgentManagementPage({
+  namespace,
   studio,
   name,
   title,
@@ -127,6 +135,7 @@ export function AgentManagementPage({
   instructions,
   controls,
 }: {
+  namespace?: string
   studio: AgentStudio
   name: string
   title: string
@@ -190,6 +199,7 @@ export function AgentManagementPage({
         }}
       >
         <AgentPageHeader
+          parentTitle={studio.projectName ?? (studio.locale === 'zh-CN' ? '智能体' : 'Agents')}
           back={
             studio.backLabel ??
             (studio.projectName
@@ -206,9 +216,13 @@ export function AgentManagementPage({
         <div className={styles.scroll}>
           <div className={styles.body}>
             <div className={styles.hero}>
-              <span className={styles.avatar}>
-                <Bot aria-hidden />
-              </span>
+              {creating ? (
+                <span className={styles.avatar}>
+                  <Bot aria-hidden />
+                </span>
+              ) : (
+                <AgentAvatar name={name} ownerType={studio.ownerType} />
+              )}
               <div className={styles.heading}>
                 <h1>{name.trim() || copy.unnamed}</h1>
                 <span>
@@ -219,6 +233,10 @@ export function AgentManagementPage({
                     : creating
                       ? copy.draft
                       : studio.maintainer}
+                  <span role="status">
+                    {studio.dirtyAccess &&
+                      ` · ${copy.access}${studio.locale === 'zh-CN' ? '' : ' · '}${copy.dirty}`}
+                  </span>
                 </span>
               </div>
               <div className={styles.actions}>
@@ -267,7 +285,6 @@ export function AgentManagementPage({
                     data-testid={'agent-studio-tab-' + value}
                   >
                     {copy[value]}
-                    {value === 'access' && studio.dirtyAccess && ' · ' + copy.dirty}
                   </TabsTab>
                 ))}
               </TabsList>
@@ -282,6 +299,9 @@ export function AgentManagementPage({
                   hidden={loading}
                 >
                   <section className={styles.basics} data-testid={testIds.dialog + '-panel-basic'}>
+                    {creating && owner && studio.dirtyAccess && (
+                      <p className="text-xs text-text-secondary">{copy.locationHint}</p>
+                    )}
                     {owner}
                     <div className={styles.identity}>
                       {identity}
@@ -323,7 +343,7 @@ export function AgentManagementPage({
               )}
               {studio.access && (
                 <StudioPanel value="access" active={tab === 'access'}>
-                  {studio.access(busy)}
+                  {studio.access(busy, namespace)}
                 </StudioPanel>
               )}
               {studio.projects && (

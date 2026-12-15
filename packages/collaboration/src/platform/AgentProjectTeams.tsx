@@ -4,8 +4,8 @@
 import { useMemo } from 'react'
 import { AgentPageHeader } from '../agent-form/AgentManagementPage'
 import styles from '../agent-form/AgentManagementPage.module.css'
-import { SearchableSelect } from '../controls/SearchableSelect'
-import { createCollaborationTranslator, type CollaborationLocale } from '../i18n'
+import { AgentMarketProjectFilter } from './AgentMarketProjectFilter'
+import type { CollaborationLocale } from '../i18n'
 import { canAccessCollaborationProjectView } from '../permissions'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { ProjectCollaborationGroups } from '../project-manage/ProjectCollaborationGroups'
@@ -47,28 +47,15 @@ export function AgentProjectTeams({
   onSelect(id: string): void
   onProjectChanged(project: CollaborationProject): void
 }) {
-  const t = createCollaborationTranslator(locale)
   const copy = agentMarketMessages[locale]
   const messages = platformMessages[locale]
-  const choices = useMemo(() => {
-    const eligible = projects.filter(project =>
-      canAccessCollaborationProjectView(project, 'manage')
-    )
-    return {
-      byId: new Map(eligible.map(project => [project.id, project])),
-      options: eligible.map(project => ({
-        group: messages.projects,
-        value: project.id,
-        label: project.name,
-        description:
-          project.project_store === 'local'
-            ? messages.localSource
-            : project.workspace_context?.name || messages.cloudSource,
-        testId: 'agent-team-project-' + project.id,
-      })),
-    }
-  }, [projects, messages])
-  const project = choices.byId.get(projectId)
+  const project = useMemo(
+    () =>
+      projects.find(
+        item => item.id === projectId && canAccessCollaborationProjectView(item, 'manage')
+      ),
+    [projects, projectId]
+  )
   const source = navigationApis?.find(
     item =>
       (item.projects.location ?? 'cloud') ===
@@ -81,27 +68,20 @@ export function AgentProjectTeams({
   return (
     <section className={styles.page} data-testid="agent-project-teams">
       <AgentPageHeader
+        parentTitle={messages.agents}
         back={copy.backToAgents}
-        title={copy.teams}
+        title={project?.name ?? messages.agents}
         busy={false}
         testId="agent-project-teams-back"
         onBack={onBack}
       />
       <div className={styles.scroll}>
-        <div className="mx-auto max-w-4xl space-y-5 px-5 py-6 text-sm">
-          <SearchableSelect
-            testId="agent-team-project"
-            accessibleLabel={messages.projects}
+        <div className={`${styles.body} space-y-5`}>
+          <AgentMarketProjectFilter
+            projects={projects}
             value={project?.id ?? ''}
-            options={choices.options}
-            onChange={onSelect}
-            emptyLabel={t('todo.invite_no_match', '没有匹配的项目')}
-            searchTestId="agent-team-project-search"
-            groupLimit={30}
-            showAllLabel={(_, count) => t('common.more', '更多') + ' (' + count + ')'}
-            searchPlaceholder={t('todo.invite_choose_project', '选择项目')}
-            density="compact"
-            className="max-w-xs"
+            locale={locale}
+            onChange={id => (id ? onSelect(id) : onBack())}
           />
           {project && (
             <ProjectCollaborationGroups

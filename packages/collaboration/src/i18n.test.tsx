@@ -20,7 +20,7 @@ describe("collaboration i18n", () => {
       'todo.project_members': 'Project members',
       'todo.project_team_roles': 'Team roles',
       'todo.project_run_arrangements': 'Run settings',
-      'todo.target_collaboration_group': 'Agent with a team',
+      'todo.target_collaboration_group': 'Lead agent',
       'todo.collaboration_groups_unavailable_description': 'Team roles are currently unavailable.',
       "todo.project_agents": "Agents",
       "todo.archive_project_agent": "Deactivate",

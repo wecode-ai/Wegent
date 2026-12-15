@@ -12,9 +12,12 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from app.models.delivery import ProjectChatAgent
+from app.models.namespace import Namespace
+from app.models.resource_member import ResourceMember
 from app.models.user import User
 from app.services.execution import team_readiness
 from app.services.project_chat.service import compiled_bot_config
+from app.services.workspaces.agent_access import project_agent_resources
 from app.services.workspaces.agent_market import list_agent_market
 from app.services.workspaces.personal_resources import WorkspacePersonalResourceService
 from tests.api.test_personal_resources_queries import _catalog, _kind
@@ -22,7 +25,8 @@ from tests.api.test_workspace_collaboration_api import (
     _auth,
     _workspace_project_with_maintainer,
 )
-from tests.api.test_workspace_shared_agents import _native_team
+from tests.api.test_workspace_shared_agents import _agent_grant, _native_team
+from tests.utils.devices import create_app_device
 
 pytestmark = pytest.mark.usefixtures("python_reference_routes")
 
@@ -225,7 +229,7 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
     monkeypatch.setattr(
         "app.core.cache.cache_manager.mget_or_raise", AsyncMock(return_value={})
     )
-    workspace, project, _, _ = _workspace_project_with_maintainer(
+    workspace, project, maintainer, _ = _workspace_project_with_maintainer(
         test_client, test_db, test_token
     )
     team = _native_team(test_db, test_user)
@@ -256,6 +260,42 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
         return [row["team_id"] for row in response.json()["agents"]]
 
     assert candidates() == [team.id]
+    # The same bound Team may be offered to several projects. Only the exact
+    # active project grant can supply the device in this picker.
+    device = create_app_device(test_db, user_id=test_user.id)
+    offer = _agent_grant(team, "project", "different-project")
+    test_db.add(offer)
+    test_db.flush()
+    test_db.add(
+        ResourceMember.create(
+            resource_type="CollaborationAgentDevice",
+            resource_id=device.id,
+            entity_type="agent_grant",
+            entity_id=str(offer.id),
+            invited_by_user_id=test_user.id,
+            role="Developer",
+            status="approved",
+        )
+    )
+    test_db.commit()
+
+    def project_device():
+        response = test_client.get(picker, headers=_auth(test_token))
+        assert response.status_code == 200, response.text
+        [agent] = response.json()["agents"]
+        return agent["has_fixed_device"]
+
+    assert not project_device()
+    offer.entity_id = str(project["id"])
+    test_db.commit()
+    assert project_device()
+    [shared] = list_agent_market(test_db, maintainer.id, str(project["id"]))
+    assert shared["has_fixed_device"] and shared["can_delegate"]
+    assert not list_agent_market(test_db, maintainer.id)
+    offer.status = "rejected"
+    test_db.commit()
+    assert not project_device()
+    assert not list_agent_market(test_db, maintainer.id, str(project["id"]))
     removed = test_client.delete(
         f"/api/v1/workspaces/{workspace['id']}/agents/{team.id}",
         headers=_auth(test_token),
@@ -286,3 +326,81 @@ def test_selecting_catalog_agent_does_not_bypass_execution_validation(
         rejected.value.detail
         == f"Wegent Team is not runnable: Team '{team.name}' configuration is invalid"
     )
+
+
+def test_catalog_rechecks_group_resource_authority(
+    test_db: Session, test_user: User, test_admin_user: User
+) -> None:
+    grantor, recipient = test_user.id, test_admin_user.id
+    group = Namespace(name="source-group", owner_user_id=recipient)
+    team = _kind(grantor, "Team", "review", {}, group.name)
+    model = _kind(recipient, "Model", "other-author", {}, group.name)
+    device = _kind(grantor, "Device", "personal", {})
+    test_db.add_all([group, team, model, device])
+    test_db.flush()
+    membership = ResourceMember.create(
+        resource_type="Namespace",
+        resource_id=group.id,
+        entity_type="user",
+        entity_id=str(grantor),
+        role="Maintainer",
+        status="approved",
+    )
+    offer = _agent_grant(team, "user", recipient)
+    test_db.add_all([membership, offer])
+    test_db.flush()
+    for resource in (model, device):
+        test_db.add(
+            ResourceMember.create(
+                resource_type=f"CollaborationAgent{resource.kind}",
+                resource_id=resource.id,
+                entity_type="agent_grant",
+                entity_id=str(offer.id),
+                invited_by_user_id=grantor,
+                role="Developer",
+                status="approved",
+            )
+        )
+
+    def model_provided() -> bool:
+        test_db.flush()
+        [agent] = list_agent_market(test_db, recipient)
+        assert agent["has_fixed_device"]
+        return agent["has_fixed_model"]
+
+    assert not model_provided()
+    membership.role = "Owner"
+    assert model_provided()
+    assert not test_db.execute(project_agent_resources(test_db, "21")).first()
+    project_offer = _agent_grant(team, "project", "21")
+    test_db.add(project_offer)
+    test_db.flush()
+    test_db.add(
+        ResourceMember.create(
+            resource_type="CollaborationAgentModel",
+            resource_id=model.id,
+            entity_type="agent_grant",
+            entity_id=str(project_offer.id),
+            invited_by_user_id=grantor,
+            role="Developer",
+            status="approved",
+        )
+    )
+    test_db.flush()
+    project_resources = project_agent_resources(test_db, "21")
+    scoped = test_db.execute(project_resources).one()
+    assert scoped.model and not scoped.device
+    membership.status = "rejected"
+    assert not model_provided()
+    assert not test_db.execute(project_resources).one().model
+    group.owner_user_id = grantor
+    assert model_provided()
+    group.is_active = False
+    assert not model_provided()
+    group.is_active = True
+    for namespace in ("default", "other-group", "source-group/child"):
+        model.namespace = namespace
+        assert not model_provided()
+    model.namespace = group.name
+    model.json = {"spec": {"workspaceOwnerId": group.id}}
+    assert not model_provided()

@@ -9,6 +9,7 @@ import {
   selectCollaborationProjectView,
   waitForTestIdByText,
 } from './workspace-flows.mjs'
+import { checkCloudDefinition, openSavedCloudDefinition } from './workspace-agent-setup.mjs'
 
 const CONTENT = '[data-workspace-tab-content][aria-hidden="false"]'
 const scoped = selector => `${CONTENT} ${selector}`
@@ -62,8 +63,27 @@ export async function readCloudDefaultWithoutOpeningRuntime(control, prefix, dia
   assert.equal(value, await control.command('getAttribute', options, { value: 'data-value' }))
   await control.command('press', trigger, { key: 'Escape' })
   await control.command('waitFor', `${trigger}[aria-expanded="false"]`, { timeoutMs })
+  return cloudReference(value)
+}
+
+export async function selectFirstSavedCloudModel(control, timeoutMs) {
+  const trigger = '[data-testid="wework-agent-model"]'
+  await control.command('waitFor', trigger + '[data-value="user_select"]', { timeoutMs })
+  await setAgentRuntimeExpanded(control, 'wework-agent-resource-creator', true, timeoutMs)
+  await control.command('clickWhenEnabled', trigger, { timeoutMs })
+  const options =
+    '[data-testid="wework-agent-model-menu"] [role="option"]:not([data-value=""]):not([data-value="user_select"]):not([aria-disabled="true"])'
+  await control.command('waitFor', options, { timeoutMs })
+  const value = await control.command('getAttribute', options, { value: 'data-value' })
+  await control.command('select', trigger, { value, timeoutMs })
+  await control.command('waitFor', trigger + '[aria-expanded="false"]', { timeoutMs })
+  assert.equal(await control.command('getValue', trigger), value)
+  return cloudReference(value)
+}
+
+function cloudReference(value) {
   const identity = JSON.parse(value)
-  assert.equal(identity[1], 'cloud', 'Creation must default to the first cloud model')
+  assert.equal(identity[1], 'cloud', 'The first available model must be a cloud model')
   return {
     value,
     runtime: identity[0],
@@ -109,14 +129,19 @@ export async function verifyCloudSaveDuringNativeFaults(
         'wework-agent-resource-creator'
       )
       await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: name })
-      const model = await readCloudDefaultWithoutOpeningRuntime(
-        control,
-        'wework-agent',
-        'wework-agent-resource-creator',
+      await checkCloudDefinition(control, timeoutMs)
+      await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
+        timeoutMs,
+      })
+      const created = await waitForApiValue(
+        () => request(`/api/v1/cloud-projects/${projectId}/chat-agents`),
+        agents => agents.find(candidate => candidate.name === name),
+        'Creation must save the definition without native discovery',
         timeoutMs
       )
       assertNativeCatalogRequests(proxy.requests.slice(start), true)
-      await setAgentRuntimeExpanded(control, 'wework-agent-resource-creator', true, timeoutMs)
+      await openSavedCloudDefinition(control, request, CONTENT, created, timeoutMs)
+      const model = await selectFirstSavedCloudModel(control, timeoutMs)
       assertNativeCatalogRequests(proxy.requests.slice(start), true)
       await selectAgentEnvironment(
         control,

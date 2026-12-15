@@ -76,11 +76,10 @@ function delegateName(
   userId: number,
   t: ReturnType<typeof usePersonalIssueTranslation>
 ) {
-  const name = participantLabel(person, people, {
+  return participantLabel(person, people, {
     id: userId,
     name: t('personalHome.me'),
   })
-  return person.kind === 'group' ? `${name} · ${t('issue_creation.participant_group')}` : name
 }
 
 function DelegationPicker({
@@ -148,13 +147,7 @@ function DelegationPicker({
       >
         <IssueParticipantPicker
           mode={mode}
-          initialTab={
-            assign && collaborationApi
-              ? assigneeKey.startsWith('group:')
-                ? 'group'
-                : 'agent'
-              : 'human'
-          }
+          initialTab={assign && collaborationApi ? 'agent' : 'human'}
           api={api}
           collaborationApi={collaborationApi}
           project={project}
@@ -210,23 +203,29 @@ const DelegationCrew = memo(function DelegationCrew({
       data-testid="independent-issue-delegation-crew"
     >
       {group && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="grid min-w-0 gap-1.5">
           <span className="text-text-secondary">{messages.contributors}</span>
-          {group.members.map(member => {
-            const lead = member.kind === group.leader.kind && member.id === group.leader.id
+          {[
+            group.leader,
+            ...group.members.filter(
+              member => member.kind !== group.leader.kind || member.id !== group.leader.id
+            ),
+          ].map(member => {
+            const lead = member === group.leader
             const Icon = member.kind === 'agent' ? Bot : UserRound
-            const name = member.name || (lead && group.leader.name) || `#${member.id}`
+            const name = member.name || `#${member.id}`
             return (
               <span
                 key={`${member.kind}:${member.id}`}
-                className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg bg-muted px-2.5 py-2"
+                className={
+                  lead
+                    ? 'inline-flex min-w-0 items-center gap-2 font-medium'
+                    : 'ml-2 inline-flex min-w-0 items-center gap-2 border-l border-border py-1 pl-4'
+                }
               >
                 <Icon aria-hidden="true" className="size-4 shrink-0" />
                 <span className="min-w-0 break-words">
-                  {[
-                    lead ? t('issue_creation.team_lead', { name }) : name,
-                    member.responsibility || (lead && group.leader.responsibility),
-                  ]
+                  {[lead ? t('issue_creation.team_lead', { name }) : name, member.responsibility]
                     .filter(Boolean)
                     .join(' · ')}
                 </span>

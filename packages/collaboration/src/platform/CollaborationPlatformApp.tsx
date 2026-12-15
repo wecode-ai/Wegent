@@ -15,6 +15,9 @@ import { createWorkspaceAgentConfigurationApi } from './platformWorkspaceAgentAp
 import { usePlatformCreationState } from './usePlatformCreationState'
 import { createPlatformIssueCreationState } from './platformIssueCreationState'
 import { CollaborationTemplateContext } from '../templates/context'
+import { Folder, LayoutTemplate } from 'lucide-react'
+import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import sectionStyles from './CollaborationSection.module.css'
 import { CollaborationTemplatePage } from '../templates/CollaborationTemplatePage'
 import { useDeviceCatalog } from './useDeviceCatalog'
 import { platformMessages } from './platformMessages'
@@ -62,6 +65,7 @@ export function CollaborationPlatformApp(
 function CollaborationPlatformAppContent({
   api,
   refreshKey,
+  delegationOpen,
   navigationApis,
   host,
   locale = 'zh-CN',
@@ -94,6 +98,7 @@ function CollaborationPlatformAppContent({
     navigationApis,
     location: host.location,
     loadFailedMessage: messages.loadFailed,
+    delegationOpen,
     refreshKey,
   })
   const {
@@ -124,7 +129,6 @@ function CollaborationPlatformAppContent({
     creation
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false)
   const [archiveProject, setArchiveProject] = useState<CollaborationProject | null>(null)
-  const [workspaceGroupCreationRequested, setWorkspaceGroupCreationRequested] = useState(false)
   const [rootAgentForm, setRootAgentForm] = useState<RootAgentForm | null>(null)
   if (rootAgentForm && !isMarketPage) setRootAgentForm(null)
   const [invitedAgent, setInvitedAgent] = useState<CollaborationOwnedAgent | null>(null)
@@ -487,6 +491,7 @@ function CollaborationPlatformAppContent({
     content =
       rootView === 'projects' ? (
         <CollaborationProjectsView
+          workspaces={state.workspaces}
           host={host}
           domain={collaborationDomain}
           projects={state.navigationProjects}
@@ -502,14 +507,31 @@ function CollaborationPlatformAppContent({
           onOpenProject={openProject}
         />
       ) : rootView === 'templates' && host.templateStore ? (
-        <CollaborationTemplatePage
-          key={host.templateStore.library.scope}
-          store={host.templateStore}
-          locale={locale}
-          onUse={record => {
-            creation.useTemplate(record.document)
-          }}
-        />
+        <div className="flex h-full min-w-0 flex-col">
+          <CollaborationSectionHeader
+            icon={LayoutTemplate}
+            title={messages.templates}
+            parent={{
+              icon: Folder,
+              label: messages.projects,
+              testId: 'collaboration-templates-back',
+              onBack: () => host.navigate(rootLocation(collaborationDomain, 'projects')),
+            }}
+          />
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className={sectionStyles.body}>
+              <CollaborationTemplatePage
+                inSection
+                key={host.templateStore.library.scope}
+                store={host.templateStore}
+                locale={locale}
+                onUse={record => {
+                  creation.useTemplate(record.document)
+                }}
+              />
+            </div>
+          </div>
+        </div>
       ) : rootView === 'stand-in' && host.renderStandInPage ? (
         host.renderStandInPage({
           projects: state.navigationProjects,
@@ -575,7 +597,7 @@ function CollaborationPlatformAppContent({
           onInviteAgent={host.projectAgentConfiguration ? setInvitedAgent : undefined}
           onCreateAgent={
             host.projectAgentConfiguration?.renderAgentCreator
-              ? ownerOptions => setRootAgentForm(createRootAgent(messages, ownerOptions))
+              ? () => setRootAgentForm(createRootAgent(messages))
               : undefined
           }
           onCreateDevice={(source, workspaceId) => setRootDeviceCreator({ source, workspaceId })}
@@ -742,8 +764,6 @@ function CollaborationPlatformAppContent({
       locale,
       translate,
       workspaceAgentConfigurationApi,
-      workspaceGroupCreationRequested,
-      setWorkspaceGroupCreationRequested,
       openWorkspaceProjectCreator,
     })
   }

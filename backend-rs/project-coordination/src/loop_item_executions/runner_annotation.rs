@@ -103,10 +103,7 @@ pub(super) async fn annotate<M: Mysql>(
     }
 
     let automatic = execution.automatic();
-    let policy = route
-        .get("execution_policy")
-        .cloned()
-        .unwrap_or(Value::Null);
+
     let project_id = match execution.cloud_project_id.parse::<i64>() {
         Ok(project_id) => project_id,
         Err(_) => return Ok(annotation),
@@ -114,15 +111,16 @@ pub(super) async fn annotate<M: Mysql>(
     let candidates = match candidates(
         mysql,
         project_id,
-        &policy,
+        route,
         execution.assigner_user_id,
         execution.agent_id.as_deref().unwrap_or(""),
         automatic,
         Some(viewer.id),
+        None,
     )
     .await
     {
-        Ok(candidates) => candidates,
+        Ok((candidates, _)) => candidates,
         Err(CandidateError::Routing(error)) => {
             annotation.error_message = Some(error.message);
             return Ok(annotation);
@@ -140,6 +138,7 @@ pub(super) async fn annotate<M: Mysql>(
             &device,
             Some(issues),
             Some(viewer),
+            None,
         )
         .await?
         {
@@ -167,15 +166,16 @@ pub(crate) struct IssueMeta {
 
 /// `runner_routing._candidates`: current project role, authorized environment
 /// ids, then the device candidates for the policy.
-pub(crate) async fn candidates<M: Mysql>(
+pub(super) async fn candidates<M: Mysql>(
     mysql: &M,
     project_id: i64,
-    policy: &Value,
+    route: &Value,
     user_id: i32,
     agent_id: &str,
     automatic: bool,
     viewer_id: Option<i32>,
-) -> Result<Vec<KindRow>, CandidateError> {
+    discovery: Option<&super::agent_offer::DiscoveryOffers>,
+) -> Result<(Vec<KindRow>, Option<super::agent_offer::ModelOffer>), CandidateError> {
     let repository = BoardSnapshotRepository::new(mysql);
     let access = match viewer_id {
         Some(id) => {
@@ -201,7 +201,20 @@ pub(crate) async fn candidates<M: Mysql>(
             "The triggering user no longer has permission to execute in the project",
         )));
     }
-    let authorized = if viewer_id.is_none() {
+    let policy = &route["execution_policy"];
+    let offers = match discovery {
+        Some(batch) => batch.checked(&project_id.to_string(), agent_id, route),
+        None => {
+            super::agent_offer::checked_on(&mut &*mysql, &project_id.to_string(), agent_id, route)
+                .await?
+        }
+    }
+    .ok_or_else(|| {
+        CandidateError::Routing(RoutingFailure::new("Project resource offer revoked"))
+    })?;
+    let authorized = if let Some(device) = offers.device {
+        [device.resource].into_iter().collect()
+    } else if viewer_id.is_none() {
         if repository.project_entity(project_id).await?.is_none() {
             return Err(CandidateError::Routing(RoutingFailure::new(
                 "Project not found",
@@ -219,7 +232,14 @@ pub(crate) async fn candidates<M: Mysql>(
         )
         .await?
     };
-    let devices = device_candidates(mysql, &authorized, policy, user_id, !automatic).await?;
+    let devices = if let Some(device) = offers.device {
+        mysql.fetch_all(
+            format!("SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id=? AND kinds.user_id=? AND kinds.kind='Device' AND kinds.is_active=true"),
+            (device.resource,device.owner)
+        ).await?
+    } else {
+        device_candidates(mysql, &authorized, policy, user_id, !automatic).await?
+    };
     if devices.is_empty() {
         super::queue_targets::log_denial(mysql, project_id, user_id, agent_id, policy, &authorized)
             .await?;
@@ -227,7 +247,7 @@ pub(crate) async fn candidates<M: Mysql>(
             "No execution environment is authorized for this selection",
         )));
     }
-    Ok(devices)
+    Ok((devices, offers.model))
 }
 
 /// `execution_environment_ids`: the explicit workspace/project device consent

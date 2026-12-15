@@ -25,33 +25,6 @@ export async function selectCollaborationProjectView(
   view,
   timeoutMs = DEFAULT_STEP_TIMEOUT_MS
 ) {
-  const teamPicker = contentSelector + ' [data-testid="agent-team-project"]'
-  if (Number(await control.command('getElementCount', teamPicker))) {
-    const projectId = await control.command('getAttribute', teamPicker, { value: 'data-value' })
-    await control.command(
-      'clickWhenEnabled',
-      contentSelector + ' [data-testid="collaboration-workspace-project-' + projectId + '"]',
-      { timeoutMs }
-    )
-    await control.command('waitFor', teamPicker, { visible: false, timeoutMs })
-  }
-  // Settings replaces the view switcher with a title and a back button.
-  const settingsTitle =
-    contentSelector + ' span[data-testid="collaboration-tab-manage"][aria-current="page"]'
-  if (Number(await control.command('getElementCount', settingsTitle))) {
-    if (view === 'manage') return
-    await control.command(
-      'clickWhenEnabled',
-      contentSelector + ' [data-testid="collaboration-tab-board"]',
-      { timeoutMs }
-    )
-    await control.command(
-      'waitFor',
-      collaborationProjectViewSelector(contentSelector, 'board', true),
-      { visible: true, timeoutMs }
-    )
-    if (view === 'board') return
-  }
   const compact = contentSelector + ' [data-testid="collaboration-project-view-select"]'
   const tab = `${contentSelector} [data-testid="${projectViewTabId(view)}"]`
   // Selecting a view can also cause ResizeObserver to replace the navigation.
@@ -61,6 +34,23 @@ export async function selectCollaborationProjectView(
     visible: true,
     timeoutMs,
   })
+}
+
+export async function returnFromProjectTeams(
+  control,
+  content,
+  view,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  const picker = content + ' [data-testid="agent-market-project"]'
+  const id = await control.command('getAttribute', picker, { value: 'data-value' })
+  await control.command(
+    'clickWhenEnabled',
+    content + ' [data-testid="collaboration-workspace-project-' + id + '"]',
+    { timeoutMs }
+  )
+  await control.command('waitFor', picker, { visible: false, timeoutMs })
+  await selectCollaborationProjectView(control, content, view, timeoutMs)
 }
 
 export async function openProjectTeamRoles(control, content, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
@@ -78,12 +68,11 @@ export async function openProjectTeamRoles(control, content, timeoutMs = DEFAULT
     content + ' [data-testid="collaboration-primary-agents"]',
     { timeoutMs }
   )
-  await click('collaboration-agents-teams')
-  await click('agent-team-project')
-  await click('agent-team-project-' + id)
+  await click('agent-market-project')
+  await click('agent-market-project-' + id)
   await control.command(
     'waitFor',
-    content + ' [data-testid="agent-team-project"][data-value="' + id + '"]',
+    content + ' [data-testid="agent-market-project"][data-value="' + id + '"]',
     { visible: true, timeoutMs }
   )
 }

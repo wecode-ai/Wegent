@@ -7,8 +7,8 @@ import type { PlatformMessages } from './platformMessages'
 
 export function agentOwnerOptions(
   messages: PlatformMessages,
-  workspaces: CollaborationWorkspace[],
-  ownerOptions?: readonly ProjectAgentOwnerOption[]
+  ownerOptions?: readonly ProjectAgentOwnerOption[],
+  workspaces: CollaborationWorkspace[] = []
 ) {
   const cloudGroupWorkspaces = workspaces.filter(
     space => space.location === 'cloud' && space.namespace !== 'default'

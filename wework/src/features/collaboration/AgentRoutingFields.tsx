@@ -25,6 +25,40 @@ const accountSources = (environment: RunnerEnvironment) =>
     ),
   ].join(', ')
 
+function CatalogFailure({
+  message,
+  retry,
+  testId,
+  disabled,
+  blocking = true,
+}: {
+  message: string
+  retry: () => Promise<void>
+  testId: string
+  disabled: boolean
+  blocking?: boolean
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <div
+      className="flex flex-wrap items-center gap-x-2 text-xs"
+      role={blocking ? 'alert' : 'status'}
+    >
+      <span className={blocking ? 'text-destructive' : 'text-text-secondary'}>{message}</span>
+      <ControlButton
+        type="button"
+        variant="unstyled"
+        data-testid={testId}
+        disabled={disabled}
+        className="text-text-primary underline underline-offset-4"
+        onClick={() => void retry()}
+      >
+        {t('workbench.runner_catalog_retry')}
+      </ControlButton>
+    </div>
+  )
+}
+
 export function AgentEnvironmentFields({
   routing,
   disabled,
@@ -73,6 +107,7 @@ export function AgentEnvironmentFields({
         />
       </div>
       {selectionOnly &&
+        !routing.error &&
         !routing.environmentLoading &&
         !routing.environments.some(item => item.project_authorized) && (
           <p
@@ -90,7 +125,10 @@ export function AgentEnvironmentFields({
           {resolveRuntimeProvider(routing.runtime).capabilities.showsAccountSources &&
             ` · ${accounts || t('workbench.runner_account_unknown')}`}
         </p>
-      ) : policy?.mode === 'fixed' && policy.environment_id && !routing.environmentLoading ? (
+      ) : policy?.mode === 'fixed' &&
+        policy.environment_id &&
+        !routing.error &&
+        !routing.environmentLoading ? (
         <p role="alert" className="text-xs text-destructive">
           {t('workbench.runner_environment_unavailable_hint')}
         </p>
@@ -116,9 +154,12 @@ export function AgentEnvironmentFields({
           </p>
         ))}
       {routing.error && (
-        <p role="alert" className="text-xs text-destructive">
-          {routing.error}
-        </p>
+        <CatalogFailure
+          message={routing.error}
+          retry={routing.reloadEnvironments}
+          disabled={disabled}
+          testId={prefix + '-retry-environments'}
+        />
       )}
     </div>
   )
@@ -141,6 +182,8 @@ export function AgentModelFields({
     (routing.executionPolicy.mode !== 'fixed' || routing.executionPolicy.environment_id)
   )
 
+  const deviceModelsAvailable = routing.models.length > 0 && routing.cloudModels.length === 0
+  const canSpecifyDevice = !selectionOnly && routing.executionPolicy?.mode === 'project_pool'
   const chooseAtRuntime = !selectionOnly && routing.modelMode === 'user_select'
   const modelValue = chooseAtRuntime
     ? 'user_select'
@@ -230,6 +273,20 @@ export function AgentModelFields({
           }}
         />
       </label>
+      {routing.cloudRefreshing && <p role="status">{t('workbench.cloud_models_loading')}</p>}
+      {routing.cloudError && (
+        <CatalogFailure
+          message={
+            deviceModelsAvailable
+              ? [routing.cloudError, t('workbench.runner_device_models_available')].join(' ')
+              : routing.cloudError
+          }
+          retry={routing.reloadCloudModels}
+          disabled={disabled}
+          blocking={!routing.valid}
+          testId={prefix + '-retry-cloud-models'}
+        />
+      )}
       {chooseAtRuntime && (
         <p>
           {t(
@@ -243,6 +300,9 @@ export function AgentModelFields({
       {environmentSelected &&
         !routing.loading &&
         !routing.nativeLoading &&
+        !routing.cloudRefreshing &&
+        !routing.error &&
+        (!routing.cloudError || canSpecifyDevice) &&
         routing.models.length === 0 &&
         !chooseAtRuntime && (
           <div
@@ -250,8 +310,8 @@ export function AgentModelFields({
             role="status"
             data-testid={`${prefix}-model-empty`}
           >
-            <p>{t('workbench.runner_no_models')}</p>
-            {!selectionOnly && routing.executionPolicy?.mode === 'project_pool' && (
+            {!routing.cloudError && <p>{t('workbench.runner_no_models')}</p>}
+            {canSpecifyDevice && (
               <>
                 <p>{t('workbench.runner_automatic_native_hint')}</p>
                 <ControlButton
@@ -296,6 +356,8 @@ export function AgentModelFields({
         routing.model &&
         !routing.modelAvailable &&
         !routing.persistedModelSupported &&
+        !routing.error &&
+        !(routing.cloudError && routing.model.source === 'cloud') &&
         !(routing.nativeLoading && routing.model.source !== 'cloud') &&
         !routing.loading && (
           <p role="alert" className="text-xs text-destructive">

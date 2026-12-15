@@ -17,6 +17,8 @@ import type { DeviceInfo } from "@wegent/chat-core/execution-project";
 import { getClientRequestCache } from "@wegent/chat-core/request-cache";
 import type {
   AgentAccessGroupPage,
+  AgentResourceOptions,
+  AgentProjectOptions,
   AgentGrantPage,
   AgentProfile,
   SharedCollaborationResourcesApi,
@@ -479,6 +481,19 @@ export function createSharedWorkspaceHttpApi(
     },
     resources: {
       agentAccess: {
+        resourceOptions(teamId, signal, namespace = 'default') {
+          const path =
+            teamId === undefined
+              ? '/v1/collaboration-agents/resource-options?' + new URLSearchParams({ namespace })
+              : `/v1/collaboration-agents/${teamId}/resource-options`
+          return transport.get<AgentResourceOptions>(path, { signal })
+        },
+        projectOptions(teamId, signal) {
+          return transport.get<AgentProjectOptions>(
+            `/v1/collaboration-agents/${teamId}/project-options`,
+            { signal }
+          )
+        },
         listGroups({ q, cursor, signal } = {}) {
           const path = '/v1/collaboration-agents/access-groups'
           const params = new URLSearchParams()

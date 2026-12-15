@@ -12,6 +12,9 @@ fn only_supported_methods_are_selected_and_registered() {
     let table = crate::RouteTable::compile(crate::load_routes_config(&file).unwrap()).unwrap();
     for (operation, writable) in [
         (":team_id/access", true),
+        ("resource-options", false),
+        (":team_id/resource-options", false),
+        (":team_id/project-options", false),
         (":team_id/profile", true),
         (":team_id/routing", false),
         ("access-groups", false),
@@ -63,7 +66,19 @@ fn only_canonical_subjects_and_explicit_grant_changes_are_accepted() {
     }
     assert_eq!(change("workspace", "08", json!("Maintainer")), None);
     assert_eq!(change("user", "8", json!("Owner")), None);
-    assert_eq!(change("project", "8", json!("Developer")), None);
+    assert_eq!(change("project", "8", json!("Developer")), Some(8));
+    assert_eq!(change("project", "8", json!("Maintainer")), None);
+    assert_eq!(
+        change("project", "9223372036854775807", json!("Developer")),
+        Some(i64::MAX)
+    );
+    for value in ["0", "01", "-2", " 3", "9223372036854775808"] {
+        let input: Change = serde_json::from_value(
+            json!({"entity_type":"user","entity_id":"8","role":"Developer","model_id":value}),
+        )
+        .unwrap();
+        assert!(resource_grants::offers(&[&input]).is_err());
+    }
     let duplicate: AccessPatch = serde_json::from_value(json!({"changes":[
         {"entity_type":"user","entity_id":"8","role":"Maintainer"},
         {"entity_type":"user","entity_id":"8","role":null}
@@ -88,7 +103,7 @@ pub(super) async fn session(state: &AppState, name: &str) -> SessionUser {
     )
 }
 
-async fn grants(state: &AppState, actor: &str, team: i64) -> Result<Value, StatusCode> {
+pub(super) async fn grants(state: &AppState, actor: &str, team: i64) -> Result<Value, StatusCode> {
     list_access(
         state,
         session(state, actor).await,
@@ -108,6 +123,8 @@ fn sparse_roles_resume_after_scanned_keys_without_truncating_dense_roles() {
             entity_id: id.to_string(),
             display_name: format!("User {id}"),
             role: "Developer".into(),
+            device_id: None,
+            model_id: None,
         })
         .collect::<Vec<_>>();
     rows[SCAN_LIMIT].role = "Maintainer".into();
@@ -143,7 +160,7 @@ fn invalid_or_ambiguous_grant_queries_are_rejected() {
         json!({"targets":"namespace:1","role":"Maintainer"}),
         json!({"targets":"workspace:1","role":"Maintainer"}),
         json!({"targets":"user:7"}),
-        json!({"targets":"user:8,project:1"}),
+        json!({"targets":"user:8,project:01"}),
         json!({"targets":vec!["user:8";LOOKUP_LIMIT+1].join(",")}),
     ] {
         assert!(
@@ -167,6 +184,8 @@ pub(super) async fn patch(
         entity_type: entity_type.into(),
         entity_id: entity_id.into(),
         role: role.map(String::from),
+        device_id: None,
+        model_id: None,
     };
     let body = AccessPatch {
         changes: vec![change],
@@ -178,7 +197,7 @@ pub(super) async fn patch(
     }
 }
 
-async fn seed(mysql: &MysqlService) -> anyhow::Result<()> {
+pub(super) async fn seed(mysql: &MysqlService) -> anyhow::Result<()> {
     mysql.execute("UPDATE users SET git_info=JSON_OBJECT(),created_at=NOW(),updated_at=NOW() WHERE id IN (7,8)", ()).await?;
     mysql
         .execute(
@@ -224,6 +243,7 @@ pub(crate) async fn verify(mysql: &MysqlService) -> anyhow::Result<()> {
             Err(StatusCode::NOT_FOUND)
         );
     }
+    verify_resource_grants(&state).await?;
     verify_batches(&state).await;
     super::profile::tests::verify(&state).await?;
     verify_paging(&state).await?;
@@ -466,5 +486,78 @@ async fn verify_namespace(state: &AppState) -> anyhow::Result<()> {
         StatusCode::NOT_FOUND
     );
     assert_eq!(grant("2002", None).await, StatusCode::NO_CONTENT);
+    Ok(())
+}
+
+async fn verify_resource_grants(state: &AppState) -> anyhow::Result<()> {
+    state.mysql.execute("INSERT INTO kinds(id,user_id,kind,name,namespace,is_active,json) VALUES
+        (4501,7,'Device','Own','default',TRUE,JSON_OBJECT()),
+        (4502,7,'Model','Model','default',TRUE,JSON_OBJECT()),
+        (4503,8,'Device','Other','default',TRUE,JSON_OBJECT()),
+        (4504,7,'Device','Workspace','default',TRUE,JSON_OBJECT('spec',JSON_OBJECT('workspaceOwnerId',2001))),
+        (4505,7,'Device','Retired','default',FALSE,JSON_OBJECT())",()).await?;
+    let save = async |changes: Value| {
+        let body = serde_json::from_value(json!({"changes":changes})).unwrap();
+        update_access(state, session(state, "qa-owner").await, 3001, body).await
+    };
+    let user = json!({"entity_type":"user","entity_id":"8","role":"Developer","device_id":"4501","model_id":"4502"});
+    let namespace =
+        json!({"entity_type":"namespace","entity_id":"2001","role":"Developer","model_id":"4502"});
+    let project =
+        json!({"entity_type":"project","entity_id":"1001","role":"Developer","device_id":"4501"});
+    assert_eq!(
+        save(json!([project])).await.err().unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    state.mysql.execute("INSERT INTO loop_items (id,resource_type,name,description,status,metadata,cloud_project_id,created_by_user_id,created_at,updated_at) VALUES ('grant-test','chat_agent','Reviewer','','active',JSON_OBJECT('wegent_team_id',3001),'1001',7,NOW(),NOW())",()).await?;
+    resource_options::verify(state).await?;
+    save(json!([user, namespace, project])).await.unwrap();
+    let before = grants(state, "qa-owner", 3001).await.unwrap();
+    let rows = before["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["model_id"], "4502");
+    assert!(rows[0].get("device_id").is_none());
+    assert_eq!(rows[1]["entity_type"], "project");
+    assert_eq!(rows[1]["device_id"], "4501");
+    assert!(rows[1].get("model_id").is_none());
+    assert_eq!(rows[2]["device_id"], "4501");
+    assert_eq!(rows[2]["model_id"], "4502");
+    for id in ["4502", "4503", "4504", "4505"] {
+        let mut invalid = user.clone();
+        invalid["device_id"] = json!(id);
+        assert_eq!(
+            save(json!([invalid,{"entity_type":"namespace","entity_id":"2001","role":null}]))
+                .await
+                .err()
+                .unwrap()
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(before, grants(state, "qa-owner", 3001).await.unwrap());
+    save(
+        json!([{"entity_type":"user","entity_id":"8","role":"Developer","device_id":null},
+        {"entity_type":"namespace","entity_id":"2001","role":null}]),
+    )
+    .await
+    .unwrap();
+    let after = grants(state, "qa-owner", 3001).await.unwrap();
+    assert_eq!(after["items"][1]["model_id"], "4502");
+    assert!(after["items"][1].get("device_id").is_none());
+    let body = AccessPatch {
+        changes: vec![],
+        clear_developers: true,
+    };
+    update_access(state, session(state, "qa-owner").await, 3001, body)
+        .await
+        .unwrap();
+    let (n,): (i64,) = state
+        .mysql
+        .fetch_one(
+            "SELECT COUNT(*) FROM resource_members WHERE entity_type='agent_grant'",
+            (),
+        )
+        .await?;
+    assert_eq!(n, 0);
     Ok(())
 }

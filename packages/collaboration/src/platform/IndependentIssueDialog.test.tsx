@@ -46,7 +46,13 @@ it.each([false, true])(
         due_at: null,
         assignee_resource: { kind: 'group', id: 3 },
         resource_participants: [
-          { kind: 'group', id: 3, name: 'Release group', human_ids: [2], team_id: null },
+          {
+            kind: 'group',
+            id: 3,
+            name: 'Release group',
+            human_ids: [2],
+            team_id: null,
+          },
         ],
       },
     }
@@ -340,7 +346,10 @@ it.each([false, true])(
       expect(get).toHaveBeenCalledWith(detailPath)
       expect(api.updateDetail).toHaveBeenCalledExactlyOnceWith(
         issue.id,
-        expect.objectContaining({ version: issue.version + 1, assignee_group_id: '3' })
+        expect.objectContaining({
+          version: issue.version + 1,
+          assignee_group_id: '3',
+        })
       )
       expect(find('task-comment-form-assignee')?.textContent).toContain('Release group')
       expect(find('cloud-todo-state-assignee')?.textContent).toContain('Release group')
@@ -444,8 +453,16 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     )
     const title = 'New project Issue'
     const description = 'Follow up on the rollout'
-    const source = { device_id: 'device', task_id: 'task', title: 'Conversation' }
-    const excerpt = { id: 'message', role: 'assistant' as const, content: 'keep this excerpt only' }
+    const source = {
+      device_id: 'device',
+      task_id: 'task',
+      title: 'Conversation',
+    }
+    const excerpt = {
+      id: 'message',
+      role: 'assistant' as const,
+      content: 'keep this excerpt only',
+    }
     const file = new File(['notes'], 'notes.txt')
     const loadFile = vi.fn().mockResolvedValue(file)
     const saved: IndependentIssue = {
@@ -464,9 +481,11 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
     }
     const create = vi.fn().mockResolvedValue(saved)
     const updatedDescription = `${description} Review the latest notes.`
-    const updateDetail = vi
-      .fn()
-      .mockResolvedValue({ ...saved, description: updatedDescription, version: 2 })
+    const updateDetail = vi.fn().mockResolvedValue({
+      ...saved,
+      description: updatedDescription,
+      version: 2,
+    })
     const associate = vi.fn().mockResolvedValue({ project_id: '41', issue_id: 'new' })
     const createInProject = vi
       .fn()
@@ -548,7 +567,12 @@ it.each(['plain', 'share', 'remembered', 'attachment'] as const)(
                     },
                     conversationFiles: [{ id: 'file', name: 'notes.txt', load: loadFile }],
                     excerpts: [excerpt],
-                    selectedExcerpt: { excerpt, start: 0, end: 17, followingMessageIds: [] },
+                    selectedExcerpt: {
+                      excerpt,
+                      start: 0,
+                      end: 17,
+                      followingMessageIds: [],
+                    },
                   }
                 : undefined
             }
@@ -686,12 +710,16 @@ it('does not grant an old delegate access when switching assignees, retaining ex
     name: 'Editors',
   }
   const fromProject = createIndependentIssueDraft(null, 7, undefined, {
-    initialAssignee: { kind: 'human', id: 9, name: 'Li' }, initialProjectId: 'project-1',
+    initialAssignee: { kind: 'human', id: 9, name: 'Li' },
+    initialProjectId: 'project-1',
   })
   expect(fromProject.getSnapshot().draft.participants).toEqual([9])
   fromProject.delegateTo(group)
   expect(fromProject.getSnapshot().draft.participants).toEqual([])
-  expect(fromProject.getSnapshot().people.map(person => person.key)).toEqual(['human:7', 'group:41'])
+  expect(fromProject.getSnapshot().people.map(person => person.key)).toEqual([
+    'human:7',
+    'group:41',
+  ])
   model.setPeople([...model.getSnapshot().people, human])
   model.delegateTo(human)
   expect(model.getSnapshot().draft).toMatchObject({
@@ -802,7 +830,13 @@ it('ignores a late project grant after switching to a project without that agent
     await act(async () =>
       allowFirstProject({
         agents: [
-          { name: 'Editor', team_id: 52, owner_type: 'user', owner_id: '7', status: 'available' },
+          {
+            name: 'Editor',
+            team_id: 52,
+            owner_type: 'user',
+            owner_id: '7',
+            status: 'available',
+          },
         ],
       })
     )
@@ -844,11 +878,18 @@ it('pages matching teams once in directory order and selects every hit, includin
     id: String(i + 1),
     workspace_id: '7',
     name: i < 2 ? 'Review' : i === 2 ? 'Dev' : `Team ${i}`,
-    leader: { kind: 'agent', name: i === 3 ? 'Other' : 'Dev Lead', id: String(i + 10) },
+    leader: {
+      kind: 'agent',
+      name: i === 3 ? 'Other' : 'Dev Lead',
+      id: String(i + 10),
+    },
     members: [],
   }))
   const collaborationApi = {
-    resources: { listIssueGroups: async () => teams },
+    resources: {
+      list: async () => ({ agents: [] }),
+      listIssueGroups: async () => teams,
+    },
   } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
   const selected = [6, 1, 3].map(id => ({
     key: `group:${id}`,
@@ -869,7 +910,7 @@ it('pages matching teams once in directory order and selects every hit, includin
         <IssueParticipantPicker
           api={api}
           collaborationApi={collaborationApi}
-          initialTab="group"
+          initialTab="agent"
           userId={7}
           ownerId={7}
           disabled={false}
@@ -887,7 +928,9 @@ it('pages matching teams once in directory order and selects every hit, includin
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
     await search('  EV  ')
-    expect(find('issue-participant-results-status')?.textContent).toBe('66 matching results')
+    await vi.waitFor(() =>
+      expect(find('issue-participant-results-status')?.textContent).toBe('66 matching results')
+    )
     expect(find('issue-participants-select-results')?.textContent).toContain('63')
     expect(find('issue-participant-invite-group:54')).not.toBeNull()
     expect(find('issue-participant-invite-group:55')).toBeNull()
@@ -902,9 +945,11 @@ it('pages matching teams once in directory order and selects every hit, includin
     ])
     await act(async () => find('issue-participants-more')!.click())
     expect(find('issue-participant-invite-group:67')).not.toBeNull()
-    await search('#2')
-    expect(find('issue-participant-results-status')?.textContent).toBe('1 matching result')
-    expect(find('issue-participant-invite-group:2')).not.toBeNull()
+    await search('#67')
+    await vi.waitFor(() =>
+      expect(find('issue-participant-results-status')?.textContent).toBe('1 matching result')
+    )
+    expect(find('issue-participant-invite-group:67')).not.toBeNull()
     expect(find('issue-participant-invite-group:3')).toBeNull()
     expect(find('issue-participants-select-results')).toBeNull()
   } finally {
@@ -931,11 +976,29 @@ it('waits for project scope and ignores a late team roster after unlinking the d
   const roster = Promise.withResolvers<unknown>()
   const team = (id: string, name: string) => {
     const leader = { kind: 'agent', id, name, responsibility: 'Edit' }
-    return { id: '52', workspace_id: '7', name: 'Editors', leader, members: [leader] }
+    return {
+      id: '52',
+      workspace_id: '7',
+      name: 'Editors',
+      leader,
+      members: [leader],
+    }
   }
   const previous = team('15', 'Previous lead')
   const current = team('16', 'Current lead')
-  const list = vi.fn().mockResolvedValue({ agents: [] })
+  const list = vi.fn().mockResolvedValue({
+    agents: [
+      {
+        id: 'catalog',
+        team_id: 15,
+        name: previous.leader.name,
+        owner_type: 'user',
+        owner_id: '7',
+        status: 'unchecked',
+        location: 'cloud',
+      },
+    ],
+  })
   const listIssueGroups = vi.fn(async (projectId?: string, groupId?: number) => {
     if (!groupId) return [{ ...previous, members: [] }]
     return projectId ? roster.promise : [current]
@@ -945,7 +1008,12 @@ it('waits for project scope and ignores a late team roster after unlinking the d
     resources: { list, listIssueGroups },
   } as unknown as NonNullable<Parameters<typeof IndependentIssueDialog>[0]['collaborationApi']>
   const api = {
-    ...createPersonalIssuesApi({ get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() }),
+    ...createPersonalIssuesApi({
+      get: vi.fn(),
+      post: vi.fn(),
+      patch: vi.fn(),
+      delete: vi.fn(),
+    }),
     projects: vi.fn().mockReturnValue(projects.promise),
   }
   try {
@@ -968,16 +1036,24 @@ it('waits for project scope and ignores a late team roster after unlinking the d
     expect(find('independent-issue-search-people')).toBeNull()
     await click('independent-issue-add-collaborator')
     await click('issue-participant-tab-agent')
-    await click('issue-participant-tab-group')
+    expect(find('issue-participant-tab-group')).toBeNull()
     expect(list).not.toHaveBeenCalled()
     expect(listIssueGroups).not.toHaveBeenCalled()
     await act(async () =>
       projects.resolve({
-        items: [{ id: '41', name: 'Release', task_provider: 'backend', access_role: 'Developer' }],
+        items: [
+          {
+            id: '41',
+            name: 'Release',
+            task_provider: 'backend',
+            access_role: 'Developer',
+          },
+        ],
       })
     )
     expect(listIssueGroups).toHaveBeenCalledExactlyOnceWith('41', undefined)
     expect(find('issue-participant-invite-group:52')?.textContent).toContain(previous.leader.name)
+    expect(find('issue-participant-invite-agent:15')).toBeNull()
     await click('issue-participant-invite-group:52')
     await click('independent-issue-add-collaborator')
     expect(find('independent-issue-remove-collaborator-group:52')).not.toBeNull()

@@ -14,14 +14,6 @@
     row-gap: var(--space-sm);
   }
 
-  .project-shell-path {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 6px;
-    color: rgb(var(--color-text-secondary));
-  }
-
   .collaboration-project-heading {
     flex-direction: row;
     align-items: baseline;

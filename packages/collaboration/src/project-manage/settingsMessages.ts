@@ -4,9 +4,12 @@
 
 export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = {
   en: {
+    'todo.project_leader_agent': 'Project Leader',
+    'todo.project_leader_empty': 'Unassigned',
+    'todo.project_assists_agent': 'Collaborator of {{name}}',
     'todo.project_remove_binding': 'Remove from project',
     'todo.project_remove_binding_hint':
-      'Only the project link is removed. The source agent, existing tasks and run history are kept. Reassign any team roles under Agents → Teams first.',
+      'Only the project link is removed. The source agent, existing tasks and run history are kept. Reassign any assistant roles on the corresponding leader agent first.',
     'todo.project_remove_binding_title': 'Remove this agent from the project?',
     'todo.project_agent_reauthorize': 'Authorize again',
     'todo.project_agent_enable': 'Enable',
@@ -68,7 +71,7 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.automatic_processing_load_failed': 'Failed to load automatic rules',
     'todo.automatic_processing_unavailable': 'Automatic rules are unavailable for this project.',
     'todo.target_agent': 'Agent',
-    'todo.target_collaboration_group': 'Agent with a team',
+    'todo.target_collaboration_group': 'Lead agent',
     'todo.automatic_processing_team_prompt_hint':
       'For a new Issue, this becomes its description. For an existing Issue, put instructions in the description or the team rules.',
     'todo.automatic_processing_team_runner_hint':
@@ -134,9 +137,9 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
       'The agent will use its settings on this device when it joins the local project.',
     'todo.project_agent_skills': 'skills · Project space MCP',
     'todo.delete_project_agent_hint':
-      'This deletes the project agent configuration. Existing tasks and run history are kept. Reassign any team roles under Agents → Teams first.',
+      'This deletes the project agent configuration. Existing tasks and run history are kept. Reassign any assistant roles on the corresponding leader agent first.',
     'todo.project_agent_in_use':
-      'Reassign or remove this agent’s roles under Agents → Teams before deleting it.',
+      'Reassign or remove this agent’s roles on the corresponding leader agent before deleting it.',
     'todo.collaboration_groups_unavailable_description': 'Team roles are currently unavailable.',
     'todo.no_workspace_execution_environments': 'No shared execution environments yet',
     'todo.no_project_execution_environments': 'No execution environments yet',
@@ -176,10 +179,13 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.no_project_agents': 'No project Agents yet',
   },
   'zh-CN': {
+    'todo.project_leader_agent': '项目 Leader',
+    'todo.project_leader_empty': '未指定',
+    'todo.project_assists_agent': '{{name}}的协作成员',
     'todo.project_creator': '项目创建者',
     'todo.project_remove_binding': '移出项目',
     'todo.project_remove_binding_hint':
-      '仅移除项目关联，保留源智能体、已有任务和执行历史。若团队仍在使用它，请先到「智能体 → 团队」调整。',
+      '仅移除项目关联，保留源智能体、已有任务和执行历史。若它协助其他智能体，请先在对应智能体下调整分工。',
     'todo.project_remove_binding_title': '将智能体移出项目？',
     'todo.project_agent_reauthorize': '重新授权',
     'todo.project_agent_enable': '启用',
@@ -237,19 +243,19 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.automatic_processing_load_failed': '加载自动处理失败',
     'todo.automatic_processing_unavailable': '当前项目暂不支持自动处理。',
     'todo.target_agent': '智能体',
-    'todo.target_collaboration_group': '带团队的智能体',
+    'todo.target_collaboration_group': '负责智能体',
     'todo.automatic_processing_team_prompt_hint':
-      '新建 Issue 时写入事项说明。已有 Issue 的处理要求可写在事项说明或团队协作规则里。',
+      '新建事项时写入事项说明。已有事项的处理要求可写在事项说明或智能体的协作规则里。',
     'todo.automatic_processing_team_runner_hint':
       '负责人按团队分工协调处理，智能体沿用各自的运行安排。',
-    'todo.trigger_issue_created': 'Issue 创建后',
+    'todo.trigger_issue_created': '事项创建后',
     'todo.trigger_schedule': '按时间定期处理',
     'todo.trigger_external_event': '外部事件发生后',
     'todo.unavailable_target': '目标不可用',
     'todo.automatic_processing_default_instruction':
-      '按照目标职责和 Issue 内容完成处理，并记录清晰的执行结果。',
+      '按照目标职责和事项内容完成处理，并记录清晰的执行结果。',
     'todo.automatic_processing_save_failed': '保存自动处理失败',
-    'todo.automatic_processing_description': '统一管理 Issue 自动处理和项目管理者的触发规则。',
+    'todo.automatic_processing_description': '统一管理事项自动处理和项目管理者的触发规则。',
     'todo.automatic_processing': '自动处理',
     'todo.automatic_processing_delete_failed': '删除自动处理失败',
     'common.edit': '编辑',
@@ -261,7 +267,7 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.processing_target': '处理对象',
     'todo.no_matching_processing_target': '没有匹配的处理对象',
     'todo.automatic_processing_runner_hint':
-      '执行时从项目的可用设备池中自动选择设备；同一 Issue 后续执行会优先继续使用原设备。',
+      '执行时从项目的可用设备池中自动选择设备；同一事项后续执行会优先继续使用原设备。',
     'common.optional': '可选',
     'common.more': '更多',
     'todo.select_workspace_environment': '从我的资源中选择设备，授权给这个分组共享使用。',
@@ -283,7 +289,7 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.project_description': '项目说明',
     'todo.project_description_empty': '暂无说明',
     'todo.project_access': '项目访问范围',
-    'todo.project_access_description': '决定谁能进入项目，以及普通用户可以看到哪些任务。',
+    'todo.project_access_description': '决定谁能进入项目，以及普通用户可以看到哪些事项。',
     'todo.add_project_member': '添加成员',
     'todo.no_search_members': '没有匹配的成员',
     'todo.member_role': '加入角色',
@@ -322,8 +328,8 @@ export const settingsMessages: Record<'en' | 'zh-CN', Record<string, string>> = 
     'todo.local_agent_invitation_hint': '将智能体加入当前本地项目，沿用它在此设备上的配置。',
     'todo.project_agent_skills': 'Skill · 项目空间 MCP',
     'todo.delete_project_agent_hint':
-      '将删除此项目中的智能体配置。已有任务和执行历史会保留。若团队仍在使用它，请先到「智能体 → 团队」调整。',
-    'todo.project_agent_in_use': '请先到「智能体 → 团队」替换或移除该智能体。',
+      '将删除此项目中的智能体配置。已有任务和执行历史会保留。若它协助其他智能体，请先在对应智能体下调整分工。',
+    'todo.project_agent_in_use': '请先在对应智能体下替换或移除该协作成员。',
     'todo.collaboration_groups_unavailable_description': '暂时无法管理团队分工。',
     'todo.no_workspace_execution_environments': '尚未添加运行设备',
     'todo.no_project_execution_environments': '尚未添加运行设备',

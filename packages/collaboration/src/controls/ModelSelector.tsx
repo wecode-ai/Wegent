@@ -128,6 +128,7 @@ export function ModelSelector({
   const containerRef = useRef<HTMLDivElement>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  const [openTriggerWidth, setOpenTriggerWidth] = useState<number>()
   const menuPanelRef = useRef<HTMLDivElement>(null)
   const simplePanelRef = useRef<HTMLDivElement>(null)
   const advancedPanelRef = useRef<HTMLDivElement>(null)
@@ -140,11 +141,18 @@ export function ModelSelector({
         disabled,
         openSignal,
         renderedOpen,
-        onOpenChange,
+        onOpenChange(next, reason) {
+          // A shorter selection must not pull a trailing-edge menu away from the pointer.
+          if (next && !isMobile && menuAlign === 'end') {
+            setOpenTriggerWidth(buttonRef.current?.offsetWidth || undefined)
+          }
+          onOpenChange?.(next, reason)
+        },
         onFlyoutOpenChange,
       }),
     [
       popover,
+      menuAlign,
       isMobile,
       disabled,
       openSignal,
@@ -1020,6 +1028,7 @@ export function ModelSelector({
           buttonClassName={buttonClassName}
           buttonTestId={buttonTestId}
           maxClosedWidth={maxClosedWidth}
+          openWidth={open && !isMobile && menuAlign === 'end' ? openTriggerWidth : undefined}
           onToggle={() => {
             if (disabled) return
             if (open) {

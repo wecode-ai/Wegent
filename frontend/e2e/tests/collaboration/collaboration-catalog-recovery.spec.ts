@@ -515,11 +515,11 @@ for (const outcome of ['success', 'failure'] as const) {
     const agentPath = (id: string) => `/api/v1/cloud-projects/${id}/chat-agents`
     const expectTeamRolesSelected = async (id: string) => {
       await expect(page.getByTestId('agent-project-teams')).toBeVisible()
-      await expect(page.getByTestId('agent-team-project')).toHaveAttribute('data-value', id)
+      await expect(page.getByTestId('agent-market-project')).toHaveAttribute('data-value', id)
     }
     const selectProject = async (id: string) => {
-      await page.getByTestId('agent-team-project').click()
-      await page.getByTestId('agent-team-project-' + id).click()
+      await page.getByTestId('agent-market-project').click()
+      await page.getByTestId('agent-market-project-' + id).click()
       await expectTeamRolesSelected(id)
     }
     for (const team of [candidate, secondCandidate]) {

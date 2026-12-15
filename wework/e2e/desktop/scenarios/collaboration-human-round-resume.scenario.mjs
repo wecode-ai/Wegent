@@ -23,12 +23,18 @@ import { selectE2EModel } from '../modules/shared.mjs'
 import {
   openDirectProjectCreation,
   openProjectAgentCreator,
-  selectCloudAgentModel,
   selectCollaborationDomain,
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import {
+  checkCloudDefinition,
+  openSavedCloudDefinition,
+  saveCloudAgentEdit,
+  selectCloudAgentModel,
+} from '../modules/workspace-agent-setup.mjs'
+import {
   collaborationProjectViewSelector,
+  returnFromProjectTeams,
   openProjectTeamRoles,
   selectCollaborationProjectView,
 } from '../modules/collaboration-project-navigation.mjs'
@@ -251,7 +257,7 @@ async function createAgent(
     'wework-agent-resource-creator'
   )
   await control.command('fill', '[data-testid="wework-agent-display-name"]', { value: name })
-  await selectCloudAgentModel(control, request, MODEL, uiTimeoutMs, environmentId)
+  await checkCloudDefinition(control, uiTimeoutMs)
   await control.command('fill', '[data-testid="wework-agent-system-prompt"]', { value: prompt })
   await control.command('clickWhenEnabled', '[data-testid="wework-agent-resource-create"]', {
     timeoutMs: uiTimeoutMs,
@@ -262,10 +268,9 @@ async function createAgent(
     `端上创建智能体 ${name} 未持久化`,
     uiTimeoutMs
   )
-  await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
-    visible: false,
-    timeoutMs: uiTimeoutMs,
-  })
+  await openSavedCloudDefinition(control, request, CONTENT, agent, uiTimeoutMs)
+  await selectCloudAgentModel(control, request, MODEL, uiTimeoutMs, environmentId)
+  await saveCloudAgentEdit(control, uiTimeoutMs)
   return agent
 }
 
@@ -338,7 +343,7 @@ async function createGroup(control, request, projectId, ownerId, uiTimeoutMs) {
 }
 
 async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await returnFromProjectTeams(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), { value: ISSUE })
   await control.command('fill', scoped('[data-testid="cloud-todo-detail-description"]'), {

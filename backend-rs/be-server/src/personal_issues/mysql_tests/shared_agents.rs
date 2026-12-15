@@ -92,6 +92,7 @@ pub(super) async fn verify(state: &AppState) {
     body.assignee_resource = Some(agent(3102));
     let row = create_issue(state, user(7), body).await.unwrap();
     assert_eq!(row.metadata.0.participants, [8]);
+    agent_runs::verify_receipt_recovery(state, &row.id, user).await;
     assert_eq!(
         processing_resource(state, user(7), &row.id, "agent", "3101")
             .await
@@ -182,6 +183,7 @@ async fn project_boundary(state: &AppState, row: &Issue) {
             StatusCode::UNPROCESSABLE_ENTITY
         );
     }
+    project_grant(state, &request).await;
     create_loop_issue(state, user(7), request(3107))
         .await
         .unwrap();
@@ -289,4 +291,45 @@ async fn direct_revocation(state: &AppState, row: &Issue) {
             .status(),
         StatusCode::UNPROCESSABLE_ENTITY
     );
+}
+
+async fn project_grant(state: &AppState, request: impl Fn(i64) -> CreateLoopIssue) {
+    let create = || {
+        let mut body = request(3101);
+        body.request_id = Some("02".repeat(16));
+        create_loop_issue(state, user(7), body)
+    };
+    state.mysql.execute(
+        "INSERT INTO loop_items(id,resource_type,cloud_project_id,status,description,metadata,created_by_user_id)
+         VALUES ('4101','chat_agent','1001','active','',JSON_OBJECT('wegent_team_id',3101),7)",()
+    ).await.unwrap();
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role,invited_by_user_id)
+         VALUES ('Team',3101,'workspace','2001','approved','Developer',9)",()
+    ).await.unwrap();
+    assert_eq!(
+        create().await.unwrap_err().status(),
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    state.mysql.execute(
+        "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,status,role,invited_by_user_id)
+         VALUES ('CollaborationAgent',3101,'project','1001','approved','Developer',9)",()
+    ).await.unwrap();
+    for sql in [
+        "UPDATE loop_items SET status='disabled' WHERE id='4101'",
+        "UPDATE loop_items SET status='active', metadata=JSON_OBJECT('wegent_team_id',3101,'visibility','private') WHERE id='4101'",
+        "UPDATE resource_members SET status='rejected' WHERE resource_id=3101 AND resource_type='Team'",
+        "UPDATE loop_items SET metadata=JSON_OBJECT('wegent_team_id',3101) WHERE id='4101'",
+    ] {
+        state.mysql.execute(sql, ()).await.unwrap();
+        assert_eq!(
+            create().await.unwrap_err().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    state.mysql.execute("UPDATE resource_members SET status='approved' WHERE resource_id=3101 AND resource_type='Team'",()).await.unwrap();
+    create().await.unwrap();
+    state.mysql.execute(
+        "DELETE FROM resource_members WHERE resource_type='CollaborationAgent' AND resource_id=3101 AND entity_type='project'",()
+    ).await.unwrap();
 }

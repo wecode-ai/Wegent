@@ -194,6 +194,23 @@ def _unbound_queue_devices(db) -> set[tuple[int, str]]:
     }
 
 
+def _offered_runner_ids(execution: LoopItemExecution) -> set[int] | None:
+    """Narrow the wake-up probe. Only eligible_runner can authorize a target."""
+    route = execution.runtime_selection.get("runner_routing") or {}
+    if "project_device_offer" not in route:
+        return None
+    candidate = (route.get("execution_policy") or {}).get("environment_id")
+    if (
+        isinstance(candidate, str)
+        and candidate.isascii()
+        and candidate.isdecimal()
+        and len(candidate) <= 19
+        and 0 < int(candidate) < 2**63
+    ):
+        return {int(candidate)}
+    return set()
+
+
 def _routed_queue_devices(db: Session) -> set[tuple[int, str]]:
     """Wake eligible runners using their owner, not the Issue assigner's identity."""
 
@@ -209,8 +226,12 @@ def _routed_queue_devices(db: Session) -> set[tuple[int, str]]:
         .all()
     )
     candidate_ids = {
-        execution.id: visible_environment_ids(
-            db, execution.assigner_user_id, execution.cloud_project_id
+        execution.id: (
+            offered
+            if (offered := _offered_runner_ids(execution)) is not None
+            else visible_environment_ids(
+                db, execution.assigner_user_id, execution.cloud_project_id
+            )
         )
         for execution in executions
     }
@@ -220,7 +241,6 @@ def _routed_queue_devices(db: Session) -> set[tuple[int, str]]:
         for device in db.query(Kind).filter(
             Kind.id.in_(device_ids),
             Kind.kind == "Device",
-            Kind.namespace == "default",
             Kind.is_active.is_(True),
         )
     }
@@ -296,7 +316,7 @@ async def notify_execution_targets(devices: list[tuple[int, str]]) -> None:
 def wake_executions(db: Session, executions: list[LoopItemExecution]) -> None:
     """Wake only committed executions from this operation, without a queue scan."""
     from app.core.async_utils import schedule_async_task
-    from app.services.runner_routing import execution_environment_ids
+    from app.services.runner_routing import eligible_runner, execution_environment_ids
 
     targets: set[tuple[int, str]] = set()
     for execution in executions:
@@ -310,15 +330,22 @@ def wake_executions(db: Session, executions: list[LoopItemExecution]) -> None:
                 (execution.executor_owner_user_id, execution.execution_device_id)
             )
             continue
-        device_ids = execution_environment_ids(
-            db, execution.cloud_project_id, execution.agent_id
+        offered = _offered_runner_ids(execution)
+        device_ids = (
+            offered
+            if offered is not None
+            else execution_environment_ids(
+                db, execution.cloud_project_id, execution.agent_id
+            )
         )
         for device in db.query(Kind).filter(
             Kind.id.in_(device_ids),
             Kind.kind == "Device",
-            Kind.namespace == "default",
+            True if offered is not None else Kind.namespace == "default",
             Kind.is_active.is_(True),
         ):
+            if offered is not None and not eligible_runner(db, execution, device):
+                continue
             route_id = runtime_device_route_id(device)
             if route_id:
                 targets.add((int(device.user_id), route_id))

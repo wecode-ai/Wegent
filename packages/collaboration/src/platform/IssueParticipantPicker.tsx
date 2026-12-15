@@ -1,5 +1,4 @@
 import { TabsList, TabsRoot, TabsTab } from '../controls/Tabs'
-import { SegmentedControl } from '../controls/SegmentedControl'
 import { TextField as ControlInput } from '../controls/TextField'
 import { useChoiceSearch } from '../controls/choiceSearch'
 import { Button as ControlButton } from '../markdown/Button'
@@ -33,7 +32,7 @@ const pageSize = 50
 
 const searchFields = (person: IssueResourceCandidate) => [
   participantLabel(person, []),
-  person.group?.leader.name,
+  person.group?.name,
 ]
 
 function useParticipantCatalog(
@@ -47,7 +46,9 @@ function useParticipantCatalog(
   const external = useMemo(
     () =>
       selected.filter(
-        person => person.kind === kind && directory.get(person.key)?.name !== person.name
+        person =>
+          (person.kind === 'human') === (kind === 'human') &&
+          directory.get(person.key)?.name !== person.name
       ),
     [directory, kind, selected]
   )
@@ -78,7 +79,9 @@ function useParticipantCatalog(
           ? candidates
           : [...ids].sort((a, b) => a - b).map(id => candidates[id]),
       candidateWithIdentity: (person: IssueParticipant) =>
-        person.kind === kind ? identify(person) : identifySelected(person),
+        (person.kind === 'human') === (kind === 'human')
+          ? identify(person)
+          : identifySelected(person),
     }
   }, [candidates, positions, identify, selected, kind])
 }
@@ -166,8 +169,8 @@ function IssueParticipantDirectory({
     () => sharedDirectory ?? createIssueDirectory(collaborationApi, userId, project),
     [sharedDirectory, collaborationApi, userId, project]
   )
-  const [kind, setKind] = useState<IssueParticipant['kind']>(initialTab)
-  const tab = kind === 'human' ? 'human' : 'agent'
+  const [kind, setKind] = useState<'agent' | 'human'>(initialTab === 'human' ? 'human' : 'agent')
+  const tab = kind
   const [query, updateQuery] = useState('')
   const [limit, setLimit] = useState(pageSize)
   const setQuery = (value: string) => {
@@ -185,13 +188,21 @@ function IssueParticipantDirectory({
         async signal => {
           await Promise.resolve()
           signal.throwIfAborted()
-          if (kind !== 'human') return directory.list(kind)
+          if (kind !== 'human') return directory.agents()
           if (!directoryQuery) return emptyDirectory
           const page = await api.searchUsers(directoryQuery)
           return new Map(
             page.users.map(user => {
               const key = `human:${user.id}`
-              return [key, { key, kind: 'human' as const, id: user.id, name: user.user_name }]
+              return [
+                key,
+                {
+                  key,
+                  kind: 'human' as const,
+                  id: user.id,
+                  name: user.user_name,
+                },
+              ]
             })
           )
         },
@@ -221,12 +232,12 @@ function IssueParticipantDirectory({
       const responsible = person.key === assigneeKey
       const current = eligible.get(person.key)
       const candidate = catalog.candidateWithIdentity(current ?? person)
-      const name = participantLabel(candidate, [], { id: userId, name: t('personalHome.me') })
+      const name = participantLabel(candidate, [], {
+        id: userId,
+        name: t('personalHome.me'),
+      })
       const lead = current?.group?.leader
-      const team = person.kind === 'group' && t('issue_creation.participant_group')
-      const detail = lead
-        ? `${team} · ${t('issue_creation.team_lead', { name: lead.name || `#${lead.id}` })}`
-        : team
+      const detail = lead?.responsibility
       const label = detail ? `${name} · ${detail}` : name
       const identified = participantNeedsIdentifier(candidate, [], userId)
       const assigning = mode === 'assign'
@@ -365,30 +376,6 @@ function IssueParticipantDirectory({
             ))}
           </TabsList>
         </TabsRoot>
-        {kind !== 'human' && directory.supportsTeams && (
-          <SegmentedControl
-            className="min-w-0 md:w-full"
-            label={t('issue_creation.agent_mode')}
-            value={kind}
-            disabled={disabled}
-            options={[
-              {
-                value: 'agent',
-                label: t('issue_creation.agent_solo'),
-                testId: testId('issue-participant-solo'),
-              },
-              {
-                value: 'group',
-                label: t('issue_creation.participant_group'),
-                testId: testId('issue-participant-tab-group'),
-              },
-            ]}
-            onChange={value => {
-              setKind(value)
-              setLimit(pageSize)
-            }}
-          />
-        )}
         <label className="issue-participant-search flex min-w-0 items-center gap-2 rounded-md border border-border px-2 keyboard:focus-within:border-focus keyboard:focus-within:ring-1 keyboard:focus-within:ring-focus">
           <Search className="h-4 w-4 shrink-0 text-text-muted" />
           <ControlInput

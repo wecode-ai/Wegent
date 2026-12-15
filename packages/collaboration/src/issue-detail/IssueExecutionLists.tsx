@@ -263,8 +263,8 @@ export function IssueLinkedTasks({
       title={
         childOnly
           ? compact
-            ? translate('todo.sub_issues_short', '子 Issue')
-            : translate('todo.sub_issues', '子 Issue')
+            ? translate('todo.sub_issues_short', '子事项')
+            : translate('todo.sub_issues', '子事项')
           : compact && !showCurrentTaskOnly
             ? translate('todo.my_tasks', '我的任务')
             : showCurrentTaskOnly

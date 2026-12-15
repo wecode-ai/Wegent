@@ -25,7 +25,7 @@ import {
 import { TabsList, TabsRoot } from '@wegent/collaboration/controls/Tabs'
 import { useElementWidth, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { ArrowLeft, Circle, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
+import { ArrowLeft, PanelRightClose, PanelRightOpen, UserRound } from 'lucide-react'
 import {
   useCallback,
   useId,
@@ -40,6 +40,7 @@ import {
 import { PersonalHomeIssueActivity } from './PersonalHomeIssueActivity'
 import {
   PersonalHome,
+  PersonalIssueStatusIcon,
   isPersonalHomeProgrammaticScroll,
   setPersonalHomeScrollTop,
   usePersonalHomeIssues,
@@ -585,7 +586,7 @@ export function WeworkPersonalHome({
                       ? `${tab.project.name} · #${tab.issue.sequence_number} ${tab.issue.title}`
                       : tab.issue.title
                   }
-                  icon={<Circle aria-hidden="true" className="h-4 w-4" />}
+                  icon={<PersonalIssueStatusIcon status={tab.issue.status} />}
                   onSelect={() => {
                     setWorkspaceFocus(null)
                     setActiveTab(tab.id)

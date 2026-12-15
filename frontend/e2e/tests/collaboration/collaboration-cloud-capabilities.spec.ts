@@ -348,6 +348,7 @@ test.describe('Collaboration cloud capabilities', () => {
   }) => {
     test.setTimeout(120_000)
     const suffix = Date.now()
+    const cleanup: string[] = []
     const workspaceGroupName = `Workspace group ${suffix}`
     const projectName = `Group project ${suffix}`
     let projectId = ''
@@ -369,13 +370,66 @@ test.describe('Collaboration cloud capabilities', () => {
 
       const workspace = await createWorkspaceByApi(page, `Group Workspace ${suffix}`)
       workspaceId = workspace.id
-      await page.goto(`/collaboration/workspaces/${encodeURIComponent(workspace.id)}/participants`)
-      await expect(
-        page.getByTestId('collaboration-workspace-participants-tab-agents')
-      ).toBeVisible()
+      const owner = await webApi<{ id: number }>(page, '/api/users/me')
+      const human = { kind: 'human', id: String(owner.id) }
+      const groupsPath =
+        '/api/v1/workspaces/' + encodeURIComponent(workspace.id) + '/collaboration-groups'
+      // Historical human-led assignments remain usable, but creation now starts at an agent.
+      const historical = await webApi<CloudCollaborationGroup>(page, groupsPath, {
+        method: 'POST',
+        body: {
+          name: workspaceGroupName,
+          leader: human,
+          members: [human],
+          coordination_mode: 'manager',
+        },
+      })
+      expect(historical.leader).toMatchObject(human)
+      const name = 'e2e-workspace-lead-' + suffix
+      const bot = await webApi<{ id: number }>(page, '/api/bots', {
+        method: 'POST',
+        body: {
+          name,
+          namespace: 'default',
+          shell_name: 'Codex',
+          system_prompt: 'Coordinate the assigned work.',
+          execution_policy: { mode: 'user_select' },
+          model_policy: { mode: 'user_select' },
+          agent_config: {},
+        },
+      })
+      cleanup.unshift('/api/bots/' + bot.id)
+      const agent = await webApi<{ id: number; name: string }>(page, '/api/teams', {
+        method: 'POST',
+        body: {
+          name,
+          namespace: 'default',
+          bots: [{ bot_id: bot.id, role: 'worker', bot_prompt: '' }],
+          bind_mode: ['task'],
+          requires_workspace: false,
+          is_active: true,
+        },
+      })
+      cleanup.unshift(
+        '/api/teams/' + agent.id + '?force=true&confirm_name=' + encodeURIComponent(agent.name)
+      )
+      await page.goto(
+        '/collaboration/workspaces/' + encodeURIComponent(workspace.id) + '/participants'
+      )
+      await page.getByTestId('collaboration-workspace-participants-tab-agents').click()
+      await page.getByTestId('project-agent-add').click()
+      await page.getByTestId('project-agent-search').fill(name)
+      await page.getByTestId('project-agent-option-' + agent.id).click()
+      await page.getByTestId('project-agent-wegent-create').click()
+      await expect(page.getByTestId('project-agent-row-' + agent.id)).toBeVisible()
       await page.getByTestId('collaboration-workspace-participants-tab-groups').click()
-      await page.getByTestId('collaboration-group-open-create').click()
-      await page.getByTestId('collaboration-group-name').fill(workspaceGroupName)
+      await page.getByTestId('project-leader-configure-agent:' + agent.id).click()
+      await expect(page.getByTestId('collaboration-group-open-create')).toHaveCount(0)
+      await page.getByTestId('collaboration-group-name').fill(name)
+      await page.getByTestId('collaboration-group-create-add-members').click()
+      await page.getByTestId('collaboration-group-create-member-human-' + owner.id).click()
+      await page.getByTestId('collaboration-group-create-add-members').click()
+      await expect(page.getByTestId('collaboration-group-leader-human-' + owner.id)).toHaveCount(0)
       await page
         .getByTestId('collaboration-group-description')
         .fill('Workspace collaboration group created through the Web UI.')
@@ -398,15 +452,29 @@ test.describe('Collaboration cloud capabilities', () => {
         workspace_id: workspace.id,
         owner_type: 'workspace',
         owner_id: workspace.id,
-        name: workspaceGroupName,
+        name,
+        leader: { kind: 'agent', id: String(agent.id) },
       })
       expect(workspaceGroup.members).toContainEqual(workspaceGroup.leader)
+      expect(workspaceGroup.members).toContainEqual(expect.objectContaining(human))
+      await expect(
+        page.getByTestId('collaboration-group-detail-' + workspaceGroup.id)
+      ).toBeVisible()
+      await page.reload()
+      const persisted = await webApi<{ items: CloudCollaborationGroup[] }>(page, groupsPath)
+      expect(persisted.items).toContainEqual(
+        expect.objectContaining({
+          id: workspaceGroup.id,
+          leader: workspaceGroup.leader,
+          members: workspaceGroup.members,
+        })
+      )
 
       await page.getByTestId('collaboration-workspace-nav-projects').click()
       await openBlankProjectCreation(page)
       await page.getByTestId('collaboration-project-name-input').fill(projectName)
       await page.getByTestId('collaboration-project-create-add-collaborator').click()
-      await page.getByTestId('collaboration-project-create-collaborator-tab-groups').click()
+      await page.getByTestId('collaboration-project-create-collaborator-tab-members').click()
       await page
         .getByTestId('collaboration-project-create-collaborator-menu')
         .getByRole('button', { name: new RegExp(workspaceGroupName) })
@@ -445,6 +513,7 @@ test.describe('Collaboration cloud capabilities', () => {
         owner_type: 'project',
         owner_id: project.id,
       })
+      expect(projectGroup.leader).toMatchObject(human)
       expect(projectGroup.members).toContainEqual(projectGroup.leader)
 
       await page.getByTestId('collaboration-issue-create').click()
@@ -477,6 +546,7 @@ test.describe('Collaboration cloud capabilities', () => {
     } finally {
       if (projectId) await archiveProject(page, projectId)
       if (workspaceId) await archiveWorkspace(page, workspaceId)
+      for (const path of cleanup) await webApi(page, path, { method: 'DELETE' })
     }
   })
 
@@ -890,6 +960,12 @@ test.describe('Collaboration cloud capabilities', () => {
       const member = await regularUser(page)
       await page.goto(collaborationProjectPath(workspace.id, project.id, { view: 'manage' }))
 
+      await expect(page.getByTestId('collaboration-project-settings-members')).toHaveAttribute(
+        'aria-current',
+        'page'
+      )
+      await page.getByTestId('collaboration-project-settings-project').click()
+      await expect(page).toHaveURL(url => url.searchParams.get('section') === 'project')
       await page.getByTestId('collaboration-project-settings-members').click()
       await expect(page).toHaveURL(url => url.searchParams.get('section') === 'members', {
         timeout: 10_000,

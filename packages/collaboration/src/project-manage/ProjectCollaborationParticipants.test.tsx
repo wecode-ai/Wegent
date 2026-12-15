@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { CollaborationParticipantsTabs } from './ProjectCollaborationParticipants'
 import { createProjectParticipantSections, projectAiSettingsGroup } from './projectSettingsSections'
+import section from '../platform/CollaborationSection.module.css'
 import { ProjectSettingsShell } from './ProjectSettingsShell'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
@@ -187,7 +188,7 @@ describe('CollaborationParticipantsTabs', () => {
     expect(main.textContent).toContain('Members content')
     expect(main.textContent).toContain('Agents content')
     const roster = main.querySelector('[data-testid="collaboration-project-members-page"]')!
-    expect(roster.firstElementChild?.classList.contains('max-w-4xl')).toBe(true)
+    expect(roster.classList.contains(section.body)).toBe(true)
     expect(main.querySelector('nav')).toBeNull()
     expect(button('groups')).toBeNull()
     expect(main.textContent).not.toContain('Groups content')

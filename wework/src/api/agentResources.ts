@@ -113,6 +113,7 @@ interface GroupListResponse {
 }
 
 function agentConfig(spec: UnifiedAgentSpec): Record<string, unknown> {
+  if (spec.modelPolicy?.mode === 'user_select') return {}
   return {
     bind_model: spec.model.name,
     ...(spec.model.type ? { bind_model_type: spec.model.type } : {}),
@@ -224,6 +225,34 @@ export interface ExternalAgentRegistrationResult {
   workerEndpoint?: string
 }
 
+export interface IssueAgentOffer {
+  grant_id: string
+  name: string
+}
+
+export interface IssueAgentOffers {
+  offered_device?: IssueAgentOffer
+  offered_model?: IssueAgentOffer
+}
+
+export interface AgentRun {
+  run_id: string
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  output?: string
+}
+
+export interface AgentRunInput {
+  message: string
+  device_grant_id?: string
+  model_grant_id?: string
+  device_id?: string
+  model?: NonNullable<RunnerModelIdentity['cloud_model']>
+}
+
+function agentRunsPath(issue: string, team: number) {
+  return `/v1/personal-issues/${encodeURIComponent(issue)}/agents/${team}/runs`
+}
+
 export function createAgentResourceApi(
   client: HttpClient,
   readCatalog?: Parameters<typeof createAgentRoutingCatalog>[1],
@@ -317,10 +346,26 @@ export function createAgentResourceApi(
       return { id, name, namespace, userId: user_id }
     },
     async getIssueAgentRouting(teamId: number) {
-      const { execution_policy, model_policy } = await client.get<
-        Pick<TeamDetailBot, 'execution_policy' | 'model_policy'>
+      const { execution_policy, model_policy, offered_device, offered_model } = await client.get<
+        Pick<TeamDetailBot, 'execution_policy' | 'model_policy'> & IssueAgentOffers
       >(`/v1/collaboration-agents/${teamId}/routing`, { cache: 'no-store' })
-      return { executionPolicy: execution_policy, modelPolicy: model_policy }
+      return {
+        executionPolicy: execution_policy,
+        modelPolicy: model_policy,
+        offers: offered_device || offered_model ? { offered_device, offered_model } : undefined,
+      }
+    },
+    startIssueAgentRun(issue: string, team: number, input: AgentRunInput) {
+      return client.post<AgentRun>(agentRunsPath(issue, team), input)
+    },
+    latestIssueAgentRun(issue: string, team: number, signal: AbortSignal) {
+      return client.get<AgentRun | null>(agentRunsPath(issue, team), { cache: 'no-store', signal })
+    },
+    getIssueAgentRun(issue: string, team: number, run: string, signal: AbortSignal) {
+      return client.get<AgentRun>(agentRunsPath(issue, team) + '/' + encodeURIComponent(run), {
+        cache: 'no-store',
+        signal,
+      })
     },
     async getAgent(teamId: number): Promise<AgentResourceDetail> {
       const team = await client.get<TeamDetailResponse>(`/teams/${teamId}`)

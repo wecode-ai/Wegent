@@ -127,6 +127,23 @@ pub async fn authorized_projects_on(
     let rows: Vec<MysqlRow> = query
         .fetch_all(access_sql(user_id, project_id, workspace_id), ())
         .await?;
+    project_access_rows(rows)
+}
+
+pub(super) async fn authorized_project_on(
+    query: &mut impl wegent_backend_persistence::mysql_query::MysqlQuery,
+    user_id: i32,
+    project_id: i64,
+) -> Result<Option<AuthorizedProject>, brz_mysql::MysqlError> {
+    let rows = query
+        .fetch_all(access_sql_for_project_ids(user_id, &[project_id]), ())
+        .await?;
+    Ok(project_access_rows(rows)?.into_iter().next())
+}
+
+fn project_access_rows(
+    rows: Vec<MysqlRow>,
+) -> Result<Vec<AuthorizedProject>, brz_mysql::MysqlError> {
     rows.into_iter()
         .map(|row| {
             let workspace_id: i64 = row.get_required("workspace_id")?;

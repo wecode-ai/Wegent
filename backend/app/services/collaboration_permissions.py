@@ -4,8 +4,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import HTTPException
-from sqlalchemy import Integer, and_, cast, select
+from sqlalchemy import Integer, LargeBinary, and_, case, cast, func, or_, select
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import ColumnElement
 
 from app.models.cloud_project import CloudProject
 from app.models.delivery import (
@@ -36,6 +37,52 @@ ACTION_ROLES = {
     "transfer": BaseRole.Owner,
 }
 RESOURCE_USE_ROLES = ("Owner", "Maintainer", "Developer")
+
+
+def project_team_grant_join(
+    grant: type[ResourceMember],
+    team_id: int | ColumnElement[int],
+    workspace_id: str | ColumnElement[str],
+    project_id: str,
+) -> ColumnElement[bool]:
+    """Match exactly one authority source per binding, including after revocation."""
+    version = ProjectChatAgent.metadata_json["authorization_version"].as_integer()
+    scoped = version == 3
+    return and_(
+        grant.resource_type == "Team",
+        grant.resource_id == team_id,
+        grant.entity_type == case((scoped, "project"), else_="workspace"),
+        grant.entity_id == case((scoped, project_id), else_=workspace_id),
+        or_(
+            version.is_(None),
+            version != 3,
+            and_(
+                cast(grant.resource_type, LargeBinary) == b"Team",
+                cast(grant.entity_type, LargeBinary) == b"project",
+                cast(grant.entity_id, LargeBinary) == str(project_id).encode(),
+            ),
+        ),
+    )
+
+
+def project_team_grant_valid(
+    grant: type[ResourceMember], legacy_owner: ColumnElement[bool]
+) -> ColumnElement[bool]:
+    return or_(
+        and_(
+            cast(grant.status, LargeBinary) == b"approved",
+            cast(grant.role, LargeBinary).in_(
+                [role.encode() for role in RESOURCE_USE_ROLES]
+            ),
+        ),
+        and_(
+            grant.id.is_(None),
+            ProjectChatAgent.metadata_json["authorization_version"]
+            .as_string()
+            .is_(None),
+            legacy_owner,
+        ),
+    )
 
 
 def project_agent_visible(agent: ProjectChatAgent, user_id: int) -> bool:
@@ -225,6 +272,18 @@ class CollaborationPermissionService:
         *,
         user_id: int | None = None,
     ) -> ProjectChatAgent:
+        agent, _ = self.resolve_project_agent(db, project_id, agent_id, user_id=user_id)
+        return agent
+
+    def resolve_project_agent(
+        self,
+        db: Session,
+        project_id: int | str,
+        agent_id: str,
+        *,
+        user_id: int | None = None,
+    ) -> tuple[ProjectChatAgent, Kind | None]:
+        """Keep revocation and readiness checks on the same authorized binding."""
         agent = db.get(ProjectChatAgent, agent_id)
         if (
             agent is None
@@ -237,44 +296,45 @@ class CollaborationPermissionService:
             require_project_agent_visibility(agent, user_id)
         team_id = (agent.metadata_json or {}).get("wegent_team_id")
         if team_id:
-            self.require_project_team(db, project_id, int(team_id))
-        else:
-            project = db.get(CloudProject, str(project_id))
-            parent = db.get(Kind, project.workspace_id) if project else None
-            if (
-                project is None
-                or project.status != "active"
-                or parent is None
-                or parent.kind != "CollaborationWorkspace"
-                or not parent.is_active
-            ):
-                raise HTTPException(404, "Project not found")
-            grant = (
-                db.query(ResourceMember)
-                .filter_by(
-                    resource_type="Workspace",
-                    resource_id=project.workspace_id,
-                    entity_type="project_agent",
-                    entity_id=agent.id,
-                )
-                .first()
+            return agent, self.require_project_team(
+                db, project_id, int(team_id), binding_id=agent.id
             )
-            if grant is None and not (agent.metadata_json or {}).get(
-                "authorization_version"
-            ):
-                # Legacy inline definitions were explicitly installed in this
-                # project. Their existing space/project grant is the source;
-                # new definitions use independently revocable resource grants.
-                return agent
-            if (
-                grant is None
-                or grant.status != "approved"
-                or grant.role not in RESOURCE_USE_ROLES
-            ):
-                raise HTTPException(
-                    422, "Agent resource authorization is revoked or unavailable"
-                )
-        return agent
+        project = db.get(CloudProject, str(project_id))
+        parent = db.get(Kind, project.workspace_id) if project else None
+        if (
+            project is None
+            or project.status != "active"
+            or parent is None
+            or parent.kind != "CollaborationWorkspace"
+            or not parent.is_active
+        ):
+            raise HTTPException(404, "Project not found")
+        grant = (
+            db.query(ResourceMember)
+            .filter_by(
+                resource_type="Workspace",
+                resource_id=project.workspace_id,
+                entity_type="project_agent",
+                entity_id=agent.id,
+            )
+            .first()
+        )
+        if grant is None and not (agent.metadata_json or {}).get(
+            "authorization_version"
+        ):
+            # Legacy inline definitions were explicitly installed in this
+            # project. Their existing space/project grant is the source;
+            # new definitions use independently revocable resource grants.
+            return agent, None
+        if (
+            grant is None
+            or grant.status != "approved"
+            or grant.role not in RESOURCE_USE_ROLES
+        ):
+            raise HTTPException(
+                422, "Agent resource authorization is revoked or unavailable"
+            )
+        return agent, None
 
     def share_project_agent(
         self, db: Session, project: CloudProject, agent: ProjectChatAgent, user_id: int
@@ -352,48 +412,37 @@ class CollaborationPermissionService:
             return set()
         config = ProjectChatAgent.metadata_json
         team_id = cast(config["wegent_team_id"].as_string(), Integer)
-        rows = db.execute(
-            select(
-                team_id.label("team_id"),
-                ProjectChatAgent.created_by_user_id,
-                config["visibility"].as_string().label("visibility"),
-                config["authorization_version"].label("version"),
-                ResourceMember.id.label("grant_id"),
-                ResourceMember.status,
-                ResourceMember.role,
-            )
-            .select_from(ProjectChatAgent)
-            .join(Kind, Kind.id == team_id)
-            .outerjoin(
-                ResourceMember,
-                and_(
-                    ResourceMember.resource_type == "Team",
-                    ResourceMember.resource_id == team_id,
-                    ResourceMember.entity_type == "workspace",
-                    ResourceMember.entity_id == str(project.workspace_id),
-                ),
-            )
-            .where(
-                ProjectChatAgent.cloud_project_id == project.id,
-                ProjectChatAgent.status == "active",
-                loop_datetime_is_unset(ProjectChatAgent.deleted_at),
-                Kind.user_id == user_id,
-                Kind.kind == "Team",
-                Kind.is_active.is_(True),
+        return set(
+            db.scalars(
+                select(team_id)
+                .select_from(ProjectChatAgent)
+                .join(Kind, Kind.id == team_id)
+                .outerjoin(
+                    ResourceMember,
+                    project_team_grant_join(
+                        ResourceMember,
+                        team_id,
+                        str(project.workspace_id),
+                        str(project.id),
+                    ),
+                )
+                .where(
+                    ProjectChatAgent.cloud_project_id == project.id,
+                    ProjectChatAgent.status == "active",
+                    loop_datetime_is_unset(ProjectChatAgent.deleted_at),
+                    Kind.kind == "Team",
+                    Kind.is_active.is_(True),
+                    or_(
+                        config["visibility"].as_string().is_(None),
+                        config["visibility"].as_string() != "private",
+                        ProjectChatAgent.created_by_user_id == user_id,
+                    ),
+                    project_team_grant_valid(
+                        ResourceMember, ProjectChatAgent.created_by_user_id == user_id
+                    ),
+                )
             )
         )
-        # The personal Issue API accepts only the caller's own Teams. An
-        # explicit grant always takes precedence over pre-versioned bindings.
-        visible, usable = set(), set()
-        for row in rows:
-            if row.visibility != "private" or row.created_by_user_id == user_id:
-                visible.add(row.team_id)
-            if row.grant_id is None:
-                if not row.version and row.created_by_user_id == user_id:
-                    usable.add(row.team_id)
-            elif row.status == "approved" and row.role in RESOURCE_USE_ROLES:
-                usable.add(row.team_id)
-        return visible & usable
 
     def require_project_team(
         self,
@@ -402,6 +451,7 @@ class CollaborationPermissionService:
         team_id: int,
         *,
         require_binding: bool = True,
+        binding_id: str | None = None,
     ) -> Kind:
         project = db.get(CloudProject, str(project_id))
         if project is None or project.status != "active" or not project.workspace_id:
@@ -413,65 +463,60 @@ class CollaborationPermissionService:
             or not parent.is_active
         ):
             raise HTTPException(404, "Project not found")
-        grant = (
-            db.query(ResourceMember)
-            .filter_by(
-                resource_type="Team",
-                resource_id=team_id,
-                entity_type="workspace",
-                entity_id=str(project.workspace_id),
-            )
-            .first()
-        )
         team = db.get(Kind, team_id)
+        unavailable = "Agent resource authorization is revoked or unavailable"
         if team is None or team.kind != "Team" or not team.is_active:
-            raise HTTPException(
-                422, "Agent resource authorization is revoked or unavailable"
-            )
-        if grant is None:
-            legacy_bindings = (
-                db.query(ProjectChatAgent)
-                .filter(
-                    ProjectChatAgent.cloud_project_id == str(project_id),
-                    ProjectChatAgent.status == "active",
-                    loop_datetime_is_unset(ProjectChatAgent.deleted_at),
-                    cast(
-                        ProjectChatAgent.metadata_json["wegent_team_id"].as_string(),
-                        Integer,
-                    )
-                    == team_id,
-                )
-                .all()
-            )
-            if not any(
-                not (binding.metadata_json or {}).get("authorization_version")
-                and (team.user_id == 0 or binding.created_by_user_id == team.user_id)
-                for binding in legacy_bindings
-            ):
-                raise HTTPException(
-                    422, "Agent resource authorization is revoked or unavailable"
-                )
-        elif grant.status != "approved" or grant.role not in RESOURCE_USE_ROLES:
-            raise HTTPException(
-                422, "Agent resource authorization is revoked or unavailable"
-            )
-        if require_binding:
-            binding = (
-                db.query(ProjectChatAgent.id)
-                .filter(
-                    ProjectChatAgent.cloud_project_id == str(project_id),
-                    ProjectChatAgent.status == "active",
-                    loop_datetime_is_unset(ProjectChatAgent.deleted_at),
-                    cast(
-                        ProjectChatAgent.metadata_json["wegent_team_id"].as_string(),
-                        Integer,
-                    )
-                    == team_id,
+            raise HTTPException(422, unavailable)
+        if not require_binding:
+            # The legacy writer creates v2 bindings. It may never reuse a
+            # project grant to install an Agent into the workspace.
+            grant = (
+                db.query(ResourceMember)
+                .filter_by(
+                    resource_type="Team",
+                    resource_id=team_id,
+                    entity_type="workspace",
+                    entity_id=str(project.workspace_id),
                 )
                 .first()
             )
-            if binding is None:
+            if grant is not None:
+                if grant.status != "approved" or grant.role not in RESOURCE_USE_ROLES:
+                    raise HTTPException(422, unavailable)
+                return team
+        agent = ProjectChatAgent
+        eligible = project_team_grant_valid(
+            ResourceMember,
+            or_(team.user_id == 0, agent.created_by_user_id == team.user_id),
+        )
+        query = (
+            select(func.max(case((eligible, 1), else_=0)))
+            .select_from(agent)
+            .outerjoin(
+                ResourceMember,
+                project_team_grant_join(
+                    ResourceMember, team_id, str(project.workspace_id), str(project.id)
+                ),
+            )
+            .where(
+                agent.cloud_project_id == str(project_id),
+                agent.status == "active",
+                loop_datetime_is_unset(agent.deleted_at),
+                cast(agent.metadata_json["wegent_team_id"].as_string(), Integer)
+                == team_id,
+            )
+        )
+        if binding_id is not None:
+            query = query.where(agent.id == binding_id)
+        if not require_binding:
+            query = query.where(
+                agent.metadata_json["authorization_version"].as_string().is_(None)
+            )
+        valid = db.scalar(query)
+        if not valid:
+            if valid is None and require_binding:
                 raise HTTPException(422, "Agent is not enabled in this project")
+            raise HTTPException(422, unavailable)
         return team
 
     def require_project_group(

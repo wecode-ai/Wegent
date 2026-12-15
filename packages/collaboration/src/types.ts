@@ -99,6 +99,7 @@ export interface CollaborationProject {
     show_tags: boolean;
     show_date: boolean;
   };
+  leader_agent_id?: string | null;
   collaboration_groups?: CollaborationGroup[];
   automatic_processing_rules?: import("./ports/SharedWorkspaceApi").WorkspaceAutomationRule[];
   created_by_user_id: number;

@@ -2,13 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useContext, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Folder, LayoutTemplate, PanelsTopLeft } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  Folder,
+  LayoutTemplate,
+  Cloud,
+  Monitor,
+  Plus,
+} from 'lucide-react'
 import { collaborationMessages, type CollaborationLocale } from '../i18n'
+import { AgentSearchField } from './AgentSearchField'
+import { useProjectDirectory } from './useProjectDirectory'
+import { SearchableSelect } from '../controls/SearchableSelect'
 import { Button } from '../markdown/Button'
 import { canAssignCollaborationIssue } from '../permissions'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
-import type { CollaborationProject } from '../types'
+import type { CollaborationProject, CollaborationWorkspace } from '../types'
 import { rootLocation } from './CollaborationPrimaryNavigation'
+import section from './CollaborationSection.module.css'
 import { CollaborationSectionHeader } from './CollaborationSectionHeader'
 import { ProjectCreationAction } from './ProjectCreationAction'
 import { navigationMessages } from './navigationMessages'
@@ -20,6 +32,7 @@ const projectsPerPage = 50
 interface ProjectsViewProps {
   host: CollaborationPlatformHostAdapter
   domain: CollaborationDomain
+  workspaces: CollaborationWorkspace[]
   projects: CollaborationProject[]
   messages: PlatformMessages
   locale: CollaborationLocale
@@ -33,6 +46,7 @@ interface ProjectsViewProps {
 export function CollaborationProjectsView({
   host,
   domain,
+  workspaces,
   projects,
   messages,
   locale,
@@ -51,7 +65,19 @@ export function CollaborationProjectsView({
     list.current?.focus({ preventScroll: true })
     if (viewport.current) viewport.current.scrollTop = 0
   }
-  const pages = Math.ceil(projects.length / projectsPerPage)
+  const [query, setQuery] = useState('')
+  const [group, setGroup] = useState('all')
+  const { directory, scope, results, searching } = useProjectDirectory(
+    projects,
+    workspaces,
+    host.capabilities.projectNavigation === 'projects'
+      ? messages.defaultProjectWorkspace
+      : undefined,
+    messages,
+    group,
+    query
+  )
+  const pages = Math.ceil(results.length / projectsPerPage)
   const page = Math.max(0, Math.min(pageIndex, pages - 1))
   const start = page * projectsPerPage
   const labels = navigationMessages[locale]
@@ -65,33 +91,79 @@ export function CollaborationProjectsView({
         icon={Folder}
         title={messages.projects}
         actions={
-          workbench &&
-          host.templateStore &&
-          host.templateNavigation && (
-            <Button
-              variant="ghost"
-              size="sm"
-              type="button"
-              data-testid="collaboration-primary-templates"
-              onClick={() => host.navigate(rootLocation(domain, 'templates'))}
-            >
-              <LayoutTemplate aria-hidden="true" />
-              {messages.templates}
-            </Button>
-          )
+          <>
+            {workbench && host.templateStore && host.templateNavigation && (
+              <Button
+                variant="ghost"
+                size="sm"
+                type="button"
+                data-testid="collaboration-primary-templates"
+                onClick={() => host.navigate(rootLocation(domain, 'templates'))}
+              >
+                <LayoutTemplate aria-hidden="true" />
+                {messages.templates}
+              </Button>
+            )}
+            <ProjectCreationAction
+              className="collaboration-primary-button"
+              testId="collaboration-projects-create"
+              messages={messages}
+              supportsLocalImport={supportsLocalImport}
+              onSelect={onCreateProject}
+            />
+          </>
         }
       />
-      <div className="mx-auto max-w-[77em] px-4 py-4 md:px-6">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-heading-md font-medium">{messages.allProjects}</h2>
-          <ProjectCreationAction
-            className="collaboration-primary-button"
-            testId="collaboration-projects-create"
-            messages={messages}
-            supportsLocalImport={supportsLocalImport}
-            onSelect={mode => onCreateProject(mode)}
-          />
+      <div className={section.body}>
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="min-w-0 flex-[1_1_18rem]">
+            <AgentSearchField
+              label={messages.searchProjects}
+              clearLabel={messages.clearProjectSearch}
+              value={query}
+              onChange={value => {
+                setQuery(value)
+                setPageIndex(0)
+              }}
+              testId="collaboration-projects-search"
+              clearTestId="collaboration-projects-clear"
+            />
+          </div>
+          {directory.options.length > 1 && (
+            <SearchableSelect
+              options={directory.options}
+              groupLimit={30}
+              showAllLabel={(_, count) =>
+                (locale === 'zh-CN' ? '显示全部' : 'Show all') + ' (' + count + ')'
+              }
+              value={scope}
+              accessibleLabel={messages.allSpaces}
+              searchPlaceholder={messages.searchSpaces}
+              emptyLabel={messages.noProjectMatches}
+              testId="collaboration-projects-group"
+              menuTestId="collaboration-projects-group-menu"
+              searchTestId="collaboration-projects-group-search"
+              className="max-w-full"
+              onChange={value => {
+                setGroup(value)
+                setPageIndex(0)
+              }}
+            />
+          )}
         </div>
+        <div className="flex items-center gap-2 border-b border-border pb-2 text-sm text-text-secondary">
+          <span className="flex-1">
+            {messages.projects} · {results.length}
+          </span>
+          <span className="hidden w-1/4 sm:block">{messages.projectGroup}</span>
+          <span className="hidden w-28 sm:block">{messages.projectStorage}</span>
+          <span className="hidden w-9 sm:block" />
+        </div>
+        {projects.length > 0 && !results.length && (
+          <p role="status" className="py-8 text-center text-text-secondary">
+            {searching ? messages.loading : messages.noProjectMatches}
+          </p>
+        )}
         {navigationIncomplete && (
           <p role="alert" className="py-4 text-text-secondary">
             {messages.navigationLoadFailed}
@@ -109,10 +181,11 @@ export function CollaborationProjectsView({
           data-testid="collaboration-projects-list"
           className="divide-y divide-border"
         >
-          {projects.slice(start, start + projectsPerPage).map(project => (
+          {results.slice(start, start + projectsPerPage).map(project => (
             <ProjectRow
               key={project.id}
               project={project}
+              groupName={directory.names.get(project) ?? '—'}
               host={host}
               messages={messages}
               locale={locale}
@@ -156,52 +229,58 @@ export function CollaborationProjectsView({
 
 function ProjectRow({
   project,
+  groupName,
   host,
   messages,
   locale,
   onOpenProject,
 }: Pick<ProjectsViewProps, 'host' | 'messages' | 'locale' | 'onOpenProject'> & {
   project: CollaborationProject
+  groupName: string
 }) {
   const local = project.project_store === 'local'
+  const StorageIcon = local ? Monitor : Cloud
   return (
-    <li className="flex min-w-0 flex-wrap items-center gap-2.5 py-2">
-      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-text-secondary">
-        <PanelsTopLeft className="size-4" aria-hidden="true" />
-      </span>
-      <div className="min-w-0 flex-[1_1_12rem]">
-        <Button
-          variant="unstyled"
-          type="button"
-          className="block max-w-full truncate text-left font-medium hover:underline"
-          title={project.name}
-          data-testid={`collaboration-projects-open-${project.id}`}
-          onClick={() => onOpenProject(project)}
-        >
-          {project.name}
-        </Button>
-        <div className="truncate text-sm text-text-secondary">
-          {local ? messages.localSource : messages.cloudSource}
-          {project.project_key && ` · ${project.project_key}`}
-          {project.workspace_context?.name && ` · ${project.workspace_context.name}`}
+    <li className="group relative flex min-w-0 items-center gap-2 py-3 hover:bg-muted/50 focus-within:bg-muted/50">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <Folder aria-hidden="true" className="ml-2 size-4 shrink-0 text-text-secondary" />
+        <div className="min-w-0">
+          <Button
+            variant="unstyled"
+            type="button"
+            className="block max-w-full truncate text-left font-medium after:absolute after:inset-0"
+            title={project.name}
+            data-testid={`collaboration-projects-board-${project.id}`}
+            aria-label={project.name + ' · ' + collaborationMessages[locale].board}
+            onClick={() => onOpenProject(project)}
+          >
+            <span data-testid={`collaboration-projects-open-${project.id}`}>{project.name}</span>
+          </Button>
+          <div className="truncate text-xs text-text-secondary">
+            {project.project_key}
+            <span className="sm:hidden">
+              {' '}
+              · {groupName} · {local ? messages.localSource : messages.cloudSource}
+            </span>
+          </div>
         </div>
       </div>
-      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-description={project.name}
-          data-testid={`collaboration-projects-board-${project.id}`}
-          onClick={() => onOpenProject(project)}
-        >
-          {collaborationMessages[locale].board}
-        </Button>
+      <span className="hidden w-1/4 truncate text-sm text-text-secondary sm:block">
+        {groupName}
+      </span>
+      <span className="hidden w-28 items-center gap-1.5 text-sm text-text-secondary sm:flex">
+        <StorageIcon aria-hidden="true" className="size-4" />
+        {local ? messages.localSource : messages.cloudSource}
+      </span>
+      <div className="relative w-9">
         {host.issueHomeDraft && canAssignCollaborationIssue(project) && (
           <Button
             type="button"
-            variant="outline"
-            size="sm"
+            variant="ghost"
+            size="icon"
+            title={messages.createIndependentIssue}
+            aria-label={messages.createIndependentIssue}
+            className="pointer-fine:opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
             aria-description={project.name}
             data-testid={`collaboration-projects-create-issue-${project.id}`}
             onClick={() => {
@@ -209,7 +288,7 @@ function ProjectRow({
               host.navigate(rootLocation(local ? 'local' : 'cloud', 'home'))
             }}
           >
-            {messages.createIndependentIssue}
+            <Plus aria-hidden="true" className="size-4" />
           </Button>
         )}
       </div>

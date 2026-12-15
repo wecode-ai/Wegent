@@ -17,6 +17,7 @@ export interface ProjectAgentConfigurationRecord {
   executorType: "codex" | "claude_code" | "acp" | "external" | null;
   status: "active" | "archived";
   version: number;
+  projectOnly?: boolean;
   wegentTeamId: number | null;
   teamRef?: string
   capabilityDescription: string;
@@ -65,6 +66,9 @@ export function normalizeProjectAgent(
   const displayName = configuredDisplayName || name;
   return {
     id: String(row.id),
+    ...(value(row, "authorizationVersion", "authorization_version") === 3
+      ? { projectOnly: true }
+      : {}),
     name,
     displayName,
     deletable: row.deletable !== false,
@@ -117,8 +121,11 @@ export function normalizeProjectAgent(
   };
 }
 
+type BindingScope = "project" | "workspace" | "existing";
+
 export function createSharedAgentBindingInput(
   team: Pick<CollaborationOwnedAgent, "name" | "team_id">,
+  scope: BindingScope = "project",
 ): Record<string, unknown> {
   if (!team.team_id) {
     throw new Error("Selected Wegent Agent is missing team_id");
@@ -127,14 +134,19 @@ export function createSharedAgentBindingInput(
     name: team.name,
     runtime: "wegent",
     wegentTeamId: team.team_id,
-    shareWithWorkspace: true,
+    shareWithWorkspace: scope === "workspace",
+    ...(scope === "project" ? { shareWithProject: true } : {}),
   };
 }
 
 export function createResourceAgentBindingInput(
   agent: CollaborationOwnedAgent,
+  scope: BindingScope = "project",
 ): Record<string, unknown> {
-  return agent.project_binding_input
-    ? { ...agent.project_binding_input }
-    : createSharedAgentBindingInput(agent);
+  if (agent.project_binding_input && !agent.team_id)
+    return { ...agent.project_binding_input };
+  // An existing workspace grant permits binding, not granting new access.
+  // The market declares ownership via shared. Older workspace rows only provide can_edit.
+  const existingOnly = scope === "project" && (agent.shared ?? agent.can_edit === false);
+  return createSharedAgentBindingInput(agent, existingOnly ? "existing" : scope);
 }

@@ -4,6 +4,7 @@
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type {
   CollaborationAgent,
+  CollaborationMember,
   CollaborationGroup,
   CollaborationGroupMember,
   CollaborationGroupStage,
@@ -34,7 +35,10 @@ export async function loadTeamParticipants(api: SharedWorkspaceApi, workspaceId:
 export function teamCandidates({
   agents,
   members,
-}: Awaited<ReturnType<typeof loadTeamParticipants>>) {
+}: {
+  agents: CollaborationAgent[]
+  members: CollaborationMember[]
+}) {
   const candidates = new Map<string, CollaborationGroupMember>()
   const add = (member: CollaborationGroupMember) => candidates.set(participantKey(member), member)
   for (const agent of agents)

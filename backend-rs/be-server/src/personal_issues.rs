@@ -23,6 +23,7 @@ use crate::{
     state::AppState,
 };
 
+pub(crate) mod agent_runs;
 mod assignment_count;
 mod assistant;
 mod create;
@@ -1159,6 +1160,7 @@ struct TargetProject {
 struct EditableTarget {
     project: TargetProject,
     id: i64,
+    workspace_id: i64,
     member_workspace: Option<i64>,
 }
 
@@ -1184,13 +1186,15 @@ async fn editable_target(
     if role.get_required::<i64>("anon_1_priority")? > 2 {
         return Ok(None);
     }
+    let workspace_id = role.get_required("workspace_id")?;
     let member_workspace = match role.get::<i64>("workspace_priority")? {
-        Some(_) => Some(role.get_required("workspace_id")?),
+        Some(_) => Some(workspace_id),
         None => None,
     };
     Ok(Some(EditableTarget {
         project,
         id,
+        workspace_id,
         member_workspace,
     }))
 }
@@ -1253,6 +1257,7 @@ async fn move_to_project(
     let Some(EditableTarget {
         project,
         id: number,
+        workspace_id,
         ..
     }) = target
     else {
@@ -1268,7 +1273,8 @@ async fn move_to_project(
         return Ok(Admission::InvalidTarget);
     }
     if mode == AssociationMode::Existing
-        && !participants::project_agents_owned(tx, user_id, &row.metadata.0).await?
+        && !participants::project_agents_allowed(tx, user_id, number, workspace_id, &row.metadata.0)
+            .await?
     {
         return Ok(Admission::InvalidPeople);
     }

@@ -692,7 +692,7 @@ export function ProjectManageView<
             )}
             {project.task_provider !== 'dingtalk_aitable' && (
               <label className="mt-4 flex items-center justify-between gap-3 text-sm">
-                <span>{host.translate('todo.default_issue_security', '新任务默认可见范围')}</span>
+                <span>{host.translate('todo.default_issue_security', '新事项默认可见范围')}</span>
                 <SelectRoot
                   disabled={visibilityBusy}
                   value={String(defaultIssueSecurity)}

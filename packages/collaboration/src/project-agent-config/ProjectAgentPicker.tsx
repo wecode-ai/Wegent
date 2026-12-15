@@ -38,6 +38,24 @@ interface PickerProps {
 const pageSize = 50
 const searchableFields = (item: InvitationChoice) => [item.name, item.description, item.detail]
 
+function invitationSource(agent: CollaborationOwnedAgent, t: CollaborationTranslate) {
+  // The local personal folder is storage, not a workspace sharing grant.
+  if (agent.location === 'local') {
+    return [t('todo.agent_picker_personal', '我的智能体'), t('todo.location_local', '本地')]
+  }
+  if (agent.owner_type === 'workspace') {
+    return [t('todo.agent_picker_shared', '分组共享'), agent.owner_name]
+  }
+  return [!agent.shared && t('todo.agent_picker_personal', '我的智能体'), agent.owner_name]
+}
+
+export function projectInvitationHint(t: CollaborationTranslate) {
+  return t(
+    'todo.add_project_agent_description',
+    '本次邀请仅向当前项目共享智能体定义。个人和组的设备、模型授权不会转移给项目。智能体所有者可在「权限与共享」中单独授权项目。'
+  )
+}
+
 export function ProjectAgentPicker({
   agents,
   addedTeamIds,
@@ -58,20 +76,15 @@ export function ProjectAgentPicker({
         name: agent.name,
         description: agent.capabilityDescription,
         detail: [
-          agent.owner_type === 'workspace'
-            ? t('todo.agent_picker_shared', '分组共享')
-            : agent.shared
-              ? null
-              : t('todo.agent_picker_personal', '我的智能体'),
-          agent.owner_name,
-          agent.hasFixedDevice && t('todo.project_run_provided_device', '自带设备'),
-          agent.hasFixedModel && t('todo.project_run_provided_model', '自带模型'),
+          ...invitationSource(agent, t),
+          localProject && agent.hasFixedDevice && t('todo.project_run_provided_device', '自带设备'),
+          localProject && agent.hasFixedModel && t('todo.project_run_provided_model', '自带模型'),
         ]
           .filter(Boolean)
           .join(' · '),
         added: agent.team_id != null && addedTeamIds.has(agent.team_id),
       })),
-    [agents, addedTeamIds, t]
+    [agents, addedTeamIds, localProject, t]
   )
   const hint =
     scope === 'workspace'
@@ -84,10 +97,7 @@ export function ProjectAgentPicker({
             'todo.local_agent_invitation_hint',
             '将智能体加入当前本地项目，沿用它在此设备上的配置。'
           )
-        : t(
-            'todo.add_project_agent_description',
-            '添加后会共享到父分组并向项目成员开放使用。原定义和私人凭据仍按原权限管理。'
-          )
+        : projectInvitationHint(t)
   return (
     <InvitationPicker {...props} choices={choices} hint={hint} workspace={scope === 'workspace'} />
   )
@@ -96,6 +106,7 @@ export function ProjectAgentPicker({
 export function InvitationPicker({
   choices,
   hint,
+  configure,
   pickProject = false,
   workspace = false,
   selectedId,
@@ -113,6 +124,7 @@ export function InvitationPicker({
 }: PickerProps & {
   choices: InvitationChoice[]
   hint?: string
+  configure?: { label: string; onSelect(): void }
   pickProject?: boolean
   workspace?: boolean
 }) {
@@ -360,7 +372,7 @@ export function InvitationPicker({
                   ? null
                   : onCreate
                     ? t('todo.agent_picker_create_hint', '新建一个智能体，让它协助处理任务。')
-                    : t('todo.agent_picker_share_hint', '请让分组管理员共享智能体后再添加。')}
+                    : t('todo.agent_picker_share_hint', '请确认你有权邀请该智能体。')}
             </p>
             {normalizedQuery ? (
               <Button
@@ -439,6 +451,18 @@ export function InvitationPicker({
                 ? t('todo.invite_project_hint', '选择项目后即可邀请')
                 : t('todo.agent_picker_select_hint', '选择智能体后即可添加')}
           </p>
+          {configure && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="agent-invite-configure-resources"
+              disabled={!canAdd}
+              onClick={configure.onSelect}
+            >
+              {configure.label}
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

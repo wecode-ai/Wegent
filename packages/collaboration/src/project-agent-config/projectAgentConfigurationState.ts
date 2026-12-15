@@ -452,7 +452,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       )
         return
       const owner = generation
-      if ((await addAgent(createResourceAgentBindingInput(selected))) && owned(owner)) {
+      if ((await addAgent(createResourceAgentBindingInput(selected, scope))) && owned(owner)) {
         if (expectedVersion === state.composerVersion) publish({ selectedTeamId: '' })
         closeComposer(false, expectedVersion)
       }
@@ -467,10 +467,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
       try {
         return (
           (await addAgent(
-            createSharedAgentBindingInput({
-              name: agent.name,
-              team_id: agent.teamId,
-            }),
+            createSharedAgentBindingInput({ name: agent.name, team_id: agent.teamId }, scope),
             true
           )) && current()
         )
@@ -536,7 +533,11 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
         await api.agents.update(projectId, agent.id, {
           version: agent.version,
           status: reactivate ? 'active' : 'archived',
-          ...(reactivate ? { shareWithWorkspace: true } : {}),
+          ...(reactivate
+            ? agent.projectOnly
+              ? { shareWithProject: true, shareWithWorkspace: false }
+              : { shareWithWorkspace: true }
+            : {}),
         })
         if (!owned(owner)) return
         const rows = await reloadAgents()
@@ -578,7 +579,7 @@ export function createProjectAgentConfigurationState(identity: ProjectAgentConfi
           throw new Error(
             translate(
               'todo.project_agent_in_use',
-              '请先到「智能体 → 团队」替换或移除该智能体。'
+              '请先在对应智能体下替换或移除该协作成员。'
             ),
             { cause }
           )

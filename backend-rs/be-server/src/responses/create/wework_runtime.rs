@@ -266,6 +266,24 @@ pub(super) fn assemble_create_payload(
     client_user_message_id: &str,
     selection: &ModelSelection,
 ) -> Value {
+    task_payload(
+        execution,
+        message,
+        title,
+        task_id,
+        client_user_message_id,
+        selection.to_value(),
+    )
+}
+
+pub(crate) fn task_payload(
+    execution: Value,
+    message: &str,
+    title: &str,
+    task_id: &str,
+    client_user_message_id: &str,
+    selection: Value,
+) -> Value {
     json!({
         "runtime": "codex",
         "message": message,
@@ -274,10 +292,10 @@ pub(super) fn assemble_create_payload(
         "taskId": task_id,
         "clientUserMessageId": client_user_message_id,
         "standaloneChatWorkspace": true,
-        "modelId": selection.model_name,
-        "modelType": selection.model_type,
-        "modelOptions": Value::Object(selection.options.clone()),
-        "modelSelection": selection.to_value(),
+        "modelId": selection["modelName"],
+        "modelType": selection["modelType"],
+        "modelOptions": selection["options"],
+        "modelSelection": selection,
     })
 }
 

@@ -422,10 +422,12 @@ export function AiChatModal({
           }}
         />
       )
-      if (!issueRun) return panel()
+      if (!issueRun || project || !task) return panel()
       return (
         <IssueRunComposer
           run={issueRun}
+          issueId={String(task.id)}
+          initialInput={initialTaskInput}
           projectDevice={selectedLocalProject ? catalogWorkspace?.deviceId || null : undefined}
         >
           {panel}
@@ -604,6 +606,9 @@ export function AiChatModal({
         taskTitle={taskTitle || task?.title}
         open={open}
         existingTask={false}
+        composerTitle={
+          issueRun?.resource.team_id && !project ? t('independentIssues.agentRunAction') : undefined
+        }
         onClose={onClose}
         onBack={onBack}
         translate={(key, fallback, options) => t(key, { ...options, defaultValue: fallback })}

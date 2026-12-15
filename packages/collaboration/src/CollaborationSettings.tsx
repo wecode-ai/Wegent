@@ -137,6 +137,7 @@ export function CollaborationSettings({
             project={project}
             resourceContext={agentResourceContext}
             onError={onError}
+            onProjectChanged={onChange}
             onAgentsChange={onAgentsChange}
             openComposerRequestId={
               section === 'agents' && quickAddRequest?.target === 'agents'

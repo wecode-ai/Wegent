@@ -140,7 +140,10 @@ function ScopedProjectCollaborationGroups({
     if (collectionResource.hasSubscribers()) await reload()
   }
 
-  const projectGroupIds = new Set(groups.map(group => group.id))
+  const availableGroups = useMemo(() => {
+    const projectGroupIds = new Set(groups.map(group => group.id))
+    return workspaceGroups.filter(group => !projectGroupIds.has(group.id))
+  }, [groups, workspaceGroups])
   const agentActions =
     canManage && agentConfiguration
       ? {
@@ -262,9 +265,10 @@ function ScopedProjectCollaborationGroups({
           },
         })}
       <WorkspaceCollaborationGroupsConfiguration
+        projectRoles
         groups={groups}
         collectionState={collectionState}
-        availableGroups={workspaceGroups.filter(group => !projectGroupIds.has(group.id))}
+        availableGroups={availableGroups}
         members={availableMembers}
         agents={availableAgents}
         locale={locale}

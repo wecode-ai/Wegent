@@ -10,6 +10,7 @@ import {
   WorkspaceSettings,
 } from './PlatformWorkspaceViews'
 
+import { ProjectSettingsNavigation } from '../project-manage/ProjectSettingsShell'
 import { createPlatformCreationState } from './platformCreationState'
 
 import { Settings } from 'lucide-react'
@@ -55,8 +56,6 @@ interface WorkspaceContentInput {
   locale: CollaborationLocale
   translate: ReturnType<typeof createCollaborationTranslator>
   workspaceAgentConfigurationApi: SharedWorkspaceApi
-  workspaceGroupCreationRequested: boolean
-  setWorkspaceGroupCreationRequested(open: boolean): void
   openWorkspaceProjectCreator: ReturnType<
     typeof createPlatformCreationState
   >['openWorkspaceProjectCreator']
@@ -73,8 +72,6 @@ export function renderPlatformWorkspaceContent({
   locale,
   translate,
   workspaceAgentConfigurationApi,
-  workspaceGroupCreationRequested,
-  setWorkspaceGroupCreationRequested,
   openWorkspaceProjectCreator,
 }: WorkspaceContentInput) {
   let content: React.ReactNode
@@ -124,11 +121,7 @@ export function renderPlatformWorkspaceContent({
               label: messages.basicInformation,
               testId: 'collaboration-workspace-nav-settings',
               content: (
-                <div className="collaboration-platform-page collaboration-workspace-settings-page">
-                  <PageHeader
-                    title={messages.basicInformation}
-                    subtitle={`${messages.settings} · ${workspaceDisplayName}`}
-                  />
+                <div className="collaboration-platform-page">
                   <WorkspaceSettings
                     workspace={workspace}
                     displayName={workspaceDisplayName}
@@ -145,15 +138,18 @@ export function renderPlatformWorkspaceContent({
         : []),
       {
         id: 'collaboration-participants',
-        label: messages.collaborationParticipants,
+        label:
+          workspace.location === 'local' ? messages.agents : messages.collaborationParticipants,
         testId: 'collaboration-workspace-nav-participants',
         content: (
-          <div className="collaboration-platform-page collaboration-workspace-settings-page">
-            <PageHeader
-              title={messages.collaborationParticipants}
-              subtitle={messages.collaborationParticipantsHint}
-            />
+          <div className="collaboration-platform-page">
             <CollaborationParticipantsTabs
+              appearance="surface"
+              hint={
+                workspace.location === 'local'
+                  ? messages.localParticipantsHint
+                  : messages.collaborationParticipantsHint
+              }
               agentsContent={
                 <ProjectAgentConfiguration
                   api={workspaceAgentConfigurationApi}
@@ -175,7 +171,7 @@ export function renderPlatformWorkspaceContent({
                   translate={translate}
                 />
               }
-              agentsLabel={messages.agents}
+              agentsLabel={workspace.location === 'local' ? messages.agentList : messages.agents}
               ariaLabel={messages.collaborationParticipants}
               groupsContent={
                 <WorkspaceGroupsPanel
@@ -187,13 +183,9 @@ export function renderPlatformWorkspaceContent({
                   locale={locale}
                   currentUserId={host.currentUser?.id}
                   commands={commands}
-                  initialCreateOpen={workspaceGroupCreationRequested}
-                  onCreateOpenChange={open => {
-                    if (!open) setWorkspaceGroupCreationRequested(false)
-                  }}
                 />
               }
-              groupsLabel={messages.collaborationGroups}
+              groupsLabel={messages.agentTree}
               initialTab={initialWorkspaceParticipantTab}
               membersContent={
                 workspace.location === 'cloud' ? (
@@ -223,22 +215,32 @@ export function renderPlatformWorkspaceContent({
       },
     ]
     content = (
-      <ProjectSettingsShell
-        pageRenderer={host.settingsPages}
-        scopeKey={workspace.id}
-        ariaLabel={`${messages.settings} · ${workspaceDisplayName}`}
-        layout="sidebar"
-        testId="workspace-settings-shell"
-        selectedSectionId={workspaceSettingsView}
-        onSectionChange={sectionId =>
-          navigateWithin(host, {
-            workspaceView: sectionId as CollaborationWorkspaceView,
-            projectId: null,
-            issueId: null,
-          })
-        }
-        sections={workspaceSettingsSections}
-      />
+      <ProjectSettingsNavigation.Provider
+        value={{
+          name: workspaceDisplayName,
+          backLabel: workspaceDisplayName,
+          backTestId: 'workspace-settings-back',
+          activeTestId: 'workspace-settings-current',
+          onBack: () =>
+            navigateWithin(host, { workspaceView: 'home', projectId: null, issueId: null }),
+        }}
+      >
+        <ProjectSettingsShell
+          pageRenderer={host.settingsPages}
+          scopeKey={workspace.id}
+          ariaLabel={messages.settings}
+          testId="workspace-settings-shell"
+          selectedSectionId={workspaceSettingsView}
+          onSectionChange={sectionId =>
+            navigateWithin(host, {
+              workspaceView: sectionId as CollaborationWorkspaceView,
+              projectId: null,
+              issueId: null,
+            })
+          }
+          sections={workspaceSettingsSections}
+        />
+      </ProjectSettingsNavigation.Provider>
     )
   } else {
     content = (

@@ -107,7 +107,7 @@ export function RootTeamEditor({
   const agents = participantSnapshot.data?.agents ?? []
   const loading = !participantSnapshot.settled
   const messages = platformMessages[locale]
-  const leader = !groupId ? teamLeader : undefined
+  const leader = teamLeader
   const leaderId = leader && collaborationGroupAgentId(leader)
   // Only the workspace roster can authorize a lead. A market entry can be
   // visible even when the selected workspace has no grant for that agent.
@@ -317,18 +317,18 @@ export function RootTeamEditor({
         render={
           <section
             className="collaboration-resource-dialog collaboration-team-settings-dialog"
-            aria-label={messages.teams}
+            aria-label={leader?.name ?? messages.teams}
             data-testid="collaboration-team-settings-dialog"
           />
         }
       >
         <header className="collaboration-team-settings-header">
           <div>
-            <h2>{messages.teams}</h2>
+            <h2>{leader?.name ?? messages.teams}</h2>
             <p>
               {locale === 'zh-CN'
                 ? '编辑基本信息、成员分工和协作方式'
-                : 'Edit team details, participants, and collaboration rules'}
+                : 'Edit assignments, participants, and collaboration rules'}
             </p>
           </div>
           <ControlButton

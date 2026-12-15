@@ -1,3 +1,9 @@
+import {
+  prepareIssueActors,
+  enableIssueDevice,
+  verifyRecipientStory,
+} from '../modules/agent-recipient-ui.mjs'
+import { sharingSteps } from '../modules/agent-sharing-story.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
@@ -43,9 +49,9 @@ export function createDesktopScenario({
   let cloud,
     owner,
     participant,
-    outsider,
     participantToken,
     outsiderToken,
+    actors,
     project,
     issue,
     sibling,
@@ -92,77 +98,16 @@ export function createDesktopScenario({
     async prepareCloud(environment) {
       cloud = environment
       await request('/api/admin/setup-complete', 'POST')
-      const createUser = name =>
-        request(
-          '/api/admin/users',
-          'POST',
-          {
-            user_name: name,
-            password: 'personal-issues-e2e-only',
-            role: 'user',
-            auth_source: 'password',
-          },
-          cloud.authToken,
-          201
-        )
-      participant = await createUser(`personal-participant-${process.pid}`)
-      outsider = await createUser(`personal-outsider-${process.pid}`)
-      const login = async user => {
-        const result = await request('/api/auth/login', 'POST', {
-          user_name: user.user_name,
-          password: 'personal-issues-e2e-only',
-        })
-        assert.ok(result.access_token)
-        return result.access_token
-      }
-      participantToken = await login(participant)
-      outsiderToken = await login(outsider)
-      project = await request(
-        '/api/v1/cloud-projects',
-        'POST',
-        {
-          name: `Association target ${process.pid}`,
-          task_provider: 'local',
-          visibility: 'private',
-        },
-        cloud.authToken,
-        201
-      )
-      const bot = await request(
-        '/api/bots',
-        'POST',
-        {
-          name: `personal-issue-bot-${process.pid}`,
-          shell_name: 'Codex',
-          namespace: 'default',
-          agent_config: { bind_model: 'desktop-e2e-cloud-responses', bind_model_type: 'public' },
-          system_prompt: 'Handle the invited Issue when explicitly requested.',
-        },
-        cloud.authToken,
-        201
-      )
-      agent = await request(
-        '/api/teams',
-        'POST',
-        {
-          name: `personal-issue-agent-${process.pid}`,
-          bots: [{ bot_id: bot.id, role: 'worker', bot_prompt: '' }],
-          namespace: 'default',
-          bind_mode: ['task'],
-          requires_workspace: false,
-          is_active: true,
-        },
-        cloud.authToken,
-        201
-      )
-      owner = await request('/api/users/me')
+      actors = await prepareIssueActors(request, cloud)
+      const { leader } = actors
+      ;({ participant, participantToken, outsiderToken, project, agent, owner } = actors)
       group = await request(
         `/api/v1/workspaces/${project.workspace_id}/collaboration-groups`,
         'POST',
         {
           name: 'Issue invitation group',
-          leader: { kind: 'human', id: String(owner.id) },
-          members: [{ kind: 'human', id: String(owner.id) }],
+          leader,
+          members: [leader, { kind: 'human', id: String(owner.id) }],
         },
         cloud.authToken,
         201
@@ -222,7 +167,15 @@ export function createDesktopScenario({
       await wait(control, '[data-testid="workspace-tab-select-fixed-board"]', {
         timeoutMs: workbenchReadyTimeoutMs,
       })
+      const sharingDevice = await enableIssueDevice(
+        control,
+        deviceEnvironment,
+        wait,
+        captureScreenshot,
+        workbenchReadyTimeoutMs
+      )
       await click(control, 'workspace-tab-select-fixed-board')
+      const steps = sharingSteps(control, { click, wait, captureScreenshot })
       await verifyCatalogDelegation(control, {
         agent,
         project,
@@ -230,7 +183,25 @@ export function createDesktopScenario({
         navigate,
         sidebar,
         wait,
-        sharing: { participant, participantToken, outsiderToken, request },
+        sharing: {
+          ...actors.offers,
+          ...steps,
+          modelOnlyAgent: actors.recipientStory.supplied,
+          device: String(sharingDevice.id),
+          uiTimeoutMs,
+          participant,
+          participantToken,
+          outsiderToken,
+          request,
+        },
+      })
+      await verifyRecipientStory(control, {
+        story: actors.recipientStory,
+        deviceEnvironment,
+        request,
+        click,
+        wait,
+        capture: steps.capture,
       })
       await navigate(control, 'collaboration-primary-home')
       await wait(control, `${sidebar('collaboration-primary-home')}[aria-expanded="true"]`)
@@ -743,7 +714,12 @@ export function createDesktopScenario({
       await click(control, 'issue-participant-tab-agent')
       await wait(control, `[data-testid="issue-participant-invite-agent:${agent.id}"]`)
       await click(control, `issue-participant-invite-agent:${agent.id}`)
-      await click(control, 'issue-participant-tab-group')
+      assert.equal(
+        Number(
+          await control.command('getElementCount', '[data-testid="issue-participant-tab-group"]')
+        ),
+        0
+      )
       await wait(control, `[data-testid="issue-participant-invite-group:${group.id}"]`)
       await click(control, `issue-participant-invite-group:${group.id}`)
       await click(control, `issue-participant-assignee-agent:${agent.id}`)

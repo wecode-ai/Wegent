@@ -30,6 +30,7 @@ export interface PlatformLocationObservation {
   location: CollaborationPlatformLocation
   loadFailedMessage: string
   refreshKey?: string
+  delegationOpen?: boolean
 }
 export interface PlatformNavigationCache {
   cache: { workspaces: CollaborationWorkspace[]; projects: CollaborationProject[] }
@@ -97,6 +98,7 @@ export function createCollaborationPlatformSource(
   let observedRefresh = initial.refreshKey
   let loadRevision = 0
   const projectRetries = new Map<CollaborationDomain, () => Promise<void>>()
+  let marketRevision = 0
   let marketCatalog: ReturnType<typeof createAgentCatalog> | undefined
   const navigation: PlatformNavigationCache = {
     cache: { workspaces: [], projects: [] },
@@ -107,6 +109,25 @@ export function createCollaborationPlatformSource(
     if (!listeners.size) return
     state = typeof value === 'function' ? value(state) : value
     listeners.forEach(listener => listener())
+  }
+  function refreshMarket() {
+    if (!api.resources || !observation) return
+    const revision = ++marketRevision
+    const route = loadRevision
+    const current = () => listeners.size > 0 && route === loadRevision && revision === marketRevision
+    const { loadFailedMessage } = observation
+    void api.resources.list({ market: true }).then(
+      response => {
+        if (!current()) return
+        marketCatalog ??= createAgentCatalog()
+        const resources = marketCatalog.replace(response)
+        setState(state => ({ ...state, resources, loading: false, error: null }))
+      },
+      () => {
+        if (current())
+          setState(state => ({ ...state, error: loadFailedMessage, loading: false }))
+      }
+    )
   }
   const load = async (force = false) => {
     if (!listeners.size || !observation) return
@@ -166,20 +187,7 @@ export function createCollaborationPlatformSource(
       }))
       // The market settles independently of navigation. A refresh keeps the
       // current cards until this same account's next successful response.
-      if (market) {
-        void market.list({ market: true }).then(
-          response => {
-            if (!isCurrent()) return
-            marketCatalog ??= createAgentCatalog()
-            const resources = marketCatalog.replace(response)
-            setState(current => ({ ...current, resources, loading: false }))
-          },
-          () => {
-            if (isCurrent())
-              setState(current => ({ ...current, error: loadFailedMessage, loading: false }))
-          }
-        )
-      }
+      if (market) refreshMarket()
       if (cachedRoot) return
     }
     let workspaceId = location.workspaceId
@@ -778,6 +786,7 @@ export function createCollaborationPlatformSource(
     api,
     sources,
     subscribe(next: PlatformLocationObservation, listener: () => void) {
+      const returnedFromDelegation = observation?.delegationOpen && !next.delegationOpen
       observation = { ...next, location: { ...next.location } }
       listeners.add(listener)
       const route = observation.location
@@ -795,6 +804,8 @@ export function createCollaborationPlatformSource(
       if (!observedKeys || keys.some((value, index) => value !== observedKeys![index])) {
         observedKeys = keys
         void load(force)
+      } else if (returnedFromDelegation && marketCatalog) {
+        refreshMarket()
       }
       return () => {
         listeners.delete(listener)

@@ -335,6 +335,58 @@ def test_cp10_cp11_cp13_resource_use_requires_space_share_and_project_binding(
         )
 
 
+def test_cp04_cp11_project_team_binding_cannot_inherit_workspace_authority(
+    test_db, scope, test_user
+):
+    pid = str(scope["project"]["id"])
+    team = _native_team(test_db, test_user)
+    binding = ProjectChatAgent(
+        cloud_project_id=pid,
+        name="project-only",
+        created_by_user_id=test_user.id,
+        metadata_json={"authorization_version": 3, "wegent_team_id": team.id},
+    )
+    grant = ResourceMember.create(
+        resource_type="Team",
+        resource_id=team.id,
+        entity_type="project",
+        entity_id=pid,
+        role="Developer",
+        status="approved",
+        invited_by_user_id=test_user.id,
+    )
+    test_db.add_all([binding, grant])
+    test_db.flush()
+    service = collaboration_permission_service
+    assert service.require_project_agent(test_db, pid, binding.id) == binding
+    assert team.id in service.project_issue_teams(test_db, pid, test_user.id)
+    with pytest.raises(HTTPException):
+        service.require_project_team(test_db, pid, team.id, require_binding=False)
+    authorize_resource(test_db, test_db.get(CloudProject, pid), team)
+    for target, status in [(pid + "1", "approved"), (pid, "rejected")]:
+        grant.entity_id, grant.status = target, status
+        test_db.flush()
+        assert team.id not in service.project_issue_teams(test_db, pid, test_user.id)
+        with pytest.raises(HTTPException):
+            service.require_project_team(test_db, pid, team.id)
+    legacy = ProjectChatAgent(
+        cloud_project_id=pid,
+        name="private v2",
+        created_by_user_id=scope["user"].id,
+        metadata_json={
+            "authorization_version": 2,
+            "wegent_team_id": team.id,
+            "visibility": "private",
+        },
+    )
+    test_db.add(legacy)
+    test_db.flush()
+    assert service.require_project_agent(test_db, pid, legacy.id) == legacy
+    assert team.id not in service.project_issue_teams(test_db, pid, test_user.id)
+    with pytest.raises(HTTPException):
+        service.require_project_agent(test_db, pid, binding.id)
+
+
 def test_cp14_issue_read_requires_project_then_relation(test_client, scope):
     invite(test_client, scope, "Viewer")
     pid = scope["project"]["id"]

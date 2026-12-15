@@ -49,7 +49,9 @@ export const agentEditorMessages = {
     fixedDevice: '仅在指定设备上运行。其他人使用时仍需设备授权。',
     fixedModel: '仅使用指定模型。保存不会共享模型账号或额度。',
     fixedBoth: '仅使用指定设备和模型。设备和模型仍按各自的权限运行。',
-    runtimeChoice: '设备和模型在运行时分别选择。',
+    delegateChoice: '委托时选择',
+    savedBinding: '保留原有运行配置。共享给谁、提供哪些资源，由「权限与共享」单独设置。',
+    runtimeChoice: '运行时只需补齐未提供的设备或模型。',
     leadOnly: '此处编辑负责人的工作指令、能力和运行设置。其他机器人的配置保持不变。',
     pluginConflict: '工作指令引用了插件。切换到不支持插件的执行器前，请先移除插件引用。',
     pluginsRemoved: '当前执行器不支持插件。保存后会移除原有插件。',
@@ -104,7 +106,9 @@ export const agentEditorMessages = {
     fixedDevice: 'Runs only on this device. Other users still need permission to use it.',
     fixedModel: 'Uses only this model. Saving does not share the model account or quota.',
     fixedBoth: 'Uses only this device and model. Each still requires its own authorization.',
-    runtimeChoice: 'Choose the device and model independently at runtime.',
+    delegateChoice: 'Choose when delegating',
+    savedBinding: 'The saved settings remain in place. Manage resources for each recipient in Permissions and sharing.',
+    runtimeChoice: 'Choose only the device or model that is missing when you run the agent.',
     leadOnly:
       'Changes apply to the lead Bot’s instructions, capabilities, and runtime settings. Other Bots keep their configuration.',
     pluginConflict:

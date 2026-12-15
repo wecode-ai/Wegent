@@ -3,9 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ReactNode } from "react";
+import section from "../platform/CollaborationSection.module.css";
 
-export const projectSettingsPageClassName = "min-h-0 flex-1 px-5 py-6 text-sm";
-export const projectSettingsContentClassName = "mx-auto max-w-4xl";
+export const projectSettingsPageClassName = `min-h-0 flex-1 ${section.body}`;
+export const projectSettingsContentClassName = "w-full min-w-0 text-sm";
 
 export function ProjectSettingsPage({
   actions,

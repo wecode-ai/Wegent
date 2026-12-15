@@ -21,6 +21,7 @@ import {
   waitForTestIdByText,
 } from '../modules/workspace-flows.mjs'
 import {
+  returnFromProjectTeams,
   openProjectTeamRoles,
   selectCollaborationProjectView,
 } from '../modules/collaboration-project-navigation.mjs'
@@ -122,7 +123,7 @@ async function createGroup(control, timeoutMs) {
 }
 
 async function createIssueAndAssignGroup(control, timeoutMs) {
-  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await returnFromProjectTeams(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', scoped('[data-testid="collaboration-issue-create"]'))
   await control.command('fill', scoped('[data-testid="cloud-todo-title"]'), {
     value: ISSUE,
@@ -147,7 +148,7 @@ async function createIssueAndAssignGroup(control, timeoutMs) {
   )
   await control.command('click', `[data-testid="${groupOption}"]`)
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: GROUP,
+    text: LEADER,
     timeoutMs,
   })
 }

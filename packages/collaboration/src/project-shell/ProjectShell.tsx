@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { ChevronRight, Folder } from 'lucide-react'
+import { CollaborationParentLink } from '../platform/CollaborationSectionHeader'
+import { Folder } from 'lucide-react'
 import {
   createContext,
   useContext,
@@ -254,20 +255,12 @@ export function ProjectShell({
           className={`relative z-10 min-w-0 items-center ${!compactIdentity ? 'flex' : compactTitle ? 'order-last flex w-full basis-full' : 'hidden'}`}
         >
           {projectNavigation ? (
-            <span className="project-shell-path">
-              <ControlButton
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="-ml-1.5 gap-1.5 px-1.5 font-normal text-text-secondary"
-                data-testid="project-shell-open-projects"
-                onClick={projectNavigation.openProjects}
-              >
-                <Folder aria-hidden="true" />
-                {projectNavigation.projectsLabel}
-              </ControlButton>
-              <ChevronRight className="size-4" aria-hidden="true" />
-            </span>
+            <CollaborationParentLink
+              icon={Folder}
+              label={projectNavigation.projectsLabel}
+              testId="project-shell-open-projects"
+              onBack={projectNavigation.openProjects}
+            />
           ) : !compactIdentity || !compactTitle ? (
             titleIcon
           ) : null}

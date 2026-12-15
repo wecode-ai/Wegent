@@ -58,6 +58,12 @@ pub struct ProjectDescriptor {
 pub struct ProjectUpdate {
     pub version: i64,
     pub tag_change: Option<ProjectTagChange>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_optional_group_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub leader_agent_id: Option<Option<String>>,
     pub name: Option<String>,
     pub description: Option<String>,
     pub tags: Option<Vec<String>>,

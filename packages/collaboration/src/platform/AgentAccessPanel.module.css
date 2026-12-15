@@ -88,11 +88,18 @@
   border-top: 1px solid rgb(var(--color-border) / 70%);
 }
 
-.row button {
+.provisions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(63%, 37em);
+  gap: 0.6em;
+}
+
+.row > button {
   color: rgb(var(--color-text-secondary));
 }
 
-.row button:hover {
+.row > button:hover {
   color: rgb(var(--color-destructive));
   background: rgb(var(--color-destructive) / 8%);
 }
@@ -168,6 +175,13 @@
 }
 
 @container agent-access (width < 730px) {
+  .row {
+    flex-wrap: wrap;
+  }
+  .provisions {
+    order: 1;
+    width: 100%;
+  }
   .section {
     grid-template-columns: 7.7em minmax(0, 1fr);
     gap: 0.98em;
@@ -175,6 +189,18 @@
 }
 
 @container agent-access (width < 560px) {
+  .section :focus-visible {
+    scroll-margin-bottom: calc(44px + 1.2em);
+  }
+
+  .actions {
+    position: sticky;
+    border-top: 1px solid rgb(var(--color-border));
+    bottom: 0;
+    padding-block: 0.6em;
+    background: rgb(var(--color-bg-base));
+  }
+
   .section {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.74em;
@@ -197,4 +223,24 @@
   .panel .result {
     min-height: 44px;
   }
+}
+
+.provisions > div {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0.2em;
+}
+
+.provisions button:has(.resourceLabel) {
+  height: 100%;
+  min-height: calc(0.8em + 1lh + var(--text-xs) * 1.5 + 2px);
+  padding-block: 0.4em;
+}
+
+.resourceLabel {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
 }

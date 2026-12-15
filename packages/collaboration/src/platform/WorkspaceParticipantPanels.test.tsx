@@ -110,7 +110,7 @@ it('ignores late results from the previous workspace and API identity', async ()
   expect(container.textContent).toContain('Bob')
   expect(container.textContent).not.toContain('Alice')
 })
-it('shows the group list before fetching editor candidates, isolates their failure, and leaves members usable', async () => {
+it('loads the leader tree on entry, isolates participant failures and leaves members usable', async () => {
   const api = apiFor()
   const pending = deferred<never[]>()
   vi.mocked(api.workspaces!.listAgents).mockReturnValue(pending.promise)
@@ -122,15 +122,12 @@ it('shows the group list before fetching editor candidates, isolates their failu
         commands={commands}
         locale="en"
         translate={translate}
-        initialCreateOpen={false}
-        onCreateOpenChange={() => {}}
       />
     )
   )
-  expect(container.textContent).toContain('No teams in this workspace')
-  expect(api.workspaces!.listMembers).not.toHaveBeenCalled()
-  expect(api.workspaces!.listAgents).not.toHaveBeenCalled()
-  await click('collaboration-group-open-create')
+  expect(container.querySelector('[data-testid="workspace-group-participants-loading"]')).not.toBeNull()
+  expect(container.querySelector('[data-testid="collaboration-group-open-create"]')).toBeNull()
+  expect(api.workspaces!.listMembers).toHaveBeenCalledExactlyOnceWith(workspace.id)
   expect(api.workspaces!.listAgents).toHaveBeenCalledOnce()
   await act(async () => pending.reject(new Error('Agent service failed')))
   expect(

@@ -26,11 +26,35 @@ struct Resource {
     definition: Json<Value>,
 }
 
-// Project creation and association retain their existing owner-only Team check.
+// Project creation and association both require an editable target (CP13).
 // Independent Issue grants never confer project resource access.
 enum AgentScope {
     Independent,
-    Project,
+    Project(i64, i64),
+}
+
+// Lock the exact project consent and the binding’s current definition authorization together.
+// Neither a personal grant nor the project invitation alone grants access.
+fn project_agent_access(user: i32, project: i64, workspace: i64) -> String {
+    format!("k.kind='Team' AND k.is_active=TRUE AND k.user_id>0 AND (k.user_id={user}
+      OR (k.namespace NOT LIKE 'projects/%' AND EXISTS (
+        SELECT 1 FROM resource_members g
+        JOIN loop_items a ON a.cloud_project_id='{project}' AND a.resource_type='chat_agent'
+         AND a.status='active' AND (a.deleted_at IS NULL OR a.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
+         AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.visibility')),'public') <> 'private'
+         AND CAST(JSON_UNQUOTE(JSON_EXTRACT(a.metadata,'$.wegent_team_id')) AS BINARY)=CAST(g.resource_id AS BINARY)
+        JOIN resource_members w ON w.resource_type='Team' AND w.resource_id=g.resource_id
+         AND CAST(w.resource_type AS BINARY)='Team' AND CAST(w.status AS BINARY)='approved'
+         AND CAST(w.role AS BINARY) IN ('Owner','Maintainer','Developer')
+         AND IF(JSON_EXTRACT(a.metadata,'$.authorization_version')=3,
+             w.entity_type='project' AND w.entity_id='{project}' AND CAST(w.entity_type AS BINARY)='project' AND CAST(w.entity_id AS BINARY)='{project}',
+             w.entity_type='workspace' AND w.entity_id='{workspace}' AND CAST(w.entity_type AS BINARY)='workspace' AND CAST(w.entity_id AS BINARY)='{workspace}')
+        WHERE g.resource_type='CollaborationAgent' AND g.resource_id=k.id
+         AND g.entity_type='project' AND g.entity_id='{project}'
+         AND CAST(g.resource_type AS BINARY)='CollaborationAgent'
+         AND CAST(g.entity_type AS BINARY)='project' AND CAST(g.entity_id AS BINARY)='{project}'
+         AND CAST(g.status AS BINARY)='approved' AND CAST(g.role AS BINARY)='Developer'
+         AND g.invited_by_user_id=k.user_id FOR SHARE)))")
 }
 
 async fn agent_names(
@@ -48,7 +72,7 @@ async fn agent_names(
     let (filter, args) = id_in_clause("k.id", &ids);
     let access = match scope {
         AgentScope::Independent => agent_access(user, false),
-        AgentScope::Project => format!("k.kind='Team' AND k.is_active=true AND k.user_id={user}"),
+        AgentScope::Project(project, workspace) => project_agent_access(user, project, workspace),
     };
     let rows: Vec<(i64, String)> = tx
         .fetch_all(
@@ -64,9 +88,11 @@ async fn agent_names(
     Ok((rows.len() == ids.len()).then(|| rows.into_iter().collect()))
 }
 
-pub(super) async fn project_agents_owned(
+pub(super) async fn project_agents_allowed(
     tx: &mut impl MysqlTransaction,
     user: i32,
+    project: i64,
+    workspace: i64,
     metadata: &Metadata,
 ) -> brz_mysql::MysqlResult<bool> {
     let ids = metadata
@@ -81,9 +107,11 @@ pub(super) async fn project_agents_owned(
                 .filter(|r| r.kind == "agent")
                 .map(|r| r.id),
         );
-    Ok(agent_names(tx, user, ids, AgentScope::Project)
-        .await?
-        .is_some())
+    Ok(
+        agent_names(tx, user, ids, AgentScope::Project(project, workspace))
+            .await?
+            .is_some(),
+    )
 }
 
 pub(super) async fn for_update(
@@ -174,8 +202,8 @@ pub(super) async fn resolve<T: MysqlTransaction>(
     let Some(groups) = groups(tx, user, project, invitations).await? else {
         return Ok(None);
     };
-    let scope = if project.is_some() {
-        AgentScope::Project
+    let scope = if let Some(target) = project {
+        AgentScope::Project(target.id, target.workspace_id)
     } else {
         AgentScope::Independent
     };

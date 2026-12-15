@@ -7,7 +7,6 @@ import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationLocale } from '../i18n'
 import type { CollaborationWorkspace } from '../types'
 import type { CollaborationPlatformHostAdapter } from './types'
-import { agentOwnerOptions } from './agentOwnerOptions'
 import { platformMessages } from './platformMessages'
 import {
   createRootAgent,
@@ -60,13 +59,8 @@ export function ProjectAgentCreation({
   onSaved(): Promise<void>
   onRefresh(): Promise<void>
 }) {
-  const { host, locale, workspaces } = context
-  const [form, setForm] = useState<RootAgentForm>(() =>
-    createRootAgent(
-      platformMessages[locale],
-      agentOwnerOptions(platformMessages[locale], workspaces, host.workspaceOwnerOptions)
-    )
-  )
+  const { host, locale } = context
+  const [form, setForm] = useState<RootAgentForm>(() => createRootAgent(platformMessages[locale]))
   return (
     <PlatformAgentForm
       {...context}

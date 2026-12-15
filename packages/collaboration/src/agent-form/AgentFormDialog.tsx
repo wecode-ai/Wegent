@@ -86,6 +86,7 @@ export function AgentFormDialog({
   modelControl,
   executionControl,
   name,
+  namespace,
   onClose,
   onAdvancedOpen,
   onSave,
@@ -287,6 +288,7 @@ export function AgentFormDialog({
     return (
       <AgentManagementPage
         studio={studio}
+        namespace={owner?.value ?? namespace}
         name={identityField?.value ?? ''}
         title={title}
         busy={busy}
@@ -305,7 +307,18 @@ export function AgentFormDialog({
         savingLabel={savingLabel}
         identity={identityField ? <TextInput busy={busy} field={identityField} /> : null}
         category={category ? <SelectInput busy={busy} field={category} /> : null}
-        owner={owner ? <OwnerSelect busy={busy} {...owner} /> : null}
+        owner={
+          owner ? (
+            <OwnerSelect
+              busy={busy}
+              {...owner}
+              onChange={next => {
+                if (next !== owner.value) studio.onNamespaceChange?.()
+                owner.onChange(next)
+              }}
+            />
+          ) : null
+        }
         about={introduction ? <TextareaInput busy={busy} field={introduction} /> : null}
         instructions={
           <>
@@ -515,7 +528,7 @@ function ConfigurationDisclosure({
 
 function SelectInput({ busy, field }: { busy: boolean; field: AgentFormSelectField }) {
   return (
-    <label className="block min-w-0 space-y-1.5 text-sm text-text-secondary">
+    <div className="block min-w-0 space-y-1.5 text-sm text-text-secondary">
       <span>{field.label}</span>
       <SelectField
         accessibleLabel={field.label}
@@ -527,7 +540,7 @@ function SelectInput({ busy, field }: { busy: boolean; field: AgentFormSelectFie
         testId={field.testId}
         value={field.value}
       />
-    </label>
+    </div>
   )
 }
 

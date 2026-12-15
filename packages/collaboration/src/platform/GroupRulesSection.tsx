@@ -49,7 +49,7 @@ export function GroupRulesSection({ model }: { model: GroupConfigurationModel })
             placeholder={
               locale === 'zh-CN'
                 ? '说明如何协作，使用 @ 指定负责成员'
-                : 'Describe how the team collaborates and use @ to assign members'
+                : 'Describe how members collaborate and use @ to assign work'
             }
             onChange={event => {
               const nextValue = event.target.value

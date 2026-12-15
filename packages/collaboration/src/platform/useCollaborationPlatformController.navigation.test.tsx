@@ -53,6 +53,7 @@ function Harness(props: {
   navigationApis: SharedWorkspaceApi[]
   location: CollaborationPlatformLocation
   refreshKey?: string
+  delegationOpen?: boolean
 }) {
   const controller = useCollaborationPlatformController({
     ...props,
@@ -65,7 +66,8 @@ function Harness(props: {
 async function render(
   navigationApis: SharedWorkspaceApi[],
   nextLocation = location,
-  refreshKey?: string
+  refreshKey?: string,
+  delegationOpen = false
 ) {
   if (!root) {
     container = document.createElement('div')
@@ -79,6 +81,7 @@ async function render(
         navigationApis={navigationApis}
         location={nextLocation}
         refreshKey={refreshKey}
+        delegationOpen={delegationOpen}
       />
     )
   )
@@ -90,6 +93,26 @@ afterEach(() => {
   root = undefined
   container?.remove()
   vi.unstubAllGlobals()
+})
+
+it('updates offered resources on return from delegation without reloading navigation', async () => {
+  const api = apiFor(cloudWorkspace, [])
+  const market = { ...location, rootView: 'agents' as const, workspaceId: null, projectId: null }
+  const before = { id: 'agent', hasFixedModel: true, hasFixedDevice: false }
+  const after = { id: 'agent', hasFixedModel: false, hasFixedDevice: true }
+  const list = vi.fn()
+    .mockResolvedValueOnce({ agents: [before], execution_environments: [] })
+    .mockResolvedValue({ agents: [after], execution_environments: [] })
+  api.resources = { list } as unknown as NonNullable<SharedWorkspaceApi['resources']>
+  await render([api], market)
+  await render([api], market, undefined, true)
+  expect(currentState().resources.agents).toEqual([before])
+  await render([api], market)
+  await render([api], market)
+  expect(currentState().resources.agents).toEqual([after])
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(api.projects.list).toHaveBeenCalledTimes(1)
+  expect(api.workspaces!.list).toHaveBeenCalledTimes(1)
 })
 
 it('shows the market before navigation settles and keeps its cards on a failed refresh', async () => {

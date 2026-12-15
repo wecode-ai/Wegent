@@ -234,6 +234,7 @@ export function useGroupConfiguration({
   detailPresentation = 'page',
   agentActions,
   showGroupCollection = true,
+  projectRoles = false,
   agentConfiguration,
 }: {
   workspace?: CollaborationWorkspace
@@ -259,9 +260,41 @@ export function useGroupConfiguration({
   detailPresentation?: 'page' | 'dialog'
   agentActions?: CollaborationGroupAgentActions
   showGroupCollection?: boolean
+  projectRoles?: boolean
   agentConfiguration?: import('../project-agent-config/types').ProjectAgentConfigurationHost
 }) {
-  const messages = copy[locale]
+  const messages = !projectRoles && !initialLeaderAgentId ? copy[locale] : {
+    ...copy[locale],
+    ...(locale === 'zh-CN' ? {
+      collaborationGroups: workspace ? '协作成员' : '项目智能体',
+      collaborationGroupHint: '选择负责事项的智能体，为它安排协作成员。',
+      groupName: '分工名称',
+      manageGroup: '编辑分工',
+      backToGroups: '返回智能体',
+      createGroup: '设置协作分工',
+      noProjectGroups: workspace ? '请先在分组中添加智能体。' : '项目中暂无智能体',
+      deleteGroup: '删除分工',
+      deleteGroupConfirm: '确认删除这项分工吗？此操作无法撤销。',
+      removeGroupConfirm: '确定移除此分工吗？原分工会保留。',
+      createAgentHint: '配置智能体并添加为协作成员',
+      copyAgent: '复制智能体',
+      copyAgentHint: '复制配置并添加为协作成员',
+    } : {
+      collaborationGroups: workspace ? 'Collaborators' : 'Project agents',
+      collaborationGroupHint: 'Choose a lead agent and assign its assistants.',
+      groupName: 'Assignment name',
+      manageGroup: 'Edit roles',
+      backToGroups: 'Back to agents',
+      createGroup: 'Set up roles',
+      noProjectGroups: workspace ? 'Add an agent to the group first.' : 'No agents in this project',
+      deleteGroup: 'Delete assignment',
+      deleteGroupConfirm: 'Delete this assignment? This cannot be undone.',
+      removeGroupConfirm: 'Remove this assignment from the project? The original will be retained.',
+      createAgentHint: 'Configure an agent and add it as an assistant',
+      copyAgent: 'Copy agent',
+      copyAgentHint: 'Copy its configuration and add it as an assistant',
+    }),
+  }
   const templateStore = useCollaborationTemplateStore()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -280,7 +313,7 @@ export function useGroupConfiguration({
     group: CollaborationGroup
     prefix: string
   } | null>(null)
-  const participants = usePanelData(loadParticipants, Boolean(formOpen || selectedGroupId))
+  const participants = usePanelData(loadParticipants, Boolean(projectRoles || formOpen || selectedGroupId))
   const members = participants.data?.members ?? suppliedMembers
   const agents = participants.data?.agents ?? suppliedAgents
   const participantsPending = Boolean(
@@ -320,7 +353,7 @@ export function useGroupConfiguration({
     }
     return [...byId.values()]
   }, [agents, createdAgents, initialLeaderAgentId])
-  const candidates = [
+  const candidates = useMemo(() => [
     ...allAgents.map(agent => ({
       value: `agent:${collaborationGroupAgentId(agent)}`,
       kind: 'agent' as const,
@@ -334,7 +367,7 @@ export function useGroupConfiguration({
       name:
         member.user_id === currentUserId ? (locale === 'zh-CN' ? '我' : 'Me') : member.user_name,
     })),
-  ]
+  ], [allAgents, members, locale, currentUserId])
   // Persist display names with the roster so a manager can resolve "@name"
   // references in the group rules instead of seeing bare member ids. People
   // keep their real user name; the picker label ("我") is presentation only.
@@ -564,7 +597,7 @@ export function useGroupConfiguration({
       }
       return current.filter(member => member.kind !== candidate.kind || member.id !== candidate.id)
     })
-    if (selected && !leader) {
+    if (selected && !leader && (!projectRoles || candidate.kind === 'agent')) {
       setLeader(candidate.value)
     }
   }
@@ -684,6 +717,8 @@ export function useGroupConfiguration({
     setSaving,
     setSelectedGroupId,
     showGroupCollection,
+    projectRoles,
+    fixedLeader: Boolean(initialLeaderAgentId || (workspace && projectRoles && leader && formOpen)),
     templateStore,
     translate,
     updateCreateMemberResponsibility,

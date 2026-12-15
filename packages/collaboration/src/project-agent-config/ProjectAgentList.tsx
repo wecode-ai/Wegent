@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { CornerDownRight } from 'lucide-react'
+import { projectAgentTree } from './projectAgentTree'
 import { useMemo, useState, useContext } from 'react'
 import { createPortal } from 'react-dom'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
@@ -10,14 +12,14 @@ import { createAgentSearch, searchCandidates, useAgentSearch } from '../platform
 import { ConfirmationDialog } from '../controls/ConfirmationDialog'
 import { ListPagination } from '../controls/ListPagination'
 import { useExecutionEnvironmentList } from '../execution-environment/useExecutionEnvironmentList'
+import type { CollaborationGroup } from '../types'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { ProjectAgentPageContext } from '../platform/ProjectAgentPages'
 import { AgentProfileLayout } from '../platform/AgentMarketCard'
-import { agentMarketMessages } from '../platform/agentMarketModel'
+import { agentMarketMessages, marketPermissions } from '../platform/agentMarketModel'
 import market from '../platform/AgentMarket.module.css'
-import { createIssueDirectory } from '../platform/issueParticipantDirectory'
-import { participantKey } from '../platform/issueParticipants'
+import { listIssueAgents } from '../platform/issueParticipantDirectory'
 import { usePanelData, PanelFeedback } from '../platform/usePanelData'
 import type { ProjectAgentConfigurationRecord as Agent } from './model'
 import type { ProjectAgentConfigurationHost } from './types'
@@ -41,6 +43,8 @@ function executorLabel(executorType: Agent['executorType'], translate: Collabora
 }
 
 interface Props {
+  leaderId?: string | null
+  localRoster?: CollaborationGroup[]
   agentRevision: number
   api: SharedWorkspaceApi
   projectId: string
@@ -142,10 +146,14 @@ function managementActions(
 function AgentSummary({
   agent,
   compact,
+  parent,
+  isLeader,
   translate,
 }: {
   agent: Agent
   compact: boolean
+  isLeader: boolean
+  parent?: Agent
   translate: CollaborationTranslate
 }) {
   const mcpCount = Object.keys(agent.mcpServers).length
@@ -155,6 +163,15 @@ function AgentSummary({
       <span className="block min-w-0 text-left">
         <span className={styles.agentName}>{agent.displayName}</span>
         <span className={styles.metadata}>
+          {isLeader && <>{translate('todo.project_leader_agent', '项目 Leader')} · </>}
+          {parent && (
+            <>
+              {translate('todo.project_assists_agent', '{{name}}的协作成员', {
+                name: parent.displayName,
+              })}{' '}
+              ·{' '}
+            </>
+          )}
           {!compact && <>{executorLabel(agent.executorType, translate)} · </>}
           {agent.capabilityDescription ||
             (agent.definitionSource === 'shared_agent'
@@ -178,7 +195,15 @@ function AgentSummary({
 
 const pageSize = 50
 
-function useRosterResources({ agents, agentRevision, api, scope, projectId, canAssign }: Props) {
+function useRosterResources({
+  agents,
+  agentRevision,
+  api,
+  scope,
+  projectId,
+  canAssign,
+  localRoster,
+}: Props) {
   const platform = useContext(ProjectAgentPageContext)
   const pages = scope === 'project' ? platform : null
   const userId = pages?.host.currentUser?.id
@@ -201,17 +226,34 @@ function useRosterResources({ agents, agentRevision, api, scope, projectId, canA
   const loadDirectory = useMemo(
     () =>
       userId && sources.delegatable && directoryApi?.resources && canAssign
-        ? () => createIssueDirectory(directoryApi, userId, { id: projectId }).list('agent')
+        ? async () => {
+            const entries = await listIssueAgents(directoryApi, projectId)
+            return new Map(entries.map(agent => [agent.team_id, agent]))
+          }
         : undefined,
     [directoryApi, userId, projectId, canAssign, sources.delegatable, agentRevision]
   )
-  const directory = usePanelData(loadDirectory, !!pages?.host.delegateIssue)
-  return { pages, deviceNames, directory }
+  const directory = usePanelData(loadDirectory, !!pages)
+  const loadRoster = useMemo(() => {
+    const list = api.projects?.listCollaborationGroups
+    return scope === 'project' && list ? () => list(projectId) : undefined
+  }, [api, projectId, scope])
+  const roster = usePanelData(loadRoster, !!pages && !localRoster)
+  return { pages, deviceNames, directory, roster }
 }
 
 export function ProjectAgentList(props: Props) {
   const { scope, projectId, agents, translate, query, archivingId } = props
-  const { pages, directory, deviceNames } = useRosterResources(props)
+  const { pages, directory, deviceNames, roster } = useRosterResources(props)
+  const groups = props.localRoster ?? roster.data
+  const tree = useMemo(
+    () =>
+      groups?.length || props.leaderId
+        ? projectAgentTree(agents, groups ?? [], props.leaderId)
+        : undefined,
+    [agents, groups, props.leaderId]
+  )
+  const ordered = tree?.order ?? agents
   const copy = agentMarketMessages[pages?.locale ?? 'zh-CN']
   const [profile, setProfile] = useState<string>()
   const [cursor, setCursor] = useState({ query: '', index: 0 })
@@ -225,22 +267,48 @@ export function ProjectAgentList(props: Props) {
     if (pages) setPending({ agent, activate, resource: props.resource })
     else void props.resource.archiveAgent(agent, activate)
   }
+  const catalog = !directory.loading && !directory.error ? directory.data : undefined
+  const runDetails = useMemo(
+    () => (agent: Agent) => {
+      const details = projectAgentRunDetails({ agent, deviceNames, translate })
+      const offer =
+        agent.status === 'active' && agent.canUse && agent.wegentTeamId != null
+          ? catalog?.get(agent.wegentTeamId)
+          : undefined
+      if (!offer || props.local || agent.executorType === 'external') return { ...details, offer }
+      const select = translate('todo.project_run_choose', '委托时选择')
+      return {
+        offer,
+        device: offer.hasFixedDevice
+          ? copy.projectDevice
+          : agent.executionPolicy || agent.executionDeviceId
+            ? details.device
+            : select,
+        model: offer.hasFixedModel
+          ? copy.projectModel
+          : agent.modelPolicy || agent.model
+            ? details.model
+            : select,
+      }
+    },
+    [catalog, deviceNames, translate, props.local, copy]
+  )
   const fields = useMemo(
     () => (agent: Agent) => {
-      const { device, model } = projectAgentRunDetails({ agent, deviceNames, translate })
+      const { device, model } = runDetails(agent)
       return [agent.name, agent.displayName, agent.capabilityDescription, device, model]
     },
-    [deviceNames, translate]
+    [runDetails]
   )
-  const index = useMemo(() => createAgentSearch(agents, fields), [agents, fields])
+  const index = useMemo(() => createAgentSearch(ordered, fields), [ordered, fields])
   const search = useAgentSearch(index, filter)
   const rows = useMemo(() => {
-    if (!filter) return agents
+    if (!filter) return ordered
     if (!search.data) return []
     return searchCandidates(search.data, filter).filter(agent =>
       fields(agent).some(field => field.toLocaleLowerCase().includes(filter))
     )
-  }, [agents, fields, filter, search.data])
+  }, [ordered, fields, filter, search.data])
   const pagesCount = Math.ceil(rows.length / pageSize)
   const page = Math.min(cursor.query === filter ? cursor.index : 0, Math.max(0, pagesCount - 1))
   const labelDevice = translate('todo.project_roster_device', '运行设备')
@@ -257,20 +325,16 @@ export function ProjectAgentList(props: Props) {
 
   function renderRow(agent: Agent) {
     const { id, displayName, wegentTeamId } = agent
-    const { device, model } = projectAgentRunDetails({
-      agent,
-      deviceNames,
-      translate,
-    })
     const reason = statusReason(agent, translate)
+    const { device, model, offer } = runDetails(agent)
     const delegate = props.canAssign && pages?.host.delegateIssue
     const onDelegate =
       delegate &&
-      !reason &&
-      !directory.loading &&
-      !directory.error &&
       wegentTeamId != null &&
-      directory.data?.has(participantKey({ kind: 'agent', id: wegentTeamId }))
+      Number.isSafeInteger(wegentTeamId) &&
+      wegentTeamId > 0 &&
+      offer &&
+      marketPermissions(offer, pages?.host.currentUser?.id).delegate
         ? () => delegate({ kind: 'agent', id: wegentTeamId }, projectId)
         : undefined
     const status =
@@ -292,13 +356,24 @@ export function ProjectAgentList(props: Props) {
         label: translate('todo.project_delegate_issue', '委托事项'),
         onSelect: onDelegate,
       })
+    const { parent, depth } = tree?.position.get(id) ?? { depth: 0 }
     const busy = archivingId === id
-    const summary = <AgentSummary agent={agent} compact={!!pages} translate={translate} />
+    const summary = (
+      <AgentSummary
+        isLeader={id === props.leaderId}
+        agent={agent}
+        parent={parent}
+        compact={!!pages}
+        translate={translate}
+      />
+    )
     return (
       <div
         key={id}
         className={pages ? styles.agent : styles.simpleRow}
         data-testid={'project-agent-row-' + id}
+        data-depth={depth}
+        data-leader-id={parent?.id}
       >
         {pages ? (
           <>
@@ -309,6 +384,13 @@ export function ProjectAgentList(props: Props) {
               data-testid={'project-agent-profile-' + id}
               onClick={() => setProfile(id)}
             >
+              {parent && (
+                <CornerDownRight
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-text-secondary"
+                  style={{ marginInlineStart: Math.min(depth - 1, 3) * 12 }}
+                />
+              )}
               {summary}
             </Button>
             <span className={styles.device} title={device}>
@@ -414,6 +496,12 @@ export function ProjectAgentList(props: Props) {
                   <dt>{labelModel}</dt>
                   <dd>{model}</dd>
                 </div>
+                {!props.local && agent.definitionSource === 'shared_agent' && (
+                  <div>
+                    <dt>{copy.configuration}</dt>
+                    <dd>{copy.projectScope}</dd>
+                  </div>
+                )}
                 {!reason && !onDelegate && delegate && !directory.loading && !directory.error && (
                   <div>
                     <dt>{copy.permissions}</dt>
@@ -471,6 +559,14 @@ export function ProjectAgentList(props: Props) {
           testIdPrefix="project-agent-change-status"
           onClose={() => setPending(undefined)}
           onConfirm={() => pending.resource.archiveAgent(pending.agent, pending.activate)}
+        />
+      )}
+      {roster.error != null && (
+        <PanelFeedback
+          state={roster}
+          translate={translate}
+          testId="project-agent-roster"
+          errorMessage={translate('todo.load_collaboration_data_failed', '加载协作数据失败')}
         />
       )}
       {directory.error != null && (

@@ -335,22 +335,23 @@ function ProjectChatAgentEditorContent({
     () => new Set(allowedModels.map(modelKey)),
     [allowedModels]
   )
-  const availableModelKeys = useMemo(
+  const availableModelNames = useMemo(
     () =>
-      new Set(
-        models.map(candidate =>
+      new Map(
+        models.map(candidate => [
           modelKey({
             name: candidate.name,
             type: candidate.type,
             namespace: candidate.namespace || 'default',
-          })
-        )
+          }),
+          candidate.displayName || candidate.name,
+        ])
       ),
     [models]
   )
   const unavailableAllowedModels = useMemo(
-    () => allowedModels.filter(candidate => !availableModelKeys.has(modelKey(candidate))),
-    [allowedModels, availableModelKeys]
+    () => allowedModels.filter(candidate => !availableModelNames.has(modelKey(candidate))),
+    [allowedModels, availableModelNames]
   )
 
   const save = async () => {
@@ -480,9 +481,16 @@ function ProjectChatAgentEditorContent({
               environment: undefined,
               model: {
                 label: t('workbench.project_chat_agent_allowed_models'),
-                value: t('workbench.agent_creator_allowed_models_summary', {
-                  count: allowedModels.length,
-                }),
+                value:
+                  allowedModels.length > 0 &&
+                  allowedModels.length <= 2 &&
+                  !unavailableAllowedModels.length
+                    ? allowedModels
+                        .map(model => availableModelNames.get(modelKey(model)))
+                        .join(' · ')
+                    : t('workbench.agent_creator_allowed_models_summary', {
+                        count: allowedModels.length,
+                      }),
               },
               error: null,
             }
@@ -717,7 +725,7 @@ function ProjectChatAgentEditorContent({
             <p className="text-xs text-text-muted">
               {t(
                 'workbench.project_chat_agent_allowed_models_description',
-                '负责人 AI 会根据任务，从这里预先配置的模型中选择。'
+                '当前设备智能体只从勾选的模型中选择。此设置不会向其他人共享模型。'
               )}
             </p>
             {routing.activated && !modelSnapshot.settled && (

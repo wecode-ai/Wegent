@@ -158,7 +158,7 @@ it('waits for agent creation, then saves the assigned role under the authorized 
   await act(async () => teamControl('add-role').click())
   expect(onCreateAgent).toHaveBeenCalledOnce()
   expect(listMembers).not.toHaveBeenCalled()
-  await render(lead)
+  await render({ ...lead, workspaceIds: [workspace.id] })
   await editRole('role-name', 'Design')
   await editRole('role-duty', 'Provide a mockup')
   await act(async () => teamControl('assignee').click())
@@ -279,18 +279,32 @@ it('locates the lead with one directory read and preserves existing workflow sta
   expect(reloadCatalog).not.toHaveBeenCalled()
 })
 
-it('isolates grants by workspace and refreshes the catalog only after binding the lead', async () => {
-  const listAgents = vi
-    .fn()
-    .mockResolvedValueOnce([lead])
-    .mockResolvedValueOnce([])
-    .mockResolvedValueOnce([lead])
-  const addAgent = vi.fn(async () => lead)
-  const reloadCatalog = vi.fn(async () => {})
+it('uses scoped project IDs and never grants access to a workspace with the same ID', async () => {
+  const addAgent = vi.fn()
+  const createCollaborationGroup = vi.fn(
+    async (_id: string, data: Partial<CollaborationGroup>) => ({
+      ...group,
+      ...data,
+      owner_type: 'project',
+    })
+  )
   const api = {
+    resources: {
+      agentAccess: {
+        projectOptions: async () => ({ projects: [{ id: workspace.id, name: 'Project' }] }),
+      },
+    },
+    projects: { listCollaborationGroups: async () => [], createCollaborationGroup },
+    members: { list: async () => [] },
+    agents: {
+      list: async () => [
+        { ...lead, id: 'bound-lead', status: 'active' },
+        { id: 'bound-helper', team_id: 8, name: 'Helper', status: 'active' },
+      ],
+    },
     workspaces: {
       listMembers: async () => members('Alice'),
-      listAgents,
+      listAgents: async () => [],
       listCollaborationGroups: async () => [],
       addAgent,
     },
@@ -301,21 +315,31 @@ it('isolates grants by workspace and refreshes the catalog only after binding th
         api={api}
         locale="en"
         host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
-        workspaces={[{ ...workspace, id: 'first' }, workspace]}
-        agent={lead}
-        onSaved={reloadCatalog}
+        workspaces={workspaces}
+        agent={{ ...lead, workspaceIds: [workspace.id] }}
+        onSaved={vi.fn()}
       />
     )
   )
-  expect(teamControl('add-role')).toHaveProperty('disabled', false)
-  await sdkSelectValue(teamControl('workspace'), workspace.id)
+  await act(async () => teamControl('add-role').click())
+  await editRole('role-name', 'Design')
+  await editRole('role-duty', 'Provide a mockup')
+  await act(async () => teamControl('assignee').click())
+  await act(async () => teamControl('assign-agent-bound-helper').click())
+  await act(async () => teamControl('save-role').click())
+  expect(createCollaborationGroup).toHaveBeenCalledExactlyOnceWith(
+    workspace.id,
+    expect.objectContaining({
+      leader: expect.objectContaining({ id: 'bound-lead' }),
+      stages: [
+        expect.objectContaining({ assignee: expect.objectContaining({ id: 'bound-helper' }) }),
+      ],
+    })
+  )
+  await sdkSelectValue(teamControl('workspace'), 'workspace:' + workspace.id)
   expect(teamControl('add-role')).toHaveProperty('disabled', true)
-  expect(reloadCatalog).not.toHaveBeenCalled()
-  await act(async () => teamControl('bind').click())
-  expect(addAgent).toHaveBeenCalledExactlyOnceWith(workspace.id, { teamId: lead.team_id })
-  expect(listAgents.mock.calls).toEqual([['first'], [workspace.id], [workspace.id]])
-  expect(reloadCatalog).toHaveBeenCalledOnce()
-  expect(teamControl('add-role')).toHaveProperty('disabled', false)
+  expect(document.querySelector('[data-testid="agent-team-bind"]')).toBeNull()
+  expect(addAgent).not.toHaveBeenCalled()
 })
 
 it('uses the authorized lead once and never substitutes the signed-in member for a missing grant', async () => {
@@ -395,7 +419,7 @@ it('only reads rosters for teams and ignores a response after changing the works
     .fn()
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(members('Current roster'))
-  const api = { workspaces: { listMembers } } as unknown as SharedWorkspaceApi
+  const api = { projects: {}, workspaces: { listMembers } } as unknown as SharedWorkspaceApi
   await act(async () => root.render(catalog(api, 'agents')))
   expect(listMembers).not.toHaveBeenCalled()
   await act(async () => root.render(catalog(api)))
@@ -419,6 +443,7 @@ it('keeps the team available when its roster fails to load', async () => {
 
 it('resets the search when changing the resource kind', async () => {
   const api = {
+    projects: {},
     workspaces: { listMembers: vi.fn(async () => members('Leader')) },
   } as unknown as SharedWorkspaceApi
   await act(async () => root.render(catalog(api)))

@@ -16,8 +16,10 @@ async fn verify(mysql: &MysqlService) {
             let kind = match name {
                 "id" => "VARCHAR(64) PRIMARY KEY",
                 "metadata" => "JSON",
-                "version" | "created_by_user_id" | "sequence_number" | "next_item_number"
-                | "user_id" => "BIGINT",
+                "version" => "BIGINT DEFAULT 1",
+                "created_by_user_id" | "sequence_number" | "next_item_number" | "user_id" => {
+                    "BIGINT"
+                }
                 "created_at" | "updated_at" | "deleted_at" => "DATETIME(6)",
                 _ => "TEXT",
             };
@@ -42,9 +44,12 @@ async fn verify(mysql: &MysqlService) {
         .await
         .unwrap();
     mysql.execute("INSERT INTO users VALUES (7,'Owner',true),(8,'Viewer',true),(9,'Outsider',true),(10,'Maintainer',true)", ()).await.unwrap();
-    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,kind VARCHAR(50),name TEXT,namespace VARCHAR(100),json JSON,is_active BOOL)", ()).await.unwrap();
-    mysql.execute("CREATE TABLE resource_members (id BIGINT PRIMARY KEY AUTO_INCREMENT,resource_type VARCHAR(50),resource_id BIGINT,entity_type VARCHAR(50),entity_id VARCHAR(100),role VARCHAR(50),status VARCHAR(50))", ()).await.unwrap();
-    mysql.execute("INSERT INTO kinds VALUES (2001,7,'CollaborationWorkspace','Space','default',JSON_OBJECT(),true),(3001,7,'CollaborationGroup','Group','default',JSON_OBJECT('spec',JSON_OBJECT()),true),(4001,7,'Team','Shared source','default',JSON_OBJECT(),true)", ()).await.unwrap();
+    mysql.execute("CREATE TABLE kinds (id BIGINT PRIMARY KEY,user_id INT,kind VARCHAR(50),name TEXT,namespace VARCHAR(100),json JSON,is_active BOOL,created_at DATETIME,updated_at DATETIME)", ()).await.unwrap();
+    mysql.execute("CREATE TABLE resource_members (id BIGINT PRIMARY KEY AUTO_INCREMENT,resource_type VARCHAR(50),resource_id BIGINT,entity_type VARCHAR(50),entity_id VARCHAR(100),role VARCHAR(50),status VARCHAR(50),
+        entity_display_name TEXT,user_id INT,invited_by_user_id INT,share_link_id INT,reviewed_by_user_id INT,
+        reviewed_at DATETIME,copied_resource_id INT,requested_at DATETIME,created_at DATETIME,updated_at DATETIME,
+        UNIQUE(resource_type,resource_id,entity_type,entity_id))", ()).await.unwrap();
+    mysql.execute("INSERT INTO kinds (id,user_id,kind,name,namespace,json,is_active) VALUES (2001,7,'CollaborationWorkspace','Space','default',JSON_OBJECT(),true),(3001,7,'CollaborationGroup','Group','default',JSON_OBJECT('spec',JSON_OBJECT()),true),(4001,7,'Team','Shared source','default',JSON_OBJECT(),true)", ()).await.unwrap();
     mysql.execute("INSERT INTO loop_items (id,resource_type,name,status,metadata,version,created_by_user_id) VALUES ('1001','project','Project','active',JSON_OBJECT(),1,7),('agent','chat_agent','Reviewer','active',JSON_OBJECT('visibility','public','wegent_team_id',4001),1,7),('issue','task','Preserved work','in_progress',JSON_OBJECT(),1,7)", ()).await.unwrap();
     mysql.execute("UPDATE loop_items SET cloud_project_id='1001',assignee_agent_id='agent' WHERE id IN ('agent','issue')", ()).await.unwrap();
     mysql.execute("INSERT INTO resource_members (resource_type,resource_id,entity_type,entity_id,role,status) VALUES ('CloudProject',1001,'workspace','2001','Maintainer','approved'),('CloudProject',1001,'user','8','Viewer','approved'),('CloudProject',1001,'user','10','Maintainer','approved'),('CollaborationGroup',3001,'project','1001','Maintainer','approved')", ()).await.unwrap();
@@ -111,7 +116,9 @@ async fn verify(mysql: &MysqlService) {
         )
         .await
         .unwrap();
-    remove(mysql, "1001", "agent", 7, 1).await.unwrap();
+    verify_project_leader(mysql).await;
+    verify_revocation_candidates(mysql).await;
+    verify_last_binding_grants(mysql).await;
     let deleted: Option<(i64,)> = mysql
         .fetch_optional(
             "SELECT version FROM loop_items WHERE id='agent' AND deleted_at IS NOT NULL",
@@ -131,6 +138,181 @@ async fn verify(mysql: &MysqlService) {
             .unwrap()
             .is_some()
     );
+}
+
+async fn verify_revocation_candidates(mysql: &MysqlService) {
+    use crate::loop_item_executions::revocation::deleted_agent_candidates;
+    mysql.execute("CREATE TABLE loop_item_executions (id BIGINT PRIMARY KEY, cloud_project_id VARCHAR(64),
+      agent_id VARCHAR(64), team_id BIGINT, status VARCHAR(32),
+      INDEX idx_exec_agent_status(agent_id,status), INDEX idx_exec_team_status(team_id,status))",()).await.unwrap();
+    mysql
+        .execute(
+            "INSERT INTO loop_item_executions VALUES
+      (1,'1001','agent',NULL,'pending_approval'),(2,'1001','agent',4001,'running'),
+      (3,'1001','4001',NULL,'claimed'),(4,'1001',NULL,4001,'queued'),
+      (5,'1002','agent',4001,'running'),(6,'1001','other',4002,'running'),
+      (7,'1001','agent',4001,'cancelled'),(8,'1001','agent',NULL,'waiting_runtime')",
+            (),
+        )
+        .await
+        .unwrap();
+    let affected = async |team| {
+        let ids = deleted_agent_candidates(1001, "agent", team);
+        mysql
+            .fetch_all::<_, _, (i64,)>(
+                format!("SELECT id FROM ({ids}) matched_ids ORDER BY id"),
+                (),
+            )
+            .await
+            .unwrap()
+    };
+    assert_eq!(affected(None).await, [(1,), (2,), (8,)]);
+    assert_eq!(affected(Some(4001)).await, [(1,), (2,), (3,), (4,), (8,)]);
+}
+
+async fn verify_project_invitation(mysql: &MysqlService) {
+    use crate::board_snapshot::permissions;
+    let second = super::agent_writes::create_project_binding(
+        mysql,
+        serde_json::json!({
+            "name":"Reviewer", "runtime":"wegent", "wegentTeamId":4001,
+            "shareWithProject":true, "shareWithWorkspace":false
+        }),
+    )
+    .await;
+    let persisted = mysql
+        .fetch_optional::<_, _, (String,)>(
+            "SELECT id FROM loop_items WHERE id=? AND cloud_project_id='1001'
+         AND metadata->'$.authorization_version'=3 AND metadata->'$.wegent_team_id'=4001",
+            (second.as_str(),),
+        )
+        .await
+        .unwrap();
+    assert_eq!(persisted, Some((second.clone(),)));
+    assert!(
+        permissions::project_team_grant(mysql, 4001, "1001")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        permissions::project_team_grant(mysql, 4001, "1002")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        permissions::team_grant(mysql, 4001, 2001)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    remove(mysql, "1001", &second, 7, 1).await.unwrap();
+    assert!(
+        permissions::project_team_grant(mysql, 4001, "1001")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+async fn verify_last_binding_grants(mysql: &MysqlService) {
+    mysql.execute("INSERT INTO resource_members (id,resource_type,resource_id,entity_type,entity_id,role,status) VALUES
+        (20,'CollaborationAgent',4001,'project','1001','Developer','approved'),
+        (21,'CollaborationAgentDevice',71,'agent_grant','20','Developer','approved'),
+        (22,'CollaborationAgentModel',72,'agent_grant','20','Developer','approved'),
+        (23,'CollaborationAgent',4001,'project','1002','Developer','approved'),
+        (24,'CollaborationAgentModel',72,'agent_grant','23','Developer','approved'),
+        (25,'CollaborationAgent',4001,'user','1001','Developer','approved'),
+        (26,'CollaborationAgentDevice',71,'agent_grant','25','Developer','approved')",()).await.unwrap();
+    let invite = async |id: &str| {
+        mysql
+            .execute(
+                "INSERT INTO loop_items
+        (id,resource_type,name,status,metadata,version,created_by_user_id,cloud_project_id)
+        VALUES (?,'chat_agent','Reviewer','active',JSON_OBJECT('wegent_team_id',4001),1,7,'1001')",
+                (id,),
+            )
+            .await
+            .unwrap()
+    };
+    let rows = async || {
+        mysql
+            .fetch_all::<_, _, (i64,)>(
+                "SELECT id FROM resource_members WHERE id>=20 ORDER BY id",
+                (),
+            )
+            .await
+            .unwrap()
+    };
+    verify_project_invitation(mysql).await;
+    assert_eq!(rows().await.len(), 7);
+    remove(mysql, "1001", "agent", 7, 1).await.unwrap();
+    invite("reinvited").await;
+    assert_eq!(rows().await, [(23,), (24,), (25,), (26,)]);
+}
+
+async fn verify_project_leader(mysql: &MysqlService) {
+    use super::leader_agent::{Input, save};
+    let leader = |version| Input {
+        version,
+        leader_agent_id: Some("agent".into()),
+    };
+    let viewer = save(mysql, 1001, 8, "Viewer", leader(1)).await;
+    assert_eq!(viewer.err().unwrap().status(), StatusCode::FORBIDDEN);
+    for change in [
+        "cloud_project_id='1002'",
+        "cloud_project_id='1001',status='archived'",
+        "status='active',metadata=JSON_SET(metadata,'$.visibility','private')",
+    ] {
+        mysql
+            .execute(
+                format!("UPDATE loop_items SET {change} WHERE id='agent'"),
+                (),
+            )
+            .await
+            .unwrap();
+        let result = save(mysql, 1001, 10, "Maintainer", leader(1)).await;
+        assert_eq!(
+            result.err().unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
+    mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.visibility','public') WHERE id='agent'",()).await.unwrap();
+    let result = save(mysql, 1001, 10, "Maintainer", leader(1))
+        .await
+        .unwrap();
+    let response = serde_json::to_value(result).unwrap();
+    assert_eq!(response["leader_agent_id"], "agent");
+    assert_eq!(response["version"], 2);
+    assert_eq!(
+        save(mysql, 1001, 10, "Maintainer", leader(1))
+            .await
+            .err()
+            .unwrap()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        remove(mysql, "1001", "agent", 7, 1)
+            .await
+            .unwrap_err()
+            .status(),
+        StatusCode::CONFLICT
+    );
+    let cleared = save(
+        mysql,
+        1001,
+        10,
+        "Maintainer",
+        Input {
+            version: 2,
+            leader_agent_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(serde_json::to_value(cleared).unwrap()["leader_agent_id"].is_null());
 }
 
 #[tokio::test]

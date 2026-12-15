@@ -172,6 +172,7 @@ describe('CollaborationApp project collaboration groups', () => {
   }
 
   async function openTeamRoles(api: SharedWorkspaceApi) {
+    const onProjectChanged = jest.fn()
     await act(async () => {
       render(
         <AgentProjectTeams
@@ -181,24 +182,29 @@ describe('CollaborationApp project collaboration groups', () => {
           projects={[project]}
           workspaces={[]}
           projectId={project.id}
+          onProjectChanged={onProjectChanged}
           onSelect={jest.fn()}
           onBack={jest.fn()}
         />
       )
     })
+    return onProjectChanged
   }
 
   it('adds a workspace collaboration group to the project', async () => {
     const addCollaborationGroup = jest.fn().mockResolvedValue(workspaceGroup)
     const api = projectApi({ addCollaborationGroup })
 
-    await openTeamRoles(api)
+    const updatedProject = { ...project, version: 2 }
+    jest.mocked(api.projects.get).mockResolvedValue(updatedProject)
+    const onProjectChanged = await openTeamRoles(api)
     await act(async () => {
       fireEvent.click(await screen.findByTestId('collaboration-group-add-group-1'))
     })
     await waitFor(() =>
       expect(addCollaborationGroup).toHaveBeenCalledWith(project.id, workspaceGroup.id)
     )
+    await waitFor(() => expect(onProjectChanged).toHaveBeenCalledWith(updatedProject))
     expect(api.workspaces?.listCollaborationGroups).toHaveBeenCalledWith(project.workspace_id)
     expect(api.workspaces?.list).not.toHaveBeenCalled()
   })

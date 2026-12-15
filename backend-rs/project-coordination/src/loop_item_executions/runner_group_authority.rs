@@ -257,7 +257,7 @@ async fn require_delegated_agent(
         return Ok(false);
     };
     Ok(
-        require_project_team(mysql, project_id, workspace_id, team_id)
+        require_project_team(mysql, project_id, workspace_id, team_id, false)
             .await?
             .is_some(),
     )

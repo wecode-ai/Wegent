@@ -64,9 +64,11 @@ export function createIssueRunSession(services: WorkbenchServices) {
   const api = services.agentResourceApi
   async function readRouting(team: number, kind: IssueResourceParticipant['kind']) {
     if (!api) throw new Error('Agent configuration unavailable')
-    const { executionPolicy, modelPolicy } =
+    const routing =
       kind === 'agent' ? await api.getIssueAgentRouting(team) : await api.getAgent(team)
+    const { executionPolicy, modelPolicy } = routing
     return {
+      offers: 'offers' in routing ? routing.offers : undefined,
       environment: executionPolicy?.mode === 'fixed' ? executionPolicy.environment_id : undefined,
       model: modelPolicy?.mode === 'fixed' ? modelPolicy.model : undefined,
     }
@@ -90,3 +92,23 @@ export function createIssueRunSession(services: WorkbenchServices) {
 }
 
 export type IssueRunSession = ReturnType<typeof createIssueRunSession>
+
+// Never substitute a device address or a model reference for a scoped grant.
+export function offeredRunInput(
+  message: string,
+  offers: import('@/api/agentResources').IssueAgentOffers,
+  device: DeviceInfo | null,
+  model: WorkspaceStandInSettings['model']
+): import('@/api/agentResources').AgentRunInput | undefined {
+  const { offered_device: runner, offered_model: provider } = offers
+  if (!runner && !provider) return
+  if (!runner && device?.status !== 'online') return
+  if (!provider && (model?.source !== 'cloud' || !model.cloud_model)) return
+  return {
+    message,
+    ...(runner ? { device_grant_id: runner.grant_id } : { device_id: device?.device_id }),
+    ...(provider
+      ? { model_grant_id: provider.grant_id }
+      : { model: model?.cloud_model ?? undefined }),
+  }
+}

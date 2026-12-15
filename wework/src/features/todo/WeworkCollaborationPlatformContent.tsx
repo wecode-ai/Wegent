@@ -139,6 +139,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const [independentSelection, setIndependentSelection] = useState<{
     scope: string
     selection: string | null | undefined
+    delegated?: boolean
     assignee?: InitialIssueAssignee
     projectId?: string
   }>({ scope: '', selection: undefined })
@@ -177,7 +178,14 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
   const independentIssueSelection =
     independentSelection.scope === templateScope ? independentSelection.selection : undefined
   const setIndependentIssueSelection = (selection: string | null | undefined) =>
-    setIndependentSelection({ scope: templateScope, selection })
+    setIndependentSelection({
+      scope: templateScope,
+      selection,
+      delegated:
+        selection != null &&
+        independentSelection.scope === templateScope &&
+        independentSelection.delegated,
+    })
   const templateStore = useMemo(
     () =>
       new CollaborationTemplateStore({
@@ -584,6 +592,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
       >
         <CollaborationPlatformApp
           api={platformApi}
+          delegationOpen={independentIssueSelection !== undefined && independentSelection.delegated}
           refreshKey={`${Boolean(props.startupActive)}:${migrationRevision}`}
           navigationApis={navigationApis}
           locale={locale}
@@ -609,6 +618,7 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 ? setIndependentSelection({
                     scope: templateScope,
                     selection: null,
+                    delegated: true,
                     assignee,
                     projectId,
                   })
@@ -901,12 +911,12 @@ export function WeworkCollaborationPlatformContent(props: WeworkCollaborationPla
                 }
               : undefined,
             sidebarHeaderActions: (
-              <Tooltip label={t('todo.search_issues', '搜索 Issue')}>
+              <Tooltip label={t('todo.search_issues', '搜索事项')}>
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="collaboration-issue-search-open"
-                  aria-label={t('todo.search_issues', '搜索 Issue')}
+                  aria-label={t('todo.search_issues', '搜索事项')}
                   onClick={() => setIssueSearchOpen(true)}
                   className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-focus"
                 >

@@ -312,6 +312,8 @@ export function PersonalHome({
                     >
                       {countBadge}
                     </span>
+                  ) : workbench && selected && scope !== 'completed' && state.loading ? (
+                    <span aria-hidden="true" className="size-5 rounded-md bg-muted" />
                   ) : null}
                 </ControlButton>
               )

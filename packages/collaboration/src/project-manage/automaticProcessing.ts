@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { ArrowRightLeft, CalendarClock, Sparkles, Tag, Webhook } from 'lucide-react'
+import { issueAgentChoices } from '../platform/issueAgentChoices'
+import type { CollaborationAgent, CollaborationGroup, CollaborationMember } from '../types'
 import type { AutomationEventType } from '../automation/types'
 import type { CollaborationTranslate } from '../i18n'
 import type {
@@ -52,20 +54,20 @@ export const TRIGGER_OPTIONS = [
   {
     kind: 'created',
     icon: Sparkles,
-    title: ['Issue 创建后', 'Issue created'],
-    description: ['新 Issue 进入项目时', 'When a new issue enters the project'],
+    title: ['事项创建后', 'Issue created'],
+    description: ['新事项进入项目时', 'When a new issue enters the project'],
   },
   {
     kind: 'tag_added',
     icon: Tag,
     title: ['添加标签后', 'Tag added'],
-    description: ['Issue 添加指定标签时', 'When a matching tag is added'],
+    description: ['事项添加指定标签时', 'When a matching tag is added'],
   },
   {
     kind: 'status_changed',
     icon: ArrowRightLeft,
     title: ['进入指定状态后', 'Status reached'],
-    description: ['Issue 进入指定状态时', 'When an issue enters the selected status'],
+    description: ['事项进入指定状态时', 'When an issue enters the selected status'],
   },
   {
     kind: 'external',
@@ -272,4 +274,62 @@ export function draftFromRule(rule: WorkspaceAutomationRule): AutomaticProcessin
     enabled: rule.enabled,
     runnerSelection: rule.runnerSelection,
   }
+}
+
+export type ProcessingTarget = {
+  targetId: string
+  targetKind: TargetKind
+  name: string
+  description?: string
+  humanLeader?: boolean
+}
+
+export function processingTargetKey(target: Pick<ProcessingTarget, 'targetKind' | 'targetId'>) {
+  return target.targetKind + ':' + target.targetId
+}
+
+export function processingTargets(
+  agents: CollaborationAgent[],
+  members: CollaborationMember[],
+  groups: CollaborationGroup[]
+) {
+  const { standalone, leaders } = issueAgentChoices(agents, groups, members)
+  const human: ProcessingTarget[] = members.map(member => ({
+    targetId: String(member.user_id),
+    targetKind: 'human',
+    name: member.user_name,
+  }))
+  const byKey = new Map<string, ProcessingTarget>()
+  // Existing direct rules must retain their destination even after an agent adds assistants.
+  const direct = (item: CollaborationAgent): ProcessingTarget => ({
+    targetId: item.id,
+    targetKind: 'agent',
+    name: item.name,
+  })
+  for (const item of agents) {
+    const target = direct(item)
+    byKey.set(processingTargetKey(target), target)
+  }
+  for (const target of human) byKey.set(processingTargetKey(target), target)
+  const agent = standalone.map(direct)
+  for (const { group, name } of leaders) {
+    const { leader } = group
+    const target: ProcessingTarget = {
+      targetId: group.id,
+      targetKind: 'collaboration_group',
+      name,
+      description: group.members
+        .filter(member => member.kind !== leader.kind || member.id !== leader.id)
+        .map(member => member.name || member.responsibility)
+        .filter(Boolean)
+        .join(' · '),
+    }
+    byKey.set(processingTargetKey(target), target)
+    if (leader.kind === 'agent') agent.push(target)
+    else {
+      target.humanLeader = true
+      human.push(target)
+    }
+  }
+  return { human, agent, byKey }
 }

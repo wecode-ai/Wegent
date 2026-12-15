@@ -4,6 +4,7 @@
 """Agent discovery without resolving credentials, device identities or model names."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 
 from sqlalchemy import Integer, case, cast, literal, select, tuple_
 from sqlalchemy.orm import Session
@@ -18,7 +19,10 @@ from app.services.collaboration_permissions import (
     RESOURCE_USE_ROLES,
     collaboration_permission_service,
 )
-from app.services.workspaces.agent_access import collaboration_agent_grants
+from app.services.workspaces.agent_access import (
+    collaboration_agent_grants,
+    project_agent_resources,
+)
 from app.services.workspaces.resource_mapping import agent_catalog_name
 from shared.telemetry.decorators import trace_sync
 
@@ -72,10 +76,23 @@ def _routing(db: Session, keys: set[BotKey]) -> dict[BotKey, tuple[bool, bool, s
     }
 
 
-def _grants(db: Session, user_id: int) -> tuple[dict[int, list[str]], dict[int, str]]:
+@dataclass
+class _Access:
+    maintain: bool = False
+    device: bool = False
+    model: bool = False
+
+
+def _grants(
+    db: Session, user_id: int
+) -> tuple[dict[int, list[str]], dict[int, _Access]]:
     """Read project bindings and personal delegation grants without mixing rights."""
     workspaces = select(
-        ResourceMember.resource_id, ResourceMember.entity_id, literal(None)
+        ResourceMember.resource_id,
+        ResourceMember.entity_id,
+        literal(None),
+        literal(False),
+        literal(False),
     ).where(
         ResourceMember.resource_type == ResourceType.TEAM.value,
         ResourceMember.entity_type == "workspace",
@@ -86,16 +103,25 @@ def _grants(db: Session, user_id: int) -> tuple[dict[int, list[str]], dict[int, 
     personal = collaboration_agent_grants(db, user_id).subquery()
     rows = db.execute(
         workspaces.union_all(
-            select(personal.c.resource_id, literal(None), personal.c.role)
+            select(
+                personal.c.resource_id,
+                literal(None),
+                personal.c.role,
+                personal.c.device,
+                personal.c.model,
+            )
         )
     )
     bindings: dict[int, list[str]] = defaultdict(list)
-    roles: dict[int, str] = {}
-    for team_id, workspace_id, role in rows:
+    roles: dict[int, _Access] = defaultdict(_Access)
+    for team_id, workspace_id, role, device, model in rows:
         if workspace_id is not None:
             bindings[team_id].append(workspace_id)
-        elif roles.get(team_id) != BaseRole.Maintainer.value:
-            roles[team_id] = role
+        else:
+            access = roles[team_id]
+            access.maintain |= role == BaseRole.Maintainer.value
+            access.device |= bool(device)
+            access.model |= bool(model)
     return bindings, roles
 
 
@@ -114,37 +140,35 @@ def list_agent_market(
         )
         if not allowed:
             return []
-        visible = visible.where(Kind.id.in_(allowed))
+        visible = select(Kind.id).where(Kind.id.in_(allowed))
     elif grants or roles:
         shared_ids = grants.keys() | roles.keys()
         visible = visible.union_all(select(Kind.id).where(Kind.id.in_(shared_ids)))
     spec = Kind.json["spec"]
-    # Personal recipients supply their own execution resources. Keep the
-    # owner's member prompts out of the result, even with a project binding.
-    members = spec["members"]
-    if project_id is not None:
-        members = literal(None)
-    elif roles:
-        members = case(
-            ((Kind.user_id == user_id) | Kind.id.not_in(roles.keys()), members)
-        )
-    rows = db.execute(
-        select(
-            Kind.id,
-            Kind.user_id,
-            Kind.name,
-            User.user_name,
-            Kind.json["metadata"]["displayName"].label("display_name"),
-            members.label("members"),
-            case((Kind.user_id == user_id, spec["quick_phrases"][0].as_string())).label(
-                "example"
-            ),
-            spec["description"].as_string().label("description"),
-            Kind.json["metadata"]["labels"]["collaboration_category"]
-            .as_string()
-            .label("category"),
-        )
-        .outerjoin(User, User.id == Kind.user_id)
+    # Only the owner needs the Bot reference. Shared badges derive solely
+    # from explicit resource grants, never from a workspace binding.
+    members = (
+        case((Kind.user_id == user_id, spec["members"]))
+        if project_id is None
+        else literal(None)
+    )
+    query = select(
+        Kind.id,
+        Kind.user_id,
+        Kind.name,
+        User.user_name,
+        Kind.json["metadata"]["displayName"].label("display_name"),
+        members.label("members"),
+        case((Kind.user_id == user_id, spec["quick_phrases"][0].as_string())).label(
+            "example"
+        ),
+        spec["description"].as_string().label("description"),
+        Kind.json["metadata"]["labels"]["collaboration_category"]
+        .as_string()
+        .label("category"),
+    )
+    query = (
+        query.outerjoin(User, User.id == Kind.user_id)
         .where(
             Kind.kind == "Team",
             Kind.is_active.is_(True),
@@ -152,14 +176,32 @@ def list_agent_market(
             Kind.id.in_(visible),
         )
         .order_by(Kind.name, Kind.id)
-    ).all()
+    )
+    if project_id is not None:
+        scoped = project_agent_resources(db, project_id).subquery()
+        query = (
+            query.outerjoin(scoped, scoped.c.resource_id == Kind.id)
+            .where((Kind.user_id == user_id) | scoped.c.resource_id.is_not(None))
+            .add_columns(
+                scoped.c.resource_id.label("project_grant"),
+                scoped.c.device,
+                scoped.c.model,
+            )
+        )
+    rows = db.execute(query).all()
     leaders = {row.id: _leader(row.user_id, row.members) for row in rows}
     routing = _routing(db, {key for key in leaders.values() if key})
     agents = []
+    no_access = _Access()
     empty = (False, False, "")
     for row in rows:
         key = leaders[row.id]
         device, model, shell = routing.get(key, empty) if key else empty
+        access = roles.get(row.id, no_access)
+        if project_id is not None:
+            device, model = bool(row.device), bool(row.model)
+        elif row.user_id != user_id:
+            device, model = access.device, access.model
         agents.append(
             {
                 "id": str(row.id),
@@ -175,8 +217,12 @@ def list_agent_market(
                 "owner_name": row.user_name or "",
                 "status": "unchecked",
                 "shared": row.user_id != user_id,
-                "can_delegate": row.id in roles,
-                "can_maintain": roles.get(row.id) == BaseRole.Maintainer.value,
+                "can_delegate": (
+                    row.id in roles
+                    if project_id is None
+                    else row.project_grant is not None
+                ),
+                "can_maintain": access.maintain,
                 "workspace_ids": grants.get(row.id, []),
                 "capability_description": row.description,
                 "category": row.category,

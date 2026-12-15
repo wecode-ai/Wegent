@@ -35,6 +35,7 @@ import type { TodoEditorProps } from '../issue-detail/issueEditorSupport'
 import type { SharedIssueDetailExtensions } from '../SharedIssueDetailEditor'
 import { useCollaborationPortalTheme } from '../theme'
 import { SharedIssueDetailEditor } from '../SharedIssueDetailEditor'
+import { findTaskCommentScrollContainer } from '../issue-detail/useIssueActivityScroll'
 import { IssueActivityFeed } from '../issue-detail/IssueActivityFeed'
 import { IssueActivityTimelineRows } from '../issue-detail/IssueActivityTimelineRows'
 import { IssueConversationDrawers } from '../issue-detail/IssueConversationDrawers'
@@ -198,6 +199,7 @@ function IndependentIssueDialogContent({
     if (canClose()) finishClose()
   }
   const ref = useRef<HTMLDivElement>(null)
+  const activityList = useRef<HTMLDivElement>(null)
   const opener = useRef(typeof document === 'undefined' ? null : document.activeElement)
   const discardClosesEditor = useRef(false)
   const attachmentRequestId = useRef<string | undefined>(undefined)
@@ -350,7 +352,7 @@ function IndependentIssueDialogContent({
               aria-labelledby={reading ? undefined : 'independent-issue-dialog-title'}
               inert={deleting}
               data-testid="independent-issue-dialog"
-              className={`flex w-full flex-col overflow-hidden border border-border bg-popover text-text-primary shadow-lg ${modal ? createSize : 'h-full max-w-none rounded-none border-0 shadow-none'} ${modal && !issueId && !issue && !delegating ? 'min-h-[min(480px,calc(100dvh-2rem))]' : ''}`}
+              className={`independent-issue-dialog flex w-full flex-col overflow-hidden border border-border bg-popover text-text-primary shadow-lg ${modal ? createSize : 'h-full max-w-none rounded-none border-0 shadow-none'} ${modal && !issueId && !issue && !delegating ? 'min-h-[min(480px,calc(100dvh-2rem))]' : ''}`}
             />
           }
         >
@@ -548,6 +550,11 @@ function IndependentIssueDialogContent({
                 workspacePanelFill
                 readFirst
                 showChildren={false}
+                createTaskLabel={
+                  issue.metadata.resource_participants?.some(resource => resource.team_id != null)
+                    ? t('independentIssues.agentRunAction')
+                    : undefined
+                }
                 linkedTaskAction={taskActions?.link(issue, refreshTaskBindings)}
                 onCreateTask={taskActions ? () => openTaskConversation(null) : undefined}
                 onOpenTaskConversation={taskActions ? openTaskConversation : undefined}
@@ -636,6 +643,7 @@ function IndependentIssueDialogContent({
                   renderActivity: ({ commentActions, commentAssignment, members, agents }) => (
                     <IssueActivityFeed
                       testId="independent-issue-activity"
+                      listRef={activityList}
                       listTestId="independent-issue-activity-list"
                       translate={translateDetail}
                       count={activity.length}
@@ -680,6 +688,15 @@ function IndependentIssueDialogContent({
                               )
                             }
                             refreshTaskBindings()
+                            // Follow only local sends, after the refreshed rows and cleared draft render.
+                            const list = activityList.current
+                            if (list) {
+                              requestAnimationFrame(() => {
+                                if (activityList.current !== list) return
+                                const viewport = findTaskCommentScrollContainer(list)
+                                if (viewport) viewport.scrollTop = viewport.scrollHeight
+                              })
+                            }
                           }}
                           onSent={() => {}}
                           onError={() => {}}

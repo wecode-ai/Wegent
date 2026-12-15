@@ -4,19 +4,36 @@ import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../contro
 
 import type { CollaborationLocale } from '../i18n'
 import type { CollaborationTemplate } from './types'
+import { templateRoles } from './templateLeader'
 import { templateMessages } from './messages'
 
 export function TemplatePreview({
   document,
   locale,
+  showDescription = true,
 }: {
   document: CollaborationTemplate
   locale: CollaborationLocale
+  showDescription?: boolean
 }) {
   const m = templateMessages[locale]
+  const resources = document.spec.resources.collaboration
+  const agents = new Map(resources.agents?.map(agent => [agent.key, agent.name]))
+  const target = resources.groups.find(
+    group => group.key === resources.project.taskAssignment?.groupKey
+  )
+  const boardStages = resources.project.board?.tags
+  const stages = resources.groups[0]?.stages
+  const sameStages =
+    resources.groups.length === 1 &&
+    boardStages?.length === stages.length &&
+    stages.every((stage, index) => stage.name === boardStages[index])
+  const leader = target && templateRoles(target)[0]
   return (
     <div className="collaboration-template-preview" data-testid="collaboration-template-preview">
-      <p className="collaboration-template-muted">{document.spec.description}</p>
+      {showDescription && (
+        <p className="collaboration-template-muted">{document.spec.description}</p>
+      )}
       <span className="collaboration-template-meta">
         {m.version} {document.spec.version}
       </span>
@@ -28,14 +45,10 @@ export function TemplatePreview({
         </p>
         {document.spec.resources.collaboration.project.taskAssignment?.enabled && (
           <p>
-            {locale === 'zh-CN' ? '新任务自动交给小组：' : 'Route new issues to: '}
-            {
-              document.spec.resources.collaboration.groups.find(
-                group =>
-                  group.key ===
-                  document.spec.resources.collaboration.project.taskAssignment?.groupKey
-              )?.name
-            }
+            {locale === 'zh-CN'
+              ? '配置运行环境并启用规则后，新事项交给 '
+              : 'After you configure the runtime and enable the rule, new issues go to '}
+            {(leader?.agentKey && agents.get(leader.agentKey)) || leader?.name}
           </p>
         )}
         {document.spec.resources.collaboration.project.board && (
@@ -52,11 +65,20 @@ export function TemplatePreview({
       )}
       {document.spec.resources.collaboration.groups.map(group => (
         <section key={group.key}>
-          <h3>{group.name}</h3>
           <div className="collaboration-template-roles">
-            {group.roles.map(role => (
-              <div key={role.key}>
-                <strong>{role.name}</strong>
+            {templateRoles(group).map(role => (
+              <div
+                key={role.key}
+                className={
+                  role.key === group.leaderRole
+                    ? 'collaboration-template-leader'
+                    : 'collaboration-template-assistant'
+                }
+              >
+                <strong>
+                  {role.key === group.leaderRole ? m.leader + ' · ' : ''}
+                  {(role.agentKey && agents.get(role.agentKey)) || role.name}
+                </strong>
                 {(role.agentKey || role.defaultKind === 'agent') && (
                   <span className="collaboration-template-meta">
                     {role.agentKey
@@ -70,12 +92,16 @@ export function TemplatePreview({
               </div>
             ))}
           </div>
-          <h4>{m.stages}</h4>
-          <ol className="collaboration-template-stages">
-            {group.stages.map(stage => (
-              <li key={stage.key}>{stage.name}</li>
-            ))}
-          </ol>
+          {!sameStages && (
+            <>
+              <h4>{m.stages}</h4>
+              <ol className="collaboration-template-stages">
+                {group.stages.map(stage => (
+                  <li key={stage.key}>{stage.name}</li>
+                ))}
+              </ol>
+            </>
+          )}
           <CollapsibleRoot>
             <CollapsibleTrigger data-testid="template-preview-toggle">
               {m.details}

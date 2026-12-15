@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AgentAvatar } from '../agent-form/AgentAvatar'
-import { ChevronLeft, ChevronRight, FolderPlus, Layers, Monitor, Trash2 } from 'lucide-react'
+import { CollaborationSectionHeader } from './CollaborationSectionHeader'
+import section from './CollaborationSection.module.css'
+import { Bot, ChevronRight, Layers, Monitor, Trash2 } from 'lucide-react'
 import { useRef, type ReactNode } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { Button } from '../markdown/Button'
@@ -17,7 +19,6 @@ export interface MarketActions {
   onInviteAgent?(agent: CollaborationOwnedAgent): void
   onManage(agent: CollaborationOwnedAgent): void
   onDelete(id: string): void
-  onBind(id: string): void
 }
 
 interface AgentProps {
@@ -114,49 +115,41 @@ function ProfileActions({ item: { agent, permissions, name }, copy, actions }: A
 
 function ManagementActions({ item, actions, messages }: AgentProps) {
   const { agent, permissions } = item
-  if (!permissions.bind && !permissions.remove) return null
+  if (!permissions.remove) return null
   return (
     <div className={styles.management}>
-      {permissions.bind && (
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid={`collaboration-agents-bind-${agent.id}`}
-          onClick={() => actions.onBind(agent.id)}
-        >
-          <FolderPlus aria-hidden="true" />
-          {messages.addToSpace}
-        </Button>
-      )}
-      {permissions.remove && (
-        <Button
-          type="button"
-          variant="destructive-ghost"
-          size="sm"
-          data-testid={`collaboration-agents-delete-${agent.id}`}
-          onClick={() => actions.onDelete(agent.id)}
-        >
-          <Trash2 aria-hidden="true" />
-          {messages.deleteAgent}
-        </Button>
-      )}
+      <Button
+        type="button"
+        variant="destructive-ghost"
+        size="sm"
+        data-testid={`collaboration-agents-delete-${agent.id}`}
+        onClick={() => actions.onDelete(agent.id)}
+      >
+        <Trash2 aria-hidden="true" />
+        {messages.deleteAgent}
+      </Button>
     </div>
   )
 }
 
 function attribution({ item, scope, copy, messages }: AgentProps) {
-  const owner =
-    item.owner ||
-    (item.agent.owner_type === 'user' ? messages.personalOwner : messages.currentWorkspace)
-  const template = scope === 'shared' ? copy.sharedBy : copy.maintainedBy
+  if (item.agent.location === 'local') return messages.localStorage
+  const personal = item.agent.owner_type === 'user'
+  const owner = personal ? item.owner : item.agent.createdByUserName
+  if (!owner) return item.owner || (personal ? messages.personalOwner : messages.currentWorkspace)
+  const template = scope === 'shared' ? copy.sharedBy : copy.createdBy
   return template.replace('{{name}}', () => owner)
 }
 
 export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onOpen(): void }) {
   const { item, copy, scope, onOpen, showCategory } = props
   const { agent, name, categoryName, permissions } = item
-  const extra = showCategory ? categoryName : permissions.shared ? copy.sharedWithMe : ''
+  const extra = [
+    scope !== 'shared' && permissions.shared && copy.sharedWithMe,
+    showCategory && categoryName,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   const manage = scope === 'mine' && permissions.manage
   const action = manage ? copy.manage : copy.details
   const version = scope === 'mine' && agent.version != null ? `V${agent.version} · ` : ''
@@ -206,6 +199,7 @@ export function AgentProfileLayout({
   avatar,
   actions,
   backLabel,
+  parentTitle,
   info,
   children,
   footer,
@@ -218,6 +212,7 @@ export function AgentProfileLayout({
   avatar: ReactNode
   actions: ReactNode
   backLabel: string
+  parentTitle?: string
   info: string
   children: ReactNode
   footer?: ReactNode
@@ -227,32 +222,33 @@ export function AgentProfileLayout({
   useFocusRequest(back, agentKey, { restoreFocus: true, preventScroll: true })
   return (
     <div className={styles.profile} data-testid="collaboration-agent-profile">
-      <header className={styles.backBar}>
-        <Button
-          ref={back}
-          type="button"
-          variant="ghost"
-          size="sm"
-          data-testid="collaboration-agent-profile-back"
-          onClick={onBack}
-        >
-          <ChevronLeft aria-hidden="true" />
-          {backLabel}
-        </Button>
-      </header>
+      <CollaborationSectionHeader
+        icon={Bot}
+        title={name}
+        parent={{
+          label: parentTitle ?? backLabel,
+          backLabel,
+          icon: Bot,
+          testId: 'collaboration-agent-profile-back',
+          buttonRef: back,
+          onBack,
+        }}
+      />
       <section className={styles.profileBody}>
-        <div className={styles.identity}>
-          {avatar}
-          <div className={styles.name}>
-            <h1>{name}</h1>
-            <p>{byline}</p>
+        <div className={section.body}>
+          <div className={styles.identity}>
+            {avatar}
+            <div className={styles.name}>
+              <h1>{name}</h1>
+              <p>{byline}</p>
+            </div>
+            {actions}
           </div>
-          {actions}
+          {description && <p className={styles.about}>{description}</p>}
+          <h2>{info}</h2>
+          <dl className={styles.details}>{children}</dl>
+          {footer}
         </div>
-        {description && <p className={styles.about}>{description}</p>}
-        <h2>{info}</h2>
-        <dl className={styles.details}>{children}</dl>
-        {footer}
       </section>
     </div>
   )
@@ -276,14 +272,15 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
       avatar={<MarketAvatar item={item} />}
       byline={
         <>
-          {attribution(props)} ·{' '}
-          {agent.location === 'local' ? messages.localSource : messages.cloudSource}
+          {attribution(props)}
+          {agent.location !== 'local' && ` · ${messages.cloudSource}`}
           {agent.version != null && ` · V${agent.version}`}
         </>
       }
       description={item.description}
       actions={<ProfileActions {...props} />}
       info={copy.info}
+      parentTitle={messages.agents}
       backLabel={copy.backToAgents}
       onBack={onBack}
       footer={<ManagementActions {...props} />}
@@ -304,12 +301,23 @@ export function AgentProfile(props: AgentProps & { onBack(): void }) {
           <dd>{access}</dd>
         </div>
       )}
-      {(agent.hasFixedDevice || agent.hasFixedModel) && (
+      {(agent.hasFixedDevice ||
+        agent.hasFixedModel ||
+        (permissions.shared && permissions.delegate)) && (
         <div>
-          <dt>{copy.configuration}</dt>
+          <dt>{permissions.shared ? copy.resourcesForYou : copy.configuration}</dt>
           <dd>
             <ResourceFlags {...props} />
-            {agent.hasFixedDevice && !agent.hasFixedModel && <p>{copy.modelHint}</p>}
+            {!agent.hasFixedDevice && !agent.hasFixedModel ? (
+              <p>{copy.definitionOnly}</p>
+            ) : !agent.hasFixedDevice ? (
+              <p>{copy.deviceHint}</p>
+            ) : !agent.hasFixedModel ? (
+              <p>{copy.modelHint}</p>
+            ) : null}
+            {permissions.shared && (agent.hasFixedDevice || agent.hasFixedModel) && (
+              <p>{copy.personalOnly}</p>
+            )}
           </dd>
         </div>
       )}

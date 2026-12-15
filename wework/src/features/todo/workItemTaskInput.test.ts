@@ -7,7 +7,12 @@ import { localDeviceSnapshot } from '@/features/workbench/workbenchDataRefreshHe
 import { mergeDeviceLists } from '@/lib/workbench-device'
 import type { DeviceInfo } from '@/types/api'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
-import { createIssueRunSession, resolveIssueRunTarget, selectedIssueRun } from './issueRunDraft'
+import {
+  createIssueRunSession,
+  offeredRunInput,
+  resolveIssueRunTarget,
+  selectedIssueRun,
+} from './issueRunDraft'
 import { prepareIssueStartStatus, workItemAssociationUpdate } from './workItemTaskInput'
 
 describe('delegated Issue execution targets', () => {
@@ -79,6 +84,40 @@ describe('delegated Issue execution targets', () => {
     revoked = true
     await expect(session.routing(21, 'agent')).rejects.toThrow('Agent routing unavailable')
     expect(get.mock.calls.filter(([path]) => path === '/teams/21')).toHaveLength(1)
+  })
+
+  it('uses only the offered grant per dimension and never falls back to a private credential', () => {
+    const device = { grant_id: '9007199254740993', name: 'Laptop' }
+    const model = { grant_id: '9007199254740994', name: 'Shared model' }
+    const cloud = { name: 'own', type: 'user' as const, namespace: 'default', resource_user_id: 31 }
+    const native = { runtime: 'codex' as const, model_id: 'native', provider: 'openai' }
+    const both = { offered_device: device, offered_model: model }
+    expect(offeredRunInput('test', both, devices[0], native)).toEqual({
+      message: 'test',
+      device_grant_id: device.grant_id,
+      model_grant_id: model.grant_id,
+    })
+    expect(offeredRunInput('test', { offered_device: device }, devices[0], native)).toBeUndefined()
+    expect(
+      offeredRunInput('test', { offered_device: device }, null, {
+        ...native,
+        source: 'cloud',
+        cloud_model: cloud,
+      })
+    ).toEqual({
+      message: 'test',
+      device_grant_id: device.grant_id,
+      model: cloud,
+    })
+    expect(
+      offeredRunInput('test', { offered_model: model }, { ...devices[0], status: 'offline' }, null)
+    ).toBeUndefined()
+    expect(offeredRunInput('test', { offered_model: model }, devices[0], null)).toEqual({
+      message: 'test',
+      model_grant_id: model.grant_id,
+      device_id: 'agent',
+    })
+    expect(offeredRunInput('test', {}, devices[0], native)).toBeUndefined()
   })
 
   it('resolves a fixed App registration to the local executor after device discovery', () => {

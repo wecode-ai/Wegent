@@ -1673,18 +1673,34 @@ def compile_runtime_task_create(
     user_id: int,
     request: RuntimeTaskCreateRequest,
     execution_user_id: int | None = None,
+    project_device_id: int | None = None,
+    project_model_config: dict[str, Any] | None = None,
     allow_personal_runtime_control: bool = False,
 ) -> CompiledRuntimeTaskCreate:
     """Compile a create request for a Backend-owned Executor target."""
 
     target = _resolve_runtime_task_target(db, user_id, request)
-    _ensure_owned_device(db, user_id, target.device_id)
+    if project_device_id is None:
+        _ensure_owned_device(db, user_id, target.device_id)
+    else:
+        from app.services.device.identity import resolve_device_alias
+
+        device = db.get(Kind, project_device_id)
+        if (
+            not device
+            or device.user_id != user_id
+            or device.kind != "Device"
+            or not device.is_active
+            or not resolve_device_alias([device], target.device_id)
+        ):
+            raise HTTPException(403, "Project runner identity mismatch")
     return _compile_runtime_task_create(
         db=db,
         user_id=execution_user_id if execution_user_id is not None else user_id,
         request=request,
         target=target,
         device_owner_id=user_id,
+        project_model_config=project_model_config,
         allow_personal_runtime_control=allow_personal_runtime_control,
     )
 
@@ -1715,6 +1731,7 @@ def _compile_runtime_task_create(
     request: RuntimeTaskCreateRequest,
     target: RuntimeTaskTarget,
     device_owner_id: int | None = None,
+    project_model_config: dict[str, Any] | None = None,
     allow_personal_runtime_control: bool = False,
 ) -> CompiledRuntimeTaskCreate:
     """Compile one already resolved runtime target."""
@@ -1744,10 +1761,16 @@ def _compile_runtime_task_create(
     with _shared_runtime_agent(db, user_id, request) as shared_agent:
         if shared_agent is not None and device_owner_id != user_id:
             _ensure_owned_device(db, user_id, target.device_id)
+        identity_request = _runtime_identity_request(request)
+        if project_model_config is not None:
+            # Keep the gateway token out of the persisted intent and outer payload.
+            identity_request = identity_request.model_copy(
+                update={"runtime_model_config": project_model_config, "model_id": None}
+            )
         execution_request = _build_runtime_execution_request(
             db=db,
             user_id=user_id,
-            request=_runtime_identity_request(request),
+            request=identity_request,
             target=target,
             shared_agent=shared_agent,
             allow_personal_runtime_control=allow_personal_runtime_control,
@@ -5094,6 +5117,7 @@ def _runtime_model_override_values(
     model_options: dict[str, Any],
     project_group_execution: bool = False,
     shared_agent: bool = False,
+    model_binding: tuple[int, int] | None = None,
 ) -> tuple[Optional[dict[str, Any]], Optional[str], bool]:
     """Resolve one model selection without coupling it to a request container."""
 
@@ -5136,6 +5160,7 @@ def _runtime_model_override_values(
             namespace=namespace,
             resource_user_id=resource_user_id,
             project_group_execution=project_group_execution,
+            model_binding=model_binding,
         )
         if config is None:
             raise HTTPException(

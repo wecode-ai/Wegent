@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useRef, useState } from 'react'
+import { getIdleResourceSnapshot, subscribeIdleResource } from '@wegent/chat-core/async-resource'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   AgentStudioContext,
   type AgentStudio,
@@ -10,35 +11,30 @@ import {
 import type { CollaborationLocale } from '../i18n'
 import { Button } from '../markdown/Button'
 import type { AgentGrantChange, SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
-import type { ProjectAgentOwnerOption } from '../project-agent-config'
+import { agentOwnerOptions } from './agentOwnerOptions'
 import type { CollaborationOwnedAgent, CollaborationWorkspace } from '../types'
-import { AgentAccessPanel } from './AgentAccessPanel'
+import type { AccessDraft } from './agentAccessDraft'
+import { AgentAccessPanel, createGrantResource } from './AgentAccessPanel'
 import { AgentTeamPanel } from './AgentTeamPanel'
 import { ConfirmDialog } from './ConfirmDialog'
 import { MaintainedAgentForm } from './MaintainedAgentForm'
 import { agentAccessMessages } from './agentAccessMessages'
 import { marketPermissions } from './agentMarketModel'
 import type { CreationProject } from './ProjectAgentPages'
-import type { PlatformMessages } from './platformMessages'
+import { platformMessages, type PlatformMessages } from './platformMessages'
 import type { CollaborationPlatformHostAdapter } from './types'
 
 export type RootAgentForm = {
   namespace: string
   ownerLabel: string
-} & (
-  | { mode: 'create'; ownerOptions: ProjectAgentOwnerOption[]; agent?: never }
-  | { mode: 'edit'; agent: CollaborationOwnedAgent }
-)
+  invitedProject?: { id: string; name: string }
+} & ({ mode: 'create'; agent?: never } | { mode: 'edit'; agent: CollaborationOwnedAgent })
 
-export function createRootAgent(
-  labels: PlatformMessages,
-  ownerOptions: ProjectAgentOwnerOption[]
-): RootAgentForm {
+export function createRootAgent(labels: PlatformMessages): RootAgentForm {
   return {
     mode: 'create',
     namespace: 'default',
     ownerLabel: labels.cloudPersonal,
-    ownerOptions,
   }
 }
 
@@ -172,24 +168,61 @@ export function PlatformAgentForm(props: Props) {
     props
   const { project } = props
   const { agent } = form
-  const [tab, select] = useState<StudioTab>('basics')
+  const [tab, select] = useState<StudioTab>(form.invitedProject ? 'access' : 'basics')
   const [dirtyAccess, setDirtyAccess] = useState(false)
   const [discard, setDiscard] = useState(false)
   const [adding, setAdding] = useState(false)
   const [savingAccess, setSavingAccess] = useState(false)
   const [pending, setPending] = useState<AgentGrantChange[]>([])
-  const [additionalMaintainers, setAdditionalMaintainers] = useState('')
-  const staged = useRef<(() => AgentGrantChange[]) | null>(null)
+  const [draftMaintainers, setDraftMaintainers] = useState<AccessDraft['Maintainer']['entries']>()
+  const [scopeRevision, setScopeRevision] = useState(0)
+  const staged = useRef<((revision: number) => AgentGrantChange[]) | null>(null)
   const configuration = host.projectAgentConfiguration
   const user = host.currentUser
   const access = api.resources?.agentAccess
   const teamId = agent?.team_id
   const local = project?.local ?? agent?.location === 'local'
   const permissions = agent && marketPermissions(agent, user?.id)
+  // Only Wegent groups can own an agent. The host may finish loading them after the form opens.
+  const ownerOptions = useMemo(
+    () => agentOwnerOptions(platformMessages[locale], host.workspaceOwnerOptions),
+    [locale, host.workspaceOwnerOptions]
+  )
   const creating = form.mode === 'create'
   // A storage destination such as "Personal resource" is not an access principal.
   const ownerName = creating || local ? user?.name.trim() || messages[locale].me : form.ownerLabel
   const shared = permissions?.shared
+  const canGrant =
+    Boolean(configuration) &&
+    permissions?.manage !== false &&
+    !shared &&
+    !local &&
+    access &&
+    user &&
+    (!agent || (agent.owner_type === 'user' && agent.owner_id === String(user.id)))
+  const ownerId = user?.id
+  // Only the owner can read grants. Share one bounded page with the access tab.
+  const grants = useMemo(
+    () =>
+      canGrant && access && ownerId && teamId
+        ? createGrantResource(access, ownerId, teamId)
+        : undefined,
+    [canGrant, access, ownerId, teamId]
+  )
+  const current = useSyncExternalStore(
+    grants?.subscribe ?? subscribeIdleResource,
+    grants?.getSnapshot ?? getIdleResourceSnapshot,
+    getIdleResourceSnapshot
+  )
+  const maintainers = creating ? draftMaintainers : current.data?.Maintainer.entries
+  const first = maintainers?.slice(0, 1)[0]
+  const more =
+    grants && (!current.data || current.data.Maintainer.cursor)
+      ? ' …'
+      : maintainers && maintainers.size > 1
+        ? ' +' + (maintainers.size - 1)
+        : ''
+  const summary = first ? (locale === 'zh-CN' ? '、' : ', ') + first.display_name : ''
   if (!configuration || (permissions && !permissions.manage)) return null
   const close = () => {
     if (savingAccess) return
@@ -199,7 +232,7 @@ export function PlatformAgentForm(props: Props) {
 
   async function created({ name, teamId }: { name: string; teamId: number }) {
     if (!isCurrent()) return
-    const changes = staged.current?.() ?? []
+    const changes = staged.current?.(scopeRevision) ?? []
     let accessFailed = false
     let nextTab = tab
     if (access && teamId && changes.length) {
@@ -269,7 +302,8 @@ export function PlatformAgentForm(props: Props) {
     projectName: project?.name,
     dirtyAccess,
     savingAccess,
-    maintainer: creating ? ownerName + additionalMaintainers : ownerName,
+    ownerType: agent?.owner_type,
+    maintainer: ownerName + summary + more,
     delegate:
       permissions?.delegate && teamId && host.delegateIssue
         ? () => host.delegateIssue?.({ kind: 'agent', id: teamId })
@@ -286,21 +320,23 @@ export function PlatformAgentForm(props: Props) {
               draftName={name}
               startAdding={adding}
               onCreateAgent={save}
+              onInvite={
+                agent && permissions?.invite && props.onInvite
+                  ? () => props.onInvite?.(agent)
+                  : undefined
+              }
               onEditBasics={() => select('basics')}
               workspaces={workspaces}
               onSaved={onRefresh}
             />
           ),
     projects: shared || project ? undefined : <AgentProjects {...props} />,
+    onNamespaceChange: () => setScopeRevision(value => value + 1),
     access:
       local && !creating
         ? () => <LocalAgentAccess {...props} />
-        : !shared &&
-            !local &&
-            access &&
-            user &&
-            (!agent || (agent.owner_type === 'user' && agent.owner_id === String(user.id)))
-          ? busy =>
+        : canGrant
+          ? (busy, namespace) =>
               pending.length ? (
                 <div className="flex items-center gap-3 py-4" role="alert">
                   {project ? messages[locale].pendingProject : messages[locale].partial}
@@ -316,6 +352,10 @@ export function PlatformAgentForm(props: Props) {
                 </div>
               ) : (
                 <AgentAccessPanel
+                  invitedProject={form.invitedProject}
+                  grants={grants}
+                  namespace={namespace}
+                  revision={scopeRevision}
                   teamId={teamId}
                   ownerId={user.id}
                   ownerLabel={ownerName}
@@ -328,10 +368,7 @@ export function PlatformAgentForm(props: Props) {
                   onDraftChange={(getChanges, dirty, maintainers) => {
                     staged.current = dirty ? getChanges : null
                     setDirtyAccess(dirty)
-                    const [first] = maintainers.slice(0, 1)
-                    const separator = locale === 'zh-CN' ? '、' : ', '
-                    const more = maintainers.size > 1 ? ` +${maintainers.size - 1}` : ''
-                    setAdditionalMaintainers(first ? separator + first.display_name + more : '')
+                    setDraftMaintainers(maintainers)
                   }}
                 />
               )
@@ -377,7 +414,7 @@ export function PlatformAgentForm(props: Props) {
     if (creating)
       return configuration?.renderAgentCreator?.({
         ...base,
-        ownerOptions: form.ownerOptions,
+        ownerOptions,
         onCreated: created,
       })
     return teamId

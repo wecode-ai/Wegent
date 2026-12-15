@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
+import {
+  returnFromProjectTeams,
+  selectCollaborationProjectView,
+} from './collaboration-project-navigation.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import { waitForBoardValue } from './collaboration-board-flows.mjs'
@@ -30,7 +33,7 @@ export async function verifyProjectSettingsNavigation(control, scoped, timeoutMs
 }
 
 export async function returnToProjectMembers(control, scoped, timeoutMs) {
-  await selectCollaborationProjectView(control, scoped('').trim(), 'manage', timeoutMs)
+  await returnFromProjectTeams(control, scoped('').trim(), 'manage', timeoutMs)
   await control.command(
     'clickWhenEnabled',
     scoped('[data-testid="collaboration-project-settings-members"]'),
@@ -149,16 +152,36 @@ async function addProjectTag(control, scoped, tag) {
   await control.command('waitFor', find(`cloud-project-tag-${tag}`), { visible: true })
 }
 
-async function assertKeyboardFocus(control, id) {
+async function assertKeyboardFocus(control, id, pickerStep) {
+  let observedMismatch = false
   await waitForBoardValue(
-    () => control.command('getActiveElementTestId', 'body'),
+    async () => {
+      const active = await control.command('getActiveElementTestId', 'body')
+      if (pickerStep && active !== id && !observedMismatch) {
+        observedMismatch = true
+        const { mainFocused, documentFocused, tracker } = JSON.parse(
+          await control.command('getWindowFocusSnapshot', 'body')
+        )
+        const menus = Number(await control.command('getElementCount', pickerStep.picker))
+        console.warn('[automatic-processing-picker-focus]', {
+          key: pickerStep.key,
+          expected: id,
+          active,
+          menus,
+          mainFocused,
+          documentFocused,
+          events: tracker.events.slice(-4),
+        })
+      }
+      return active
+    },
     id,
     'Dialog keyboard focus must remain on ' + id,
     DEFAULT_STEP_TIMEOUT_MS
   )
 }
 
-export async function verifyAgentDialogKeyboard(control, scoped, editId) {
+export async function verifyAgentDialogKeyboard(control, scoped, editId, verifyReopened) {
   const find = id => scoped('[data-testid="' + id + '"]')
   await control.command('waitFor', find(editId), { visible: true })
   await control.command('focusMainWindow', 'body')
@@ -167,6 +190,7 @@ export async function verifyAgentDialogKeyboard(control, scoped, editId) {
   await control.command('waitFor', editor, { visible: true })
   const save = `${editor} [data-testid="cloud-project-chat-agent-save"]`
   await control.command('waitFor', save + ':not(:disabled)', { visible: true })
+  await verifyReopened()
   await control.command('nativePress', save, { key: 'Tab' })
   await assertKeyboardFocus(control, 'cloud-project-chat-agent-cancel')
   const readLayers = () =>
@@ -193,7 +217,7 @@ export async function verifyAgentDialogKeyboard(control, scoped, editId) {
   await assertKeyboardFocus(control, editId)
 }
 
-async function createDisabledSchedule(control, scoped) {
+async function createDisabledSchedule(control, scoped, groupId) {
   const find = id => scoped(`[data-testid="${id}"]`)
   await control.command('clickWhenEnabled', find('automatic-processing-create'))
   await control.command('click', find('automatic-processing-trigger-schedule'))
@@ -205,11 +229,24 @@ async function createDisabledSchedule(control, scoped) {
     await control.command('click', enabled)
   }
   await control.command('waitFor', `${enabled}[aria-checked="false"]`, { visible: true })
+  await control.command('focusMainWindow', 'body')
   await control.command('click', find('automatic-processing-target'))
   const searchId = 'automatic-processing-target-search'
   const search = find(searchId)
   const picker = find('automatic-processing-target-picker')
   await control.command('waitFor', search, { visible: true })
+  const leaderRoute = find('automatic-processing-target-option-collaboration_group-' + groupId)
+  await control.command('waitFor', leaderRoute, { visible: true })
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        find('automatic-processing-target-kind-collaboration_group')
+      )
+    ),
+    0,
+    'A leader must be available under Agents without a separate team category'
+  )
   const options = picker + ' [role="option"]'
   assert.ok(
     Number(await control.command('getElementCount', options)) >= 2,
@@ -231,7 +268,7 @@ async function createDisabledSchedule(control, scoped) {
     const optionDomId = await control.command('getAttribute', option, { value: 'id' })
     assert.ok(optionDomId, 'Each keyboard option must have a DOM id')
     await control.command('nativePress', search, { key })
-    await assertKeyboardFocus(control, searchId)
+    await assertKeyboardFocus(control, searchId, { key, picker })
     await waitForBoardValue(
       () => control.command('getAttribute', search, { value: 'aria-activedescendant' }),
       optionDomId,
@@ -326,6 +363,7 @@ async function verifyGroupInlineMaintenance(control, scoped) {
   await control.command('waitFor', find('collaboration-group-form'), { visible: false })
   await assertKeyboardFocus(control, 'collaboration-group-open-create')
   await control.command('click', find('collaboration-group-manage-' + groupId))
+  return groupId
 }
 
 async function verifyNarrowSettingsNavigation(control, scoped, projectId) {
@@ -386,7 +424,7 @@ export async function verifyLocalSettingsProjectVersion(control, { scoped, proje
     return records.find(candidate => candidate.id === project.id).version
   }
   const find = id => scoped(`[data-testid="${id}"]`)
-  await verifyGroupInlineMaintenance(control, scoped)
+  const groupId = await verifyGroupInlineMaintenance(control, scoped)
   await returnToProjectMembers(control, scoped, DEFAULT_STEP_TIMEOUT_MS)
   // The owning scenario just created a group. The first tag save must use that new Project version.
   await addProjectTag(control, scoped, 'settings-group-version')
@@ -395,7 +433,7 @@ export async function verifyLocalSettingsProjectVersion(control, { scoped, proje
   const beforeRules = new Set(
     JSON.parse(await control.command('snapshot', scoped('').trim())).testIds
   )
-  await createDisabledSchedule(control, scoped)
+  await createDisabledSchedule(control, scoped, groupId)
   const ruleId = JSON.parse(await control.command('snapshot', scoped('').trim()))
     .testIds.find(id => id.startsWith('automatic-processing-edit-') && !beforeRules.has(id))
     ?.slice('automatic-processing-edit-'.length)
@@ -412,6 +450,7 @@ export async function verifyLocalSettingsProjectVersion(control, { scoped, proje
   await control.command('waitFor', find('automatic-processing-form'), { visible: false })
   await addProjectTag(control, scoped, 'settings-rule-update')
   await control.command('click', find('collaboration-project-settings-automatic-processing'))
+  await control.command('focusMainWindow', 'body')
   await control.command('focus', find(`automatic-processing-delete-${ruleId}`))
   await control.command('clickWhenEnabled', find(`automatic-processing-delete-${ruleId}`))
   await control.command('waitFor', find('automatic-processing-delete-dialog'), { visible: true })

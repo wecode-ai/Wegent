@@ -100,6 +100,18 @@ export function AgentMarketPages({
           onRetry={() => commands.retryProjects(invitedAgent.location ?? 'cloud')}
           locale={locale}
           onClose={() => setInvitedAgent(null)}
+          onConfigure={
+            !rootAgentForm && host.projectAgentConfiguration && api.resources?.agentAccess
+              ? project => {
+                  if (!creation.isAccountCurrent()) return
+                  setInvitedAgent(null)
+                  setRootAgentForm({
+                    ...editRootAgent(invitedAgent, host),
+                    invitedProject: { id: project.id, name: project.name },
+                  })
+                }
+              : undefined
+          }
           onInvited={project => {
             if (!creation.isAccountCurrent()) return
             setInvitedAgent(null)

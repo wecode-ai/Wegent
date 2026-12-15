@@ -1,14 +1,41 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { AgentGrant, AgentGrantChange, AgentGrantPage } from '../ports/SharedWorkspaceApi'
+import type {
+  AgentGrant,
+  AgentGrantChange,
+  AgentGrantPage,
+  AgentGrantResources,
+} from '../ports/SharedWorkspaceApi'
 import { OrderedItemList } from './orderedItemList'
 
-export type GrantTarget = Omit<AgentGrant, 'role'>
+// Draft-only markers invalidate group offers on a storage change without
+// traversing every recipient. Personal offers are independent of the group.
+export type DraftResources = AgentGrantResources & {
+  deviceRevision?: number
+  modelRevision?: number
+}
+export type GrantTarget = Omit<AgentGrant, 'role'> & DraftResources
+
+export function grantResource(
+  target: GrantTarget,
+  field: keyof AgentGrantResources,
+  revision: number
+) {
+  const origin = field === 'device_id' ? target.deviceRevision : target.modelRevision
+  return origin === undefined || origin === revision ? target[field] : undefined
+}
 export type GrantRole = AgentGrant['role']
 export const grantKey = (target: GrantTarget) => target.entity_type + '-' + target.entity_id
 
 export function isGrantTarget({ entity_type, entity_id }: GrantTarget, ownerId: number) {
+  if (entity_type === 'project') {
+    return (
+      typeof entity_id === 'string' &&
+      /^[1-9]\d{0,18}$/.test(entity_id) &&
+      (entity_id.length < 19 || entity_id <= '9223372036854775807')
+    )
+  }
   // The service accepts canonical decimal strings for positive signed 32-bit IDs.
   return (
     typeof entity_id === 'string' &&
@@ -41,6 +68,7 @@ export function accessDraft(page: AgentGrantPage, ownerId: number) {
     Developer: roleList(undefined, page.next_cursor?.Developer),
   }
   for (const grant of page.items) {
+    if (grant.entity_type === 'project' && grant.role !== 'Developer') continue
     if (isGrantTarget(grant, ownerId)) draft[grant.role].entries.insert(grant)
   }
   return { ...draft, selected: memberScope(draft.Developer) }
@@ -62,6 +90,7 @@ export function appendGrants(
 ) {
   const entries = draft[role].entries.snapshot()
   for (const grant of page.items) {
+    if (grant.entity_type === 'project' && role !== 'Developer') continue
     if (grant.role !== role || !isGrantTarget(grant, ownerId)) continue
     if (!grantEdited(draft, grant)) entries.insert(grant)
   }
@@ -71,22 +100,73 @@ export function appendGrants(
   return next
 }
 
-// Each subject has one direct role. Keep the differences from the saved lists
-// so both a promotion and its undo cost only two indexed membership updates.
-export function editGrant(draft: AccessDraft, target: GrantTarget, role: GrantRole | null) {
+function findGrant(draft: AccessDraft, target: GrantTarget) {
+  for (const role of ['Maintainer', 'Developer'] as const) {
+    const entries = draft[role].entries
+    const item = entries.getAt(entries.indexOf(target))
+    if (item) return item
+  }
+}
+
+// Recompute each role's delta against the saved row so promotion and undo
+// preserve resource edits without copying the entire grant list.
+export function editGrant(
+  saved: AccessDraft,
+  draft: AccessDraft,
+  target: GrantTarget,
+  role: GrantRole | null,
+  resources?: DraftResources
+) {
+  if (role === 'Maintainer' && target.entity_type === 'project') return draft
   const next = { ...draft }
+  const updated = {
+    ...(findGrant(draft, target) ?? findGrant(saved, target) ?? target),
+    ...resources,
+  }
   if (role === 'Developer') next.selected = true
   for (const level of ['Maintainer', 'Developer'] as const) {
     const list = draft[level]
-    if (list.entries.indexOf(target) >= 0 === (role === level)) continue
+    const baseline = saved[level].entries
+    const previous = baseline.getAt(baseline.indexOf(target))
     const entries = list.entries.snapshot()
     const changed = list.changed.snapshot()
-    if (level === role) entries.insert(target)
-    else entries.remove(target)
-    if (!changed.remove(target)) changed.insert(target)
+    entries.remove(target)
+    changed.remove(target)
+    if (role === level) {
+      entries.insert(updated)
+      if (
+        !previous ||
+        (previous.device_id ?? null) !== (updated.device_id ?? null) ||
+        (previous.model_id ?? null) !== (updated.model_id ?? null)
+      )
+        changed.insert(updated)
+    } else if (previous) changed.insert(previous)
     next[level] = { ...list, entries, changed }
   }
   return next
+}
+
+function grantChange(
+  saved: AccessDraft,
+  draft: AccessDraft,
+  target: GrantTarget,
+  role: GrantRole | null,
+  revision: number
+) {
+  const change: AgentGrantChange = {
+    entity_type: target.entity_type,
+    entity_id: target.entity_id,
+    role,
+  }
+  if (role) {
+    const current = findGrant(draft, target)
+    const previous = findGrant(saved, target)
+    for (const key of ['device_id', 'model_id'] as const) {
+      const value = current && grantResource(current, key, revision)
+      if ((value ?? null) !== (previous?.[key] ?? null)) change[key] = value ?? null
+    }
+  }
+  return change
 }
 
 // Keep the member draft when switching scope until the owner explicitly saves.
@@ -103,23 +183,11 @@ export function hasAccessChanges(saved: AccessDraft, draft: AccessDraft) {
   )
 }
 
-export function accessChanges(saved: AccessDraft, draft: AccessDraft): AgentGrantChange[] {
-  // A new agent has no prior grants. Materialize its selection only at submit.
-  if (
-    !saved.Developer.entries.size &&
-    !saved.Maintainer.entries.size &&
-    !saved.Developer.cursor &&
-    !saved.Maintainer.cursor
-  ) {
-    const grants: AgentGrantChange[] = []
-    for (const role of ['Maintainer', 'Developer'] as const) {
-      if (role === 'Developer' && !draft.selected) continue
-      for (const { entity_type, entity_id } of draft[role].entries) {
-        grants.push({ entity_type, entity_id, role })
-      }
-    }
-    return grants
-  }
+export function accessChanges(
+  saved: AccessDraft,
+  draft: AccessDraft,
+  revision = 0
+): AgentGrantChange[] {
   const changes = new Map<string, AgentGrantChange>()
   for (const list of [draft.Maintainer.changed, memberChanges(saved, draft)]) {
     if (!list) continue
@@ -132,7 +200,7 @@ export function accessChanges(saved: AccessDraft, draft: AccessDraft): AgentGran
           : draft.selected && draft.Developer.entries.indexOf(target) >= 0
             ? 'Developer'
             : null
-      changes.set(key, { entity_type: target.entity_type, entity_id: target.entity_id, role })
+      changes.set(key, grantChange(saved, draft, target, role, revision))
     }
   }
   return [...changes.values()]

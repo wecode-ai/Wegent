@@ -54,6 +54,15 @@ describe("createSharedWorkspaceHttpApi", () => {
       '/v1/collaboration-agents/42/access?targets=namespace%3A12%2Cuser%3A12'
     )
     const changes = [{ ...group, role: 'Maintainer' as const }, { ...person, role: null }]
+    await access.resourceOptions!(undefined, signal, 'org/R&D')
+    expect(get).toHaveBeenLastCalledWith(
+      '/v1/collaboration-agents/resource-options?namespace=org%2FR%26D',
+      { signal }
+    )
+    await access.resourceOptions!(42, signal, 'ignored')
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/42/resource-options', { signal })
+    await access.projectOptions!(42, signal)
+    expect(get).toHaveBeenLastCalledWith('/v1/collaboration-agents/42/project-options', { signal })
     await access.change(42, changes)
     expect(patch).toHaveBeenCalledExactlyOnceWith('/v1/collaboration-agents/42/access', { changes })
   })

@@ -7,6 +7,7 @@ import { disconnectDesktopCloud } from './desktop-cloud-login.mjs'
 import { standInRoleFixture } from './stand-in-role-fixture.mjs'
 import {
   openProjectTeamRoles,
+  returnFromProjectTeams,
   selectCollaborationProjectView,
 } from './collaboration-project-navigation.mjs'
 import { waitForValue } from './workspace-agent-setup.mjs'
@@ -123,6 +124,7 @@ export async function verifyLocalPersonalTeamAdoption(
     if (group) assert.deepEqual(groups[0], group, 'Repeated adoption changed the project group')
     group = groups[0]
   }
+  await returnFromProjectTeams(control, content, 'board', uiTimeoutMs)
   await assignIssue(title, source.name, '请核验项目交付并回复签收编号。')
   await captureScreenshot(control, `${prefix}-09-adopted-group-assignee.png`, content)
   let beforeSignoff

@@ -35,7 +35,6 @@ export function marketPermissions(agent: CollaborationOwnedAgent, currentUserId?
         ? !shared || Boolean(agent.workspaceIds?.length)
         : Boolean(agent.project_binding_input)),
     remove: owner && agent.deletable !== false,
-    bind: owner && cloudTeam,
   }
 }
 

@@ -6,7 +6,10 @@
 pub(crate) mod access_groups;
 pub(crate) mod authorization;
 mod profile;
-mod routing;
+mod resource_grants;
+mod resource_options;
+use resource_grants::CHILDREN;
+pub(crate) mod routing;
 
 use brz_http_server::{Query, Response, StatusCode};
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
@@ -24,6 +27,10 @@ struct Grant {
     entity_id: String,
     display_name: String,
     role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -69,6 +76,8 @@ impl ListQuery {
                 entity_type: kind.into(),
                 entity_id: id.into(),
                 role: None,
+                device_id: None,
+                model_id: None,
             };
             subject.target_id(owner)?;
             Ok(subject)
@@ -151,6 +160,24 @@ struct Change {
     // Only an explicit null revokes access. An omitted role is an invalid patch.
     #[serde(deserialize_with = "Option::deserialize")]
     role: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "resource_choice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    device_id: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "resource_choice",
+        skip_serializing_if = "Option::is_none"
+    )]
+    model_id: Option<Option<String>>,
+}
+
+fn resource_choice<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -196,14 +223,15 @@ impl AccessPatch {
 }
 
 impl Change {
-    fn target_id(&self, owner: i32) -> Result<i32, FastApiError> {
+    fn target_id(&self, owner: i32) -> Result<i64, FastApiError> {
         self.entity_id
-            .parse::<i32>()
+            .parse::<i64>()
             .ok()
             .filter(|id| *id > 0 && id.to_string() == self.entity_id)
             .filter(|id| match self.entity_type.as_str() {
-                "user" => *id != owner,
-                "namespace" => true,
+                "user" => *id != i64::from(owner) && *id <= i64::from(i32::MAX),
+                "namespace" => *id <= i64::from(i32::MAX),
+                "project" => self.role.as_deref() != Some("Maintainer"),
                 _ => false,
             })
             .filter(|_| {
@@ -260,7 +288,9 @@ async fn list_access(
                 Ok(request) => request,
                 Err(error) => return Ok(Err(error)),
             };
-            read_grants(tx, team_id, user.id, request).await.map(Ok)
+            let mut page = read_grants(tx, team_id, user.id, request).await?;
+            resource_grants::attach(tx, team_id, user.id, &mut page.items).await?;
+            Ok(Ok(page))
         })
         .await
         .map_err(internal_error)?
@@ -273,13 +303,13 @@ async fn read_grants(
     request: GrantRequest,
 ) -> MysqlResult<Grants> {
     // Inactive users and groups remain revocable using the saved display snapshot.
-    const COLUMNS: &str =
-        "g.entity_type,g.entity_id,g.entity_display_name AS display_name,g.`role`";
+    const COLUMNS: &str = "g.entity_type,g.entity_id,g.entity_display_name AS display_name,g.`role`,NULL AS device_id,NULL AS model_id";
     let scope = format!(
         "{APPROVED_GRANT} AND g.resource_id=? AND g.invited_by_user_id=?
-         AND g.entity_type IN ('user','namespace') AND CAST(g.entity_type AS BINARY) IN ('user','namespace')
+         AND g.entity_type IN ('user','namespace','project') AND CAST(g.entity_type AS BINARY) IN ('user','namespace','project')
          AND CAST(g.`role` AS BINARY) IN ('Developer','Maintainer')
-         AND CAST(g.entity_id AS SIGNED) BETWEEN 1 AND 2147483647
+         AND CAST(g.entity_id AS SIGNED) BETWEEN 1 AND IF(g.entity_type='project',9223372036854775807,2147483647)
+         AND (g.entity_type<>'project' OR g.`role`='Developer')
          AND CAST(g.entity_id AS BINARY)=CAST(CAST(g.entity_id AS SIGNED) AS BINARY)
          AND (g.entity_type<>'user' OR g.entity_id<>CAST(g.invited_by_user_id AS BINARY))"
     );
@@ -339,7 +369,7 @@ async fn authorized_grants(
     // InnoDB lock an unrelated group whose primary key equals a user ID.
     tx.fetch_all(
         format!(
-            "SELECT c.entity_type,c.entity_id,c.grant_role AS `role`,
+            "SELECT c.entity_type,c.entity_id,c.grant_role AS `role`,NULL AS device_id,NULL AS model_id,
                     COALESCE(u.user_name,NULLIF(TRIM(n.display_name),''),n.name) AS display_name
              FROM {SUBJECTS}
              LEFT JOIN users u ON u.id=IF(c.entity_type='user',CAST(c.entity_id AS SIGNED),NULL)
@@ -407,20 +437,31 @@ async fn update_access(
                 Err(error) => return Ok(Err(error)),
             };
             if !batch.grants.is_empty() {
-                let grants = authorized_grants(tx, owner, &batch.grants).await?;
+                let mut grants = authorized_grants(tx, owner, &batch.grants).await?;
+                grants.extend(resource_grants::projects(tx, owner, team_id, &batch.grants).await?);
+                let offers = match resource_grants::offers(&batch.grants) {
+                    Ok(offers) => offers,
+                    Err(e) => return Ok(Err(e)),
+                };
+                if !resource_grants::available(tx, team_id, owner, &offers).await? {
+                    return Ok(Err(FastApiError::not_found("Resource unavailable")));
+                }
                 if grants.len() != batch.grants.len() {
                     return Ok(Err(FastApiError::not_found("Grant target unavailable")));
                 }
+                resource_grants::clear_stale(tx, team_id, owner, &batch.grants).await?;
                 approve(tx, team_id, owner, grants).await?;
+                resource_grants::replace(tx, team_id, owner, &offers).await?;
             }
             if !batch.removals.is_empty() {
                 tx.execute(
                     format!(
-                        "DELETE g FROM {SUBJECTS} STRAIGHT_JOIN resource_members g
+                        "DELETE g,r FROM {SUBJECTS} STRAIGHT_JOIN resource_members g
                          ON g.resource_type='CollaborationAgent' AND g.resource_id=?
                          AND g.entity_type=c.entity_type AND g.entity_id=c.entity_id
                          AND CAST(g.entity_type AS BINARY)=CAST(c.entity_type AS BINARY)
                          AND CAST(g.entity_id AS BINARY)=CAST(c.entity_id AS BINARY)
+                         LEFT JOIN resource_members r ON {CHILDREN}
                          WHERE g.invited_by_user_id=?"
                     ),
                     (Json(&batch.removals), team_id, owner),
@@ -431,10 +472,10 @@ async fn update_access(
                 // Explicit switch to private scope. Promotions above already
                 // have their new role and must survive the owner's bulk revoke.
                 tx.execute(
-                    "DELETE FROM resource_members
-                     WHERE resource_type='CollaborationAgent' AND resource_id=?
-                       AND invited_by_user_id=? AND status='approved'
-                       AND entity_type IN ('user','namespace') AND `role`='Developer'",
+                    format!("DELETE g,r FROM resource_members g LEFT JOIN resource_members r ON {CHILDREN}
+                     WHERE g.resource_type='CollaborationAgent' AND g.resource_id=?
+                       AND g.invited_by_user_id=? AND g.status='approved'
+                       AND g.entity_type IN ('user','namespace','project') AND g.`role`='Developer'"),
                     (team_id, owner),
                 )
                 .await?;

@@ -23,12 +23,12 @@ it('keeps project invitations scoped to workspace grants when a foreign Agent la
 
   expect(catalog.filter('mine', filter, '').items).toHaveLength(0)
   expect(shared.agent).toMatchObject({ shared: true, workspaceIds: ['granted'] })
+  expect(shared.permissions).not.toHaveProperty('bind')
   expect(shared.permissions).toMatchObject({
     invite: true,
     delegate: false,
     manage: false,
     remove: false,
-    bind: false,
   })
 })
 
@@ -41,11 +41,11 @@ it('keeps use and maintenance separate from owner and project privileges', () =>
     can_delegate: true,
   })
   expect(marketPermissions(shared, 7)).toMatchObject({ delegate: true, manage: false })
+  expect(marketPermissions({ ...shared, canMaintain: true }, 7)).not.toHaveProperty('bind')
   expect(marketPermissions({ ...shared, canMaintain: true }, 7)).toMatchObject({
     delegate: true,
     manage: true,
     remove: false,
-    bind: false,
     invite: false,
   })
 })

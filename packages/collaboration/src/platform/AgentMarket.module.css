@@ -32,13 +32,6 @@
   flex-direction: column;
 }
 
-.list {
-  width: min(100%, 1120px);
-  margin-inline: auto;
-  padding: 28px 40px 0 28px;
-}
-
-.header,
 .toolbar,
 .findLine,
 .filters,
@@ -46,14 +39,12 @@
 .management,
 .attribution,
 .flags,
-.flags > span,
-.backBar {
+.flags > span {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.header,
 .toolbar,
 .findLine,
 .filters,
@@ -63,26 +54,12 @@
   flex-wrap: wrap;
 }
 
-.header,
 .toolbar {
   flex: none;
   justify-content: space-between;
   gap: 12px;
 }
 
-.header {
-  align-items: flex-start;
-  margin-bottom: 24px;
-}
-
-.header h1 {
-  font-size: var(--text-market-title, var(--text-heading-md));
-  line-height: 31px;
-  font-weight: 600;
-  letter-spacing: -0.012em;
-}
-
-.header p,
 .empty p,
 .profileBody p {
   color: var(--muted-label);
@@ -90,12 +67,11 @@
   line-height: 1.55;
 }
 
-.header p,
 .name p {
   margin-top: 4px;
 }
 
-.page :is(.actions, .filters, .tabs, .management, .backBar) button {
+.page :is(.actions, .filters, .tabs, .management) button {
   font-size: var(--text-sm);
   font-weight: 500;
 }
@@ -105,34 +81,31 @@
 }
 
 .toolbar {
-  margin-bottom: 20px;
+  margin-inline-start: 1.4em;
 }
 
 .toolbar .tabs {
-  max-width: 100%;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 9px;
-  background: rgb(var(--color-muted));
+  gap: 4px;
+  flex-wrap: wrap;
 }
 
-.tabs button {
-  min-height: 30px;
-  padding-inline: 14px;
+.toolbar .tabs button {
+  min-height: 32px;
+  padding: 0 12px;
   border-radius: 7px;
-  white-space: nowrap;
 }
 
-.tabs button[aria-selected='true'] {
+.toolbar .tabs button[aria-selected='true'] {
   color: rgb(var(--color-text-primary));
-  background: var(--paper);
-  box-shadow: 0 1px 3px rgb(var(--color-text-primary) / 9%);
+  background: rgb(var(--color-muted));
+  font-weight: 580;
 }
 
 .findLine {
   min-width: 0;
-  flex: 1;
-  justify-content: flex-end;
+  flex: none;
+  margin-bottom: 20px;
+  justify-content: space-between;
   gap: 12px;
 }
 
@@ -140,7 +113,7 @@
   position: relative;
   display: flex;
   flex: 1 1 240px;
-  max-width: 300px;
+  max-width: min(100%, 32rem);
   min-width: 0;
   align-items: center;
   color: var(--muted-label, rgb(var(--color-text-muted)));
@@ -243,7 +216,7 @@
 .grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 12px;
 }
 
 .card {
@@ -400,16 +373,6 @@
   color: var(--muted-label);
 }
 
-.backBar {
-  min-height: 52px;
-  padding-inline: 20px;
-  border-bottom: 1px solid var(--hairline);
-}
-
-.profileBody {
-  padding: 28px max(32px, calc((100% - 996px) / 2)) 56px;
-}
-
 .identity {
   display: grid;
   grid-template-columns: 60px minmax(0, 1fr) auto;
@@ -467,12 +430,8 @@
 }
 
 @container market (max-width: 876px) {
-  .list {
-    padding: 20px 20px 0;
-  }
-
   .findLine {
-    flex: 1 0 100%;
+    flex: none;
     justify-content: space-between;
   }
 
@@ -501,9 +460,8 @@
     overflow-y: auto;
   }
 
-  .header,
   .toolbar {
-    margin-bottom: 16px;
+    margin: 0;
   }
 
   .toolbar .tabs {
@@ -526,10 +484,6 @@
 
   .body {
     overflow-y: visible;
-  }
-
-  .profileBody {
-    padding: 20px;
   }
 
   .details > div {

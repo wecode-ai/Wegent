@@ -88,7 +88,7 @@ export function MilestonePicker({
         accessibleLabel={label}
         tooltip={propertyChip && !value ? (setMilestoneLabel ?? selectedTitle) : selectedTitle}
         appearance={propertyChip ? 'chip' : property && compact ? 'property' : 'outline'}
-        density={compact || property ? 'dense' : 'default'}
+        density={allLabel ? 'compact' : compact || property ? 'dense' : 'default'}
         value={value === undefined ? null : (value ?? '')}
         disabled={disabled || busy || query.loading || query.error}
         searchPlaceholder={searchLabel}

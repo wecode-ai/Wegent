@@ -317,6 +317,8 @@ function localProject(record: LocalLoopItemRecord): CloudProject {
       !Array.isArray(record.metadata.workflow_definition)
         ? (record.metadata.workflow_definition as CloudProject['workflow_definition'])
         : undefined,
+    leader_agent_id:
+      typeof record.metadata.leader_agent_id === 'string' ? record.metadata.leader_agent_id : null,
     collaboration_groups: Array.isArray(record.metadata.collaboration_groups)
       ? (record.metadata.collaboration_groups as NonNullable<CloudProject['collaboration_groups']>)
       : [],
@@ -1210,6 +1212,7 @@ export function createLocalDeliveryApi(
         card_display?: CloudProject['card_display']
         pull_request_automation?: CloudProject['pull_request_automation']
         workflow_definition?: CloudProject['workflow_definition']
+        leader_agent_id?: string | null
         collaboration_groups?: CloudProject['collaboration_groups']
         automatic_processing_rules?: CloudProject['automatic_processing_rules']
         execution_environment?: CloudProject['execution_environment']

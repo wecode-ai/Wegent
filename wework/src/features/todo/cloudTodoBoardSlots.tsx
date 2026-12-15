@@ -171,7 +171,7 @@ export function createCloudTodoBoardSlots(
         <ProjectIssueTable
           issues={selectedProjectBoardItems}
           assignmentsByIssueId={issueTableAssignmentsByIssue}
-          emptyLabel={t('todo.issue_table_empty', '暂无 Issue')}
+          emptyLabel={t('todo.issue_table_empty', '暂无事项')}
           issueLabel={t('todo.issue_column', 'Issue')}
           statusLabel={t('todo.status', '状态')}
           assignmentsLabel={t('todo.assignments', '分配')}
@@ -180,8 +180,8 @@ export function createCloudTodoBoardSlots(
           executionLabel={t('todo.execution_status', '执行状态')}
           updatedLabel={t('todo.updated_at', '更新时间')}
           projectKey={selectedProject.project_key}
-          searchPlaceholder={t('todo.search_issues', '搜索 Issue')}
-          createLabel={t('todo.new_issue', '新建 Issue')}
+          searchPlaceholder={t('todo.search_issues', '搜索事项')}
+          createLabel={t('todo.new_issue', '新建事项')}
           statusName={status =>
             nativeStatuses.find(candidate => candidate.id === status)?.name ?? status
           }
@@ -452,7 +452,7 @@ export function createCloudTodoBoardSlots(
                 status === 'inbox'
                   ? t(
                       isTaskBoard ? 'todo.create_first_task' : 'todo.create_first_issue',
-                      isTaskBoard ? '创建第一个任务' : '创建第一个 Issue'
+                      isTaskBoard ? '创建第一个任务' : '创建第一个事项'
                     )
                   : t('todo.create_task_in_pending', '创建到待开始'),
               ariaLabel: t(isTaskBoard ? 'todo.new_task_in_column' : 'todo.new_issue_in_column', {
@@ -613,7 +613,7 @@ export function createCloudTodoBoardSlots(
                       : 'todo.new_issue_in_column',
                     boardParent || isMyTasksBoard
                       ? '在{{column}}中新建任务'
-                      : '在{{column}}中新建 Issue',
+                      : '在{{column}}中新建事项',
                     { column: column.label }
                   )}
                   side="bottom"
@@ -798,15 +798,23 @@ export function createCloudTodoBoardSlots(
             />
           ) : null
         }
-        rootLabel={isMyTasksBoard ? '任务' : isAITableProject ? '父任务' : 'Issue'}
-        rootUnitLabel={isMyTasksBoard ? '个任务' : isAITableProject ? '条记录' : '个 Issue'}
+        rootLabel={isMyTasksBoard ? '任务' : isAITableProject ? '父任务' : undefined}
+        rootUnitLabel={
+          isMyTasksBoard
+            ? '个任务'
+            : isAITableProject
+              ? '条记录'
+              : boardTranslate(
+                  boardLayerCount === 1 ? 'todo.board_issue_unit_one' : 'todo.board_issue_unit'
+                )
+        }
         saveGlobalDisabled={
           groupScopeBusy ||
           !['Owner', 'Maintainer'].includes(selectedProject.access_role ?? 'Owner')
         }
         saveGlobalLabel="应用到全局"
         searchPlaceholder={
-          boardParent ? t('todo.search_tasks', '搜索任务') : t('todo.search_issues', '搜索 Issue')
+          boardParent ? t('todo.search_tasks', '搜索任务') : t('todo.search_issues', '搜索事项')
         }
         showQuickStart={Boolean(
           quickStartStorageKey &&

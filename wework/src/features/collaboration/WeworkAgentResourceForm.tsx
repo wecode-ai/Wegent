@@ -48,6 +48,7 @@ import { parseAgentMcpServers } from './agentFormModel'
 import { useCurrentAgentDevice } from './useCurrentAgentDevice'
 
 type AgentResourceApi = ReturnType<typeof createAgentResourceApi>
+const SELECT_AT_RUNTIME = { mode: 'user_select' } as const
 const EMPTY_SKILLS: UnifiedSkill[] = []
 const EMPTY_PLUGIN_REFS: AgentResourceDetail['plugins'] = []
 const skillId = (skill: { id: number }) => String(skill.id)
@@ -103,18 +104,19 @@ function AgentResourceFormContent({
   const runtimeProvider = getRuntimeProviderByShell(runtime) ?? resolveRuntimeProvider(undefined)
   const instanceBound = runtimeProvider.capabilities.isInstanceBound
   const supportsPlugins = runtimeProvider.capabilities.supportsAgentPlugins
-  const routing = useAgentRouting(api, runtimeProvider.id, projectId, {
-    defer: true,
-    creation: !editing,
-  })
+  const routing = useAgentRouting(api, runtimeProvider.id, projectId, { defer: true })
   const runtimeSettings = useAgentRuntimeSettings(routing)
   const loadRouting = routing.load
+  // Reusable definitions have no provider instance until delegation. Preserve
+  // both policies when editing a resource that already has a binding.
+  const executionPolicy = editing ? routing.executionPolicy : SELECT_AT_RUNTIME
+  const modelPolicy = editing ? routing.modelPolicy : SELECT_AT_RUNTIME
+  const runtimeChoice =
+    executionPolicy?.mode === 'user_select' && modelPolicy?.mode === 'user_select'
   const routingReady =
-    routing.valid &&
-    runtimeProvider.routingPolicy.validateAgentRouting({
-      executionPolicy: routing.executionPolicy,
-      modelPolicy: routing.modelPolicy,
-    })
+    runtimeChoice ||
+    (routing.valid &&
+      runtimeProvider.routingPolicy.validateAgentRouting({ executionPolicy, modelPolicy }))
   const [selectedCapabilityMode, setCapabilityMode] =
     useState<UnifiedAgentCapabilityMode>('follow_device')
   const [systemPrompt, setSystemPrompt] = useState('')
@@ -247,7 +249,7 @@ function AgentResourceFormContent({
   const deviceState = useCurrentAgentDevice(
     deviceApi,
     pluginApi,
-    previewActive && capabilityMode === 'follow_device'
+    editing && previewActive && capabilityMode === 'follow_device'
   )
   const effectiveSelectedPluginSet = useMemo(
     () => new Set([...selectedPluginIds, ...promptCapabilities.pluginIds]),
@@ -260,7 +262,7 @@ function AgentResourceFormContent({
 
   const saveAgent = async () => {
     const technicalName = name
-    if (!routingReady || !routing.executionPolicy || !routing.modelPolicy) {
+    if (!routingReady || !executionPolicy || !modelPolicy) {
       setError(t('workbench.agent_creator_model_required', '请选择模型'))
       return
     }
@@ -283,8 +285,8 @@ function AgentResourceFormContent({
       namespace: detail?.namespace ?? selectedNamespace,
       capabilityMode,
       runtime,
-      executionPolicy: routing.executionPolicy,
-      modelPolicy: routing.modelPolicy,
+      executionPolicy,
+      modelPolicy,
       model: {
         name: routing.model?.cloud_model?.name ?? routing.model?.model_id ?? '',
         type: routing.model?.cloud_model?.type ?? 'runtime',
@@ -343,6 +345,19 @@ function AgentResourceFormContent({
   const busy = saving || loadingDetail
   // A Shell this form cannot represent must not be silently rewritten on save.
   const unsupportedRuntime = Boolean(detail && !detail.runtime)
+  // Older definitions can name a model without an explicit routing policy.
+  // Describe the stored binding without rewriting it as a new policy on save.
+  const savedRouting = detail && !routing.changed
+  const deviceSummary =
+    executionPolicy?.mode === 'user_select' || (savedRouting && !executionPolicy)
+      ? copy.delegateChoice
+      : runtimeSettings.environment.value
+  const modelSummary =
+    modelPolicy?.mode === 'user_select'
+      ? copy.delegateChoice
+      : savedRouting && !modelPolicy
+        ? detail.model.name || copy.delegateChoice
+        : runtimeSettings.model.value
   const fixedDevice = routing.executionPolicy?.mode === 'fixed'
   const fixedModel = routing.modelPolicy?.mode === 'fixed'
   const routingHint = fixedDevice
@@ -351,9 +366,11 @@ function AgentResourceFormContent({
       : copy.fixedDevice
     : fixedModel
       ? copy.fixedModel
-      : routing.executionPolicy?.mode === 'user_select' && routing.modelMode === 'user_select'
+      : runtimeChoice
         ? copy.runtimeChoice
-        : undefined
+        : savedRouting
+          ? copy.savedBinding
+          : undefined
   const pluginConflict = !supportsPlugins && promptCapabilities.pluginIds.size > 0
   const pluginRemoval = !supportsPlugins && selectedPluginIds.length > 0
   const prompt = {
@@ -373,16 +390,22 @@ function AgentResourceFormContent({
         setCapabilitiesActive(true)
         setPreviewActive(true)
       }}
-      runtimeSettings={{
-        ...runtimeSettings,
-        label: `${copy.runtime} · ${runtimeProvider.label}`,
-        environment: {
-          ...runtimeSettings.environment,
-          label: t('workbench.project_automation_device'),
-        },
-        hint: routingHint,
-        error: routing.valid ? routing.error : runtimeSettings.error,
-      }}
+      runtimeSettings={
+        editing
+          ? {
+              ...runtimeSettings,
+              label: `${copy.runtime} · ${runtimeProvider.label}`,
+              environment: {
+                ...runtimeSettings.environment,
+                label: t('workbench.project_automation_device'),
+                value: deviceSummary,
+              },
+              model: { ...runtimeSettings.model, value: modelSummary },
+              hint: routingHint,
+              error: routing.valid ? routing.error : runtimeSettings.error,
+            }
+          : undefined
+      }
       advanced={
         <>
           {unsupportedRuntime ? (
@@ -597,13 +620,17 @@ function AgentResourceFormContent({
           : undefined
       }
       executionControl={
-        <AgentEnvironmentFields
-          routing={routing}
-          disabled={busy}
-          label={t('workbench.project_automation_device')}
-          prefix="wework-agent"
-          fixedOnly={instanceBound}
-        />
+        editing ? (
+          <AgentEnvironmentFields
+            routing={routing}
+            disabled={busy}
+            label={t('workbench.project_automation_device')}
+            prefix="wework-agent"
+            fixedOnly={instanceBound}
+          />
+        ) : (
+          <p className="text-sm text-text-secondary">{copy.runtimeChoice}</p>
+        )
       }
       runtime={{
         label: t('workbench.agent_creator_runtime'),
@@ -618,6 +645,7 @@ function AgentResourceFormContent({
           if (!nextProvider) return
           if (nextProvider.shellType === runtime) return
           setRuntime(nextProvider.shellType)
+          if (!editing) return
           if (
             nextProvider.capabilities.isInstanceBound &&
             routing.executionPolicy?.mode !== 'fixed'
@@ -631,12 +659,14 @@ function AgentResourceFormContent({
         },
       }}
       modelControl={
-        <AgentModelFields
-          routing={routing}
-          selectionOnly={instanceBound}
-          disabled={busy}
-          prefix="wework-agent"
-        />
+        editing && (
+          <AgentModelFields
+            routing={routing}
+            selectionOnly={instanceBound}
+            disabled={busy}
+            prefix="wework-agent"
+          />
+        )
       }
       namespace={detail?.namespace ?? selectedNamespace}
       onClose={onClose}

@@ -14,6 +14,7 @@ import { useWorkbench } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { StandInModelPicker } from './StandInComposer'
+import { OfferedIssueRun } from './OfferedIssueRun'
 import { useStandInModels } from './useStandInModels'
 
 type Target = IssueRunDraft['resource']
@@ -78,6 +79,7 @@ function useIssueRun(
   }
   return {
     local,
+    offers: policy.status === 'ready' ? policy.data?.offers : undefined,
     settings,
     devices: state.devices ?? [],
     fixed: target.fixed,
@@ -139,10 +141,14 @@ export interface IssueComposerControls {
 
 export function IssueRunComposer({
   run,
+  issueId,
+  initialInput,
   projectDevice,
   children,
 }: {
   run: IssueConversationRun
+  issueId: string
+  initialInput: string
   projectDevice?: string | null
   children(controls: IssueComposerControls): ReactNode
 }) {
@@ -153,9 +159,22 @@ export function IssueRunComposer({
   const controls = useStandInConversationModel(
     services,
     route.settings,
-    Boolean(route.settings.executionDeviceId)
+    Boolean(!route.offers && route.settings.executionDeviceId)
   )
   const { error, action } = useRunFeedback(route, controls, run.reset)
+  if (route.offers && run.resource.team_id)
+    return (
+      <OfferedIssueRun
+        key={issueId + '-' + run.resource.team_id}
+        offers={route.offers}
+        local={route.local}
+        settings={route.settings}
+        devices={route.devices}
+        busy={route.pending}
+        onChange={run.reset}
+        composer={{ issueId, team: run.resource.team_id, initialInput }}
+      />
+    )
   return children({
     deviceId,
     resolveDeviceId: async () => {
@@ -196,8 +215,19 @@ export function IssueRunSettings({
   const route = useIssueRun(session, resource, selectedIssueRun(draft, resource), fixedRouting)
   const { local, settings, devices, fixed, model, pending, deviceLocked } = route
   const { executionDeviceId } = settings
-  const models = useStandInModels(services, settings, Boolean(executionDeviceId))
+  const models = useStandInModels(services, settings, Boolean(!route.offers && executionDeviceId))
   const { error, action } = useRunFeedback(route, models, reset)
+  if (route.offers)
+    return (
+      <OfferedIssueRun
+        offers={route.offers}
+        local={local}
+        settings={settings}
+        devices={devices}
+        busy={busy || pending}
+        onChange={settings => onChange({ resource, settings })}
+      />
+    )
   return (
     <>
       {pending && <span role="status">{t('independentIssues.loading')}</span>}
