@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAuthEvents'
 import {
   STAND_IN_DINGTALK_PROVIDER,
   type StandInHandlingPolicy,
@@ -16,6 +17,7 @@ import {
 } from '@wegent/collaboration/controls/SelectParts'
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
 import { Loader2, Search } from 'lucide-react'
@@ -27,7 +29,11 @@ import {
 } from './ConnectionScopeFields'
 import { ConnectionScopeList, ConnectionScopeRow, PendingScopeRemoval } from './ConnectionScopeList'
 import { useConnectionScopeList, useConnectionScopeTitle } from './connectionScopeNavigation'
-import { createSourceConnectionsModel, hasAllDingTalkMessages } from './sourceConnectionsModel'
+import {
+  createSourceConnectionsModel,
+  hasAllDingTalkMessages,
+  isManagedCloudAuthInProgress,
+} from './sourceConnectionsModel'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { StandInProcessingSettings } from './StandInProcessingSettings'
 
@@ -106,6 +112,7 @@ function StandInSourceConnectionsContent({
     authOpen,
     syncing,
     preparingLocalAuth,
+    managedAuth,
   } = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
   const setKind = (value: Parameters<typeof model.set<'kind'>>[1]) => model.set('kind', value)
   const setQuery = (value: Parameters<typeof model.set<'query'>>[1]) => model.set('query', value)
@@ -115,8 +122,6 @@ function StandInSourceConnectionsContent({
     model.set('nextCursor', value)
   const setSearched = (value: Parameters<typeof model.set<'searched'>>[1]) =>
     model.set('searched', value)
-  const setAuthOpen = (value: Parameters<typeof model.set<'authOpen'>>[1]) =>
-    model.set('authOpen', value)
   const { search, select, selectAll, setAllDingTalkMessages, changeDingTalkRule, identity } = model
   const [editor, setScopeEditor] = useState<'choose' | 'all' | 'kind' | 'item' | null>(null)
   const setScopeTitle = useConnectionScopeTitle()
@@ -208,15 +213,30 @@ function StandInSourceConnectionsContent({
         : 'standIn.workspace.connection_source_direct'
     )
   const isRemoteDevice = Boolean(localDeviceId) && deviceId !== localDeviceId
-  const authorization = authOpen && provider.authTarget && (
+  useDOMEvent(
+    'window',
+    LOCAL_CONNECTOR_AUTH_CHANGED_EVENT,
+    () => {
+      if (authorizationRequired && isRemoteDevice && !authOpen && !syncing && !preparingLocalAuth) {
+        model.refreshAuthorization()
+      }
+    },
+    { enabled: authorizationRequired && isRemoteDevice }
+  )
+  const authDialogTarget = model.authDialogTarget()
+  const authorization = authOpen && authDialogTarget && (
     <LocalConnectorAuthDialog
       open
-      target={provider.authTarget}
-      title={t('standIn.workspace.connect_source', { name: provider.displayName })}
+      target={authDialogTarget}
+      title={
+        isRemoteDevice
+          ? t('standIn.workspace.connect_cloud_source', { name: provider.displayName })
+          : t('standIn.workspace.connect_source', { name: provider.displayName })
+      }
       description={
         isRemoteDevice ? t('standIn.workspace.connect_source_remote_description') : undefined
       }
-      onCancel={() => setAuthOpen(false)}
+      onCancel={model.closeAuth}
       onSuccess={model.authorized}
     />
   )
@@ -384,7 +404,37 @@ function StandInSourceConnectionsContent({
       .join(' · ') ||
     provider.availability.profile ||
     provider.availability.accountId
-  if (authorizationRequired)
+  if (authorizationRequired) {
+    const managedState = isRemoteDevice ? managedAuth?.state : null
+    const managedInProgress = isManagedCloudAuthInProgress(managedState)
+    const managedSpinning = managedState === 'recovering' || managedState === 'refreshing'
+    const showConnectAction =
+      Boolean(provider.authTarget) &&
+      (!isRemoteDevice ||
+        (managedState !== 'waiting_source' && managedState !== 'refresh_required'))
+    const authStatusMessage = syncing
+      ? t('standIn.workspace.connection_syncing_to_device')
+      : !provider.authTarget
+        ? t('standIn.workspace.authorize_on_device')
+        : managedState === 'local_only'
+          ? t('workbench.plugins_auth_local_only')
+          : managedInProgress
+            ? t(`workbench.plugins_auth_${managedState}`)
+            : isRemoteDevice
+              ? t('standIn.workspace.connection_cloud_auth_prompt')
+              : t('standIn.workspace.connection_auth_prompt')
+    const connectSpinning = syncing || preparingLocalAuth || managedSpinning
+    const connectLabel =
+      syncing || managedSpinning
+        ? t('standIn.workspace.connection_syncing')
+        : preparingLocalAuth
+          ? t('standIn.workspace.connection_preparing_auth')
+          : isRemoteDevice
+            ? t('workbench.plugins_managed_connect')
+            : t('standIn.workspace.connect_source', { name: provider.displayName })
+    const refreshLabel = managedInProgress
+      ? t('workbench.plugins_auth_check_again')
+      : t('standIn.workspace.connection_retry')
     return (
       <section
         className="space-y-4 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11"
@@ -394,34 +444,29 @@ function StandInSourceConnectionsContent({
           compact={dingTalk}
           account={
             <div className="flex flex-col items-start gap-2.5">
-              <p role={syncing ? 'status' : 'alert'} className="text-sm text-text-secondary">
-                {syncing
-                  ? t('standIn.workspace.connection_syncing_to_device')
-                  : provider.authTarget
-                    ? t('standIn.workspace.connection_auth_prompt')
-                    : t('standIn.workspace.authorize_on_device')}
+              <p
+                role={syncing || managedInProgress ? 'status' : 'alert'}
+                className="text-sm text-text-secondary"
+              >
+                {authStatusMessage}
               </p>
               <div className="flex flex-wrap items-center gap-2">
-                {provider.authTarget && (
+                {showConnectAction && (
                   <ControlButton
                     variant="primary"
                     size="sm"
                     type="button"
                     data-testid={`${prefix}-connect`}
-                    disabled={disabled || syncing || preparingLocalAuth}
+                    disabled={disabled || connectSpinning}
                     onClick={() => void model.openAuth()}
                   >
-                    {(syncing || preparingLocalAuth) && (
+                    {connectSpinning && (
                       <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
                     )}
-                    {syncing
-                      ? t('standIn.workspace.connection_syncing')
-                      : preparingLocalAuth
-                        ? t('standIn.workspace.connection_preparing_auth')
-                        : t('standIn.workspace.connect_source', { name: provider.displayName })}
+                    {connectLabel}
                   </ControlButton>
                 )}
-                {onReady && (
+                {(onReady || (isRemoteDevice && provider.authTarget)) && (
                   <ControlButton
                     variant="outline"
                     size="sm"
@@ -430,7 +475,7 @@ function StandInSourceConnectionsContent({
                     disabled={disabled || preparingLocalAuth}
                     onClick={model.refreshAuthorization}
                   >
-                    {t('standIn.workspace.connection_retry')}
+                    {refreshLabel}
                   </ControlButton>
                 )}
               </div>
@@ -474,6 +519,7 @@ function StandInSourceConnectionsContent({
         {authorization}
       </section>
     )
+  }
   return (
     <section
       className="space-y-4 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11"

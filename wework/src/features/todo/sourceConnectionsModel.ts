@@ -1,4 +1,11 @@
 import {
+  localConnectorAuthDisplayState,
+  localConnectorAuthHealth,
+  type LocalConnectorAuthResult,
+  type LocalConnectorAuthTarget,
+  type PluginConnectorAuthState,
+} from '@/api/local/localConnectorAuth'
+import {
   STAND_IN_DINGTALK_PROVIDER,
   type StandInRole,
   type StandInSourceConnection,
@@ -7,6 +14,105 @@ import type { StandInExecutorApi, ConnectionProviderDescriptor } from '@/api/sta
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
 import type { ConnectionScopeRule } from './ConnectionScopeFields'
 import { invalidateDeviceCatalog, providerPackageName } from './standInConnectionSettingsModel'
+
+export interface ManagedCloudAuthSnapshot {
+  state: PluginConnectorAuthState
+  actionScope?: 'local' | 'managed'
+  accountId?: string | null
+  connectionId?: string | null
+}
+
+export function isManagedCloudAuthInProgress(
+  state: PluginConnectorAuthState | null | undefined
+): state is 'refresh_required' | 'refreshing' | 'recovering' | 'waiting_source' {
+  return (
+    state === 'refresh_required' ||
+    state === 'refreshing' ||
+    state === 'recovering' ||
+    state === 'waiting_source'
+  )
+}
+
+const MAX_MANAGED_AUTH_CACHE_ENTRIES = 64
+const managedAuthCacheByApi = new WeakMap<
+  StandInExecutorApi,
+  Map<string, ManagedCloudAuthSnapshot>
+>()
+
+function managedAuthCacheKey(
+  deviceId: string,
+  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>
+): string | null {
+  if (!provider.authTarget) return null
+  return JSON.stringify([
+    deviceId,
+    provider.id,
+    provider.authTarget.pluginKey,
+    provider.authTarget.connectorSlug,
+    provider.authTarget.marketplaceId ?? null,
+  ])
+}
+
+export function readCachedManagedAuthState(
+  api: StandInExecutorApi | undefined,
+  deviceId: string,
+  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>
+): PluginConnectorAuthState | null {
+  return readCachedManagedAuth(api, deviceId, provider)?.state ?? null
+}
+
+function readCachedManagedAuth(
+  api: StandInExecutorApi | undefined,
+  deviceId: string,
+  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>
+): ManagedCloudAuthSnapshot | null {
+  if (!api) return null
+  const key = managedAuthCacheKey(deviceId, provider)
+  if (!key) return null
+  return managedAuthCacheByApi.get(api)?.get(key) ?? null
+}
+
+function writeCachedManagedAuth(
+  api: StandInExecutorApi | undefined,
+  deviceId: string,
+  provider: Pick<ConnectionProviderDescriptor, 'id' | 'authTarget'>,
+  snapshot: ManagedCloudAuthSnapshot | null
+) {
+  if (!api) return
+  const key = managedAuthCacheKey(deviceId, provider)
+  if (!key) return
+  let cache = managedAuthCacheByApi.get(api)
+  if (!snapshot) {
+    cache?.delete(key)
+    return
+  }
+  if (!cache) {
+    cache = new Map()
+    managedAuthCacheByApi.set(api, cache)
+  }
+  cache.delete(key)
+  cache.set(key, snapshot)
+  if (cache.size > MAX_MANAGED_AUTH_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+}
+
+export function buildManagedAuthDialogTarget(
+  target: NonNullable<ConnectionProviderDescriptor['authTarget']>,
+  isRemote: boolean,
+  managedAuth: ManagedCloudAuthSnapshot | null
+): LocalConnectorAuthTarget {
+  if (!isRemote) return target
+  if (managedAuth?.actionScope === 'local') return target
+  return {
+    ...target,
+    purpose: 'managed_recovery',
+    actionScope: managedAuth?.actionScope ?? 'managed',
+    ...(managedAuth?.accountId ? { accountId: managedAuth.accountId } : {}),
+    ...(managedAuth?.connectionId ? { connectionId: managedAuth.connectionId } : {}),
+  }
+}
 export type SourceConnection = Pick<
   StandInSourceConnection,
   | 'id'
@@ -33,6 +139,10 @@ export interface SourceConnectionsInput {
   allResourcesLabel: string
   allMessagesLabel: string
   cliUnavailableLabel?: string
+  checkManagedAuth?: (
+    target: LocalConnectorAuthTarget,
+    options?: { bypassCache?: boolean; prepareRuntime?: boolean }
+  ) => Promise<LocalConnectorAuthResult>
   remoteSyncIntervalMs?: number
   remoteSyncMaxAttempts?: number
   remoteSyncTimeoutMs?: number
@@ -57,6 +167,7 @@ interface State {
   authOpen: boolean
   syncing: boolean
   preparingLocalAuth: boolean
+  managedAuth: ManagedCloudAuthSnapshot | null
 }
 const DEFAULT_REMOTE_SYNC_INTERVAL_MS = 2_000
 const DEFAULT_REMOTE_SYNC_MAX_ATTEMPTS = 15
@@ -67,6 +178,7 @@ const monotonicNow = () =>
     : Date.now()
 /** Discovery and explicit selection share one provider/device/role authority. */
 export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
+  const initialRemote = Boolean(initial.localDeviceId) && initial.deviceId !== initial.localDeviceId
   let input = initial
   let state: State = {
     kind: initial.provider.resourceKinds[0] ?? '',
@@ -79,9 +191,15 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     authOpen: false,
     syncing: false,
     preparingLocalAuth: false,
+    managedAuth:
+      initialRemote && initial.provider.availability.status === 'auth_required'
+        ? readCachedManagedAuth(initial.api, initial.deviceId, initial.provider)
+        : null,
   }
   let searchSequence = 0
   let syncGeneration = 0
+  let managedAuthGeneration = 0
+  let managedAuthInitialized = false
   let syncTimer: ReturnType<typeof setTimeout> | null = null
   let syncSleepResolve: (() => void) | null = null
   let syncDeadlineTimer: ReturnType<typeof setTimeout> | null = null
@@ -124,6 +242,62 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       | State['preparingLocalAuth']
       | ((current: State['preparingLocalAuth']) => State['preparingLocalAuth'])
   ) => set('preparingLocalAuth', value)
+  const setManagedAuth = (value: ManagedCloudAuthSnapshot | null) => {
+    if (
+      state.managedAuth?.state === value?.state &&
+      state.managedAuth?.actionScope === value?.actionScope &&
+      state.managedAuth?.accountId === value?.accountId &&
+      state.managedAuth?.connectionId === value?.connectionId
+    )
+      return
+    writeCachedManagedAuth(input.api, input.deviceId, input.provider, value)
+    state = { ...state, managedAuth: value }
+    publish()
+  }
+  const isRemoteDevice = () =>
+    Boolean(input.localDeviceId) && input.deviceId !== input.localDeviceId
+  const probeManagedAuth = async (
+    bypassCache = false,
+    prepareRuntime = false
+  ): Promise<ManagedCloudAuthSnapshot | null> => {
+    const authTarget = input.provider.authTarget
+    if (!listeners.size || !isRemoteDevice() || !authTarget) return null
+    const ownerApi = input.api
+    const ownerDeviceId = input.deviceId
+    const ownerProvider = input.provider
+    const generation = ++managedAuthGeneration
+    const healthCheck = input.checkManagedAuth ?? localConnectorAuthHealth
+    try {
+      const health = await healthCheck(
+        { ...authTarget, purpose: 'managed_recovery' },
+        { bypassCache, prepareRuntime }
+      )
+      if (
+        !listeners.size ||
+        generation !== managedAuthGeneration ||
+        input.api !== ownerApi ||
+        input.deviceId !== ownerDeviceId ||
+        input.provider.id !== ownerProvider.id
+      )
+        return null
+      if (health.actionScope === 'local') {
+        setManagedAuth(null)
+        return null
+      }
+      const displayState = localConnectorAuthDisplayState(health)
+      if (displayState === null) return null
+      const next: ManagedCloudAuthSnapshot = {
+        state: displayState,
+        actionScope: health.actionScope ?? 'managed',
+        accountId: health.accountId ?? null,
+        connectionId: health.connectionId ?? null,
+      }
+      setManagedAuth(next)
+      return next
+    } catch {
+      return null
+    }
+  }
   const clearSyncSleep = () => {
     if (syncTimer !== null) {
       clearTimeout(syncTimer)
@@ -218,6 +392,9 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
           clearSyncSleep()
           clearSyncDeadline()
           setSyncing(false)
+          if (listeners.size && input.provider.availability.status !== 'ready') {
+            void probeManagedAuth(true)
+          }
         }
       }
     })()
@@ -244,77 +421,86 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     const ownerApi = input.api
     const ownerLocalDeviceId = input.localDeviceId
     const ownerProviderId = input.provider.id
-    const isRemote = Boolean(ownerLocalDeviceId) && input.deviceId !== ownerLocalDeviceId
-    if (
-      !isRemote ||
-      !input.provider.dependencies.length ||
-      typeof ownerApi.connectionProviders !== 'function'
-    ) {
+    const isRemote = isRemoteDevice()
+    if (!isRemote) {
+      setAuthOpen(true)
+      return
+    }
+    const needsLocalPrep =
+      input.provider.dependencies.length > 0 && typeof ownerApi.connectionProviders === 'function'
+    if (!needsLocalPrep && !input.provider.authTarget) {
       setAuthOpen(true)
       return
     }
     setPreparingLocalAuth(true)
     try {
-      let localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-      if (!listeners.size) return
-      if (
-        localProvider.availability.status === 'plugin_disabled' ||
-        localProvider.availability.status === 'plugin_unavailable'
-      ) {
-        const packageName = providerPackageName(localProvider)
-        if (!packageName || !ownerApi.enableConnectionPlugin) {
-          throw Object.assign(new Error('connection_unavailable'), {
-            code: 'connection_unavailable',
-          })
+      if (needsLocalPrep) {
+        let localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+        if (!listeners.size) return
+        if (
+          localProvider.availability.status === 'plugin_disabled' ||
+          localProvider.availability.status === 'plugin_unavailable'
+        ) {
+          const packageName = providerPackageName(localProvider)
+          if (!packageName || !ownerApi.enableConnectionPlugin) {
+            throw Object.assign(new Error('connection_unavailable'), {
+              code: 'connection_unavailable',
+            })
+          }
+          await ownerApi.enableConnectionPlugin(ownerLocalDeviceId, ownerProviderId, packageName)
+          invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
+          if (!listeners.size) return
+          localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+          if (!listeners.size) return
         }
-        await ownerApi.enableConnectionPlugin(ownerLocalDeviceId, ownerProviderId, packageName)
-        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
-        if (!listeners.size) return
-        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-        if (!listeners.size) return
-      }
-      const missing = localProvider.dependencies
-        .filter(dependency => dependency.status === 'missing')
-        .map(dependency => dependency.alias)
-      if (missing.length) {
-        await ownerApi.installConnectionDependencies(ownerLocalDeviceId, ownerProviderId, missing)
-        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
-        if (!listeners.size) return
-        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-        if (!listeners.size) return
-      }
-      const disabledDependencies = localProvider.dependencies
-        .filter(dependency => dependency.status === 'disabled')
-        .map(dependency => dependency.alias)
-      if (disabledDependencies.length) {
-        if (!ownerApi.enableConnectionDependencies) {
-          throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
+        const missing = localProvider.dependencies
+          .filter(dependency => dependency.status === 'missing')
+          .map(dependency => dependency.alias)
+        if (missing.length) {
+          await ownerApi.installConnectionDependencies(ownerLocalDeviceId, ownerProviderId, missing)
+          invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
+          if (!listeners.size) return
+          localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+          if (!listeners.size) return
         }
-        await ownerApi.enableConnectionDependencies(
-          ownerLocalDeviceId,
-          ownerProviderId,
-          disabledDependencies
+        const disabledDependencies = localProvider.dependencies
+          .filter(dependency => dependency.status === 'disabled')
+          .map(dependency => dependency.alias)
+        if (disabledDependencies.length) {
+          if (!ownerApi.enableConnectionDependencies) {
+            throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
+          }
+          await ownerApi.enableConnectionDependencies(
+            ownerLocalDeviceId,
+            ownerProviderId,
+            disabledDependencies
+          )
+          invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
+          if (!listeners.size) return
+          localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
+          if (!listeners.size) return
+        }
+        const unreadyDependency = localProvider.dependencies.find(
+          dependency => dependency.status !== 'ready'
         )
-        invalidateDeviceCatalog(ownerApi, ownerLocalDeviceId)
-        if (!listeners.size) return
-        localProvider = await fetchLocalProvider(ownerApi, ownerLocalDeviceId, ownerProviderId)
-        if (!listeners.size) return
+        if (
+          unreadyDependency ||
+          !['unchecked', 'ready', 'auth_required'].includes(localProvider.availability.status)
+        ) {
+          const code =
+            localProvider.availability.code ??
+            (unreadyDependency?.status === 'disabled'
+              ? 'dependency_conflict'
+              : unreadyDependency?.status === 'missing'
+                ? 'dependency_not_ready'
+                : 'connection_unavailable')
+          throw Object.assign(new Error(code), { code })
+        }
       }
-      const unreadyDependency = localProvider.dependencies.find(
-        dependency => dependency.status !== 'ready'
-      )
-      if (
-        unreadyDependency ||
-        !['unchecked', 'ready', 'auth_required'].includes(localProvider.availability.status)
-      ) {
-        const code =
-          localProvider.availability.code ??
-          (unreadyDependency?.status === 'disabled'
-            ? 'dependency_conflict'
-            : unreadyDependency?.status === 'missing'
-              ? 'dependency_not_ready'
-              : 'connection_unavailable')
-        throw Object.assign(new Error(code), { code })
+      if (input.provider.authTarget) {
+        const refreshed = await probeManagedAuth(true)
+        if (!listeners.size) return
+        if (refreshed && isManagedCloudAuthInProgress(refreshed.state)) return
       }
       if (listeners.size) setAuthOpen(true)
     } catch (cause) {
@@ -618,13 +804,41 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
     identity,
     invalidateSearch,
     openAuth,
-    authorized() {
+    closeAuth() {
+      if (!listeners.size) return
+      setAuthOpen(false)
+      if (isRemoteDevice() && input.provider.authTarget) {
+        void probeManagedAuth(true)
+      }
+    },
+    authDialogTarget(): LocalConnectorAuthTarget | null {
+      if (!input.provider.authTarget) return null
+      return buildManagedAuthDialogTarget(
+        input.provider.authTarget,
+        isRemoteDevice(),
+        state.managedAuth
+      )
+    },
+    authorized(result?: LocalConnectorAuthResult) {
       if (!listeners.size) return
       invalidateSearch()
       setAuthOpen(false)
       setError(null)
-      if (input.localDeviceId && input.deviceId !== input.localDeviceId && input.onReady) {
-        startRemoteSync()
+      if (isRemoteDevice()) {
+        const nextState = result ? localConnectorAuthDisplayState(result) : null
+        if (nextState) {
+          setManagedAuth({
+            state: nextState,
+            actionScope: result?.actionScope ?? state.managedAuth?.actionScope ?? 'managed',
+            accountId: result?.accountId ?? state.managedAuth?.accountId ?? null,
+            connectionId: result?.connectionId ?? state.managedAuth?.connectionId ?? null,
+          })
+        } else if (state.managedAuth?.state === 'local_only') {
+          setManagedAuth(null)
+        }
+        if (input.onReady) {
+          startRemoteSync()
+        }
       } else {
         stopRemoteSync()
         input.onReady?.()
@@ -634,6 +848,9 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       if (!listeners.size) return
       invalidateSearch()
       setError(null)
+      if (isRemoteDevice() && input.provider.authTarget) {
+        void probeManagedAuth(true)
+      }
       if (state.syncing) {
         if (!syncInFlight) clearSyncSleep()
         return
@@ -648,16 +865,30 @@ export function createSourceConnectionsModel(initial: SourceConnectionsInput) {
       authorizationRequired = nextAuthorizationRequired
       if (next.provider.availability.status === 'ready') {
         syncGeneration += 1
+        managedAuthGeneration += 1
         syncInFlight = false
         clearSyncSleep()
         clearSyncDeadline()
-        if (state.syncing) state = { ...state, syncing: false }
+        writeCachedManagedAuth(next.api, next.deviceId, next.provider, null)
+        if (state.syncing || state.managedAuth !== null) {
+          state = { ...state, syncing: false, managedAuth: null }
+        }
+      } else if (
+        nextAuthorizationRequired &&
+        isRemoteDevice() &&
+        next.provider.authTarget &&
+        (!managedAuthInitialized || lostAuthorization)
+      ) {
+        managedAuthInitialized = true
+        void probeManagedAuth(false)
       }
       if (lostAuthorization) invalidateSearch()
       return () => {
         listeners.delete(listener)
         queueMicrotask(() => {
           if (!listeners.size) {
+            managedAuthGeneration += 1
+            managedAuthInitialized = false
             stopRemoteSync()
             invalidateSearch()
           }
