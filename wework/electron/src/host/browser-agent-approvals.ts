@@ -41,6 +41,8 @@ function sanitizeApprovalPageTitle(rawTitle: unknown): string | null {
 export type BrowserApprovalDecision = 'approved' | 'rejected' | 'expired' | 'cancelled'
 
 interface PendingApproval {
+  previous?: PendingApproval
+  next?: PendingApproval
   label: string
   payload: BrowserAgentApproval
   createdAtUnixMs: number
@@ -50,6 +52,7 @@ interface PendingApproval {
 
 export class BrowserAgentApprovals {
   private readonly pending = new Map<string, PendingApproval>()
+  private readonly newest = new Map<string, PendingApproval>()
 
   constructor(private readonly onChange: (label: string) => void) {}
 
@@ -91,35 +94,45 @@ export class BrowserAgentApprovals {
     timer.unref()
     const entry: PendingApproval = {
       label,
+      previous: this.newest.get(label),
       payload,
       createdAtUnixMs,
       decision,
       finish: outcome => {
         if (!this.pending.delete(payload.approvalId)) return
         clearTimeout(timer)
+        if (entry.previous) entry.previous.next = entry.next
+        if (entry.next) entry.next.previous = entry.previous
+        else if (entry.previous) this.newest.set(label, entry.previous)
+        else this.newest.delete(label)
+        entry.previous = entry.next = undefined
         resolve(outcome)
         this.onChange(entry.label)
       },
     }
+    if (entry.previous) entry.previous.next = entry
+    this.newest.set(label, entry)
     this.pending.set(payload.approvalId, entry)
     result.approval = payload
     return payload
   }
 
   latest(label: string): BrowserAgentApproval | null {
-    return (
-      [...this.pending.values()]
-        .reverse()
-        .find(entry => entry.label === label && entry.payload.expiresAtUnixMs > Date.now())
-        ?.payload ?? null
-    )
+    return this.latestPending(label, Date.now())?.payload ?? null
+  }
+
+  private latestPending(label: string, now: number) {
+    let entry = this.newest.get(label)
+    while (entry && entry.payload.expiresAtUnixMs <= now) entry = entry.previous
+    return entry
   }
 
   activeByLabel(): Map<string, { approval: BrowserAgentApproval; createdAtUnixMs: number }> {
     const result = new Map<string, { approval: BrowserAgentApproval; createdAtUnixMs: number }>()
     const now = Date.now()
-    for (const entry of this.pending.values()) {
-      if (entry.payload.expiresAtUnixMs > now) {
+    for (const label of this.newest.keys()) {
+      const entry = this.latestPending(label, now)
+      if (entry) {
         result.set(entry.label, { approval: entry.payload, createdAtUnixMs: entry.createdAtUnixMs })
       }
     }
@@ -153,7 +166,12 @@ export class BrowserAgentApprovals {
   }
 
   cancelLabel(label: string): void {
-    for (const entry of this.pending.values()) if (entry.label === label) entry.finish('cancelled')
+    let entry = this.newest.get(label)
+    while (entry) {
+      const previous = entry.previous
+      entry.finish('cancelled')
+      entry = previous
+    }
   }
 
   private required(label: string, approvalId: string): PendingApproval {

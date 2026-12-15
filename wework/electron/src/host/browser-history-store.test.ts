@@ -239,10 +239,31 @@ describe('BrowserHistoryStore', () => {
     ])
   })
 
+  test('keeps unknown, user and agent visits separate and only clears the selected range', async () => {
+    const { store, path } = await createStore()
+    const url = 'https://docs.example/page'
+    await store.recordVisit(url, 1000, 'Legacy')
+    await store.recordVisit(url, 2000, 'User', 'user')
+    await store.recordVisit(url, 3000, 'AI', 'agent')
+    const query = { text: '', endTimeMs: null, offset: 0, maxResults: 10 }
+    const loaded = new BrowserHistoryStore(path)
+    await expect(loaded.search({ ...query, actor: 'unknown' })).resolves.toMatchObject([
+      { title: 'Legacy' },
+    ])
+    await expect(loaded.search({ ...query, actor: 'agent' })).resolves.toMatchObject([
+      { title: 'AI' },
+    ])
+    await loaded.clear(3000)
+    await expect(loaded.search(query)).resolves.toMatchObject([
+      { title: 'User' },
+      { title: 'Legacy' },
+    ])
+  })
+
   test('persists visits and searches newest first by URL or title', async () => {
     const { path, store } = await createStore()
     await store.recordVisit('https://docs.example/rust', 1_000, 'Rust Book')
-    await store.recordVisit('https://other.example', 2_000, '')
+    const second = await store.recordVisit('https://other.example', 2_000, '')
 
     await expect(
       store.search({ text: 'RUST', endTimeMs: null, offset: 0, maxResults: 100 })
@@ -253,6 +274,10 @@ describe('BrowserHistoryStore', () => {
       { url: 'https://other.example', title: null },
       { url: 'https://docs.example/rust', title: 'Rust Book' },
     ])
+    await store.backfillTitle(second!, 'Rust Guide')
+    await expect(
+      store.search({ text: 'rust', endTimeMs: null, offset: 0, maxResults: 2 })
+    ).resolves.toMatchObject([{ title: 'Rust Guide' }, { title: 'Rust Book' }])
     expect(JSON.parse(await readFile(path, 'utf8'))).toHaveLength(2)
   })
 

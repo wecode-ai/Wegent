@@ -1,41 +1,21 @@
 import { randomUUID } from 'node:crypto'
 
-export interface BrowserAnnotationRect {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-export interface BrowserElementAnchor {
-  kind: 'element'
-  pageUrl: string
-  frameUrl: string
-  framePath: string[]
-  selector: string
-  elementPath: string[]
-  tagName: string
-  role?: string
-  name?: string
-  title?: string
-  immediateText?: string
-  nearbyText?: string
-  rect: BrowserAnnotationRect
-  fixedPosition: boolean
-  scrollContainers: Array<{ selector: string; left: number; top: number }>
-}
-
-export interface BrowserDesignChange {
-  property: string
-  value: string
-  previousValue: string
-}
+import type {
+  BrowserAnnotationRect,
+  BrowserElementAnchor,
+  BrowserDesignChange,
+  BrowserTextAnchor,
+} from '../vendor/chat-core/browser-annotation.js'
+export type { BrowserAnnotationRect, BrowserDesignChange, BrowserElementAnchor }
+type BrowserAnchor =
+  | BrowserElementAnchor
+  | (BrowserTextAnchor & { textId: string; selector: string })
 
 export interface BrowserAnnotationComment {
   id: string
   number: number
   comment: string
-  anchor: BrowserElementAnchor
+  anchor: BrowserAnchor
   designChanges: BrowserDesignChange[]
   textChange: { before: string; after: string } | null
   screenshotDataUrl: string | null
@@ -51,6 +31,8 @@ interface BrowserPageRuntime {
 
 interface BrowserAnnotationSession {
   label: string
+  comments: Map<string, BrowserAnnotationComment[]>
+  revision: number
   mode: 'off' | 'quick' | 'batch'
   runtime: BrowserPageRuntime | null
   runtimeRevision: number
@@ -64,7 +46,7 @@ interface BrowserAnnotationSession {
 export interface BrowserAnnotationDraft {
   label: string
   commentId: string | null
-  anchor: BrowserElementAnchor
+  anchor: BrowserAnchor
   comment: string
   designChanges: BrowserDesignChange[]
   designValues: Record<string, string>
@@ -89,6 +71,8 @@ export interface BrowserAnnotationState {
 }
 
 interface BrowserAnnotationPage {
+  attachAnnotationImage?(label: string, dataUrl: string): void
+  allowSiteSuggestions?(label: string): boolean
   capture(label: string, rect: BrowserAnnotationRect): Promise<string>
   labelForContentsId(contentsId: number): string | null
   send(label: string, channel: string, payload: unknown): void
@@ -97,13 +81,12 @@ interface BrowserAnnotationPage {
 
 interface BrowserAnnotationControllerOptions {
   browser: BrowserAnnotationPage
+  language?: () => string
   publish: (state: BrowserAnnotationState) => void
 }
 
 export class BrowserAnnotationController {
   private readonly sessions = new Map<string, BrowserAnnotationSession>()
-  private readonly comments = new Map<string, BrowserAnnotationComment[]>()
-  private readonly revisions = new Map<string, number>()
   private draft: BrowserAnnotationDraft | null = null
 
   constructor(private readonly options: BrowserAnnotationControllerOptions) {}
@@ -131,12 +114,13 @@ export class BrowserAnnotationController {
     this.publish(label)
   }
 
-  clear(label: string): void {
+  clear(label: string, allPages = false): void {
+    const session = this.session(label)
     const key = this.currentKey(label)
-    if (key) {
-      this.comments.delete(key)
-      this.bump(key)
-    }
+    if (allPages) session.comments.clear()
+    else if (key) session.comments.delete(key)
+    session.revision++
+    session.unresolvedIds = []
     if (this.draft?.label === label) this.closeDraft(false)
     this.sync(label)
     this.publish(label)
@@ -153,7 +137,7 @@ export class BrowserAnnotationController {
   state(label: string): BrowserAnnotationState {
     const session = this.session(label)
     const key = this.currentKey(label)
-    const comments = key ? (this.comments.get(key) ?? []) : []
+    const comments = key ? (session.comments.get(key) ?? []) : []
     return {
       label,
       mode: session.mode,
@@ -164,7 +148,7 @@ export class BrowserAnnotationController {
             url: session.runtime.url,
           }
         : null,
-      revision: key ? (this.revisions.get(key) ?? 0) : 0,
+      revision: session.revision,
       runtimeRevision: session.runtimeRevision,
       comments,
       originalView: session.originalView,
@@ -175,15 +159,17 @@ export class BrowserAnnotationController {
   async saveDraft(input: {
     comment: string
     designChanges: BrowserDesignChange[]
+    includeScreenshot?: boolean
     textChange?: { before: string; after: string } | null
   }): Promise<void> {
     const draft = this.requiredDraft()
     const commentText = input.comment.trim()
-    if (!commentText && input.designChanges.length === 0) {
+    if (!commentText && input.designChanges.length === 0 && !input.textChange) {
       throw new Error('Browser annotation comment or design change is required')
     }
-    const key = this.key(draft.label, draft.anchor.pageUrl)
-    const existing = this.comments.get(key) ?? []
+    const session = this.session(draft.label)
+    const key = canonicalPageUrl(draft.anchor.pageUrl)
+    const existing = session.comments.get(key) ?? []
     const now = new Date().toISOString()
     const previous = draft.commentId
       ? existing.find(comment => comment.id === draft.commentId)
@@ -199,16 +185,18 @@ export class BrowserAnnotationController {
       createdAt: previous?.createdAt ?? now,
       updatedAt: now,
     }
-    this.comments.set(
+    session.comments.set(
       key,
       previous
         ? existing.map(comment => (comment.id === previous.id ? next : comment))
         : [...existing, next]
     )
-    this.bump(key)
+    session.revision++
     const mode = this.session(draft.label).mode
     const label = draft.label
     this.closeDraft(false)
+    if (input.includeScreenshot && draft.screenshotDataUrl)
+      this.options.browser.attachAnnotationImage?.(label, draft.screenshotDataUrl)
     if (mode === 'quick') this.session(label).mode = 'off'
     this.sync(label)
     this.publish(label)
@@ -220,13 +208,14 @@ export class BrowserAnnotationController {
       this.closeDraft()
       return
     }
-    const key = this.key(draft.label, draft.anchor.pageUrl)
-    const comments = this.comments.get(key) ?? []
-    this.comments.set(
+    const session = this.session(draft.label)
+    const key = canonicalPageUrl(draft.anchor.pageUrl)
+    const comments = session.comments.get(key) ?? []
+    session.comments.set(
       key,
       comments.filter(comment => comment.id !== draft.commentId)
     )
-    this.bump(key)
+    session.revision++
     const label = draft.label
     this.closeDraft(false)
     this.sync(label)
@@ -251,7 +240,12 @@ export class BrowserAnnotationController {
       })
       return
     }
-    if (type !== 'runtime-ready') this.updateRuntimeLocation(label, event)
+    if (type !== 'runtime-ready') {
+      const sessionId = stringValue(event.pageSessionId)
+      const current = this.sessions.get(label)?.runtime?.pageSessionId
+      if (current && sessionId && current !== sessionId) return
+      this.updateRuntimeLocation(label, event)
+    }
     if (type === 'runtime-ready') {
       this.runtimeReady(label, event)
       return
@@ -271,6 +265,7 @@ export class BrowserAnnotationController {
     if (type === 'save-draft') {
       if (this.draft?.label !== label) return
       void this.saveDraft({
+        includeScreenshot: event.includeScreenshot === true,
         comment: stringValue(event.comment) ?? '',
         designChanges: designChanges(event.designChanges),
         textChange: textChange(event.textChange),
@@ -310,6 +305,18 @@ export class BrowserAnnotationController {
     session.runtime = { ...session.runtime, url }
     session.runtimeRevision += 1
     session.unresolvedIds = []
+  }
+
+  moveLabel(from: string, to: string) {
+    const session = this.sessions.get(from)
+    if (!session) return
+    this.sessions.delete(from)
+    if (this.draft?.label === from) this.draft.label = to
+    session.label = to
+    session.runtimeRevision++
+    this.sessions.set(to, session)
+    this.sync(to)
+    this.publish(to)
   }
 
   closeLabel(label: string): void {
@@ -360,7 +367,8 @@ export class BrowserAnnotationController {
   }
 
   private async createDraft(label: string, event: Record<string, unknown>): Promise<void> {
-    const anchor = elementAnchor(event.anchor)
+    const allowSiteSuggestions = this.options.browser.allowSiteSuggestions?.(label) === true
+    const anchor = annotationAnchor(event.anchor, allowSiteSuggestions)
     if (!anchor) {
       console.warn('[browser-annotation] ignored invalid draft anchor', { label })
       return
@@ -393,11 +401,13 @@ export class BrowserAnnotationController {
     const commentId = stringValue(event.commentId)
     if (!commentId) return
     const key = this.currentKey(label)
+    const session = this.session(label)
     const comment = key
-      ? (this.comments.get(key) ?? []).find(candidate => candidate.id === commentId)
+      ? (session.comments.get(key) ?? []).find(candidate => candidate.id === commentId)
       : null
     if (!comment) return
-    const updatedAnchor = elementAnchor(event.anchor)
+    const allowSiteSuggestions = this.options.browser.allowSiteSuggestions?.(label) === true
+    const updatedAnchor = annotationAnchor(event.anchor, allowSiteSuggestions)
     this.draft = {
       label,
       commentId: comment.id,
@@ -419,23 +429,24 @@ export class BrowserAnnotationController {
     session.unresolvedIds = unresolvedIds
     const key = this.currentKey(label)
     if (!key || !Array.isArray(event.anchors)) return
-    const updates = new Map<string, BrowserElementAnchor>()
+    const allowSiteSuggestions = this.options.browser.allowSiteSuggestions?.(label) === true
+    const updates = new Map<string, BrowserAnchor>()
     for (const value of event.anchors) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) continue
       const record = value as Record<string, unknown>
       const commentId = stringValue(record.commentId)
-      const anchor = elementAnchor(record.anchor)
+      const anchor = annotationAnchor(record.anchor, allowSiteSuggestions)
       if (commentId && anchor) updates.set(commentId, anchor)
     }
     if (updates.size > 0) {
-      const comments = this.comments.get(key) ?? []
+      const comments = session.comments.get(key) ?? []
       const nextComments = comments.map(comment => {
         const anchor = updates.get(comment.id)
         if (!anchor || sameAnchorIdentity(comment.anchor, anchor)) return comment
         changed = true
         return { ...comment, anchor }
       })
-      if (changed) this.comments.set(key, nextComments)
+      if (changed) session.comments.set(key, nextComments)
     }
     if (!changed) return
     session.runtimeRevision += 1
@@ -449,13 +460,16 @@ export class BrowserAnnotationController {
   ): void {
     const session = this.session(label)
     const key = this.currentKey(label)
-    const comments = key ? (this.comments.get(key) ?? []) : []
+    const comments = key ? (session.comments.get(key) ?? []) : []
     this.send(label, {
       type: 'sync',
       point,
       state: {
         mode: session.mode,
-        draft: this.draft?.label === label ? this.draft : null,
+        locale: this.options.language?.(),
+        allowSiteSuggestions:
+          session.mode !== 'off' && this.options.browser.allowSiteSuggestions?.(label) === true,
+        draft: this.draft?.label === label ? { ...this.draft, screenshotDataUrl: undefined } : null,
         comments: comments.map(comment => ({
           id: comment.id,
           number: comment.number,
@@ -495,6 +509,8 @@ export class BrowserAnnotationController {
     if (existing) return existing
     const created: BrowserAnnotationSession = {
       label,
+      comments: new Map(),
+      revision: 0,
       mode: 'off',
       runtime: null,
       runtimeRevision: 0,
@@ -518,15 +534,7 @@ export class BrowserAnnotationController {
 
   private currentKey(label: string): string | null {
     const url = this.session(label).runtime?.url
-    return url ? this.key(label, url) : null
-  }
-
-  private key(label: string, url: string): string {
-    return `${label}\n${canonicalPageUrl(url)}`
-  }
-
-  private bump(key: string): void {
-    this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1)
+    return url ? canonicalPageUrl(url) : null
   }
 
   private requiredDraft(): BrowserAnnotationDraft {
@@ -561,7 +569,15 @@ function integerValue(value: unknown): number | null {
   return typeof value === 'number' && Number.isSafeInteger(value) ? value : null
 }
 
-function sameAnchorIdentity(left: BrowserElementAnchor, right: BrowserElementAnchor): boolean {
+function sameAnchorIdentity(left: BrowserAnchor, right: BrowserAnchor): boolean {
+  if (left.kind === 'text' || right.kind === 'text')
+    return (
+      left.kind === right.kind &&
+      left.kind === 'text' &&
+      right.kind === 'text' &&
+      left.textId === right.textId &&
+      left.selectedText === right.selectedText
+    )
   return (
     canonicalPageUrl(left.pageUrl) === canonicalPageUrl(right.pageUrl) &&
     left.frameUrl === right.frameUrl &&
@@ -636,7 +652,7 @@ function textChange(value: unknown): { before: string; after: string } | null {
   return { before: record.before, after: record.after }
 }
 
-function elementAnchor(value: unknown): BrowserElementAnchor | null {
+function annotationAnchor(value: unknown, allowSiteSuggestions = false): BrowserAnchor | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as Record<string, unknown>
   const rect = browserRect(record.rect)
@@ -644,11 +660,45 @@ function elementAnchor(value: unknown): BrowserElementAnchor | null {
   const pageUrl = stringValue(record.pageUrl)
   const frameUrl = stringValue(record.frameUrl)
   const tagName = stringValue(record.tagName)
+  if (
+    record.kind === 'text' &&
+    selector &&
+    rect &&
+    pageUrl &&
+    frameUrl &&
+    typeof record.selectedText === 'string' &&
+    record.selectedText.trim() &&
+    record.selectedText.length <= 16384 &&
+    typeof record.textId === 'string' &&
+    Array.isArray(record.selectionRects)
+  ) {
+    const selectionRects = record.selectionRects
+      .slice(0, 256)
+      .map(browserRect)
+      .filter(
+        (value): value is BrowserAnnotationRect => !!value && value.width > 0 && value.height > 0
+      )
+    if (!selectionRects.length) return null
+    return {
+      kind: 'text',
+      selector,
+      textId: record.textId,
+      selectedText: record.selectedText,
+      pageUrl,
+      frameUrl,
+      framePath: stringArray(record.framePath),
+      rect,
+      selectionRects,
+    }
+  }
   if (record.kind !== 'element' || !rect || !selector || !pageUrl || !frameUrl || !tagName) {
     return null
   }
   return {
     kind: 'element',
+    siteSuggestion: allowSiteSuggestions
+      ? validatedSuggestion(record.siteSuggestion, pageUrl)
+      : undefined,
     pageUrl,
     frameUrl,
     framePath: stringArray(record.framePath),
@@ -675,6 +725,30 @@ function elementAnchor(value: unknown): BrowserElementAnchor | null {
   }
 }
 
+function validatedSuggestion(
+  value: unknown,
+  pageUrl: string
+): BrowserElementAnchor['siteSuggestion'] {
+  if (!value || typeof value !== 'object' || !URL.canParse(pageUrl)) return
+  const data = value as Record<string, unknown>
+  if (
+    data.origin !== new URL(pageUrl).origin ||
+    typeof data.label !== 'string' ||
+    typeof data.suggestion !== 'string'
+  )
+    return
+  const position = data.point as { x?: unknown; y?: unknown } | undefined
+  const x = numberValue(position?.x)
+  const y = numberValue(position?.y)
+  const point =
+    x !== null && y !== null && x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : undefined
+  return {
+    origin: String(data.origin),
+    label: data.label.slice(0, 120),
+    suggestion: data.suggestion.slice(0, 512),
+    point,
+  }
+}
 function browserRect(value: unknown): BrowserAnnotationRect | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as Record<string, unknown>

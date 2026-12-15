@@ -23,6 +23,7 @@ import { createBrowserAnnotations } from './workspaceBrowserAnnotations'
 import { createBrowserActions } from './workspaceBrowserActions'
 import { observeBrowserNativeEvents } from './workspaceBrowserNativeEvents'
 import { readRightWorkspacePanelLayoutRect } from './rightWorkspacePanelGeometry'
+import { browserDisplay } from '@/features/browser-tabs/browserProfile'
 import {
   browserOcclusionReducer,
   createBrowserSessionInitial,
@@ -45,6 +46,7 @@ export function createWorkspaceBrowserSession(
   let options = initial
   let actions: BrowserSessionActions | null = null
   const listeners = new Set<() => void>()
+  let initializedDevice = false
   let stopEvents: (() => void) | null = null
   let overlayObserver: MutationObserver | null = null
   let overlayFrame: number | null = null
@@ -98,6 +100,14 @@ export function createWorkspaceBrowserSession(
       ...args: Parameters<NonNullable<BrowserSessionOptions['onNativeLabelChange']>>
     ) => {
       if (model.observed) options.onNativeLabelChange?.(...args)
+    },
+    onDocumentChange: (
+      ...args: Parameters<NonNullable<BrowserSessionOptions['onDocumentChange']>>
+    ) => {
+      if (model.observed) options.onDocumentChange?.(...args)
+    },
+    onMediaChange: (...args: Parameters<NonNullable<BrowserSessionOptions['onMediaChange']>>) => {
+      if (model.observed) options.onMediaChange?.(...args)
     },
     onDownloadActivityChange: (
       ...args: Parameters<NonNullable<BrowserSessionOptions['onDownloadActivityChange']>>
@@ -202,8 +212,34 @@ export function createWorkspaceBrowserSession(
     })
   }
 
+  function observeOverlays(active: boolean) {
+    if (!active) {
+      overlayObserver?.disconnect()
+      overlayObserver = null
+      return
+    }
+    if (overlayObserver || typeof MutationObserver === 'undefined') return
+    overlayObserver = new MutationObserver(mutations => {
+      if (embeddedBrowserOverlayMutationAffectsVisibility(mutations)) recheckOverlay()
+    })
+    overlayObserver.observe(document.body, {
+      attributes: true,
+      attributeFilter: [
+        'aria-hidden',
+        'aria-modal',
+        'class',
+        'data-embedded-browser-occlusion',
+        'hidden',
+        'role',
+        'style',
+      ],
+      childList: true,
+      subtree: true,
+    })
+  }
+
   function recheckOverlay() {
-    if (overlayFrame !== null || !model.observed) return
+    if (!options.active || overlayFrame !== null || !model.observed) return
     overlayFrame = window.requestAnimationFrame(() => {
       overlayFrame = null
       if (
@@ -388,8 +424,7 @@ export function createWorkspaceBrowserSession(
     stopEvents?.()
     stopEvents = null
     releaseViewportObservation()
-    overlayObserver?.disconnect()
-    overlayObserver = null
+    observeOverlays(false)
     if (overlayFrame !== null) window.cancelAnimationFrame(overlayFrame)
     overlayFrame = null
     stopPagePolling?.()
@@ -467,28 +502,30 @@ export function createWorkspaceBrowserSession(
           const first = stopEvents === null
           listeners.add(listener)
           if (first) {
-            stopEvents = observeBrowserNativeEvents(model)
-            overlayObserver =
-              typeof MutationObserver === 'undefined'
-                ? null
-                : new MutationObserver(mutations => {
-                    if (embeddedBrowserOverlayMutationAffectsVisibility(mutations)) recheckOverlay()
-                  })
-            overlayObserver?.observe(document.body, {
-              attributes: true,
-              attributeFilter: [
-                'aria-hidden',
-                'aria-modal',
-                'class',
-                'data-embedded-browser-occlusion',
-                'hidden',
-                'role',
-                'style',
-              ],
-              childList: true,
-              subtree: true,
-            })
+            const stopNativeEvents = observeBrowserNativeEvents(model)
+            const initialDeviceState = state.deviceToolbar
+            const applyDevicePreference = () => {
+              const data = browserDisplay.getSnapshot().data
+              if (initializedDevice || !data) return
+              initializedDevice = true
+              if (
+                data.deviceToolbar &&
+                initialDeviceState === state.deviceToolbar &&
+                !initialDeviceState.isEnabled &&
+                !model.options.hideToolbar
+              )
+                model.actions.updateDeviceToolbar({ isEnabled: true })
+            }
+            const unsubscribe = model.embeddedBrowserAvailable
+              ? browserDisplay.subscribe(applyDevicePreference)
+              : undefined
+            applyDevicePreference()
+            stopEvents = () => {
+              stopNativeEvents()
+              unsubscribe?.()
+            }
           }
+          observeOverlays(options.active)
           observeViewport(options.label)
           // Restore the shared approval before hiding the floating notice.
           syncAgentStateObservation(options.label)

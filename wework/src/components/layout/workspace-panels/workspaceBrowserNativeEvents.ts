@@ -1,11 +1,14 @@
 import {
   listenEmbeddedBrowserAnnotationState,
   listenEmbeddedBrowserAnnotationRequests,
+  listenEmbeddedBrowserDraftImages,
+  readBrowserDraftImage,
   listenEmbeddedBrowserCloseRequests,
   listenEmbeddedBrowserResizeRequests,
   listenEmbeddedBrowserInvalidTlsCertificates,
   listenEmbeddedBrowserLocalFilePreview,
   listenEmbeddedBrowserPageStateChanges,
+  listenEmbeddedBrowserShortcuts,
   listenEmbeddedBrowserAgentCursor,
   type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
@@ -122,6 +125,15 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
         '[Wework] Embedded browser close consumed',
         JSON.stringify({ label: event.label, nativeLabel: event.nativeLabel })
       )
+      // A retired tab has no next document. Replacing its guest here would create
+      // another renderer just before the workspace removes the tab.
+      if (event.removeTab && model.options.onCloseBrowserTab) {
+        model.runtime.nativeGeneration += 1
+        model.runtime.nativeBrowserOpen = false
+        model.runtime.nativeLabel = null
+        model.options.onCloseBrowserTab(event.nativeLabel)
+        return
+      }
       resetElectronEmbeddedBrowserView(event.label)
       model.runtime.nativeGeneration += 1
       model.runtime.nativeBrowserOpen = false
@@ -185,6 +197,29 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
       })
     })
   )
+  retain(
+    listenEmbeddedBrowserDraftImages(request => {
+      const attach = model.options.onAttachBrowserImage
+      const current = () =>
+        model.observed &&
+        model.options.active &&
+        request.label === model.options.label &&
+        request.nativeLabel === model.runtime.nativeLabel &&
+        model.options.onAttachBrowserImage === attach
+      if (!attach || !current()) return
+      void readBrowserDraftImage(request)
+        .then(file => {
+          if (current()) return attach(file)
+        })
+        .catch(() => {
+          if (current())
+            model.set('localFilePreviewToast', {
+              id: Date.now(),
+              message: model.options.t('workbench.browser_draft_image_failed'),
+            })
+        })
+    })
+  )
   retain(listenEmbeddedBrowserAnnotationState(model.actions.applyAnnotationState))
   retain(
     listenEmbeddedBrowserAnnotationRequests(request => {
@@ -200,6 +235,37 @@ export function observeBrowserNativeEvents(model: BrowserSessionModel) {
         mode: request.mode,
         point: { x: request.x, y: request.y },
       })
+    })
+  )
+  retain(
+    listenEmbeddedBrowserShortcuts(request => {
+      if (!model.observed || !model.options.active) return
+      if (request.label !== model.options.label) return
+      if (model.runtime.nativeLabel && request.nativeLabel !== model.runtime.nativeLabel) return
+      switch (request.action) {
+        case 'find':
+          if (model.canUsePageFind && !model.state.annotationMode) {
+            model.actions.openFindBar()
+          }
+          return
+        case 'focus-address':
+          model.actions.focusAddressBar()
+          return
+        case 'bookmark':
+          model.actions.openBookmarkDialog()
+          return
+        case 'zoom-in':
+          model.actions.zoomIn()
+          return
+        case 'zoom-out':
+          model.actions.zoomOut()
+          return
+        case 'zoom-reset':
+          model.actions.resetZoom()
+          return
+        default:
+          return
+      }
     })
   )
   return () => {

@@ -15,6 +15,7 @@ import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automa
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { waitForValue } from '../modules/wait.mjs'
 import { verifyBrowserChromeFocus } from './browser-chrome-focus.mjs'
+import { verifyBrowserDocumentExports } from './browser-document-exports.mjs'
 import {
   handleBrowserHistoryModelRequest,
   verifyBrowserHistoryResume,
@@ -160,6 +161,14 @@ export function fixtureHtml() {
       <option value="app">Authenticator app</option>
     </select>
     <script>
+      if (location.search === '?captions') {
+        const video = document.createElement('video')
+        video.hidden = true
+        document.body.append(video)
+        const captions = video.addTextTrack('captions', 'English', 'en')
+        captions.mode = 'hidden'
+        captions.addCue(new VTTCue(0.125, 1.75, 'Field <i>notes</i>'))
+      }
       globalThis.$_ = 'page library value';
       const input = document.getElementById('agent-name');
       const result = document.getElementById('agent-result');
@@ -1229,6 +1238,72 @@ async function withBrowserMcp(identity, label, callback) {
       `MCP server did not use the injected bridge URL. stderr:\n${stderr}`
     )
   }
+}
+
+async function verifyScopedBrowserTab(callTool, fixtureUrl, control, downloadsPath, timeoutMs) {
+  const run = async (name, args, error = false) => parseToolJson(await callTool(name, args, error))
+  const initial = await run('browser_tabs')
+  const foreground = initial.tabs.find(tab => tab.active)
+  assert.ok(foreground?.documentId, 'Expected a foreground document before opening a temporary tab')
+  const second = await run('browser_new_tab', {
+    url: fixtureUrl + '?captions',
+    background: true,
+    temporary: true,
+    timeoutMs: 8_000,
+  })
+  const target = { tabId: second.tabId, documentId: second.documentId }
+  assert.notEqual(second.tabId, foreground.tabId)
+  assert.equal(second.purpose, 'temporary')
+  const presentation = await run('browser_present_probe', target)
+  assert.equal(presentation.presentation, 'panel')
+  assert.equal(presentation.visible, false)
+  const visible = await run('browser_tab', { tabId: foreground.tabId })
+  assert.equal(visible.active, true)
+  assert.equal(visible.documentId, foreground.documentId)
+
+  const match = await run('browser_locate', {
+    ...target,
+    locator: [{ selector: 'body' }, { role: 'textbox', name: 'Agent name' }],
+  })
+  assert.equal(match.count, 1)
+  assert.ok(match.locatorIdentity)
+  const tree = await run('browser_ax_probe', { ...target, maxNodes: 12 })
+  assert.equal(tree.kind, 'browser.ax')
+  assert.ok(tree.nodes.length > 0 && tree.nodes.length <= 12)
+  assert.ok(tree.nodes.every(node => !Object.hasOwn(node, 'value')))
+  await verifyBrowserDocumentExports({ control, run, target, downloadsPath, timeoutMs })
+  await run('browser_navigate', { ...target, url: fixtureUrl + '?changed', timeoutMs: 8_000 })
+  const stale = await run('browser_inspect', target, true)
+  assert.equal(stale.error.code, 'stale_tab')
+  const staleExport = await run('browser_export_subtitles', target, true)
+  assert.equal(staleExport.error.code, 'stale_tab')
+  const readTab = () => run('browser_tab', { tabId: second.tabId })
+  const changed = await readTab()
+  assert.equal(changed.canGoBack, true)
+  await run('browser_back', {
+    tabId: second.tabId,
+    documentId: changed.documentId,
+    timeoutMs: 4_000,
+  })
+  const restored = await readTab()
+  assert.equal(restored.canGoForward, true)
+  assert.notEqual(restored.documentId, target.documentId)
+  await run('browser_forward', {
+    tabId: second.tabId,
+    documentId: restored.documentId,
+    timeoutMs: 4_000,
+  })
+  const revisited = await readTab()
+  assert.equal(revisited.visible, false)
+  assert.notEqual(revisited.documentId, changed.documentId)
+  const finished = await run('browser_finish_tabs', { keep: [] })
+  assert.deepEqual(finished.closed, [second.tabId])
+  const remaining = await run('browser_tabs')
+  assert.equal(
+    remaining.tabs.some(tab => tab.tabId === second.tabId),
+    false
+  )
+  assert.equal(remaining.tabs.find(tab => tab.active)?.documentId, foreground.documentId)
 }
 
 function findNode(inspect, predicate, description) {
@@ -2622,6 +2697,7 @@ export function createDesktopScenario({
         const p2Json = parseToolJson(p2Text)
         assert.equal(p2Json.kind, 'browser.nativeInputProbe')
         assert.equal(p2Json.error?.code, 'requires_trusted_input')
+        await verifyScopedBrowserTab(callTool, fixtureUrl, control, downloadsPath, uiTimeoutMs)
 
         return {
           openText,

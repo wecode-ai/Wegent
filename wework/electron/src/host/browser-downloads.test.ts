@@ -1,25 +1,67 @@
 import type { DownloadItem } from 'electron'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { beforeEach, expect, test, vi } from 'vitest'
 import type { BrowserDownloadChange } from '../shared/browser-download.js'
 import { BrowserDownloads } from './browser-downloads.js'
+import { watchDownload } from './browser-trigger-events.js'
+import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import { writeBrowserStore } from './browser-storage-task.js'
 
 const shell = vi.hoisted(() => ({
   openPath: vi.fn(async () => ''),
   showItemInFolder: vi.fn(),
 }))
 vi.mock('electron', () => ({ shell }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, stat: vi.fn(actual.stat) }
+})
 beforeEach(() => vi.clearAllMocks())
 
-function startDownload(downloads: BrowserDownloads, path: string) {
+test('orders writes behind a worker and releases them even when its transaction fails', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    db.exec('CREATE TABLE results (value TEXT UNIQUE)')
+    let fail!: (error: Error) => void
+    const pending = writeBrowserStore(
+      db,
+      () =>
+        new Promise<void>((_, reject) => {
+          fail = reject
+        })
+    )
+    const append = (value: string) =>
+      writeBrowserStore(db, () => db.prepare('INSERT INTO results VALUES (?)').run(value))
+    const first = append('first')
+    const second = append('second')
+    expect(db.prepare('SELECT * FROM results').all()).toEqual([])
+    fail(new Error('Index creation interrupted'))
+    await expect(pending).rejects.toThrow('Index creation interrupted')
+    await Promise.all([first, second])
+    expect(db.prepare('SELECT value FROM results ORDER BY rowid').all()).toEqual([
+      { value: 'first' },
+      { value: 'second' },
+    ])
+  } finally {
+    db.close()
+  }
+})
+
+function startDownload(
+  downloads: BrowserDownloads,
+  path: string,
+  nativeLabel = 'native',
+  source = 'https://example.test/download'
+) {
   const item = Object.assign(new EventEmitter(), {
     getFilename: () => basename(path),
     getSavePath: () => path,
-    getURL: () => 'https://example.test/download',
+    getURL: () => source,
+    getURLChain: () => [source],
     getTotalBytes: () => 10,
     getReceivedBytes: () => 10,
     getState: vi.fn<DownloadItem['getState']>(() => 'progressing'),
@@ -28,13 +70,172 @@ function startDownload(downloads: BrowserDownloads, path: string) {
     resume: vi.fn(),
     cancel: vi.fn(),
   })
-  downloads.track({ label: 'task', nativeLabel: 'native' }, item as unknown as DownloadItem)
+  downloads.track({ label: 'task', nativeLabel }, item as unknown as DownloadItem)
   return item
 }
 
 function finishDownload(downloads: BrowserDownloads, path: string, state = 'completed') {
   startDownload(downloads, path).emit('done', {}, state)
 }
+
+test('correlates simultaneous same-name downloads by guest and never deletes files on history clear', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-download-watch-'))
+  const downloads = new BrowserDownloads(directory, () => {})
+  const first = downloads.watchNext('a')
+  const second = downloads.watchNext('b')
+  try {
+    const file = join(directory, 'report.txt')
+    await writeFile(file, 'fixture')
+    const a = startDownload(downloads, file, 'a')
+    const b = startDownload(downloads, file, 'b')
+    b.emit('done', {}, 'cancelled')
+    a.emit('done', {}, 'completed')
+    await expect(second.result).resolves.toMatchObject({
+      cancelled: true,
+      record: { nativeLabel: 'b' },
+    })
+    await expect(first.result).resolves.toMatchObject({
+      cancelled: false,
+      record: { nativeLabel: 'a', path: file },
+    })
+    downloads.clearHistory()
+    await expect(readFile(file, 'utf8')).resolves.toBe('fixture')
+    expect((await downloads.list()).downloads).toHaveLength(0)
+  } finally {
+    first.release()
+    second.release()
+    downloads.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('a timed clear drops recent unsaved history without losing older files or active downloads', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-download-timed-clear-'))
+  const changes: BrowserDownloadChange[] = []
+  const downloads = new BrowserDownloads(directory, event => changes.push(event))
+  const db = new DatabaseSync(join(directory, 'browser-download-history.sqlite'))
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(999)
+  const file = join(directory, 'archive.txt')
+  try {
+    await writeFile(file, 'downloaded')
+    finishDownload(downloads, file)
+    clock.mockReturnValue(1_000)
+    const active = startDownload(downloads, join(directory, 'active.txt'))
+    active.emit('updated', {}, 'interrupted')
+    db.exec('BEGIN EXCLUSIVE')
+    finishDownload(downloads, join(directory, 'unsaved.txt'))
+    db.exec('ROLLBACK')
+    await downloads.clearHistory(1_000)
+    expect(
+      changes.filter(event => 'historyUnavailable' in event).map(event => event.historyUnavailable)
+    ).toEqual([true, false])
+    expect((await downloads.list()).downloads.map(row => row.fileName)).toEqual([
+      'active.txt',
+      'archive.txt',
+    ])
+    expect(active.cancel).not.toHaveBeenCalled()
+    await expect(readFile(file, 'utf8')).resolves.toBe('downloaded')
+    active.emit('done', {}, 'completed')
+    expect((await downloads.list()).downloads[0]?.status).toBe('finished')
+  } finally {
+    clock.mockRestore()
+    db.close()
+    await downloads.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('a guarded export rejects its matching response before it can be assigned a path', async () => {
+  const url = 'https://example.test/document'
+  const downloads = new BrowserDownloads(tmpdir(), () => {})
+  const item = (source: string) =>
+    ({ getURL: () => source, getURLChain: () => [source] }) as DownloadItem
+  const pending = downloads.watchNext('selected', url, () => false)
+  try {
+    expect(downloads.acceptResponse('other', item(url))).toBe(true)
+    expect(downloads.acceptResponse('selected', item(url + '/other'))).toBe(true)
+    expect(downloads.acceptResponse('selected', item(url))).toBe(false)
+    await expect(pending.result).resolves.toBe('blocked')
+    expect(downloads.isActive('selected')).toBe(false)
+    pending.release()
+    const next = downloads.watchNext('selected', url, () => true)
+    pending.release()
+    expect(downloads.isExpected('selected', item(url))).toBe(true)
+    next.release()
+  } finally {
+    pending.release()
+    downloads.stop()
+  }
+})
+
+test('a slow file check shares the download deadline and releases the tab for the next click', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-download-deadline-'))
+  const downloads = new BrowserDownloads(directory, () => {})
+  const browser = {
+    downloads,
+    state: () => ({ nativeLabel: 'native' }),
+  } as unknown as EmbeddedBrowserManager
+  const file = join(directory, 'notes.txt')
+  await writeFile(file, 'downloaded')
+  const click = () =>
+    watchDownload(
+      browser,
+      'task',
+      async () => {
+        finishDownload(downloads, file)
+        return { ok: true }
+      },
+      100,
+      new AbortController().signal
+    )
+  vi.useFakeTimers()
+  try {
+    vi.mocked(stat).mockReturnValueOnce(new Promise<never>(() => {}))
+    const first = click()
+    await vi.advanceTimersByTimeAsync(101)
+    await expect(first).resolves.toMatchObject({ ok: false, error: { code: 'download_timeout' } })
+    await expect(click()).resolves.toMatchObject({ ok: true, path: file })
+  } finally {
+    vi.useRealTimers()
+    await downloads.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('an expired export cannot become a manual download or steal a same-URL retry', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'wework-download-ownership-'))
+  const downloads = new BrowserDownloads(directory, () => {})
+  const source = 'https://example.test/report.pdf#page=2'
+  const first = downloads.exportUrl(source)
+  const retry = downloads.exportUrl(source)
+  const redirected = (url: string) =>
+    ({
+      getURL: () => 'https://static.example.test/file.pdf',
+      getURLChain: () => [url, 'https://static.example.test/file.pdf'],
+    }) as DownloadItem
+  try {
+    downloads.watchNext('selected', first).release()
+    expect(downloads.acceptResponse(undefined, redirected(first))).toBe(false)
+    expect(downloads.acceptResponse('selected', redirected(first))).toBe(false)
+    const next = downloads.watchNext('selected', retry, () => true)
+    expect(downloads.acceptResponse('selected', redirected(first))).toBe(false)
+    expect(downloads.acceptResponse('other', redirected(retry))).toBe(false)
+    expect(downloads.acceptResponse('selected', redirected(source))).toBe(true)
+    const manual = startDownload(downloads, join(directory, 'manual.pdf'), 'selected', source)
+    expect(downloads.acceptResponse('selected', redirected(retry))).toBe(true)
+    const active = startDownload(downloads, join(directory, 'retry.pdf'), 'selected', retry)
+    next.release()
+    next.release()
+    expect(active.cancel).toHaveBeenCalledTimes(1)
+    expect(manual.cancel).not.toHaveBeenCalled()
+    expect(downloads.acceptResponse('selected', redirected(retry))).toBe(false)
+    active.emit('done', {}, 'cancelled')
+    manual.emit('done', {}, 'completed')
+  } finally {
+    await downloads.stop()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 test('a failed history insert retains file actions by trusted ID until history is removed', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'wework-download-write-failure-'))

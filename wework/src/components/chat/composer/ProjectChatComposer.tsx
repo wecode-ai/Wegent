@@ -31,6 +31,7 @@ import type {
 } from './composerMentionCandidates'
 import {
   type ComposerExternalMentionCandidate,
+  type ComposerExternalMentionSource,
   type ComposerFollowUpBehavior,
 } from './composerTextareaTypes'
 import type {
@@ -97,7 +98,7 @@ interface ProjectChatComposerProps {
   workspaceFileApi?: WorkspaceFileApi
   cloudMentionCandidates?: ComposerCloudMentionCandidate[]
   getConversationMentionCandidates?: () => ComposerConversationMentionCandidate[]
-  externalMentionCandidates?: ComposerExternalMentionCandidate[]
+  externalMentionCandidates?: ComposerExternalMentionSource
   mentionScope?: 'all' | 'external'
   cloudProjectCandidates?: ComposerCloudMentionCandidate[]
   cloudSpaceEnabled?: boolean

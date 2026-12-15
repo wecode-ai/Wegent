@@ -1,4 +1,3 @@
-let legacyEmbeddedBrowserOpenRequestSequence = 0
 import { useCallback } from 'react'
 import {
   type RightWorkspaceBrowserState,
@@ -34,6 +33,9 @@ import type {
   DesktopPaneWorkspaceSnapshot,
 } from './desktopPaneWorkspaceState'
 import type { DesktopPaneWorkspaceSession } from './desktopPaneWorkspaceSession'
+
+let legacyEmbeddedBrowserOpenRequestSequence = 0
+
 interface Input {
   services: WorkbenchServices
   workspaceTabId: string | undefined
@@ -69,6 +71,8 @@ export function useDesktopPaneBrowserActions({
       setBrowserStates(current => {
         const currentState = current[tab]
         if (!currentState) return current
+        const fields = Object.keys(update) as (keyof RightWorkspaceBrowserState)[]
+        if (fields.every(field => Object.is(currentState[field], update[field]))) return current
         return {
           ...current,
           [tab]: {
@@ -85,6 +89,7 @@ export function useDesktopPaneBrowserActions({
       tab: RightWorkspaceBrowserTab,
       overrides: Partial<RightWorkspaceBrowserState> = {}
     ): RightWorkspaceBrowserState => ({
+      ownerLabel: defaultEmbeddedBrowserLabel,
       label: browserLabelForRightWorkspaceTab(defaultEmbeddedBrowserLabel, tab),
       browserSessionId: getRightWorkspaceBrowserLabelSuffix(tab),
       url: null,
@@ -105,13 +110,6 @@ export function useDesktopPaneBrowserActions({
           console.error('Failed to synchronize active embedded browser tab:', error)
         }
       )
-      if (defaultEmbeddedBrowserLabel !== DEFAULT_EMBEDDED_BROWSER_LABEL) {
-        void setEmbeddedBrowserActiveTab(DEFAULT_EMBEDDED_BROWSER_LABEL, activeBrowserLabel).catch(
-          error => {
-            console.error('Failed to synchronize default embedded browser tab:', error)
-          }
-        )
-      }
     },
     [defaultEmbeddedBrowserLabel]
   )
@@ -119,7 +117,9 @@ export function useDesktopPaneBrowserActions({
     (
       request?: EmbeddedBrowserOpenRequest | null,
       targetTab?: RightWorkspaceBrowserTab,
-      overrides: Partial<RightWorkspaceBrowserState> = {}
+      overrides: Partial<RightWorkspaceBrowserState> = {},
+      after?: RightWorkspaceBrowserTab,
+      insertIndex?: number
     ) => {
       const tab = targetTab ?? allocateBrowserTab()
       logBrowserOpenDiagnostic('openBrowserTab', {
@@ -167,8 +167,35 @@ export function useDesktopPaneBrowserActions({
               }),
         }
       })
+      setRightPanelTabs(current => {
+        if (targetTab && current.includes(tab)) return current
+        const states = browserStatesRef.current
+        let pinnedCount = 0
+        while (
+          pinnedCount < current.length &&
+          isRightWorkspaceBrowserTab(current[pinnedCount]) &&
+          Boolean(states[current[pinnedCount] as RightWorkspaceBrowserTab]?.pinned)
+        ) {
+          pinnedCount += 1
+        }
+        if (overrides.pinned) {
+          const targetIndex =
+            typeof insertIndex === 'number'
+              ? Math.max(0, Math.min(insertIndex, pinnedCount))
+              : pinnedCount
+          return [...current.slice(0, targetIndex), tab, ...current.slice(targetIndex)]
+        }
+        if (typeof insertIndex === 'number') {
+          const targetIndex = Math.max(pinnedCount, Math.min(insertIndex, current.length))
+          return [...current.slice(0, targetIndex), tab, ...current.slice(targetIndex)]
+        }
+        const index = after ? current.indexOf(after) : -1
+        if (index < 0) return [...current, tab]
+        const targetIndex = Math.max(index + 1, pinnedCount)
+        return [...current.slice(0, targetIndex), tab, ...current.slice(targetIndex)]
+      })
+      if (request?.background) return tab
       setRightPanelOpen(true)
-      setRightPanelTabs(current => (current.includes(tab) ? current : [...current, tab]))
       setRightPanelView(tab)
       syncActiveEmbeddedBrowserLabel(stateLabel)
       return tab
@@ -375,10 +402,10 @@ export function useDesktopPaneBrowserActions({
   const routeEmbeddedBrowserOpenRequest = useCallback(
     (request: EmbeddedBrowserOpenRequest, assignedToPane = false) => {
       const states = browserStatesRef.current
-      const targetByLabel = findBrowserTabByPopupParent(
-        states,
-        request.targetLabel ?? request.label
-      )
+      const targetByLabel =
+        request.disposition === 'new-tab'
+          ? null
+          : findBrowserTabByPopupParent(states, request.targetLabel ?? request.label)
       const requestBaseLabel = request.baseLabel || request.label || DEFAULT_EMBEDDED_BROWSER_LABEL
       const baseLabelMatchesPane =
         requestBaseLabel === defaultEmbeddedBrowserLabel ||
@@ -414,6 +441,15 @@ export function useDesktopPaneBrowserActions({
         source,
         disposition,
       }
+      if (disposition === 'select-tab' || disposition === 'hide-panel') {
+        if (!targetByLabel) return
+        if (disposition === 'hide-panel') {
+          if (rightPanelView === targetByLabel) setRightPanelOpen(false)
+        } else {
+          openBrowserTab(null, targetByLabel)
+        }
+        return
+      }
       const opensNewBrowserTab =
         disposition === 'new-tab' || source === 'user' || source === 'popup'
       const activeBrowserTab = isRightWorkspaceBrowserTab(rightPanelView) ? rightPanelView : null
@@ -423,7 +459,13 @@ export function useDesktopPaneBrowserActions({
         opensNewBrowserTab ? undefined : (targetByLabel ?? activeBrowserTab ?? undefined)
       )
     },
-    [browserStatesRef, defaultEmbeddedBrowserLabel, openBrowserTab, rightPanelView]
+    [
+      browserStatesRef,
+      defaultEmbeddedBrowserLabel,
+      openBrowserTab,
+      rightPanelView,
+      setRightPanelOpen,
+    ]
   )
   return {
     updateBrowserState,

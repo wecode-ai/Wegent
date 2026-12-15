@@ -1,5 +1,6 @@
 import { isMcpAppPanelTab } from '@/features/mcp-apps/workspacePanels'
 import {
+  isRightWorkspaceBrowserTab,
   normalizeRightWorkspacePanelView,
   normalizeRightWorkspacePanelTab,
 } from './desktopWorkbenchMainHelpers'
@@ -27,6 +28,17 @@ import {
   type WorkbenchPaneWorkspaceState,
 } from './desktopWorkbenchMainHelpers'
 import type { SetStateAction } from 'react'
+export interface ClosedBrowserTab {
+  url: string
+  title: string | null
+  customTitle?: string
+  faviconUrl: string | null
+  pinned?: boolean
+  index: number
+}
+
+const MAX_CLOSED_BROWSER_TABS = 20
+
 export interface DesktopPaneWorkspaceSnapshot {
   centralHarnessStarting: boolean
   centralHarnessError: string | null
@@ -34,6 +46,7 @@ export interface DesktopPaneWorkspaceSnapshot {
   rightPanelExpanded: boolean
   rightPanelView: RightWorkspacePanelView
   rightPanelTabs: RightWorkspacePanelTab[]
+  closedBrowserTabs: ClosedBrowserTab[]
   selectedAssistantPlan: SelectedAssistantPlan | null
   selectedSubagentConversationId: string | null
   subagentTranscripts: Record<string, SubagentTranscriptState>
@@ -106,11 +119,13 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
       // A download prompt can outlive the selected tab or either neighbor. Capture
       // the visible neighbors in the existing removal pass over the live tabs.
       let removed = false
+      let removedIndex = -1
       let left: RightWorkspacePanelTab | undefined
       let next = active !== 'launcher' && active !== tab && isAvailable(active) ? active : undefined
-      const rightPanelTabs = snapshot.rightPanelTabs.filter(candidate => {
+      const rightPanelTabs = snapshot.rightPanelTabs.filter((candidate, index) => {
         if (candidate === tab) {
           removed = true
+          removedIndex = index
           return false
         }
         if (!next && isAvailable(candidate)) {
@@ -129,7 +144,7 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
         rightPanelExpanded: Boolean(remaining) && snapshot.rightPanelExpanded,
       }
       publish()
-      return snapshot
+      return { ...snapshot, removedIndex }
     },
     setSelectedAssistantPlan: (
       value: SetStateAction<DesktopPaneWorkspaceSnapshot['selectedAssistantPlan']>
@@ -184,6 +199,51 @@ export function createDesktopPaneWorkspaceState(initial: DesktopPaneWorkspaceSna
     ) => update('fileWorkspaceDirty', value),
     setBrowserStates: (value: SetStateAction<DesktopPaneWorkspaceSnapshot['browserStates']>) =>
       update('browserStates', value),
+    recordClosedBrowserTab(entry: ClosedBrowserTab) {
+      if (!alive) return
+      const next = [...snapshot.closedBrowserTabs, entry].slice(-MAX_CLOSED_BROWSER_TABS)
+      snapshot = { ...snapshot, closedBrowserTabs: next }
+      publish()
+    },
+    popClosedBrowserTab(): ClosedBrowserTab | undefined {
+      if (!alive || snapshot.closedBrowserTabs.length === 0) return undefined
+      const entry = snapshot.closedBrowserTabs[snapshot.closedBrowserTabs.length - 1]
+      snapshot = {
+        ...snapshot,
+        closedBrowserTabs: snapshot.closedBrowserTabs.slice(0, -1),
+      }
+      publish()
+      return entry
+    },
+    toggleBrowserTabPinned(tab: RightWorkspaceBrowserTab) {
+      if (!alive) return
+      const current = snapshot.browserStates[tab]
+      if (!current || current.developmentPreview) return
+      const nextPinned = !current.pinned
+      const nextBrowserStates: DesktopPaneWorkspaceSnapshot['browserStates'] = {
+        ...snapshot.browserStates,
+        [tab]: {
+          ...current,
+          pinned: nextPinned,
+        },
+      }
+      const remaining = snapshot.rightPanelTabs.filter(candidate => candidate !== tab)
+      const isPinnedTab = (candidate: RightWorkspacePanelTab) =>
+        isRightWorkspaceBrowserTab(candidate) && Boolean(nextBrowserStates[candidate]?.pinned)
+      let insertAt = 0
+      while (insertAt < remaining.length && isPinnedTab(remaining[insertAt])) {
+        insertAt += 1
+      }
+      const rightPanelTabs = snapshot.rightPanelTabs.includes(tab)
+        ? [...remaining.slice(0, insertAt), tab, ...remaining.slice(insertAt)]
+        : snapshot.rightPanelTabs
+      snapshot = {
+        ...snapshot,
+        browserStates: nextBrowserStates,
+        rightPanelTabs,
+      }
+      publish()
+    },
   }
 }
 export type DesktopPaneWorkspaceState = ReturnType<typeof createDesktopPaneWorkspaceState>
@@ -209,6 +269,7 @@ export function createDesktopPaneWorkspaceStateForPane(
       >
       return restoredTabs.filter(tab => !isMcpAppPanelTab(tab)).map(normalizeRightWorkspacePanelTab)
     })(),
+    closedBrowserTabs: [],
     selectedAssistantPlan: initialWorkspaceState?.selectedAssistantPlan ?? null,
     selectedSubagentConversationId: null,
     subagentTranscripts: {},

@@ -165,7 +165,10 @@ function BrowserAgentApprovalNoticeCard({
               </span>
             </div>
           ) : null}
-          <p id="browser-agent-approval-desc" className="mt-2 text-sm text-text-primary">
+          <p
+            id="browser-agent-approval-desc"
+            className="mt-2 whitespace-pre-line break-words text-sm text-text-primary"
+          >
             {reason}
           </p>
           {targetName && !reason?.includes(targetName) ? (

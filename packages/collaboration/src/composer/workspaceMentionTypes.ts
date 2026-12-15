@@ -12,7 +12,7 @@ export interface ComposerMentionPresentation {
 }
 export interface ComposerExternalMentionPresentation {
   id: string
-  type: 'agent' | 'user' | 'group' | 'issue'
+  type: 'agent' | 'user' | 'group' | 'issue' | 'browser'
   title: string
   metaLabel: string
   testId?: string

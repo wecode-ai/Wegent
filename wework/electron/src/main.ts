@@ -1,3 +1,4 @@
+import { installDevicePermissions } from './host/browser-device-permissions.js'
 import { ModelConfigurationStore } from './host/model-configuration-store.js'
 import { ModelRuntimeRequest } from './host/model-runtime-request.js'
 import { CloudModelRuntime } from './host/cloud-model-runtime.js'
@@ -938,6 +939,8 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       params.partition = EMBEDDED_BROWSER_PARTITION
       webPreferences.session = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
       webPreferences.preload = browserAnnotationPreloadPath
+      // Only the browser guest can register page tools. The testing API stays off.
+      webPreferences.enableBlinkFeatures = 'WebMCP'
     }
     webPreferences.backgroundThrottling = workbenchBackgroundThrottling(process.platform)
     delete params.allowpopups
@@ -997,6 +1000,21 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
   })
   contents.once('destroyed', () => pendingEmbeddedBrowserAttachments.delete(contents.id))
 }
+
+ipcMain.on('wework:browser-form-edited', event => {
+  if (event.senderFrame !== event.sender.mainFrame) return
+  const record = embeddedBrowser?.tabs.byGuest(event.sender.id)
+  if (record) record.tab.dirty = true
+})
+
+ipcMain.on('wework:browser-media-state', (event, state: unknown) => {
+  if (event.senderFrame !== event.sender.mainFrame || !state || typeof state !== 'object') return
+  embeddedBrowser?.setMediaActivity(
+    event.sender.id,
+    'camera' in state && state.camera === true,
+    'microphone' in state && state.microphone === true
+  )
+})
 
 ipcMain.on('wework:browser-annotation-event', (event, payload: unknown) => {
   browserAnnotations?.handleRuntimeEvent(event.sender.id, payload)
@@ -2145,6 +2163,46 @@ function installApplicationMenu(): void {
         windowLabel: menuLabelForWindow(window),
       })
     },
+    refreshWindow: window => {
+      // Electron's <webview> guest WebContents.isFocused() stays true even after focus returns
+      // to the host page (e.g. clicking conversation text or composer), so check the host DOM's
+      // document.activeElement to distinguish browser focus from workbench focus accurately.
+      void window.webContents
+        .executeJavaScript(
+          `(() => {
+            const active = document.activeElement
+            if (!(active instanceof Element)) return false
+            let panel = null
+            if (active.tagName === 'WEBVIEW') {
+              const label = active.getAttribute('data-wework-browser-label')
+              if (label) {
+                for (const candidate of document.querySelectorAll('[data-testid="workspace-browser-panel"]:not(.hidden)')) {
+                  if (candidate.getAttribute('data-embedded-browser-label') === label) {
+                    panel = candidate
+                    break
+                  }
+                }
+              }
+            } else {
+              panel = active.closest('[data-testid="workspace-browser-panel"]')
+              if (!panel && active.closest('[data-testid="workspace-browser-find-bar"]')) {
+                panel = document.querySelector('[data-testid="workspace-browser-panel"]:not(.hidden)')
+              }
+            }
+            if (!panel) return false
+            return !panel.dispatchEvent(
+              new CustomEvent('wework:browser-reload-request', { bubbles: true, cancelable: true })
+            )
+          })()`,
+          true
+        )
+        .then(handled => {
+          if (!handled && !window.isDestroyed()) window.webContents.reload()
+        })
+        .catch(() => {
+          if (!window.isDestroyed()) window.webContents.reload()
+        })
+    },
     openDevTools: window => openWindowDevTools(window),
     openLogDirectory: openApplicationLogDirectory,
     openProcessExplorer: openProcessExplorerWindow,
@@ -2868,11 +2926,28 @@ async function configureDesktopRuntime(): Promise<void> {
     },
     openSchemeInMainWindow,
     desktopDownloadPolicy,
-    contentsId => dshWindowLabels.get(contentsId) ?? null
+    contentsId => dshWindowLabels.get(contentsId) ?? null,
+    (label, next) =>
+      next ? browserAnnotations?.moveLabel(label, next) : browserAnnotations?.closeLabel(label)
   )
+  const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
+  installDevicePermissions(
+    browserSession,
+    embeddedBrowser.profile,
+    () => nativeDialogLanguage ?? app.getLocale()
+  )
+  browserSession.registerPreloadScript({
+    type: 'frame',
+    filePath: resolve(packageRoot, 'dist/browser-media-preload.cjs'),
+  })
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
+    language: () => nativeDialogLanguage ?? app.getLocale(),
     publish: state => {
+      embeddedBrowser?.setAnnotationActivity(
+        state.label,
+        state.mode !== 'off' || state.comments.length > 0
+      )
       desktopHostEvents.publish(
         'browser.annotation-state',
         state as unknown as Record<string, unknown>

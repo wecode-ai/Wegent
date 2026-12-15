@@ -1,3 +1,4 @@
+import { browserTabMentions } from '@/features/browser-tabs/browserMentions'
 import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
@@ -257,6 +258,11 @@ function DesktopWorkbenchConversationSurface({
     clearCurrentGoal,
     showPageTopBar,
   } = model
+  const findBrowserMentions = useMemo(
+    () => browserTabMentions(model.browserStates, t('workbench.browser_mention')),
+    [model.browserStates, t]
+  )
+  const getBrowserMentions = useStableEvent(findBrowserMentions)
   const openConversationWorkspaceFile = useStableEvent(openWorkspaceFileFromMessage)
   const openConversationSubagent = useStableEvent(openSubagentConversation)
   const activeNewChatProvider = findRuntimeProvider(activeNewChatRuntime)
@@ -757,6 +763,7 @@ function DesktopWorkbenchConversationSurface({
                                     />
                                   )}
                                   <ScopedDraftChatInput
+                                    externalMentionCandidates={getBrowserMentions}
                                     alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                                     autoFocus
                                     nativeEmptyCaret
@@ -935,6 +942,7 @@ function DesktopWorkbenchConversationSurface({
                       className="mb-3"
                     />
                     <ScopedDraftChatInput
+                      externalMentionCandidates={getBrowserMentions}
                       alwaysShowComposerToolbar={alwaysShowComposerToolbar}
                       showProjectWorkBar={presentation !== 'popout'}
                       autoFocus

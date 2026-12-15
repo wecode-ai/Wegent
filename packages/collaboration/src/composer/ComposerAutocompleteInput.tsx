@@ -255,13 +255,17 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   const filteredExternalMentionCandidates = useMemo(() => {
     if (activeMenu?.kind !== 'mention') return []
     const query = activeMenu.trigger.query.trim().toLocaleLowerCase()
+    const external =
+      typeof externalMentionCandidates === 'function'
+        ? externalMentionCandidates(query)
+        : externalMentionCandidates
     const candidates =
       mentionScope === 'external'
-        ? externalMentionCandidates.filter(candidate =>
+        ? external.filter(candidate =>
             activeMenu.symbol === '#' ? candidate.type === 'issue' : candidate.type !== 'issue'
           )
-        : externalMentionCandidates
-    if (!query) return candidates
+        : external
+    if (!query || typeof externalMentionCandidates === 'function') return candidates
     return candidates.filter(candidate =>
       [candidate.title, ...(candidate.searchAliases ?? [])].some(value =>
         value.toLocaleLowerCase().includes(query)

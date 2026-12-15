@@ -1,0 +1,210 @@
+import { siteOrigin, type SitePermission, type SiteDecision } from '../shared/browser-profile.js'
+import type { EmbeddedBrowserManager } from './embedded-browser-manager.js'
+import { sameTargetPage } from './browser-approved-targets.js'
+import { workspaceExportTarget } from './browser-workspace-export.js'
+import { subtitleOptions } from './browser-subtitles.js'
+
+interface AccessRequest {
+  action: string
+  url?: string
+  options?: Record<string, unknown>
+}
+
+const localActions = new Set([
+  'status',
+  'tabs',
+  'capabilities',
+  'finishTabs',
+  'hidePanel',
+  'clearData',
+  'batch',
+  'nativeInputProbe',
+])
+const reads = new Set([
+  'navigate',
+  'newTab',
+  'open',
+  'back',
+  'forward',
+  'reload',
+  'inspect',
+  'locate',
+  'evaluate',
+  'waitFor',
+  'screenshot',
+  'console',
+  'axProbe',
+  'present',
+  'assets',
+  'pageState',
+  'tab',
+  'selectTab',
+  'handoff',
+  'resize',
+])
+const sensitive = new Set(['clipboard', 'webTools', 'history'])
+export const fileActions = new Set(['saveAssets', 'export', 'exportDocument', 'exportSubtitles'])
+
+function operation(request: AccessRequest): SitePermission {
+  if (request.action === 'uploadFile') return 'upload'
+  if (request.options?.expect === 'download' || fileActions.has(request.action)) return 'download'
+  if (request.action === 'clipboard') return 'clipboard'
+  if (request.action === 'webTools' || request.action === 'callWebTool') return 'webTools'
+  if (request.action === 'history') return 'history'
+  return reads.has(request.action) ? 'browse' : 'interact'
+}
+
+export function siteDenied(message = 'This website or operation is blocked by browser settings.') {
+  return { ok: false, error: { code: 'site_denied', message, recoverable: false } }
+}
+
+/** A read approval belongs only to its original site. Recheck redirects before returning any data. */
+export function canReadSite(
+  browser: EmbeddedBrowserManager,
+  label: string,
+  granted?: string | null
+) {
+  if (browser.handoff?.(label)) return false
+  const current = siteOrigin(browser.approvalPage(label)?.url ?? '')
+  if (!current || current === granted) return true
+  try {
+    return !['ask', 'block'].includes(browser.profile.rule(current, 'browse'))
+  } catch {
+    return false
+  }
+}
+
+export async function checkSiteAccess(
+  browser: EmbeddedBrowserManager,
+  label: string,
+  request: AccessRequest,
+  signal: AbortSignal,
+  deadline?: number,
+  assetNames?: string[]
+) {
+  if (localActions.has(request.action)) return { forceApproval: false }
+  const page = browser.approvalPage(label)
+  const destination = ['newTab', 'open', 'navigate'].includes(request.action)
+    ? request.url
+    : page?.url
+  const origin = request.action === 'history' ? '*' : siteOrigin(destination ?? '')
+  const permission = operation(request)
+  if (!origin && fileActions.has(request.action)) return { failure: siteDenied() }
+  if (!origin && !sensitive.has(permission)) return { forceApproval: false }
+  const profile = browser.profile
+  const version = profile.version
+  let permissionDecision, browseDecision
+  let interaction: SiteDecision = 'inherit'
+  try {
+    browseDecision = permission === 'history' ? 'allow' : profile.rule(origin ?? '*', 'browse')
+    permissionDecision =
+      permission === 'browse' ? browseDecision : profile.rule(origin ?? '*', permission)
+    if (
+      (permission === 'download' && request.action === 'click') ||
+      request.action === 'callWebTool' ||
+      (request.action === 'clipboard' && request.options?.operation === 'paste')
+    ) {
+      interaction = profile.rule(origin ?? '*', 'interact')
+    }
+  } catch {
+    return {
+      failure: siteDenied(
+        'Browser permissions could not be read. Repair the local settings before using automation.'
+      ),
+    }
+  }
+  if (browseDecision === 'block' || permissionDecision === 'block' || interaction === 'block')
+    return { failure: siteDenied() }
+  const plan =
+    request.action === 'exportDocument'
+      ? workspaceExportTarget(page?.url ?? '', request.options?.format)
+      : request.action === 'exportSubtitles'
+        ? subtitleOptions(request.options?.format, request.options?.language)
+        : null
+  if (plan && !plan.ok) return { failure: plan }
+  const forceApproval =
+    interaction === 'ask' ||
+    permissionDecision === 'ask' ||
+    sensitive.has(permission) ||
+    (request.options?.expect === 'dialog' && request.options.accept === true) ||
+    fileActions.has(request.action)
+  const requireSitePrompt =
+    (interaction === 'ask' && request.action !== 'click') ||
+    browseDecision === 'ask' ||
+    (permissionDecision === 'ask' && !['upload', 'interact'].includes(permission)) ||
+    (sensitive.has(permission) && permissionDecision !== 'allow') ||
+    request.action === 'callWebTool' ||
+    (fileActions.has(request.action) && permissionDecision !== 'allow')
+  if (requireSitePrompt) {
+    const target = {
+      permission,
+      origin,
+      operation: request.action,
+      ...(plan
+        ? { format: plan.format, ...('language' in plan ? { language: plan.language } : {}) }
+        : {}),
+      ...(request.action === 'callWebTool'
+        ? { name: String(request.options?.name ?? '').slice(0, 160) }
+        : {}),
+      ...(request.action === 'clipboard'
+        ? { clipboardAction: String(request.options?.operation ?? '').slice(0, 32) }
+        : {}),
+      ...(request.action === 'saveAssets'
+        ? {
+            assetNames,
+            requested: Array.isArray(request.options?.assetIds)
+              ? request.options.assetIds.length
+              : 0,
+          }
+        : {}),
+      ...(request.action === 'history'
+        ? { limit: Math.min(100, Math.max(1, Number(request.options?.limit) || 25)) }
+        : {}),
+    }
+    const approval = browser.registerAgentApproval(
+      label,
+      request.action,
+      {
+        ok: false,
+        error: { code: 'approval_required' },
+        approval: { risk: 'high', actionKind: request.action, reason: 'Site access', target },
+      },
+      { pageUrl: origin ?? undefined, pageTitle: page?.title },
+      deadline
+    )
+    if (!approval) return { failure: siteDenied() }
+    const decision = browser.waitForAgentApproval(label, approval.approvalId, signal)
+    browser.emitAgentState(label, 'needs_user', {
+      action: request.action,
+      errorCode: 'approval_required',
+    })
+    const response = await decision
+    if (response !== 'approved' || signal.aborted)
+      return {
+        failure: {
+          ok: false,
+          error: {
+            code: 'approval_' + response,
+            message: 'Website access was not approved.',
+            recoverable: false,
+          },
+        },
+      }
+    browser.emitAgentState(label, 'running', { action: request.action })
+  }
+  const valid = () => {
+    if (profile.version !== version || browser.handoff?.(label)) return false
+    const current = browser.approvalPage(label)
+    return page ? !!current && sameTargetPage(page, current) : !current
+  }
+  if (!valid()) return { failure: siteDenied('The website or permissions changed before access.') }
+  return {
+    forceApproval,
+    valid,
+    permission,
+    origin,
+    canRead: (target = label) =>
+      profile.version === version && canReadSite(browser, target, origin),
+    allowUpload: permission === 'upload' && permissionDecision === 'allow',
+  }
+}

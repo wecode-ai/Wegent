@@ -390,13 +390,107 @@ describe('installNativeContextMenu', () => {
       ])
     })
 
-    test('shows copy and inspect for selected text', async () => {
-      const { buildMenu, trigger } = browserSetup()
+    test('shows copy, web search and inspect for selected text', async () => {
+      const { actions, buildMenu, trigger } = browserSetup()
 
-      await trigger({ mediaType: 'none', selectionText: 'hello', x: 10, y: 20 })
+      await trigger({ mediaType: 'none', selectionText: 'hello world', x: 10, y: 20 })
 
       const [items] = buildMenu.mock.calls[0] ?? []
-      expect(items?.map(item => item.label ?? item.type)).toEqual(['Copy', 'separator', 'Inspect'])
+      expect(items?.map(item => item.label ?? item.type)).toEqual([
+        'Copy',
+        'Search Google for "hello world"',
+        'separator',
+        'Inspect',
+      ])
+      items?.[1]?.click?.()
+      expect(actions.openLinkInNewTab).toHaveBeenCalledWith(
+        'https://www.google.com/search?q=hello+world'
+      )
+    })
+
+    test('truncates long search previews and shows search in editable selections', async () => {
+      const { actions, buildMenu, trigger } = setup('zh-CN', imageContext(), 'browser')
+
+      await trigger({
+        isEditable: true,
+        mediaType: 'none',
+        selectionText: '  这是一个非常长的选中搜索文本用于验证菜单截断行为是否正常  ',
+        x: 10,
+        y: 20,
+      })
+
+      const [items] = buildMenu.mock.calls[0] ?? []
+      const searchItem = items?.find(item => item.label?.startsWith('使用 Google 搜索'))
+      expect(searchItem?.label).toBe(
+        '使用 Google 搜索“这是一个非常长的选中搜索文本用于验证菜单截断行为…”'
+      )
+      searchItem?.click?.()
+      expect(actions.openLinkInNewTab).toHaveBeenCalledWith(
+        `https://www.google.com/search?${new URLSearchParams({
+          q: '这是一个非常长的选中搜索文本用于验证菜单截断行为是否正常',
+        })}`
+      )
+    })
+
+    test('shows save page, print and view page source for http/https pages', async () => {
+      const savePageAs = vi.fn(async () => undefined)
+      const printPage = vi.fn(async () => undefined)
+      const { actions, buildMenu, trigger } = browserSetup({
+        canGoBack: true,
+        canGoForward: false,
+        canReload: true,
+        pageUrl: 'https://example.com/docs?q=1',
+      })
+      ;(actions as Record<string, unknown>).savePageAs = savePageAs
+      ;(actions as Record<string, unknown>).printPage = printPage
+
+      await trigger({ mediaType: 'none', selectionText: '', x: 10, y: 20 })
+
+      const [items] = buildMenu.mock.calls[0] ?? []
+      expect(items?.map(item => item.label ?? item.type)).toEqual([
+        'Back',
+        'Forward',
+        'Reload',
+        'separator',
+        'Save Page As...',
+        'Print...',
+        'separator',
+        'View Page Source',
+        'Inspect',
+      ])
+      items?.find(item => item.label === 'Save Page As...')?.click?.()
+      items?.find(item => item.label === 'Print...')?.click?.()
+      items?.find(item => item.label === 'View Page Source')?.click?.()
+      await vi.waitFor(() => {
+        expect(savePageAs).toHaveBeenCalledOnce()
+        expect(printPage).toHaveBeenCalledOnce()
+      })
+      expect(actions.openLinkInNewTab).toHaveBeenCalledWith(
+        'view-source:https://example.com/docs?q=1'
+      )
+    })
+
+    test('omits save page and view source for non-web or credentialed page URLs', async () => {
+      const savePageAs = vi.fn(async () => undefined)
+      const { actions, buildMenu, trigger } = browserSetup({
+        canGoBack: false,
+        canGoForward: false,
+        canReload: true,
+      })
+      ;(actions as Record<string, unknown>).savePageAs = savePageAs
+
+      for (const pageURL of [
+        'file:///tmp/demo.html',
+        'view-source:https://example.com/',
+        'https://user:pass@example.com/secret',
+      ]) {
+        buildMenu.mockClear()
+        await trigger({ mediaType: 'none', pageURL, selectionText: '', x: 10, y: 20 })
+        const [items] = buildMenu.mock.calls[0] ?? []
+        const labels = items?.map(item => item.label) ?? []
+        expect(labels).not.toContain('Save Page As...')
+        expect(labels).not.toContain('View Page Source')
+      }
     })
 
     test('shows only cut, copy, paste and inspect in editable areas', async () => {

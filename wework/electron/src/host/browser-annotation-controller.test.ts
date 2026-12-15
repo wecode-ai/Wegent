@@ -30,6 +30,7 @@ function harness() {
   const sent: Array<{ channel: string; payload: unknown }> = []
   const states: unknown[] = []
   const browser = {
+    attachAnnotationImage: vi.fn(),
     capture: vi.fn().mockResolvedValue('data:image/png;base64,c2NyZWVuc2hvdA=='),
     labelForContentsId: vi.fn().mockReturnValue(LABEL),
     send: vi.fn((_label: string, channel: string, payload: unknown) => {
@@ -172,6 +173,52 @@ describe('BrowserAnnotationController', () => {
         }
       ).state?.draft
     ).toBeNull()
+  })
+
+  test('attaches a crop only on request and clears previous documents when the draft is cleared', async () => {
+    const { browser, controller } = harness()
+    controller.start(LABEL, 'batch')
+    const rect = anchor().rect
+    const first = {
+      kind: 'text',
+      pageUrl: URL,
+      frameUrl: URL,
+      framePath: [],
+      selector: '#text',
+      textId: 'selected',
+      selectedText: 'Selected\nphrase',
+      rect,
+      selectionRects: [rect],
+    }
+    controller.handleRuntimeEvent(7, { type: 'create-draft', anchor: first })
+    await vi.waitFor(() => expect(browser.capture).toHaveBeenCalledTimes(1))
+    await controller.saveDraft({ comment: 'Preserve the break', designChanges: [] })
+    expect(controller.state(LABEL).comments[0].anchor).toMatchObject(first)
+    expect(browser.attachAnnotationImage).not.toHaveBeenCalled()
+    const next = 'https://example.com/second'
+    controller.handleRuntimeEvent(7, {
+      type: 'runtime-ready',
+      pageSessionId: 'next',
+      pageUrl: next,
+    })
+    controller.start(LABEL, 'batch')
+    controller.handleRuntimeEvent(7, {
+      type: 'create-draft',
+      anchor: { ...anchor(), pageUrl: next, frameUrl: next },
+    })
+    await vi.waitFor(() => expect(browser.capture).toHaveBeenCalledTimes(2))
+    await controller.saveDraft({
+      comment: 'Add a screenshot',
+      includeScreenshot: true,
+      designChanges: [],
+    })
+    expect(browser.attachAnnotationImage).toHaveBeenCalledExactlyOnceWith(
+      LABEL,
+      'data:image/png;base64,c2NyZWVuc2hvdA=='
+    )
+    controller.clear(LABEL, true)
+    controller.handleRuntimeEvent(7, { type: 'runtime-ready', pageSessionId: 'back', pageUrl: URL })
+    expect(controller.state(LABEL).comments).toEqual([])
   })
 
   test('increments the runtime revision after the original view is rendered', () => {
@@ -377,5 +424,29 @@ describe('BrowserAnnotationController', () => {
       mode: 'off',
       originalView: false,
     })
+  })
+
+  test('strips page siteSuggestion when host permission is revoked after sync', async () => {
+    let allowed = true
+    const { browser, controller } = harness()
+    Object.assign(browser, { allowSiteSuggestions: () => allowed })
+    controller.start(LABEL, 'batch')
+    allowed = false
+    const withSuggestion: BrowserElementAnchor = {
+      ...anchor(),
+      siteSuggestion: {
+        origin: 'https://example.com',
+        label: 'Hint',
+        suggestion: 'Untrusted hint',
+      },
+    }
+    controller.handleRuntimeEvent(7, { type: 'create-draft', anchor: withSuggestion })
+    await vi.waitFor(() => expect(browser.capture).toHaveBeenCalledOnce())
+    await controller.saveDraft({ comment: 'Check permission', designChanges: [] })
+    const savedAnchor = controller.state(LABEL).comments[0]?.anchor
+    expect(savedAnchor?.kind).toBe('element')
+    if (savedAnchor?.kind === 'element') {
+      expect(savedAnchor.siteSuggestion).toBeUndefined()
+    }
   })
 })

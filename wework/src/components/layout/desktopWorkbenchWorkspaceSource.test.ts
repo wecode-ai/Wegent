@@ -123,9 +123,78 @@ describe('desktopWorkbenchWorkspaceSource deferred browser open routing', () => 
     }
     listenMock.emit(newer)
     expect(source.getSnapshot().pendingBrowserOpenRequests[pane]).toEqual(newer)
-    source.setPendingBrowserOpenRequests({})
+    source.markBrowserOpenRequestHandled(pane, newer.id)
     await Promise.resolve()
     expect(source.getSnapshot().pendingBrowserOpenRequests[pane]).toBeUndefined()
+    first()
+    next()
+  })
+
+  test('delivers simultaneous new tabs in order without a stale acknowledgement skipping a tab', () => {
+    const source = createDesktopWorkbenchWorkspaceSource()
+    const pane = 'blank:1'
+    const release = source
+      .observe({
+        activePaneKey: pane,
+        runtimePaneKeysKey: '[]',
+        resolveBrowserOpenRequestPaneKey: () => pane,
+      })
+      .subscribe(vi.fn())
+    const open = (id: string) =>
+      listenMock.emit({
+        id,
+        url: 'https://example.test/' + id,
+        baseLabel: DEFAULT_EMBEDDED_BROWSER_LABEL,
+        targetLabel: id,
+        source: 'agent',
+        disposition: 'new-tab',
+        background: true,
+      })
+    const pending = () => source.getSnapshot().pendingBrowserOpenRequests[pane]?.id
+    open('a')
+    open('b')
+    open('c')
+    expect(pending()).toBe('a')
+    source.markBrowserOpenRequestHandled(pane, 'a')
+    source.markBrowserOpenRequestHandled(pane, 'a')
+    expect(pending()).toBe('b')
+    source.markBrowserOpenRequestHandled(pane, 'b')
+    expect(pending()).toBe('c')
+    source.markBrowserOpenRequestHandled(pane, 'c')
+    expect(pending()).toBeUndefined()
+    release()
+  })
+
+  test('retains separate background tabs until their task becomes available', async () => {
+    const source = createDesktopWorkbenchWorkspaceSource()
+    const pane = 'runtime:mac:new-task'
+    const routing = {
+      activePaneKey: pane,
+      runtimePaneKeysKey: '[]',
+      resolveBrowserOpenRequestPaneKey: () => null,
+    }
+    const first = source.observe(routing).subscribe(vi.fn())
+    for (const id of ['a', 'b'])
+      listenMock.emit({
+        id,
+        url: 'https://example.test/' + id,
+        baseLabel: 'workspace-browser-new-task',
+        targetLabel: id,
+        source: 'agent',
+        disposition: 'new-tab',
+        background: true,
+      })
+    const next = source
+      .observe({
+        ...routing,
+        runtimePaneKeysKey: JSON.stringify([pane]),
+        resolveBrowserOpenRequestPaneKey: () => pane,
+      })
+      .subscribe(vi.fn())
+    await Promise.resolve()
+    expect(source.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('a')
+    source.markBrowserOpenRequestHandled(pane, 'a')
+    expect(source.getSnapshot().pendingBrowserOpenRequests[pane]?.id).toBe('b')
     first()
     next()
   })

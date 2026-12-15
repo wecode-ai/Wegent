@@ -32,6 +32,7 @@
     "electron": "43.0.0",
     "electron-builder": "26.15.3",
     "pnpm": "11.7.0",
+    "rolldown": "1.2.5",
     "typescript": "~6.0.2",
     "vitest": "4.1.7"
   },

@@ -26,12 +26,36 @@ import {
   logBrowserOpenDiagnostic,
 } from './workspaceBrowserSessionTypes'
 export function createBrowserNavigation(model: BrowserSessionModel) {
+  let currentMedia: EmbeddedBrowserPageState['media']
+  let currentDocumentId: string | undefined
+  let currentActivity: EmbeddedBrowserPageState['activity']
   const applyNativePageStatus = (pageState: {
+    activity?: EmbeddedBrowserPageState['activity']
+    media?: EmbeddedBrowserPageState['media']
+    documentId?: string
     isLoading: boolean
     canGoBack?: boolean
     canGoForward?: boolean
     navigationError?: EmbeddedBrowserNavigationError | null
   }): void => {
+    const { media } = pageState
+    if (
+      media?.audible !== currentMedia?.audible ||
+      media?.muted !== currentMedia?.muted ||
+      media?.microphone !== currentMedia?.microphone ||
+      media?.camera !== currentMedia?.camera
+    ) {
+      currentMedia = media
+      model.options.onMediaChange?.(media)
+    }
+    if (
+      pageState.documentId &&
+      (pageState.documentId !== currentDocumentId || pageState.activity !== currentActivity)
+    ) {
+      currentDocumentId = pageState.documentId
+      currentActivity = pageState.activity
+      model.options.onDocumentChange?.(currentDocumentId, currentActivity)
+    }
     const nextNavigationError = pageState.navigationError ?? null
     model.set('navigationError', nextNavigationError)
     model.set('status', nextNavigationError ? 'error' : pageState.isLoading ? 'loading' : 'ready')
@@ -54,6 +78,9 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
   const updatePageUrl = (url: string | null, pageTitle?: string | null): void => {
     const pendingNavigationUrl = model.runtime.pendingNavigationUrl
     if (pendingNavigationUrl && url && url !== pendingNavigationUrl) return
+    if (url !== model.state.pageUrl) {
+      model.set('bookmarkDialogRequest', null)
+    }
     model.set('pageUrl', url)
     model.options.onUrlChange?.(url)
     if (url) {
@@ -114,7 +141,7 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
       model.set('error', model.options.t('workbench.browser_control_failed'))
     }
   }
-  const reloadCurrentUrl = (url: string): void => {
+  const reloadCurrentUrl = (url: string, ignoreCache = false): void => {
     model.set('navigationError', null)
     if (!model.embeddedBrowserAvailable) {
       model.set('currentUrl', null)
@@ -131,7 +158,9 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
     }
     model.set('status', 'loading')
     model.set('error', null)
-    void model.actions.runBrowserCommand(() => reloadEmbeddedBrowser(model.options.label))
+    void model.actions.runBrowserCommand(() =>
+      reloadEmbeddedBrowser(model.options.label, ignoreCache ? { ignoreCache: true } : undefined)
+    )
   }
   const openBrowserUrl = (rawUrl: string): void => {
     const nextUrl = normalizeBrowserUrl(rawUrl)
@@ -185,10 +214,23 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
     model.runtime.addressEditing = false
     model.dom.addressInput?.blur()
   }
-  const handleReload = (): void => {
+  const handleReload = (ignoreCache = false): void => {
     if (!model.activePageUrl) return
     if (model.state.annotationMode) model.actions.exitAnnotationMode()
-    model.actions.reloadCurrentUrl(model.activePageUrl)
+    const failedUrl = model.state.navigationError?.url ?? model.activePageUrl
+    if (
+      model.state.navigationError &&
+      model.runtime.nativeBrowserOpen &&
+      /^https?:\/\//i.test(failedUrl)
+    ) {
+      model.set('status', 'loading')
+      model.set('navigationError', null)
+      void model.actions.runBrowserCommand(() =>
+        navigateEmbeddedBrowser(failedUrl, model.options.label)
+      )
+      return
+    }
+    model.actions.reloadCurrentUrl(model.activePageUrl, ignoreCache)
   }
   const handleOpenExternal = (): void => {
     if (!model.activePageUrl || model.internalExtensionPage) return
@@ -332,7 +374,8 @@ export function createBrowserNavigation(model: BrowserSessionModel) {
           visible || !model.options.active,
           !requestId,
           observer?.id,
-          model.options.browserTabId.startsWith('browser:')
+          model.options.browserTabId.startsWith('browser:'),
+          model.options.ownerLabel
         )
         const pageState = await (observer?.trackOpen(opening) ?? opening)
         if (isAbandoned()) {

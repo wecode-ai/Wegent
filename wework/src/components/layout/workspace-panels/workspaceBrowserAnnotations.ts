@@ -54,6 +54,7 @@ export function createBrowserAnnotations(model: BrowserSessionModel) {
     model.set('annotationRevision', state.revision)
     model.set('annotationRuntimeRevision', incomingRuntimeRevision)
     model.set('annotationOriginalView', state.originalView)
+    model.set('unresolvedAnnotationCount', state.unresolvedIds?.length ?? 0)
     if (!state.scope) return true
     const scope = { ...state.scope, browserTabId: model.options.browserTabId }
     const normalizedState = { ...state, scope }
@@ -165,7 +166,7 @@ export function createBrowserAnnotations(model: BrowserSessionModel) {
       return
     }
     model.runtime.lastAnnotationCommandSequence = model.options.browserAnnotationCommand.sequence
-    void clearEmbeddedBrowserAnnotations(model.options.label)
+    void clearEmbeddedBrowserAnnotations(model.options.label, true)
       .then(() => readEmbeddedBrowserAnnotationState(model.options.label))
       .then(state => {
         if (!model.actions.applyAnnotationState(state)) return

@@ -1,3 +1,5 @@
+import { runBrowserStorageTask } from './browser-storage-task.js'
+import type { BrowserImportItem, BrowserHistoryActor } from '../shared/browser-profile.js'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
@@ -111,12 +113,13 @@ function hasTitleCredential(value: string): boolean {
   )
 }
 
-function isHistoryRecordableUrl(value: string): boolean {
+export function isHistoryRecordableUrl(value: string): boolean {
   const url = URL.parse(value)
   return url !== null && HISTORY_PROTOCOLS.includes(url.protocol) && !hasUrlCredential(url)
 }
 
 export interface BrowserHistoryEntry {
+  actor?: BrowserHistoryActor
   id: string
   url: string
   title: string | null
@@ -124,6 +127,7 @@ export interface BrowserHistoryEntry {
 }
 
 export interface BrowserHistorySearch {
+  actor?: BrowserHistoryActor
   text: string
   endTimeMs: number | null
   offset: number
@@ -133,11 +137,21 @@ export interface BrowserHistorySearch {
 
 export class BrowserHistoryStore {
   private entries: BrowserHistoryEntry[] = []
+  private readonly terms = new WeakMap<BrowserHistoryEntry, { url: string; title?: string }>()
   private loaded = false
   private sequence = 0
   private operation = Promise.resolve()
 
   constructor(private readonly path: string) {}
+
+  private matches(entry: BrowserHistoryEntry, needle: string) {
+    let terms = this.terms.get(entry)
+    if (!terms) {
+      terms = { url: entry.url.toLocaleLowerCase(), title: entry.title?.toLocaleLowerCase() }
+      this.terms.set(entry, terms)
+    }
+    return terms.url.includes(needle) || terms.title?.includes(needle)
+  }
 
   search(input: BrowserHistorySearch): Promise<BrowserHistoryEntry[]> {
     return this.run(async () => {
@@ -153,13 +167,9 @@ export class BrowserHistoryStore {
         index--
       ) {
         const entry = this.entries[index]
+        if (input.actor && (entry.actor ?? 'unknown') !== input.actor) continue
         if (input.endTimeMs != null && entry.visitTimeMs >= input.endTimeMs) continue
-        if (
-          needle &&
-          !entry.url.toLocaleLowerCase().includes(needle) &&
-          !entry.title?.toLocaleLowerCase().includes(needle)
-        )
-          continue
+        if (needle && !this.matches(entry, needle)) continue
         if (seen?.has(entry.url)) continue
         seen?.add(entry.url)
         if (offset > 0) offset--
@@ -169,7 +179,12 @@ export class BrowserHistoryStore {
     })
   }
 
-  recordVisit(url: string, visitTimeMs: number, title: string | null): Promise<string | null> {
+  recordVisit(
+    url: string,
+    visitTimeMs: number,
+    title: string | null,
+    actor?: BrowserHistoryActor
+  ): Promise<string | null> {
     return this.run(async () => {
       await this.load()
       if (!isHistoryRecordableUrl(url)) return null
@@ -178,6 +193,7 @@ export class BrowserHistoryStore {
         id,
         url,
         title: normalizedTitle(title),
+        ...(actor && { actor }),
         visitTimeMs,
       })
       if (this.entries.length > MAX_HISTORY_ENTRIES) {
@@ -185,6 +201,25 @@ export class BrowserHistoryStore {
       }
       await this.persist()
       return id
+    })
+  }
+
+  importVisits(rows: BrowserImportItem[]) {
+    return this.run(async () => {
+      await this.load()
+      const capacity = MAX_HISTORY_ENTRIES - this.entries.length
+      if (capacity <= 0 || !rows.length) return 0
+      const next = await runBrowserStorageTask({
+        kind: 'history',
+        path: this.path,
+        rows,
+        current: this.entries,
+        capacity,
+      })
+      if (!next.length) return 0
+      const added = next.length - this.entries.length
+      this.entries = next
+      return added
     })
   }
 
@@ -196,6 +231,7 @@ export class BrowserHistoryStore {
       const entry = this.entries.find(candidate => candidate.id === id && candidate.title == null)
       if (!entry) return
       entry.title = normalized
+      this.terms.delete(entry)
       await this.persist()
     })
   }
@@ -217,8 +253,15 @@ export class BrowserHistoryStore {
     })
   }
 
-  clear(): Promise<void> {
+  clear(since = 0): Promise<void> {
     return this.run(async () => {
+      if (since > 0) {
+        await this.load()
+        const retained = this.entries.filter(entry => entry.visitTimeMs < since)
+        await this.persist(retained)
+        this.entries = retained
+        return
+      }
       // Explicit clearing can replace a corrupt file without parsing its contents.
       await this.persist([])
       this.entries = []
@@ -277,14 +320,18 @@ export class BrowserHistoryStore {
   }
 
   private async persist(entries = this.entries): Promise<void> {
-    await mkdir(dirname(this.path), { recursive: true })
-    const temporaryPath = `${this.path}.tmp`
-    await writeFile(temporaryPath, JSON.stringify(entries), 'utf8')
-    await rename(temporaryPath, this.path)
+    await persistHistory(this.path, entries)
   }
 }
 
-function normalizedTitle(title: string | null): string | null {
+export async function persistHistory(path: string, entries: BrowserHistoryEntry[]) {
+  await mkdir(dirname(path), { recursive: true })
+  const temporaryPath = `${path}.tmp`
+  await writeFile(temporaryPath, JSON.stringify(entries), 'utf8')
+  await rename(temporaryPath, path)
+}
+
+export function normalizedTitle(title: string | null): string | null {
   const normalized = title?.trim()
   return normalized && !hasTitleCredential(normalized) ? normalized : null
 }

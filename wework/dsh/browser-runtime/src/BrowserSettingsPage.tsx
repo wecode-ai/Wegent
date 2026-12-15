@@ -22,8 +22,9 @@ import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { FolderOpen, History, Loader2, Trash2 } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore } from 'react'
+import { BrowserLibrary } from './BrowserLibrary'
 import { BrowserHistoryPage } from './BrowserHistoryPage'
-import { ClearBrowserDataDialog } from './ClearBrowserDataDialog'
+import { ClearBrowserDataDialog, type BrowserClearSelected } from './ClearBrowserDataDialog'
 import {
   SettingsGroup,
   SettingsPage,
@@ -129,12 +130,12 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
     }
   }
 
-  const clearBrowserData = async () => {
+  const clearBrowserData: BrowserClearSelected = async (kinds, range) => {
     setClearing(true)
     setError(null)
     setStatus(null)
     try {
-      await clearEmbeddedBrowserData()
+      await clearEmbeddedBrowserData(kinds, range)
       setClearDialogOpen(false)
       setStatus(t('workbench.browser_settings_clear_success'))
     } catch (clearError) {
@@ -296,6 +297,7 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
         </SettingsGroup>
       </section>
 
+      {browserAvailable && <BrowserLibrary />}
       {(loading || saving || status || error) && (
         <div
           data-testid="browser-settings-status"
@@ -316,7 +318,7 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
         <ClearBrowserDataDialog
           loading={clearing}
           onCancel={() => setClearDialogOpen(false)}
-          onConfirm={() => void clearBrowserData()}
+          onConfirm={clearBrowserData}
         />
       ) : null}
     </SettingsPage>

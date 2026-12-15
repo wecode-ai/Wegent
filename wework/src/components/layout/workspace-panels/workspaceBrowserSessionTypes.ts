@@ -8,6 +8,7 @@ import {
   type EmbeddedBrowserInvalidTlsCertificateEvent,
   type EmbeddedBrowserNavigationError,
   type EmbeddedBrowserOpenRequest,
+  type EmbeddedBrowserPageState,
 } from '@/lib/embedded-browser'
 import { browserDiagnosticOrigin } from '@/lib/browser-url'
 import { BROWSER_ZOOM_DEFAULT_PERCENT } from '@/lib/browser-zoom'
@@ -85,10 +86,23 @@ export function browserOcclusionReducer(
         : state.generation,
   }
 }
+export interface BrowserSwitchSuggestion {
+  id: string
+  title: string
+  url: string
+  select: () => void
+}
 export interface WorkspaceBrowserPanelProps {
+  suggestTabs?: (query: string) => BrowserSwitchSuggestion[]
+  tabTitle?: string | null
   active: boolean
   hideToolbar?: boolean
   label?: string
+  ownerLabel?: string
+  onCloseBrowserTab?(closedNativeLabel: string): void
+  onSelectTabIndex?(index: number | 'last'): void
+  onMediaChange?(media: EmbeddedBrowserPageState['media']): void
+  onDocumentChange?(documentId?: string, activity?: EmbeddedBrowserPageState['activity']): void
   transferFromLabel?: string
   transferredNativeLabel?: string | null
   transferredUrl?: string | null
@@ -97,6 +111,7 @@ export interface WorkspaceBrowserPanelProps {
   codeCommentCount?: number
   codeCommentContexts?: CodeCommentContext[]
   browserAnnotationCommand?: BrowserAnnotationCommand | null
+  onAttachBrowserImage?: (image: File) => void
   onAddCodeComment?: (context: CodeCommentContext) => void
   onReplaceBrowserCodeComments?: (
     scope: BrowserAnnotationScope,
@@ -128,6 +143,7 @@ export function logBrowserAnnotation(message: string, data?: Record<string, unkn
   console.info(BROWSER_ANNOTATION_LOG_PREFIX, message, data ?? {})
 }
 export function getFallbackBrowserTitle(url: string) {
+  if (/^view-source:/i.test(url)) return url
   try {
     const parsedUrl = new URL(url)
     if (parsedUrl.protocol === 'file:') {
@@ -144,6 +160,7 @@ export function getFallbackBrowserTitle(url: string) {
   }
 }
 export function getFallbackFaviconUrl(url: string) {
+  if (/^view-source:/i.test(url)) return null
   try {
     const parsedUrl = new URL(url)
     if (parsedUrl.protocol === 'file:') return null
@@ -248,6 +265,7 @@ export interface BrowserSessionState {
   annotations: BrowserAnnotationComment[]
   annotationRevision: number
   annotationRuntimeRevision: number
+  unresolvedAnnotationCount: number
   annotationOriginalView: boolean
   discardDialogOpen: boolean
   discardingAnnotations: boolean
@@ -278,9 +296,11 @@ export interface BrowserSessionState {
   invalidTlsCertificate: EmbeddedBrowserInvalidTlsCertificateEvent | null
   zoomPercent: number
   findOpen: boolean
+  findFocusRequest: number
   findQuery: string
   findResult: BrowserFindState | null
   findUnavailable: boolean
+  bookmarkDialogRequest: { id: number; url: string } | null
   deviceToolbar: BrowserDeviceToolbarState
   deviceVisualRect: {
     x: number
@@ -398,6 +418,7 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     annotationRevision: 0,
     annotationRuntimeRevision: 0,
     annotationOriginalView: false,
+    unresolvedAnnotationCount: 0,
     discardDialogOpen: false,
     discardingAnnotations: false,
     originalViewHeld: false,
@@ -415,9 +436,11 @@ export function createBrowserSessionInitial(options: BrowserSessionOptions) {
     invalidTlsCertificate: null,
     zoomPercent: BROWSER_ZOOM_DEFAULT_PERCENT,
     findOpen: false,
+    findFocusRequest: 0,
     findQuery: '',
     findResult: null,
     findUnavailable: false,
+    bookmarkDialogRequest: null,
     deviceToolbar: defaultBrowserDeviceToolbarState(),
     deviceVisualRect: null,
   }

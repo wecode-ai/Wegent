@@ -1,9 +1,10 @@
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { beforeEach, describe, expect, test, vi } from 'vitest'
-import type { WebContents } from 'electron'
+import { afterAll, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from 'vitest'
+import type { BrowserWindow, BrowserWindowConstructorOptions, WebContents } from 'electron'
 import { createHash } from 'node:crypto'
 import type { Session } from 'electron'
 import { DshBrowserAuthentication } from '../runtime/dsh-browser-auth.js'
@@ -13,7 +14,9 @@ import {
   FakeWebContents,
 } from '../../test-fixtures/embedded-browser.js'
 import { EmbeddedBrowserManager, type BrowserHostEvent } from './embedded-browser-manager.js'
+import { sanitizePageFilename } from './browser-page-actions.js'
 import { DownloadTargetPolicy } from './download-target-policy.js'
+import { BrowserProfileStore } from './browser-profile-store.js'
 
 describe('EmbeddedBrowserManager lifecycle', () => {
   beforeEach(() => {
@@ -972,7 +975,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     ).rejects.toThrow('Browser operation cancelled')
     expect(contents.loadURL).not.toHaveBeenCalled()
 
-    await manager.searchHistory({ text: '' })
+    await manager.searchHistory({ text: '', endTimeMs: null, offset: 0, maxResults: 10 })
     await rm(directory, { recursive: true, force: true })
   })
 
@@ -1149,6 +1152,122 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     }
   })
 
+  test('handles standard browser shortcuts inside focused guests and routes focused reload', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
+    const events: BrowserHostEvent[] = []
+    const manager = new EmbeddedBrowserManager(directory, event => events.push(event))
+    const hostFocus = vi.fn()
+    const hostWebContents = {
+      id: 42,
+      focus: hostFocus,
+      isDestroyed: () => false,
+    } as unknown as WebContents
+    const contents = new FakeWebContents()
+    const isFocused = vi.fn(() => true)
+    ;(contents as unknown as { isFocused: ReturnType<typeof vi.fn> }).isFocused = isFocused
+    ;(contents as unknown as { hostWebContents: WebContents }).hostWebContents = hostWebContents
+    ;(
+      contents as unknown as { reloadIgnoringCache: ReturnType<typeof vi.fn> }
+    ).reloadIgnoringCache = vi.fn()
+    contents.loadURL.mockImplementation(async url => {
+      contents.commitUrl(url)
+    })
+    manager.attach('workspace-browser-shortcuts', contents as unknown as WebContents)
+    try {
+      const state = await manager.open({
+        label: 'workspace-browser-shortcuts',
+        url: 'https://example.test/page',
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        rightWorkspacePanel: true,
+      })
+      const mod = {
+        meta: process.platform === 'darwin',
+        control: process.platform !== 'darwin',
+      }
+      // Reload and hard reload directly target the guest.
+      expect(
+        emitBeforeInput(contents, { ...mod, key: 'r', code: 'KeyR' }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(contents.reload).toHaveBeenCalledOnce()
+      expect(
+        emitBeforeInput(contents, { ...mod, shift: true, key: 'R', code: 'KeyR' }).preventDefault
+      ).toHaveBeenCalledOnce()
+      expect(
+        (contents as unknown as { reloadIgnoringCache: ReturnType<typeof vi.fn> })
+          .reloadIgnoringCache
+      ).toHaveBeenCalledOnce()
+
+      // Host-chrome shortcuts emit browser-shortcut-request and focus the host window.
+      const shortcutEvents = () =>
+        events
+          .filter(event => event.type === 'browser-shortcut-request')
+          .map(event => event.payload)
+      hostFocus.mockClear()
+      for (const input of [
+        { ...mod, key: 'f', code: 'KeyF' },
+        { ...mod, key: 'l', code: 'KeyL' },
+        { ...mod, key: 'd', code: 'KeyD' },
+        { ...mod, key: 't', code: 'KeyT' },
+      ]) {
+        expect(emitBeforeInput(contents, input).preventDefault).toHaveBeenCalledOnce()
+      }
+      expect(hostFocus).toHaveBeenCalledTimes(4)
+
+      // Reopen, zoom, and tab-switch shortcuts emit without stealing focus from the webpage.
+      hostFocus.mockClear()
+      for (const input of [
+        { ...mod, shift: true, key: 'T', code: 'KeyT' },
+        { ...mod, key: '=', code: 'Equal' },
+        { ...mod, key: '-', code: 'Minus' },
+        { ...mod, key: '0', code: 'Digit0' },
+        { ...mod, key: '2', code: 'Digit2' },
+        { ...mod, key: '9', code: 'Digit9' },
+      ]) {
+        expect(emitBeforeInput(contents, input).preventDefault).toHaveBeenCalledOnce()
+      }
+      expect(hostFocus).not.toHaveBeenCalled()
+      expect(shortcutEvents()).toEqual(
+        [
+          'find',
+          'focus-address',
+          'bookmark',
+          'new-tab',
+          'reopen-tab',
+          'zoom-in',
+          'zoom-out',
+          'zoom-reset',
+          'select-tab-2',
+          'select-tab-last',
+        ].map(action => ({
+          label: 'workspace-browser-shortcuts',
+          nativeLabel: state.nativeLabel,
+          action,
+        }))
+      )
+
+      // view-source popup tabs are allowed only for http/https URLs.
+      manager.requestPopupTab('workspace-browser-shortcuts', 'view-source:https://example.test/a')
+      manager.requestPopupTab('workspace-browser-shortcuts', 'view-source:file:///etc/passwd')
+      const popups = events.filter(event => event.type === 'popup').map(event => event.payload)
+      expect(popups).toEqual([
+        expect.objectContaining({
+          url: 'view-source:https://example.test/a',
+          origin: 'https://example.test',
+        }),
+      ])
+
+      // Save-page filename sanitization strips dotfiles, reserved device names, and unsafe control/BiDi chars.
+      expect(sanitizePageFilename('. .bashrc')).toBe('bashrc')
+      expect(sanitizePageFilename('...   .hidden')).toBe('hidden')
+      expect(sanitizePageFilename('foo. .')).toBe('foo')
+      expect(sanitizePageFilename('CON')).toBe('_CON')
+      expect(sanitizePageFilename('a\x7f\u202eb')).toBe('a__b')
+      expect(sanitizePageFilename(`${'a'.repeat(79)}😀`)).toBe(`${'a'.repeat(79)}😀`)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test('shows the browser context menu and routes its actions', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'wework-browser-manager-'))
     const events: BrowserHostEvent[] = []
@@ -1195,6 +1314,10 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       '前进',
       '重新加载',
       'separator',
+      '网页存储为...',
+      '打印...',
+      'separator',
+      '查看网页源代码',
       '检查',
     ])
     expect(items[3]).toMatchObject({ enabled: false })
@@ -1204,7 +1327,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     items[0].click?.()
     items[1].click?.()
     items[5].click?.()
-    items[7].click?.()
+    items[11].click?.()
 
     expect(contents.reload).toHaveBeenCalledOnce()
     expect(contents.inspectElement).toHaveBeenCalledWith(80, 120)
@@ -1279,6 +1402,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       '评论',
       'separator',
       '在新标签页中打开链接',
+      '在新窗口中打开链接',
       '在外部浏览器中打开',
       'separator',
       '复制链接地址',
@@ -1316,6 +1440,7 @@ describe('EmbeddedBrowserManager lifecycle', () => {
       '快速评论',
       '评论',
       'separator',
+      '添加图片到对话草稿',
       '在新标签页中打开图片',
       '图片存储为...',
       '复制图片',
@@ -2016,5 +2141,312 @@ describe('EmbeddedBrowserManager lifecycle', () => {
     } finally {
       await rm(directory, { recursive: true, force: true })
     }
+  })
+})
+
+describe('embedded browser extension approvals and session lifecycle', () => {
+  const choose = vi.fn()
+  const confirm = vi.fn()
+  let popup: TestPopup
+  let rejectPopup = false
+  let BrowserExtensions: typeof import('./browser-extensions.js').BrowserExtensions
+
+  class TestPopup extends EventEmitter {
+    readonly webContents = new FakeWebContents()
+    readonly focus = vi.fn()
+    private destroyed = false
+    constructor(readonly options: BrowserWindowConstructorOptions) {
+      super()
+    }
+    isDestroyed() {
+      return this.destroyed
+    }
+    show() {}
+    // A page can prevent a normal close, but never a forced teardown.
+    close() {}
+    destroy() {
+      this.destroyed = true
+      this.emit('closed')
+    }
+    async loadURL(url: string) {
+      if (rejectPopup) throw new Error('Missing popup')
+      this.webContents.commitUrl(url)
+    }
+  }
+
+  beforeAll(async () => {
+    vi.resetModules()
+    vi.doMock('electron', () => ({
+      BrowserWindow: function (options: BrowserWindowConstructorOptions) {
+        popup = new TestPopup(options)
+        return popup
+      },
+      dialog: { showOpenDialog: choose, showMessageBox: confirm },
+    }))
+    vi.doMock('./native-dialog-copy.js', () => ({
+      readNativeDialogCopy: async () =>
+        JSON.parse(
+          await readFile(
+            new URL('../../../src/i18n/locales/en/common.json', import.meta.url),
+            'utf8'
+          )
+        ).workbench,
+    }))
+    BrowserExtensions = (await import('./browser-extensions.js')).BrowserExtensions
+  })
+  afterAll(() => {
+    vi.doUnmock('./native-dialog-copy.js')
+    vi.doUnmock('electron')
+    vi.resetModules()
+  })
+
+  async function fixture() {
+    const root = await mkdtemp(join(tmpdir(), 'wework-extensions-'))
+    const source = join(root, 'source')
+    const copies = join(root, 'browser-extensions')
+    const manifest = {
+      manifest_version: 3,
+      version: '1.0',
+      name: 'Reading list',
+      permissions: ['storage'],
+      host_permissions: ['https://notes.test/*'],
+      action: { default_popup: 'popup.html' },
+    }
+    await mkdir(source)
+    await writeFile(join(source, 'manifest.json'), JSON.stringify(manifest))
+    await writeFile(join(source, 'popup.html'), '<p>Notes</p>')
+    choose.mockReset().mockResolvedValue({ filePaths: [source], canceled: false })
+    confirm.mockReset().mockResolvedValue({ response: 0 })
+    rejectPopup = false
+    const approve = () => confirm.mockResolvedValueOnce({ response: 1 })
+    const active = new Set<string>()
+    const runtime = Object.assign(new EventEmitter(), {
+      loadExtension: vi.fn(async (path: string, options: { allowFileAccess: boolean }) => {
+        if (options.allowFileAccess !== false) throw new Error('Unexpected file access')
+        const manifest = JSON.parse(await readFile(join(path, 'manifest.json'), 'utf8'))
+        const id = 'a'.repeat(32)
+        active.add(id)
+        return {
+          name: manifest.name,
+          version: manifest.version,
+          manifest,
+          id,
+          path,
+          url: 'chrome-extension://' + id + '/',
+        }
+      }),
+      removeExtension: (id: string) => active.delete(id),
+    })
+    const partition = { extensions: runtime } as unknown as Session
+    const profile = new BrowserProfileStore(root)
+    const changed = vi.fn()
+    const create = () => new BrowserExtensions(root, partition, profile, changed)
+    let host = create()
+    const restart = () => {
+      host.stop()
+      host = create()
+      return host
+    }
+    onTestFinished(async () => {
+      host.stop()
+      await profile.close()
+      await rm(root, { recursive: true, force: true })
+    })
+    const parent = { isDestroyed: () => false } as BrowserWindow
+    const update = (operation: string, key?: string, enabled?: boolean) =>
+      host.update(parent, operation, key, enabled, 'en')
+    async function install() {
+      approve()
+      return (await update('install'))[0]!.key
+    }
+    return {
+      host,
+      source,
+      copies,
+      manifest,
+      approve,
+      runtime,
+      active,
+      partition,
+      profile,
+      update,
+      install,
+      restart,
+      changed,
+    }
+  }
+
+  test('cancels the staged copy and refuses a changed manifest while approval is pending', async () => {
+    const { copies, update, active, manifest, runtime } = await fixture()
+    expect(await update('install')).toEqual([])
+    expect(await readdir(copies)).toEqual([])
+    expect(confirm.mock.calls[0]?.[1]).toMatchObject({
+      cancelId: 0,
+      defaultId: 0,
+      detail: expect.stringContaining('https://notes.test/*'),
+    })
+    confirm.mockImplementationOnce(async () => {
+      const [key] = await readdir(copies)
+      await writeFile(
+        join(copies, key!, 'manifest.json'),
+        JSON.stringify({ ...manifest, permissions: ['tabs'] })
+      )
+      return { response: 1 }
+    })
+    await expect(update('install')).rejects.toThrow()
+    expect(runtime.loadExtension).not.toHaveBeenCalled()
+    expect(active.size).toBe(0)
+    expect(await readdir(copies)).toEqual([])
+  })
+
+  test('restores the approved copy, pins only while enabled, and closes popups even when the page vetoes close', async () => {
+    const { host, source, copies, update, approve, partition, active, install, restart } =
+      await fixture()
+    const key = await install()
+    await update('pin', key, true)
+    const pinned = [{ key, name: 'Reading list' }]
+    expect(await host.pinned()).toEqual(pinned)
+    await host.open(key)
+    expect(popup.options.webPreferences).toMatchObject({
+      session: partition,
+      sandbox: true,
+      nodeIntegration: false,
+    })
+    expect(popup.webContents.getURL()).toBe('chrome-extension://' + 'a'.repeat(32) + '/popup.html')
+    await host.open(key)
+    expect(popup.focus).toHaveBeenCalledOnce()
+    await update('enable', key, false)
+    expect(popup.isDestroyed()).toBe(true)
+    expect(active.size).toBe(0)
+    expect(await host.pinned()).toEqual([])
+    await expect(host.open(key)).rejects.toThrow()
+    await update('enable', key, true)
+    const restored = restart()
+    expect(await restored.pinned()).toEqual(pinned)
+    await restored.open(key)
+    await update('remove', key)
+    expect(active.size).toBe(1)
+    approve()
+    expect(await update('remove', key)).toEqual([])
+    expect(popup.isDestroyed()).toBe(true)
+    expect(active.size).toBe(0)
+    expect(await restart().list()).toEqual([])
+    expect(await readdir(copies)).toEqual([])
+    expect(await readFile(join(source, 'popup.html'), 'utf8')).toBe('<p>Notes</p>')
+  })
+
+  test('requires a fresh decision for a changed installed manifest before restoring its pinned popup', async () => {
+    const { copies, manifest, install, update, restart, active, approve, runtime } = await fixture()
+    const key = await install()
+    await update('pin', key, true)
+    const changed = { ...manifest, host_permissions: ['https://mail.test/*'] }
+    await writeFile(join(copies, key, 'manifest.json'), JSON.stringify(changed))
+    const restored = restart()
+    expect(await restored.pinned()).toEqual([])
+    expect(await restored.list()).toMatchObject([{ key, failed: true }])
+    await update('enable', key, true)
+    expect(confirm.mock.calls.at(-1)?.[1].detail).toContain('https://mail.test/*')
+    expect(active.size).toBe(0)
+    expect(runtime.loadExtension).toHaveBeenCalledTimes(1)
+    approve()
+    await update('enable', key, true)
+    expect(await restart().list()).toMatchObject([
+      { key, enabled: true, permissions: ['storage', 'https://mail.test/*'] },
+    ])
+    expect(active.size).toBe(1)
+  })
+
+  test('invalidates the toolbar and popup when a runtime reload changes already approved access', async () => {
+    const { host, runtime, active, update, install, changed } = await fixture()
+    const key = await install()
+    await update('pin', key, true)
+    await host.open(key)
+    const original = await runtime.loadExtension.mock.results.at(-1)!.value
+    runtime.emit(
+      'extension-loaded',
+      {},
+      { ...original, manifest: structuredClone(original.manifest) }
+    )
+    expect(await host.pinned()).toHaveLength(1)
+    changed.mockClear()
+    runtime.emit(
+      'extension-loaded',
+      {},
+      {
+        ...original,
+        manifest: { ...original.manifest, optional_host_permissions: ['https://extra.test/*'] },
+      }
+    )
+    expect(active.size).toBe(0)
+    expect(popup.isDestroyed()).toBe(true)
+    expect(await host.pinned()).toEqual([])
+    expect(await host.list()).toMatchObject([{ key, failed: true }])
+    expect(changed).toHaveBeenCalledOnce()
+    expect(runtime.listenerCount('extension-loaded')).toBe(0)
+  })
+
+  test('releases a late native load after shutdown without installing a stale copy', async () => {
+    const { host, runtime, active, copies, profile, install } = await fixture()
+    const load = runtime.loadExtension.getMockImplementation()!
+    runtime.loadExtension.mockImplementationOnce(async (...args) => {
+      const extension = await load(...args)
+      host.stop()
+      return extension
+    })
+    await expect(install()).rejects.toThrow()
+    expect(active.size).toBe(0)
+    expect(profile.extensions()).toEqual([])
+    expect(await readdir(copies)).toEqual([])
+    expect(runtime.listenerCount('extension-loaded')).toBe(0)
+  })
+
+  test('keeps the original extension enabled when a duplicate public key or native unload fails', async () => {
+    const { host, source, manifest, runtime, active, install, update, restart } = await fixture()
+    await writeFile(
+      join(source, 'manifest.json'),
+      JSON.stringify({ ...manifest, key: Buffer.from('test-public-key').toString('base64') })
+    )
+    const key = await install()
+    await expect(install()).rejects.toThrow()
+    expect(await host.list()).toHaveLength(1)
+    vi.spyOn(runtime, 'removeExtension').mockImplementationOnce(() => {
+      throw new Error('Native unload failed')
+    })
+    await expect(update('enable', key, false)).rejects.toThrow('Native unload failed')
+    expect(active.size).toBe(1)
+    expect(await restart().list()).toMatchObject([{ key, enabled: true }])
+    expect(active.size).toBe(1)
+  })
+
+  test('retains the last saved state on write failure and propagates a popup load failure', async () => {
+    const { host, copies, profile, active, install, update, approve } = await fixture()
+    const failWrite = () => {
+      throw new Error('Storage busy')
+    }
+    vi.spyOn(profile, 'saveExtension').mockImplementationOnce(failWrite)
+    await expect(install()).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(0)
+    expect(await readdir(copies)).toEqual([])
+    const key = await install()
+    await update('enable', key, false)
+    vi.spyOn(profile, 'saveExtension').mockImplementationOnce(failWrite)
+    await expect(update('enable', key, true)).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(0)
+    expect(await host.list()).toMatchObject([{ key, enabled: false }])
+    await update('enable', key, true)
+    vi.spyOn(profile, 'saveExtension').mockImplementationOnce(failWrite)
+    await expect(update('enable', key, false)).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(1)
+    rejectPopup = true
+    await expect(host.open(key)).rejects.toThrow('Missing popup')
+    expect(popup.isDestroyed()).toBe(true)
+    rejectPopup = false
+    await host.open(key)
+    approve()
+    vi.spyOn(profile, 'removeExtension').mockImplementationOnce(failWrite)
+    await expect(update('remove', key)).rejects.toThrow('Storage busy')
+    expect(active.size).toBe(1)
+    expect(popup.isDestroyed()).toBe(false)
+    expect(await host.list()).toMatchObject([{ key, enabled: true }])
   })
 })

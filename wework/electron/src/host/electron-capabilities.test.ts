@@ -519,7 +519,8 @@ function createIsolatedClipboardRouter(
     start?: (input: Record<string, unknown>) => Promise<unknown>
   },
   services?: Partial<ElectronDesktopServices>,
-  storedPreferences: Record<string, unknown> = { workbenchMode: 'developer' }
+  storedPreferences: Record<string, unknown> = { workbenchMode: 'developer' },
+  browser?: Pick<EmbeddedBrowserManager, 'setActiveTab'>
 ) {
   const notificationNavigation = {
     events: {
@@ -545,7 +546,7 @@ function createIsolatedClipboardRouter(
     () => (smartApps ?? null) as never,
     { read: vi.fn().mockResolvedValue(storedPreferences) } as never,
     {} as never,
-    {} as never,
+    (browser ?? {}) as EmbeddedBrowserManager,
     {} as never,
     {
       executorHome: '/tmp/wework-clipboard-test/executor',
@@ -570,6 +571,24 @@ function createIsolatedClipboardRouter(
   )
   return { router, targetWindow, notificationNavigation }
 }
+
+test('allows a foreground workspace with no selected browser tab and rejects malformed labels', async () => {
+  const setActiveTab = vi.fn()
+  const { router } = createIsolatedClipboardRouter(
+    true,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { setActiveTab }
+  )
+  const params = { baseLabel: 'task-2', activeTabLabel: null, foreground: true }
+  await router.invoke(WEWORK_APP_PRINCIPAL, 'browser.setActiveTab', params)
+  expect(setActiveTab).toHaveBeenCalledWith('task-2', null, true)
+  await expect(
+    router.invoke(WEWORK_APP_PRINCIPAL, 'browser.setActiveTab', { ...params, activeTabLabel: 42 })
+  ).rejects.toThrow(/activeTabLabel/)
+})
 
 describe('external browser capability', () => {
   test('routes explicit browser opens through the host and keeps unsafe protocols rejected', async () => {

@@ -381,6 +381,35 @@ async function renderSession(
   return hook
 }
 
+test('a restored page replaces its browser comments without duplicating them or dropping other comments', async () => {
+  const { result } = await renderSession()
+  const scope = { browserTabId: 'left', pageSessionId: 'first', url: 'https://example.org/notes' }
+  const other = { ...scope, browserTabId: 'right' }
+  const reloaded = { ...scope, pageSessionId: 'restored' }
+  const target = {
+    tagName: 'text',
+    text: 'two\nlines',
+    rect: { x: 10, y: 30, width: 88, height: 36 },
+  }
+  const annotation = (id: string, page: typeof scope) => ({
+    ...codeComment,
+    id,
+    filePath: 'browser:' + page.url,
+    source: 'browser_annotation' as const,
+    browserAnnotation: { scope: page, number: 1, target },
+  })
+  act(() => result.current.replaceBrowserCodeComments(scope, [annotation('a', scope)]))
+  act(() => result.current.replaceBrowserCodeComments(other, [annotation('b', other)]))
+  act(() => result.current.replaceBrowserCodeComments(reloaded, [annotation('a', reloaded)]))
+  expect(result.current.codeCommentContexts).toEqual([
+    codeComment,
+    annotation('a', reloaded),
+    annotation('b', other),
+  ])
+  act(() => result.current.replaceBrowserCodeComments(reloaded, []))
+  expect(result.current.codeCommentContexts).toEqual([codeComment, annotation('b', other)])
+})
+
 test('retains the pane snapshot for a notification whose visible state is unchanged', async () => {
   const { result } = await renderSession()
   const previous = result.current

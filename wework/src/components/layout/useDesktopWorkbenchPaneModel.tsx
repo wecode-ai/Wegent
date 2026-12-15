@@ -282,8 +282,23 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
           if (!paneContext.paneActive) props.onFocusPane?.(paneContext.paneId, props.pane)
           if (action === 'close') {
             panelActions.navigateRightWorkspace(() => void panelActions.closeRightPanelTab(tab))
-          } else {
+          } else if (action === 'toggle') {
             panelActions.toggleRightPanel()
+          } else if (action === 'new-tab') {
+            panelActions.navigateRightWorkspace(() => panelActions.selectBrowserView(tab))
+          } else if (action === 'reopen-tab') {
+            panelActions.navigateRightWorkspace(() => panelActions.reopenClosedBrowserTab())
+          } else if (action === 'select-tab-last') {
+            const target = paneLayout.effectiveRightPanelTabs.at(-1)
+            if (target) {
+              panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
+            }
+          } else if (action.startsWith('select-tab-')) {
+            const index = Number.parseInt(action.slice('select-tab-'.length), 10) - 1
+            const target = index >= 0 ? paneLayout.effectiveRightPanelTabs[index] : undefined
+            if (target) {
+              panelActions.navigateRightWorkspace(() => panelActions.selectRightPanelTab(target))
+            }
           }
         },
         loadSmartPreview: browserActions.loadSmartAppDevelopmentPreview,
@@ -932,6 +947,9 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     setTemporaryChatAddresses: panelState.setTemporaryChatAddresses,
     setFileTabs: panelState.setFileTabs,
     setBrowserStates: panelState.setBrowserStates,
+    recordClosedBrowserTab: panelState.recordClosedBrowserTab,
+    popClosedBrowserTab: panelState.popClosedBrowserTab,
+    toggleBrowserTabPinned: panelState.toggleBrowserTabPinned,
     setConversationSelectionInsertion,
     setBottomPanelOpenByKey,
     setOpenFileRequest,
@@ -1034,6 +1052,8 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     onNavigate: panelActions.navigateRightWorkspace,
     onSelectReview: fileActions.selectReviewView,
     onSelectBrowser: panelActions.selectBrowserView,
+    onReopenBrowserTab:
+      panelSnapshot.closedBrowserTabs.length > 0 ? panelActions.reopenClosedBrowserTab : undefined,
     onToggleBrowserPanel: () => {
       const { rightPanelOpen, rightPanelView } = panelState.getSnapshot()
       if (rightPanelOpen) panelActions.toggleRightPanel()

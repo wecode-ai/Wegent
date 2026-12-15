@@ -56,6 +56,9 @@ export interface EmbeddedBrowserBounds {
 }
 
 export interface EmbeddedBrowserPageState {
+  activity?: 'temporary' | 'handoff' | 'deliverable' | 'suspended'
+  documentId?: string
+  media?: { audible: boolean; muted: boolean; camera: boolean; microphone: boolean }
   label?: string
   nativeLabel: string
   title: string | null
@@ -80,18 +83,27 @@ export interface EmbeddedBrowserOpenRequest {
   label?: string
   baseLabel: string
   source: 'user' | 'agent' | 'popup' | 'restore'
-  disposition: 'new-tab' | 'current-tab' | 'restore-tab'
+  disposition: 'new-tab' | 'current-tab' | 'restore-tab' | 'select-tab' | 'hide-panel'
+  background?: boolean
+  expiresAt?: number
   targetLabel?: string
   parentLabel?: string
   browserSessionId?: string
 }
 
 export interface EmbeddedBrowserCloseRequest {
+  removeTab?: boolean
   label: string
   nativeLabel: string
 }
 
-export type EmbeddedBrowserDataKind = 'cookies' | 'cache' | 'storage' | 'history'
+export type EmbeddedBrowserDataKind =
+  | 'cookies'
+  | 'cache'
+  | 'storage'
+  | 'history'
+  | 'downloads'
+  | 'permissions'
 
 export type EmbeddedBrowserDownloadEvent = BrowserDownloadEvent
 export type EmbeddedBrowserDownloadChange = BrowserDownloadChange
@@ -109,6 +121,7 @@ export interface EmbeddedBrowserLocalFilePreviewEvent {
 }
 
 export interface EmbeddedBrowserAgentStateEvent {
+  handoff?: 'waiting' | 'cancelled' | 'site_changed'
   label: string
   status: 'idle' | 'running' | 'paused' | 'needs_user' | 'error' | 'closed'
   action: string | null
@@ -175,6 +188,7 @@ interface ElectronBrowserHostEvent {
   type:
     | 'agent-cursor'
     | 'agent-state'
+    | 'draft-image'
     | 'annotation-request'
     | 'close-request'
     | 'download'
@@ -183,8 +197,34 @@ interface ElectronBrowserHostEvent {
     | 'resize-request'
     | 'page-state'
     | 'popup'
+    | 'browser-shortcut-request'
     | BrowserPanelShortcut
   payload: Record<string, unknown>
+}
+
+export type EmbeddedBrowserShortcutAction =
+  | 'find'
+  | 'focus-address'
+  | 'new-tab'
+  | 'reopen-tab'
+  | 'bookmark'
+  | 'zoom-in'
+  | 'zoom-out'
+  | 'zoom-reset'
+  | 'select-tab-1'
+  | 'select-tab-2'
+  | 'select-tab-3'
+  | 'select-tab-4'
+  | 'select-tab-5'
+  | 'select-tab-6'
+  | 'select-tab-7'
+  | 'select-tab-8'
+  | 'select-tab-last'
+
+export interface EmbeddedBrowserShortcutRequest {
+  label: string
+  nativeLabel: string
+  action: EmbeddedBrowserShortcutAction
 }
 
 type ElectronBrowserEventHandler = (event: Record<string, unknown>) => void
@@ -228,6 +268,36 @@ export function listenEmbeddedBrowserPanelShortcuts(
       browserPanelShortcutHandlers.delete(label)
     stopElectronBrowserEventListeningIfUnused()
   }
+}
+
+export function listenEmbeddedBrowserShortcuts(
+  handler: (request: EmbeddedBrowserShortcutRequest) => void
+): Promise<UnlistenFn> | null {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenElectronBrowserEvents('browser-shortcut-request', handler)
+}
+
+export interface BrowserDraftImageRequest {
+  id: string
+  label: string
+  nativeLabel: string
+  documentId: string
+}
+export function listenEmbeddedBrowserDraftImages(
+  handler: (event: BrowserDraftImageRequest) => void
+) {
+  if (!canUseEmbeddedBrowser()) return null
+  return listenElectronBrowserEvents('draft-image', handler)
+}
+
+export async function readBrowserDraftImage(request: BrowserDraftImageRequest) {
+  const { name, dataUrl } = await invokeDesktopHost<{ name: string; dataUrl: string }>(
+    'browser.takeDraftImage',
+    { label: request.label, id: request.id }
+  )
+  if (!dataUrl.startsWith('data:image/png;base64,')) throw new Error('Unexpected draft image')
+  const bytes = await (await fetch(dataUrl)).blob()
+  return new File([bytes], name, { type: bytes.type })
 }
 
 export function listenEmbeddedBrowserAnnotationRequests(
@@ -282,9 +352,14 @@ export async function deleteEmbeddedBrowserDownload(id: string): Promise<void> {
 
 export async function setEmbeddedBrowserAgentControlPaused(
   paused: boolean,
-  label = DEFAULT_EMBEDDED_BROWSER_LABEL
+  label = DEFAULT_EMBEDDED_BROWSER_LABEL,
+  cancelHandoff = false
 ): Promise<void> {
-  await invokeDesktopHost<void>('browser.setAgentControlPaused', { label, paused })
+  await invokeDesktopHost<void>('browser.setAgentControlPaused', {
+    label,
+    paused,
+    ...(cancelHandoff ? { cancelHandoff } : {}),
+  })
 }
 
 export async function notifyEmbeddedBrowserAgentCursorArrived(
@@ -495,7 +570,8 @@ export async function openEmbeddedBrowser(
   readyWhenHidden = true,
   navigateExisting = true,
   viewportObserverId?: string,
-  rightWorkspacePanel = false
+  rightWorkspacePanel = false,
+  ownerLabel?: string
 ): Promise<EmbeddedBrowserPageState> {
   return invokeDesktopHost<EmbeddedBrowserPageState>('browser.open', {
     label,
@@ -505,6 +581,7 @@ export async function openEmbeddedBrowser(
     readyWhenHidden,
     navigateExisting,
     rightWorkspacePanel,
+    ownerLabel,
     ...(viewportObserverId && {
       viewportObserver: { id: viewportObserverId, windowLabel: getDesktopWindowLabel() },
     }),
@@ -587,9 +664,10 @@ export async function stopEmbeddedBrowserAnnotation(
 }
 
 export async function clearEmbeddedBrowserAnnotations(
-  label = DEFAULT_EMBEDDED_BROWSER_LABEL
+  label = DEFAULT_EMBEDDED_BROWSER_LABEL,
+  allPages = false
 ): Promise<void> {
-  await invokeDesktopHost<void>('browser.annotation.clear', { label })
+  await invokeDesktopHost<void>('browser.annotation.clear', { label, allPages })
 }
 
 export async function readEmbeddedBrowserAnnotationState(
@@ -612,8 +690,14 @@ export async function navigateEmbeddedBrowser(
   await invokeDesktopHost<void>('browser.navigate', { label, url })
 }
 
-export async function reloadEmbeddedBrowser(label = DEFAULT_EMBEDDED_BROWSER_LABEL): Promise<void> {
-  await invokeDesktopHost<void>('browser.reload', { label })
+export async function reloadEmbeddedBrowser(
+  label = DEFAULT_EMBEDDED_BROWSER_LABEL,
+  options?: { ignoreCache?: boolean }
+): Promise<void> {
+  await invokeDesktopHost<void>('browser.reload', {
+    label,
+    ...(options?.ignoreCache ? { ignoreCache: true } : {}),
+  })
 }
 
 export async function goBackEmbeddedBrowser(label = DEFAULT_EMBEDDED_BROWSER_LABEL): Promise<void> {
@@ -655,20 +739,21 @@ export async function readEmbeddedBrowserPageState(
 
 export async function relabelEmbeddedBrowser(
   fromLabel: string,
-  toLabel = DEFAULT_EMBEDDED_BROWSER_LABEL
+  toLabel = DEFAULT_EMBEDDED_BROWSER_LABEL,
+  ownerLabel?: string
 ): Promise<void> {
-  await invokeDesktopHost<void>('browser.relabel', { fromLabel, toLabel })
+  await invokeDesktopHost<void>('browser.relabel', { fromLabel, toLabel, ownerLabel })
 }
 
 export async function migrateEmbeddedBrowserLabel(
   fromLabel: string,
   toLabel: string,
-  options: { waitForSource: boolean; signal?: AbortSignal }
+  options: { waitForSource: boolean; signal?: AbortSignal; ownerLabel?: string }
 ): Promise<void> {
   const deadline = Date.now() + EMBEDDED_BROWSER_RELABEL_WAIT_TIMEOUT_MS
   while (!options.signal?.aborted) {
     try {
-      await relabelEmbeddedBrowser(fromLabel, toLabel)
+      await relabelEmbeddedBrowser(fromLabel, toLabel, options.ownerLabel)
       return
     } catch (error) {
       if (!isEmbeddedBrowserUnavailableError(error, fromLabel)) throw error
@@ -683,6 +768,7 @@ export async function migrateEmbeddedBrowserLabelSequence<
   T extends {
     fromLabel: string
     toLabel: string
+    ownerLabel?: string
     waitForSource: boolean
   },
 >(
@@ -696,6 +782,7 @@ export async function migrateEmbeddedBrowserLabelSequence<
     if (mapping.fromLabel === mapping.toLabel) continue
     await migrateEmbeddedBrowserLabel(mapping.fromLabel, mapping.toLabel, {
       waitForSource: mapping.waitForSource,
+      ownerLabel: mapping.ownerLabel,
       signal: options.signal,
     })
     if (options.signal?.aborted) return
@@ -705,9 +792,10 @@ export async function migrateEmbeddedBrowserLabelSequence<
 
 export async function setEmbeddedBrowserActiveTab(
   baseLabel: string,
-  activeTabLabel: string
+  activeTabLabel: string | null,
+  foreground = false
 ): Promise<void> {
-  await invokeDesktopHost<void>('browser.setActiveTab', { baseLabel, activeTabLabel })
+  await invokeDesktopHost<void>('browser.setActiveTab', { baseLabel, activeTabLabel, foreground })
 }
 
 export async function closeEmbeddedBrowser(
@@ -725,8 +813,14 @@ export async function closeEmbeddedBrowsers(labels: string[]): Promise<void> {
   await invokeDesktopHost<void>('browser.closeMany', { labels })
 }
 
-export async function clearEmbeddedBrowserData(kinds?: EmbeddedBrowserDataKind[]): Promise<number> {
-  return invokeDesktopHost<number>('browser.clearData', { dataKinds: kinds ?? null })
+export async function clearEmbeddedBrowserData(
+  kinds?: EmbeddedBrowserDataKind[],
+  range?: import('../../electron/src/shared/browser-profile').BrowserDataRange
+): Promise<number> {
+  return invokeDesktopHost<number>('browser.clearData', {
+    dataKinds: kinds ?? null,
+    ...(range && { range }),
+  })
 }
 
 function isEmbeddedBrowserUnavailableError(error: unknown, label: string): boolean {
