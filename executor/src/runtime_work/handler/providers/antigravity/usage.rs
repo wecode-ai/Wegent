@@ -587,8 +587,20 @@ fn copy_verified_regular_file(
             ))
         }
     };
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes {
-        return Ok(());
+    if metadata.file_type().is_symlink() {
+        return Err(usage_unavailable(
+            "Antigravity state file must not be a symlink",
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(usage_unavailable(
+            "Antigravity state file must be a regular file",
+        ));
+    }
+    if metadata.len() > max_bytes {
+        return Err(usage_unavailable(
+            "Antigravity state file exceeds size limit",
+        ));
     }
     let canonical = fs::canonicalize(source)
         .map_err(|_| usage_unavailable("Antigravity state file cannot be resolved"))?;
@@ -628,15 +640,24 @@ fn read_verified_regular_file(
     let metadata = file
         .metadata()
         .map_err(|_| usage_unavailable("Antigravity state file metadata is unavailable"))?;
-    if !metadata.is_file() || metadata.len() > max_bytes {
-        return Ok(None);
+    if !metadata.is_file() {
+        return Err(usage_unavailable(
+            "Antigravity state file must be a regular file",
+        ));
     }
-    let mut bytes = Vec::with_capacity(metadata.len().min(max_bytes) as usize);
+    if metadata.len() > max_bytes {
+        return Err(usage_unavailable(
+            "Antigravity state file exceeds size limit",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| usage_unavailable("Antigravity state file cannot be read"))?;
     if bytes.len() as u64 > max_bytes {
-        return Ok(None);
+        return Err(usage_unavailable(
+            "Antigravity state file exceeds size limit",
+        ));
     }
     Ok(Some(bytes))
 }

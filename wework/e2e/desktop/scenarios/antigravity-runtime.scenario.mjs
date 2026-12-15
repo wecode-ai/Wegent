@@ -2,7 +2,7 @@ import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
   submitAcpMessageSequence,
@@ -1055,10 +1055,31 @@ export function createDesktopScenario({
         'Antigravity quota must stay hidden for gateway-only profiles'
       )
 
-      // 2) Switching off gateway on an unauthenticated isolated profile invokes the real
+      // 2) An oversized credential file that cannot be staged safely must return
+      // antigravity_usage_unavailable without clearing the healthy account or its model catalog.
+      await writeFile(join(directory, 'config.json'), '{}', { mode: 0o600 })
+      const defaultAppDir = join(profilesRoot, 'default', 'antigravity-acp')
+      const oversizedAuthPath = join(defaultAppDir, 'authstore.enc')
+      await mkdir(defaultAppDir, { recursive: true })
+      await writeFile(oversizedAuthPath, Buffer.alloc(1024 * 1024 + 16, 0x61), { mode: 0o600 })
+      try {
+        await assert.rejects(
+          () => rpc('runtime.runner.acp_provider.usage', {}, 25_000),
+          error => error?.rpcCode === 'antigravity_usage_unavailable',
+          'Oversized Antigravity credential file must fail as antigravity_usage_unavailable'
+        )
+        assert.deepEqual(
+          ids(modelsFrom(await rpc('runtime.runner.catalog'))),
+          before,
+          'Oversized credential staging failure must preserve the healthy account model index'
+        )
+      } finally {
+        await rm(oversizedAuthPath, { force: true })
+      }
+
+      // 3) Switching off gateway on an unauthenticated isolated profile invokes the real
       // `antigravity usage --json` binary under isolated HOME/XDG/file-token-storage, confirms
       // it cannot read host credentials, persists authentication_required, and hides the row.
-      await writeFile(join(directory, 'config.json'), '{}', { mode: 0o600 })
       const realAvailability = await rpc('runtime.runner.acp_provider.usage', { checkOnly: true })
       assert.equal(realAvailability.available, true)
       assert.ok(

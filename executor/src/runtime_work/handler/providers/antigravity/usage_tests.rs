@@ -281,6 +281,50 @@ printf '{{"status":"SUCCESS","command":{{"name":"usage","data":{{"groups":[{{"na
             json!({"available": true, "scope": scope_c})
         );
 
+        // Oversized or symlinked credential files must fail with usage_unavailable without
+        // misclassifying the healthy account as authentication_required or clearing its models.
+        let oversized_token = vec![b'a'; (STATE_FILE_LIMIT + 1) as usize];
+        fs::write(profile_c_app_dir.join("authstore.enc"), oversized_token).unwrap();
+        assert_eq!(
+            handler.read_antigravity_usage().await.unwrap_err().code,
+            "antigravity_usage_unavailable"
+        );
+        assert_eq!(
+            handler
+                .antigravity_usage_rpc(json!({"checkOnly": true}))
+                .await
+                .unwrap(),
+            json!({"available": true, "scope": scope_c})
+        );
+        let (_, models_after_oversized) =
+            crate::runtime_work::handler::acp_providers::read_catalog(false, true).unwrap();
+        assert_eq!(
+            models_after_oversized.len(),
+            1,
+            "Oversized credential file must not clear the healthy account's model index"
+        );
+
+        fs::remove_file(profile_c_app_dir.join("authstore.enc")).unwrap();
+        std::os::unix::fs::symlink(&outside, profile_c_app_dir.join("authstore.enc")).unwrap();
+        assert_eq!(
+            handler.read_antigravity_usage().await.unwrap_err().code,
+            "antigravity_usage_unavailable"
+        );
+        assert_eq!(
+            handler
+                .antigravity_usage_rpc(json!({"checkOnly": true}))
+                .await
+                .unwrap(),
+            json!({"available": true, "scope": scope_c})
+        );
+        let (_, models_after_symlink) =
+            crate::runtime_work::handler::acp_providers::read_catalog(false, true).unwrap();
+        assert_eq!(
+            models_after_symlink.len(),
+            1,
+            "Symlinked credential file must not clear the healthy account's model index"
+        );
+
         // Confirmed authentication_required on the active account marks SQLite sign-in required
         // until re-authentication writes a new generation.
         fs::remove_file(profile_c_app_dir.join("authstore.enc")).unwrap();
