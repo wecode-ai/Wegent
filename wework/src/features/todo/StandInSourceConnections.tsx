@@ -509,7 +509,7 @@ function StandInSourceConnectionsContent({
                     type="button"
                     data-testid={`${prefix}-refresh`}
                     disabled={disabled || preparingLocalAuth}
-                    onClick={model.refreshAuthorization}
+                    onClick={() => model.refreshAuthorization()}
                   >
                     {refreshLabel}
                   </ControlButton>
