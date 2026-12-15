@@ -747,22 +747,49 @@ function sameGeometry(
   );
 }
 
+function quantizeWidth(width: number) {
+  return Math.round(width * 64) / 64;
+}
+
 /** Width-only consumers have no dependency on scrolling or subtree layout. */
-export function useElementWidth<T extends HTMLElement>(enabled = true) {
-  const [width, setWidth] = useState(0);
+export function useElementWidth<T extends HTMLElement>(
+  enabled = true,
+  {
+    initialMeasure = true,
+    resetKey,
+  }: { initialMeasure?: boolean; resetKey?: unknown } = {},
+) {
+  const [measurement, setMeasurement] = useState<{
+    key: unknown;
+    width: number;
+  }>({ key: resetKey, width: 0 });
   const attach = useCallback(
     (element: T | null) => {
       if (!enabled || !element) return;
-      setWidth(element.getBoundingClientRect().width);
+      const update = (raw: number) => {
+        const next = quantizeWidth(raw);
+        setMeasurement((current) =>
+          current.key === resetKey && current.width === next
+            ? current
+            : { key: resetKey, width: next },
+        );
+      };
+      if (typeof ResizeObserver === "undefined") {
+        if (initialMeasure) update(element.getBoundingClientRect().width);
+        return;
+      }
+      if (initialMeasure) update(element.getBoundingClientRect().width);
       const observer = new ResizeObserver(([entry]) => {
-        setWidth(entry.borderBoxSize[0]?.inlineSize ?? entry.contentRect.width);
+        if (!entry) return;
+        update(entry.borderBoxSize?.[0]?.inlineSize ?? entry.contentRect.width);
       });
       observer.observe(element, { box: "border-box" });
       return () => observer.disconnect();
     },
-    [enabled],
+    [enabled, initialMeasure, resetKey],
   );
-  return [enabled ? width : 0, attach] as const;
+  const width = enabled && measurement.key === resetKey ? measurement.width : 0;
+  return [width, attach] as const;
 }
 
 function observeElementGeometry(

@@ -14,8 +14,7 @@
 
 .mainMenu {
   transform-origin: right bottom;
-  animation: model-selector-main-enter 320ms cubic-bezier(0.23, 1, 0.32, 1) 30ms
-    both;
+  animation: model-selector-main-enter 320ms cubic-bezier(0.23, 1, 0.32, 1) 30ms both;
 }
 
 .viewContainer {
@@ -24,14 +23,9 @@
 }
 
 .viewContainer[data-model-picker-switchable='true'] {
-  height: 160px;
+  height: auto;
   interpolate-size: allow-keywords;
   transition: height 320ms cubic-bezier(0.19, 1, 0.22, 1);
-}
-
-.viewContainer[data-model-picker-switchable='true'][data-model-picker-view='advanced'],
-.viewContainer[data-model-picker-switchable='true'][data-model-picker-view='parallel'] {
-  height: auto;
 }
 
 .viewTrack,
@@ -140,6 +134,99 @@
   line-height: 16px;
 }
 
+.summaryButton {
+  --model-summary-surface: rgb(var(--color-popover));
+}
+
+.summaryButton:hover {
+  --model-summary-surface: rgb(var(--color-muted));
+}
+
+.modelNameViewport {
+  position: relative;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.modelNameViewport[data-marquee='true'] {
+  flex: 1 1 auto;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent 100%);
+}
+
+.modelNameViewport[data-marquee='true']:where(:dir(rtl)) {
+  -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to left, #000 calc(100% - 18px), transparent 100%);
+}
+
+.modelNameTrack {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.modelNameViewport[data-marquee='true'] .modelNameTrack {
+  gap: var(--model-name-marquee-gap, 40px);
+  will-change: transform;
+  animation: model-selector-name-marquee var(--model-name-marquee-duration, 9s) linear infinite;
+}
+
+.modelNamePrimary,
+.modelNameClone {
+  display: inline-block;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.modelNameFadeStart {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 14px;
+  pointer-events: none;
+  background: linear-gradient(to right, var(--model-summary-surface), transparent);
+  opacity: 0;
+  will-change: opacity;
+  animation: model-selector-name-fade-start var(--model-name-marquee-duration, 9s) linear infinite;
+}
+
+.modelNameFadeStart:where(:dir(rtl)) {
+  background: linear-gradient(to left, var(--model-summary-surface), transparent);
+}
+
+.viewTrack[data-active='false'] .modelNameViewport[data-marquee='true'] .modelNameTrack,
+.viewTrack[data-active='false'] .modelNameFadeStart {
+  animation: none;
+  will-change: auto;
+}
+
+@keyframes model-selector-name-marquee {
+  0%,
+  16% {
+    transform: translate3d(0, 0, 0);
+  }
+
+  100% {
+    transform: translate3d(calc(-1 * var(--model-name-loop-distance, 0px)), 0, 0);
+  }
+}
+
+@keyframes model-selector-name-fade-start {
+  0%,
+  16%,
+  100% {
+    opacity: 0;
+  }
+
+  20%,
+  96% {
+    opacity: 1;
+  }
+}
+
 @keyframes model-selector-main-enter {
   from {
     opacity: 0;
@@ -155,8 +242,7 @@
 @keyframes model-selector-submenu-enter {
   from {
     opacity: 0;
-    transform: translate3d(var(--model-selector-submenu-enter-x), 3px, 0)
-      scale(0.985);
+    transform: translate3d(var(--model-selector-submenu-enter-x), 3px, 0) scale(0.985);
   }
 
   to {
@@ -178,9 +264,32 @@
   .viewContainer,
   .viewTrack,
   .advancedViewTrack > div,
-  .submenu {
+  .submenu,
+  .modelNameViewport[data-marquee='true'] .modelNameTrack,
+  .modelNameFadeStart {
     animation: none;
     transition: none;
+  }
+
+  .modelNameViewport[data-marquee='true'] {
+    -webkit-mask-image: none;
+    mask-image: none;
+    text-overflow: ellipsis;
+  }
+
+  .modelNameViewport[data-marquee='true'] .modelNameTrack {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .modelNameViewport[data-marquee='true'] .modelNamePrimary {
+    display: inline;
+  }
+
+  .modelNameClone,
+  .modelNameFadeStart {
+    display: none;
   }
 }
 

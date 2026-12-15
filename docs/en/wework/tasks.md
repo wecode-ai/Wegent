@@ -303,7 +303,7 @@ Open the model selector in the composer to see the account source, selection mod
 - **Recommended model set**: each slider position selects a model and reasoning effort combination. Moving the slider can change models. Other model sets display their own names.
 - **Fixed model**: after you explicitly select a model, the slider changes only that model's reasoning effort. Use the reset button to restore the default recommended model set.
 
-Click the mode or model name to open the full list, organized by local ChatGPT account, cloud models, and custom models. Long model names wrap in full, and the panel scrolls when space is limited.
+Click the mode or model name to open the full list, organized by local ChatGPT account, cloud models, and custom models. Long model names scroll smoothly in a single line to show the full name, and the panel scrolls when space is limited.
 
 Wework remembers the model, selection mode, and reasoning effort separately for new-task defaults and active tasks. Returning to the page keeps an explicitly fixed model fixed, even when it also belongs to the recommended set:
 

@@ -838,6 +838,7 @@ export function ModelSelector({
                     >
                       <ModelSelectorSimplePanel
                         translate={t}
+                        active={resolvedDesktopMenuView === 'simple'}
                         panelRef={simplePanelRef}
                         maxHeight={desktopMenuMaxHeight}
                         sourceLabel={selectedModelSourceLabel}

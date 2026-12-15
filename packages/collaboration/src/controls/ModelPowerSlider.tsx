@@ -91,6 +91,7 @@ export function ModelPowerSlider({
           ]
             .filter(Boolean)
             .join(" "),
+          tickLabel: reasoningLabel,
           dataTestId: `model-power-setting-${setting.id.replace(/[^a-z0-9]+/giu, "-")}`,
           ultra: setting.reasoningEffort === "ultra",
         };

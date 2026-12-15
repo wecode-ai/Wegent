@@ -19,6 +19,7 @@ interface ModelSelectorSimplePanelProps extends Pick<
 > {
   onSelectModelOption: NonNullable<ModelSelectorProps["onSelectModelOption"]>;
   translate: CollaborationTranslate;
+  active?: boolean;
   panelRef: Ref<HTMLDivElement>;
   maxHeight: number;
   sourceLabel?: string;
@@ -37,6 +38,7 @@ interface ModelSelectorSimplePanelProps extends Pick<
 
 export function ModelSelectorSimplePanel({
   translate: t,
+  active = true,
   panelRef,
   maxHeight,
   sourceLabel,
@@ -60,6 +62,9 @@ export function ModelSelectorSimplePanel({
   const descriptionId = useId();
   const powerSettings = preset?.settings ?? [];
   const usePowerSlider = presetSelected && powerSettings.length >= 2;
+  const sliderShowsReasoningTicks = usePowerSlider
+    ? powerSettings.some((setting) => Boolean(setting.reasoningEffort))
+    : Boolean(control && control.options.length > 0);
   const presetLabel =
     presetSelected && preset
       ? preset.name === "recommended"
@@ -76,10 +81,11 @@ export function ModelSelectorSimplePanel({
     >
       <ModelSelectorSummary
         translate={t}
+        active={active}
         showFixedModelLabel={Boolean(selectedModel) && showFixedModelLabel}
         sourceLabel={sourceLabel}
         modelName={modelName}
-        reasoningLabel={reasoningLabel}
+        reasoningLabel={sliderShowsReasoningTicks ? undefined : reasoningLabel}
         presetLabel={presetLabel}
         fastModeState={fastModeState}
         onToggleFastMode={() =>

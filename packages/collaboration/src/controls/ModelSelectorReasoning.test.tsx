@@ -236,7 +236,15 @@ describe("Catalog reasoning and independent recommended presets", () => {
     for (const effort of efforts)
       expect(element(`model-control-reasoning-${effort}`)).toBeTruthy();
     act(() => element("model-control-reasoning-max").click());
-    expect(element("model-simple-header").textContent).toContain("Maximum");
+    expect(element("model-simple-header").textContent).not.toContain("Maximum");
+    expect(element("model-control-reasoning-max").textContent).toBe("Maximum");
+    expect(
+      element("model-control-reasoning-max").getAttribute("data-selected"),
+    ).toBe("true");
+    // Multi-stop slider shows the active stop and non-adjacent endpoints without overlapping neighbors.
+    expect(element("model-control-reasoning-none").textContent).toBe("None");
+    expect(element("model-control-reasoning-low").textContent).toBe("");
+    expect(element("model-control-reasoning-ultra").textContent).toBe("");
     expect(
       document.querySelector('[data-testid="reasoning-ultra-burst"]'),
     ).toBeNull();
@@ -260,13 +268,16 @@ describe("Catalog reasoning and independent recommended presets", () => {
         reasoning: "ultra",
         modelSelection: "model",
       });
-      expect(element("model-simple-header").textContent).toContain("Ultra");
+      expect(element("model-simple-header").textContent).not.toContain("Ultra");
+      expect(element("model-control-reasoning-ultra").textContent).toBe(
+        "Ultra",
+      );
       expect(
         element("model-control-reasoning-track").getAttribute("aria-valuetext"),
       ).toBe("Ultra");
       expect(element("reasoning-ultra-burst")).toBeTruthy();
       act(() => element("model-control-reasoning-xhigh").click());
-      expect(element("model-simple-header").textContent).toContain(
+      expect(element("model-control-reasoning-xhigh").textContent).toBe(
         locale === "en" ? "Extra High" : "极高",
       );
       expect(
@@ -323,7 +334,10 @@ describe("Catalog reasoning and independent recommended presets", () => {
     for (const effort of ["low", "xhigh", "ultra"])
       expect(element(`model-power-setting-gpt-6-1-sol-${effort}`)).toBeTruthy();
     act(() => element("model-power-setting-gpt-6-1-sol-ultra").click());
-    expect(element("model-simple-header").textContent).toContain("Ultra");
+    expect(element("model-simple-header").textContent).not.toContain("Ultra");
+    expect(element("model-power-setting-gpt-6-1-sol-ultra").textContent).toBe(
+      "Ultra",
+    );
     expect(element("reasoning-ultra-burst")).toBeTruthy();
     act(() => element("remount").click());
     expect(element("model-selector-button").textContent).toContain("Ultra");
@@ -385,7 +399,9 @@ describe("Catalog reasoning and independent recommended presets", () => {
         ),
       );
       act(() => element("model-selector-button").click());
-      expect(element("model-simple-header").textContent).toContain("Ultra");
+      expect(element("model-control-reasoning-slider").textContent).toContain(
+        "Ultra",
+      );
       act(() => element("model-advanced-toggle").click());
       act(() => element(`model-option-${targetModel.name}`).click());
 

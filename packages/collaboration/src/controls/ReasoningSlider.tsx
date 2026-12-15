@@ -24,8 +24,17 @@ interface ReasoningSliderProps {
 export interface ReasoningSliderStep {
   value: string
   label: string
+  tickLabel?: string
   dataTestId: string
   ultra?: boolean
+}
+
+function shouldShowStepTickLabel(position: number, count: number, selectedIndex: number) {
+  if (count <= 4) return true
+  if (position === selectedIndex) return true
+  if (position === 0 && selectedIndex > 1) return true
+  if (position === count - 1 && selectedIndex < count - 2) return true
+  return false
 }
 
 export function ReasoningSlider({
@@ -43,16 +52,20 @@ export function ReasoningSlider({
   accentPulse = false,
   describedBy,
 }: ReasoningSliderProps) {
-  const steps =
+  const steps: ReasoningSliderStep[] =
     providedSteps ??
     [...control.options]
       .sort((a, b) => a.order - b.order)
-      .map(option => ({
-        value: option.value,
-        label: option.labelKey ? t(option.labelKey, option.label) : option.label,
-        dataTestId: 'model-control-' + control.id + '-' + option.value,
-        ultra: option.value === 'ultra',
-      }))
+      .map(option => {
+        const label = option.labelKey ? t(option.labelKey, option.label) : option.label
+        return {
+          value: option.value,
+          label,
+          tickLabel: label,
+          dataTestId: 'model-control-' + control.id + '-' + option.value,
+          ultra: option.value === 'ultra',
+        }
+      })
   const requested = providedSteps
     ? selectedStepValue
     : normalizeModelOptionValue(control.id, selectedModelOptions[control.id])
@@ -61,7 +74,7 @@ export function ReasoningSlider({
   const index = selected >= 0 ? selected : Math.max(0, fallback)
   if (!steps.length) return null
   const singleStep = steps.length === 1
-  const showStepLabels = !providedSteps && !singleStep && steps.length <= 4
+  const showStepLabels = steps.some(step => Boolean(step.tickLabel))
   const current = steps[index]
   const choose = (value: string) => {
     if (onSelectStep) onSelectStep(value)
@@ -74,7 +87,7 @@ export function ReasoningSlider({
       onPointerEnter={clear}
       className={
         showStepLabels
-          ? 'relative h-[4.5rem] md:h-16'
+          ? 'relative h-[4.5rem] md:h-14'
           : compact
             ? 'relative h-12 md:h-9'
             : 'relative h-12 md:h-10'
@@ -115,42 +128,49 @@ export function ReasoningSlider({
           </>
         }
       >
-        {steps.map((step, position) => (
-          <Button
-            key={step.value}
-            variant="ghost"
-            size="icon"
-            data-testid={step.dataTestId}
-            aria-label={step.label}
-            title={step.label}
-            showTooltip={false}
-            onFocus={clear}
-            onClick={() => choose(step.value)}
-            style={{
-              insetInlineStart: singleStep ? '50%' : (position / (steps.length - 1)) * 100 + '%',
-            }}
-            className={`${styles.step} absolute top-1/2 z-10 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full rtl:translate-x-1/2`}
-          >
-            <span
-              aria-hidden="true"
-              className={
-                position === index
-                  ? 'h-1.5 w-1.5 rounded-full bg-transparent'
-                  : position < index
-                    ? 'h-1.5 w-1.5 rounded-full bg-reasoning-contrast/60'
-                    : 'h-1.5 w-1.5 rounded-full bg-text-muted/70'
-              }
-            />
-            {showStepLabels && (
+        {steps.map((step, position) => {
+          const tickVisible =
+            showStepLabels &&
+            Boolean(step.tickLabel) &&
+            shouldShowStepTickLabel(position, steps.length, index)
+          return (
+            <Button
+              key={step.value}
+              variant="ghost"
+              size="icon"
+              data-testid={step.dataTestId}
+              data-selected={position === index ? 'true' : 'false'}
+              aria-label={step.label}
+              title={step.label}
+              showTooltip={false}
+              onFocus={clear}
+              onClick={() => choose(step.value)}
+              style={{
+                insetInlineStart: singleStep ? '50%' : (position / (steps.length - 1)) * 100 + '%',
+              }}
+              className={`${styles.step} absolute top-1/2 z-10 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full rtl:translate-x-1/2`}
+            >
               <span
                 aria-hidden="true"
-                className={`${styles.stepLabel} ${position === index ? 'font-medium text-text-primary' : 'text-text-secondary'}`}
-              >
-                {step.label}
-              </span>
-            )}
-          </Button>
-        ))}
+                className={
+                  position === index
+                    ? 'h-1.5 w-1.5 rounded-full bg-transparent'
+                    : position < index
+                      ? 'h-1.5 w-1.5 rounded-full bg-reasoning-contrast/60'
+                      : 'h-1.5 w-1.5 rounded-full bg-text-muted/70'
+                }
+              />
+              {tickVisible && (
+                <span
+                  aria-hidden="true"
+                  className={`${styles.stepLabel} ${position === index ? 'font-medium text-text-primary' : 'text-text-secondary'}`}
+                >
+                  {step.tickLabel}
+                </span>
+              )}
+            </Button>
+          )
+        })}
       </RangeSlider>
     </div>
   )

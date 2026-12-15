@@ -575,9 +575,16 @@ async function selectRememberedTaskModel(control) {
   })
   await control.command('click', '[data-testid="model-control-reasoning-high"]')
   assert.match(
-    await control.command('getText', '[data-testid="model-simple-header"]'),
+    await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
     'The task composer did not select GPT-6.1 Sol with high reasoning'
+  )
+  assert.match(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    /High|高/,
+    'The task composer slider did not record high reasoning'
   )
   await control.command('press', 'body', { key: 'Escape' })
 }
@@ -631,9 +638,16 @@ async function verifyProjectAiSettings({
   await waitForE2EModelLabel(control, [REMEMBERED_TASK_MODEL_LABEL])
   await control.command('click', '[data-testid="model-selector-button"]')
   assert.match(
-    await control.command('getText', '[data-testid="model-simple-header"]'),
+    await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
     'The follow-global project did not remember the selected model and reasoning effort'
+  )
+  assert.match(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    /High|高/,
+    'The follow-global project slider did not remember high reasoning'
   )
   await control.command('press', 'body', { key: 'Escape' })
   await captureVerificationScreenshot(
@@ -866,9 +880,16 @@ async function verifyProjectAiSettings({
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
   await control.command('click', '[data-testid="model-selector-button"]')
   assert.match(
-    await control.command('getText', '[data-testid="model-simple-header"]'),
+    await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
     'The next task did not restore the project model and reasoning effort'
+  )
+  assert.match(
+    await control.command('getAttribute', '[data-testid="model-control-reasoning-track"]', {
+      value: 'aria-valuetext',
+    }),
+    /High|高/,
+    'The next task slider did not restore high reasoning'
   )
   await captureVerificationScreenshot(
     control,

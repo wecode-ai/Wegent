@@ -2425,8 +2425,9 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByTestId('model-selector-button'))
 
     expect(screen.getByTestId('model-selector-button')).toHaveTextContent('GPT-6 Luna Extra High')
-    expect(screen.getByTestId('model-simple-header')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-simple-header')).toHaveTextContent('GPT-6 Luna')
+    expect(screen.getByTestId('model-simple-header')).not.toHaveTextContent('Extra High')
+    expect(screen.getByTestId('model-control-reasoning-slider')).toHaveTextContent('Extra High')
     expect(screen.getByTestId('model-control-reasoning-track')).toHaveAttribute(
       'aria-valuetext',
       'Extra High'
