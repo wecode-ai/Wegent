@@ -432,7 +432,8 @@ impl AgentEngine for StreamProcessEngine {
                 )
                 .await;
             }
-            let spec = if uses_subscription_report(&request) {
+            let capture_report = uses_subscription_report(&request);
+            let spec = if capture_report {
                 subscription_report_spec(spec)
             } else {
                 spec
@@ -449,7 +450,13 @@ impl AgentEngine for StreamProcessEngine {
             };
             match outcome {
                 CommandOutcome::Success { stdout } => {
-                    let summary = runner.summarize(&stdout, &request, None);
+                    let summary = runner.summarize(
+                        &stdout,
+                        &request,
+                        capture_report
+                            .then(|| claude_resume::explicit_resume_session(&spec))
+                            .flatten(),
+                    );
                     if let Some(session_id) = summary
                         .session_id
                         .as_ref()
@@ -873,10 +880,10 @@ fn claude_launch_summary_with_report(
         .as_ref()
         .map(|edit| edit.target_session_id.as_str())
         .or(request.bound_claude_session_id.as_deref())
-        .or(follow_up_session.filter(|_| request.new_session));
+        .or(follow_up_session.filter(|_| request.new_session || capture_report));
     let mut summary = crate::stream::collect_stream_summary(
         stdout,
-        request.new_session || bound.is_some(),
+        request.new_session || bound.is_some() || capture_report,
         capture_report,
     );
     if let Some(bound) = bound {

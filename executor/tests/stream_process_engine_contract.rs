@@ -503,6 +503,47 @@ async fn subscription_completion_treats_deferred_marker_in_report_as_text() {
     .await;
 }
 
+#[tokio::test]
+async fn subscription_completion_rejects_a_mismatched_explicit_resume() {
+    let receipt = json!({"type":"result","subtype":"success","is_error":false,
+        "session_id":"different","structured_output":{"final_report":"Unrelated report"}});
+    let spec = CommandSpec::new("sh")
+        .arg("-c")
+        .arg(r#"printf '%s\n' "$1""#)
+        .arg("claude")
+        .arg(receipt.to_string())
+        .arg("--resume")
+        .arg("/sessions/expected.jsonl");
+    let engine = StreamProcessEngine::new(
+        spec,
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..ExecutionRequest::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events: Arc::clone(&events),
+            },
+            ResponsesEventBuilder::new("task", "subtask", "model"),
+        )
+        .await;
+    assert!(matches!(outcome, ExecutionOutcome::Failed { .. }));
+    assert!(!events.lock().await.iter().any(|event| {
+        event.event_type == "response.output_text.delta"
+            && event.data["delta"] == "Unrelated report"
+    }));
+}
+
 async fn assert_report_after_optional_retry(report: &str, retry_report: Option<&str>) {
     let result = |structured_output| {
         json!({"type":"result","subtype":"success","is_error":false,

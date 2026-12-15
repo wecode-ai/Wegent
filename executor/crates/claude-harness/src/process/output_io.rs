@@ -135,7 +135,11 @@ where
         .windows(2)
         .any(|args| args[0] == "--json-schema" && args[1] == SUBSCRIPTION_REPORT_SCHEMA);
     let expected_report_session = captures_subscription_report
-        .then(|| session.bound_session_id())
+        .then(|| {
+            session
+                .bound_session_id()
+                .or_else(|| claude_resume::explicit_resume_session(&spec).map(str::to_owned))
+        })
         .flatten();
     log_executor_event("process started", &fields);
     let started = Instant::now();

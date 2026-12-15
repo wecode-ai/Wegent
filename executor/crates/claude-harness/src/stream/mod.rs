@@ -357,7 +357,11 @@ pub(crate) fn collect_stream_summary(
             saw_claude_message = true;
         }
         let result = value["type"] == "result";
-        let child = is_child_agent_event(&value);
+        let child = if result && is_subscription {
+            !is_root_result(&value)
+        } else {
+            is_child_agent_event(&value)
+        };
         if require_root_session && child && result {
             continue;
         }

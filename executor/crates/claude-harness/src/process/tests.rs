@@ -52,6 +52,29 @@ fn subscription_control_signals_only_come_from_native_event_fields() {
 }
 
 #[test]
+fn subscription_completion_validates_the_root_session_and_ignores_child_failure() {
+    let request = ExecutionRequest::default();
+    let root = json!({"type":"result","subtype":"success","is_error":false,
+        "session_id":"root","structured_output":{"final_report":"Ready"}});
+    let child = json!({"type":"result","subtype":"error","is_error":true,
+        "session_id":"child","parent_tool_use_id":"","parentToolUseId":"agent","result":"interrupted"});
+    let stdout = format!("{root}\n{child}");
+
+    let summary = claude_launch_summary_with_report(&request, &stdout, Some("root"), true);
+    assert_eq!(
+        summary.outcome,
+        ExecutionOutcome::Completed {
+            content: "Ready".into()
+        }
+    );
+    assert_eq!(summary.final_report.as_deref(), Some("Ready"));
+
+    let summary = claude_launch_summary_with_report(&request, &stdout, Some("other"), true);
+    assert!(matches!(summary.outcome, ExecutionOutcome::Failed { .. }));
+    assert!(summary.final_report.is_none());
+}
+
+#[test]
 fn deferred_proxy_reads_native_inline_mcp_configuration() {
     let config =
         json!({"mcpServers":{"healthy":{"type":"http", "url":"${WEGENT_MCP_MANAGED_abc}"}}});

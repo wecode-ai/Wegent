@@ -246,6 +246,21 @@ fn resume_argument<'a>(base_spec: &'a CommandSpec, session_id: &'a str) -> &'a s
         .unwrap_or(session_id)
 }
 
+pub(super) fn explicit_resume_session(spec: &CommandSpec) -> Option<&str> {
+    let argument = spec.args().windows(2).find(|args| args[0] == "--resume")?[1].as_str();
+    let path = Path::new(argument);
+    let session = if path.is_absolute() && path.extension().is_some_and(|ext| ext == "jsonl") {
+        path.file_stem()?.to_str()?
+    } else {
+        argument
+    };
+    (!session.is_empty()
+        && session
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)))
+    .then_some(session)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
