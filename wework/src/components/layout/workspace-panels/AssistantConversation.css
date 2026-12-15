@@ -10,9 +10,14 @@
 }
 
 .assistant-chat-transcript {
-  --conversation-text-bubble-max-width: 456px;
-  --conversation-assistant-bubble-padding: 12px;
-  --assistant-bubble-max-width: min(var(--conversation-text-bubble-max-width), 100%);
+  --conversation-text-bubble-max-width-ratio: 0.88;
+  --conversation-text-bubble-min-clearance: 72px;
+  --conversation-assistant-bubble-padding: 16px;
+  --assistant-bubble-max-width: min(
+    calc(100% * var(--conversation-text-bubble-max-width-ratio)),
+    calc(100% - var(--conversation-text-bubble-min-clearance))
+  );
+  --user-message-bubble-max-width: var(--assistant-bubble-max-width);
 }
 
 .assistant-chat-transcript,
@@ -22,10 +27,6 @@
     rgb(var(--color-assistant-reply-surface)),
     rgb(var(--color-bg-base)) 35%
   );
-}
-
-.assistant-chat-transcript [data-user-message-bubble] {
-  max-width: var(--assistant-bubble-max-width);
 }
 
 .assistant-chat-transcript [data-user-message-bubble],
