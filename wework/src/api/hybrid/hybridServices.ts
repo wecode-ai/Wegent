@@ -68,7 +68,11 @@ import {
 } from '@/features/workbench/workbenchCloudDataEvents'
 import { requestCloudModelCatalogSync } from '@/features/model-settings/cloudModelCatalogSyncRequest'
 import type { RuntimeWorkListRequestOptions } from '@/api/runtimeWork'
-import { isAppDeviceRegistration, isCurrentAppDeviceId } from '@/lib/app-device-registration'
+import {
+  isAppDeviceRegistration,
+  isCurrentAppDevice,
+  isCurrentAppDeviceId,
+} from '@/lib/app-device-registration'
 import { isRemoteTaskDevice, isUsableDevice } from '@/lib/device-capabilities'
 import { shouldUseCloudDeviceCommand } from '@extensions/device-command-routing'
 import { readElectronLocalFile } from '@/lib/electron-local-file'
@@ -780,7 +784,7 @@ export function createHybridWorkbenchServices(
     // Retain aliases of still-registered remote App devices even when remote access is
     // disabled, offline, or temporarily filtered out so their projects/pins are never pruned.
     const registeredAppDeviceIds = appDeviceRegistrations.flatMap(registration =>
-      !isLocalDeviceId(registration.device_id) &&
+      !isCurrentAppDevice(registration, localDeviceIds) &&
       !rememberedLocalDevices.some(local =>
         workbenchDevicesShareRuntimeIdentity(local, registration)
       )
