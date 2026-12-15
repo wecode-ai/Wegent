@@ -18,6 +18,7 @@
   "order": 48000,
   "scenario": "./scenarios/stand-in-assignment-suite.scenario.mjs",
   "scenarioOnly": true,
+  "resources": ["macos-inspector-foreground"],
   "paths": [
     "wework/e2e/desktop/scenarios/stand-in-assignment-recovery.scenario.mjs",
     "wework/e2e/desktop/scenarios/stand-in-issue-conversations.scenario.mjs",

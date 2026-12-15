@@ -466,7 +466,14 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
             .into_iter()
             .map(|key| EnvGuard::set(key, root.path().join(key).to_str().unwrap()))
             .collect();
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            // Parallel handlers can inherit the process-wide Home. Keep both stores on
+            // the same private database so Issue bindings still observe runtime writes.
+            let database = root.path().join("control.sqlite");
+            handler.store = RuntimeWorkStore::open_device(
+                root.path().join("control-runtime.json"), &database, true,
+            );
+            handler.task_store_path = Arc::new(database);
             let mut caller = seed(&handler, "caller");
             caller.runtime_handle["origin"] = json!({"type":"board_task","cloudProjectId":"old-project","loopItemId":"old-issue","projectStore":"local"});
             caller.runtime_handle["executionRequest"]["origin"] = caller.runtime_handle["origin"].clone();

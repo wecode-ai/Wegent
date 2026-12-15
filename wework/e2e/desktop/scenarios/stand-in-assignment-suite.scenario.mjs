@@ -23,6 +23,8 @@ export function createDesktopScenario(options) {
   return {
     requiresCloudEnvironment: true,
     preparesBundledRuntime: true,
+    // Opening an assistant marks its replies read only in a focused window.
+    appEnvironment: { WEWORK_E2E_BACKGROUND_WINDOW: '0' },
     async prepareCloud(cloud) {
       const user = await assignmentFixtureOwner(cloud, options.uiTimeoutMs)
       cloudFixture = { ...cloud, user }

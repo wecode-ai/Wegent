@@ -128,18 +128,18 @@ export function responseCreated(id) {
   return { type: 'response.created', response: { id } }
 }
 
-export function responseCompleted(id, output) {
+export function responseCompleted(id, output, inputTokens = 0) {
   return {
     type: 'response.completed',
     response: {
       id,
       ...(output ? { output } : {}),
       usage: {
-        input_tokens: 0,
+        input_tokens: inputTokens,
         input_tokens_details: null,
         output_tokens: 0,
         output_tokens_details: null,
-        total_tokens: 0,
+        total_tokens: inputTokens,
       },
     },
   }

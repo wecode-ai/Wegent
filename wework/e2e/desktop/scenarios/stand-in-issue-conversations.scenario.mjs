@@ -811,6 +811,26 @@ export function createDesktopScenario({
         'The parent must finish reporting the automatic assignment before cross-batch delegation'
       )
 
+      // Leave the role mounted in the background before its next report arrives.
+      const roleButton = `[data-testid="stand-in-overview-role-${ROLE}"]`
+      const roleBadge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
+      const assistantReply =
+        '[data-testid="stand-in-conversation"] [data-testid="message-assistant"]'
+      await control.command('focusMainWindow', 'body')
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', roleButton)
+      await control.command('waitFor', `${roleButton}[aria-current="page"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('click', '[data-testid="new-chat-button"]')
+      await control.command('waitFor', '[data-testid="stand-in-overview"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+
       await delegation.verifyOnDevice({
         environment,
         executorHome,

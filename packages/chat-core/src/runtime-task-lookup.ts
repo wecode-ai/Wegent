@@ -113,7 +113,7 @@ export function findRuntimeTaskProjectWork(
 export function replaceRuntimeTaskSummaries(
   runtimeWork: RuntimeWorkListResponse,
   address: RuntimeTaskAddress,
-  replace: (task: RuntimeTaskSummary) => RuntimeTaskSummary
+  replace: (task: RuntimeTaskSummary, workspace: RuntimeDeviceWorkspace) => RuntimeTaskSummary
 ): RuntimeWorkListResponse {
   const locations = findTaskLocations(runtimeWork, address)
   if (!locations) return runtimeWork
@@ -126,7 +126,7 @@ export function replaceRuntimeTaskSummaries(
     let { tasks } = workspace
     for (const taskIndex of taskIndexes) {
       const current = workspace.tasks[taskIndex]
-      const next = replace(current)
+      const next = replace(current, workspace)
       if (next === current) continue
       membershipUnchanged &&= current.taskId === next.taskId
       if (tasks === workspace.tasks) tasks = tasks.slice()

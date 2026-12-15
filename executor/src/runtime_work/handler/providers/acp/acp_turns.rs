@@ -166,12 +166,16 @@ impl RuntimeWorkRpcHandler {
                     let resolve_launch = tokio::task::spawn_blocking({
                         let handler = handler.clone();
                         move || {
-                            let provider = if managed {
-                                handler.managed_antigravity_provider()
+                            let resolved = if managed {
+                                handler
+                                    .managed_antigravity_provider()
+                                    .map(|provider| (provider, None))
                             } else {
-                                handler.resolve_acp_provider(&instance_id)
+                                handler
+                                    .resolve_acp_provider_with_generation(&instance_id)
+                                    .map(|(provider, generation)| (provider, Some(generation)))
                             };
-                            if provider
+                            if resolved
                                 .as_ref()
                                 .is_err_and(|error| error.code == "provider_unavailable")
                             {
@@ -179,7 +183,7 @@ impl RuntimeWorkRpcHandler {
                                     .live_acp_sessions
                                     .invalidate(&instance_id, &revision);
                             }
-                            let provider = provider?;
+                            let (provider, generation) = resolved?;
                             if !managed && revision != provider.revision() {
                                 handler
                                     .live_acp_sessions
@@ -189,43 +193,69 @@ impl RuntimeWorkRpcHandler {
                                     "The execution tool configuration changed. Start a new conversation.",
                                 ));
                             }
-                            Ok(provider.launch(PathBuf::from(workspace_path)))
+                            Ok((provider.launch(PathBuf::from(workspace_path)), generation))
                         }
                     });
-                    let outcome = tokio::select! {
+                    let (outcome, resolved_generation) = tokio::select! {
                         biased;
-                        _ = &mut cancel => cancelled(),
+                        _ = &mut cancel => (cancelled(), None),
                         result = resolve_launch => match result {
-                            Ok(Ok(launch)) => with_current_acp_binding(&lease, async {
-                                if let Some(protected) = protected.as_ref() {
-                                    drop(lease.take(&id));
-                                    let bound = tokio::select! {
-                                        biased;
-                                        _ = &mut cancel => return cancelled(),
-                                        result = handler.bind_protected_opencode(
-                                            &id, execution_id, &portable_provider.1, protected, &sink, &request,
-                                        ) => match result {
-                                            Ok(bound) => bound,
-                                            Err(message) => return ExecutionOutcome::Failed { message },
-                                        },
-                                    };
-                                    return handler.run_acp_turn(
-                                        &id, execution_id, &request, bound.launch, bound.native_session.as_deref(),
-                                        &model, cancel, &builder, &sink, &lease, &portable_provider, false, Some(&bound.broker),
-                                    ).await;
-                                }
-                                handler.run_acp_turn(
-                                    &id, execution_id, &request, launch, native_session.as_deref(),
-                                    &model, cancel, &builder, &sink, &lease, &portable_provider, restored_bot_grants, None,
-                                ).await
-                            }).await,
-                            Ok(Err(error)) => ExecutionOutcome::Failed { message: error.message },
-                            Err(_) => ExecutionOutcome::Failed {
-                                message: "Could not read ACP provider configuration".into(),
-                            },
+                            Ok(Ok((launch, resolved_generation))) => (
+                                with_current_acp_binding(&lease, async {
+                                    if let Some(protected) = protected.as_ref() {
+                                        drop(lease.take(&id));
+                                        let bound = tokio::select! {
+                                            biased;
+                                            _ = &mut cancel => return cancelled(),
+                                            result = handler.bind_protected_opencode(
+                                                &id, execution_id, &portable_provider.1, protected, &sink, &request,
+                                            ) => match result {
+                                                Ok(bound) => bound,
+                                                Err(message) => return ExecutionOutcome::Failed { message },
+                                            },
+                                        };
+                                        return handler.run_acp_turn(
+                                            &id, execution_id, &request, bound.launch, bound.native_session.as_deref(),
+                                            &model, cancel, &builder, &sink, &lease, &portable_provider, false, Some(&bound.broker),
+                                        ).await;
+                                    }
+                                    handler.run_acp_turn(
+                                        &id, execution_id, &request, launch, native_session.as_deref(),
+                                        &model, cancel, &builder, &sink, &lease, &portable_provider, restored_bot_grants, None,
+                                    ).await
+                                }).await,
+                                resolved_generation,
+                            ),
+                            Ok(Err(error)) => (ExecutionOutcome::Failed { message: error.message }, None),
+                            Err(_) => (
+                                ExecutionOutcome::Failed {
+                                    message: "Could not read ACP provider configuration".into(),
+                                },
+                                None,
+                            ),
                         },
-                        _ = lease.revoked() => provider_revoked(),
+                        _ = lease.revoked() => (provider_revoked(), None),
                     };
+                    if !managed
+                        && portable_provider.0 == super::acp_providers::ANTIGRAVITY_ID
+                        && matches!(
+                            &outcome,
+                            ExecutionOutcome::Failed { message }
+                                if message == super::providers::antigravity::SIGN_IN_REQUIRED_MESSAGE
+                        )
+                    {
+                        if let Some(expected_generation) = resolved_generation {
+                            let handler = handler.clone();
+                            let expected_revision = portable_provider.1.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                handler.mark_antigravity_sign_in_required(
+                                    &expected_revision,
+                                    &expected_generation,
+                                );
+                            })
+                            .await;
+                        }
+                    }
                     let outcome = match outcome {
                         ExecutionOutcome::Failed { message }
                             if message == crate::agents::AUTOMATIC_INPUT_WAITING_FOR_HUMAN =>

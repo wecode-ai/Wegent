@@ -14,6 +14,7 @@ import {
 import { sendSystemNotification } from './runtimeTaskSystemNotifications'
 
 interface Input {
+  runningProjectIssues?: RuntimeTaskReminderState['runningProjectIssues']
   items: RuntimeTaskReminderItem[]
   listedItems: RuntimeTaskReminderItem[]
   notificationPreferences: WeworkNotificationPreferences
@@ -42,6 +43,7 @@ export function projectRuntimeTaskReminders(
     | 'unreadTaskKeys'
     | 'unreadMessageCounts'
     | 'hasRunningTasks'
+    | 'runningProjectIssues'
     | 'preferences'
     | 'items'
     | 'markRuntimeTaskRead'
@@ -135,12 +137,13 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
     unreadTaskKeys: ReadonlySet<string>,
     changedUnreadKeys: ReadonlySet<string>
   ) {
-    const { unreadMessageCounts, items, preferences } = current
+    const { unreadMessageCounts, items, preferences, runningProjectIssues } = current
     const hasRunningTasks = store.getSidebarSnapshot().runningTaskKeys.size > 0
     if (
       unreadTaskKeys === snapshot.unreadTaskKeys &&
       unreadMessageCounts === snapshot.unreadMessageCounts &&
       items === snapshot.items &&
+      runningProjectIssues === snapshot.runningProjectIssues &&
       preferences === snapshot.preferences &&
       hasRunningTasks === snapshot.hasRunningTasks
     )
@@ -150,6 +153,7 @@ export function createRuntimeTaskReminderSource(store: RuntimeTaskLifecycleStore
       unreadTaskKeys,
       unreadMessageCounts,
       hasRunningTasks,
+      runningProjectIssues,
       preferences,
       items,
       markRuntimeTaskRead,

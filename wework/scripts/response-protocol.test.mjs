@@ -140,6 +140,12 @@ describe('native function selection', () => {
       'functions__request_user_input',
       undefined,
     ],
+    [
+      { type: 'function', name: 'message_user__request_user_input' },
+      'message_user__request_user_input',
+      undefined,
+    ],
+    [namespace('message_user', 'request_user_input'), 'request_user_input', 'message_user'],
   ])(
     'selects the advertised native question tool before Code Mode: %j',
     (tool, name, namespace) => {

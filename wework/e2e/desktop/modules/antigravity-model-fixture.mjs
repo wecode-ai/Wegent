@@ -117,7 +117,7 @@ export function createAntigravityModelFixture(workspacePath, toolChecks) {
       const commandPattern =
         /printf '%s' '(?:ACP-STOP|ANTIGRAVITY_(?:SEQUENCE_FIRST|AUTOMATIC)_[a-f0-9]+)' > 'antigravity-(?:stop|sequence|automatic)-[a-f0-9]+\.txt'/
       const markerPattern =
-        /ANTIGRAVITY_(?:INTERRUPTED|RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE|CATALOG)_[a-f0-9]+/
+        /ANTIGRAVITY_(?:INTERRUPTED|RESUME|SEQUENCE_FIRST|SEQUENCE_SECOND|AUTOMATIC|ASSISTANT|ISSUE|CATALOG|RECOVERY)_[a-f0-9]+/
       const userIndex = messages.findLastIndex(message => {
         if (message.role !== 'user') return false
         const text = promptText(message)

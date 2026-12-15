@@ -49,6 +49,7 @@ impl CodexAppServerClient {
     ) -> Result<String, String> {
         ensure_codex_mcp_endpoints().await?;
         let launch = {
+            let _launch = crate::services::capability_activation::begin_execution().await;
             let owner = self.for_request(request)?;
             let _snapshot = owner.state.config_snapshot().await?;
             build_codex_launch_config_with_route_scope(

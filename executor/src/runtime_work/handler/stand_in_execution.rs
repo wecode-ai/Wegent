@@ -1,5 +1,6 @@
 //! Shared task lifecycle decisions for automatic and explicit Stand-in dispatch.
 use super::*;
+use crate::runtime_work::issue_wakeups;
 
 pub(super) fn accepted_stand_in_result(result: Value) -> Result<Value, AppIpcError> {
     if result["success"] == false || result["accepted"] == false {
@@ -147,8 +148,10 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
-        match task.runtime_handle["standInIssueWakeups"].as_array() {
-            Some(accepted) => accepted.contains(&binding["humanAssignmentId"]),
+        match task.runtime_handle[issue_wakeups::KEY].as_object() {
+            Some(accepted) => binding["humanAssignmentId"]
+                .as_str()
+                .is_some_and(|id| accepted.contains_key(id)),
             None => {
                 task.runtime_handle["origin"]["humanAssignmentId"].is_null()
                     || task.runtime_handle["origin"]["humanAssignmentId"]
@@ -583,9 +586,11 @@ impl RuntimeWorkRpcHandler {
             }
             payload["origin"] = origin.clone();
             self.store.update_task(&task_id, |task| {
-                if !task.runtime_handle["standInIssueWakeups"].is_array() {
-                    task.runtime_handle["standInIssueWakeups"] =
-                        json!([existing.runtime_handle["origin"]["humanAssignmentId"]]);
+                if !task.runtime_handle[issue_wakeups::KEY].is_object() {
+                    issue_wakeups::record(
+                        &mut task.runtime_handle,
+                        existing.runtime_handle["origin"]["humanAssignmentId"].as_str(),
+                    );
                 }
                 task.runtime_handle["origin"] = origin.clone();
                 task.runtime_handle["executionRequest"]["origin"] = origin;
@@ -623,15 +628,10 @@ impl RuntimeWorkRpcHandler {
             }
         }
         self.store.update_task(task_id, |task| {
-            if !task.runtime_handle["standInIssueWakeups"].is_array() {
-                task.runtime_handle["standInIssueWakeups"] = json!([]);
-            }
-            let accepted = task.runtime_handle["standInIssueWakeups"]
-                .as_array_mut()
-                .unwrap();
-            if !accepted.contains(&binding["humanAssignmentId"]) {
-                accepted.push(binding["humanAssignmentId"].clone());
-            }
+            issue_wakeups::record(
+                &mut task.runtime_handle,
+                binding["humanAssignmentId"].as_str(),
+            );
         });
     }
 }

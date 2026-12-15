@@ -762,16 +762,27 @@ impl RuntimeWorkRpcHandler {
             self.log_stand_in_decision(config, issue, "no_matching_role_tags", json!({}));
             return Ok(());
         }
-        if let Some(role) = super::personal_stand_in::automatic_assignment_roles(configs, issue)
-            .into_iter()
-            .find(|role| {
-                self.stand_in_assignment_is_handled(
-                    role,
-                    &self.stand_in_task_id(role, issue),
-                    binding,
-                )
+        // A concurrent dispatch can finish while we wait for the issue gate.
+        // Check the actual owner before consulting per-role history and tombstones:
+        // eligibility at assignment time can differ from today's role priority.
+        let handled_role = (matching.len() > 1)
+            .then(|| {
+                self.store
+                    .accepted_matching_role(&matching, issue, binding)
             })
-        {
+            .flatten()
+            .or_else(|| {
+                super::personal_stand_in::automatic_assignment_roles(configs, issue)
+                    .into_iter()
+                    .find(|role| {
+                        self.stand_in_assignment_is_handled(
+                            role,
+                            &self.stand_in_task_id(role, issue),
+                            binding,
+                        )
+                    })
+            });
+        if let Some(role) = handled_role {
             self.log_stand_in_decision(config, issue, "local_tasks_already_exist", json!({}));
             // A caller that queued intent before waiting must settle its binding.
             // An already handled notification has no new intent to reconcile.
