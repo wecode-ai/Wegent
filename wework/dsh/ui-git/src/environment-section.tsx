@@ -568,6 +568,11 @@ function ChangeRequestRow({
         <span data-testid="change-request-state" className="sr-only">
           <span data-testid={statusTestId}>{statusLabel}</span>
         </span>
+        {status === 'merged' && changeRequest.checks !== 'unknown' && (
+          <span data-testid="change-request-checks" className="sr-only">
+            {t(`workbench.environment_change_request_checks_${changeRequest.checks}`)}
+          </span>
+        )}
       </ControlButton>
     </div>
   )
