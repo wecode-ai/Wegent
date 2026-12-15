@@ -1,4 +1,5 @@
 import { ConnectorSyncAbortedError, synchronizeConnectorApps } from './connectorAppSync'
+import { clearLocalConnectorAuthHealthCache } from '@/api/local/localConnectorAuth'
 import { notifyLocalPluginSkillsChanged } from '@/features/plugins/pluginTrial'
 import { configurePluginNativeAuthorization } from '@/features/plugins/pluginNativeAuthorization'
 import {
@@ -339,6 +340,7 @@ export function createLocalExecutorCloudService() {
   let connectionHandle: ReturnType<typeof startConnection> | undefined
   let stopConnectors: (() => void) | undefined
   let listening = false
+  let authOwnerKey: string | undefined
   const refreshConnectors = () => {
     stopConnectors?.()
     stopConnectors = input ? startConnectors(input) : undefined
@@ -354,10 +356,22 @@ export function createLocalExecutorCloudService() {
     input = undefined
     connectionKey = undefined
     connectorKey = undefined
+    authOwnerKey = undefined
+    clearLocalConnectorAuthHealthCache()
   }
   return {
     observe(next: LocalExecutorCloudInput) {
       input = { ...next }
+      const nextAuthOwnerKey = JSON.stringify([
+        next.apiBaseUrl,
+        next.backendUrl,
+        next.user?.id,
+        next.isConnected,
+      ])
+      if (authOwnerKey !== nextAuthOwnerKey) {
+        authOwnerKey = nextAuthOwnerKey
+        clearLocalConnectorAuthHealthCache()
+      }
       if (!listening) {
         listening = true
         window.addEventListener(CONNECTOR_AUTHORIZATION_CHANGED_EVENT, refreshConnectors)
@@ -383,6 +397,7 @@ export function createLocalExecutorCloudService() {
       }
     },
     handleExecutorRestarted() {
+      clearLocalConnectorAuthHealthCache()
       return connectionHandle?.handleExecutorRestarted() ?? false
     },
     dispose,

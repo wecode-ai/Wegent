@@ -10,6 +10,29 @@
 //! repository modules; only the projection text lives here so a projection
 //! change cannot drift between reads.
 
+/// Fields decoded by TaskItemFullRow when refreshing a written Issue.
+pub const TASK_ITEM_COLUMNS: &str = "loop_items.id AS loop_items_id, \
+     loop_items.cloud_project_id AS loop_items_cloud_project_id, \
+     loop_items.parent_id AS loop_items_parent_id, \
+     loop_items.title AS loop_items_title, \
+     loop_items.description AS loop_items_description, \
+     loop_items.sequence_number AS loop_items_sequence_number, \
+     loop_items.status AS loop_items_status, \
+     loop_items.priority AS loop_items_priority, \
+     loop_items.start_at AS loop_items_start_at, \
+     loop_items.due_at AS loop_items_due_at, \
+     loop_items.sort_order AS loop_items_sort_order, \
+     loop_items.created_by_user_id AS loop_items_created_by_user_id, \
+     loop_items.assignee_user_id AS loop_items_assignee_user_id, \
+     loop_items.assignee_agent_id AS loop_items_assignee_agent_id, \
+     loop_items.assignee_team_id AS loop_items_assignee_team_id, \
+     loop_items.current_delivery_id AS loop_items_current_delivery_id, \
+     loop_items.version AS loop_items_version, \
+     loop_items.created_at AS loop_items_created_at, \
+     loop_items.updated_at AS loop_items_updated_at, \
+     loop_items.completed_at AS loop_items_completed_at, \
+     loop_items.metadata AS loop_items_metadata";
+
 /// The source's full column projection for `find_cloud_context`
 /// (`db.query(LoopItemTaskBinding)` labeled like SQLAlchemy's query rendering).
 /// Selected to match the recorded statement; the typed row consumes only the

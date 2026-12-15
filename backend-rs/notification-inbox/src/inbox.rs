@@ -194,7 +194,7 @@ struct UnreadCountRow {
 
 /// The source `WeworkNotification` column projection, labeled like
 /// SQLAlchemy's query rendering (`<table>_<column>`).
-const NOTIFICATION_COLUMNS: &str = "wework_notifications.id AS wework_notifications_id, \
+pub const NOTIFICATION_COLUMNS: &str = "wework_notifications.id AS wework_notifications_id, \
      wework_notifications.user_id AS wework_notifications_user_id, \
      wework_notifications.actor_user_id AS wework_notifications_actor_user_id, \
      wework_notifications.kind AS wework_notifications_kind, \

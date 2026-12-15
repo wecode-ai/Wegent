@@ -17,36 +17,40 @@ export const COLD_START_CLOUD_COMPLETE = 'CLOUD_COLD_START_DEVICE_KEY_MODEL_COMP
 
 export function createCloudDeviceRpcClient({ getCloud, deviceId, timeoutMs }) {
   let socket
-  return {
-    async call(method, params) {
-      const cloud = getCloud()
-      if (!socket) {
-        const { io } = createRequire(
-          new URL('../../../../packages/chat-core/package.json', import.meta.url)
-        )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
-        socket = io(`${cloud.backendUrl}/wework-runtime`, {
-          path: '/socket.io',
-          transports: ['websocket'],
-          auth: { token: cloud.authToken },
-          autoConnect: false,
-          forceNew: true,
-          reconnection: false,
-          timeout: timeoutMs,
-        })
-        await new Promise((resolve, reject) => {
-          socket.once('connect', resolve)
-          socket.once('connect_error', reject)
-          socket.connect()
-        })
-      }
-      const ack = await socket.timeout(timeoutMs).emitWithAck('runtime:request', {
-        type: 'request',
-        id: randomUUID(),
-        method,
-        params,
-        device_id: deviceId,
-        timeout_seconds: timeoutMs / 1000,
+  async function request(method, params) {
+    const cloud = getCloud()
+    if (!socket) {
+      const { io } = createRequire(
+        new URL('../../../../packages/chat-core/package.json', import.meta.url)
+      )(process.env.WEWORK_E2E_SOCKET_IO_CLIENT || 'socket.io-client')
+      socket = io(`${cloud.backendUrl}/wework-runtime`, {
+        path: '/socket.io',
+        transports: ['websocket'],
+        auth: { token: cloud.authToken },
+        autoConnect: false,
+        forceNew: true,
+        reconnection: false,
+        timeout: timeoutMs,
       })
+      await new Promise((resolve, reject) => {
+        socket.once('connect', resolve)
+        socket.once('connect_error', reject)
+        socket.connect()
+      })
+    }
+    return socket.timeout(timeoutMs).emitWithAck('runtime:request', {
+      type: 'request',
+      id: randomUUID(),
+      method,
+      params,
+      device_id: deviceId,
+      timeout_seconds: timeoutMs / 1000,
+    })
+  }
+  return {
+    request,
+    async call(method, params) {
+      const ack = await request(method, params)
       assert.equal(ack.ok, true, `${method}: ${ack.error?.message}`)
       return ack.result
     },
@@ -157,6 +161,7 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
   coldEnv.WEWORK_E2E_CONNECTOR_RENEWAL_INTERVAL_MS = '2000'
 
   let coldExecutor
+  let evidence
   const coldClient = createCloudDeviceRpcClient({
     getCloud: () => cloud,
     deviceId: coldDeviceId,
@@ -235,7 +240,7 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
       observedColdStartRequests() > requestsBefore,
       'Cold-start cloud model turn must reach the upstream model through the backend proxy'
     )
-    return {
+    evidence = {
       coldDeviceId,
       connectorSlug,
       firstExpiresAtMs: initialStatus.expiresAtMs,
@@ -255,4 +260,8 @@ export async function verifyCloudDeviceKeySyncAndColdStart({
       signal: AbortSignal.timeout(uiTimeoutMs),
     }).catch(() => {})
   }
+  // The backend keeps a disconnected device online during its reconnect grace period.
+  // Let it go offline before global teardown lists running tasks on all online devices.
+  await cloud.waitForDeviceStatus(coldDeviceId, 'offline', coldLogPath)
+  return evidence
 }

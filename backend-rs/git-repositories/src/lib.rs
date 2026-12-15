@@ -10,7 +10,6 @@ pub mod git_repositories;
 pub mod repository_tokens;
 pub use wegent_http_compat as http_compat;
 pub use wegent_identity::auth;
-pub use wegent_network_policy::http_trust;
 
 use std::sync::Arc;
 

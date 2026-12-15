@@ -10,6 +10,7 @@ import {
   temporaryProviderPrefix,
 } from './scoped-packages.js'
 import { installedProviders } from './installed-providers.js'
+import { createInstalledPluginActivator } from './activate-installed-plugin.js'
 import { createAccountPackages } from './account-packages.js'
 import { createConnectionRuntime } from '@wegent/dsh-plugin-runtime/connection-runtime'
 import { initializeObservation } from '@wegent/dsh-plugin-runtime/connection-observations'
@@ -192,6 +193,14 @@ export async function apply(ctx) {
         { signal }
       ),
   })
+  const activateInstalledPlugin = createInstalledPluginActivator({
+    ctx,
+    profileRoot: ctx.profileContext?.dir,
+    registry,
+    parseConnections,
+    publishHost,
+    createError: (code, message) => new ConnectionError(code, message),
+  })
   async function collect(providerId, input, signal) {
     if (!registry.entries.has(providerId)) {
       if (!account.has(providerId)) await refreshAccount(true)
@@ -205,11 +214,22 @@ export async function apply(ctx) {
       'weworkConnections',
       Object.freeze({ register: registry.register.bind(registry) })
     )
+    const runtimeRegistration =
+      typeof ctx.inject === 'function'
+        ? ctx.inject(['weworkPluginRuntime'], innerCtx => {
+            innerCtx.weworkPluginRuntime.register(innerCtx, {
+              id: name,
+              methods: {
+                activateInstalledPlugin: input => activateInstalledPlugin(input?.packageName),
+              },
+            })
+          })
+        : null
     const unregister = ctx.webServer.register({
       kind: 'exact',
       path: BASE_PATH,
       handler: (req, res) =>
-        handleConnectionRpc(req, res, token, async (body, signal) => {
+        handleConnectionRpc(req, res, token, async (body, signal, rpcMeta) => {
           const { scope, providerId } = body
           const catalogSource = body.method === 'catalog' ? body.input?.catalogSource : undefined
           const scopedTemporary =
@@ -478,6 +498,37 @@ export async function apply(ctx) {
               { expectedOwnerId: body.input.expectedOwnerId }
             )
           }
+          if (body.method === 'manageEmailAccounts') {
+            if (body.providerId !== '@wegent/dsh-connection-runtime/email')
+              throw new ConnectionError(
+                'invalid_connection',
+                'Email account management is unsupported'
+              )
+            if (
+              boundOwner !== undefined &&
+              (!Number.isSafeInteger(body.input?.expectedOwnerId) ||
+                body.input.expectedOwnerId !== boundOwner)
+            )
+              throw new ConnectionError(
+                'observation_owner_changed',
+                'Connection service belongs to another account'
+              )
+            const entry = registry.entries.get(body.providerId)
+            if (typeof entry?.implementation?.manageAccounts !== 'function')
+              throw new ConnectionError('connection_unavailable', 'Connection is not active')
+            const callerTimeoutMs =
+              typeof body.timeoutMs === 'number' &&
+              Number.isFinite(body.timeoutMs) &&
+              body.timeoutMs > 0
+                ? body.timeoutMs
+                : 60_000
+            const safetyMarginMs = Math.min(2_000, Math.floor(callerTimeoutMs / 4))
+            const deadlineAt = Math.min(
+              rpcMeta?.deadlineAt ?? Infinity,
+              performance.now() + Math.max(1, callerTimeoutMs - safetyMarginMs)
+            )
+            return entry.implementation.manageAccounts(body.input ?? {}, signal, { deadlineAt })
+          }
           if (body.method === 'collectObservation')
             return collect(body.providerId, body.input ?? {}, signal)
           if (body.method === 'collect')
@@ -506,6 +557,7 @@ export async function apply(ctx) {
     return () => {
       packagesForDesktop(undefined)
       stopped = true
+      void Promise.resolve(runtimeRegistration?.dispose?.()).catch(() => {})
       runtime.dispose()
       unregister()
       void remoteTemporary.dispose()

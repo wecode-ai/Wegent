@@ -60,14 +60,18 @@ pub(super) async fn await_acknowledgement(
                 "Socket.IO Redis adapter is unavailable".into(),
             ));
         };
-        let Some(redis) = state.redis.as_ref() else {
+        // The retry dispatch is still an adapter publish: keep it on the
+        // adapter's connection, not the shared plugin-write session.
+        let Some(redis) = state.socketio_redis.as_ref() else {
             return Err(RpcError::Unavailable(
                 "Socket.IO Redis adapter is unavailable".into(),
             ));
         };
         socket_id = next.socket_id.clone();
+        // The retry is the same source `sio.call`: a peer-close advisory does
+        // not cancel it, only its acknowledgement or the dispatch deadline.
         let next_call = rpc
-            .begin(&socket_id, SYNC_NAMESPACE)
+            .begin_ignoring_peer_close(&socket_id, SYNC_NAMESPACE)
             .map_err(|_| RpcError::Unavailable("callback registration failed".into()))?;
         let data =
             serde_json::to_string(&Value::Array(vec![dispatch.clone()])).expect("serializes");
@@ -205,6 +209,17 @@ pub(super) fn error_text(error: &crate::socketio_rpc::RpcError) -> &'static str 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ack_can_cancel_the_route_probe() {
+        let ack_delay = std::time::Duration::from_millis(950);
+        let started = tokio::time::Instant::now();
+        tokio::select! {
+            () = tokio::time::sleep(ROUTE_CHECK_INTERVAL) => panic!("route probe finished before the ACK"),
+            () = tokio::time::sleep(ack_delay) => {}
+        }
+        assert_eq!(started.elapsed(), ack_delay);
+    }
 
     #[test]
     fn reconnect_must_keep_the_initial_runtime_and_change_the_current_socket() {

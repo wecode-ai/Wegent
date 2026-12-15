@@ -1,6 +1,6 @@
 //! Initial administrator password handshake for the anonymous login page.
 
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction};
 use serde_json::{Value, json};
 
 use crate::http_compat::FastApiError;
@@ -10,7 +10,49 @@ struct BootstrapRow {
     config_value: Json<Value>,
 }
 
-pub(crate) async fn is_required(mysql: &impl Mysql) -> MysqlResult<bool> {
+#[derive(FromMysqlRow)]
+struct StartupBootstrapRow {
+    system_configs_config_value: Json<Value>,
+}
+
+/// Load the initial administrator password setup state after database preparation.
+pub async fn load_admin_password_setup_state(mysql: &impl Mysql) -> MysqlResult<bool> {
+    let enabled = crate::config::env_or_dotenv("CHECK_SYSTEM_INITIALIZATION_STATUS");
+    read_startup_required(mysql, checks_enabled(enabled.as_deref())).await
+}
+
+async fn read_startup_required(mysql: &impl Mysql, enabled: bool) -> MysqlResult<bool> {
+    if !enabled {
+        return Ok(false);
+    }
+    mysql
+        .with_transaction(async |transaction| {
+            let row: Option<StartupBootstrapRow> = transaction
+                .fetch_optional(
+                    "SELECT system_configs.id AS system_configs_id, \
+             system_configs.config_key AS system_configs_config_key, \
+             system_configs.config_value AS system_configs_config_value, \
+             system_configs.version AS system_configs_version, \
+             system_configs.updated_by AS system_configs_updated_by, \
+             system_configs.created_at AS system_configs_created_at, \
+             system_configs.updated_at AS system_configs_updated_at \
+             FROM system_configs \
+             WHERE system_configs.config_key = 'admin_password_initialized' LIMIT 1",
+                    (),
+                )
+                .await?;
+            Ok(row.is_some_and(|row| requires_setup(&row.system_configs_config_value.0)))
+        })
+        .await
+}
+
+pub(crate) async fn is_required(
+    mysql: &impl Mysql,
+    required_at_startup: Option<bool>,
+) -> MysqlResult<bool> {
+    if required_at_startup == Some(false) {
+        return Ok(false);
+    }
     let enabled = crate::config::env_or_dotenv("CHECK_SYSTEM_INITIALIZATION_STATUS");
     read_required(mysql, checks_enabled(enabled.as_deref())).await
 }
@@ -28,7 +70,7 @@ async fn read_required(mysql: &impl Mysql, enabled: bool) -> MysqlResult<bool> {
     if !enabled {
         return Ok(false);
     }
-    // Read on each handshake: Python completes setup in a separate process.
+    // While setup is pending, Python can complete it in a separate process.
     let row: Option<BootstrapRow> = mysql
         .fetch_optional(
             "SELECT config_value FROM system_configs \
@@ -36,7 +78,11 @@ async fn read_required(mysql: &impl Mysql, enabled: bool) -> MysqlResult<bool> {
             (),
         )
         .await?;
-    Ok(row.is_some_and(|row| row.config_value.0.get("completed") == Some(&Value::Bool(false))))
+    Ok(row.is_some_and(|row| requires_setup(&row.config_value.0)))
+}
+
+fn requires_setup(value: &Value) -> bool {
+    value.get("completed") == Some(&Value::Bool(false))
 }
 
 pub(crate) fn setup_required() -> FastApiError {
@@ -56,6 +102,30 @@ pub(crate) fn setup_required() -> FastApiError {
 mod tests {
     use super::*;
     use crate::sql_test_support::mysql_rows::{MysqlRows, Value as MysqlValue};
+
+    #[tokio::test]
+    async fn startup_reads_the_admin_password_marker() {
+        let database = MysqlRows::start(|query| {
+            assert!(
+                query.contains("WHERE system_configs.config_key = 'admin_password_initialized'")
+            );
+            vec![(
+                "system_configs_config_value",
+                MysqlValue::Text(json!({"completed": false}).to_string()),
+            )]
+        })
+        .await;
+        assert!(read_startup_required(&database.mysql, true).await.unwrap());
+        assert!(!read_startup_required(&database.mysql, false).await.unwrap());
+        assert_eq!(database.queries().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_completed_startup_state_skips_the_anonymous_marker_read() {
+        let database = crate::sql_test_support::KindQueryCapture::failing_reads();
+        assert!(!is_required(&database, Some(false)).await.unwrap());
+        assert!(database.queries().is_empty());
+    }
 
     #[tokio::test]
     async fn reads_live_marker_after_password_setup() {

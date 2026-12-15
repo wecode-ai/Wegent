@@ -108,7 +108,8 @@ input.content-find-input:focus-visible {
 /* Native drag regions intercept clicks even beneath renderer overlays. */
 body[data-wework-anchor-popover-open] .electron-titlebar-drag-region,
 body[data-wework-file-preview-open] .electron-titlebar-drag-region,
-body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region {
+body[data-wework-debug-panel-expanded] .electron-titlebar-drag-region,
+body[data-collaboration-modal-open] .electron-titlebar-drag-region {
   -webkit-app-region: no-drag;
 }
 

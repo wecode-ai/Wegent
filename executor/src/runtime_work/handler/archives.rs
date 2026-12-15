@@ -159,7 +159,15 @@ impl RuntimeWorkRpcHandler {
         self.discard_provider_sessions(&link);
         log_runtime_archive_link("runtime task archive stored link", &link, true);
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
-        Ok(task_action_success(&link))
+        // Use the same worktree root as the archive list without reading other tasks.
+        let (key, name) = crate::runtime_work::response::archived_conversation_project(
+            &link,
+            self.worktrees.archive_root_resolver(),
+        );
+        let mut receipt = task_action_success(&link);
+        receipt["projectKey"] = json!(key);
+        receipt["projectName"] = json!(name);
+        Ok(receipt)
     }
 
     pub(super) async fn cleanup_missing_rollout_task(
@@ -949,6 +957,18 @@ impl RuntimeWorkRpcHandler {
                 .await
             {
                 errors.push(error.message);
+            }
+        }
+        if errors.is_empty()
+            && link.runtime_handle["providerRevision"]
+                == super::providers::antigravity::catalog::MANAGED_REVISION
+        {
+            if let Err(error) =
+                super::providers::antigravity::catalog::delete_profile(&link.local_task_id).await
+            {
+                errors.push(format!(
+                    "Could not clean up the Antigravity conversation profile: {error}"
+                ));
             }
         }
         if errors.is_empty() {

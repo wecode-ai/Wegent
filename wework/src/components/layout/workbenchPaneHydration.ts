@@ -1,3 +1,4 @@
+import { findRuntimeProvider } from '@/providers'
 import { SupersededConversationRead } from '@/features/workbench/runtimeConversationSynchronization'
 
 import { syncRuntimeGoal } from '@/features/workbench/runtimeTaskLifecycle/goalSynchronization'
@@ -176,7 +177,8 @@ export function hydrateRuntimePaneTranscript(context: PaneCommandContext, signal
           nextMessages: summarizeWorkbenchMessages(nextMessages),
         })
         if (
-          transcript.runtime === 'codex' &&
+          findRuntimeProvider(transcript.runtime)?.conversationPolicy
+            .preloadTurnNavigationOnPartialTranscript &&
           transcript.fullContent !== true &&
           runtimeTranscriptHasMoreBefore(transcript) &&
           (!transcript.turnNavigation || transcript.turnNavigation.length === 0)

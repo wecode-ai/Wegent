@@ -696,7 +696,6 @@ fn a_resolved_subtask_bot_skips_the_builder_reread() {
         include_str!("../../background_jobs/code_wiki_task.rs"),
         include_str!("../../background_jobs/subscription_execution.rs"),
         include_str!("../../background_jobs/project_managed.rs"),
-        include_str!("../../internal_callback/pipeline.rs"),
     ];
     for caller in other_callers {
         assert!(
@@ -704,4 +703,11 @@ fn a_resolved_subtask_bot_skips_the_builder_reread() {
             "non-/chat callers keep the builder's single _get_bot_for_subtask read"
         );
     }
+    // The pipeline callback resolves the Bot itself only for legacy recovery,
+    // where the committed turn supplies the identity.
+    let pipeline = include_str!("../../internal_callback/pipeline.rs");
+    assert!(
+        pipeline.contains("subtask_bot_resolved: legacy_user_git_info.is_some(),"),
+        "the pipeline callback resolves the Bot for a legacy recovery turn"
+    );
 }

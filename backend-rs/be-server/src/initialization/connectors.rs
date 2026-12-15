@@ -4,6 +4,7 @@ use anyhow::Result;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlService, MysqlTransaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use wegent_backend_persistence::transaction_outcome::{self, Completion};
 use wegent_connector_apps::mcp_endpoint_key;
 
 #[derive(Deserialize)]
@@ -129,20 +130,25 @@ async fn seed(tx: &mut impl MysqlTransaction, definitions: &[Definition]) -> Mys
 async fn apply_transaction(
     tx: &mut impl MysqlTransaction,
     definitions: &[Definition],
-) -> MysqlResult<()> {
+) -> MysqlResult<Completion<()>> {
     #[derive(FromMysqlRow)]
-    struct Completion {
+    struct Marker {
+        #[mysql(rename = "system_configs_config_value")]
         payload: Json<Value>,
     }
     // Read the current marker and keep it locked until publication commits.
-    let completion: Option<Completion> = tx
+    let completion: Option<Marker> = tx
         .fetch_optional(
-            "SELECT config_value AS payload FROM system_configs WHERE config_key=? LIMIT 1 FOR UPDATE",
-            (COMPLETION_KEY,),
+            format!(
+                "SELECT system_configs.config_value AS system_configs_config_value \
+                 FROM system_configs WHERE system_configs.config_key = '{COMPLETION_KEY}' \
+                 LIMIT 1 FOR UPDATE"
+            ),
+            (),
         )
         .await?;
     if completion.is_some_and(|row| row.payload.0["completed"] == true) {
-        return Ok(());
+        return Ok(Completion::Rollback(()));
     }
     // An incomplete marker remains retriable if this transaction fails.
     tx.execute(
@@ -150,15 +156,18 @@ async fn apply_transaction(
         (COMPLETION_KEY,),
     )
     .await?;
-    seed(tx, definitions).await
+    seed(tx, definitions).await?;
+    Ok(Completion::Commit(()))
 }
 
 pub(super) async fn apply(mysql: &MysqlService) -> Result<()> {
     let definitions = definitions()?;
-    mysql
-        .with_transaction(async |tx| apply_transaction(tx, &definitions).await)
-        .await?;
-    Ok(())
+    transaction_outcome::run(
+        mysql,
+        async |tx| Ok(apply_transaction(tx, &definitions).await?),
+        || anyhow::anyhow!("built-in connector application transaction failed"),
+    )
+    .await
 }
 
 #[cfg(test)]

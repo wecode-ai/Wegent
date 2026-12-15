@@ -22,7 +22,7 @@
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use brz_http::{Client, Endpoint};
+use brz_http::{Client, Endpoint, reqwest};
 use serde::Serialize;
 
 use brz_json::OpaqueJson;
@@ -44,12 +44,23 @@ const GET_SANDBOX_TIMEOUT: Duration = Duration::from_secs(30);
 const SANDBOX_MUTATION_TIMEOUT: Duration = Duration::from_secs(180);
 /// `delete_executor_task_sync`'s requests timeout.
 const DELETE_EXECUTOR_TIMEOUT: Duration = Duration::from_secs(30);
+/// `ArchiveService._call_executor_archive`'s wait before archive recovery.
+const EXECUTOR_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(120);
 /// `ArchiveService._call_executor_restore`'s httpx timeout.
 const EXECUTOR_RESTORE_TIMEOUT: Duration = Duration::from_secs(120);
 const EXECUTOR_PREPARE_TIMEOUT: Duration = Duration::from_secs(180);
 /// `RemoteWorkspaceService`'s `request_timeout` default (5.0s,
 /// `remote_workspace_service.py:44`) used by the executor address probe.
 const EXECUTOR_ADDRESS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The `user-agent` an `httpx.AsyncClient` sends. The source archive call
+/// (`ArchiveService._call_executor_archive`) opens one
+/// `httpx.AsyncClient(timeout=120.0)`, so its request carries this value.
+const SOURCE_USER_AGENT: &str = "python-httpx/0.28.1";
+
+/// Executor-manager calls use a client with connect and read limits and
+/// carry individual request deadlines.
+const EXECUTOR_CLIENT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// `_ExecutorRuntimeClient.get_sandbox`'s result: the source's
 /// `(payload, error)` pair collapsed to the branches `delete_task` reads.
@@ -61,6 +72,18 @@ pub enum SandboxLookup {
     NotFound,
     /// Any other failure (`(None, Some(error))`).
     Failed,
+}
+
+/// `ArchiveService._call_executor_archive`'s result when the runtime answered:
+/// the decoded archive metadata, or the source's `ArchiveOutcome.EMPTY_SANDBOX`
+/// sentinel for an initialized sandbox with no data (`204 No Content` on a
+/// `runtime_type="sandbox"` request).
+#[derive(Debug)]
+pub enum ArchiveOutcome {
+    /// A successful response with a decoded JSON body.
+    Archived(serde_json::Value),
+    /// `204 No Content` for a sandbox runtime (`EMPTY_SANDBOX`).
+    EmptySandbox,
 }
 
 /// The executor binding returned after preparing a runtime.
@@ -108,6 +131,7 @@ struct ExecutorRestoreRequest<'a> {
 #[derive(Clone)]
 pub struct ExecutorManager {
     client: Client,
+    archive_client: Client,
     recovery_client: Client,
     base: String,
     /// `settings.EXECUTOR_CANCEL_TASK_URL`, which the source keeps as an
@@ -117,6 +141,16 @@ pub struct ExecutorManager {
 
 impl ExecutorManager {
     /// Ask a runtime to upload its workspace to an application-signed object URL.
+    ///
+    /// `runtime_type` selects the executor kind the runtime archives: the
+    /// deletion flow archives an `executor` while the sandbox endpoints archive
+    /// `sandbox` (`ArchiveService._call_executor_archive`).
+    ///
+    /// A `204 No Content` sandbox response carries no body and selects
+    /// `ArchiveOutcome::EmptySandbox`. Every other non-2xx status is the
+    /// source's `HTTPStatusError`, and a 2xx with an empty or undecodable body
+    /// is its `JSONDecodeError`; both surface as `Err`, which the archive
+    /// services treat as a failed call.
     pub async fn archive_workspace(
         &self,
         task_id: i64,
@@ -124,22 +158,82 @@ impl ExecutorManager {
         executor_name: &str,
         executor_namespace: &str,
         max_size_mb: u64,
-    ) -> Result<serde_json::Value> {
-        let response = self
-            .client
-            .post(format!("{}/executor-manager/executor/archive", self.base))?
+        runtime_type: &str,
+    ) -> Result<ArchiveOutcome> {
+        let request = self.archive_client.post(self.archive_url())?;
+        Self::send_archive(
+            request,
+            task_id,
+            upload_url,
+            executor_name,
+            executor_namespace,
+            max_size_mb,
+            runtime_type,
+        )
+        .await
+    }
+
+    /// The dedicated archive pool, configured once when the executor client starts.
+    pub fn archive_http_client(&self) -> &Client {
+        &self.archive_client
+    }
+
+    /// Archive using the request-bound handle to the dedicated pool.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn archive_workspace_with_http(
+        &self,
+        http: &brz_http::RequestHttp<'_>,
+        task_id: i64,
+        upload_url: &str,
+        executor_name: &str,
+        executor_namespace: &str,
+        max_size_mb: u64,
+        runtime_type: &str,
+    ) -> Result<ArchiveOutcome> {
+        let request = http.post(self.archive_url())?;
+        Self::send_archive(
+            request,
+            task_id,
+            upload_url,
+            executor_name,
+            executor_namespace,
+            max_size_mb,
+            runtime_type,
+        )
+        .await
+    }
+
+    fn archive_url(&self) -> String {
+        format!("{}/executor-manager/executor/archive", self.base)
+    }
+
+    async fn send_archive(
+        request: brz_http::RequestBuilder,
+        task_id: i64,
+        upload_url: &str,
+        executor_name: &str,
+        executor_namespace: &str,
+        max_size_mb: u64,
+        runtime_type: &str,
+    ) -> Result<ArchiveOutcome> {
+        let request = request
             .json(&serde_json::json!({
                 "task_id": task_id, "upload_url": upload_url,
                 "executor_name": executor_name, "executor_namespace": executor_namespace,
-                "max_size_mb": max_size_mb, "runtime_type": "executor",
+                "max_size_mb": max_size_mb, "runtime_type": runtime_type,
             }))
-            .timeout(Duration::from_secs(120))
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            anyhow::bail!("executor archive returned HTTP {}", response.status());
-        }
-        Ok(response.json().await?)
+            .header("user-agent", SOURCE_USER_AGENT);
+        tokio::time::timeout(EXECUTOR_ARCHIVE_TIMEOUT, async {
+            let response = request.send().await?;
+            if response.status().as_u16() == 204 && runtime_type == "sandbox" {
+                return Ok(ArchiveOutcome::EmptySandbox);
+            }
+            if !response.status().is_success() {
+                anyhow::bail!("executor archive returned HTTP {}", response.status());
+            }
+            Ok(ArchiveOutcome::Archived(response.json().await?))
+        })
+        .await?
     }
 
     /// Build the client from `EXECUTOR_MANAGER_URL` and
@@ -168,24 +262,33 @@ impl ExecutorManager {
 
     /// Use an owned transport with caller-selected runtime HTTP timeout policy.
     pub fn with_http_client(mut self, client: Client) -> Self {
+        self.archive_client = client.clone();
         self.client = client;
         self
     }
 
     fn with_cancel_url(base: impl Into<String>, cancel_url: String) -> Result<Self> {
         let client = Client::builder()
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(EXECUTOR_CLIENT_TIMEOUT)
+            .read_timeout(EXECUTOR_CLIENT_TIMEOUT)
             .build()
             .context("failed to build the executor-manager HTTP client")?;
+        // The archive deadline covers the entire exchange on the application clock.
+        // Start without Breeze's independent transport-level connect/read timers.
+        let archive_client = reqwest::Client::builder()
+            .build()
+            .map(Client::from)
+            .context("failed to build the executor archive HTTP client")?;
         // A Pod may take seconds to prepare or restore before sending headers.
         // The requests on this client still carry their individual deadlines.
         let recovery_client = Client::builder()
-            .connect_timeout(Duration::from_secs(5))
+            .connect_timeout(EXECUTOR_CLIENT_TIMEOUT)
             .read_timeout(EXECUTOR_PREPARE_TIMEOUT)
             .build()
             .context("failed to build the executor recovery HTTP client")?;
         Ok(Self {
             client,
+            archive_client,
             recovery_client,
             base: base.into().trim_end_matches('/').to_owned(),
             cancel_url,
@@ -498,5 +601,222 @@ mod metric_name_tests {
             super::sandbox_metric_name("https://manager.example:8443/prefix/"),
             "https://manager.example:8443/prefix/executor-manager/sandboxes/:task_id"
         );
+    }
+}
+
+#[cfg(test)]
+mod archive_request_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    /// Read one HTTP/1.1 request, capturing its head and body bytes.
+    fn read_request(stream: &mut std::net::TcpStream) -> String {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        let header_end = loop {
+            let n = stream.read(&mut chunk).unwrap();
+            assert_ne!(n, 0, "client closed before sending a request head");
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break at + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+        let content_length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(0, |value| value.trim().parse::<usize>().unwrap());
+        while buf.len() < header_end + content_length {
+            let n = stream.read(&mut chunk).unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    /// The source `ArchiveService._call_executor_archive` opens an
+    /// `httpx.AsyncClient`, so its request carries
+    /// `user-agent: python-httpx/0.28.1`. The dependency matcher requires the
+    /// same header on the Target's archive call.
+    #[tokio::test]
+    async fn archive_request_carries_the_source_httpx_user_agent() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            tx.send(request).unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                      Content-Length: 16\r\nConnection: close\r\n\r\n{\"size_bytes\":1}",
+                )
+                .unwrap();
+            stream.flush().unwrap();
+        });
+
+        let manager = ExecutorManager::new(format!("http://{addr}")).unwrap();
+        let ArchiveOutcome::Archived(result) = manager
+            .archive_workspace(
+                1,
+                "http://upload.invalid/object",
+                "exec",
+                "",
+                2048,
+                "sandbox",
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("a 200 body is an archive result");
+        };
+        assert_eq!(result["size_bytes"], serde_json::json!(1));
+
+        let request = rx.recv().unwrap().to_ascii_lowercase();
+        assert!(
+            request.starts_with("post /executor-manager/executor/archive http/1.1"),
+            "{request}"
+        );
+        assert!(
+            request.contains("user-agent: python-httpx/0.28.1"),
+            "{request}"
+        );
+    }
+
+    /// The source archive call's `httpx` read budget is 120s. `brz_http`'s
+    /// client would otherwise keep its 400ms per-read default and abort the
+    /// request while Replay is still delivering the recorded response, which
+    /// surfaced as `failed to write native response` on the engine side. A
+    /// response delayed past 400ms must still be consumed.
+    #[tokio::test]
+    async fn archive_request_survives_a_delayed_recorded_response() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            std::thread::sleep(Duration::from_millis(600));
+            stream
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                      Content-Length: 16\r\nConnection: close\r\n\r\n{\"size_bytes\":2}",
+                )
+                .unwrap();
+            stream.flush().unwrap();
+        });
+
+        let manager = ExecutorManager::new(format!("http://{addr}")).unwrap();
+        let ArchiveOutcome::Archived(result) = manager
+            .archive_workspace(
+                1,
+                "http://upload.invalid/object",
+                "exec",
+                "",
+                2048,
+                "sandbox",
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("a 200 body is an archive result");
+        };
+        assert_eq!(result["size_bytes"], serde_json::json!(2));
+    }
+
+    #[tokio::test]
+    async fn archive_deadline_cancels_a_stalled_response_body() {
+        use tokio::sync::oneshot;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (response_sent, response_started) = oneshot::channel();
+        let (connection_closed, client_closed) = oneshot::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n{")
+                .unwrap();
+            stream.flush().unwrap();
+            response_sent.send(()).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            connection_closed.send(stream.read(&mut [0])).unwrap();
+        });
+
+        let manager = ExecutorManager::new(format!("http://{addr}")).unwrap();
+        let archive = manager.archive_workspace(
+            1,
+            "http://upload.invalid/object",
+            "exec",
+            "",
+            2048,
+            "sandbox",
+        );
+        tokio::pin!(archive);
+        tokio::select! {
+            result = &mut archive => panic!("archive completed before its response finished: {result:?}"),
+            sent = response_started => sent.unwrap(),
+        }
+        tokio::time::pause();
+        tokio::time::advance(EXECUTOR_ARCHIVE_TIMEOUT).await;
+        let error = archive.await.unwrap_err();
+        assert!(error.is::<tokio::time::error::Elapsed>());
+        match client_closed.await.unwrap() {
+            Ok(0) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => (),
+            result => panic!("archive left the transport open: {result:?}"),
+        }
+    }
+
+    /// The source maps `204 No Content` to `ArchiveOutcome.EMPTY_SANDBOX` only
+    /// for `runtime_type="sandbox"`; any other runtime falls through to
+    /// `response.json()`, whose `JSONDecodeError` becomes a failed call.
+    #[tokio::test]
+    async fn archive_maps_a_sandbox_204_to_the_empty_sandbox_outcome() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&mut stream);
+                stream
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .unwrap();
+                stream.flush().unwrap();
+            }
+        });
+
+        let manager = ExecutorManager::new(format!("http://{addr}")).unwrap();
+        let sandbox = manager
+            .archive_workspace(
+                1,
+                "http://upload.invalid/object",
+                "exec",
+                "",
+                2048,
+                "sandbox",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(sandbox, ArchiveOutcome::EmptySandbox));
+
+        let executor = manager
+            .archive_workspace(
+                1,
+                "http://upload.invalid/object",
+                "exec",
+                "",
+                2048,
+                "executor",
+            )
+            .await;
+        assert!(executor.is_err(), "a 204 body has no JSON to decode");
     }
 }

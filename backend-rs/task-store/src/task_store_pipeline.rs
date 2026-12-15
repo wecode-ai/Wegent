@@ -7,9 +7,11 @@ use brz_mysql::{FromMysqlCol, Json, MysqlResult, MysqlRow, MysqlService, MysqlTr
 use serde_json::{Value, json};
 
 use crate::json_compat::python_json_value;
+use crate::legacy_pipeline_recovery::{self, LegacyIntent, Verification};
 use crate::message_pair::{next_message_ids, subtask_rows};
 use crate::projection::task_column;
 use crate::task_store::SubtaskPairInsert;
+use crate::task_store_edit::MessageEditTables;
 use crate::task_store_executor_reference::{
     AssistantExecutor, assistant_row_with_executor, consume_executor_reference, insert_subtask_row,
     inserted_subtask_timestamps_statement, resolve_executor_reference,
@@ -41,8 +43,9 @@ pub struct PipelineStageAdvance {
     pub message: String,
     pub task_json: Value,
     pub project_id: i64,
+    pub client_origin: Option<String>,
     pub pair: SubtaskPairInsert,
-    pub previous_bot_id: i64,
+    pub previous_bot_id: Option<i64>,
     pub team: KindRow,
     pub bot: KindRow,
     pub member: Value,
@@ -67,10 +70,37 @@ pub async fn advance_pipeline_stage(
                 task_id,
                 completed_subtask_id,
                 assigned_subtask_ids,
+                None,
             )
             .await
         })
         .await
+}
+
+/// Load the exact child already committed by Python without making a new pair.
+pub async fn load_legacy_prepared_on(
+    transaction: &mut impl MysqlTransaction,
+    tables: &MessageEditTables,
+    intent: &LegacyIntent,
+) -> MysqlResult<Option<PipelineStageAdvance>> {
+    if intent.next_pair.is_none()
+        || !matches!(
+            legacy_pipeline_recovery::verify_on(transaction, tables, intent.key).await?,
+            Verification::Ready(current) if &current == intent
+        )
+    {
+        return Ok(None);
+    }
+    advance_on(
+        transaction,
+        &tables.tasks,
+        &tables.subtasks,
+        intent.key.task_id(),
+        intent.key.completed_subtask_id(),
+        None,
+        Some(intent),
+    )
+    .await
 }
 
 fn subtask_column<T: FromMysqlCol>(row: &MysqlRow, name: &str) -> Option<T> {
@@ -86,6 +116,7 @@ async fn advance_on<T: MysqlTransaction>(
     task_id: i64,
     completed_id: i64,
     assigned_ids: Option<(i64, i64)>,
+    legacy: Option<&LegacyIntent>,
 ) -> MysqlResult<Option<PipelineStageAdvance>> {
     let task: Option<MysqlRow> = transaction
         .fetch_optional(task_for_update_first_statement(tasks), (task_id,))
@@ -136,24 +167,35 @@ async fn advance_on<T: MysqlTransaction>(
     {
         return Ok(None);
     }
-    // The Task lock serializes pair insertion. Only the handoff recorded by
-    // this completion can be resumed when a newer assistant already exists.
-    let latest: Option<i64> = transaction.fetch_optional(
-        format!("SELECT {subtasks}.id FROM {subtasks} WHERE {subtasks}.task_id = ? AND {subtasks}.`role` = 'ASSISTANT' ORDER BY {subtasks}.message_id DESC, {subtasks}.id DESC LIMIT 1"),
-        (task_id,)).await?;
-    let replay = if is_current_completion(completed_id, latest) {
-        None
+    let replay = if let Some(legacy) = legacy {
+        legacy
+            .next_pair
+            .map(|pair| (pair.user_subtask_id, pair.assistant_subtask_id))
     } else {
-        let Some(replay) = pending_handoff(&task_json, completed_id, latest) else {
+        // The task lock serializes pair insertion with Python preparation.
+        // A legacy label leaves this completion to the prepared-pair owner.
+        if task_json["metadata"]["labels"][format!("pipelineAutoAdvance:{completed_id}")]
+            .is_string()
+        {
             return Ok(None);
-        };
-        Some(replay)
+        }
+        let latest: Option<i64> = transaction.fetch_optional(
+            format!("SELECT {subtasks}.id FROM {subtasks} WHERE {subtasks}.task_id = ? AND {subtasks}.`role` = 'ASSISTANT' ORDER BY {subtasks}.message_id DESC, {subtasks}.id DESC LIMIT 1"),
+            (task_id,)).await?;
+        if is_current_completion(completed_id, latest) {
+            None
+        } else {
+            let Some(replay) = pending_handoff(&task_json, completed_id, latest) else {
+                return Ok(None);
+            };
+            Some(replay)
+        }
     };
-    let Some(previous_bot_id) = subtask_column::<Json<Value>>(&completed, "bot_ids")
-        .and_then(|ids| ids.0.as_array()?.first()?.as_i64())
-    else {
+    let previous_bot_id = subtask_column::<Json<Value>>(&completed, "bot_ids")
+        .and_then(|ids| ids.0.as_array()?.first()?.as_i64());
+    if previous_bot_id.is_none() && legacy.is_none() {
         return Ok(None);
-    };
+    }
     let Some(team) = load_team(transaction, &task_json).await? else {
         return Ok(None);
     };
@@ -166,6 +208,9 @@ async fn advance_on<T: MysqlTransaction>(
         if team.json.0["spec"]["collaborationModel"] != "pipeline" {
             return Ok(None);
         }
+        let Some(previous_bot_id) = previous_bot_id else {
+            return Ok(None);
+        };
         let bot = completed_bot_identity(transaction, previous_bot_id).await?;
         match pipeline_stage(task_json.get("spec"), &team.json.0["spec"], bot.as_ref()) {
             PipelineStage::Advance(stage) => Some(stage),
@@ -189,6 +234,20 @@ async fn advance_on<T: MysqlTransaction>(
     else {
         return Ok(None);
     };
+    if legacy.is_some() {
+        let Some((_, assistant)) = replay else {
+            return Ok(None);
+        };
+        let assistant_bots: Option<Json<Value>> = transaction
+            .fetch_optional(
+                format!("SELECT bot_ids FROM {subtasks} WHERE id = ? AND task_id = ?"),
+                (assistant, task_id),
+            )
+            .await?;
+        if assistant_bots.and_then(|ids| ids.0.as_array()?.first()?.as_i64()) != Some(bot.id) {
+            return Ok(None);
+        }
+    }
     let handoff = match replay {
         Some((user, assistant)) => {
             load_pending_handoff(transaction, subtasks, task_id, user, assistant).await?
@@ -223,6 +282,7 @@ async fn advance_on<T: MysqlTransaction>(
         message,
         task_json,
         project_id: task_column::<i64>(&task, "project_id").unwrap_or_default(),
+        client_origin: task_column::<String>(&task, "client_origin"),
         pair,
         previous_bot_id,
         team,

@@ -123,6 +123,13 @@ export function createProjectVersionStory(options, providerId) {
         const firstThread = first.task.runtimeHandle.threadId
         model.phase = 2
         await publish(2)
+        // Collection and the full native source read precede the primary result turn.
+        await storyUntil(
+          () => model.reads.at(-1),
+          read => read?.phase === 2 && read.taskId === model.taskId,
+          options.modelResponseTimeoutMs,
+          'The original source task must read the complete second record revision'
+        )
         await assertStoryPrimaryOutcome(
           control,
           rpc,
@@ -153,10 +160,10 @@ export function createProjectVersionStory(options, providerId) {
           model.reads.map(item => item.phase),
           [1, 2]
         )
-        const collected = await storyUntil(
-          async () => snapshot(),
-          value => value.events.length === 2,
-          options.modelResponseTimeoutMs,
+        const collected = snapshot()
+        assert.equal(
+          collected.events.length,
+          2,
           'Both real record revisions must be durably ingested'
         )
         const cursor = Number(collected.source.checkpoint.cursor)

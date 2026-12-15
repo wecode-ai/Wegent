@@ -59,11 +59,11 @@ const TRANSIENT_NOTICE_SELECTOR = '[data-testid="transient-notice"]'
 const WORKBENCH_BROWSER_LABEL_SELECTOR =
   '[data-testid="desktop-workbench-content"][data-embedded-browser-label]'
 const BROWSER_LABEL = 'workspace-browser'
-const FIXTURE_PATH = '/embedded-browser-agent-fixture'
+export const FIXTURE_PATH = '/embedded-browser-agent-fixture'
 const VISIBILITY_FIXTURE_PATH = '/embedded-browser-visibility-fixture'
 const REDIRECT_PATH = '/embedded-browser-agent-redirect'
 const BRIDGE_RUNTIME_FILE = 'embedded-browser-bridge.json'
-const READY_TEXT = 'Embedded Browser Agent Fixture'
+export const READY_TEXT = 'Embedded Browser Agent Fixture'
 const FILLED_TEXT = 'filled: Alpha Beta'
 const CLICKED_TEXT = 'clicked: Alpha Beta'
 const DIRECT_FILLED_TEXT = 'filled: Gamma Delta'
@@ -101,7 +101,18 @@ async function readBrowserPanelLabel(control, scopeSelector, timeoutMs) {
   return control.command('getAttribute', selector, { value: 'data-embedded-browser-label' })
 }
 
-function fixtureHtml() {
+export async function verifyTaskBrowserLabel(control, taskId, uiTimeoutMs) {
+  const browserLabel = await readBrowserPanelLabel(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
+  assert.equal(
+    browserLabel,
+    `workspace-browser-${taskId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
+    'The fresh local task did not expose its task-scoped embedded browser label'
+  )
+
+  return browserLabel
+}
+
+export function fixtureHtml() {
   return `<!doctype html>
 <html>
   <head>
@@ -1345,12 +1356,7 @@ export function createDesktopScenario({
         )
         await captureSetupRendering('submitted')
         taskId = await waitForRuntimeTaskId(control, uiTimeoutMs)
-        browserLabel = await readBrowserPanelLabel(control, ACTIVE_WORKBENCH_SELECTOR, uiTimeoutMs)
-        assert.equal(
-          browserLabel,
-          `workspace-browser-${taskId.replace(/[^a-zA-Z0-9_-]/g, '-')}`,
-          'The fresh local task did not expose its task-scoped embedded browser label'
-        )
+        browserLabel = await verifyTaskBrowserLabel(control, taskId, uiTimeoutMs)
         // The setup includes a real browser tool call and a model continuation.
         // Wait for the same task's completed turn before timing its DOM rendering.
         await waitForWorkbenchDebugState(

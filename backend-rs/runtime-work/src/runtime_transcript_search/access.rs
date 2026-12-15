@@ -132,9 +132,15 @@ async fn require_external_issue(
         .rsplit_once('-')
         .and_then(|(_, number)| number.parse::<i64>().ok())
         .ok_or_else(|| error(StatusCode::NOT_FOUND, "Project task not found"))?;
-    let issue =
-        crate::loop_item_pages::get_issue(&state.issue_http, &state.auth.jwt_key, &project, number)
-            .await?;
+    let issue = crate::loop_item_pages::get_issue(
+        &state
+            .issue_http
+            .with_context(&brz_http_server::Context::current()),
+        &state.auth.jwt_key,
+        &project,
+        number,
+    )
+    .await?;
     let response = crate::loop_item_pages::projection::issue_response(
         &state.devices.mysql,
         &project,

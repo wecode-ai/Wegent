@@ -1,0 +1,407 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Write the Issue assignment event, current assignee and durable notification
+//! in the transaction that owns the Issue.
+
+mod external;
+pub(crate) mod inbox;
+mod initial;
+mod journal;
+pub(crate) mod notification;
+mod position;
+mod push;
+mod repository;
+pub(crate) use repository::{active_assignee, refresh_on};
+mod request;
+mod runner;
+pub(crate) use initial::{InitialAssignment, InitialEffects, initial_assignment};
+
+use std::sync::Arc;
+
+use brz_http_server::StatusCode;
+use brz_mysql::{MysqlError, MysqlResult};
+use serde_json::Value;
+use wegent_identity::auth::{
+    TransactionSessionUser, UserRow, session_auth_error, session_user_in_transaction,
+};
+use wegent_project_coordination::{
+    LoopItemReads,
+    cloud_projects::{members, parse_project_id},
+    loop_tasks::{
+        http_error::HttpError,
+        item_access::{ItemReadAccess, project_visibility},
+        item_response::{
+            LoopItemResponse, response_values_for_invited_item, response_values_many_with_role,
+        },
+        loop_repository::find_external_project_on,
+    },
+};
+
+use self::{
+    journal::{NewAssignment, Scope},
+    repository::{AssignmentProjection, Item},
+    request::{AssigneeType, AssignmentInput},
+};
+use crate::{
+    background_jobs::project::notifications,
+    http_compat::FastApiError,
+    issue_write_schema::LoopNodeSchema,
+    project_activity_comments::{change_recipients_for_item_on, queue_item_changes},
+    state::AppState,
+};
+
+const VERSION_CONFLICT: &str = "Issue assignment version changed";
+
+enum Outcome {
+    Native(Box<SavedAssignment>),
+    External(Box<external::Saved>),
+}
+
+struct SavedAssignment {
+    actor: UserRow,
+    access: ItemReadAccess,
+    effects: Effects,
+}
+
+#[derive(Default)]
+struct Effects {
+    notification: Option<notifications::Pending>,
+    human_notice: Option<crate::issue_notification::Notification>,
+    previous_user: Option<i32>,
+    queued: Option<i64>,
+    robot_creator: Option<(i64, String)>,
+}
+
+impl Effects {
+    fn track_execution(&mut self, execution: &crate::background_jobs::project::queue::Execution) {
+        self.queued = (execution.status == "queued").then_some(execution.id);
+    }
+}
+
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items/:item_id/assign")]
+async fn assign_loop_item(
+    #[inject(state)] state: &Arc<AppState>,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    project_id: &str,
+    item_id: &str,
+    #[auth] principal: TransactionSessionUser,
+    body: Value,
+) -> Result<LoopItemResponse, FastApiError> {
+    let project_number = parse_project_id(project_id)?;
+    let input = AssignmentInput::parse(body)?;
+    let assignment = &input;
+    let saved = state
+        .mysql
+        .with_transaction(async move |tx| {
+            let actor = match session_user_in_transaction(tx, &principal.user_name).await {
+                Ok(actor) => actor,
+                Err(error) => return Ok(Err(session_auth_error(error))),
+            };
+            if find_external_project_on(&mut &mut *tx, item_id)
+                .await?
+                .is_some()
+            {
+                return Ok(
+                    external::assign(tx, state, &http, actor, item_id, assignment)
+                        .await?
+                        .map(|saved| Outcome::External(Box::new(saved))),
+                );
+            }
+            let Some(unlocked) = repository::item_on(&mut &mut *tx, item_id, false).await? else {
+                return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+            };
+            if let Err(error) =
+                repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await
+            {
+                return Ok(Err(error.into_fastapi()));
+            }
+            let access =
+                match repository::require_access(&mut &mut *tx, &unlocked, actor.id, None).await {
+                    Ok(access) => access,
+                    Err(error) => return Ok(Err(error.into_fastapi())),
+                };
+            let Some(item) = repository::item_on(&mut &mut *tx, item_id, true).await? else {
+                return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+            };
+            let locked_access =
+                match repository::require_access(&mut &mut *tx, &item, actor.id, Some(&access))
+                    .await
+                {
+                    Ok(access) => access,
+                    Err(error) => return Ok(Err(error.into_fastapi())),
+                };
+            let provider = locked_access.provider();
+            if provider != "local" {
+                return Ok(Err(FastApiError::detail(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Project tasks are provided by {provider}; use the local Issue provider"
+                    ),
+                )));
+            }
+            if item.entity.cloud_project_id != project_number.to_string() {
+                return Ok(Err(HttpError::todo_not_found().into_fastapi()));
+            }
+            if !locked_access.can_assign()
+                || (assignment.assignee_type != AssigneeType::User && !locked_access.can_execute())
+            {
+                return Ok(Err(HttpError::insufficient_permission().into_fastapi()));
+            }
+            if item.entity.version != assignment.version {
+                return Ok(Err(repository::conflict()));
+            }
+            let scope = Scope {
+                project: &item.entity.cloud_project_id,
+                issue: item_id,
+                actor: actor.id,
+            };
+            let order = if let Some(requested) = &assignment.position {
+                match position::prepare(tx, &scope, &item, &locked_access, requested).await? {
+                    Ok(order) => Some(order),
+                    Err(error) => return Ok(Err(error)),
+                }
+            } else {
+                None
+            };
+            let result = if assignment.assignee_type == AssigneeType::User {
+                assign_human(tx, &scope, &item, &actor, &locked_access, assignment, order).await?
+            } else {
+                runner::assign(tx, state, &scope, &item, assignment, order, false).await?
+            };
+            let effects = match result {
+                Ok(result) => result,
+                Err(error) => return Ok(Err(error)),
+            };
+            Ok(Ok(Outcome::Native(Box::new(SavedAssignment {
+                actor,
+                access,
+                effects,
+            }))))
+        })
+        .await
+        .map_err(assignment_write_error)??;
+
+    let saved = match saved {
+        Outcome::Native(saved) => *saved,
+        Outcome::External(saved) => return saved.response(state).await,
+    };
+    if let Some(notice) = saved.effects.human_notice {
+        crate::issue_notification::deliver(state, vec![notice]);
+    }
+    if let Some(notification) = saved.effects.notification {
+        // The durable notice was committed. IM delivery runs independently of the refresh.
+        let state = Arc::clone(state);
+        tokio::spawn(async move {
+            notifications::deliver(&state, notification).await;
+        });
+    }
+    let item = state
+        .mysql
+        .with_transaction(async |tx| repository::refresh_on(&mut &mut *tx, item_id).await)
+        .await
+        .map_err(assignment_write_error)?;
+    if let Some(execution) = saved.effects.queued {
+        crate::background_jobs::robot::wake_after_enqueue(state, execution).await;
+    }
+    if let Some((user, agent)) = saved.effects.robot_creator {
+        push::robot_creator(state, project_id, user, &agent).await;
+    }
+    let recipients = change_recipients_for_item_on(
+        &mut &state.mysql,
+        item_id,
+        item.cloud_project_id.clone(),
+        item.version,
+        i64::from(item.created_by_user_id.unwrap_or_default()),
+        i64::from(saved.actor.id),
+    )
+    .await
+    .map_err(assignment_write_error)?;
+    queue_item_changes(state.redis.clone(), item_id, recipients, "assignment");
+    members::project_entity(&state.mysql, project_number)
+        .await
+        .map_err(assignment_write_error)?
+        .ok_or_else(HttpError::internal_detail)?;
+    let visibility = project_visibility(&saved.access.project);
+    let facts = saved.access.project_facts(project_number, &visibility);
+    let reads = LoopItemReads {
+        mysql: &state.mysql,
+        user_reader: state.user_reader.as_ref(),
+    };
+    let response = if saved.access.invited_only {
+        response_values_for_invited_item(&reads, &item, &saved.actor, &facts).await?
+    } else {
+        response_values_many_with_role(
+            &reads,
+            std::slice::from_ref(&item),
+            &saved.actor,
+            &facts,
+            saved.access.role.as_deref().unwrap_or("Developer"),
+        )
+        .await?
+        .pop()
+        .ok_or_else(HttpError::internal_detail)?
+    };
+    let users = [saved.effects.previous_user, item.assignee_user_id];
+    if input.redeliver || users[0] != users[1] {
+        let state = Arc::clone(state);
+        tokio::spawn(async move {
+            push::assignments_changed(&state, users).await;
+        });
+    }
+    Ok(response)
+}
+
+async fn assign_human(
+    tx: &mut brz_mysql::MysqlTransactionService,
+    scope: &Scope<'_>,
+    item: &Item,
+    actor: &UserRow,
+    access: &ItemReadAccess,
+    input: &AssignmentInput,
+    order: Option<position::Reordering>,
+) -> MysqlResult<Result<Effects, FastApiError>> {
+    let Ok(id) = input.assignee_id.trim().parse::<i32>() else {
+        return Ok(Err(FastApiError::detail(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "User assignee id must be numeric",
+        )));
+    };
+    let previous_assignee = item.entity.assignee_user_id;
+    if input.redeliver && previous_assignee != Some(id) {
+        return Ok(Err(FastApiError::detail(
+            StatusCode::CONFLICT,
+            "Issue assignee changed",
+        )));
+    }
+    let Some(user) = active_assignee(tx, id).await? else {
+        return Ok(Err(inactive_recipient()));
+    };
+    let assignee = id.to_string();
+    let step = input.workflow_step.as_deref().unwrap_or_default();
+    let (assignment, schema) = journal::record(
+        tx,
+        scope,
+        &NewAssignment {
+            member_type: "human",
+            member_id: &assignee,
+            name: &user.user_name,
+            workflow_step: step,
+            notify: input.notify_assignee,
+            trigger: if input.redeliver {
+                "redelivery"
+            } else {
+                input.trigger.as_str()
+            },
+            redeliver: input.redeliver,
+        },
+    )
+    .await?;
+    let mut metadata = item.metadata.clone();
+    repository::advance_metadata(
+        &mut metadata,
+        scope.actor,
+        ("user", &assignee, &user.user_name),
+        input.redeliver,
+    );
+    let notified = input.notify_assignee && (input.redeliver || previous_assignee != Some(id));
+    let (inbox, notification) = if notified {
+        let advance = inbox::stage(tx, scope, id, &assignment.id).await?;
+        let notification = notification::stage(
+            tx,
+            &access.project,
+            item,
+            actor,
+            (id, &user),
+            &assignment.id,
+        )
+        .await?;
+        (Some(advance), notification)
+    } else {
+        (None, None)
+    };
+    let schema = match schema {
+        Some(schema) => schema,
+        None => LoopNodeSchema::load(tx).await?,
+    };
+    if !repository::update_on(
+        tx,
+        &schema,
+        item,
+        &metadata,
+        AssignmentProjection {
+            initial: false,
+            user: Some(id),
+            agent: "",
+            team: None,
+        },
+        order.as_ref().map(|order| order.own_order),
+        None,
+    )
+    .await?
+    {
+        return Err(MysqlError::InvalidQuery {
+            reason: VERSION_CONFLICT.into(),
+        });
+    }
+    if let Some(advance) = inbox {
+        advance.flush(tx).await?;
+    }
+    if let Some(order) = order {
+        order.persist(tx).await?;
+    }
+    if let Some(notice) = &notification {
+        notice.flush(tx).await?;
+    }
+    Ok(Ok(Effects {
+        human_notice: notification,
+        previous_user: previous_assignee,
+        ..Effects::default()
+    }))
+}
+
+fn assignment_write_error(error: MysqlError) -> FastApiError {
+    if matches!(&error, MysqlError::InvalidQuery { reason } if reason == VERSION_CONFLICT) {
+        return repository::conflict();
+    }
+    HttpError::internal(error).into_fastapi()
+}
+
+/// The web client matches this exact Source detail for both create and reassign.
+pub(crate) fn inactive_recipient() -> FastApiError {
+    FastApiError::detail(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "Issue recipient must be an active user",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn wake_only_the_execution_queued_by_this_assignment() {
+        let mut effects = Effects::default();
+        assert_eq!(effects.queued, None);
+        let mut execution = crate::background_jobs::project::queue::Execution {
+            id: 23,
+            status: "queued".into(),
+            runtime_task_id: String::new(),
+            device_id: String::new(),
+        };
+        effects.track_execution(&execution);
+        assert_eq!(effects.queued, Some(23));
+        execution.status = "running".into();
+        effects.track_execution(&execution);
+        assert_eq!(effects.queued, None);
+    }
+
+    #[test]
+    fn inactive_recipient_uses_the_shared_issue_validation_contract() {
+        let error = inactive_recipient();
+        assert_eq!(error.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            error.body_json(),
+            serde_json::json!({"detail":"Issue recipient must be an active user"})
+        );
+    }
+}

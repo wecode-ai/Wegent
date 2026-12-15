@@ -149,7 +149,16 @@ def test_execution_callback_retains_shared_python_implementation() -> None:
     assert route.response_model is callback.CallbackResponse
 
 
-@pytest.mark.parametrize(("method", "rust_owned"), [("GET", True), ("POST", False)])
+@pytest.mark.parametrize(
+    ("method", "rust_owned"),
+    [
+        ("GET", True),
+        ("POST", True),
+        ("DELETE", False),
+        ("OPTIONS", False),
+        ("HEAD", False),
+    ],
+)
 def test_subscription_mcp_transport_ownership(
     method: str, rust_owned: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -246,3 +255,9 @@ def test_external_knowledge_mount_file_is_not_selected_for_rust():
     assert route.methods == {"GET", "HEAD"}
     path = "/api/mcp/knowledge-external/documents/:document_id/file"
     assert ("GET", path) not in _rust_owned_routes()
+
+
+@pytest.mark.parametrize("suffix", ["chat-agents", "board-snapshot", "files"])
+def test_project_alias_keeps_python_ownership(suffix: str) -> None:
+    assert ("GET", "/v1/projects/{}/" + suffix) in PYTHON_ROUTES
+    assert ("GET", "/v1/cloud-projects/{}/" + suffix) not in PYTHON_ROUTES

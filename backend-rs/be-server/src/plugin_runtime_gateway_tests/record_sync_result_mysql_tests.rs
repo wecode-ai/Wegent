@@ -210,6 +210,7 @@ async fn paused_ack(
                         result,
                         Some(&lease),
                         Some(&[context.id]),
+                        None,
                     )
                     .await?;
                     lease.commit_plugin_revisions(query.tx, revisions).await

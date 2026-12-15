@@ -1,8 +1,9 @@
 import JSZip from 'jszip'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { LocalCodexPluginApi } from '@/api/local/codexPlugins'
+import type { RuntimeLocalPluginApi as LocalCodexPluginApi } from '@/providers'
 import { ApiError, type HttpClient } from '@/api/http'
+import * as connectorApps from '@/api/cloud/connectorApps'
 import { createPluginApi } from '@/api/plugins'
 import type { PluginMarketplaceItem } from '@/types/api'
 import {
@@ -104,6 +105,52 @@ const first = installedItem('local-first', 'wework-personal', 'first').raw
 const second = installedItem('local-second', 'wework-personal', 'second').raw
 const cloudRelease = (name: string, id: number) =>
   item({ id, name, visibility: 'personal', accessRole: 'owner', latestReleaseId: id + 100 })
+
+test('reopens a cancelled install while its previous detail read is still pending', async () => {
+  const listing = item({
+    id: 'personal-disk:first',
+    name: 'first',
+    manifest: { marketplaceId: 'wework-personal', marketplacePath: '/personal' },
+  })
+  const detail = Promise.withResolvers<typeof first>()
+  const readMarketplacePluginDetail = vi
+    .fn()
+    .mockReturnValueOnce(detail.promise)
+    .mockResolvedValue(first)
+  const stale = installedItem('old-first', 'wework-personal', 'first').raw
+  stale.spec.components.connectors = [{ slug: 'old-connection', authPolicy: 'on_install' }]
+  const readApps = vi.spyOn(connectorApps, 'listWegentConnectorApps').mockResolvedValue([])
+  const operations = createPluginWorkspaceOperations('personal-install/reopen')
+  const { result } = renderHook(() =>
+    usePluginWorkspaceInstallation({
+      catalog: {
+        captureScope: () => () => true,
+        getSnapshot: () => ({
+          marketplaces: [{ id: 'wework-personal', kind: 'local', path: '/personal' }],
+        }),
+      },
+      operations,
+      cloudApiBaseUrl: session.apiBaseUrl,
+      cloudToken: 'test-token',
+      localPluginApi: { readMarketplacePluginDetail },
+      isMarketplacePluginUninstalling: () => false,
+      reconciliationBlocksActions: false,
+    } as unknown as Parameters<typeof usePluginWorkspaceInstallation>[0])
+  )
+  await act(() => result.current.installMarketplacePlugin(listing))
+  expect(result.current.pendingInstall?.item).toEqual(listing)
+  act(() => result.current.setPendingInstall(null))
+  expect(result.current.pendingInstall).toBeNull()
+
+  const refreshed = { ...listing, displayName: 'Updated listing' }
+  await act(() => result.current.installMarketplacePlugin(refreshed))
+  expect(result.current.pendingInstall?.item).toEqual(refreshed)
+  await act(async () => detail.resolve(stale))
+  expect(result.current.pendingInstall?.item.displayName).toBe(refreshed.displayName)
+  expect(result.current.pendingInstall?.requiredConnectionNames).toEqual([])
+  expect(readApps).not.toHaveBeenCalled()
+  expect(operations.getSnapshot().installingMarketplacePluginIds.size).toBe(0)
+})
 
 test('blocks built-in deletion before confirmation while allowing a same-name cloud record and other source', async () => {
   const deleteSource = vi.fn()
@@ -666,7 +713,7 @@ test.each([
           if (duringAuthorization) await authorization.promise
           if (authFails) throw new Error('Authorization cancelled')
         },
-        ensureLocalConnectorsAfterInstall: async () => {},
+        ensureLocalConnectorsAfterInstall: async () => true,
         rollbackInstalledPluginAfterAuthFailure: rollbackAfterAuthFailure,
         reconciliationBlocksActions: false,
         syncPersonalPluginInBackground: schedule,

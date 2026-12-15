@@ -1,4 +1,8 @@
-import type { ProjectChatClient, ProjectChatMessage } from '@wegent/chat-core'
+import {
+  mergeVerifiedProjectChatSource,
+  type ProjectChatClient,
+  type ProjectChatMessage,
+} from '@wegent/chat-core'
 import type { Attachment, RuntimeTaskAddress } from '@wegent/chat-core/runtime'
 import type { ModelOptions, UnifiedModel } from '@wegent/chat-core/models'
 import type {
@@ -176,6 +180,33 @@ export function formatThreadHistory(
   ].join('\n')
 }
 
+function mergeOlderVerifiedSource(previous: ProjectChatMessage, page: ProjectChatMessage) {
+  // A resubscription can replace the exact read after a redacted room completion.
+  // SQL stores whole seconds, so identify the same completion by its event sequence.
+  const { runtime_event_sequence: sequence, public_execution_reply: published } = previous.metadata
+  if (
+    previous.sender.type === 'agent' &&
+    page.sender.type === 'agent' &&
+    previous.status === 'completed' &&
+    page.status === 'completed' &&
+    typeof sequence === 'string' &&
+    sequence.length > 0 &&
+    sequence === page.metadata.runtime_event_sequence &&
+    previous.metadata.externalReplyRevision === page.metadata.externalReplyRevision
+  ) {
+    return mergeVerifiedProjectChatSource(
+      previous,
+      page,
+      typeof published === 'string' ? published : undefined
+    )
+  }
+  return {
+    ...previous,
+    traceState: page.traceState,
+    runtimeAddress: page.traceState === 'available' ? page.runtimeAddress : null,
+  }
+}
+
 export function mergeProjectChatMessages(
   current: ProjectChatMessage[],
   incoming: ProjectChatMessage[],
@@ -205,11 +236,7 @@ export function mergeProjectChatMessages(
         message.traceRef === previous.traceRef &&
         message.traceState
       ) {
-        byId.set(message.messageId, {
-          ...previous,
-          traceState: message.traceState,
-          runtimeAddress: message.traceState === 'available' ? message.runtimeAddress : null,
-        })
+        byId.set(message.messageId, mergeOlderVerifiedSource(previous, message))
       }
       continue
     }

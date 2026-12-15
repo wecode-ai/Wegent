@@ -1,3 +1,4 @@
+import { taskAddressRuntimeField } from '@/providers'
 import type {
   DeviceInfo,
   RuntimeDeviceWorkspace,
@@ -14,6 +15,7 @@ import {
 } from '../runtimeConversationCacheStore'
 import { RuntimeMessageReceipts } from './RuntimeMessageReceipts'
 import { readStoredTaskKeys, StoredRuntimeTaskKeys } from './taskKeyStorage'
+import { createLifecycleProfiler } from './profileLifecycleSubscriber'
 import { logRuntimeTaskCreateStage } from '@/lib/runtime-create-diagnostics'
 import { suppressesRuntimeTaskCompletionReminder } from '@/lib/runtime-task-visibility'
 import { getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
@@ -43,6 +45,9 @@ type TaskChangesListener = (
   before: RuntimeTaskLifecycleStoreSnapshot['tasks'],
   after: RuntimeTaskLifecycleStoreSnapshot['tasks']
 ) => void
+const profileLifecycleSubscriber = createLifecycleProfiler<[]>()
+const profileTaskChanges = createLifecycleProfiler<Parameters<TaskChangesListener>>()
+
 interface TaskListener {
   address: RuntimeTaskAddress
   key: string
@@ -163,18 +168,24 @@ export class RuntimeTaskLifecycleStore {
   }
 
   subscribe = (listener: Listener): (() => void) => {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
+    const notify = profileLifecycleSubscriber(listener)
+    this.listeners.add(notify)
+    return () => this.listeners.delete(notify)
   }
 
   subscribeTaskChanges = (listener: TaskChangesListener): (() => void) => {
-    this.taskChangesListeners.add(listener)
-    return () => this.taskChangesListeners.delete(listener)
+    const notify = profileTaskChanges(listener)
+    this.taskChangesListeners.add(notify)
+    return () => this.taskChangesListeners.delete(notify)
   }
 
   subscribeTask(address: RuntimeTaskAddress, notify: Listener): () => void {
     const key = this.taskSubscriptionKey(address)
-    const entry = { address, key, notify }
+    const entry = {
+      address,
+      key,
+      notify: profileLifecycleSubscriber(notify),
+    }
     this.addTaskListener(entry)
     return () => {
       const group = this.taskListeners.get(entry.key)
@@ -1340,7 +1351,7 @@ function getRuntimeTaskAddress(
   return {
     deviceId: workspace.deviceId,
     taskId: task.taskId,
-    ...(task.runtime !== 'codex' ? { runtime: task.runtime } : {}),
+    ...taskAddressRuntimeField(task.runtime),
     threadId: task.threadId,
     workspacePath: task.workspacePath || workspace.workspacePath,
     runtimeHandle: task.runtimeHandle,

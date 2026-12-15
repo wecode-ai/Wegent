@@ -25,6 +25,8 @@ from tests.api.test_workspace_shared_agents import _native_team
 from tests.service_results import service_result
 from tests.utils.collaboration import authorize_project_agent, authorize_resource
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def test_cp09_cp10_private_agent_remains_creator_only_for_project_admins(
     test_client, test_db, scope

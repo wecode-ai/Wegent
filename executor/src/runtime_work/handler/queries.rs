@@ -395,7 +395,11 @@ impl RuntimeWorkRpcHandler {
         if string_field(&payload, "source")
             .is_some_and(|source| source.eq_ignore_ascii_case("cloud"))
         {
-            return Ok(archived_conversations_response(Vec::new(), &self.device_id));
+            return Ok(archived_conversations_response(
+                Vec::new(),
+                &self.device_id,
+                &self.worktrees,
+            ));
         }
 
         let (mut links, catalog_complete) = self.collect_query_links(true).await;
@@ -416,7 +420,7 @@ impl RuntimeWorkRpcHandler {
             _ => links.sort_by_key(|link| std::cmp::Reverse(link.updated_at)),
         }
 
-        let mut result = archived_conversations_response(links, &self.device_id);
+        let mut result = archived_conversations_response(links, &self.device_id, &self.worktrees);
         result["coverage"] = json!({"authorized_index_complete":catalog_complete,"unavailable_reasons":if catalog_complete {json!({})} else {json!({"native_catalog_unavailable":1})}});
         Ok(result)
     }
@@ -749,6 +753,16 @@ impl RuntimeWorkRpcHandler {
         let session_id = requested_session_id.or(linked_session_id);
         let running_hint = local_link.as_ref().is_some_and(|link| link.running);
         let local_execution_running = self.is_active_local_task(&local_task_id);
+        if let (Some(link), Some(cursor)) = (
+            local_link.as_ref(),
+            before_cursor.as_deref().or(after_cursor.as_deref()),
+        ) {
+            if let Some(response) =
+                self.assistant_history_continuation(link, session_id.as_deref(), cursor)?
+            {
+                return Ok(response);
+            }
+        }
         if let (Some(link), Some(cursor)) = (
             local_link.as_ref(),
             before_cursor

@@ -35,7 +35,7 @@ pub(super) fn next_open_timeline_turn_id(thread: &Value, previous_turn_id: &str)
 
 pub(super) const CURSOR_PREFIX: &str = "wework-codex-timeline:";
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 struct TimelineCursor {
     cursor: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -70,28 +70,49 @@ pub(crate) async fn load_timeline_page(
         })
         .transpose()
         .map_err(str::to_owned)?;
-    let metadata = super::codex_transcript_page::request_codex_turn_page(
+    let read_metadata = super::codex_transcript_page::request_codex_turn_page(
         client,
         json!({
             "threadId": thread_id, "limit": 100,
             "sortDirection": "desc", "itemsView": "notLoaded",
         }),
-    )
-    .await?;
+    );
+    // A continuation has already passed initial history admission. Its first
+    // provider cursor is independent of the refreshed turn lifecycle metadata.
+    let (mut metadata, mut first_page) = match previous.as_ref() {
+        Some(cursor) if cursor.snapshot_id.is_none() => {
+            // This future is nested in IPC dispatch even for unrelated requests.
+            // Keep only one provider request inline in the continuation state.
+            let (metadata, page) = tokio::try_join!(
+                Box::pin(read_metadata),
+                read_timeline_page(client, thread_id, cursor.cursor.as_deref())
+            )?;
+            (metadata, Some(page))
+        }
+        _ => (read_metadata.await?, None),
+    };
     // A newer turn can be present in metadata before it has timeline entries.
     if full_content && target.is_some() {
         thread["timelineLatestTurnId"] = metadata["data"][0]["id"].clone();
     }
-    let mut turns = previous
-        .as_ref()
-        .map(|cursor| cursor.turns.clone())
+    let TimelineCursor {
+        cursor: mut next_cursor,
+        mut entry_offset,
+        snapshot_id: mut page_snapshot,
+        turns,
+    } = previous.unwrap_or_default();
+    // The carried turn already exposed its external tail on the preceding item page.
+    thread["timelineContinuationTurnId"] = turns
+        .first()
+        .and_then(|turn| turn.get("id"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let fresh = metadata
+        .get_mut("data")
+        .and_then(Value::as_array_mut)
+        .map(std::mem::take)
         .unwrap_or_default();
-    turns.extend(metadata["data"].as_array().into_iter().flatten().cloned());
-    let mut next_cursor = previous.as_ref().and_then(|cursor| cursor.cursor.clone());
-    let mut entry_offset = previous.as_ref().map_or(0, |cursor| cursor.entry_offset);
-    let mut page_snapshot = previous
-        .as_ref()
-        .and_then(|cursor| cursor.snapshot_id.clone());
+    let mut metadata_by_id = timeline_metadata(turns.into_iter().chain(fresh));
     let directory = super::transcript_transport::native_page_directory(thread_id);
     let mut seen_cursors = HashSet::new();
     let mut entries = Vec::new();
@@ -101,21 +122,21 @@ pub(crate) async fn load_timeline_page(
         if !seen_cursors.insert((next_cursor.clone(), entry_offset)) {
             return Err("thread/timeline/list returned a repeated cursor".into());
         }
-        let page = if let Some(snapshot) = page_snapshot.clone() {
+        let page = if let Some(first) = first_page.take() {
+            first
+        } else if let Some(snapshot) = page_snapshot.clone() {
             let directory = directory.clone();
             super::transcript_work::run(move |cancellation| {
                 super::transcript_transport::read_native_page(&directory, &snapshot, cancellation)
             })
             .await?
         } else {
-            client
-                .request(
-                    "thread/timeline/list",
-                    json!({
-                        "threadId": thread_id, "cursor": next_cursor, "limit": 100,
-                    }),
-                )
-                .await?
+            let request = || read_timeline_page(client, thread_id, next_cursor.as_deref());
+            if next_cursor.is_none() && entry_offset == 0 {
+                super::codex_transcript_page::request_codex_history_page(request).await?
+            } else {
+                request().await?
+            }
         };
         let provider_cursor = next_cursor.clone();
         let (mut page, read_bytes, has_remainder, consumed, retained) =
@@ -140,7 +161,11 @@ pub(crate) async fn load_timeline_page(
         let starts_retained_remainder = page_snapshot.is_none() && retained.is_some();
         page_snapshot = retained;
         page_bytes += read_bytes;
-        let page_entries = page["data"].as_array().ok_or("timeline page has no data")?;
+        let page_entries = std::mem::take(
+            page.get_mut("data")
+                .and_then(Value::as_array_mut)
+                .ok_or("timeline page has no data")?,
+        );
         let target_found = target.is_some_and(|target| {
             page_entries.iter().any(|entry| {
                 timeline_entry_turn_id(entry).as_deref() == Some(target)
@@ -148,18 +173,19 @@ pub(crate) async fn load_timeline_page(
                         || (!full_content && entry["item"]["type"] == "userMessage"))
             })
         });
-        // Carry completion metadata when a native page cuts through an older turn.
-        turns.extend(
-            timeline_metadata(&page, turns.clone())?
-                .into_iter()
-                .map(|mut turn| {
-                    turn["items"] = json!([]);
-                    turn
-                }),
-        );
         if full_content || target.is_none() || target_found {
-            let page_entries = std::mem::take(page["data"].as_array_mut().unwrap());
-            entries.splice(0..0, page_entries);
+            // Provider pages arrive newest first, each internally ascending.
+            // Project retained boundaries once, in canonical order, below.
+            entries.extend(page_entries.into_iter().rev());
+        } else {
+            // Navigation discards newer pages. Keep only their lifecycle
+            // metadata in case the target turn spans the boundary.
+            for mut turn in timeline_turns_checked(page_entries, &mut metadata_by_id, None)? {
+                turn["items"] = json!([]);
+                if let Some(id) = string_field(&turn, "id") {
+                    metadata_by_id.insert(id, turn);
+                }
+            }
         }
         if has_remainder {
             next_cursor = provider_cursor;
@@ -185,11 +211,8 @@ pub(crate) async fn load_timeline_page(
     }
     let projected = super::transcript_work::run(move |cancellation| {
         cancellation.check()?;
-        let page = Value::Object(serde_json::Map::from_iter([(
-            "data".to_owned(),
-            Value::Array(entries),
-        )]));
-        timeline_turns_checked(&page, turns, Some(cancellation))
+        entries.reverse();
+        timeline_turns_checked(entries, &mut metadata_by_id, Some(cancellation))
             .map_err(|error| crate::local::app_ipc::AppIpcError::new("codex_error", error))
     })
     .await?;
@@ -199,10 +222,16 @@ pub(crate) async fn load_timeline_page(
         let turns = projected
             .iter()
             .take(1)
-            .cloned()
-            .map(|mut turn| {
-                turn["items"] = json!([]);
-                turn
+            .filter_map(Value::as_object)
+            .map(|turn| {
+                // Do not clone potentially large item outputs just to clear them.
+                let mut summary = json!({"items": []});
+                for (key, value) in turn {
+                    if key != "items" {
+                        summary[key] = value.clone();
+                    }
+                }
+                summary
             })
             .collect();
         Some(
@@ -227,26 +256,17 @@ pub(crate) async fn load_timeline_page(
     })
 }
 
-fn timeline_metadata(page: &Value, metadata: Vec<Value>) -> Result<Vec<Value>, String> {
-    let entries = page["data"]
-        .as_array()
-        .ok_or("Timeline page has no data")?
-        .iter()
-        .map(|entry| {
-            if entry["type"] != "item" {
-                return entry.clone();
-            }
-            json!({"type":"item","position":entry["position"],"turnId":entry["turnId"],
-            "item":{"id":entry["item"]["id"],"type":entry["item"]["type"]}})
-        })
-        .collect();
-    timeline_turns(
-        &Value::Object(serde_json::Map::from_iter([(
-            "data".to_owned(),
-            Value::Array(entries),
-        )])),
-        metadata,
-    )
+async fn read_timeline_page(
+    client: &CodexAppServerClient,
+    thread_id: &str,
+    cursor: Option<&str>,
+) -> Result<Value, String> {
+    client
+        .request(
+            "thread/timeline/list",
+            json!({"threadId": thread_id, "cursor": cursor, "limit": 100}),
+        )
+        .await
 }
 
 fn bounded_timeline_page(
@@ -285,19 +305,18 @@ fn bounded_timeline_page(
         .as_array_mut()
         .expect("timeline data validated above");
     data.truncate(start + consumed);
+    if !remainder {
+        return Ok((page, bytes, false, consumed, None));
+    }
     let selected = data.split_off(start);
-    let retained = if remainder {
-        match snapshot {
-            Some((_, Some(id))) => Some(id.to_owned()),
-            Some((directory, None)) => Some(super::transcript_transport::store_native_page(
-                directory,
-                &page,
-                cancellation,
-            )?),
-            None => None,
-        }
-    } else {
-        None
+    let retained = match snapshot {
+        Some((_, Some(id))) => Some(id.to_owned()),
+        Some((directory, None)) => Some(super::transcript_transport::store_native_page(
+            directory,
+            &page,
+            cancellation,
+        )?),
+        None => None,
     };
     page["data"] = Value::Array(selected);
     Ok((page, bytes, remainder, consumed, retained))
@@ -310,15 +329,7 @@ fn timeline_entry_turn_id(entry: &Value) -> Option<String> {
     }
 }
 
-fn timeline_turns(page: &Value, metadata: Vec<Value>) -> Result<Vec<Value>, String> {
-    timeline_turns_checked(page, metadata, None)
-}
-
-fn timeline_turns_checked(
-    page: &Value,
-    metadata: Vec<Value>,
-    cancellation: Option<&super::transcript_work::Cancellation>,
-) -> Result<Vec<Value>, String> {
+fn timeline_metadata(metadata: impl IntoIterator<Item = Value>) -> HashMap<String, Value> {
     let mut metadata_by_id = HashMap::<String, Value>::new();
     for turn in metadata {
         let Some(id) = string_field(&turn, "id") else {
@@ -333,11 +344,24 @@ fn timeline_turns_checked(
         }
         metadata_by_id.insert(id, turn);
     }
+    metadata_by_id
+}
+
+#[cfg(test)]
+fn timeline_turns(page: &Value, metadata: Vec<Value>) -> Result<Vec<Value>, String> {
     let entries = page["data"].as_array().ok_or("timeline page has no data")?;
+    timeline_turns_checked(entries.clone(), &mut timeline_metadata(metadata), None)
+}
+
+fn timeline_turns_checked(
+    entries: Vec<Value>,
+    metadata_by_id: &mut HashMap<String, Value>,
+    cancellation: Option<&super::transcript_work::Cancellation>,
+) -> Result<Vec<Value>, String> {
     let mut turns: Vec<Value> = Vec::new();
     let mut indexes = HashMap::new();
     let mut previous_position = None;
-    for entry in entries {
+    for mut entry in entries {
         if let Some(cancellation) = cancellation {
             cancellation.check().map_err(|error| error.message)?;
         }
@@ -348,13 +372,12 @@ fn timeline_turns_checked(
             return Err("timeline page is not in canonical order".to_owned());
         }
         previous_position = Some(position);
-        let Some(turn_id) = timeline_entry_turn_id(entry) else {
+        let Some(turn_id) = timeline_entry_turn_id(&entry) else {
             continue;
         };
         let index = *indexes.entry(turn_id.clone()).or_insert_with(|| {
             let mut turn = metadata_by_id
-                .get(&turn_id)
-                .cloned()
+                .remove(&turn_id)
                 .unwrap_or_else(|| json!({"id": turn_id, "status": "inProgress"}));
             turn["items"] = json!([]);
             turn["itemsView"] = json!("summary");
@@ -367,7 +390,7 @@ fn timeline_turns_checked(
         let turn = &mut turns[index];
         match entry["type"].as_str() {
             Some("item") => {
-                let mut item = entry["item"].clone();
+                let mut item = entry["item"].take();
                 if string_field(&item, "id").is_none() {
                     return Err("timeline item has no identity".to_owned());
                 }
@@ -623,7 +646,7 @@ mod tests {
             );
             let regions = codex_turn_search_regions(
                 turn,
-                &HashMap::new(),
+                &Default::default(),
                 None,
                 &mut AsyncReplySearchProjection::default(),
             );

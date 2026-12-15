@@ -212,7 +212,7 @@ pub(crate) const TRANSCRIPT_BY_ID_QUERY: &str = "SELECT wework_transcripts.id AS
 /// `to_sequence` descending, limited to 2). The floor is the second value, or
 /// `0` when fewer than two snapshots exist. The projection mirrors the source
 /// SQLAlchemy labeled rendering.
-const ARCHIVES_FLOOR_QUERY: &str = "SELECT wework_transcript_archives.to_sequence AS wework_transcript_archives_to_sequence \
+pub(crate) const ARCHIVES_FLOOR_QUERY: &str = "SELECT wework_transcript_archives.to_sequence AS wework_transcript_archives_to_sequence \
      FROM wework_transcript_archives \
      WHERE wework_transcript_archives.transcript_db_id = ? AND wework_transcript_archives.from_sequence = 0 \
      ORDER BY wework_transcript_archives.to_sequence DESC \

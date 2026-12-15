@@ -16,6 +16,8 @@ from tests.api.test_workspace_collaboration_api import (
     _workspace_project_with_maintainer,
 )
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 def _native_team(test_db: Session, test_user: User) -> Kind:
     team = _wegent_team(test_db, test_user)

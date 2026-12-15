@@ -245,6 +245,86 @@ impl AttachmentMetadata {
     }
 }
 
+/// `ContextType.ATTACHMENT`.
+pub const CONTEXT_TYPE_ATTACHMENT: &str = "attachment";
+/// `ContextStatus.READY`.
+pub const CONTEXT_STATUS_READY: &str = "ready";
+/// Image extensions (`ContextService.IMAGE_EXTENSIONS`).
+const IMAGE_EXTENSIONS: [&str; 6] = [".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"];
+/// Video extensions (`DocumentParser.VIDEO_EXTENSIONS`).
+const VIDEO_EXTENSIONS: [&str; 6] = [".mp4", ".avi", ".mkv", ".mov", ".flv", ".wmv"];
+
+/// `ContextService.is_video_context`: an attachment whose extension is a
+/// supported video container.
+pub fn is_video_context(context: &SubtaskContextRow) -> bool {
+    let extension = context.file_extension().to_lowercase();
+    context.context_type == CONTEXT_TYPE_ATTACHMENT
+        && VIDEO_EXTENSIONS.contains(&extension.as_str())
+}
+
+/// `ContextService.is_image_context`: an attachment whose extension is a
+/// supported image.
+pub fn is_image_context(context: &SubtaskContextRow) -> bool {
+    let extension = context.file_extension().to_lowercase();
+    context.context_type == CONTEXT_TYPE_ATTACHMENT
+        && IMAGE_EXTENSIONS.contains(&extension.as_str())
+}
+
+/// `find_accessible_attachment_context` (`app/services/media/attachment_access.py`):
+/// the ready attachment row visible to the user, without leaking its
+/// existence. A member of the task that owns the attachment sees it too.
+pub async fn find_accessible_attachment_context<M>(
+    mysql: &M,
+    task_store: &dyn crate::task_store::TaskStore,
+    context_id: i64,
+    user_id: i64,
+) -> MysqlResult<Option<SubtaskContextRow>>
+where
+    M: Mysql,
+{
+    let context: Option<SubtaskContextRow> = mysql
+        .fetch_optional(
+            "SELECT subtask_contexts.id AS subtask_contexts_id, \
+             subtask_contexts.subtask_id AS subtask_contexts_subtask_id, \
+             subtask_contexts.user_id AS subtask_contexts_user_id, \
+             subtask_contexts.context_type AS subtask_contexts_context_type, \
+             subtask_contexts.name AS subtask_contexts_name, \
+             subtask_contexts.status AS subtask_contexts_status, \
+             subtask_contexts.error_message AS subtask_contexts_error_message, \
+             subtask_contexts.binary_data AS subtask_contexts_binary_data, \
+             subtask_contexts.image_base64 AS subtask_contexts_image_base64, \
+             subtask_contexts.extracted_text AS subtask_contexts_extracted_text, \
+             subtask_contexts.text_length AS subtask_contexts_text_length, \
+             subtask_contexts.type_data AS subtask_contexts_type_data, \
+             subtask_contexts.created_at AS subtask_contexts_created_at, \
+             subtask_contexts.updated_at AS subtask_contexts_updated_at \
+             FROM subtask_contexts \
+             WHERE subtask_contexts.id = ? \
+             AND subtask_contexts.context_type = ? \
+             AND subtask_contexts.status = ? \
+             LIMIT 1",
+            (context_id, CONTEXT_TYPE_ATTACHMENT, CONTEXT_STATUS_READY),
+        )
+        .await?;
+    let Some(context) = context else {
+        return Ok(None);
+    };
+    if context.user_id as i64 == user_id {
+        return Ok(Some(context));
+    }
+    if context.subtask_id <= 0 {
+        return Ok(None);
+    }
+    let Some(subtask) = get_subtask_by_id(task_store, context.subtask_id).await? else {
+        return Ok(None);
+    };
+    if is_task_member(mysql, subtask.task_id, user_id as i32).await? {
+        Ok(Some(context))
+    } else {
+        Ok(None)
+    }
+}
+
 /// `context_service.get_context_optional`: the full source column list for
 /// `SELECT ... FROM subtask_contexts WHERE id = ? LIMIT 1`.
 pub const CONTEXT_BY_ID_QUERY: &str = "SELECT subtask_contexts.id AS subtask_contexts_id, \

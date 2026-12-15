@@ -1,3 +1,4 @@
+import { resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { formatOperationError } from '@/lib/operation-error'
 import { track } from '@/telemetry/client'
 import {
@@ -431,7 +432,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     sessionOwner.live.continuationInFlight = true
     setError(null)
     try {
-      return await dispatchContinuation(input.trim(), options)
+      return await dispatchContinuation(options?.guidanceCorrection ? input : input.trim(), options)
     } catch (error) {
       setError(formatOperationError(error, i18n.t('workbench.project_chat_send_failed')))
       return false
@@ -481,7 +482,7 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
     } = sessionOwner.frame
     const { getRuntimeModelFields, sendContinuation, setError } = sessionOwner.commands
 
-    const submittedContent = content.trim()
+    const submittedContent = content.trim() ? content : ''
     if (!currentRuntimeTask) return false
     if (paneStatus.isBusy) {
       setError('当前回复仍在进行中，完成后再编辑')
@@ -549,7 +550,10 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       ...(additionalContext ? { additionalContext } : {}),
     }
 
-    if (currentRuntimeTask.runtime !== 'claude_code') {
+    if (
+      resolveRuntimeProvider(currentRuntimeTask.runtime).conversationPolicy
+        .optimisticReplaceOnMessageEdit
+    ) {
       replaceRuntimeConversationFromUserMessage(currentRuntimeTask, message.id, {
         ...editedMessage,
         role: 'user',
@@ -666,7 +670,9 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
       )
       return false
     }
-    if (currentRuntime && currentRuntime !== 'codex') return false
+    if (currentRuntime && !supportsRuntimeCapability(currentRuntime, 'supportsQueuedGuidance')) {
+      return false
+    }
 
     if (queuedMessage.status === 'sending') return false
 

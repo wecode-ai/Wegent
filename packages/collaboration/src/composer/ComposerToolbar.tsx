@@ -35,6 +35,7 @@ import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 export interface ComposerToolbarProps {
   translate: CollaborationTranslate
   hideFeatureActions?: boolean
+  showActionHints?: boolean
   renderFeatureMenus?: (compact: boolean, permissionSelector: ReactNode) => ReactNode
   renderTrailingActions?: (compact: boolean) => ReactNode
   contextUsageIndicator?: ReactNode
@@ -94,6 +95,7 @@ export function ComposerToolbar({
   renderFeatureMenus,
   renderTrailingActions,
   hideFeatureActions = false,
+  showActionHints = false,
   contextUsageIndicator,
   workspaceMenu,
   renderModelSelector,
@@ -200,7 +202,8 @@ export function ComposerToolbar({
     showExecutionTools && selectedPermissionControls ? (
       <PermissionModeSelector
         translate={t}
-        iconOnly
+        iconOnly={!showActionHints}
+        showSummary={showActionHints}
         density="dense"
         {...selectedPermissionControls}
         supportedModes={supportedPermissionModes ?? selectedPermissionControls.supportedModes}
@@ -216,6 +219,7 @@ export function ComposerToolbar({
     <div
       ref={toolbarRef}
       data-testid="composer-toolbar"
+      data-action-hints={showActionHints || undefined}
       data-compact={compact ? 'true' : 'false'}
       className={cn(
         'mt-auto flex min-h-7 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 pt-1 max-md:min-h-11 max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11',
@@ -229,6 +233,7 @@ export function ComposerToolbar({
         {!hideFeatureActions && (
           <AddContextMenu
             translate={t}
+            showCommandHints={showActionHints}
             disabled={disabled}
             onFileSelect={onFileSelect}
             onDraw={showAttachmentActions ? onDraw : undefined}

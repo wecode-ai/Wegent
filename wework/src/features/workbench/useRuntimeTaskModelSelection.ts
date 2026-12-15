@@ -1,4 +1,4 @@
-import { protectedTaskModelName } from '../../../dsh/ui-core-settings/src/providers'
+import { resolveProtectedTaskModelName as protectedTaskModelName } from '@/providers'
 import { useCallback, useMemo } from 'react'
 import { modelSelectionKey, withoutPersistentMode } from '@/lib/model-ui'
 import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'

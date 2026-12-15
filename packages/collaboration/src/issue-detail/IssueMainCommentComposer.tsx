@@ -210,7 +210,7 @@ export function IssueMainCommentComposer({
           className="task-detail-comment-mode max-w-full"
         >
           <ModeIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate text-xs">{modeShortLabel}</span>
+          <span className="task-detail-comment-mode-label truncate text-xs">{modeShortLabel}</span>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value="current" disabled={assignment.canAssignCurrent === false}>

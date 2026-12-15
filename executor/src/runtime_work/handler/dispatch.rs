@@ -81,6 +81,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.stand_in.conversation" => {
                 boxed_rpc(move || async move { self.stand_in_conversation(payload).await })
             }
+            "runtime.stand_in.assistant_message" => {
+                boxed_rpc(move || async move { self.stand_in_assistant_message(payload).await })
+            }
             "runtime.project_coordinator.conversation" => {
                 boxed_rpc(
                     move || async move { self.project_coordinator_conversation(payload).await },
@@ -226,6 +229,45 @@ impl RuntimeWorkRpcHandler {
                     )
                     .await
                 }
+            }),
+            "runtime.connections.email.accounts" => boxed_rpc(move || async move {
+                let mut payload = payload;
+                if !matches!(payload["action"].as_str(), Some("list" | "save" | "remove")) {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Unsupported email account action",
+                    ));
+                }
+                let Some(object) = payload.as_object_mut() else {
+                    return Err(AppIpcError::new(
+                        "bad_request",
+                        "Email account payload must be an object",
+                    ));
+                };
+                object.remove("expectedOwnerId");
+                let owner = if self.cloud_connection_observations.load(Ordering::Acquire) {
+                    Some(self.resolve_or_initialize_runtime_owner().await?)
+                } else {
+                    self.resolve_or_initialize_runtime_owner().await.ok()
+                };
+                if let Some(owner) = owner {
+                    if object
+                        .get("userId")
+                        .is_some_and(|id| id.as_i64() != Some(owner))
+                    {
+                        return Err(AppIpcError::new(
+                            "permission_denied",
+                            "Email account request belongs to another account",
+                        ));
+                    }
+                    object.insert("expectedOwnerId".into(), json!(owner));
+                }
+                self.connection_call(
+                    "manageEmailAccounts",
+                    Some(crate::task_runtime::personal_stand_in::EMAIL_PROVIDER),
+                    payload,
+                )
+                .await
             }),
             "runtime.connections.dependencies.install" => {
                 boxed_rpc(

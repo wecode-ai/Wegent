@@ -288,9 +288,11 @@ async fn a_projection_reuses_the_owner_scoped_execution_read() {
     assert!(statements[4].contains("FROM loop_item_executions"));
     assert!(statements[4].contains("executor_owner_user_id = ?"));
     assert!(!statements[4].to_uppercase().contains("LIMIT"));
+    // The owned-device listing inlines its owner id as one text `COM_QUERY`,
+    // so the plain listing carries no bound arguments.
     assert_eq!(
         queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-        vec![1, 3, 2, 1, 3]
+        vec![0, 3, 2, 0, 3]
     );
 }
 
@@ -627,9 +629,10 @@ async fn goal_thread_and_turn_events_skip_the_second_execution_read() {
             statements[4].contains("FROM loop_item_executions"),
             "{event}"
         );
+        // The owned device listing is inlined text (0 args).
         assert_eq!(
             queries.iter().map(|(_, args)| *args).collect::<Vec<_>>(),
-            vec![1, 3, 2, 1, 3],
+            vec![0, 3, 2, 0, 3],
             "{event}"
         );
     }
@@ -907,7 +910,7 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
     assert_eq!(
         statements[3].matches(" AS loop_item_executions_").count(),
         44,
-        "the Source projects 44 execution columns"
+        "the shared execution read projects 44 columns"
     );
     assert!(
         statements[3].contains("loop_item_executions.status = 'completed'"),
@@ -947,15 +950,21 @@ fn reconciled_message(metadata: Value) -> Message {
 
 #[test]
 fn streaming_chunks_preserve_execution_identity_without_a_prior_client_snapshot() {
-    let row = completed_message(
-        json!({"kind":"task_ai_response","execution_id":42,"runtime_turn_id":"reply-turn","run_status":"running","runtime_event_seq":9}),
-        "streaming",
+    let mut row = completed_message(
+        json!({"kind":"task_ai_response","execution_id":42,"runtime_turn_id":"reply-turn","run_status":"starting","runtime_event_seq":9}),
+        "pending",
         "",
         "project-1",
         "issue-1",
     );
-    let view = projected_delta_view(&row, "Live progress");
-    assert_eq!(view["content"], "Live progress");
+    row.content.clear();
+    apply_delta(&mut row, "Live ");
+    assert_eq!(row.status, "streaming");
+    apply_delta(&mut row, "progress");
+    let view = projected_delta_view(&row, "progress");
+    assert_eq!(row.content, "Live progress");
+    assert_eq!(view["status"], "streaming");
+    assert_eq!(view["content"], "progress");
     assert_eq!(view["metadata"]["kind"], "task_ai_response");
     assert_eq!(view["metadata"]["execution_id"], 42);
     assert_eq!(view["metadata"]["runtime_turn_id"], "reply-turn");

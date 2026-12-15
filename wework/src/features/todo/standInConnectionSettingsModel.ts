@@ -1,7 +1,6 @@
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
 import type { StandInRole } from '@/api/personalStandIn'
 import type { ConnectionProviderDescriptor, StandInExecutorApi } from '@/api/standIn'
-import { raceWithTimeout } from '@/lib/promise-timeout'
 import { getStandInErrorMessage, reportStandInError } from '@/lib/stand-in-error-message'
 import { dequal } from 'dequal'
 import { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
@@ -108,6 +107,133 @@ export function rebaseConnectionDraft<T extends ConnectionConfiguration>(
   return remaining
 }
 
+export type PendingConnectionOperation = 'installing' | 'enabling'
+
+const EMPTY_PENDING_OPERATIONS: ReadonlyMap<string, PendingConnectionOperation> = new Map()
+const CATALOG_TIMEOUT_MS = 15_000
+
+interface InFlightCatalogQuery {
+  promise: Promise<{ items: ConnectionProviderDescriptor[] }>
+  epoch: number
+}
+
+interface SharedCatalogState {
+  inFlightByDevice: Map<string, Map<string, InFlightCatalogQuery>>
+  mutationEpochs: Map<string, number>
+}
+
+const sharedCatalogStates = new WeakMap<StandInExecutorApi, SharedCatalogState>()
+
+function getSharedCatalogState(api: StandInExecutorApi): SharedCatalogState {
+  let state = sharedCatalogStates.get(api)
+  if (!state) {
+    state = { inFlightByDevice: new Map(), mutationEpochs: new Map() }
+    sharedCatalogStates.set(api, state)
+  }
+  return state
+}
+
+export function invalidateDeviceCatalog(api: StandInExecutorApi, deviceId: string) {
+  const state = getSharedCatalogState(api)
+  state.mutationEpochs.set(deviceId, (state.mutationEpochs.get(deviceId) ?? 0) + 1)
+  state.inFlightByDevice.delete(deviceId)
+}
+
+function getOrStartCatalogQuery(
+  api: StandInExecutorApi,
+  deviceId: string,
+  options: {
+    providerId?: string
+    catalogSource: 'device' | 'account' | 'temporary'
+    checkAccounts: boolean
+  }
+): Promise<{ items: ConnectionProviderDescriptor[] }> {
+  const state = getSharedCatalogState(api)
+  const epoch = state.mutationEpochs.get(deviceId) ?? 0
+  const key = JSON.stringify([options.catalogSource, options.providerId, options.checkAccounts])
+  let deviceQueries = state.inFlightByDevice.get(deviceId)
+  const existing = deviceQueries?.get(key)
+  if (existing && existing.epoch === epoch) return existing.promise
+  if (!deviceQueries) {
+    deviceQueries = new Map()
+    state.inFlightByDevice.set(deviceId, deviceQueries)
+  }
+  const promise = api.connectionProviders(deviceId, options)
+  const entry: InFlightCatalogQuery = { promise, epoch }
+  const owningDeviceQueries = deviceQueries
+  owningDeviceQueries.set(key, entry)
+  const clear = () => {
+    if (owningDeviceQueries.get(key) !== entry) return
+    owningDeviceQueries.delete(key)
+    if (
+      owningDeviceQueries.size === 0 &&
+      state.inFlightByDevice.get(deviceId) === owningDeviceQueries
+    ) {
+      state.inFlightByDevice.delete(deviceId)
+    }
+  }
+  void promise.then(clear, clear)
+  return promise
+}
+
+function awaitWithSignalAndTimeout<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timeoutMs: number
+): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error
+        ? signal.reason
+        : Object.assign(new Error('App catalog aborted'), { name: 'AbortError' })
+    )
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : Object.assign(new Error('App catalog aborted'), { name: 'AbortError' })
+      )
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' }))
+    }, timeoutMs)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+    )
+  })
+}
+
+export function providerPackageName(provider: ConnectionProviderDescriptor): string | undefined {
+  if (provider.packageName?.trim()) return provider.packageName.trim()
+  const slash = provider.id.lastIndexOf('/')
+  return slash > 0 ? provider.id.slice(0, slash) : undefined
+}
+
 export interface ConnectionSettingsInput {
   api?: StandInExecutorApi
   deviceId: string
@@ -131,11 +257,30 @@ export function createConnectionSettingsModel(
   let scopeTitle: string | null = null
   let scheduleDirty = false
   let emailDirty = false
-  const pendingInstalls = new Set<string>()
-  const installationKey = (deviceId: string, providerId: string | null) =>
-    JSON.stringify([deviceId, providerId])
+  const pendingOperationsByDevice = new Map<string, Map<string, PendingConnectionOperation>>()
+  const hasPendingOperation = (deviceId: string, providerId: string) =>
+    pendingOperationsByDevice.get(deviceId)?.has(providerId) ?? false
+  const setPendingOperation = (
+    deviceId: string,
+    providerId: string,
+    kind: PendingConnectionOperation
+  ) => {
+    let deviceMap = pendingOperationsByDevice.get(deviceId)
+    if (!deviceMap) {
+      deviceMap = new Map()
+      pendingOperationsByDevice.set(deviceId, deviceMap)
+    }
+    deviceMap.set(providerId, kind)
+  }
+  const deletePendingOperation = (deviceId: string, providerId: string) => {
+    const deviceMap = pendingOperationsByDevice.get(deviceId)
+    if (!deviceMap) return
+    deviceMap.delete(providerId)
+    if (deviceMap.size === 0) pendingOperationsByDevice.delete(deviceId)
+  }
   let mutationError: string | null = null
   const listeners = new Set<() => void>()
+  const internalWaiters = new Set<() => void>()
   const catalogSources = ['device', 'account'] as const
   type CatalogSource = (typeof catalogSources)[number] | 'temporary'
   function createCatalog(
@@ -153,21 +298,23 @@ export function createConnectionSettingsModel(
         providerId,
         checkAccounts,
       ]),
-      async () => {
+      async signal => {
         if (!owner.api) return []
         try {
-          const result = await raceWithTimeout(
-            owner.api.connectionProviders(owner.deviceId, {
+          const result = await awaitWithSignalAndTimeout(
+            getOrStartCatalogQuery(owner.api, owner.deviceId, {
               providerId,
               catalogSource,
               checkAccounts,
             }),
-            15_000,
-            () => Object.assign(new Error('App catalog timed out'), { code: 'app_catalog_timeout' })
+            signal,
+            CATALOG_TIMEOUT_MS
           )
           return result.items.map(item => ({ ...item, ...item.locales?.[owner.locale] }))
         } catch (cause) {
-          reportStandInError('load_connection_catalog', cause, owner.deviceId)
+          if (!signal.aborted) {
+            reportStandInError('load_connection_catalog', cause, owner.deviceId)
+          }
           throw cause
         }
       },
@@ -187,13 +334,28 @@ export function createConnectionSettingsModel(
   let detailSource: CatalogSource = 'device'
   const inactiveDeviceProvider = (provider: ConnectionProviderDescriptor) =>
     ['plugin_disabled', 'plugin_unavailable'].includes(provider.availability.status)
-  function directoryProviders() {
+  let directoryCache:
+    | {
+        dataRefs: readonly (ConnectionProviderDescriptor[] | undefined)[]
+        available: Map<string, { provider: ConnectionProviderDescriptor; source: CatalogSource }>
+        providers: ConnectionProviderDescriptor[]
+      }
+    | undefined
+  function readDirectoryCatalog() {
+    const dataRefs = directories.map(({ query }) => query.getSnapshot().data)
+    if (
+      directoryCache &&
+      directoryCache.dataRefs.length === dataRefs.length &&
+      directoryCache.dataRefs.every((ref, index) => ref === dataRefs[index])
+    ) {
+      return directoryCache
+    }
     const available = new Map<
       string,
       { provider: ConnectionProviderDescriptor; source: CatalogSource }
     >()
-    for (const { source, query } of directories) {
-      for (const provider of query.getSnapshot().data ?? []) {
+    directories.forEach(({ source }, index) => {
+      for (const provider of dataRefs[index] ?? []) {
         const previous = available.get(provider.id)
         if (
           !previous ||
@@ -204,16 +366,20 @@ export function createConnectionSettingsModel(
           available.set(provider.id, { provider, source })
         }
       }
+    })
+    directoryCache = {
+      dataRefs,
+      available,
+      providers: [...available.values()].map(({ provider }) => provider),
     }
-    return available
+    return directoryCache
   }
   function readSnapshot() {
     const queries = directories.map(({ query }) => query.getSnapshot())
     const detailQuery = detail?.getSnapshot()
     const accountQuery = account?.getSnapshot()
     const candidateQuery = accountCandidate?.getSnapshot()
-    const available = directoryProviders()
-    const providers = [...available.values()].map(({ provider }) => provider)
+    const { available, providers } = readDirectoryCatalog()
     const installedProvider = detailQuery?.data?.find(item => item.id === view)
     const provider =
       accountQuery?.data?.find(item => item.id === view) ??
@@ -230,6 +396,9 @@ export function createConnectionSettingsModel(
         : view === 'projects'
           ? input.projectsTitle
           : (provider?.displayName ?? (view ? input.unavailableTitle : null))
+    const devicePendingOperations =
+      pendingOperationsByDevice.get(input.deviceId) ?? EMPTY_PENDING_OPERATIONS
+    const currentPending = view ? devicePendingOperations.get(view) : undefined
     return {
       view,
       scheduleDirty,
@@ -245,9 +414,12 @@ export function createConnectionSettingsModel(
         installedProvider?.availability.status === 'unchecked' &&
         installedProvider.dependencies.length > 0,
       accountLoading: !!accountQuery && busy(accountQuery),
+      installing: currentPending === 'installing',
+      enabling: currentPending === 'enabling',
+      pendingOperations: devicePendingOperations,
       loading:
         view !== 'time' &&
-        (pendingInstalls.has(installationKey(input.deviceId, view)) ||
+        (Boolean(currentPending) ||
           Boolean(
             input.api &&
             (detailQuery
@@ -287,9 +459,14 @@ export function createConnectionSettingsModel(
       input.onDetailTitleChange?.(next.title, view, next.scopeTitle)
     notification = next
   }
+  function notifyInternalWaiters() {
+    if (!internalWaiters.size) return
+    for (const waiter of [...internalWaiters]) waiter()
+  }
   function publish() {
     snapshot = readSnapshot()
     listeners.forEach(listener => listener())
+    notifyInternalWaiters()
     notifyOwner()
   }
   function observeCatalog() {
@@ -364,16 +541,73 @@ export function createConnectionSettingsModel(
       })
     }
   }
-  const reload = () => {
-    mutationError = null
-    if (account) void account.reload()
-    else if (detail) observeAccount()
-    else if (!view && input.api) {
-      for (const { query } of directories) {
-        if (query.getSnapshot().status === 'error') void query.reload()
+  const waitForDetailSettlement = (targetView: string | null) =>
+    new Promise<void>(resolve => {
+      const isSettled = () => {
+        if (!listeners.size || view !== targetView) return true
+        const busyStatus = (status: string | undefined) => status === 'idle' || status === 'loading'
+        return (
+          !busyStatus(detail?.getSnapshot().status) &&
+          !busyStatus(accountCandidate?.getSnapshot().status) &&
+          !busyStatus(account?.getSnapshot().status)
+        )
       }
+      if (isSettled()) {
+        resolve()
+        return
+      }
+      const onUpdate = () => {
+        if (!isSettled()) return
+        internalWaiters.delete(onUpdate)
+        resolve()
+      }
+      internalWaiters.add(onUpdate)
+    })
+  const reload = (): Promise<void> => {
+    mutationError = null
+    let pending: Promise<void> = Promise.resolve()
+    if (account) pending = account.reload()
+    else if (detail) {
+      observeAccount()
+      pending = waitForDetailSettlement(view)
+    } else if (!view && input.api) {
+      const failedQueries = directories.filter(
+        ({ query }) => query.getSnapshot().status === 'error'
+      )
+      pending = Promise.all(failedQueries.map(({ query }) => query.reload())).then(() => undefined)
     }
     publish()
+    return pending
+  }
+  async function runOperation(
+    item: ConnectionProviderDescriptor,
+    kind: PendingConnectionOperation,
+    action: (api: StandInExecutorApi, deviceId: string) => Promise<unknown>
+  ) {
+    const owner = input
+    if (!owner.api || hasPendingOperation(owner.deviceId, item.id)) return
+    const sameOwner = () =>
+      listeners.size > 0 && input.api === owner.api && input.deviceId === owner.deviceId
+    const isSelected = () => sameOwner() && view === item.id
+    setPendingOperation(owner.deviceId, item.id, kind)
+    mutationError = null
+    publish()
+    try {
+      await action(owner.api, owner.deviceId)
+      invalidateDeviceCatalog(owner.api, owner.deviceId)
+      if (sameOwner()) {
+        if (view === item.id) {
+          observeAccount()
+        } else if (!view) {
+          void directories.find(({ source }) => source === 'device')?.query.reload()
+        }
+      }
+    } catch (cause) {
+      if (isSelected()) mutationError = getStandInErrorMessage(cause)
+    } finally {
+      deletePendingOperation(owner.deviceId, item.id)
+      publish()
+    }
   }
   return {
     getSnapshot: () => snapshot,
@@ -384,6 +618,7 @@ export function createConnectionSettingsModel(
         stopDirectories.forEach(stop => stop())
         stopDirectories = []
         directories = createDirectories(next)
+        directoryCache = undefined
         if (input.api !== next.api || input.deviceId !== next.deviceId) {
           detailSource = view?.startsWith('temporary-connection:') ? 'temporary' : 'device'
         }
@@ -393,6 +628,7 @@ export function createConnectionSettingsModel(
       listeners.add(listener)
       if (changed || listeners.size === 1) observeAccount()
       snapshot = readSnapshot()
+      if (changed) notifyInternalWaiters()
       observeCatalog()
       notifyOwner(true)
       return () => {
@@ -404,13 +640,14 @@ export function createConnectionSettingsModel(
           next.onDetailTitleChange?.(null, null, null)
           observeCatalog()
           observeAccount()
+          notifyInternalWaiters()
         })
       }
     },
     setView(next: string | null) {
       if (next === view) return
       detailSource =
-        directoryProviders().get(next ?? '')?.source ??
+        readDirectoryCatalog().available.get(next ?? '')?.source ??
         (next?.startsWith('temporary-connection:') ? 'temporary' : 'device')
       view = next
       scopeTitle = null
@@ -434,33 +671,41 @@ export function createConnectionSettingsModel(
       publish()
     },
     reload,
-    async install(item: ConnectionProviderDescriptor) {
-      const owner = input
-      const key = installationKey(owner.deviceId, item.id)
-      if (!owner.api || pendingInstalls.has(key)) return
-      const isSelected = () =>
-        listeners.size > 0 &&
-        input.api === owner.api &&
-        input.deviceId === owner.deviceId &&
-        view === item.id
-      pendingInstalls.add(key)
-      mutationError = null
-      publish()
-      try {
-        await owner.api.installConnectionDependencies(
-          owner.deviceId,
+    install(item: ConnectionProviderDescriptor) {
+      return runOperation(item, 'installing', (api, deviceId) =>
+        api.installConnectionDependencies(
+          deviceId,
           item.id,
           item.dependencies
             .filter(dependency => dependency.status === 'missing')
             .map(dependency => dependency.alias)
         )
-        if (isSelected()) observeAccount()
-      } catch (cause) {
-        if (isSelected()) mutationError = getStandInErrorMessage(cause)
-      } finally {
-        pendingInstalls.delete(key)
-        publish()
-      }
+      )
+    },
+    enableDependencies(item: ConnectionProviderDescriptor) {
+      return runOperation(item, 'enabling', (api, deviceId) => {
+        if (!api.enableConnectionDependencies) {
+          throw Object.assign(new Error('dependency_conflict'), { code: 'dependency_conflict' })
+        }
+        return api.enableConnectionDependencies(
+          deviceId,
+          item.id,
+          item.dependencies
+            .filter(dependency => dependency.status === 'disabled')
+            .map(dependency => dependency.alias)
+        )
+      })
+    },
+    enablePlugin(item: ConnectionProviderDescriptor) {
+      return runOperation(item, 'enabling', (api, deviceId) => {
+        const packageName = providerPackageName(item)
+        if (!packageName || !api.enableConnectionPlugin) {
+          throw Object.assign(new Error('connection_unavailable'), {
+            code: 'connection_unavailable',
+          })
+        }
+        return api.enableConnectionPlugin(deviceId, item.id, packageName)
+      })
     },
   }
 }

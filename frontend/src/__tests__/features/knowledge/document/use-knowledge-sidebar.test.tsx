@@ -166,6 +166,37 @@ describe('relationship navigation and scoped requests', () => {
     localStorage.clear()
     mockGetAllGrouped.mockReset()
   })
+  it('keeps refresh failures local to the list and preserves loaded libraries', async () => {
+    mockGetAllGrouped.mockResolvedValueOnce(dataset())
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    mockGetAllGrouped.mockRejectedValueOnce(new Error('offline'))
+    await act(async () => {
+      await expect(result.current.refreshAll()).resolves.toBeUndefined()
+    })
+    expect(result.current.loadError).toBe('offline')
+    expect(result.current.allKnowledgeBases.map(kb => kb.id)).toEqual([1, 2, 3, 4])
+  })
+  it('refreshes levels after grant and revocation without changing native ownership', async () => {
+    const data = dataset()
+    data.personal.created_by_me[0].knowledge_level = 'personal'
+    mockGetAllGrouped.mockImplementation(async () => JSON.parse(JSON.stringify(data)))
+    const { result } = renderHook(() => useKnowledgeSidebar())
+    await waitFor(() => expect(result.current.hasLoaded).toBe(true))
+    const library = () => result.current.allKnowledgeBasesWithGroupInfo.find(kb => kb.id === 1)!
+    expect(library().knowledge_level).toBe('personal')
+    data.personal.created_by_me[0].knowledge_level = 'organization'
+    await act(async () => result.current.refreshAll())
+    expect(library().knowledge_level).toBe('organization')
+    expect(library().organization_name).toBeUndefined()
+    expect(library().namespace).toBe('default')
+    expect(result.current.allKnowledgeBases.find(kb => kb.id === 1)?.knowledge_level).toBe(
+      'organization'
+    )
+    data.personal.created_by_me[0].knowledge_level = 'personal'
+    await act(async () => result.current.refreshAll())
+    expect(library().knowledge_level).toBe('personal')
+  })
   it('deduplicates identity, retains every team, classifies across spaces and separates real space', async () => {
     mockGetAllGrouped.mockResolvedValue(dataset())
     const { result } = renderHook(() => useKnowledgeSidebar())
@@ -181,10 +212,10 @@ describe('relationship navigation and scoped requests', () => {
     expect(result.current.getKbGroupInfo(result.current.allKnowledgeBases[2]).groupName).toBe(
       'Real origin'
     )
-    act(() => result.current.setFilterGroupId('group-beta'))
+    act(() => result.current.setFilterLevel('organization'))
     expect(result.current.summary?.total_count).toBe(4)
     act(() => result.current.selectGroup('shared'))
-    expect(result.current.filterGroupId).toBeNull()
+    expect(result.current.filterLevel).toBeNull()
     expect(result.current.groups.find(group => group.id === 'group-gamma')?.kbCount).toBe(0)
   })
   it('applies the advanced switch consistently to identity and relationship counts', async () => {

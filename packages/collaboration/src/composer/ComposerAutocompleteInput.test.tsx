@@ -104,10 +104,13 @@ describe('shared autocomplete controller in a browser host', () => {
     }
   )
 
-  it('keeps native Escape inside a real autocomplete menu before the host can dismiss', async () => {
+  it.each([
+    ['$gmail', 'local-skill-autocomplete'],
+    ['/gmail', 'slash-command-menu'],
+  ])('keeps %s closed after native Escape without dismissing the host', async (draft, menu) => {
     await mount({ onListLocalSkills: listSkills })
-    await type('$gmail')
-    expect(element('local-skill-option-gmail')).not.toBeNull()
+    await type(draft)
+    expect(element(menu)).not.toBeNull()
     const listener = vi.fn()
     document.addEventListener('keydown', listener)
     try {
@@ -117,11 +120,17 @@ describe('shared autocomplete controller in a browser host', () => {
         bubbles: true,
         cancelable: true,
       })
-      act(() => element('editor').dispatchEvent(event))
-      expect(element('local-skill-autocomplete')).toBeNull()
+      await act(async () => {
+        element('editor').dispatchEvent(event)
+      })
+      expect(element(menu)).toBeNull()
       expect(event.defaultPrevented).toBe(true)
       expect(listener).not.toHaveBeenCalled()
-      expect(input.current!.getValue()).toBe('$gmail')
+      await act(async () => {
+        element('editor').dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', bubbles: true }))
+      })
+      expect(element(menu)).toBeNull()
+      expect(input.current!.getValue()).toBe(draft)
     } finally {
       document.removeEventListener('keydown', listener)
     }

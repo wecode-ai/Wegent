@@ -33,7 +33,7 @@ pub fn online_key(user_id: i64, device_id: &str) -> String {
 /// or an undecodable non-empty payload raises in the source, so the endpoint
 /// renders it as an unhandled 500 instead of an offline device.
 pub async fn read_online_state<T: DeserializeOwned>(
-    redis: Option<&brz_redis::RedisService>,
+    redis: Option<&impl Redis>,
     user_id: i64,
     device_id: &str,
 ) -> Result<Option<T>, FastApiError> {

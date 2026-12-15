@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 
 use crate::ProjectionActivities;
 use crate::device_identity::{
-    DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, is_app_device, record_id_from_route,
-    unambiguous_device_identity_ids,
+    DeviceKindRow, KINDS_DEVICE_QUERY, device_identity_ids, is_app_device, kinds_device_query,
+    record_id_from_route, unambiguous_device_identity_ids,
 };
 use crate::project_chat_message::Message;
 use crate::sql_support::StatementArg;
@@ -76,6 +76,18 @@ const COMPLETED_STATUSES: [&str; 5] = ["completed", "done", "succeeded", "succes
 const FAILED_STATUSES: [&str; 3] = ["failed", "failure", "error"];
 /// `PROJECT_CHAT_CANCELLED_STATUSES`.
 const CANCELLED_STATUSES: [&str; 2] = ["cancelled", "canceled"];
+
+fn apply_delta(message: &mut Message, delta: &str) {
+    // A continuation can deliver text before its start event reaches the activity.
+    if message.status == "pending" {
+        "streaming".clone_into(&mut message.status);
+    }
+    message.content.push_str(delta);
+    if !message.metadata.0.is_object() {
+        message.metadata.0 = json!({});
+    }
+    message.metadata.0["run_status"] = json!("running");
+}
 
 /// `json.dumps(envelope)` for the live channel and `json.dumps([view])` for the
 /// adapter message both keep Python's separators and key order.
@@ -376,7 +388,7 @@ pub async fn owned_identity_ids<T: MysqlTransaction>(
         return Ok(record_route_aliases(&device, submitted));
     }
     let devices: Vec<DeviceKindRow> = transaction
-        .fetch_all(KINDS_DEVICE_QUERY, (user_id,))
+        .fetch_all(&kinds_device_query(user_id), ())
         .await?;
     Ok(unambiguous_device_identity_ids(&devices, submitted))
 }
@@ -772,41 +784,42 @@ async fn project_runtime_event<T: MysqlTransaction>(
     }
     let terminal = terminal_status(identity.event_name, identity.payload);
     let now = Utc::now().naive_utc();
+    if matches!(
+        identity.event_name,
+        "response.output_text.delta" | "response.refusal.delta"
+    ) {
+        let Some(delta) = data
+            .and_then(|data| data.get("delta"))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
+        };
+        apply_delta(&mut message, delta);
+        message.updated_at = crate::project_chat_message::database_timestamp(now);
+        transaction
+            .execute(
+                "UPDATE project_chat_messages SET content=?, status=?, metadata=?, updated_at=? WHERE id=?",
+                (
+                    message.content.as_str(),
+                    message.status.as_str(),
+                    brz_mysql::Json(message.metadata.0.clone()),
+                    message.updated_at,
+                    message.id,
+                ),
+            )
+            .await?;
+        // The delta emission carries only this chunk, like the source's
+        // `model_copy(update={"content": delta, ...})`.
+        let view = projected_delta_view(&message, delta);
+        return Ok(Some(Projected {
+            message: view,
+            delta: true,
+            terminal_activity: None,
+        }));
+    }
     let mut metadata = message.metadata.0.as_object().cloned().unwrap_or_default();
     let (content, status, message_type) = match identity.event_name {
-        "response.output_text.delta" | "response.refusal.delta" => {
-            let Some(delta) = data
-                .and_then(|data| data.get("delta"))
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-            else {
-                return Ok(None);
-            };
-            let content = format!("{}{delta}", message.content);
-            metadata.insert("run_status".into(), json!("running"));
-            message.content = content.clone();
-            message.metadata = brz_mysql::Json(Value::Object(metadata));
-            message.updated_at = crate::project_chat_message::database_timestamp(now);
-            transaction
-                .execute(
-                    "UPDATE project_chat_messages SET content=?, metadata=?, updated_at=? WHERE id=?",
-                    (
-                        message.content.as_str(),
-                        brz_mysql::Json(message.metadata.0.clone()),
-                        message.updated_at,
-                        message.id,
-                    ),
-                )
-                .await?;
-            // The delta emission carries only this chunk, like the source's
-            // `model_copy(update={"content": delta, ...})`.
-            let view = projected_delta_view(&message, delta);
-            return Ok(Some(Projected {
-                message: view,
-                delta: true,
-                terminal_activity: None,
-            }));
-        }
         "response.output_text.done" => {
             let snapshot = data
                 .and_then(|data| {

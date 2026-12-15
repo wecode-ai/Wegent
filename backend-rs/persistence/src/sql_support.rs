@@ -8,6 +8,8 @@
 //! Extracted from `task_store` to keep that file within the repository's
 //! module-size bound while the search read surface was added.
 
+use std::fmt::Write as _;
+
 use brz_mysql::{
     FromMysqlCol, MysqlError, MysqlResult, MysqlRouteValue, MysqlRow, MysqlValue, MysqlValueWriter,
 };
@@ -121,6 +123,11 @@ fn parse_decimal_count(text: &str) -> Option<i64> {
 /// driver renders the values it inlines rather than binds.
 pub fn quote_sql_literal(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
+    write_sql_literal(&mut out, value);
+    out
+}
+
+fn write_sql_literal(out: &mut String, value: &str) {
     out.push('\'');
     for character in value.chars() {
         match character {
@@ -135,7 +142,32 @@ pub fn quote_sql_literal(value: &str) -> String {
         }
     }
     out.push('\'');
-    out
+}
+
+/// Render a plain template whose question marks are all bind positions.
+pub fn render_source_text(template: &str, args: &[StatementArg]) -> MysqlResult<String> {
+    if template.contains(['\'', '"', '`', '#', ';'])
+        || template.contains("--")
+        || template.contains("/*")
+        || template.bytes().filter(|&byte| byte == b'?').count() != args.len()
+    {
+        return Err(MysqlError::InvalidQuery {
+            reason: "text SQL requires a plain template with one slot per argument".into(),
+        });
+    }
+    let mut parts = template.split('?');
+    let mut sql = String::from(parts.next().unwrap_or_default());
+    for (part, arg) in parts.zip(args) {
+        match arg {
+            StatementArg::Int(value) => write!(&mut sql, "{value}").expect("write to String"),
+            StatementArg::Str(value) => write_sql_literal(&mut sql, value),
+            StatementArg::DateTime(value) => {
+                write_sql_literal(&mut sql, &value.format("%Y-%m-%d %H:%M:%S%.6f").to_string());
+            }
+        }
+        sql.push_str(part);
+    }
+    Ok(sql)
 }
 
 /// Expand `?, ?, ...` with `count` placeholders.

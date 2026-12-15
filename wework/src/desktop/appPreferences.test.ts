@@ -299,6 +299,11 @@ describe('appPreferences', () => {
         },
         { id: 'invalid-auxiliary', kind: 'auxiliary' },
         {
+          id: 'history',
+          kind: 'auxiliary',
+          contentRoute: '/portable-history?from=sidebar',
+        },
+        {
           id: 'invalid-window',
           kind: 'auxiliary',
           title: 'Invalid window',
@@ -306,7 +311,7 @@ describe('appPreferences', () => {
           windowLabel: '../invalid',
         },
       ],
-      startupWorkspaceTabId: 'missing',
+      startupWorkspaceTabId: 'history',
     })
 
     const { getAppPreferences } = await import('./appPreferences')

@@ -51,6 +51,7 @@ export interface ComposerAutocompleteInputProps<
   predictionStatusTarget?: HTMLElement | null
   skillMenuClassName?: string
   slashMenuClassName?: string
+  alignSlashMenuToComposer?: boolean
   disableAutocomplete?: boolean
   hidden?: boolean
   onPendingPathTransfer?: (transfer: Promise<ComposerPathTransfer>, position: ComposerPosition) => void

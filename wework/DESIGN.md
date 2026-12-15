@@ -720,7 +720,8 @@ recipe closely:
   is a virtual row; prefix and footer geometry are counted exactly once.
   Reading pauses end-follow immediately, including upward movement within the
   bottom tolerance. Text anchoring corrects only residual reflow after actual
-  virtualizer compensation. Streaming and bottom-button motion share one spring.
+  virtualizer compensation. Keep streaming follow separate from an explicit
+  jump to the bottom.
 - While the scrollbar is held, its pointer owns the viewport and measured height
   changes keep the grabbed thumb point under that pointer. Disable both row and
   text compensation during the drag; release samples the new reading position.
@@ -767,25 +768,26 @@ for unmounted content. Cached heights must not absolutely position visible rows
 or fix the entire list height: wrapping after a column resize can cross stale
 coordinates, overlap messages and put the composer inside the transcript.
 
-跟随动画从实际滚动位置开始，持有连续位置计算下一帧；浏览器取整后的显示位置
-不能覆盖未完成的亚像素进度。内容缩短时将连续位置限制到新的实际底部，弹簧收敛后
-精确写入底部。用户输入、导航、暂停或会话切换均清除位置、速度和时钟。
-Streaming follow starts from the actual scroll position and retains a continuous
-position between frames. Browser quantization affects presentation, not the next
-spring step. Content shrink clamps the retained position to the new DOM end;
-settling writes that exact end. Input, navigation, suspension and conversation
-changes clear the position, velocity and clock.
+流式回复使用原生平滑滚动。点击「下拉到底」时，若距离超过两屏且下方仍有虚拟占位，
+直接跳到最新内容。其他情况使用 260 毫秒的三次缓出，距离底部 24 像素以内直接贴底。
+内容增高时将新增距离分摊到剩余时间内。开启「减少动态效果」时直接贴底。
+用户滚动、导航、暂停或切换会话时立即取消动画。
+
+Streaming uses native smooth scrolling. The bottom button jumps immediately
+when more than two viewport heights remain and rows below are virtualized.
+Otherwise, use a 260 ms cubic ease-out and snap within 24 px of the live end.
+Absorb content growth within the remaining time. Reduced motion skips animation.
+Reader input, navigation, suspension and conversation changes cancel motion.
 
 ```mermaid
 flowchart LR
-    Start[Start from actual scrollTop] --> Position[Retain continuous position]
-    Position --> Clamp[Clamp to current DOM end]
-    Clamp --> Step[Advance spring toward end]
-    Step --> Position
-    Step --> DOM[Write position; browser may quantize]
-    Step --> Settle[On settle write exact end]
-    Settle --> Reset[Clear position, velocity and clock]
-    Cancel[Input, navigation, suspension or conversation change] --> Reset
+    Start[Bottom button] --> Skip{Reduced motion or distant virtual rows?}
+    Skip -->|Yes| End[Align to live bottom]
+    Skip -->|No| Frame[Measure remaining distance and time]
+    Frame -->|Within 24 px or out of time| End
+    Frame -->|Continue| Ease[Advance cubic ease-out]
+    Ease --> Frame
+    Frame -->|Interrupted| Cancel[Cancel pending frame]
 ```
 
 The Composer is not a green brand block, a thick outlined form, or a card with

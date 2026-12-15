@@ -64,7 +64,7 @@ use claude_code::{
 };
 pub use claude_options::{extract_claude_options, ClaudeOptions};
 pub(crate) use codex::{
-    codex_auto_approve_commands, codex_notification_requires_user_input,
+    codex_auto_approve_commands, codex_has_full_access, codex_notification_requires_user_input,
     codex_request_inherits_wework_default, codex_runtime_approval_policy,
     completed_native_codex_turn, configured_inference_model_provider, executor_home,
     is_codex_reasoning_effort, mcp_server_elicitation_request_user_input_params,

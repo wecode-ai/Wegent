@@ -88,6 +88,8 @@ pub(super) struct TurnTranscript {
     native_session: Option<String>,
     native_journal: Option<ClaudeJournalObservation>,
     native_launch: Option<String>,
+    approval_expired: bool,
+    interrupted_reply: Option<String>,
     closed: bool,
 }
 
@@ -118,6 +120,12 @@ impl ShellRuntimeEventSink {
             transcript: Default::default(),
             requires_task_link: false,
             permission_revision: Some(uuid::Uuid::nil()),
+        }
+    }
+
+    pub(super) fn retain_interrupted_reply(&self, content: String) {
+        if !content.is_empty() {
+            self.transcript.lock().unwrap().interrupted_reply = Some(content);
         }
     }
 
@@ -818,11 +826,12 @@ impl RuntimeWorkRpcHandler {
             ExecutionOutcome::Cancelled { .. } => Some(PortableTurnStatus::Cancelled),
             _ => None,
         };
-        let native_launch = sink
-            .transcript
-            .lock()
-            .ok()
-            .and_then(|mut transcript| transcript.native_launch.take());
+        let native_launch = sink.transcript.lock().ok().and_then(|mut transcript| {
+            if let Some(content) = transcript.interrupted_reply.take() {
+                message["content"] = Value::String(content);
+            }
+            transcript.native_launch.take()
+        });
         let recorded = self.with_current_local_task_execution(id, sink.execution_id, || {
             self.store.record_shell_outcome_if(
                 id,
@@ -1085,7 +1094,7 @@ fn prepare_claude_model_proxy(
 ) -> Result<
     (
         ExecutionRequest,
-        Option<local_model_proxy::HarnessTurnListener>,
+        Option<local_model_proxy::HarnessTurnRoute>,
     ),
     String,
 > {
@@ -1096,7 +1105,7 @@ fn prepare_claude_model_proxy(
     let Some(model_config) = request.model_config.as_object_mut() else {
         return Ok((request, None));
     };
-    let proxy = local_model_proxy::HarnessTurnListener::bind(upstream)
+    let proxy = local_model_proxy::HarnessTurnRoute::messages(upstream)
         .map_err(|error| format!("Could not open Claude model proxy: {error}"))?;
     model_config.insert(
         "base_url".to_owned(),
