@@ -9,6 +9,7 @@ import {
   notifyConnectorAuthorizationChanged,
 } from '@/api/cloud/connectorApps'
 import {
+  canSyncLocalLogin,
   isLocalBrowserConnector,
   isLocalConnector,
   isLocalConnectorAuthBusy,
@@ -299,7 +300,7 @@ export function usePluginWorkspaceConnectors({
         try {
           const stateBeforeLogin = localConnectorAuthBySlug[slug]
           const localLogin =
-            target.purpose === 'managed_recovery' &&
+            canSyncLocalLogin(target) &&
             (!stateBeforeLogin ||
               stateBeforeLogin === 'disconnected' ||
               stateBeforeLogin === 'disabled')

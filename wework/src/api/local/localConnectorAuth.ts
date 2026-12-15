@@ -129,6 +129,11 @@ export function pluginLocalConnectorAuthTarget(
     : null
 }
 
+/** An isolated OAuth source must be authorized separately from the user's local CLI. */
+export function canSyncLocalLogin(target: LocalConnectorAuthTarget): boolean {
+  return target.purpose === 'managed_recovery' && !target.localAuth?.managedRecovery
+}
+
 interface LocalConnectorAuthHealthOptions {
   bypassCache?: boolean
   prepareRuntime?: boolean

@@ -9,6 +9,7 @@ import { useDOMEvent, useWindowEvent } from '@wegent/collaboration/dom-events'
 import { LOCAL_CONNECTOR_AUTH_CHANGED_EVENT } from '@/api/local/localConnectorAuthEvents'
 import { isGithubCliTarget } from '@/api/local/githubCli'
 import {
+  canSyncLocalLogin,
   localConnectorAuthHealth,
   localConnectorAuthDisplayState,
   pluginLocalConnectorAuthTarget,
@@ -105,7 +106,7 @@ export function createPluginConnectorHealthState(key: string) {
           const health = await localConnectorAuthHealth(target, { bypassCache })
           if (target.purpose === 'managed_recovery') {
             // A background refresh must not undo a verified local login while export is pending.
-            if (health.localAvailable === true && !health.connectionId)
+            if (health.localAvailable === true && !health.connectionId && canSyncLocalLogin(target))
               return [connector.slug, 'connected', null] as const
             if (
               health.managedState === 'unavailable' &&

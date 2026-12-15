@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { requestPluginExecutor, until } from './plugin-regression-fixture.mjs'
 import { CLOUD_DEVICE_ID } from './shared.mjs'
 import { holdPluginWriteLease } from './plugin-write-lease.mjs'
+import { assertLocalLoginComplete } from './plugin-auth-conversation-checks.mjs'
 
 // Reuse the account checkpoint's Electron, provider, source Executor, cloud
 // Executor and database. Only the external provider's accepted password changes.
@@ -637,6 +638,23 @@ async function verifyIsolatedBrowserRecovery({
       value => value?.status === 'connected',
       'Fresh isolated authorization did not persist a managed connection'
     )
+    assert.equal((await auth('logout')).status, 'ok')
+
+    // The detail button must reopen the isolated OAuth source even after a disconnect.
+    const manage = '[data-testid="plugin-connection-manage-connector:isolated"]'
+    await until(
+      () => control.command('getText', manage),
+      text => text.trim() === '登录',
+      'The isolated connector did not offer login after disconnect',
+      5_000
+    )
+    await control.command('clickWhenEnabled', manage)
+    await control.command('waitFor', manage, { enabled: true, text: '退出登录', timeoutMs: 10_000 })
+    await assertLocalLoginComplete(control)
+    const reconnected = await readEvents()
+    assert.equal(reconnected.length, attempts.length + 1, 'Detail login skipped isolated OAuth')
+    assert.notEqual(reconnected.at(-1).attemptId, attempts[1].attemptId)
+    assert.equal((await auth('health')).managedState, 'ready')
     assert.equal((await auth('logout')).status, 'ok')
   } finally {
     if (lease) await lease.release()
