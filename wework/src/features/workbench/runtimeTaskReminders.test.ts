@@ -2,7 +2,6 @@ import type { RuntimeWorkListResponse } from '@/types/api'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
-import { RuntimeTaskMachine } from './runtimeTaskLifecycle/RuntimeTaskMachine'
 import type { RuntimeTaskReminderItem } from './runtimeTaskReminders'
 import { collectRuntimeTaskReminderItems, useRuntimeTaskReminders } from './runtimeTaskReminders'
 import { createRuntimeTaskReminderSource } from './runtimeTaskReminderSource'
@@ -10,6 +9,7 @@ import { defaultAppPreferences } from '@/desktop/appPreferences'
 import { defaultNotificationPreferences } from '@/features/notifications/notificationPreferences'
 import { createUnlistedStandInTasksSource } from '@/features/notifications/unlistedStandInTasksSource'
 import { useUnlistedStandInTasks } from '@/features/notifications/useUnlistedStandInTasks'
+import { updateRuntimeWorkTask, removeRuntimeTasks } from './workbenchRuntimeHelpers'
 import { createNotificationCenterSummary } from '@/features/notifications/notificationCenterSummary'
 import { readCachedRemoteRuntimeWork, writeCachedRemoteRuntimeWork } from './remoteRuntimeWorkCache'
 import { serializeTaskKeys } from './runtimeTaskLifecycle/taskKeyStorage'
@@ -49,6 +49,58 @@ function reminderItem(key: string): RuntimeTaskReminderItem {
 }
 
 describe('runtime task reminders', () => {
+  test.each([10, 100, 1000])('only reads changed Issue bindings in a %i-task directory', size => {
+    const { task, workspace } = reminderItem('0')
+    let reads = 0
+    const tasks = Array.from({ length: size }, (_, i) => ({
+      ...task,
+      taskId: String(i),
+      running: false,
+      runtimeHandle: {
+        origin: {
+          projectStore: 'local',
+          cloudProjectId: 'space',
+          get loopItemId() {
+            reads++
+            return String(i)
+          },
+        },
+      },
+    }))
+    const initial: RuntimeWorkListResponse = {
+      projects: [],
+      chats: [{ ...workspace, remoteHostId: 'remote', tasks }],
+      totalTasks: size,
+    }
+    const store = new RuntimeTaskLifecycleStore('issue-directory-' + size)
+    const hook = renderHook(
+      (runtimeWork: RuntimeWorkListResponse) =>
+        useRuntimeTaskReminders({
+          runtimeWork,
+          lifecycleStore: store,
+          lifecycleSnapshot: store.getSnapshot(),
+        }),
+      { initialProps: initial }
+    )
+    expect(reads).toBe(size)
+    const first = { deviceId: 'remote', taskId: '0' }
+    const active = updateRuntimeWorkTask(initial, first, { running: true })
+    reads = 0
+    hook.rerender(active)
+    const observed = hook.result.current.runningProjectIssues!
+    expect([...observed.keys()]).toEqual(['["local","space","0"]'])
+    expect(reads).toBe(1)
+
+    const second = { deviceId: workspace.deviceId, taskId: '1' }
+    const both = updateRuntimeWorkTask(active, second, { running: true })
+    const removed = removeRuntimeTasks(both, [{ deviceId: workspace.deviceId, taskId: '0' }])
+    reads = 0
+    hook.rerender(removed)
+    expect([...hook.result.current.runningProjectIssues!.keys()]).toEqual(['["local","space","1"]'])
+    expect(reads).toBe(1)
+    expect([...observed.keys()]).toEqual(['["local","space","0"]'])
+  })
+
   test('publishes only keys whose visible unread membership changes', () => {
     const store = new RuntimeTaskLifecycleStore('reminder-unread-key-changes')
     const source = createRuntimeTaskReminderSource(store)
@@ -125,7 +177,7 @@ describe('runtime task reminders', () => {
     for (const item of items) store.syncRuntimeTask(item.address, item.task)
     store.syncRuntimeTask(hidden.address, hiddenTask)
     const { result, rerender } = renderHook(
-      snapshot => useUnlistedStandInTasks(items, snapshot, store, reader),
+      snapshot => useUnlistedStandInTasks(items, snapshot, store, reader).rows,
       { initialProps: store.getSnapshot() }
     )
     await waitFor(() => expect(result.current).toHaveLength(3))
@@ -160,9 +212,12 @@ describe('runtime task reminders', () => {
     store.syncRuntimeTask(hidden.address, hidden.task)
     const readTask = vi.fn().mockRejectedValue(new Error('unavailable'))
     const reader = { readTask }
-    const hook = renderHook(snapshot => useUnlistedStandInTasks(items, snapshot, store, reader), {
-      initialProps: store.getSnapshot(),
-    })
+    const hook = renderHook(
+      snapshot => useUnlistedStandInTasks(items, snapshot, store, reader).rows,
+      {
+        initialProps: store.getSnapshot(),
+      }
+    )
     try {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(500)
@@ -187,42 +242,26 @@ describe('runtime task reminders', () => {
   })
 
   test('reuses unchanged listed reminder rows when one task starts a turn', () => {
-    const first = new RuntimeTaskMachine(reminderItem('first-listed').address)
-    const second = new RuntimeTaskMachine(reminderItem('second-listed').address)
-    const firstSnapshot = first.getSnapshot()
-    const secondSnapshot = second.getSnapshot()
-    const items = [
-      { ...reminderItem('first-listed'), key: firstSnapshot.key },
-      { ...reminderItem('second-listed'), key: secondSnapshot.key },
-    ]
     const store = new RuntimeTaskLifecycleStore('listed-reminder-update-test')
+    const items = ['first-listed', 'second-listed'].map(id => {
+      const item = reminderItem(id)
+      store.syncRuntimeTask(item.address, item.task)
+      return { ...item, key: store.getTask(item.address)!.key }
+    })
     const initial = store.getSnapshot()
+    const firstSnapshot = initial.tasks.get(items[0].key)
+    const secondSnapshot = initial.tasks.get(items[1].key)
     const { result, rerender } = renderHook(
-      snapshot => useUnlistedStandInTasks(items, snapshot, store),
-      {
-        initialProps: {
-          ...initial,
-          tasks: new Map([
-            [firstSnapshot.key, firstSnapshot],
-            [secondSnapshot.key, secondSnapshot],
-          ]),
-        },
-      }
+      snapshot => useUnlistedStandInTasks(items, snapshot, store).rows,
+      { initialProps: initial }
     )
     const [firstRow, secondRow] = result.current
     expect(firstRow.lifecycle).toBe(firstSnapshot)
     expect(secondRow.lifecycle).toBe(secondSnapshot)
 
-    first.dispatch({ type: 'turn_started', turnId: 'turn-1' })
-    const updated = first.getSnapshot()
-    rerender({
-      ...initial,
-      version: 1,
-      tasks: new Map([
-        [updated.key, updated],
-        [secondSnapshot.key, secondSnapshot],
-      ]),
-    })
+    store.turnStarted(items[0].address, 'turn-1')
+    const updated = store.getTask(items[0].address)
+    rerender(store.getSnapshot())
 
     expect(result.current[0]).not.toBe(firstRow)
     expect(result.current[0].lifecycle).toBe(updated)
@@ -275,7 +314,7 @@ describe('runtime task reminders', () => {
     store.syncRuntimeWork(runtimeWork)
     const items = collectRuntimeTaskReminderItems(runtimeWork)
     const { result, rerender } = renderHook(
-      snapshot => useUnlistedStandInTasks(items, snapshot, store),
+      snapshot => useUnlistedStandInTasks(items, snapshot, store).rows,
       {
         initialProps: store.getSnapshot(),
       }
@@ -339,8 +378,8 @@ describe('runtime task reminders', () => {
           : { success: true, task: cached.task }
       },
     }
-    const { result } = renderHook(() =>
-      useUnlistedStandInTasks([], store.getSnapshot(), store, reader)
+    const { result } = renderHook(
+      () => useUnlistedStandInTasks([], store.getSnapshot(), store, reader).rows
     )
     await waitFor(() =>
       expect(result.current.map(item => item.task.taskId)).toEqual([standIn.task.taskId])

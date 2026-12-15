@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { spawn } from 'node:child_process'
+import { chmod, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 import { waitForUpdatePreparation } from './update-preparation-progress.mjs'
 import { dismissPreparedUpdateDialog } from './app-update-navigation.mjs'
 import { verifyCrossSlotProfile } from './cross-slot-profile.mjs'
+import { waitForValue } from './workspace-agent-setup.mjs'
 import { processIsAlive } from '../process-lifecycle.mjs'
 
 const UPDATE_BUTTON = '[data-testid="about-check-update-button"]'
@@ -124,12 +127,20 @@ export async function finishFailedUpgradeRetry(control, options) {
   assert.equal(archiveRequests(), beforeCancel, 'Cancelling retry downloaded a release')
   assert.deepEqual(await readRollbackHistory(root, pair.to, 'startup-failed'), history)
 
-  await control.command('clickWhenEnabled', UPDATE_BUTTON)
-  await control.command('waitFor', RETRY_DIALOG)
-  assert.equal(await confirmPendingUpdateRetry(control, pair.to.version), true)
-  await waitForUpdatePreparation(async () =>
-    JSON.parse(await control.command('getAppUpdateProgress', 'body'))
-  )
+  const obstruction =
+    pair.kind === 'regression' ? await seedObsoleteSlotCleanupObstruction(root) : null
+  let cleanupEvidence = null
+  try {
+    await control.command('clickWhenEnabled', UPDATE_BUTTON)
+    await control.command('waitFor', RETRY_DIALOG)
+    assert.equal(await confirmPendingUpdateRetry(control, pair.to.version), true)
+    await waitForUpdatePreparation(async () =>
+      JSON.parse(await control.command('getAppUpdateProgress', 'body'))
+    )
+    if (obstruction) cleanupEvidence = await obstruction.verify()
+  } finally {
+    await obstruction?.release()
+  }
   await control.command('waitFor', '[data-testid="app-update-restart-confirm"]')
   // The source in a regression pair is built from the current UI revision.
   if (pair.kind === 'regression') {
@@ -184,8 +195,177 @@ export async function finishFailedUpgradeRetry(control, options) {
       confirmedRetry: 'healthy',
       manualRollback: 'retry-available',
       archiveRequests: archiveRequests(),
+      ...(cleanupEvidence ? { obsoleteSlotCleanupObstruction: cleanupEvidence } : {}),
     })
   )
+}
+
+export async function seedObsoleteSlotCleanupObstruction(root) {
+  const lockedSlotId = 'obsolete-locked-prune'
+  const removableSlotId = 'obsolete-removable-prune'
+  const removableSnapshotId = 'obsolete-removable-snapshot'
+  const lockedSlot = join(root, 'slots', lockedSlotId)
+  const lockedHostDir = join(lockedSlot, 'host')
+  const lockedAppDir = join(lockedHostDir, 'application')
+  const removableSlot = join(root, 'slots', removableSlotId)
+  const removableSnapshot = join(root, 'snapshots', removableSnapshotId)
+  await mkdir(lockedAppDir, { recursive: true })
+  await writeFile(join(lockedAppDir, 'locked.bin'), 'obsolete-locked-file')
+  await mkdir(removableSlot, { recursive: true })
+  await writeFile(join(removableSlot, 'release.json'), JSON.stringify({ obsolete: true }))
+  await mkdir(removableSnapshot, { recursive: true })
+  await writeFile(join(removableSnapshot, 'snapshot.json'), '{}')
+
+  const waitForExit = (child, timeoutMs) => {
+    if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined)
+      return Promise.resolve(true)
+    return new Promise(resolveWait => {
+      const finish = settled => {
+        clearTimeout(timer)
+        child.off('exit', onEnd)
+        child.off('error', onEnd)
+        resolveWait(settled)
+      }
+      const onEnd = () => finish(true)
+      const timer = setTimeout(() => finish(false), timeoutMs)
+      child.once('exit', onEnd)
+      child.once('error', onEnd)
+    })
+  }
+
+  let lockHolder = null
+  const release = async () => {
+    if (lockHolder) {
+      const child = lockHolder
+      lockHolder = null
+      const terminated =
+        child.exitCode !== null || child.signalCode !== null || child.pid === undefined
+      if (!terminated) {
+        if (!child.killed) child.kill()
+        const exited = await waitForExit(child, 5_000)
+        if (!exited && child.exitCode === null && child.signalCode === null) {
+          child.kill('SIGKILL')
+          await waitForExit(child, 5_000)
+        }
+      }
+    } else {
+      await chmod(lockedHostDir, 0o700).catch(() => undefined)
+      await chmod(lockedAppDir, 0o700).catch(() => undefined)
+    }
+    await rm(lockedSlot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(
+      () => undefined
+    )
+  }
+
+  try {
+    if (process.platform === 'win32') {
+      lockHolder = spawn(
+        process.execPath,
+        ['-e', "process.stdout.write('locked\\n'); setInterval(() => {}, 60_000)"],
+        { cwd: lockedAppDir, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }
+      )
+      await new Promise((resolveReady, rejectReady) => {
+        const timer = setTimeout(
+          () => rejectReady(new Error('Obsolete slot lock holder did not become ready')),
+          DEFAULT_STEP_TIMEOUT_MS
+        )
+        let output = ''
+        lockHolder.once('error', error => {
+          clearTimeout(timer)
+          rejectReady(error)
+        })
+        lockHolder.once('exit', (code, signal) => {
+          clearTimeout(timer)
+          rejectReady(
+            new Error(`Obsolete slot lock holder exited early (code=${code}, signal=${signal})`)
+          )
+        })
+        lockHolder.stdout.on('data', chunk => {
+          output += chunk.toString('utf8')
+          if (output.includes('locked')) {
+            clearTimeout(timer)
+            resolveReady()
+          }
+        })
+      })
+    } else {
+      await chmod(lockedAppDir, 0o555)
+      await chmod(lockedHostDir, 0o555)
+    }
+  } catch (error) {
+    await release()
+    await rm(removableSlot, { recursive: true, force: true }).catch(() => undefined)
+    await rm(removableSnapshot, { recursive: true, force: true }).catch(() => undefined)
+    throw error
+  }
+
+  return {
+    lockedSlot,
+    removableSlot,
+    removableSnapshot,
+    async verify() {
+      await assert.rejects(stat(removableSlot), { code: 'ENOENT' })
+      await assert.rejects(stat(removableSnapshot), { code: 'ENOENT' })
+      assert.equal(
+        (await stat(lockedSlot)).isDirectory(),
+        true,
+        'The locked obsolete slot was unexpectedly removed'
+      )
+      const userDataDir = dirname(root)
+      const logCandidates = [
+        join(dirname(userDataDir), 'electron-logs', 'app-update.log'),
+        join(userDataDir, 'logs', 'app-update.log'),
+      ]
+      const expectedLockedPath = (await realpath(lockedSlot)).toLowerCase()
+      const partialFailure = await waitForValue(
+        async () => {
+          for (const candidate of logCandidates) {
+            let content
+            try {
+              content = await readFile(candidate, 'utf8')
+            } catch (error) {
+              if (error?.code === 'ENOENT') continue
+              throw error
+            }
+            for (const line of content.split(/\r?\n/)) {
+              const start = line.indexOf('{')
+              if (start < 0) continue
+              let event
+              try {
+                event = JSON.parse(line.slice(start))
+              } catch {
+                continue
+              }
+              if (event.event !== 'release-prune-partial' || !Array.isArray(event.failures))
+                continue
+              for (const item of event.failures) {
+                if (item?.kind !== 'release' || typeof item.path !== 'string') continue
+                const resolvedItem = (
+                  await realpath(item.path).catch(() => resolve(item.path))
+                ).toLowerCase()
+                if (resolvedItem === expectedLockedPath) return item
+              }
+            }
+          }
+          return null
+        },
+        Boolean,
+        'app-update.log did not record release-prune-partial for the locked obsolete slot',
+        DEFAULT_STEP_TIMEOUT_MS
+      )
+      assert.match(partialFailure.reason, /^Physical release remove failed for /)
+      assert.match(partialFailure.reason, /EBUSY|EPERM|EACCES/i)
+      assert.equal(partialFailure.reason.includes('--eval'), false)
+      assert.equal(partialFailure.reason.includes('copyWindowsTree'), false)
+      return {
+        lockedSlotId,
+        removableSlotRemoved: true,
+        removableSnapshotRemoved: true,
+        reason: partialFailure.reason,
+      }
+    },
+    release,
+  }
 }
 
 async function continueTask(control, send, stage, timeoutMs) {

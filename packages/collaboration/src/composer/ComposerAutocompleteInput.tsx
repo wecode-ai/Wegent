@@ -99,6 +99,7 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   nativeEmptyCaret = false,
   skillMenuClassName = 'w-[min(28rem,calc(100vw-2rem))]',
   slashMenuClassName = skillMenuClassName,
+  alignSlashMenuToComposer = false,
   disableAutocomplete = false,
   hidden = false,
   onKeyDown,
@@ -330,6 +331,14 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
   )
 
   const showSlashMenu = activeMenu?.kind === 'slash'
+  const showSlashCommands = showSlashMenu && !modelMenuOpen
+  const slashAnchor = useMemo(
+    () =>
+      showSlashCommands && alignSlashMenuToComposer
+        ? popupAnchor?.closest<HTMLElement>('[data-composer-menu-anchor]')
+        : null,
+    [showSlashCommands, alignSlashMenuToComposer, popupAnchor]
+  )
   const slashCommands = useMemo<SlashCommand[]>(() => {
     if (!showSlashMenu) return []
     const translate = (key: string, fallback?: string) => t(key, fallback ?? key)
@@ -923,7 +932,8 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
     onBlur,
     onCompositionStart,
     onCompositionEnd,
-    onKeyUp: () => {
+    onKeyUp: event => {
+      if (event.key === 'Escape') return
       autocompleteState.clearRestoredValue()
       updateAutocompleteTrigger()
     },
@@ -1044,13 +1054,17 @@ export function ComposerAutocompleteInput<Project = unknown, Conversation = unkn
       />
       {!hidden && (showSkillMenu || showSlashMenu || modelMenuOpen) && (
         <ComposerAutocompletePopup
-          anchor={popupAnchor}
+          anchor={slashAnchor ?? popupAnchor}
           editorRef={textareaRef}
           label={
             modelMenuOpen ? t('workbench.search_models') : t('workbench.slash_command_menu_title')
           }
           className={[
-            showSlashMenu && !modelMenuOpen ? slashMenuClassName : skillMenuClassName,
+            slashAnchor
+              ? 'w-[var(--anchor-width)]'
+              : showSlashCommands
+                ? slashMenuClassName
+                : skillMenuClassName,
             modelMenuOpen
               ? 'max-h-[min(20rem,var(--available-height))] scroll-pt-9 max-md:scroll-pt-11'
               : 'max-h-[min(17rem,var(--available-height))]',

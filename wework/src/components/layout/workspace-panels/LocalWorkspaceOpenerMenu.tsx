@@ -15,7 +15,16 @@ import {
 } from '@wegent/collaboration/controls/MenuParts'
 import { controlOption, controlPopup } from '@wegent/collaboration/controls/recipes'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import { ChevronDown, Code2, Folder, Monitor, Plus, Settings2, SquareTerminal } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  Code2,
+  Folder,
+  Monitor,
+  Plus,
+  Settings2,
+  SquareTerminal,
+} from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
 
 interface LocalWorkspaceOpenerPickerProps {
@@ -28,6 +37,7 @@ interface LocalWorkspaceOpenerPickerProps {
   preferredPlacement?: 'above' | 'below'
   align?: 'start' | 'end'
   catalog: readonly LocalWorkspaceOpenerAvailability[]
+  currentOpener: LocalWorkspaceOpenerId | null
   onChooseOther?: () => void | Promise<void>
   onManage?: () => void
   onOpen?: () => void | Promise<void>
@@ -44,6 +54,7 @@ export function LocalWorkspaceOpenerPicker({
   preferredPlacement = 'below',
   align = 'end',
   catalog,
+  currentOpener,
   onChooseOther,
   onManage,
   onOpen,
@@ -113,10 +124,16 @@ export function LocalWorkspaceOpenerPicker({
           collisionPadding={8}
           className={cn(controlPopup, 'w-70')}
         >
+          {openers.length > 0 && (
+            <div className="px-2.5 py-1 text-xs text-text-secondary">
+              {t('workbench.opener_preference_hint')}
+            </div>
+          )}
           {openers.map(opener => (
             <MenuItem
               key={opener.id}
               value={opener.id}
+              aria-current={opener.id === currentOpener || undefined}
               render={<button type="button" />}
               data-testid={optionTestIdPrefix ? optionTestIdPrefix + '-' + opener.id : undefined}
               onSelect={() => {
@@ -130,12 +147,17 @@ export function LocalWorkspaceOpenerPicker({
                 iconDataUrl={opener.iconDataUrl}
                 className="h-4 w-4 shrink-0"
               />
-              <span className="min-w-0 flex-1 truncate">{opener.label}</span>
+              <span className="min-w-0 flex-1 truncate" title={opener.label}>
+                {opener.label}
+              </span>
+              {opener.id === currentOpener && (
+                <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+              )}
             </MenuItem>
           ))}
           {onManage != null && (
             <>
-              <MenuSeparator className="my-1 h-px bg-border" />
+              {openers.length > 0 && <MenuSeparator className="my-1 h-px bg-border" />}
               <MenuItem
                 value="manage-openers"
                 render={<button type="button" />}

@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import type { RuntimeConversationTurn } from './runtime-conversation'
 import {
+  hasVisibleAssistantText,
   mergeRuntimeConversationTurns,
   projectRuntimeConversationTurns,
   reduceRuntimeConversationTurns,
@@ -8,6 +9,32 @@ import {
 
 const content = 'The complete answer'
 const nativeId = 'wework-e2e-response-2-message'
+
+test('tracks visible text across batched appends, offset corrections and replacement snapshots', () => {
+  let turns: RuntimeConversationTurn[] = [{ id: 'turn', status: 'streaming', items: [] }]
+  const emit = (content: string, offset?: number, contentMode: 'delta' | 'snapshot' = 'delta') => {
+    turns = reduceRuntimeConversationTurns(turns, {
+      type: 'assistant_chunk',
+      subtaskId: 'turn',
+      itemId: nativeId,
+      content,
+      offset,
+      contentMode,
+    })
+    return turns[0].items[0]
+  }
+  const blank = emit(' '.repeat(4096))
+  expect(hasVisibleAssistantText(blank)).toBe(false)
+  emit('\n\u3000')
+  emit('文', 8)
+  const visible = emit(' ')
+  expect(hasVisibleAssistantText(visible)).toBe(true)
+  expect(hasVisibleAssistantText(emit('\t', 8))).toBe(false)
+  expect(hasVisibleAssistantText(emit('答', undefined, 'snapshot'))).toBe(true)
+  expect(hasVisibleAssistantText(emit(' ', undefined, 'snapshot'))).toBe(false)
+  expect(hasVisibleAssistantText(blank)).toBe(false)
+  expect(hasVisibleAssistantText(visible)).toBe(true)
+})
 
 test('streaming text keeps the canonical prompt and preceding text turn projected once', () => {
   const prior: RuntimeConversationTurn = {

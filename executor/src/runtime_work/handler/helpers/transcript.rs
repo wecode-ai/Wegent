@@ -1149,6 +1149,7 @@ fn runtime_handle_json(link: &RuntimeTaskLink) -> Value {
         .cloned()
         .unwrap_or_else(Map::new);
     object.remove("collaborationMemberRuntimeProfiles");
+    crate::runtime_work::issue_wakeups::export(&mut object);
     object.insert(
         "threadId".to_owned(),
         link.thread_id

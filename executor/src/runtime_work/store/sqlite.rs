@@ -873,11 +873,17 @@ impl TaskDatabase {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "Runtime work data changed on another writer"));
         }
         let mut ids = Vec::new();
+        let mut receipt_only = false;
         for (id, task) in after.tasks.iter() {
             let previous = before.tasks.get(id);
             if previous.is_none_or(|p| p.snapshot_revision != task.snapshot_revision) {
                 write_replaced_task(&tx, previous, Some(task))?;
                 ids.push(id.as_str());
+            } else if after.added_issue_wakeups(before, id) {
+                // A peer may read only after the tombstone has been cleared.
+                // Invalidate the assignment owner without rewriting the task.
+                ids.push(id.as_str());
+                receipt_only = true;
             }
         }
         for (id, task) in before.tasks.iter() {
@@ -887,6 +893,9 @@ impl TaskDatabase {
             }
         }
         record_change(&tx, generation, &ids, true)?;
+        if receipt_only && ids.len() == 1 {
+            record_turn_change(&tx, generation, None, None, false)?;
+        }
         tx.commit().map_err(io::Error::other)?;
         *expected_generation = generation;
         Ok(())

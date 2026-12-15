@@ -3,5 +3,3 @@
       name: '@wegent/dsh-connection-runtime'
       inject:
         - weworkConnections
-        - weworkSecureStorage
-        - weworkPluginRuntime

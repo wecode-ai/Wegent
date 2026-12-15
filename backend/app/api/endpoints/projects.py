@@ -8,7 +8,7 @@ Project API endpoints for managing projects and project-task associations.
 Projects are containers for organizing tasks. Each task can belong to one project.
 """
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
@@ -28,6 +28,8 @@ from app.schemas.project import (
     ProjectDeviceSessionResponse,
     ProjectResponse,
     ProjectTaskCreate,
+    ProjectTaskDeletionCount,
+    ProjectTaskDeletionScope,
     ProjectTaskListResponse,
     ProjectWithTasksResponse,
     ProjectWorktreeDeleteResponse,
@@ -207,6 +209,9 @@ def get_project_endpoint(
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_project_endpoint(
     project_id: int = Path(..., description="Project ID"),
+    require_empty: bool = Query(
+        False, description="Keep the project if it still contains tasks"
+    ),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -222,6 +227,7 @@ def delete_project_endpoint(
             project_id=project_id,
             user_id=current_user.id,
             client_origin=client_origin,
+            require_empty=require_empty,
         )
         return None
     except HTTPException:
@@ -346,7 +352,12 @@ async def start_project_code_server_session_endpoint(
 # ============================================================================
 
 
-@router.get("/{project_id}/tasks", response_model=ProjectTaskListResponse)
+@router.get(
+    "/{project_id}/tasks",
+    response_model=ProjectTaskListResponse
+    | ProjectTaskDeletionScope
+    | ProjectTaskDeletionCount,
+)
 def list_project_tasks_endpoint(
     project_id: int = Path(..., description="Project ID"),
     page: int = Query(1, ge=1, description="Page number"),
@@ -356,11 +367,27 @@ def list_project_tasks_endpoint(
     include_total: bool = Query(
         True, description="Whether to count all matching tasks"
     ),
+    deletion_scope: Literal["count", "ids"] | None = Query(
+        None, description="Preview or capture the task deletion scope as project owner"
+    ),
     client_origin: ClientOriginQuery = CLIENT_ORIGIN_FRONTEND,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     """List one page of active tasks in an accessible project."""
+    if deletion_scope is not None:
+        if deletion_scope == "ids" and cursor is not None:
+            raise HTTPException(
+                status_code=status.HTTP_410_GONE,
+                detail="Task deletion scope expired",
+            )
+        return project_service.project_task_deletion_scope(
+            db,
+            project_id,
+            current_user.id,
+            client_origin,
+            count_only=deletion_scope == "count",
+        )
     return project_task_queries.list_project_tasks(
         db=db,
         project_id=project_id,

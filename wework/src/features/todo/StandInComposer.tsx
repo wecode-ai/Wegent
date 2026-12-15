@@ -180,6 +180,10 @@ export function StandInComposerFields({
             {...projectWork}
             className="min-h-11 px-0 md:min-h-8"
             menuClassName="z-critical"
+            menuLabels={{
+              search: t('workbench.search_projects'),
+              noResults: t('workbench.project_search_no_results'),
+            }}
             showWorkSection={false}
           />
         </div>

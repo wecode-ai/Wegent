@@ -230,6 +230,8 @@ Independent Rust probes covered stage binding and credential removal from the st
 
 ## Real Antigravity checkpoint
 
+To investigate an interrupted turn, find `Antigravity turn interrupted` by task ID in the Executor log. Match its `session_id` and timestamp to the agy ACP log. The reason `NOT_FOUND_404` identifies the terminal agy warning, `rpc_404` identifies a 404 error from `session/prompt`, and `approval_expired` identifies a tool approval timeout. The warning and timeout fail the turn even when `stop_reason` is `end_turn`. Check whether a trace ID belongs to the last successful request or the failed request.
+
 This protocol integration checkpoint runs the real Antigravity CLI, Electron, bundled Executor, Backend, MySQL, and Redis. The checkpoint saves a local model in Wework settings and selects a cloud model from the account catalog. It verifies that Antigravity uses each model’s Chat Completions interface and resumes the original session after restart. Executor binds the native Antigravity gateway to the shared loopback model port, which also handles Responses and Messages. The shared desktop runner supplies the mock upstream. GitHub Linux Core runs it in the ACP conversation shard without a Google account. Compatibility with real model providers remains unverified.
 
 ```bash
