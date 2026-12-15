@@ -46,15 +46,15 @@ function createReminderProjection() {
     visible: ReadonlySet<string>
   ) => {
     const previous = previousRows
-    const issues = createIssueChanges(
-      previous ? runningIssuesFor(previous).listed : EMPTY_ISSUES,
-      runningIssueKey
-    )
+    const previousListed = previous ? runningIssuesFor(previous).listed : EMPTY_ISSUES
+    let issues: ReturnType<typeof createIssueChanges<RuntimeTaskReminderItem['task']>> | undefined
     let unchanged = true
     function track(index: number, row: RuntimeTaskReminderItem) {
       const old = previous?.[index]
       if (row === old) return
       unchanged = false
+      if (old?.task === row.task) return
+      issues ??= createIssueChanges(previousListed, runningIssueKey)
       issues.replace(old?.task, row.task)
     }
     let next: RuntimeTaskReminderItem[] | undefined
@@ -78,10 +78,13 @@ function createReminderProjection() {
     const rows = next ?? items
     if (previous) {
       if (unchanged && previous.length === rows.length) return previous
-      for (let i = rows.length; i < previous.length; i++)
-        issues.replace(previous[i].task, undefined)
+      if (rows.length < previous.length) {
+        issues ??= createIssueChanges(previousListed, runningIssueKey)
+        for (let i = rows.length; i < previous.length; i++)
+          issues.replace(previous[i].task, undefined)
+      }
     }
-    indexRunningIssues(rows, issues.finish())
+    indexRunningIssues(rows, issues ? issues.finish() : previousListed)
     previousRows = rows
     return rows
   }

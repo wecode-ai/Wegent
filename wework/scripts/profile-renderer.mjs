@@ -1028,6 +1028,7 @@ async function measureConcurrentTasks({
   mark,
   windowState,
   readRendererMetrics,
+  settleGarbageCollection,
   sampleCpu,
   concurrentCpuSamples,
   concurrentResponses,
@@ -1126,6 +1127,10 @@ async function measureConcurrentTasks({
     'pane-activity'
   )
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
+  // Reclaim setup garbage (seeded issues, 10 tasks, and 180 historical tool calls)
+  // before measuring ten-task CPU so V8's delayed MemoryReducer major GC does not
+  // fire mid-stream and shrink generation limits during the foreground window.
+  await settleGarbageCollection?.()
   const foregroundBefore = await windowState()
   const foregroundStartMetrics = await readRendererMetrics?.()
   // Native stack sampling starts before releasing the measured streams.
@@ -1727,6 +1732,12 @@ export function createDesktopScenario({
       const readRendererMetrics = enforceBudgets
         ? () => readRendererCpuDiagnostics(command)
         : undefined
+      const settleGarbageCollection = async () => {
+        await command('HeapProfiler.collectGarbage')
+        await evaluate(
+          'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
+        )
+      }
       const createPhaseTrace = phase =>
         enforceBudgets
           ? createRendererPhaseTrace({
@@ -1857,10 +1868,7 @@ export function createDesktopScenario({
         try {
           // Finish trace setup before collecting warmup garbage. Its variable startup cost
           // otherwise shifts the idle window into V8's delayed memory-reduction cycle.
-          await command('HeapProfiler.collectGarbage')
-          await evaluate(
-            'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'
-          )
+          await settleGarbageCollection()
           idleStartMetrics = await readRendererMetrics?.()
           await mark('idle-start')
           idleStart = await sampleCpu()
@@ -2137,6 +2145,7 @@ export function createDesktopScenario({
             : markConcurrent,
           windowState,
           readRendererMetrics,
+          settleGarbageCollection,
           sampleCpu,
           concurrentCpuSamples,
           concurrentResponses,

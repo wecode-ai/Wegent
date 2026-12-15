@@ -71,18 +71,22 @@ export function createIssueProjection<T>(keyFor: (input: T) => string | undefine
   const previous: T[] = []
   let counts = EMPTY_ISSUES
   return () => {
-    const changes = createIssueChanges(counts, keyFor)
+    let changes: ReturnType<typeof createIssueChanges<T>> | undefined
     let length = 0
     return {
       visit(input: T) {
         const index = length++
         if (index < previous.length && previous[index] === input) return
+        changes ??= createIssueChanges(counts, keyFor)
         changes.replace(previous[index], input)
         previous[index] = input
       },
       finish() {
-        while (previous.length > length) changes.replace(previous.pop(), undefined)
-        counts = changes.finish()
+        if (previous.length > length) {
+          changes ??= createIssueChanges(counts, keyFor)
+          while (previous.length > length) changes.replace(previous.pop(), undefined)
+        }
+        if (changes) counts = changes.finish()
         return counts
       },
     }

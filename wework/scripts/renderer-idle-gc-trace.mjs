@@ -131,13 +131,22 @@ export function createRendererPhaseTrace({
           phase === 'concurrent'
             ? Object.values(summary.phases)
             : [{ window: summary[rendererPhaseWindowKeys[phase]], threadCpu: summary.threadCpu }]
+        const gcWindow =
+          phase === 'idle'
+            ? summary.idleWindowUs
+            : phase === 'concurrent'
+              ? Number.isFinite(summary.concurrentConversationWindowUs?.start)
+                ? {
+                    start: summary.concurrentConversationWindowUs.start,
+                    end: Number.isFinite(summary.concurrentPendingWindowUs?.end)
+                      ? summary.concurrentPendingWindowUs.end
+                      : Infinity,
+                  }
+                : { start: Infinity, end: -Infinity }
+              : undefined
         result = {
           ...summary,
-          gcMetadata: summarizeRendererGcMetadata(
-            trace,
-            pids,
-            phase === 'idle' ? summary.idleWindowUs : undefined
-          ),
+          gcMetadata: summarizeRendererGcMetadata(trace, pids, gcWindow),
           complete:
             windows.every(
               ({ window, threadCpu }) =>
