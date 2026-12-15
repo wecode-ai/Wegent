@@ -1256,6 +1256,10 @@ path = "/api/wework/runtime-downloads"
 methods = ["POST"]
 path = "/api/v1/responses"
 
+[[routes]]
+methods = ["GET"]
+path = "/api/v1/models"
+
 # Project milestone management is Rust-owned.
 [[routes]]
 methods = ["GET", "POST"]

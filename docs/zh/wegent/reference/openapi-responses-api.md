@@ -33,6 +33,30 @@ sidebar_position: 1
 
 ## 端点
 
+### 获取智能体可选模型
+
+`GET /api/v1/models` 使用与 Responses API 相同的认证。必填参数 `agent` 格式为
+`namespace#team_name`。在 URL 中将 `#` 编码为 `%23`。
+
+```bash
+curl -G 'https://your-domain/api/v1/models' \
+  -H "X-API-Key: $WEGENT_API_KEY" \
+  --data-urlencode 'agent=default#my-assistant'
+```
+
+```json
+{"models":["fast-model","reasoning-model"]}
+```
+
+返回值是当前调用方可为该智能体选择的模型 ID。显式选择 `fast-model` 时，
+在创建响应的请求中传入 `"model": "default#my-assistant#fast-model"`。
+使用智能体配置的默认模型时传入 `"model": "default#my-assistant"`。
+没有可选模型时，接口返回 `200 OK` 和 `{"models":[]}`。
+
+省略 `agent` 返回 `400 Bad Request` 和 `{"detail":"agent is required"}`。
+智能体不存在或调用方无权使用时返回 `404 Not Found`。
+超过请求频率限制时返回 `429 Too Many Requests`。
+
 ### 创建响应
 
 创建新的响应（执行任务）。

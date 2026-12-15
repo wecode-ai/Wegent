@@ -1,14 +1,14 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { ADMIN_USER } from '../../config/test-users'
+import { ADMIN_USER, REGULAR_USER } from '../../config/test-users'
 import { createApiClient } from '../../utils/api-client'
 import { scopedMockUrl } from '../../utils/mock-scope'
 
 const resources = '/api/v1/namespaces/default'
 const modelServer = process.env.MOCK_MODEL_SERVER_URL || 'http://localhost:9999'
 
-async function mediaTestHeaders(request: APIRequestContext) {
+async function mediaTestHeaders(request: APIRequestContext, user = ADMIN_USER) {
   const api = createApiClient(request)
-  const login = await api.login(ADMIN_USER.username, ADMIN_USER.password)
+  const login = await api.login(user.username, user.password)
   const token = login.data?.access_token
   if (!token) throw new Error('Media regression fixture could not authenticate')
   return { Authorization: `Bearer ${token}` }
@@ -19,7 +19,8 @@ async function createMediaAgent(
   type: 'image' | 'video',
   headers: Record<string, string>,
   cleanup: string[],
-  pipeline?: { models: readonly [string, string]; baseUrl: string }
+  pipeline?: { models: readonly [string, string]; baseUrl: string },
+  restrictModels = false
 ) {
   const name = `e2e-responses-${type}-${crypto.randomUUID().slice(0, 8)}`
   const createModel = async (modelName: string, spec: Record<string, unknown>) => {
@@ -41,6 +42,7 @@ async function createMediaAgent(
       modelType: type,
       protocol: type === 'image' ? 'gpt-image' : 'seedance',
       modelConfig: {
+        ...(restrictModels ? { allowed_models: [{ name }] } : {}),
         env: {
           model: type === 'image' ? 'gpt-image' : 'seedance',
           model_id: modelId,
@@ -92,6 +94,81 @@ async function createMediaAgent(
   cleanup.unshift(`${resources}/teams/${name}`)
   return `default#${name}`
 }
+
+test('lists model IDs that can override an agent model in the Responses API', async ({
+  request,
+}) => {
+  const cleanup: string[] = []
+  const headers = await mediaTestHeaders(request)
+  const path = '/api/v1/models'
+  try {
+    const agent = await createMediaAgent(request, 'image', headers, cleanup, undefined, true)
+    const modelId = agent.slice('default#'.length)
+    const unauthenticated = await request.get(path, { params: { agent }, timeout: 3_000 })
+    expect(unauthenticated.status(), 'model listing requires authentication').toBe(401)
+
+    const missing = await request.get(path, { headers, timeout: 3_000 })
+    expect(missing.status(), 'model listing requires an agent').toBe(400)
+    expect(await missing.json()).toEqual({ detail: 'agent is required' })
+
+    const unknown = await request.get(path, {
+      headers,
+      params: { agent: `${agent}-missing` },
+      timeout: 3_000,
+    })
+    expect(unknown.status(), 'model listing rejects an unknown agent').toBe(404)
+
+    const otherUser = await mediaTestHeaders(request, REGULAR_USER)
+    const inaccessible = await request.get(path, {
+      headers: otherUser,
+      params: { agent },
+      timeout: 3_000,
+    })
+    expect(inaccessible.status(), 'model listing protects a private agent').toBe(404)
+    expect(await inaccessible.json()).toEqual({
+      detail: `Team '${agent}' not found or not accessible`,
+    })
+
+    const keyResponse = await request.post('/api/api-keys', {
+      headers,
+      data: { name: `Model catalog E2E ${modelId}` },
+      timeout: 3_000,
+    })
+    expect(keyResponse.status(), 'create an API key for the catalog caller').toBe(201)
+    const { id: keyId, key } = (await keyResponse.json()) as { id: number; key: string }
+    cleanup.unshift(`/api/api-keys/${keyId}`)
+    const listing = await request.get(path, {
+      headers: { 'X-API-Key': key },
+      params: { agent },
+      timeout: 3_000,
+    })
+    expect(listing.status(), 'model listing resolves the requested agent with an API key').toBe(200)
+    const body = await listing.json()
+    expect(body).toEqual({ models: [modelId] })
+
+    const response = await request.post('/api/v1/responses', {
+      headers,
+      data: { model: `${agent}#${body.models[0]}`, input: 'Draw a red square.', stream: true },
+      timeout: 15_000,
+    })
+    const stream = await response.text()
+    expect(response.status(), stream).toBe(200)
+    const events = stream
+      .split(/\r?\n/)
+      .filter(line => line.startsWith('data: ') && line !== 'data: [DONE]')
+      .map(line => JSON.parse(line.slice(6)))
+    const responseId = events.find(event => event.type === 'response.created')?.response?.id
+    if (typeof responseId === 'string' && /^resp_\d+$/.test(responseId)) {
+      cleanup.unshift(`/api/tasks/${responseId.slice(5)}`)
+    }
+    expect(
+      events.some(event => event.type === 'response.completed'),
+      stream
+    ).toBe(true)
+  } finally {
+    for (const url of cleanup) await request.delete(url, { headers })
+  }
+})
 
 test('streams generated image blocks through the Responses API', async ({ request }) => {
   const cleanup: string[] = []

@@ -33,6 +33,31 @@ All endpoints require authentication via one of the following methods:
 
 ## Endpoints
 
+### List selectable models for an agent
+
+`GET /api/v1/models` uses the same authentication as the Responses API. The required
+`agent` query parameter uses the format `namespace#team_name`. Encode `#` as `%23`
+in the URL.
+
+```bash
+curl -G 'https://your-domain/api/v1/models' \
+  -H "X-API-Key: $WEGENT_API_KEY" \
+  --data-urlencode 'agent=default#my-assistant'
+```
+
+```json
+{"models":["fast-model","reasoning-model"]}
+```
+
+The list contains model IDs the caller can select for this agent. To select
+`fast-model`, send `"model": "default#my-assistant#fast-model"` when creating a response.
+To use the agent's configured default model, send `"model": "default#my-assistant"`.
+If there are no selectable models, the endpoint returns `200 OK` with `{"models":[]}`.
+
+Omitting `agent` returns `400 Bad Request` with `{"detail":"agent is required"}`.
+A missing or inaccessible agent returns `404 Not Found`.
+Exceeding the request rate limit returns `429 Too Many Requests`.
+
 ### Create Response
 
 Creates a new response (executes a task).

@@ -45,11 +45,13 @@ impl brz_http_server::IntoHttpError for RateLimitError {
         self,
         arena: &brz_http_server::EphemeralBytesArena,
     ) -> brz_http_server::Response {
-        crate::http_compat::FastApiError::json_body(
-            self.status,
-            serde_json::json!({ "error": self.error }),
-        )
-        .into_http_error(arena)
+        crate::http_compat::FastApiError::from(self).into_http_error(arena)
+    }
+}
+
+impl From<RateLimitError> for crate::http_compat::FastApiError {
+    fn from(error: RateLimitError) -> Self {
+        Self::json_body(error.status, serde_json::json!({ "error": error.error }))
     }
 }
 

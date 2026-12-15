@@ -32,6 +32,7 @@ pub mod error;
 mod generation_output;
 mod handler;
 mod http_error;
+mod models;
 pub mod output_builder;
 #[cfg(test)]
 mod output_builder_tests;
@@ -59,6 +60,13 @@ pub trait ResponseCommands: Send + Sync {
         &'a self,
         request: CreateRequest<'a>,
     ) -> futures_util::future::BoxFuture<'a, Result<CreateResponse, FastApiError>>;
+
+    fn list_models<'a>(
+        &'a self,
+        user: &'a auth::ResponsesUser,
+        namespace: &'a str,
+        team_name: &'a str,
+    ) -> futures_util::future::BoxFuture<'a, Result<Vec<String>, FastApiError>>;
 
     fn delete(
         &self,

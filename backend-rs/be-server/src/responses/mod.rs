@@ -12,6 +12,7 @@
 pub(crate) mod create;
 pub use wegent_responses_api::{auth, error, output_builder, rate_limit, responses_repository};
 pub mod dispatch;
+pub(crate) mod models;
 
 #[cfg(test)]
 mod test_mysql;
