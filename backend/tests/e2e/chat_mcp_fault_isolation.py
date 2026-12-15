@@ -17,6 +17,7 @@ from pathlib import Path
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from mcp.types import CallToolResult, TextContent, Tool
 
 from chat_shell.agents.graph_builder import LangGraphAgentBuilder
 from chat_shell.services.context import ChatContext
@@ -25,10 +26,16 @@ from chat_shell.tools.builtin.load_skill import LoadSkillTool
 from chat_shell.tools.skill_factory import _apply_skill_runtime_tool_policies
 from shared.models.execution import ExecutionRequest
 
+_IMAGE_TOOL = "fixture__nanoBanana2-generate"
+_RETRY_PROMPTS = ("quota", "recovered")
+_EARLY_PROMPTS = ("early-one", "early-two")
+_IMAGE_PROMPTS = (*_RETRY_PROMPTS, *_EARLY_PROMPTS, "unknown")
+
 
 class ScriptedMcpModel(BaseChatModel):
     calls: int = 0
     tool_names: list[str]
+    parallel_prompts: tuple[str, ...] = ()
 
     @property
     def _llm_type(self) -> str:
@@ -40,6 +47,19 @@ class ScriptedMcpModel(BaseChatModel):
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         index = self.calls
         self.calls += 1
+        if index == 0 and self.parallel_prompts:
+            message = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": prompt,
+                        "name": self.tool_names[0],
+                        "args": {"prompt": prompt},
+                    }
+                    for prompt in self.parallel_prompts
+                ],
+            )
+            return ChatResult(generations=[ChatGeneration(message=message)])
         message = (
             AIMessage(content="continued with healthy MCP")
             if index >= len(self.tool_names)
@@ -88,7 +108,7 @@ class ChatMcpFaultIsolation(unittest.IsolatedAsyncioTestCase):
                 str(Path(__file__).resolve()),
                 "--serve",
                 role,
-                str(self.path / role),
+                str(self.path if role == "image" else self.path / role),
             ],
         }
 
@@ -245,8 +265,144 @@ class ChatMcpFaultIsolation(unittest.IsolatedAsyncioTestCase):
             execution.cancel()
             await asyncio.gather(execution, return_exceptions=True)
 
+    async def test_image_retries_stream_successes_over_real_mcp(self) -> None:
+        _, tools = await self._connect({"image": self._server("image")})
+        self.assertEqual(len(tools), 1)
+        registry = ToolRegistry()
+        registry.register(tools[0])
+        model = ScriptedMcpModel(
+            tool_names=[tools[0].name], parallel_prompts=_IMAGE_PROMPTS
+        )
+        builder = LangGraphAgentBuilder(model, tool_registry=registry)
+        early = set()
+        received = {}
+
+        def on_tool_event(kind: str, event: dict) -> None:
+            if kind != "tool_end":
+                return
+            message = event["data"]["output"]
+            self.assertIsInstance(message, ToolMessage)
+            call_id = message.tool_call_id
+            self.assertNotIn(call_id, received)
+            received[call_id] = message
+            if call_id in _EARLY_PROMPTS:
+                self.assertEqual(message.status, "success")
+                self.assertEqual(message.content[0]["text"], call_id)
+                self.assertTrue(
+                    all((self.path / f"{p}.retry").exists() for p in _RETRY_PROMPTS)
+                )
+                early.add(call_id)
+                if early == set(_EARLY_PROMPTS):
+                    (self.path / "release-retries").touch()
+            elif call_id in _RETRY_PROMPTS:
+                self.assertEqual(early, set(_EARLY_PROMPTS))
+
+        try:
+            state, _ = await asyncio.wait_for(
+                builder.stream_events_with_state(
+                    [{"role": "user", "content": "Generate the requested images."}],
+                    config={"configurable": {"thread_id": "mcp-image-retries"}},
+                    on_tool_event=on_tool_event,
+                ),
+                timeout=30,
+            )
+        except asyncio.TimeoutError:
+            self.fail(f"MCP image stream stalled. Received: {list(received)}")
+
+        self.assertEqual(set(received), set(_IMAGE_PROMPTS))
+        self.assertEqual(received["quota"].status, "error")
+        self.assertIn("daily request quota", received["quota"].content)
+        self.assertEqual(received["recovered"].status, "success")
+        self.assertEqual(received["unknown"].status, "error")
+        self.assertIn("original request", received["unknown"].content)
+        self.assertEqual(state["messages"][-1].content, "continued with healthy MCP")
+        for prompt in _IMAGE_PROMPTS:
+            expected = 2 if prompt in _RETRY_PROMPTS else 1
+            self.assertEqual(
+                (self.path / f"{prompt}.calls").read_text().splitlines(),
+                ["called"] * expected,
+            )
+
+
+def serve_image_retry(evidence: Path) -> None:
+    from mcp.server.lowlevel import Server
+    from mcp.server.stdio import stdio_server
+
+    server = Server("image-retry")
+
+    @server.list_tools()
+    async def list_tools() -> list[Tool]:
+        return [
+            Tool(
+                name=_IMAGE_TOOL,
+                inputSchema={
+                    "type": "object",
+                    "properties": {"prompt": {"enum": list(_IMAGE_PROMPTS)}},
+                    "required": ["prompt"],
+                },
+            )
+        ]
+
+    async def wait_for_files(*paths: Path) -> None:
+        async def wait() -> None:
+            while not all(path.exists() for path in paths):
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(wait(), timeout=20)
+
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict) -> CallToolResult:
+        if name != _IMAGE_TOOL:
+            raise ValueError("Expected the connector-qualified image name")
+        prompt = arguments["prompt"]
+        calls = evidence / f"{prompt}.calls"
+        first_attempt = not calls.exists()
+        with calls.open("a") as output:
+            output.write("called\n")
+        if prompt in _RETRY_PROMPTS:
+            if first_attempt:
+                return CallToolResult(
+                    structuredContent={
+                        "succ": 0,
+                        "type": "error",
+                        "code": "server_busy",
+                    },
+                    content=[TextContent(type="text", text="Server busy")],
+                )
+            (evidence / f"{prompt}.retry").touch()
+            await wait_for_files(evidence / "release-retries")
+            if prompt == "quota":
+                return CallToolResult(
+                    structuredContent={
+                        "succ": 0,
+                        "type": "error",
+                        "code": "daily_quota_exceeded",
+                    },
+                    content=[],
+                )
+        elif prompt == "unknown":
+            return CallToolResult(
+                structuredContent={"succ": 0, "type": "error", "code": "server_busy"},
+                content=[
+                    TextContent(type="text", text="Server busy"),
+                    TextContent(type="text", text="Image request timed out"),
+                ],
+            )
+        else:
+            await wait_for_files(*(evidence / f"{p}.retry" for p in _RETRY_PROMPTS))
+        return CallToolResult(content=[TextContent(type="text", text=prompt)])
+
+    async def run() -> None:
+        async with stdio_server() as (reader, writer):
+            await server.run(reader, writer, server.create_initialization_options())
+
+    asyncio.run(run())
+
 
 def serve(role: str, evidence: str) -> None:
+    if role == "image":
+        serve_image_retry(Path(evidence))
+        return
     from mcp.server.fastmcp import FastMCP
 
     server = FastMCP(role)

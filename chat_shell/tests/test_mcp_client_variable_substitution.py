@@ -321,6 +321,16 @@ class TestMCPClientToolNamePrefix:
             ('{"code":503,"message":"image request timed out"}', "original request", 1),
             ('{"code":503,"message":"gateway unavailable"}', "original request", 1),
             (
+                '{"code":503,"message":"gateway unavailable","error":{"code":"server_busy"}}',
+                "original request",
+                1,
+            ),
+            (
+                '{"code":503,"message":"service busy","error":{"code":"server_busy"}}',
+                "already attempted",
+                2,
+            ),
+            (
                 '{"code":503,"message":"service temporarily unavailable"}',
                 "original request",
                 1,
@@ -386,11 +396,26 @@ class TestMCPClientToolNamePrefix:
         assert "private-provider-value" not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_image_tool_preserves_timeout_reported_in_text_content(self) -> None:
+    @pytest.mark.parametrize(
+        "messages",
+        [
+            ["Image request timed out"],
+            ["Server busy", "Image request timed out"],
+            ["Server busy", '{"code":504}'],
+            ["Server busy", '{"status":"running","job_id":"image-1"}'],
+            ["x" * 4096 + " timed out"],
+            ["Server busy"] * 16 + ["Image request timed out"],
+        ],
+    )
+    async def test_image_tool_preserves_uncertain_outcomes_reported_in_text_content(
+        self, messages: list[str]
+    ) -> None:
         invoke = AsyncMock(
             return_value=CallToolResult(
                 structuredContent={"succ": 0, "type": "error", "code": "server_busy"},
-                content=[TextContent(type="text", text="Image request timed out")],
+                content=[
+                    TextContent(type="text", text=message) for message in messages
+                ],
             )
         )
         request = MCPToolCallRequest(

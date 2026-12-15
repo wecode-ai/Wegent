@@ -29,6 +29,7 @@ _UNCONFIRMED_CODES = frozenset({"408", "502", "504"})
 _TIMEOUT_MARKERS = ("timeout", "timed out", "超时")
 _KNOWN_CODES = _BUSY_CODES | _QUOTA_CODES | _PARAMETER_CODES | {"service_unavailable"}
 _MAX_ERROR_LENGTH = 4096
+_MAX_RETRY_CONTENT_BLOCKS = 16
 _BUSY_MESSAGES = frozenset(
     {
         "temporarily overloaded",
@@ -54,6 +55,18 @@ class ToolFailure:
     retryable: bool = False
 
 
+def _text_error_payload(text: str) -> dict:
+    if text.startswith("{"):
+        try:
+            payload = json.loads(text)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            if isinstance(payload, dict):
+                return payload
+    return {}
+
+
 def _error_payload(result: CallToolResult) -> tuple[dict, str]:
     block = result.content[0] if result.content else None
     text = (
@@ -61,17 +74,7 @@ def _error_payload(result: CallToolResult) -> tuple[dict, str]:
         if isinstance(block, TextContent)
         else ""
     )
-    if result.structuredContent:
-        return result.structuredContent, text
-    if text.startswith("{"):
-        try:
-            payload = json.loads(text)
-        except ValueError:
-            pass
-        else:
-            if isinstance(payload, dict):
-                return payload, text
-    return {}, text
+    return result.structuredContent or _text_error_payload(text), text
 
 
 def _unconfirmed_failure(code: str) -> ToolFailure:
@@ -84,6 +87,27 @@ def _unconfirmed_failure(code: str) -> ToolFailure:
 
 def _indicates_timeout(detail: str) -> bool:
     return any(marker in detail for marker in _TIMEOUT_MARKERS)
+
+
+def _content_allows_retry(result: CallToolResult) -> bool:
+    """Require reviewable error content before replaying an image request."""
+    if len(result.content) > _MAX_RETRY_CONTENT_BLOCKS:
+        return False
+    remaining = _MAX_ERROR_LENGTH
+    for index, block in enumerate(result.content):
+        if not isinstance(block, TextContent):
+            return False
+        remaining -= len(block.text)
+        if remaining < 0 or _indicates_timeout(block.text.lower()):
+            return False
+        if index == 0 and not result.structuredContent:
+            continue  # The first text block was already classified as the payload.
+        payload = _text_error_payload(block.text.lstrip())
+        if _error_code(payload.get("code")) in _UNCONFIRMED_CODES or _has_accepted_job(
+            payload
+        ):
+            return False
+    return True
 
 
 def _classify_definitive_failure(
@@ -233,20 +257,16 @@ def _tool_failure(
         )
         if outer_failure is not None:
             return outer_failure
-        if (
-            failure.retryable
-            and payload.get("code") is not None
-            and outer_code not in _BUSY_CODES | _BUSY_MESSAGE_CODES
-        ):
-            return ToolFailure(
-                "The MCP server reported a tool execution error.", outer_code
+        if failure.retryable and payload.get("code") is not None:
+            outer_failure = _classify(
+                outer_code,
+                outer_detail,
+                _error_parameter(payload, request),
+                allow_busy_message=outer_code in _BUSY_MESSAGE_CODES,
             )
-    if (
-        is_image_tool
-        and failure.retryable
-        and result.structuredContent
-        and _indicates_timeout(text.lower())
-    ):
+            if not outer_failure.retryable:
+                return outer_failure
+    if is_image_tool and failure.retryable and not _content_allows_retry(result):
         return _unconfirmed_failure(code)
     return failure
 
