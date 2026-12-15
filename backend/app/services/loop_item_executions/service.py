@@ -3829,8 +3829,12 @@ class LoopItemExecutionService:
         return {
             "collaborationDispatchTaskId": dispatch.runtime_task_id,
             "collaborationManagerContext": context.get("execution_prompt"),
+            # Protocol v2 admits members on the server, just like the initial
+            # dispatch. Their credentials never belong on the manager device.
             "collaborationMemberRuntimeProfiles": (
-                self._collaboration_member_runtime_profiles(
+                []
+                if dispatch.runtime_origin_context.get("dispatch_protocol_version") == 2
+                else self._collaboration_member_runtime_profiles(
                     db,
                     execution=execution,
                     task=task,
