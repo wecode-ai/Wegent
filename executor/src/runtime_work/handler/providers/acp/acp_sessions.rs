@@ -54,6 +54,24 @@ impl<T> AcpSessions<T> {
         }
     }
 
+    pub(super) fn clear_idle(&self, instance: &str, revision: &str) {
+        let binding = self
+            .by_binding
+            .lock()
+            .expect("ACP bindings poisoned")
+            .get(&(instance.to_owned(), revision.to_owned()))
+            .cloned();
+        if let Some(binding) = binding {
+            let retired = binding
+                .idle
+                .lock()
+                .expect("ACP idle sessions poisoned")
+                .as_mut()
+                .map(std::mem::take);
+            drop(retired);
+        }
+    }
+
     pub(super) fn invalidate(&self, instance: &str, revision: &str) {
         let binding = self
             .by_binding
@@ -172,5 +190,12 @@ mod tests {
         binding.park_if("archived", 3, || false);
         assert_eq!(binding.take("archived"), None);
         assert_eq!(binding.take("other"), Some(2));
+
+        binding.park_if("idle-a", 4, || true);
+        binding.park_if("idle-b", 5, || true);
+        sessions.clear_idle("local", "revision");
+        assert_eq!(binding.take("idle-a"), None);
+        assert_eq!(binding.take("idle-b"), None);
+        assert!(!*binding.revocation().borrow());
     }
 }
