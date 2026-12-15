@@ -554,7 +554,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       includeUnset={selectedStatus === ''}
     />
   )
-  const desktopPropertyChip = workspacePanel && props.desktopIssueLayout && !isCreate
   const priorityLabels = issuePriorityLabels(t)
   const priorityLabel = priorityLabels[priority]
   const prioritySelect = (
@@ -565,7 +564,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       }
       accessibleLabel={t('todo.issue_priority', '优先级')}
       tooltip={
-        desktopPropertyChip
+        workspacePanel
           ? priority === 'none'
             ? t('todo.set_priority', '设置优先级')
             : `${t('todo.issue_priority', '优先级')} · ${priorityLabel}`
@@ -577,17 +576,11 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       }
       onChange={setPriority}
       disabled={!editable}
-      appearance={desktopPropertyChip ? 'chip' : workspacePanel ? 'property' : undefined}
+      appearance={workspacePanel ? 'chip' : undefined}
       density={workspacePanel ? 'compact' : undefined}
-      className={
-        desktopPropertyChip
-          ? undefined
-          : workspacePanel
-            ? 'disabled:cursor-default disabled:opacity-100 disabled:[&_svg]:hidden'
-            : overlayControlClass
-      }
+      className={workspacePanel ? undefined : overlayControlClass}
       triggerContent={
-        desktopPropertyChip ? (
+        workspacePanel ? (
           <>
             <IssuePriorityIcon priority={priority} size={16} />
             <span
@@ -597,13 +590,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
               {priority === 'none' ? t('todo.issue_priority', '优先级') : priorityLabel}
             </span>
           </>
-        ) : workspacePanel ? (
-          <span className="inline-flex min-w-0 items-center gap-1.5">
-            {priority !== 'none' ? <IssuePriorityIcon priority={priority} size={14} /> : null}
-            <span className="truncate issue-priority-label" data-priority={priority}>
-              {priorityLabel}
-            </span>
-          </span>
         ) : undefined
       }
       labels={priorityLabels}
@@ -617,7 +603,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         assigneeTarget.startsWith('team:') ||
         assigneeTarget.startsWith('resource:') ? (
         <Bot aria-hidden="true" size={16} />
-      ) : desktopPropertyChip ? (
+      ) : workspacePanel ? (
         assigneeName ? (
           <AvatarMark name={assigneeName} size="xs" />
         ) : (
@@ -628,37 +614,28 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       )}
       <strong
         className={cn(
-          desktopPropertyChip && 'desktop-issue-property-label',
-          workspacePanel && 'min-w-0 truncate',
-          workspacePanel && !desktopPropertyChip ? 'font-medium' : 'font-normal'
+          'font-normal',
+          workspacePanel && 'desktop-issue-property-label min-w-0 truncate'
         )}
       >
         {assigneeName ??
-          (desktopPropertyChip ? t('todo.assignee', '负责人') : t('todo.unassigned', '未指派'))}
+          (workspacePanel ? t('todo.assignee', '负责人') : t('todo.unassigned', '未指派'))}
       </strong>
       {item && !assigneeChanged && !workspacePanel
         ? extensions?.renderAssignmentReceipts?.(item)
         : null}
-      {canAssign && !desktopPropertyChip ? <ChevronDown aria-hidden="true" size={12} /> : null}
+      {canAssign && !workspacePanel ? <ChevronDown aria-hidden="true" size={12} /> : null}
     </>
   )
   const assigneeSelect =
     !canAssign && workspacePanel ? (
-      <span
-        className={
-          desktopPropertyChip
-            ? 'desktop-issue-property-trigger'
-            : 'inline-flex min-w-0 items-center gap-1.5'
-        }
-      >
-        {assigneeValue}
-      </span>
+      <span className="desktop-issue-property-trigger">{assigneeValue}</span>
     ) : (
       <>
         <SearchableSelect<IssueAssigneeTarget | IssueAssignmentShortcut['value']>
           testId={isCreate ? 'cloud-todo-create-assignee' : 'cloud-todo-detail-assignee'}
           accessibleLabel={t('todo.assignee', '负责人')}
-          appearance={desktopPropertyChip ? 'chip' : twoColumn ? 'property' : 'outline'}
+          appearance={workspacePanel ? 'chip' : twoColumn ? 'property' : 'outline'}
           density="dense"
           value={assigneeTarget}
           onSearchChange={setAssigneeQuery}
@@ -817,7 +794,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       invalid={scheduleRangeInvalid}
       triggerClassName={triggerClassName}
       showLabel={showLabel}
-      propertyChip={desktopPropertyChip && !showLabel}
+      propertyChip={workspacePanel && !showLabel}
       startTestId={
         propertyTestIds?.schedule ??
         (isCreate ? 'cloud-todo-create-start-date' : 'cloud-todo-detail-start-date')
@@ -854,10 +831,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       {priorityLabel}
     </span>
   )
-  const collaboratorPreview = collaborators.slice(
-    0,
-    workspacePanel && props.desktopIssueLayout ? 4 : 2
-  )
+  const collaboratorPreview = collaborators.slice(0, 2)
   const statusChip = (
     <span className={propChipClass}>
       <span className="text-text-secondary">{t('todo.issue_status', '事项状态')}</span>
@@ -897,7 +871,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       testIdPrefix={isCreate ? 'cloud-todo-create-tag' : 'cloud-todo-detail-tag'}
       compact={isCreate && !createProps?.draftForm?.propertiesDisclosure}
       tags={tags}
-      propertyChip={desktopPropertyChip}
+      propertyChip={workspacePanel}
       onChange={setTags}
       disabled={!editable}
       suggestions={tagSuggestions}
@@ -907,7 +881,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         errorLabel: t('todo.tag_limit_exceeded'),
       }}
       placeholder={
-        desktopPropertyChip && tags.length === 0
+        workspacePanel && tags.length === 0
           ? t('todo.project_tags', '标签')
           : t('todo.add_tag', '添加标签')
       }
@@ -995,7 +969,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       : '')
   const railProps = (
     <>
-      {item && !(workspacePanel && props.desktopIssueLayout) ? (
+      {item && !workspacePanel ? (
         <RailProp label={t('todo.creator', '创建人')} testId="cloud-todo-detail-creator" wrapValue>
           <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
         </RailProp>
@@ -1005,7 +979,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         clickable={false}
         valueClassName="overflow-visible"
       >
-        {workspacePanel && props.desktopIssueLayout ? (
+        {workspacePanel ? (
           <IssueParticipantsPopover
             issueKey={item?.id ?? 'create'}
             title={t('todo.collaborators', '参与者')}
@@ -1134,8 +1108,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
                 </ControlButton>
               ) : null}
               {collaboratorAvailabilityNote}
-              {!(workspacePanel && props.desktopIssueLayout) &&
-              collaboratorEditingSupported &&
+              {collaboratorEditingSupported &&
               collaborators.length === 0 &&
               !item?.resource_participants?.length ? (
                 <span className="ml-2 text-text-secondary">{t('todo.none', '暂无')}</span>
@@ -1145,23 +1118,21 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
           </>
         )}
       </RailProp>
-      {!(workspacePanel && props.desktopIssueLayout) &&
-      canEditCollaborators &&
-      addingCollaborator ? (
+      {!workspacePanel && canEditCollaborators && addingCollaborator ? (
         <IssueDetailCollaboratorPicker
           {...collaboratorPickerProps}
           compact
           className="col-span-full px-2 pb-1"
         />
       ) : null}
-      {!(workspacePanel && props.desktopIssueLayout) && collaboratorError ? (
+      {!workspacePanel && collaboratorError ? (
         <p className="col-span-full px-2 text-xs text-destructive">{collaboratorError}</p>
       ) : null}
     </>
   )
   const completedChildCount = childItems.filter(child => child.status === 'completed').length
   const propertyRows =
-    workspacePanel && props.desktopIssueLayout && item
+    workspacePanel && item
       ? [
           {
             key: 'created',
@@ -1180,23 +1151,19 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
         ]
       : []
   const workspaceProperties =
-    workspacePanel &&
-    item &&
-    (props.desktopIssueLayout || item.cloud_project_id || commentActions?.boardName) ? (
+    workspacePanel && item ? (
       <section
         className="task-detail-workspace-properties"
         data-testid="cloud-todo-current-assignment"
       >
         <div className="task-detail-workspace-properties-grid">
-          {props.desktopIssueLayout ? (
-            <RailProp
-              label={t('todo.creator', '创建人')}
-              testId="cloud-todo-detail-creator"
-              wrapValue
-            >
-              <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
-            </RailProp>
-          ) : null}
+          <RailProp
+            label={t('todo.creator', '创建人')}
+            testId="cloud-todo-detail-creator"
+            wrapValue
+          >
+            <span className="min-w-0 [overflow-wrap:anywhere]">{creator}</span>
+          </RailProp>
           {propertyRows.map(row => (
             <RailProp key={row.key} label={row.label} wrapValue>
               {row.value}
@@ -1206,67 +1173,47 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
             <RailProp label={t('todo.comment_board_position')} clickable={false} wrapValue>
               <span
                 data-testid="issue-current-board-position"
-                className={
-                  props.desktopIssueLayout
-                    ? 'flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5'
-                    : 'flex min-w-0 flex-col gap-1'
-                }
+                className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5"
               >
-                <span className={props.desktopIssueLayout ? 'min-w-0 truncate' : 'text-xs text-text-secondary'}>
-                  {commentActions.boardName}
+                <span className="min-w-0 truncate">{commentActions.boardName}</span>
+                <span aria-hidden="true" className="text-text-muted">
+                  ·
                 </span>
-                {props.desktopIssueLayout ? (
-                  <span aria-hidden="true" className="text-text-muted">
-                    ·
-                  </span>
-                ) : null}
-                <span className={props.desktopIssueLayout ? 'font-normal text-text-secondary' : undefined}>
+                <span className="font-normal text-text-secondary">
                   {commentActions.currentColumns.join(' · ') || t('todo.comment_board_unmatched')}
                 </span>
               </span>
             </RailProp>
           ) : null}
           {item.cloud_project_id ? (
-            props.desktopIssueLayout ? (
-              <div className="desktop-issue-workspace-properties-full">
-                <RailProp label={t('todo.parent_issue', '父 Issue')} control={parentSelect}>
-                  <span
-                    title={parentLabel}
-                    className="inline-flex min-w-0 max-w-full items-center gap-1.5"
-                  >
-                    {parentItem ? (
-                      <>
-                        <span className="shrink-0 font-mono text-xs font-normal text-text-secondary">
-                          {parentItem.id}
-                        </span>
-                        <span aria-hidden="true" className="shrink-0 font-normal text-text-muted">
-                          ·
-                        </span>
-                        <span className="min-w-0 truncate text-text-primary">
-                          {parentItem.title}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="truncate font-normal text-text-secondary">
-                        {parentLabel}
-                      </span>
-                    )}
-                    {editable ? (
-                      <ChevronDown
-                        className="h-3.5 w-3.5 shrink-0 text-text-muted"
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                  </span>
-                </RailProp>
-              </div>
-            ) : (
+            <div className="desktop-issue-workspace-properties-full">
               <RailProp label={t('todo.parent_issue', '父 Issue')} control={parentSelect}>
-                <span title={parentLabel} className="task-detail-workspace-tag">
-                  <span className="truncate">{parentLabel}</span>
+                <span
+                  title={parentLabel}
+                  className="inline-flex min-w-0 max-w-full items-center gap-1.5"
+                >
+                  {parentItem ? (
+                    <>
+                      <span className="shrink-0 font-mono text-xs font-normal text-text-secondary">
+                        {parentItem.id}
+                      </span>
+                      <span aria-hidden="true" className="shrink-0 font-normal text-text-muted">
+                        ·
+                      </span>
+                      <span className="min-w-0 truncate text-text-primary">{parentItem.title}</span>
+                    </>
+                  ) : (
+                    <span className="truncate font-normal text-text-secondary">{parentLabel}</span>
+                  )}
+                  {editable ? (
+                    <ChevronDown
+                      className="h-3.5 w-3.5 shrink-0 text-text-muted"
+                      aria-hidden="true"
+                    />
+                  ) : null}
                 </span>
               </RailProp>
-            )
+            </div>
           ) : null}
           {showAssignee && item.cloud_project_id ? (
             <div className="desktop-issue-workspace-properties-footer">
@@ -1309,7 +1256,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       <MilestonePicker
         api={editorPort.milestones}
         compact={!isCreate}
-        appearance={desktopPropertyChip ? 'chip' : 'property'}
+        appearance={workspacePanel ? 'chip' : 'property'}
         triggerClassName={isCreate ? propChipClass : undefined}
         projectId={project?.id ?? item?.cloud_project_id ?? ''}
         value={isCreate ? createMilestoneId : (item?.milestone_id ?? null)}

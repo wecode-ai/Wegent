@@ -141,6 +141,7 @@ it('distinguishes multiple batches by contents, files, authors and time', async 
   await act(async () =>
     root.render(
       <IssueDeliveries
+        compact={{ open: true, toggle: vi.fn() }}
         deliveries={[
           delivery,
           {

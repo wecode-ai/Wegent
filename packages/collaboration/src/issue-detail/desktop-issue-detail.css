@@ -93,10 +93,6 @@
   color: rgb(var(--color-text-primary));
 }
 
-.desktop-issue-detail .task-detail-primary-metadata .task-detail-workspace-tags {
-  gap: 6px;
-}
-
 .desktop-issue-detail .task-detail-expanded-properties {
   display: inline-flex;
   align-items: center;

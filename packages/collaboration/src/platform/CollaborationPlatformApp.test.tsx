@@ -5794,7 +5794,8 @@ describe('CollaborationPlatformApp real component flow', () => {
           }}
         />
       )
-      expect(byTestId('cloud-todo-add-collaborator').hasAttribute('disabled')).toBe(false)
+      await click(byTestId('cloud-todo-collaborators'))
+      expect(portalByTestId('cloud-todo-add-collaborator').hasAttribute('disabled')).toBe(false)
       expect(byTestId('collaboration-issue-comment')).toBeTruthy()
       expect(api.issues.get).toHaveBeenCalledWith(issue.id)
       const panel = byTestId('collaboration-root')
@@ -6409,7 +6410,8 @@ describe('CollaborationPlatformApp real component flow', () => {
         expect(container.textContent).toContain('负责人已变化，请重新选择')
       }
       expect(api.issues.get).toHaveBeenCalledExactlyOnceWith(issue.id)
-      expect(byTestId('cloud-todo-state-assignee').textContent).toContain('未指派')
+      expect(byTestId('cloud-todo-state-assignee').textContent).toBe('负责人')
+      expect(byTestId('cloud-todo-state-assignee').textContent).not.toContain(assignee.user_name)
       await click(byTestId(picker))
       expect(document.body.querySelector(`[data-testid="${picker}-redeliver"]`)).toBeNull()
     }
@@ -7110,6 +7112,7 @@ describe('Issue permission separation in the real shared editor', () => {
     expect((byTestId('cloud-todo-detail-title') as HTMLTextAreaElement).style.height).toBe('96px')
     expect(byTestId('collaboration-issue-comment').getAttribute('contenteditable')).toBe('true')
     expect(container.querySelector('[data-testid="collaboration-assignment-target"]')).toBeNull()
+    await click(byTestId('cloud-todo-toggle-tasks'))
     expect(container.querySelectorAll('[data-testid="cloud-todo-create-task"]')).toHaveLength(1)
     expect(byTestId('cloud-todo-tasks').contains(byTestId('cloud-todo-create-task'))).toBe(true)
     await click(byTestId('cloud-todo-create-task'))
