@@ -1,4 +1,4 @@
-import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
+import { openIssueLinkedTasks, openIssueSection } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
   verifyIndependentIssueDraft,
@@ -252,8 +252,9 @@ export function createDesktopScenario({
       await wait(control, '[data-testid="independent-issue-dialog"][aria-modal="true"]', {
         visible: false,
       })
-      const linkedTasks = '[data-testid="cloud-todo-tasks"]'
+      const linkedTasks = `${activeHome} [data-testid="cloud-todo-tasks"]`
       const expectTaskActions = async () => {
+        await openIssueLinkedTasks(control, selector => `${activeHome} ${selector}`)
         for (const action of ['issue-link-existing-task', 'cloud-todo-create-task']) {
           await wait(control, `${linkedTasks} [data-testid="${action}"]`, { visible: true })
         }
@@ -302,21 +303,26 @@ export function createDesktopScenario({
         capture: captureScreenshot,
         children: async () => (await request('/api/v1/personal-issues?scope=created')).items,
       })
+      const childrenToggle = `${activeHome} [data-testid="cloud-todo-toggle-children"]`
+      await openIssueSection(control, childrenToggle)
       await click(control, `cloud-todo-open-child-task-${child.id}`)
       await wait(control, `${activeHome} [data-testid="cloud-todo-detail-content"]`, {
         text: child.title,
         visible: true,
       })
-      await wait(control, `${activeHome} [data-testid="issue-parent-link"]`, {
-        text: homeIssue.title,
-        visible: true,
-      })
+      const parentLink = `${activeHome} [data-testid="issue-parent-link"]`
+      await wait(control, parentLink, { text: homeIssue.id, visible: true })
+      assert.equal(
+        await control.command('getAttribute', parentLink, { value: 'title' }),
+        homeIssue.title
+      )
       await captureScreenshot(control, 'independent-issue-child-opened.png')
       await click(control, 'issue-parent-link')
       await wait(control, `${activeHome} [data-testid="cloud-todo-detail-content"]`, {
         text: homeIssue.title,
         visible: true,
       })
+      await openIssueSection(control, childrenToggle)
       await wait(control, `${activeHome} [data-testid="cloud-todo-open-child-task-${child.id}"]`, {
         visible: true,
       })
@@ -334,7 +340,6 @@ export function createDesktopScenario({
         '[data-testid="personal-home-stand-in"] [role="tabpanel"]:not([inert]) [data-testid="cloud-todo-detail-content"]',
         { visible: true, text: homeProjectIssue.title }
       )
-      await openIssueLinkedTasks(control, selector => `${activeHome} ${selector}`)
       await expectTaskActions()
       await expectDiscussionActions({ canMove: true })
       await expectTaskComposer()

@@ -43,10 +43,6 @@ export function IssueDetailWorkSummary({
     null
   )
   const coordinationId = useId()
-  const visibleChildren = useMemo(
-    () => childItems.filter(child => child.can_view_detail !== false),
-    [childItems]
-  )
   const taskSummary = useMemo(() => {
     if (!props.hasTaskApproval && !props.taskExecutionStates) return
     let approval: (typeof displayedTasks)[number] | undefined
@@ -222,13 +218,13 @@ export function IssueDetailWorkSummary({
         onOpenChildTask={props.onOpenChildTask}
         translate={t}
       />
-      {visibleChildren.length > 0 || (isAITableEdit && Boolean(addChild)) ? (
+      {childItems.length > 0 || (isAITableEdit && Boolean(addChild)) ? (
         <IssueLinkedTasks
           key={`children-${item.id}`}
           compact={compactPanel('children')}
           childOnly
           tasks={EMPTY_TASKS}
-          childItems={visibleChildren}
+          childItems={childItems}
           statusOptions={statusOptions}
           statusDotClasses={columnDotClasses}
           onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}

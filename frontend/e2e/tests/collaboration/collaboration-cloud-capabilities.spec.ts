@@ -10,6 +10,7 @@ import {
   dragCollaborationIssueToColumn,
   enableLegacyBoardGrouping,
   openBlankProjectCreation,
+  openIssueParticipants,
   chooseCollaborationOption,
   selectCollaborationProjectView,
   webApi,
@@ -587,13 +588,14 @@ test.describe('Collaboration cloud capabilities', () => {
       await expect(page.getByText(`issue-${suffix}.txt`, { exact: true })).toBeVisible()
 
       await expect(page.getByTestId('issue-primary-metadata')).toBeVisible()
-      await expect(page.getByTestId('cloud-todo-add-collaborator')).toBeVisible()
-      await page.getByTestId('cloud-todo-add-collaborator').click()
+      const participants = await openIssueParticipants(page)
+      await expect(participants.getByTestId('cloud-todo-add-collaborator')).toBeVisible()
+      await participants.getByTestId('cloud-todo-add-collaborator').click()
       await page.getByTestId('cloud-todo-collaborator-select').fill(member.user_name)
       await page.getByTestId(`cloud-todo-collaborator-option-${member.id}`).click()
       await page.getByTestId('cloud-todo-confirm-collaborator').click()
       await expect(
-        page.getByTestId('cloud-todo-collaborators').getByRole('button', {
+        participants.getByRole('button', {
           name: new RegExp(member.user_name),
         })
       ).toBeVisible()
@@ -604,8 +606,9 @@ test.describe('Collaboration cloud capabilities', () => {
       )
       await expect(page.getByText(`issue-${suffix}.txt`, { exact: true })).toBeVisible()
       await expect(page.getByTestId('issue-primary-metadata')).toBeVisible()
+      await openIssueParticipants(page)
       await expect(
-        page.getByTestId('cloud-todo-collaborators').getByRole('button', {
+        participants.getByRole('button', {
           name: new RegExp(member.user_name),
         })
       ).toBeVisible()

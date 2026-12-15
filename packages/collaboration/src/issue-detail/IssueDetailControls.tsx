@@ -112,7 +112,7 @@ export function IssueDetailCollaboratorPicker({
           </ControlButton>
         )}
         {selected.length > 0 && (
-          <div className="mt-1.5 flex shrink-0 flex-wrap gap-1">
+          <div className="mt-1.5 flex max-h-24 shrink-0 flex-wrap gap-1 overflow-y-auto">
             {selected.map(user => (
               <ControlButton
                 variant="unstyled"
@@ -121,11 +121,11 @@ export function IssueDetailCollaboratorPicker({
                 data-testid={`cloud-todo-selected-collaborator-${user.id}`}
                 disabled={busy}
                 aria-label={`${cancelLabel} ${user.user_name}`}
-                className="inline-flex min-h-11 items-center gap-1 rounded-full border border-border/70 bg-muted/70 px-2 text-xs text-text-primary transition-colors hover:bg-muted md:min-h-6"
+                className="inline-flex min-h-11 max-w-full items-center gap-1 rounded-full border border-border/70 bg-muted/70 px-2 text-xs text-text-primary transition-colors hover:bg-muted md:min-h-6"
                 onClick={() => setSelected(current => current.filter(entry => entry.id !== user.id))}
               >
-                {user.user_name}
-                <X className="h-3 w-3 text-text-muted" aria-hidden="true" />
+                <span className="truncate">{user.user_name}</span>
+                <X className="h-3 w-3 shrink-0 text-text-muted" aria-hidden="true" />
               </ControlButton>
             ))}
           </div>

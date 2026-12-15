@@ -482,10 +482,11 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
           ].filter(
             candidate =>
               candidate.parent_id === childIssueId &&
-              candidate.cloud_project_id === childIssueProjectId
+              candidate.cloud_project_id === childIssueProjectId &&
+              (!workspacePanel || candidate.can_view_detail !== false)
           )
         : [],
-    [allItems, commentChildren, childIssueId, childIssueProjectId]
+    [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel]
   )
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly

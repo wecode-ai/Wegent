@@ -198,7 +198,7 @@ function IssueParticipantsPopover({
       }}
     >
       {trigger}
-      <PopoverContent className="flex max-h-[min(440px,var(--available-height))] w-72 flex-col overflow-hidden p-0">
+      <PopoverContent className="flex max-h-[min(440px,var(--available-height))] w-72 flex-col overflow-y-auto p-0">
         <div className="flex shrink-0 items-center justify-between px-3 pb-1 pt-2.5">
           <PopoverTitle className="text-xs font-medium text-text-secondary">{title}</PopoverTitle>
           {participantCount > 0 ? (
@@ -1019,7 +1019,7 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
               (item && (item.cloud_project_id || canEditCollaborators)) ||
               collaboratorAvailabilityNote ||
               collaboratorError ? (
-                <div className="flex min-h-0 flex-1 flex-col border-t border-border/60 p-1.5">
+                <div className="flex shrink-0 flex-col border-t border-border/60 p-1.5">
                   {item && (item.cloud_project_id || canEditCollaborators) ? (
                     <ControlButton
                       variant="unstyled"
@@ -1130,7 +1130,10 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       ) : null}
     </>
   )
-  const completedChildCount = childItems.filter(child => child.status === 'completed').length
+  const completedChildCount =
+    twoColumn && !workspacePanel
+      ? childItems.filter(child => child.status === 'completed').length
+      : 0
   const propertyRows =
     workspacePanel && item
       ? [
