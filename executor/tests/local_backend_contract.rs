@@ -81,6 +81,7 @@ async fn local_backend_registers_device_with_python_compatible_payload() {
         .unwrap();
 
     assert!(registered.is_some());
+    assert_eq!(registered.unwrap().device_type, "local");
     let calls = transport.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].event, "device:register");
@@ -149,17 +150,29 @@ async fn standalone_runner_reports_actual_dynamic_gateway_port() {
 
 #[tokio::test]
 async fn local_backend_accepts_socketio_wrapped_registration_ack() {
-    let transport = RecordingTransport::with_responses(vec![json!([
-        {"success": true, "device_id": "device-1"}
-    ])]);
-    let client = LocalBackendClient::new(local_backend_config(), transport);
+    for (configured_type, effective_type) in [("local", Some("cloud")), ("remote", None)] {
+        let mut ack = json!({"success":true,"device_id":"device-1","device_route_id":"record-route-42","device_record_id":42});
+        if let Some(device_type) = effective_type {
+            ack["device_type"] = json!(device_type);
+        }
+        let transport = RecordingTransport::with_responses(vec![json!([ack])]);
+        let mut config = local_backend_config();
+        config.device_type = configured_type.to_owned();
+        let client = LocalBackendClient::new(config, transport);
 
-    let registered = client
-        .register_device(Duration::from_secs(2))
-        .await
-        .unwrap();
+        let registered = client
+            .register_device(Duration::from_secs(2))
+            .await
+            .unwrap()
+            .unwrap();
 
-    assert!(registered.is_some());
+        assert_eq!(registered.route_id, "record-route-42");
+        assert_eq!(registered.record_id, Some(42));
+        assert_eq!(
+            registered.device_type,
+            effective_type.unwrap_or(configured_type)
+        );
+    }
 }
 
 #[tokio::test]
@@ -853,6 +866,9 @@ async fn runtime_polling_does_not_block_initial_acknowledged_heartbeat() {
 
 #[tokio::test]
 async fn local_backend_relays_events_from_shared_app_runtime_handler() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::default();
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(
@@ -889,6 +905,9 @@ async fn local_backend_relays_events_from_shared_app_runtime_handler() {
 
 #[tokio::test]
 async fn local_backend_replays_runtime_events_after_reconnecting() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::with_connection_failure_on("runtime:event");
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(

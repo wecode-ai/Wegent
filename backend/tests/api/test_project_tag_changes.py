@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 from app.models.delivery import CloudProject, LoopItem
 from app.services.loop_items.service import loop_item_service
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @pytest.fixture
 def tagged_board(test_client: TestClient, test_token: str) -> dict:

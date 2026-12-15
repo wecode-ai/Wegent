@@ -291,10 +291,84 @@ where
     M: Mysql + 'static,
     R: Redis + Clone + 'static,
 {
-    let (job, accepted) = match job {
-        DispatchJob::Pipeline(job, sender) => (*job, Some(sender)),
-        job => (job, None),
+    match job {
+        DispatchJob::Pipeline(job, sender) => match *job {
+            job @ DispatchJob::Executor { .. } => run_pipeline_executor(http, job, sender).await,
+            DispatchJob::ChatShell(job) => {
+                let _ = run_chat_shell(*job, Some(sender)).await;
+            }
+            DispatchJob::Video { app, request } => {
+                let Some(app) = app.upgrade() else {
+                    let _ = sender.send(Err(
+                        "Application stopped before pipeline video dispatch".into()
+                    ));
+                    return;
+                };
+                let result = run_pipeline_video(&app, &request).await;
+                if let Err(error) = &result {
+                    tracing::warn!(
+                        %error,
+                        task_id = request.task_id,
+                        subtask_id = request.subtask_id,
+                        "pipeline video dispatch failed"
+                    );
+                }
+                let _ = sender.send(result);
+            }
+            _ => {
+                let _ = sender.send(Err("Unsupported pipeline dispatch job".into()));
+            }
+        },
+        job => {
+            let _ = run_admitted(http, job, false).await;
+        }
+    }
+}
+
+async fn run_pipeline_executor<M, R>(
+    http: &HttpClient,
+    job: DispatchJob<M, R>,
+    sender: oneshot::Sender<Result<(), String>>,
+) where
+    M: Mysql + 'static,
+    R: Redis + Clone + 'static,
+{
+    let DispatchJob::Executor {
+        consumer,
+        task_id,
+        subtask_id,
+        ..
+    } = &job
+    else {
+        unreachable!("only executor-manager jobs use this lease wrapper");
     };
+    let Some(redis) = consumer.redis.clone() else {
+        let _ = sender.send(Err("Redis is required for pipeline dispatch".into()));
+        return;
+    };
+    let key = crate::internal_callback::pipeline::execution_lease_key(*task_id, *subtask_id);
+    // Do not treat a stream owner's receipt as an executor-manager acceptance.
+    // Once the manager accepts, it deduplicates later retries by task and child.
+    let result = crate::internal_callback::completion::with_owned_lease(
+        &redis,
+        &key,
+        || "Pipeline execution is already owned or Redis is unavailable".to_owned(),
+        None,
+        |_| run_admitted(http, job, true),
+    )
+    .await;
+    let _ = sender.send(result);
+}
+
+async fn run_admitted<M, R>(
+    http: &HttpClient,
+    job: DispatchJob<M, R>,
+    pipeline: bool,
+) -> Result<(), String>
+where
+    M: Mysql + 'static,
+    R: Redis + Clone + 'static,
+{
     match job {
         DispatchJob::Executor {
             url,
@@ -316,31 +390,18 @@ where
                             subtask_id,
                             "application stopped before executor dispatch"
                         );
-                        return;
+                        return Err("Application stopped before executor dispatch".into());
                     };
-                    let recovered = if accepted.is_some() {
-                        match super::create::recover_executor_if_needed(
-                            &app,
-                            &mut request,
-                            None,
-                            true,
-                        )
-                        .await
-                        {
-                            Ok(recovered) => recovered,
-                            Err(error) => {
-                                if let Some(accepted) = accepted {
-                                    let _ = accepted.send(Err(error.to_string()));
-                                }
-                                return;
-                            }
-                        }
+                    let recovered = if pipeline {
+                        super::create::recover_executor_if_needed(&app, &mut request, None, true)
+                            .await
+                            .map_err(|error| error.to_string())?
                     } else {
                         let Ok(recovered) =
                             super::create::seam::recover_before_dispatch(&app, &mut request, None)
                                 .await
                         else {
-                            return;
+                            return Ok(());
                         };
                         recovered
                     };
@@ -350,12 +411,11 @@ where
                         if recovered {
                             super::create::discard_recovered_executor(&app, &request).await;
                         }
-                        if let Some(accepted) = accepted {
-                            let _ = accepted.send(Err(format!("{error:?}")));
-                            return;
+                        if pipeline {
+                            return Err(format!("{error:?}"));
                         }
                         if !error.status().is_server_error() {
-                            return;
+                            return Ok(());
                         }
                         finalize_executor_failure(
                             &consumer,
@@ -369,7 +429,7 @@ where
                             ),
                         )
                         .await;
-                        return;
+                        return Ok(());
                     }
                     crate::executor_binding::dispatch_request(&app, &request)
                 }
@@ -380,18 +440,14 @@ where
             };
             match outcome {
                 Ok(()) => {
-                    if let Some(accepted) = accepted {
-                        let _ = accepted.send(Ok(()));
-                    }
                     if let Some(start) = start {
                         emit_executor_start(start).await;
                     }
                 }
                 Err(error) => {
                     tracing::warn!(task_id, subtask_id, %error, "executor dispatch failed");
-                    if let Some(accepted) = accepted {
-                        let _ = accepted.send(Err(error));
-                        return;
+                    if pipeline {
+                        return Err(error);
                     }
                     finalize_executor_failure(
                         &consumer,
@@ -409,27 +465,22 @@ where
             }
         }
         DispatchJob::ChatShell(job) => {
-            let _ = run_chat_shell(*job, accepted).await;
+            let _ = run_chat_shell(*job, None).await;
         }
         DispatchJob::Video { app, request } => {
-            let Some(app) = app.upgrade() else { return };
-            let result = if accepted.is_some() {
-                run_pipeline_video(&app, &request).await
-            } else {
-                crate::background_jobs::video::dispatch(&app, &request)
-                    .await
-                    .map_err(|error| error.to_string())
+            let Some(app) = app.upgrade() else {
+                return Ok(());
             };
-            if let Err(error) = &result {
+            if let Err(error) = crate::background_jobs::video::dispatch(&app, &request)
+                .await
+                .map_err(|error| error.to_string())
+            {
                 tracing::warn!(
                     %error,
                     task_id = request.task_id,
                     subtask_id = request.subtask_id,
                     "video dispatch failed"
                 );
-            }
-            if let Some(accepted) = accepted {
-                let _ = accepted.send(result);
             }
         }
         DispatchJob::SubscriptionCleanup(job) => job.run().await,
@@ -460,7 +511,7 @@ where
                     subtask_id = request.subtask_id,
                     "application stopped before device dispatch"
                 );
-                return;
+                return Ok(());
             };
             // Keep ownership of a rejected submission until recovery can index it.
             let retry_index_write = true;
@@ -481,6 +532,7 @@ where
             }
         }
     }
+    Ok(())
 }
 
 pub(crate) async fn send_executor(
@@ -688,7 +740,11 @@ where
         let key =
             crate::internal_callback::pipeline::execution_lease_key(job.task_id, job.subtask_id);
         let Some(redis) = consumer.redis else {
-            return Err("Redis is required for pipeline dispatch".to_owned());
+            let error = "Redis is required for pipeline dispatch".to_owned();
+            if let Some(acceptance) = consumer.acceptance.as_ref() {
+                acceptance.resolve(Err(error.clone()));
+            }
+            return Err(error);
         };
         let job_ref = &job;
         let consumer_ref = &mut consumer;

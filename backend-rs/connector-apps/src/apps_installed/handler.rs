@@ -21,6 +21,7 @@ const APPS_MISSING: &str = "Wegent-Apps-Not-Authenticated";
 const APPS_INACTIVE: &str = "Wegent-Apps-User-Inactive";
 
 pub(crate) struct InstalledAppsUser(UserRow);
+pub(crate) struct InstalledAppsCredentials(pub(crate) String);
 
 impl InstalledAppsUser {
     pub(crate) fn into_row(self) -> UserRow {
@@ -39,17 +40,7 @@ impl brz_http_server::Authenticator<InstalledAppsUser> for AppAuthenticator {
         resolve_installed_apps_user(self.state(), authorization)
             .await
             .map(InstalledAppsUser)
-            .map_err(|(status, detail)| {
-                if status == StatusCode::INTERNAL_SERVER_ERROR {
-                    brz_http_server::AuthFailure::Internal
-                } else if detail == "Not authenticated" {
-                    brz_http_server::AuthFailure::missing_credentials(APPS_MISSING)
-                } else if detail == "User not activated" {
-                    brz_http_server::AuthFailure::invalid_credentials(APPS_INACTIVE)
-                } else {
-                    brz_http_server::AuthFailure::invalid_credentials("Bearer")
-                }
-            })
+            .map_err(authentication_failure)
     }
 
     fn api_log_id<'a>(
@@ -80,6 +71,52 @@ impl brz_http_server::Authenticator<InstalledAppsUser> for AppAuthenticator {
             _ => unauthorized_error((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS)),
         };
         error.into_http_error(arena)
+    }
+}
+
+impl brz_http_server::Authenticator<InstalledAppsCredentials> for AppAuthenticator {
+    async fn authenticate<'a>(
+        &'a self,
+        request: brz_http_server::AuthRequest<'a>,
+    ) -> Result<InstalledAppsCredentials, brz_http_server::AuthFailure> {
+        let authorization = request
+            .header("authorization")
+            .and_then(|value| std::str::from_utf8(value).ok());
+        installed_apps_username(self.state(), authorization)
+            .map(InstalledAppsCredentials)
+            .map_err(authentication_failure)
+    }
+
+    fn api_log_id<'a>(
+        &'a self,
+        principal: &'a InstalledAppsCredentials,
+    ) -> Option<&'a dyn std::fmt::Display> {
+        Some(&principal.0)
+    }
+
+    fn reject(
+        &self,
+        request: brz_http_server::AuthRequest<'_>,
+        failure: brz_http_server::AuthFailure,
+        arena: &brz_http_server::EphemeralBytesArena,
+    ) -> brz_http_server::Response {
+        <Self as brz_http_server::Authenticator<InstalledAppsUser>>::reject(
+            self, request, failure, arena,
+        )
+    }
+}
+
+fn authentication_failure(
+    (status, detail): (StatusCode, &'static str),
+) -> brz_http_server::AuthFailure {
+    if status == StatusCode::INTERNAL_SERVER_ERROR {
+        brz_http_server::AuthFailure::Internal
+    } else if detail == "Not authenticated" {
+        brz_http_server::AuthFailure::missing_credentials(APPS_MISSING)
+    } else if detail == "User not activated" {
+        brz_http_server::AuthFailure::invalid_credentials(APPS_INACTIVE)
+    } else {
+        brz_http_server::AuthFailure::invalid_credentials("Bearer")
     }
 }
 
@@ -120,7 +157,7 @@ where
 }
 
 /// Maps the authenticate tuple error to the FastAPI-shaped 401/500 body.
-fn unauthorized_error(
+pub(crate) fn unauthorized_error(
     (status, body): (StatusCode, &'static str),
 ) -> crate::http_compat::FastApiError {
     if status == StatusCode::UNAUTHORIZED {
@@ -135,13 +172,29 @@ async fn resolve_installed_apps_user(
     state: &wegent_identity::AuthServices,
     authorization: Option<&str>,
 ) -> Result<UserRow, (StatusCode, &'static str)> {
+    let username = installed_apps_username(state, authorization)?;
+    require_active_user(
+        db::find_user_by_name(&state.mysql, &username).await,
+        &username,
+    )
+}
+
+fn installed_apps_username(
+    state: &wegent_identity::AuthServices,
+    authorization: Option<&str>,
+) -> Result<String, (StatusCode, &'static str)> {
     let Some(token) = bearer_token(authorization) else {
         return Err((StatusCode::UNAUTHORIZED, "Not authenticated"));
     };
-    let Some(username) = verify_token(token, &state.jwt_secret_keys, &state.jwt_algorithm) else {
-        return Err((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS));
-    };
-    match db::find_user_by_name(&state.mysql, &username).await {
+    verify_token(token, &state.jwt_secret_keys, &state.jwt_algorithm)
+        .ok_or((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS))
+}
+
+pub(crate) fn require_active_user(
+    user: brz_mysql::MysqlResult<Option<UserRow>>,
+    username: &str,
+) -> Result<UserRow, (StatusCode, &'static str)> {
+    match user {
         Ok(Some(user)) if user.users_is_active => Ok(user),
         Ok(Some(_)) => Err((StatusCode::UNAUTHORIZED, "User not activated")),
         Ok(None) => Err((StatusCode::UNAUTHORIZED, INVALID_CREDENTIALS)),
@@ -378,9 +431,9 @@ mod runtime_account_auth_tests {
         let fixture = MysqlRows::start_results(move |sql| {
             if sql.contains("FROM api_keys") {
                 let row: Row = vec![
-                    ("user_id", SqlValue::I32(42)),
-                    ("key_type", SqlValue::Text("personal".into())),
-                    ("expires_at", SqlValue::Null),
+                    ("api_keys_id", SqlValue::I32(7)),
+                    ("api_keys_user_id", SqlValue::I32(42)),
+                    ("api_keys_expires_at", SqlValue::Null),
                 ];
                 let rows = if accept_in_db.load(Ordering::Acquire) {
                     vec![row.clone()]
@@ -421,6 +474,7 @@ mod runtime_account_auth_tests {
             algorithm: "HS256".to_string(),
         };
         let state = Arc::new(ConnectorState {
+            redis: None,
             tasks_table: "tasks",
             mysql: fixture.mysql.clone(),
             auth: auth.clone(),
@@ -430,6 +484,7 @@ mod runtime_account_auth_tests {
             jwt_algorithm: auth.algorithm.clone(),
             auth,
             mysql: fixture.mysql.clone(),
+            admin_password_setup_required_at_startup: None,
             internal_chat: crate::config::InternalChatConfig {
                 internal_service_token: None,
                 max_extracted_text_length: 0,

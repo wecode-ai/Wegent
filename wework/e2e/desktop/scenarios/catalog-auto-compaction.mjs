@@ -285,7 +285,7 @@ export function createCatalogAutoCompactionVerification({
           if (Number(await control.command('getElementCount', collapsed)) > 0) {
             await control.command('click', collapsed)
           }
-          await control.command('waitFor', `${message} ${COMPACTION}`, { text: '上下文已自动压缩' })
+          await control.command('waitFor', `${message} ${COMPACTION}`, { text: '上下文已压缩' })
           assert.deepEqual(identity(await send(control, 4)), identity(before))
           assert.equal(current.compactions, 1)
           assert.equal(current.continuations, 2)

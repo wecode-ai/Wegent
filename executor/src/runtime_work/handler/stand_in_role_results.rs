@@ -67,13 +67,11 @@ impl<'a> RoleChildrenIndex<'a> {
         let Some(root) = task.runtime_handle["origin"]["roleDelegation"]["root"].as_str() else {
             return false;
         };
-        let consumed: HashSet<_> = task.runtime_handle["standInRoleConsumedResults"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let processed = |receipt: &Value| receipt.as_str().is_some_and(|id| consumed.contains(id));
+        let processed = |receipt: &Value| {
+            receipt
+                .as_str()
+                .is_some_and(|id| self.handler.store.has_stand_in_role_receipt(task, id))
+        };
         let mut local: HashMap<_, _> = self
             .handler
             .store
@@ -194,12 +192,6 @@ impl RuntimeWorkRpcHandler {
         if requests.is_empty() {
             return false;
         }
-        let consumed: HashSet<_> = task.runtime_handle["standInRoleConsumedResults"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
         let processed = |child_id: &str, receipt: &Value, metadata: &Value| {
             let Some(receipt_id) = receipt.as_str() else {
                 return false;
@@ -209,7 +201,13 @@ impl RuntimeWorkRpcHandler {
             {
                 return true;
             }
-            if !consumed.contains(receipt_id) {
+            if !self
+                .store
+                .read_task(&task.local_task_id, |link| {
+                    self.store.has_stand_in_role_receipt(link, receipt_id)
+                })
+                .unwrap_or(false)
+            {
                 return false;
             }
             store

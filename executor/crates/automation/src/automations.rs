@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
-    collections::{HashMap, HashSet},
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fs,
     path::PathBuf,
     str::FromStr,
@@ -34,6 +35,7 @@ static AUTOMATION_STATE_REGISTRY: OnceLock<AutomationStateRegistry> = OnceLock::
 pub struct AutomationStore {
     path: PathBuf,
     state: Arc<Mutex<AutomationState>>,
+    calendar_owner: Option<i64>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -41,13 +43,70 @@ pub struct AutomationStore {
 struct AutomationState {
     version: u64,
     automations: HashMap<String, Automation>,
-    runs: Vec<AutomationRun>,
+    runs: Vec<StoredRun>,
+    #[serde(skip)]
+    run_positions: BTreeMap<String, usize>,
+    #[serde(skip)]
+    calendar_index: OnceCell<Arc<CalendarIndex>>,
     #[serde(skip)]
     restored_active_run_ids: HashSet<String>,
     #[serde(skip)]
     interrupted_run_ids: HashSet<String>,
     stand_in_onboarding: HashMap<i64, Value>,
     stand_in_memory_initialized: std::collections::HashSet<i64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pending_memory_evaluations: BTreeMap<i64, BTreeSet<String>>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(transparent)]
+struct StoredRun {
+    run: AutomationRun,
+    #[serde(skip)]
+    position: usize,
+}
+
+impl AutomationState {
+    fn push_run(&mut self, run: AutomationRun) {
+        self.calendar_index.take();
+        let position = self.runs.len();
+        self.run_positions.insert(run.id.clone(), position);
+        self.runs.push(StoredRun { run, position });
+    }
+}
+
+#[derive(Default)]
+struct CalendarIndex {
+    by_owner: HashMap<i64, Vec<String>>,
+    runs_by_automation: HashMap<String, Vec<usize>>,
+}
+
+impl AutomationState {
+    fn calendar_index(&self) -> &CalendarIndex {
+        self.calendar_index.get_or_init(|| {
+            let mut index = CalendarIndex::default();
+            for item in self.automations.values() {
+                if let Some(owner) = item.task_request["standInOwner"]["userId"].as_i64() {
+                    index
+                        .by_owner
+                        .entry(owner)
+                        .or_default()
+                        .push(item.id.clone());
+                }
+            }
+            for (position, stored) in self.runs.iter().enumerate() {
+                let run = &stored.run;
+                if run.coordination.is_some() {
+                    index
+                        .runs_by_automation
+                        .entry(run.automation_id.clone())
+                        .or_default()
+                        .push(position);
+                }
+            }
+            Arc::new(index)
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -233,14 +292,56 @@ pub enum AutomationRunStatus {
 impl AutomationStore {
     pub fn new(path: PathBuf) -> Self {
         let state = shared_state(&path);
-        Self { path, state }
+        Self {
+            path,
+            state,
+            calendar_owner: None,
+        }
+    }
+
+    /// Scope remote operations to the verified owner's assistant calendars.
+    pub fn for_assistant_calendar(&self, owner: i64) -> Self {
+        Self {
+            calendar_owner: Some(owner),
+            ..self.clone()
+        }
+    }
+
+    fn permits(&self, automation: &Automation) -> bool {
+        self.calendar_owner.is_none_or(|owner| {
+            let identity = &automation.task_request["standInOwner"];
+            automation.task_request["standInCalendar"].is_object()
+                && identity["userId"].as_i64() == Some(owner)
+                && identity["roleId"].as_str().is_some_and(|id| !id.is_empty())
+                && matches!(automation.conversation_mode, ConversationMode::Independent)
+                && automation.continuation_payload.is_none()
+        })
+    }
+
+    fn require_permitted(&self, automation: &Automation) -> Result<(), String> {
+        self.permits(automation)
+            .then_some(())
+            .ok_or_else(|| "automation not found".to_owned())
     }
 
     pub fn list(&self) -> Vec<Automation> {
         let Ok(state) = self.state.lock() else {
             return Vec::new();
         };
-        let mut items = state.automations.values().cloned().collect::<Vec<_>>();
+        let mut items: Vec<_> = if let Some(owner) = self.calendar_owner {
+            state
+                .calendar_index()
+                .by_owner
+                .get(&owner)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| state.automations.get(id))
+                .filter(|item| self.permits(item))
+                .cloned()
+                .collect()
+        } else {
+            state.automations.values().cloned().collect()
+        };
         items.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
         items
     }
@@ -251,10 +352,12 @@ impl AutomationStore {
             .ok()?
             .automations
             .get(automation_id)
+            .filter(|item| self.permits(item))
             .cloned()
     }
 
     pub fn create(&self, mut automation: Automation) -> Result<Automation, String> {
+        self.require_permitted(&automation)?;
         validate_automation(&automation)?;
         let now = Utc::now();
         if automation.id.trim().is_empty() {
@@ -275,6 +378,7 @@ impl AutomationStore {
         if stand_in_review::duplicate_review(&state, &automation) {
             return Err("This stand-in review template already exists for the account".into());
         }
+        state.calendar_index.take();
         state
             .automations
             .insert(automation.id.clone(), automation.clone());
@@ -283,6 +387,7 @@ impl AutomationStore {
     }
 
     pub fn update(&self, automation: Automation) -> Result<Automation, String> {
+        self.require_permitted(&automation)?;
         validate_automation(&automation)?;
         let mut state = self.lock_state()?;
         if stand_in_review::duplicate_review(&state, &automation) {
@@ -291,6 +396,7 @@ impl AutomationStore {
         let existing = state
             .automations
             .get(&automation.id)
+            .filter(|item| self.permits(item))
             .cloned()
             .ok_or_else(|| "automation not found".to_owned())?;
         if existing.version != automation.version {
@@ -311,6 +417,11 @@ impl AutomationStore {
         } else {
             initial_next_run_checked(&next.schedule, &next.timezone, now)?
         };
+        if existing.task_request["standInOwner"]["userId"]
+            != next.task_request["standInOwner"]["userId"]
+        {
+            state.calendar_index.take();
+        }
         state.automations.insert(next.id.clone(), next.clone());
         if let Err(error) = self.write_state(&state) {
             state.automations.insert(existing.id.clone(), existing);
@@ -321,11 +432,18 @@ impl AutomationStore {
 
     pub fn delete(&self, automation_id: &str) -> Result<bool, String> {
         let mut state = self.lock_state()?;
-        let removed = state.automations.remove(automation_id).is_some();
-        if removed {
-            self.write_state(&state)?;
+        if let Some(item) = state.automations.get(automation_id) {
+            self.require_permitted(item)?;
         }
-        Ok(removed)
+        let Some(existing) = state.automations.remove(automation_id) else {
+            return Ok(false);
+        };
+        state.calendar_index.take();
+        if let Err(error) = self.write_state(&state) {
+            state.automations.insert(automation_id.to_owned(), existing);
+            return Err(error);
+        }
+        Ok(true)
     }
 
     pub fn toggle(&self, automation_id: &str, enabled: bool) -> Result<Automation, String> {
@@ -360,6 +478,7 @@ impl AutomationStore {
             let active_count = state
                 .runs
                 .iter()
+                .map(|stored| &stored.run)
                 .filter(|run| {
                     run.automation_id == automation_id
                         && matches!(
@@ -437,7 +556,7 @@ impl AutomationStore {
                 }
             }
             state.automations.insert(automation_id, updated.clone());
-            state.runs.push(run.clone());
+            state.push_run(run.clone());
             if status == AutomationRunStatus::Pending {
                 due.push((updated, run));
             }
@@ -451,13 +570,16 @@ impl AutomationStore {
         &self,
         automation_id: &str,
     ) -> Result<(Automation, AutomationRun), String> {
-        let automation = self
-            .get(automation_id)
-            .ok_or_else(|| "automation not found".to_owned())?;
         let now = Utc::now();
         let mut state = self.lock_state()?;
+        let automation = state
+            .automations
+            .get(automation_id)
+            .filter(|item| self.permits(item))
+            .cloned()
+            .ok_or_else(|| "automation not found".to_owned())?;
         self.persist_interrupted_runs(&mut state)?;
-        let active = state.runs.iter().any(|run| {
+        let active = state.runs.iter().map(|stored| &stored.run).any(|run| {
             run.automation_id == automation_id
                 && matches!(
                     run.status,
@@ -483,7 +605,7 @@ impl AutomationStore {
             updated_at: now,
             coordination,
         };
-        state.runs.push(run.clone());
+        state.push_run(run.clone());
         prune_runs(&mut state);
         self.write_state(&state)?;
         Ok((automation, run))
@@ -551,7 +673,7 @@ impl AutomationStore {
         };
         let now = Utc::now();
         let mut automation_id = None;
-        for run in &mut state.runs {
+        for run in state.runs.iter_mut().map(|stored| &mut stored.run) {
             if run.coordination.is_none()
                 && run.task_id.as_deref() == Some(task_id)
                 && matches!(
@@ -572,6 +694,34 @@ impl AutomationStore {
     }
 
     pub fn list_runs(&self, automation_id: Option<&str>) -> Vec<AutomationRun> {
+        if let Some(owner) = self.calendar_owner {
+            let (Some(id), Ok(state)) = (automation_id, self.state.lock()) else {
+                return Vec::new();
+            };
+            if !state
+                .automations
+                .get(id)
+                .is_some_and(|item| self.permits(item))
+            {
+                return Vec::new();
+            }
+            let mut runs: Vec<_> = state
+                .calendar_index()
+                .runs_by_automation
+                .get(id)
+                .into_iter()
+                .flatten()
+                .map(|position| &state.runs[*position].run)
+                .filter(|run| {
+                    run.coordination
+                        .as_ref()
+                        .is_some_and(|binding| binding.user_id == owner)
+                })
+                .cloned()
+                .collect();
+            runs.sort_by_key(|run| std::cmp::Reverse(run.created_at));
+            return runs;
+        }
         self.list_matching_runs(|run| automation_id.is_none_or(|id| run.automation_id == id))
     }
 
@@ -586,6 +736,7 @@ impl AutomationStore {
             state.interrupted_run_ids = state
                 .runs
                 .iter()
+                .map(|stored| &stored.run)
                 .filter(|run| {
                     if !restored.contains(&run.id) || resumable_run_ids.contains(run.id.as_str()) {
                         return false;
@@ -613,7 +764,7 @@ impl AutomationStore {
         let mut next = state.clone();
         let now = Utc::now();
         let mut reconciled = 0;
-        for run in &mut next.runs {
+        for run in next.runs.iter_mut().map(|stored| &mut stored.run) {
             if next.interrupted_run_ids.contains(&run.id)
                 && matches!(
                     run.status,
@@ -645,6 +796,7 @@ impl AutomationStore {
         let mut runs = state
             .runs
             .iter()
+            .map(|stored| &stored.run)
             .filter(|run| matches_run(run))
             .cloned()
             .collect::<Vec<_>>();
@@ -653,12 +805,12 @@ impl AutomationStore {
     }
 
     pub fn get_run(&self, id: &str) -> Option<AutomationRun> {
-        self.state
-            .lock()
-            .ok()?
+        let state = self.state.lock().ok()?;
+        state
             .runs
-            .iter()
-            .find(|run| run.id == id)
+            .get(*state.run_positions.get(id)?)
+            .map(|stored| &stored.run)
+            .filter(|run| run.id == id)
             .cloned()
     }
 
@@ -669,17 +821,33 @@ impl AutomationStore {
         task_id: Option<String>,
         error: Option<String>,
     ) -> Result<(), String> {
-        self.update_run(run_id, |run| {
-            if matches!(
+        self.settle_coordinated_run_with_evaluation(run_id, status, task_id, error, false)
+    }
+
+    pub fn settle_coordinated_run_with_evaluation(
+        &self,
+        run_id: &str,
+        status: AutomationRunStatus,
+        task_id: Option<String>,
+        error: Option<String>,
+        enqueue_evaluation: bool,
+    ) -> Result<(), String> {
+        self.update_run_and_evaluation(run_id, |run| {
+            if !matches!(
                 run.status,
                 AutomationRunStatus::Pending | AutomationRunStatus::Running
             ) {
-                run.status = status;
-                if task_id.is_some() {
-                    run.task_id = task_id;
-                }
-                run.error = error;
+                return None;
             }
+            run.status = status;
+            if task_id.is_some() {
+                run.task_id = task_id;
+            }
+            run.error = error;
+            run.coordination
+                .as_ref()
+                .filter(|_| enqueue_evaluation)
+                .map(|binding| binding.user_id)
         })
     }
 
@@ -688,15 +856,47 @@ impl AutomationStore {
         run_id: &str,
         updater: impl FnOnce(&mut AutomationRun),
     ) -> Result<(), String> {
+        self.update_run_and_evaluation(run_id, |run| {
+            updater(run);
+            None
+        })
+    }
+
+    fn update_run_and_evaluation(
+        &self,
+        run_id: &str,
+        updater: impl FnOnce(&mut AutomationRun) -> Option<i64>,
+    ) -> Result<(), String> {
         let mut state = self.lock_state()?;
+        let position = state
+            .run_positions
+            .get(run_id)
+            .copied()
+            .ok_or_else(|| "automation run not found".to_owned())?;
         let run = state
             .runs
-            .iter_mut()
-            .find(|run| run.id == run_id)
+            .get_mut(position)
+            .map(|stored| &mut stored.run)
+            .filter(|run| run.id == run_id)
             .ok_or_else(|| "automation run not found".to_owned())?;
-        updater(run);
+        let previous = run.clone();
+        let owner = updater(run);
         run.updated_at = Utc::now();
-        self.write_state(&state)
+        let added = owner.filter(|owner| {
+            state
+                .pending_memory_evaluations
+                .entry(*owner)
+                .or_default()
+                .insert(run_id.to_owned())
+        });
+        if let Err(error) = self.write_state(&state) {
+            state.runs[position].run = previous;
+            if let Some(owner) = added {
+                state.remove_pending_memory_evaluation(owner, run_id);
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn lock_state(&self) -> Result<std::sync::MutexGuard<'_, AutomationState>, String> {
@@ -933,21 +1133,58 @@ fn validate_automation(automation: &Automation) -> Result<(), String> {
 }
 
 fn prune_runs(state: &mut AutomationState) {
+    let run_count = state.runs.len();
+    if state.calendar_index.get().is_some()
+        && state
+            .runs
+            .windows(2)
+            .any(|runs| runs[0].run.created_at < runs[1].run.created_at)
+    {
+        state.calendar_index.take();
+    }
     let mut counts = HashMap::<String, usize>::new();
     state
         .runs
-        .sort_by_key(|run| std::cmp::Reverse(run.created_at));
-    state.runs.retain(|run| {
-        if matches!(
-            run.status,
-            AutomationRunStatus::Pending | AutomationRunStatus::Running
-        ) {
-            return true;
+        .sort_by_key(|stored| std::cmp::Reverse(stored.run.created_at));
+    let mut position = 0;
+    state.runs.retain_mut(|stored| {
+        let run = &stored.run;
+        let evaluation_pending = run
+            .coordination
+            .as_ref()
+            .and_then(|binding| state.pending_memory_evaluations.get(&binding.user_id))
+            .is_some_and(|ids| ids.contains(&run.id));
+        let keep = if evaluation_pending
+            || matches!(
+                run.status,
+                AutomationRunStatus::Pending | AutomationRunStatus::Running
+            ) {
+            true
+        } else {
+            let count = counts.entry(run.automation_id.clone()).or_default();
+            *count += 1;
+            *count <= MAX_RUNS_PER_AUTOMATION
+        };
+        if keep {
+            if stored.position != position {
+                if let Some(indexed) = state
+                    .run_positions
+                    .get_mut(&run.id)
+                    .filter(|indexed| **indexed == stored.position)
+                {
+                    *indexed = position;
+                }
+                stored.position = position;
+            }
+            position += 1;
+        } else if state.run_positions.get(&run.id) == Some(&stored.position) {
+            state.run_positions.remove(&run.id);
         }
-        let count = counts.entry(run.automation_id.clone()).or_default();
-        *count += 1;
-        *count <= MAX_RUNS_PER_AUTOMATION
+        keep
     });
+    if state.runs.len() != run_count {
+        state.calendar_index.take();
+    }
 }
 
 fn read_state(path: &PathBuf) -> AutomationState {
@@ -961,11 +1198,19 @@ fn read_state(path: &PathBuf) -> AutomationState {
     if migrate_automation_state(&mut state, Utc::now()) {
         let _ = write_state_file(path, &state);
     }
+    for (position, stored) in state.runs.iter_mut().enumerate() {
+        state
+            .run_positions
+            .entry(stored.run.id.clone())
+            .or_insert(position);
+        stored.position = position;
+    }
     // Only runs read from disk can belong to a stopped Executor. Multiple
     // handlers can share this store with a scheduler already running.
     state.restored_active_run_ids = state
         .runs
         .iter()
+        .map(|stored| &stored.run)
         .filter(|run| {
             matches!(
                 run.status,
@@ -999,11 +1244,7 @@ fn write_state_file(path: &PathBuf, state: &AutomationState) -> Result<(), Strin
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let payload = serde_json::to_vec_pretty(&AutomationState {
-        version: AUTOMATION_STORE_VERSION,
-        ..state.clone()
-    })
-    .map_err(|error| error.to_string())?;
+    let payload = serde_json::to_vec_pretty(state).map_err(|error| error.to_string())?;
     let temp_path = path.with_extension("json.tmp");
     fs::write(&temp_path, payload).map_err(|error| error.to_string())?;
     fs::rename(temp_path, path).map_err(|error| error.to_string())

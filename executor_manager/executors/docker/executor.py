@@ -65,6 +65,19 @@ from shared.utils.task_identity import build_task_identity_env
 
 logger = setup_logger(__name__)
 
+#: Container states in which nothing is left running for a task. ``paused``
+#: and ``restarting`` are deliberately absent: a paused container still holds
+#: its processes, a restarting one runs again, and an unrecognised state must
+#: never be read as stopped.
+STOPPED_CONTAINER_STATUSES = frozenset({"exited", "dead", "removing", "created"})
+
+#: A container being removed still reports ``running`` for a moment after
+#: ``docker rm -f`` sends SIGKILL, so a cancel whose request drops with the
+#: connection waits briefly for Docker to mark the container stopped.
+CANCEL_STOP_WAIT_SECONDS = 3.0
+CANCEL_STOP_POLL_SECONDS = 0.25
+DOCKER_INSPECT_TIMEOUT_SECONDS = 10
+
 
 class DockerExecutor(Executor):
     """Docker executor for running tasks in Docker containers"""
@@ -204,9 +217,26 @@ class DockerExecutor(Executor):
                     execution_status["executor_name"],
                     execution_status.get("executor_namespace"),
                 )
-                # Check if container needs to be recreated (not running or doesn't exist)
-                if self._should_recreate_container(executor_name, task_id):
-                    execution_status["executor_name"] = executor_name
+                if is_sandbox_task and prepare_only:
+                    # Restore retries reserve a fresh runtime name under the task lease.
+                    status = self.get_container_status(
+                        executor_name, timeout=DOCKER_INSPECT_TIMEOUT_SECONDS
+                    )
+                    if status.get("status") != "not_found":
+                        return {
+                            "status": "failed",
+                            "executor_name": executor_name,
+                            "executor_namespace": execution_status[
+                                "executor_namespace"
+                            ],
+                            "error_msg": (
+                                "Could not confirm the reserved Docker container "
+                                "name is available; retry sandbox activation"
+                            ),
+                            "retryable": True,
+                        }
+                    self._create_new_container(task_dict, task_info, execution_status)
+                elif self._should_recreate_container(executor_name, task_id):
                     self._create_new_container(task_dict, task_info, execution_status)
                 elif prepare_only:
                     require_callback_token(
@@ -611,12 +641,18 @@ class DockerExecutor(Executor):
         callback_token = get_metadata_field(task, CALLBACK_TOKEN)
         sandbox = task_type == "sandbox"
         repository = get_sandbox_repository()
+        guard = (
+            {"require_pending_sandbox": True}
+            if sandbox and get_metadata_field(task, "prepare_only", False)
+            else {}
+        )
         if repository.save_executor_binding(
             task_id,
             executor_name,
             sandbox=sandbox,
             callback_token=callback_token,
             container_id=container_id,
+            **guard,
         ):
             return
 
@@ -1462,7 +1498,9 @@ class DockerExecutor(Executor):
                     "error_msg": "Docker container changed; retry deletion",
                 }
             if container_id is None:
-                status = self.get_container_status(executor_name).get("status")
+                status = self.get_container_status(
+                    executor_name, timeout=DOCKER_INSPECT_TIMEOUT_SECONDS
+                ).get("status")
                 if status == "not_found":
                     return {"status": "not_found"}
                 if status in {"error", "unknown", None}:
@@ -1573,6 +1611,57 @@ class DockerExecutor(Executor):
                 }
             except requests.RequestException as e:
                 logger.info(f"Failed to call cancel API for task {task_id}: {e}")
+
+                # The executor stops the run and sends its final callback before
+                # answering this request, and the backend may delete the container
+                # while handling that callback. If the container is gone or in a
+                # state that has no processes left, nothing is left to cancel, so
+                # the cancellation did take effect. Only a conclusive lookup of a
+                # stopped container counts: an inconclusive lookup, a frozen
+                # (paused) container or one that is restarting must stay a failure.
+                # Removal takes a moment after the kill, so keep looking for a
+                # bounded time instead of deciding on one early lookup.
+                remaining = CANCEL_STOP_WAIT_SECONDS
+                deadline = time.monotonic() + remaining
+                container_stopped = False
+                while remaining > 0:
+                    container_status = self.get_container_status(
+                        container_name, timeout=remaining
+                    )
+                    status_value = container_status.get("status")
+                    lookup_failed = status_value == "error" or bool(
+                        container_status.get("error_msg")
+                    )
+                    container_stopped = not lookup_failed and (
+                        not container_status.get("exists", False)
+                        or status_value in STOPPED_CONTAINER_STATUSES
+                    )
+
+                    if container_stopped or lookup_failed:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    time.sleep(min(CANCEL_STOP_POLL_SECONDS, remaining))
+                    remaining = deadline - time.monotonic()
+
+                if container_stopped:
+                    logger.info(
+                        f"Container {container_name} stopped while the cancel "
+                        f"request for task {task_id} was in flight "
+                        f"(exists={container_status.get('exists')}, "
+                        f"status={status_value}); treating cancel as successful"
+                    )
+                    return {
+                        "status": "success",
+                        "task_ids": task_ids,
+                        "containers": containers,
+                        "message": (
+                            f"Task {task_id} container stopped before the cancel "
+                            "request was acknowledged"
+                        ),
+                    }
+
                 return {
                     "status": "failed",
                     "error_msg": f"Failed to communicate with executor: {str(e)}",
@@ -1764,7 +1853,9 @@ class DockerExecutor(Executor):
         except Exception as e:
             logger.error(f"Error reporting validation stage: {e}")
 
-    def get_container_status(self, executor_name: str) -> Dict[str, Any]:
+    def get_container_status(
+        self, executor_name: str, timeout: Optional[float] = None
+    ) -> Dict[str, Any]:
         """Get detailed status information for a Docker container.
 
         This is a wrapper around the utils.get_container_status function
@@ -1772,6 +1863,7 @@ class DockerExecutor(Executor):
 
         Args:
             executor_name: Name of the container to check
+            timeout: Optional timeout in seconds for the Docker inspect command.
 
         Returns:
             Dict with the following fields:
@@ -1781,7 +1873,7 @@ class DockerExecutor(Executor):
                 - exit_code (int): Container exit code (0 = success, 137 = SIGKILL, etc)
                 - error_msg (str): Error message if any
         """
-        return get_container_status(executor_name)
+        return get_container_status(executor_name, timeout=timeout)
 
     def get_executor_task_id(self, executor_name: str) -> Optional[str]:
         """Get task_id from container label.

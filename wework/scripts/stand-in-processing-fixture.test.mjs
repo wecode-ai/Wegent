@@ -3,10 +3,11 @@
 import { Readable } from 'node:stream'
 import { describe, expect, test } from 'vitest'
 import { createDesktopScenario } from '../e2e/desktop/scenarios/stand-in-processing.scenario.mjs'
+import { createDesktopScenario as createRoleScenario } from '../e2e/desktop/scenarios/stand-in-role-delegation.scenario.mjs'
 import { createDesktopScenario as createCalendarScenario } from '../e2e/desktop/scenarios/serialized-calendar-arrangements.scenario.mjs'
 import { createDesktopScenario as createEmailScenario } from '../e2e/desktop/scenarios/stand-in-email.scenario.mjs'
 
-async function respond(input, { tools = [], kind } = {}) {
+async function respond(input, { tools = [], kind, create = createDesktopScenario } = {}) {
   const request = Readable.from([
     JSON.stringify({
       input,
@@ -18,7 +19,7 @@ async function respond(input, { tools = [], kind } = {}) {
   ])
   request.method = 'POST'
   let output
-  const handled = await createDesktopScenario({}).handleHttp(
+  const handled = await create({}).handleHttp(
     request,
     {
       writeHead() {},
@@ -33,6 +34,37 @@ async function respond(input, { tools = [], kind } = {}) {
 }
 
 describe('stand-in processing model fixture', () => {
+  test('only acknowledges the delayed failure of the rejected outside repository', async () => {
+    const notify = title => {
+      const failure = {
+        taskId: 'rejected-task',
+        title,
+        roleId: 'multi-repo-dev',
+        status: 'failed',
+        errorCode: 'workspace_unavailable',
+      }
+      return respond(
+        [
+          {
+            type: 'function_call_output',
+            call_id: 'multi-repo-outside-reject',
+            output:
+              "workspace_unavailable: Selected repository directory does not belong to the assistant's bound local project",
+          },
+          {
+            role: 'user',
+            content: `A specialist task could not start.\n${JSON.stringify(failure)}`,
+          },
+        ],
+        { create: createRoleScenario }
+      )
+    }
+    const output = await notify('越界仓库拒绝测试')
+    expect(output).toContain('response.completed')
+    expect(output).not.toContain('response.output_item.done')
+    await expect(notify('双仓联动开发')).rejects.toThrow(/Unexpected specialist dispatch failure/)
+  })
+
   test('continues the existing task when the primary history contains an earlier create request', async () => {
     const output = await respond(
       [

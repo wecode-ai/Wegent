@@ -501,15 +501,20 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       const [description] = JSON.parse(
         await control.command('getElementMetrics', `${CONTENT} .task-detail-workspace-description`)
       )
-      const [children] = JSON.parse(
-        await control.command('getElementMetrics', scoped('cloud-todo-toggle-children'))
+      const [addChild] = JSON.parse(
+        await control.command('getElementMetrics', scoped('issue-hierarchy-add-child'))
+      )
+      assert.equal(
+        await control.command('getElementCount', scoped('cloud-todo-toggle-children')),
+        '0',
+        'Empty child Issues section must stay hidden until a child Issue exists'
       )
       assert.ok(
-        properties && description && children,
-        'Expected properties, body and child section'
+        properties && description && addChild,
+        'Expected properties, add-child action and body'
       )
-      assert.ok(properties.bottom <= children.top + 1, 'Properties must precede child Issues')
-      assert.ok(children.bottom <= description.top + 1, 'Child Issues must precede the body')
+      assert.ok(properties.bottom <= addChild.top + 1, 'Properties must precede add-child action')
+      assert.ok(addChild.bottom <= description.top + 1, 'Add-child action must precede the body')
       await captureScreenshot(control, 'milestones-06-local-issue-assignment.png', 'body')
       await control.command('click', scoped('cloud-todo-detail-close'))
       await openMilestones(control)
@@ -656,6 +661,30 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await control.command('waitFor', scoped(`cloud-todo-card-milestone-${localIssue}`), {
         text: '协作交付目标',
       })
+      await control.command('click', scoped(`cloud-todo-card-${localIssue}`))
+      await control.command('waitFor', scoped('cloud-todo-toggle-children'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      if (
+        (await control.command('getAttribute', scoped('cloud-todo-toggle-children'), {
+          value: 'aria-expanded',
+        })) !== 'true'
+      ) {
+        await control.command('click', scoped('cloud-todo-toggle-children'))
+      }
+      await control.command('clickWhenEnabled', scoped('issue-children-add-child'))
+      await control.command('waitFor', scoped('cloud-todo-create-confirm'), {
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        await control.command('getAttribute', scoped('cloud-todo-create-parent'), {
+          value: 'data-value',
+        }),
+        localIssue,
+        'Child-list action must preselect its parent'
+      )
+      await control.command('click', scoped('cloud-todo-modal-close'))
+      await control.command('click', scoped('cloud-todo-detail-close'))
       await assertToolbarTypography(control)
       await selectCollaborationProjectView(control, CONTENT, 'milestones')
       await control.command('waitFor', scoped('milestones-back'))

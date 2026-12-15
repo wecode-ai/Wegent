@@ -97,7 +97,8 @@ async fn device_heartbeat_refreshes_presence_for_string_task_ids() {
         let key = key.clone();
         async move {
             timeout(Duration::from_secs(20), async {
-                let client = assert_heartbeats(&address, &token, &redis, &device_id, &key).await;
+                let client =
+                    assert_heartbeats(&address, &token, &mysql, &redis, &device_id, &key).await;
                 assert_managed_cloud_identity(&address, &token, &mysql, &redis, &device_id, &io)
                     .await;
                 assert_terminal_delivery(&client, &redis, &mysql, &device_id).await;
@@ -150,6 +151,7 @@ async fn fixture_redis(address: SocketAddr) -> RedisService {
 async fn assert_heartbeats(
     address: &str,
     token: &str,
+    mysql: &MysqlService,
     redis: &RedisService,
     device_id: &str,
     key: &str,
@@ -157,15 +159,25 @@ async fn assert_heartbeats(
     let client = PollClient::connect(address, NAMESPACE, &json!({"token": token}).to_string())
         .await
         .unwrap();
-    assert_eq!(
-        event_ack(
-            &client,
-            1,
-            "device:register",
-            json!({"device_id": device_id, "name": "Heartbeat E2E", "device_type": "local"}),
+    let registration = event_ack(
+        &client,
+        1,
+        "device:register",
+        json!({"device_id": device_id, "name": "Heartbeat E2E", "device_type": "local"}),
+    )
+    .await;
+    let (record_id,): (i64,) = mysql
+        .fetch_one(
+            "SELECT id FROM kinds WHERE user_id = ? AND kind = 'Device'
+             AND namespace = 'default' AND name = ?",
+            (USER_ID, device_id),
         )
-        .await,
-        json!({"success": true, "device_id": device_id, "device_route_id": device_id})
+        .await
+        .unwrap();
+    assert_eq!(
+        registration,
+        json!({"success": true, "device_id": device_id, "device_route_id": device_id,
+            "device_record_id": record_id, "device_type": "local"})
     );
     let registered = online(redis, key).await;
     assert_eq!(registered["socket_id"], client.socket_id());
@@ -317,10 +329,7 @@ async fn assert_managed_cloud_identity(
         "runtime_instance_id": "runtime-cloud", "runtime_transfer_port": 17888,
     });
     // Warm the local registration cache before the server repairs provisioning.
-    assert_eq!(
-        event_ack(&client, 9, "device:register", registration.clone()).await,
-        json!({"success": true, "device_id": name, "device_route_id": name}),
-    );
+    let local_ack = event_ack(&client, 9, "device:register", registration.clone()).await;
     let (record_id, mut document): (i64, Value) = mysql
         .fetch_one(
             "SELECT id, json FROM kinds WHERE user_id = ? AND kind = 'Device'
@@ -329,6 +338,11 @@ async fn assert_managed_cloud_identity(
         )
         .await
         .unwrap();
+    assert_eq!(
+        local_ack,
+        json!({"success": true, "device_id": name, "device_route_id": name,
+            "device_record_id": record_id, "device_type": "local"}),
+    );
     let original_presence = online(redis, &key).await;
     document["spec"]["deviceType"] = json!("cloud");
     document["spec"]["cloudConfig"] = json!({
@@ -370,7 +384,8 @@ async fn assert_managed_cloud_identity(
     }
     assert_eq!(
         event_ack(&client, 13, "device:register", registration.clone()).await,
-        json!({"success": true, "device_id": name, "device_route_id": name}),
+        json!({"success": true, "device_id": name, "device_route_id": name,
+            "device_record_id": record_id, "device_type": "cloud"}),
     );
     let records: Vec<AppDeviceRecord> = mysql
         .fetch_all(
@@ -422,7 +437,8 @@ async fn assert_managed_cloud_identity(
             })
         )
         .await,
-        json!({"success": true, "device_id": name, "device_route_id": name}),
+        json!({"success": true, "device_id": name, "device_route_id": name,
+            "device_record_id": record_id, "device_type": "cloud"}),
     );
 
     // The record-only deletion API soft-deletes the record, after which the
@@ -447,7 +463,8 @@ async fn assert_managed_cloud_identity(
             })
         )
         .await,
-        json!({"success": true, "device_id": name, "device_route_id": name}),
+        json!({"success": true, "device_id": name, "device_route_id": name,
+            "device_record_id": record_id, "device_type": "cloud"}),
     );
     let reactivated: Vec<AppDeviceRecord> = mysql
         .fetch_all(
@@ -590,7 +607,8 @@ async fn assert_stale_local_reactivation(
         registration["runtime_transfer_port"] = json!(transfer_port);
         assert_eq!(
             event_ack(client, ack_id, "device:register", registration.clone()).await,
-            json!({"success": true, "device_id": name, "device_route_id": name}),
+            json!({"success": true, "device_id": name, "device_route_id": name,
+                "device_record_id": record_id, "device_type": "cloud"}),
             "{case}",
         );
         let records: Vec<AppDeviceRecord> = mysql
@@ -847,6 +865,11 @@ async fn assert_app_recovery(
         runtime,
         other_runtime,
     } = device;
+    let record_id = route
+        .strip_prefix("app-record-")
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
     let connect = || async {
         PollClient::connect(address, NAMESPACE, &json!({"token": token}).to_string())
             .await
@@ -879,7 +902,8 @@ async fn assert_app_recovery(
             registration(runtime, "electron-new"),
         )
         .await,
-        json!({"success": true, "device_id": name, "device_route_id": route}),
+        json!({"success": true, "device_id": name, "device_route_id": route,
+            "device_record_id": record_id, "device_type": "app"}),
     );
     let rows = read_records().await;
     let migrated = rows
@@ -899,7 +923,8 @@ async fn assert_app_recovery(
             registration(runtime, "electron-original"),
         )
         .await,
-        json!({"success": true, "device_id": name, "device_route_id": route}),
+        json!({"success": true, "device_id": name, "device_route_id": route,
+            "device_record_id": record_id, "device_type": "app"}),
     );
 
     let rows = read_records().await;
@@ -940,7 +965,8 @@ async fn assert_app_recovery(
             registration(other_runtime, "electron-other-2"),
         )
         .await,
-        json!({"success": true, "device_id": name, "device_route_id": derived_route}),
+        json!({"success": true, "device_id": name, "device_route_id": derived_route,
+            "device_record_id": derived.id, "device_type": "app"}),
     );
     let rows = read_records().await;
     assert_eq!(rows.len(), before + 1);

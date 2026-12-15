@@ -1,3 +1,4 @@
+import { LOCAL_PROXY_SETTINGS_STORAGE_KEY } from '../shared/local-proxy-config.js'
 import { registerModelConfigurationCapabilities } from './model-configuration-capabilities.js'
 import { openInExternalBrowser } from './external-browser.js'
 import type { ModelConfigurationStore } from './model-configuration-store.js'
@@ -78,13 +79,18 @@ import {
   openFileInWorkspaceApp,
   saveCustomWorkspaceOpener,
 } from './local-workspace-openers.js'
+import {
+  getDefaultMacFileOpenerIcon,
+  listMacFileOpeners,
+  openMacFileWithApplication,
+} from './macos-file-openers.js'
 import type { DesktopHostEventBroker } from './desktop-host-events.js'
 import type { SecureValueStore } from './secure-value-store.js'
 import type { BrowserAnnotationController } from './browser-annotation-controller.js'
 import { RotatingLog } from '../runtime/rotating-log.js'
 import { registerMicrophoneDiagnostics } from './microphone-diagnostics.js'
 import { readMacosMicrophoneChecks } from './macos-microphone-diagnostics.js'
-import type { WeworkSyncRequest } from './wework-sync-request.js'
+import type { ScopedWeworkSyncRequest } from './wework-sync-request.js'
 import type { ApplicationMenu, ApplicationMenuCapabilityState } from './application-menu.js'
 import { openApplicationLogDirectory } from './application-log-directory.js'
 import {
@@ -283,7 +289,20 @@ export interface ElectronDesktopServices {
     patch: Record<string, unknown>,
     expectedTelemetryConsentRevision?: number
   ) => Promise<Record<string, unknown>>
-  weworkSyncRequest?: (request: WeworkSyncRequest) => Promise<unknown>
+  weworkSyncAccountScope?: (apiBaseUrl?: string) => Promise<{
+    accountScope: string
+    apiBaseUrl: string
+  }>
+  weworkSyncCreatePersonalTask?: (createParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncRespondToPersonalApproval?: (
+    approvalParams: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncSendPersonalMessage?: (sendParams: Record<string, unknown>) => Promise<unknown>
+  weworkSyncReadPortableFeed?: (
+    accountScope: string,
+    query: Record<string, unknown>
+  ) => Promise<unknown>
+  weworkSyncRequest?: (request: ScopedWeworkSyncRequest) => Promise<unknown>
 }
 
 interface ElectronNotificationInput {
@@ -1443,6 +1462,57 @@ export function createElectronCapabilityRouter(
     }
     return updated
   })
+  router.register('weworkSync.accountScope', params => {
+    if (!desktopServices.weworkSyncAccountScope) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncAccountScope(optionalStringParam(params, 'apiBaseUrl'))
+  })
+  router.register('weworkSync.createPersonalTask', params => {
+    if (!desktopServices.weworkSyncCreatePersonalTask) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncCreatePersonalTask(recordParam(params, 'createParams'))
+  })
+  router.register('weworkSync.respondToPersonalApproval', params => {
+    if (!desktopServices.weworkSyncRespondToPersonalApproval) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncRespondToPersonalApproval({
+      taskId: stringParam(params, 'taskId'),
+      requestUserInputResponse: recordParam(params, 'requestUserInputResponse'),
+    })
+  })
+  router.register('weworkSync.sendPersonalMessage', params => {
+    if (!desktopServices.weworkSyncSendPersonalMessage) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncSendPersonalMessage(recordParam(params, 'sendParams'))
+  })
+  router.register('weworkSync.readPortableFeed', params => {
+    if (!desktopServices.weworkSyncReadPortableFeed) {
+      throw new HostCapabilityError(
+        'capability_unavailable',
+        'Wework cloud synchronization is unavailable'
+      )
+    }
+    return desktopServices.weworkSyncReadPortableFeed(
+      stringParam(params, 'accountScope'),
+      recordParam(params, 'query')
+    )
+  })
   router.register('weworkSync.request', params => {
     if (!desktopServices.weworkSyncRequest) {
       throw new HostCapabilityError(
@@ -1455,6 +1525,7 @@ export function createElectronCapabilityRouter(
     const file = Object.hasOwn(params, 'file') ? recordParam(params, 'file') : null
     return desktopServices.weworkSyncRequest({
       apiBaseUrl: stringParam(params, 'apiBaseUrl'),
+      accountScope: stringParam(params, 'accountScope'),
       path: stringParam(params, 'path'),
       method: method as 'GET' | 'POST' | 'PUT',
       ...(Object.hasOwn(params, 'body') ? { body: params.body } : {}),
@@ -1475,7 +1546,7 @@ export function createElectronCapabilityRouter(
         : {}),
     })
   })
-  registerRendererStorageCapabilities(router, rendererStorage)
+  registerRendererStorageCapabilities(router, rendererStorage, desktopServices.syncLocalModels)
   router.register('pluginCatalog.readOpenAi', () => desktopServices.openAiCatalog.read())
   router.register('pluginCatalog.writeOpenAi', params =>
     desktopServices.openAiCatalog.write(stringParam(params, 'snapshot'))
@@ -1530,6 +1601,21 @@ export function createElectronCapabilityRouter(
     })
   )
   registerWorkspaceFileActions(router, () => requiredWindow(window))
+  router.register('workspace.listFileOpeners', params =>
+    listMacFileOpeners(stringParam(params, 'path'), booleanParam(params, 'includeIcons') ?? false)
+  )
+  router.register('workspace.getDefaultFileOpenerIcon', params =>
+    getDefaultMacFileOpenerIcon(stringParam(params, 'path'))
+  )
+  router.register('workspace.openFileWithApplication', async params => {
+    const path = stringParam(params, 'path')
+    const applicationPath = stringParam(params, 'applicationPath')
+    try {
+      await openMacFileWithApplication(path, applicationPath)
+    } catch (error) {
+      throw workspaceOpenerFailure('open_file', applicationPath, path, error)
+    }
+  })
   router.register('workspace.openFile', async params => {
     const opener = stringParam(params, 'opener')
     const path = stringParam(params, 'path')
@@ -1760,7 +1846,8 @@ export function createElectronCapabilityRouter(
 
 export function registerRendererStorageCapabilities(
   router: HostCapabilityRouter,
-  rendererStorage: RendererStorageStore
+  rendererStorage: RendererStorageStore,
+  syncLocalModels?: () => Promise<void>
 ): void {
   router.register('rendererStorage.readRetirements', params =>
     rendererStorage.readRetirements(stringParam(params, 'scope'))
@@ -1775,10 +1862,14 @@ export function registerRendererStorageCapabilities(
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
   )
   router.register('rendererStorage.update', async params => {
-    await rendererStorage.update({
-      clear: requiredBooleanParam(params, 'clear'),
-      changes: nullableStringRecordParam(params, 'changes'),
-    })
+    const clear = requiredBooleanParam(params, 'clear')
+    const changes = nullableStringRecordParam(params, 'changes')
+    await rendererStorage.update({ clear, changes })
+    if (clear || Object.hasOwn(changes, LOCAL_PROXY_SETTINGS_STORAGE_KEY)) {
+      void syncLocalModels?.().catch(() => {
+        console.warn('[runtime] local model synchronization after proxy settings change failed')
+      })
+    }
     return { persisted: true }
   })
 }

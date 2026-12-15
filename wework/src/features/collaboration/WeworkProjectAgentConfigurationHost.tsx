@@ -5,7 +5,11 @@ import {
   type SharedWorkspaceApi,
 } from '@wegent/collaboration'
 
-import type { createAgentResourceApi } from '@/api/agentResources'
+import {
+  agentRuntimeByShell,
+  agentShellByRuntime,
+  type createAgentResourceApi,
+} from '@/api/agentResources'
 import type { createLocalProjectChatAgentApi } from '@/api/local/localDelivery'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { ProjectChatAgentEditor } from '@/features/todo/ProjectChatAgentEditor'
@@ -98,9 +102,25 @@ export function createWeworkProjectAgentConfigurationHost(
           async listTemplateAgentModels(runtime, context) {
             if (context?.environmentId) {
               const source = context.location === 'cloud' ? agentResourceApi! : localAgentApi
-              const environments = await source.listEnvironments(context.projectId)
-              const selected = environments.find(item => item.id === context.environmentId)
-              if (!selected || (context.location === 'cloud' && !selected.project_authorized))
+              const workspaceEnvironment = context.workspaceEnvironment
+              const selected = workspaceEnvironment
+                ? {
+                    id: workspaceEnvironment.id,
+                    device_key: workspaceEnvironment.device_key ?? workspaceEnvironment.id,
+                    name: workspaceEnvironment.name,
+                    owner_type: workspaceEnvironment.owner_type,
+                    owner_id: workspaceEnvironment.owner_id,
+                    status: 'online' as const,
+                    project_authorized: false,
+                    models: [],
+                  }
+                : (await source.listEnvironments(context.projectId)).find(
+                    item => item.id === context.environmentId
+                  )
+              if (
+                !selected ||
+                (context.location === 'cloud' && context.projectId && !selected.project_authorized)
+              )
                 throw new Error('RUNNER_ENVIRONMENT_UNAVAILABLE')
               const catalog = await source.listNativeModels(selected, context.projectId)
               if (catalog.catalog_error) throw new Error(catalog.catalog_error)
@@ -145,7 +165,7 @@ export function createWeworkProjectAgentConfigurationHost(
               name: `template-${crypto.randomUUID()}`,
               displayName: agent.name,
               namespace,
-              runtime: agent.runtime === 'codex' ? 'Codex' : 'ClaudeCode',
+              runtime: agentShellByRuntime[agent.runtime],
               systemPrompt: agent.systemPrompt,
               capabilityMode: 'follow_device',
               model: { name: '' },
@@ -164,7 +184,7 @@ export function createWeworkProjectAgentConfigurationHost(
             if (!agent.runtime) throw new Error('template_agent_runtime_unsupported')
             return {
               name: agent.displayName || agent.name,
-              runtime: agent.runtime === 'Codex' ? 'codex' : 'claude_code',
+              runtime: agentRuntimeByShell[agent.runtime],
               systemPrompt: agent.systemPrompt,
               capabilityDescription: '',
             }

@@ -25,6 +25,8 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from executor_manager.config import config
+
 _app = None
 
 
@@ -195,6 +197,7 @@ def test_prepare_executor_rejects_missing_internal_service_token(
     client, mocker, monkeypatch
 ):
     monkeypatch.delenv("INTERNAL_SERVICE_TOKEN", raising=False)
+    monkeypatch.setattr(config, "_INTERNAL_SERVICE_TOKEN_FROM_FILE", "")
     repository = mocker.Mock(
         load_executor_callback_token=Mock(return_value="callback-token"),
         save_executor_binding=Mock(),
@@ -211,6 +214,34 @@ def test_prepare_executor_rejects_missing_internal_service_token(
 
     assert response.status_code == 401
     assert response.json() == {"detail": "Internal service token is not configured"}
+
+
+@pytest.mark.parametrize("environment_override", ["", "environment-token"])
+def test_prepare_executor_reads_token_from_dotenv(
+    client, mocker, monkeypatch, tmp_path, environment_override
+):
+    token_file = tmp_path / ".env"
+    token_file.write_text("INTERNAL_SERVICE_TOKEN='file-token'\n")
+    monkeypatch.setattr(
+        config,
+        "_INTERNAL_SERVICE_TOKEN_FROM_FILE",
+        config._read_internal_service_token_file(token_file),
+    )
+    monkeypatch.setenv("INTERNAL_SERVICE_TOKEN", environment_override)
+    process = mocker.patch(
+        "executor_manager.routers.routers.task_processor.process_tasks",
+        return_value={42: {"status": "success", "executor_name": "executor-42"}},
+    )
+
+    response = client.post(
+        "/executor-manager/executors/prepare",
+        json={"task_id": 42, "subtask_id": 43},
+        headers={"Authorization": f"Bearer {environment_override or 'file-token'}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["executor_name"] == "executor-42"
+    process.assert_called_once()
 
 
 def test_prepare_executor_rejects_wrong_internal_service_token(client, mocker):

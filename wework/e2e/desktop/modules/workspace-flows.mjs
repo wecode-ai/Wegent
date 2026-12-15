@@ -246,12 +246,17 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('clickWhenEnabled', firstDevice, { timeoutMs })
   const modelMenu = `[data-testid="${prefix}-model-menu"]`
   const nativeOption = `${modelMenu} [role="option"][data-value='${identity}']`
+  const openModelMenu = async () => {
+    await control.command('waitFor', model, { enabled: true, timeoutMs })
+    await control.command('scrollIntoView', model, { visible: true })
+    await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  }
   const revealNativeOption = async () => {
     await control.command('waitFor', nativeOption, { timeoutMs })
     await control.command('scrollIntoView', nativeOption, { visible: true })
     await control.command('waitFor', nativeOption, { timeoutMs, visible: true })
   }
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: identity, timeoutMs })
   await control.command('waitFor', `${model}[data-value='${identity}']`, { timeoutMs })
@@ -262,7 +267,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
     timeoutMs,
     true
   )
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await control.command('waitFor', modelMenu, { timeoutMs, visible: true })
   assert.equal(
     Number(await control.command('getElementCount', `${nativeOption}:not([aria-disabled="true"])`)),
@@ -272,7 +277,7 @@ export async function selectProjectRunnerModel(control, timeoutMs) {
   await control.command('press', model, { key: 'Escape' })
   await control.command('waitFor', `${model}[aria-expanded="false"]`, { timeoutMs })
   await selectAgentEnvironment(control, `${prefix}-environment`, environmentId, timeoutMs)
-  await control.command('setExpanded', model, { value: 'true', timeoutMs, visible: true })
+  await openModelMenu()
   await revealNativeOption()
   await control.command('select', model, { value: 'user_select' })
   await control.command('waitFor', `${model}[data-value="user_select"]`, { timeoutMs })
@@ -309,7 +314,8 @@ export async function selectCloudAgentModel(
   request,
   modelName,
   timeoutMs,
-  environmentId = null
+  environmentId = null,
+  runtime = 'codex'
 ) {
   const dialog = 'wework-agent-resource-creator'
   await control.command('waitFor', `[data-testid="${dialog}-tab-runtime"][aria-expanded="false"]`, {
@@ -340,6 +346,14 @@ export async function selectCloudAgentModel(
     visible: false,
     timeoutMs,
   })
+  if (runtime === 'claude_code') {
+    await selectWhenOptionAvailable(
+      control,
+      '[data-testid="wework-agent-runtime"]',
+      'ClaudeCode',
+      timeoutMs
+    )
+  }
   await selectAgentEnvironment(
     control,
     'wework-agent-environment',
@@ -353,7 +367,7 @@ export async function selectCloudAgentModel(
   const model = models.data.find(item => item.name === modelName && item.type === 'public')
   assert.ok(model, `The cloud model ${modelName} must be available to the creating user`)
   const identity = JSON.stringify([
-    'codex',
+    runtime,
     'cloud',
     model.type,
     model.namespace,
@@ -737,6 +751,28 @@ async function waitForWorkbenchDebugState(
     await new Promise(resolvePromise => setTimeout(resolvePromise, 100))
   }
   throw new Error(`${message}: ${JSON.stringify(lastSnapshot)}`)
+}
+
+export async function stopRuntimeResponse(
+  control,
+  { button = '[data-testid="pause-response-button"]', timeoutMs = DEFAULT_STEP_TIMEOUT_MS } = {}
+) {
+  await control.command('clickWhenEnabled', button, { visible: true, timeoutMs })
+  await control.command('waitFor', '[data-testid="assistant-stopped-notice"]', { timeoutMs })
+}
+
+export async function reopenRuntimeConversation(control, { taskId, row, timeoutMs }) {
+  await control.command('waitFor', row, { timeoutMs })
+  await control.command('clickWhenEnabled', row, { timeoutMs })
+  await waitForWorkbenchDebugState(
+    control,
+    snapshot =>
+      snapshot.workbench?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.currentRuntimeTask?.taskId === taskId &&
+      snapshot.pane?.transcript?.loading === false,
+    `The restarted workbench did not restore conversation ${taskId}`,
+    timeoutMs
+  )
 }
 
 async function waitForStableSnapshot(control, predicate, message) {

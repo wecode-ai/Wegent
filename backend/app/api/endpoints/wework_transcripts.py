@@ -40,6 +40,7 @@ from app.services.wework_transcript_storage import (
 )
 
 router = APIRouter()
+reference_router = APIRouter()
 
 
 @router.get(
@@ -49,6 +50,9 @@ router = APIRouter()
 )
 def get_transcript_endpoint(
     transcript_id: str,
+    portable_archive_sequence: int | None = Query(
+        default=None, ge=1, alias="portableArchiveSequence"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -60,6 +64,7 @@ def get_transcript_endpoint(
                 user_id=current_user.id,
                 transcript_id=transcript_id,
             ),
+            portable_archive_sequence=portable_archive_sequence,
         )
     )
 
@@ -88,7 +93,8 @@ def renew_lease_endpoint(
     return _lease_response(transcript)
 
 
-@router.post(
+# @router.post('/{transcript_id}/segments')  # Public route handled by Rust.
+@reference_router.post(
     "/{transcript_id}/segments",
     response_model=TranscriptAppendResponse,
     response_model_by_alias=True,
@@ -103,7 +109,9 @@ def upload_segment_endpoint(
     try:
         request = TranscriptSegmentCommitRequest.model_validate_json(metadata)
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors()) from exc
+        raise HTTPException(
+            status_code=422, detail=exc.errors(include_input=False)
+        ) from exc
     transcript, appended = _translate(
         lambda: wework_transcript_service.upload_segment(
             db,
@@ -210,11 +218,17 @@ def _lease_response(transcript: WeworkTranscript) -> TranscriptLeaseResponse:
 def _transcript_response(
     db: Session,
     transcript: WeworkTranscript,
+    *,
+    portable_archive_sequence: int | None = None,
 ) -> TranscriptResponse:
-    archives = wework_transcript_service.list_archives(
-        db,
-        transcript_db_id=transcript.id,
-    )
+    if portable_archive_sequence is None:
+        archives = wework_transcript_service.list_archives(
+            db, transcript_db_id=transcript.id
+        )
+    else:
+        archives = wework_transcript_service.list_portable_archive_at(
+            db, transcript_db_id=transcript.id, sequence=portable_archive_sequence
+        )
     return TranscriptResponse(
         transcriptId=transcript.transcript_id,
         parentTranscriptId=transcript.parent_transcript_id or None,

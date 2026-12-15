@@ -133,6 +133,7 @@ export interface BrowserHostEvent {
     | 'popup'
     | 'annotation-request'
     | 'toggle-panel-request'
+    | 'close-panel-tab-request'
   payload: Record<string, unknown>
 }
 
@@ -568,14 +569,17 @@ export class EmbeddedBrowserManager {
         const configuredShortcut = windowLabel
           ? this.rightPanelShortcuts.get(windowLabel)
           : undefined
-        if (
-          (key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
-            key === configuredShortcut) &&
-          contents.isFocused()
-        ) {
+        // Keyboard events inside a webview do not bubble to the workspace's key handler.
+        const toggle =
+          key === rightWorkspaceBrowserToggleKey(process.platform === 'darwin') ||
+          key === configuredShortcut
+        const close =
+          (process.platform === 'darwin' && key === 'Command+W') ||
+          (process.platform === 'win32' && key === 'Control+W')
+        if ((toggle || close) && contents.isFocused()) {
           event.preventDefault()
           if (!input.isAutoRepeat) {
-            this.emit('toggle-panel-request', {
+            this.emit(toggle ? 'toggle-panel-request' : 'close-panel-tab-request', {
               label: entry.label,
               nativeLabel: entry.nativeLabel,
             })

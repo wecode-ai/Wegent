@@ -35,17 +35,42 @@ async fn assignment_history_includes_archived_work_and_preserves_ownership() {
             handler.mark_archived_link_deleted(&link).unwrap();
         }
     }
-    let payload = json!({"userId":7,"assignments":[{
+    let assignment = json!({
         "projectId":"project","itemId":"issue","humanAssignmentId":"human"
-    }]});
+    });
+    let payload = json!({"userId":7,"assignments":[assignment.clone(), assignment]});
     let result = handler
-        .dispatch("runtime.stand_in.assignment_tasks", payload)
+        .dispatch("runtime.stand_in.assignment_tasks", payload.clone())
         .await
         .unwrap();
     assert_eq!(result["items"].as_array().unwrap().len(), 1);
     assert_eq!(result["items"][0]["taskId"], "archived");
     assert_eq!(result["items"][0]["status"], "archived");
     assert_eq!(result["items"][0]["runtimeHandle"]["origin"], origin);
+    handler
+        .store
+        .update_task("archived", |task| {
+            task.runtime_handle["origin"]["humanAssignmentId"] = json!("new-human");
+        })
+        .unwrap();
+    assert_eq!(
+        handler.stand_in_assignment_tasks(payload).unwrap()["items"],
+        json!([])
+    );
+    handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
+    let current = handler
+        .stand_in_assignment_tasks(json!({"userId":7,"assignments":[{
+            "projectId":"project","itemId":"issue","humanAssignmentId":"new-human"
+        }]}))
+        .unwrap();
+    let mut current_ids: Vec<_> = current["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| task["taskId"].as_str().unwrap())
+        .collect();
+    current_ids.sort_unstable();
+    assert_eq!(current_ids, ["archived", "reassigned"]);
     assert!(handler
         .stand_in_assignment_tasks(json!({"assignments":[]}))
         .is_err());
@@ -757,12 +782,14 @@ async fn existing_manual_binding_prevents_another_device_from_creating_a_task() 
 }
 
 #[tokio::test]
-async fn existing_matching_role_does_not_revalidate_unrelated_roles() {
+async fn accepted_assignment_is_not_revalidated_when_multiple_roles_match() {
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
+    handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
+    handler.backend_connection = Arc::new(Mutex::new(None));
     handler.upsert_local_task(RuntimeTaskLink {
-        local_task_id: "stand-in-human-review".into(),
+        local_task_id: "existing-issue-conversation".into(),
         status: "running".into(),
         runtime_handle: json!({"origin":{"type":"issue_dispatch","initiatedBy":"stand_in","standInId":"review","userId":7,"projectStore":"cloud","cloudProjectId":"project","loopItemId":"issue","humanAssignmentId":"human"}}),
         ..RuntimeTaskLink::default()
@@ -770,12 +797,35 @@ async fn existing_matching_role_does_not_revalidate_unrelated_roles() {
     let configs = ["review", "docs"].map(
         |id| json!({"id":id,"projectId":"project","projectStore":"cloud","userId":7,"tags":[id]}),
     );
-    let issue = json!({"id":"issue","assignee_user_id":7,"tags":["review"],"human_task_binding":{"humanAssignmentId":"human","assignmentId":"assignment"}});
-    handler
-        .start_cloud_stand_in_with_roles(&configs, &issue)
-        .await
-        .unwrap();
+    for tags in [json!(["review"]), json!(["review", "docs"])] {
+        let issue = json!({"id":"issue","assignee_user_id":7,"tags":tags,"human_task_binding":{"humanAssignmentId":"human","assignmentId":"assignment"}});
+        // No backend is connected. A replay must stop before requesting assignments.
+        handler
+            .start_cloud_stand_in_with_roles(&configs, &issue)
+            .await
+            .unwrap();
+        // The actual recipient may no longer be the first matching role.
+        let mut reordered = configs.clone();
+        reordered.reverse();
+        let reads = handler.store.full_task_read_count();
+        handler
+            .start_cloud_assignment_attempt(&reordered, &issue)
+            .await
+            .unwrap();
+        if issue["tags"].as_array().unwrap().len() > 1 {
+            assert_eq!(handler.store.full_task_read_count(), reads);
+        }
+    }
     assert!(handler.local_task_link("stand-in-human-docs").is_none());
+    let reassigned = json!({"id":"issue","assignee_user_id":7,"tags":["review","docs"],"human_task_binding":{"humanAssignmentId":"new-human","assignmentId":"new-assignment"}});
+    let error = handler
+        .start_cloud_assignment_attempt(&configs, &reassigned)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.code, "cloud_unavailable",
+        "Reassignment must revalidate"
+    );
 }
 
 #[tokio::test]

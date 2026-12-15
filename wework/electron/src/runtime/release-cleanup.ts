@@ -19,17 +19,33 @@ interface PreservedOwner {
   snapshot: string
 }
 
+export interface ReleaseRemovalTarget {
+  slot: string
+  stage?: string
+}
+
 export interface ReleaseCleanupPlan {
   markers: string[]
-  releases: string[]
+  releases: ReleaseRemovalTarget[]
   snapshots: string[]
 }
 
 /** Resolve every live dependency before deleting any release or recovery metadata. */
-export async function planReleaseCleanup(store: ReleaseStore): Promise<ReleaseCleanupPlan> {
+export async function planReleaseCleanup(
+  store: ReleaseStore,
+  scope: 'all' | 'snapshots' = 'all'
+): Promise<ReleaseCleanupPlan> {
   const plan: ReleaseCleanupPlan = { markers: [], releases: [], snapshots: [] }
   const active = await store.active()
   if (!active) return plan
+  const activation = await store.activation()
+  const snapshots = new Set<string>()
+  if (activation) snapshots.add(activation.snapshot)
+  const last = await optionalText(join(store.root, 'last-activation.json'))
+  if (last) snapshots.add(storedReleaseId(JSON.parse(last).snapshot))
+  const snapshotIds = await directoryNames(join(store.root, 'snapshots'))
+  if (scope === 'snapshots' && snapshotIds.every(id => snapshots.has(id))) return plan
+
   if (!(await stat(active.profileRoot)).isDirectory())
     throw new Error('The active release profile is not a directory')
   await access(join(active.profileRoot, 'package.json'), constants.R_OK)
@@ -37,7 +53,6 @@ export async function planReleaseCleanup(store: ReleaseStore): Promise<ReleaseCl
   const physicalSlots = await realpath(slots)
   const entries = await readdir(slots, { withFileTypes: true })
   const ids = entries.filter(entry => entry.isDirectory()).map(entry => releaseId(entry.name))
-  const activation = await store.activation()
   const roots = new Set<string>([active.id])
   for (const id of [
     await optionalText(join(store.root, 'previousHealthy')),
@@ -45,20 +60,18 @@ export async function planReleaseCleanup(store: ReleaseStore): Promise<ReleaseCl
     activation?.to,
   ])
     if (id) roots.add(releaseId(id))
-  const snapshots = new Set<string>()
-  if (activation) snapshots.add(activation.snapshot)
-  const last = await optionalText(join(store.root, 'last-activation.json'))
-  if (last) snapshots.add(storedReleaseId(JSON.parse(last).snapshot))
   const owners = await preservedReleaseRoots(store, ids, roots, snapshots)
   const bridge = await optionalText(join(store.root, 'bridge'))
   if (bridge) for (const id of await pathOwners(slots, physicalSlots, bridge)) roots.add(id)
   const retained = await retainedReleases(store, roots, owners, snapshots, physicalSlots)
-  for (const marker of owners)
-    if (!retained.has(marker.owner))
-      plan.markers.push(join(store.slot(marker.slot), 'preserved-data-snapshot'))
-  const obsolete = ids.filter(id => !retained.has(id))
-  plan.releases = await releaseRemovalPaths(store, active, obsolete)
-  plan.snapshots = (await directoryNames(join(store.root, 'snapshots')))
+  if (scope === 'all') {
+    for (const marker of owners)
+      if (!retained.has(marker.owner))
+        plan.markers.push(join(store.slot(marker.slot), 'preserved-data-snapshot'))
+    const obsolete = ids.filter(id => !retained.has(id))
+    plan.releases = await releaseRemovalPaths(store, active, obsolete)
+  }
+  plan.snapshots = snapshotIds
     .filter(id => !snapshots.has(id))
     .map(id => join(store.root, 'snapshots', id))
   return plan
@@ -110,6 +123,12 @@ async function retainedReleases(
   physicalSlots: string
 ): Promise<Set<string>> {
   const retained = new Set<string>()
+  const preservedByOwner = new Map<string, PreservedOwner[]>()
+  for (const marker of owners) {
+    const markers = preservedByOwner.get(marker.owner)
+    if (markers) markers.push(marker)
+    else preservedByOwner.set(marker.owner, [marker])
+  }
   // Set iteration includes new dependencies and terminates even for shared or cyclic owners.
   for (const id of roots) {
     if (retained.has(id)) continue
@@ -119,11 +138,9 @@ async function retainedReleases(
     for (const path of releasePaths(release))
       for (const owner of await pathOwners(join(store.root, 'slots'), physicalSlots, path))
         roots.add(owner)
-    for (const owner of owners) {
-      if (retained.has(owner.owner)) {
-        roots.add(owner.slot)
-        snapshots.add(owner.snapshot)
-      }
+    for (const marker of preservedByOwner.get(id) ?? []) {
+      roots.add(marker.slot)
+      snapshots.add(marker.snapshot)
     }
   }
   return retained
@@ -219,11 +236,12 @@ async function releaseRemovalPaths(
   store: ReleaseStore,
   active: DesktopRelease,
   obsolete: string[]
-): Promise<string[]> {
-  const paths: string[] = []
+): Promise<ReleaseRemovalTarget[]> {
+  const targets: ReleaseRemovalTarget[] = []
   const installation = await optionalText(join(store.root, 'macos-application'))
   const physicalRoot = installation ? await realpath(store.root) : null
   for (const id of obsolete) {
+    let stage: string | undefined
     if (installation) {
       const executable = join(
         installation,
@@ -231,16 +249,16 @@ async function releaseRemovalPaths(
         'MacOS',
         active.executable.split(/[\\/]/).at(-1)!
       )
-      const stage = dirname(macosInstallationStage(executable, id))
-      const value = await optionalText(join(stage, 'release-owner.json'))
+      const candidate = dirname(macosInstallationStage(executable, id))
+      const value = await optionalText(join(candidate, 'release-owner.json'))
       if (value) {
         const owner = JSON.parse(value)
         if (owner.schemaVersion !== 1 || owner.storeRoot !== physicalRoot || owner.releaseId !== id)
           throw new Error('The macOS release cleanup owner does not match')
-        paths.push(stage)
+        stage = candidate
       }
     }
-    paths.push(store.slot(id))
+    targets.push({ slot: store.slot(id), ...(stage ? { stage } : {}) })
   }
-  return paths
+  return targets
 }

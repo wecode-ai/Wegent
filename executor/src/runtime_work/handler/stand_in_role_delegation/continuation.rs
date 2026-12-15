@@ -158,7 +158,7 @@ impl RuntimeWorkRpcHandler {
             .await?;
         }
         if intent["sourceRoute"].is_null() {
-            let link = self.local_task_link(id).ok_or_else(denied)?;
+            let link = self.stand_in_orchestration_task(id).ok_or_else(denied)?;
             self.validate_local_role_attempt_binding(&link, intent, identity.user)?;
             self.validate_continued_read_sources(identity, &link, args)?;
         } else {

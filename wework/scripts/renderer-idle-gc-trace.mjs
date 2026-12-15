@@ -5,7 +5,8 @@ import {
   waitForCompletedPerformanceTrace,
 } from './ai-verify-devtools.mjs'
 import {
-  rendererPhaseWindows,
+  rendererPhaseWindowKeys,
+  summarizeRendererGcMetadata,
   summarizeRendererPhaseTrace,
 } from './renderer-profile-diagnostics.mjs'
 
@@ -21,7 +22,7 @@ export function createRendererPhaseTrace({
   phase,
   rendererOrigin,
 }) {
-  assert.ok(Object.hasOwn(rendererPhaseWindows, phase))
+  assert.ok(phase === 'concurrent' || Object.hasOwn(rendererPhaseWindowKeys, phase))
   const categories = [
     'toplevel',
     'v8',
@@ -126,17 +127,29 @@ export function createRendererPhaseTrace({
           formatTrace(trace, pids, undefined, rendererOrigin),
           phase
         )
-        const window = summary[rendererPhaseWindows[phase]]
+        const windows =
+          phase === 'concurrent'
+            ? Object.values(summary.phases)
+            : [{ window: summary[rendererPhaseWindowKeys[phase]], threadCpu: summary.threadCpu }]
         result = {
           ...summary,
+          gcMetadata: summarizeRendererGcMetadata(
+            trace,
+            pids,
+            phase === 'idle' ? summary.idleWindowUs : undefined
+          ),
           complete:
-            Number.isFinite(window.start) &&
-            Number.isFinite(window.end) &&
+            windows.every(
+              ({ window, threadCpu }) =>
+                Number.isFinite(window?.start) &&
+                Number.isFinite(window?.end) &&
+                window.end > window.start &&
+                threadCpu.omittedThreads === 0
+            ) &&
             !traceDataLoss &&
             lost === 0 &&
             summary.retention.discardedSlices === 0 &&
-            summary.retention.discardedMetadata === 0 &&
-            summary.threadCpu.omittedThreads === 0,
+            summary.retention.discardedMetadata === 0,
           categories,
           maximumTraceBytes,
           traceBufferSizeInKb,

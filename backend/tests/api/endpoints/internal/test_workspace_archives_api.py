@@ -18,6 +18,8 @@ from app.models.user import User
 from app.schemas.kind import ArchiveInfo
 from app.services.workspace_archive import archive_service, archive_storage_service
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 ACTIVE_TASK_STATES = [TaskResource.STATE_ACTIVE, TaskResource.STATE_SUBSCRIPTION]
 
 INTERNAL_SERVICE_HEADERS = {"Authorization": "Bearer test-internal-token"}

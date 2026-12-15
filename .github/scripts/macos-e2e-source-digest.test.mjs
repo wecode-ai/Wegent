@@ -81,6 +81,8 @@ for (const component of Object.keys(incompleteDigests)) {
           : {
               "shared/assets/codex-models/openai.json": "Embedded models",
               "shared/data/builtin-connector-apps.json": "Embedded connectors",
+              "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json":
+                '{"plugins":[]}\n',
             }),
       };
       for (const [file, content] of Object.entries(contextInputs)) {

@@ -384,6 +384,16 @@ pub fn cleanup_personal_plugin_package(
     remove_personal_package_artifact(&artifact_root, cleanup_token)
 }
 
+pub fn personal_plugin_source_exists(marketplace_path: &Path, plugin_name: &str) -> bool {
+    marketplace_path.is_absolute()
+        && validate_plugin_name(plugin_name).is_ok()
+        && resolve_managed_personal_plugin(
+            &marketplace_root_from_path(marketplace_path),
+            plugin_name,
+        )
+        .is_ok()
+}
+
 pub fn list_personal_plugins(
     request: ListPersonalPluginsRequest,
 ) -> Result<PersonalMarketplaceListResult, String> {
@@ -482,9 +492,15 @@ pub fn rollback_plugin_import(request: PluginImportMutationRequest) -> Result<()
 pub fn read_plugin_cloud_links(
     request: ReadPluginCloudLinksRequest,
 ) -> Result<Vec<LocalPluginCloudLink>, String> {
-    let resolved = Path::new(&request.marketplace_path)
-        .canonicalize()
-        .map_err(|error| format!("Failed to resolve personal marketplace: {error}"))?;
+    // The managed registry lives outside the marketplace and can predate its
+    // directory on first startup. Only accept a missing root at the managed path.
+    let resolved = match Path::new(&request.marketplace_path).canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            validated_personal_marketplace_path(&request.marketplace_path)?
+        }
+        Err(error) => return Err(format!("Failed to resolve personal marketplace: {error}")),
+    };
     read_plugin_cloud_links_strict(&marketplace_root_from_path(&resolved))
 }
 

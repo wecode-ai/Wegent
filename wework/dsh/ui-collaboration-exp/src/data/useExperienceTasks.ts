@@ -63,6 +63,7 @@ export function useExperienceTasks(
     () => snapshot.related.rows.map(row => ({ ...row, loading: active && row.loading })),
     [snapshot.related.rows, active]
   )
+  const relatedBySource = new Map(related.map(row => [row.api, row.pages] as const))
   const all = snapshot.all
   const completeCatalog = useMemo(
     () =>
@@ -93,9 +94,7 @@ export function useExperienceTasks(
         .filter(row => row.source === source && (JSON.parse(row.key) as string[])[0] === project.id)
         .flatMap(row => row.value ?? []),
       issues: [
-        ...(related
-          .find(row => row.api === source.api)
-          ?.items.filter(issue => issue.cloud_project_id === project.id) ?? []),
+        ...(relatedBySource.get(source.api)?.projectItems(project.id) ?? []),
         ...(relevance === 'all'
           ? (all.find(row => row.source === source && row.project.id === project.id)?.issues ?? [])
           : []),

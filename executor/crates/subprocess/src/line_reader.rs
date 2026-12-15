@@ -27,28 +27,44 @@ impl<R: AsyncBufRead + Unpin> LineReader<R> {
 
     /// Like `read_line`, retaining partial UTF-8 and newline bytes across cancellation.
     pub async fn read_line(&mut self, output: &mut String) -> io::Result<usize> {
+        if let Some(limit) = self.maximum {
+            return self.read_bounded_line(output, limit).await;
+        }
+        self.reader.read_until(b'\n', &mut self.pending).await?;
+        self.finish_line(output)
+    }
+
+    pub async fn read_bounded_line(
+        &mut self,
+        output: &mut String,
+        max_bytes: usize,
+    ) -> io::Result<usize> {
+        let max_bytes = self
+            .maximum
+            .map_or(max_bytes, |maximum| maximum.min(max_bytes));
         loop {
-            let available = self.reader.fill_buf().await?;
-            if available.is_empty() {
+            let input = self.reader.fill_buf().await?;
+            if input.is_empty() {
                 break;
             }
-            let end = available.iter().position(|byte| *byte == b'\n');
-            let count = end.map_or(available.len(), |offset| offset + 1);
-            if self
-                .maximum
-                .is_some_and(|maximum| self.pending.len() + count > maximum)
-            {
+            let newline = input.iter().position(|byte| *byte == b'\n');
+            let count = newline.map_or(input.len(), |index| index + 1);
+            if self.pending.len().saturating_add(count) > max_bytes {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "Subprocess output line exceeds its limit",
+                    "subprocess line exceeds limit",
                 ));
             }
-            self.pending.extend_from_slice(&available[..count]);
+            self.pending.extend_from_slice(&input[..count]);
             self.reader.consume(count);
-            if end.is_some() {
+            if newline.is_some() {
                 break;
             }
         }
+        self.finish_line(output)
+    }
+
+    fn finish_line(&mut self, output: &mut String) -> io::Result<usize> {
         let text = std::str::from_utf8(&self.pending)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         output.push_str(text);
@@ -137,5 +153,18 @@ mod tests {
             Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::InvalidData
         ));
         assert!(reader.pending.len() <= 4);
+    }
+
+    #[test]
+    fn bounded_read_rejects_before_copying_over_the_limit() {
+        let mut reader = LineReader::new(std::io::Cursor::new(b"oversized\n"));
+        let mut context = Context::from_waker(Waker::noop());
+        let mut line = String::new();
+        assert!(matches!(
+            Box::pin(reader.read_bounded_line(&mut line, 5)).as_mut().poll(&mut context),
+            Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::InvalidData
+        ));
+        assert!(line.is_empty());
+        assert!(reader.pending.is_empty());
     }
 }

@@ -85,7 +85,8 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
   let generation = 0
   let resolutionRevision = 0
   let started = false
-  let refreshActive = false
+  let taskBusy = false
+  let pendingTaskRefresh: symbol | undefined
   let stopPolling: (() => void) | undefined
   const isCurrent = () => started && listeners.size > 0
   function publish(change: Partial<EnvironmentSnapshot>) {
@@ -107,6 +108,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
   }) {
     if (!isCurrent()) return
     const requestInput = input
+    const taskRefreshAtStart = pendingTaskRefresh
     const ownerGeneration = generation
     const requestIsCurrent = () => started && listeners.size > 0 && ownerGeneration === generation
     const {
@@ -232,9 +234,20 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       }
       const info = await loadEnvironmentInfo(latestWorkspaceProject, latestActiveWorkspaceTarget, {
         ...(force ? { force: true } : {}),
-        ...(shareInflight === false ? { shareInflight: false } : {}),
+        ...(shareInflight === false || (force && taskRefreshAtStart)
+          ? { shareInflight: false }
+          : {}),
         onPartialInfo: partialInfo => applyEnvironmentInfo(partialInfo, true),
       })
+      if (
+        force &&
+        info.error === undefined &&
+        requestIsCurrent() &&
+        requestSequence === requestId &&
+        pendingTaskRefresh === taskRefreshAtStart
+      ) {
+        pendingTaskRefresh = undefined
+      }
       applyEnvironmentInfo(info, false)
     } catch (error) {
       if (requestIsCurrent() && requestSequence === requestId) {
@@ -250,6 +263,10 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       }
     }
   }
+  function loadAutomatically(showLoading: boolean) {
+    return load({ force: pendingTaskRefresh !== undefined, showLoading })
+  }
+
   async function resolveTarget() {
     const ownerGeneration = generation
     const resolutionInput = input
@@ -278,7 +295,7 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         })
       }
     }
-    if (input.autoLoad) await load({ force: false, showLoading: true })
+    if (input.autoLoad) await loadAutomatically(true)
   }
   return {
     getSnapshot: () => snapshot,
@@ -299,6 +316,11 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         input.apiOwner !== next.apiOwner ||
         input.loadEnvironmentInfo !== next.loadEnvironmentInfo ||
         input.getProjectWorkspaceRoot !== next.getProjectWorkspaceRoot
+      const wasPolling = input.autoLoad && taskBusy
+      const shouldPoll = next.autoLoad && active
+      const taskFinished = taskBusy && !active
+      if (taskFinished) pendingTaskRefresh = Symbol()
+      taskBusy = active
       input = next
       readKey = nextReadKey
       listeners.add(listener)
@@ -306,14 +328,12 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
         deviceId: snapshot.workspaceTarget?.deviceId,
         devices: input.devices,
         onReconnect: () => {
-          void load({ force: true, showLoading: true, shareInflight: false })
+          if (input.autoLoad) void load({ force: true, showLoading: true, shareInflight: false })
         },
       })
-      const wasRefreshActive = refreshActive
-      refreshActive = active
-      if (!started || wasRefreshActive !== active) {
+      if (!started || wasPolling !== shouldPoll) {
         stopPolling?.()
-        stopPolling = active
+        stopPolling = shouldPoll
           ? pollWorkbenchPresentation(
               () => void load({ force: true, showLoading: false }),
               30_000,
@@ -327,8 +347,8 @@ export function createWorkbenchPaneEnvironmentSource(initial: EnvironmentSourceI
       } else if (queryChanged) {
         requestSequence += 1
         void resolveTarget()
-      } else if (wasRefreshActive && !active) {
-        void load({ force: true, showLoading: false })
+      } else if (taskFinished && input.autoLoad) {
+        void loadAutomatically(false)
       }
       return () => {
         listeners.delete(listener)

@@ -2,14 +2,18 @@ import type { ProjectCoordinationBinding, StandInExecutorApi } from '@/api/stand
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { useTranslation } from '@/hooks/useTranslation'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
+import type { ProjectChatClient } from '@wegent/chat-core'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useMemo, useState, useSyncExternalStore } from 'react'
 import { createProjectCoordinationResource } from './projectCoordinationResource'
 
 type ProjectCoordinationPanelProps = {
   api: StandInExecutorApi
+  projectChatClient?: ProjectChatClient
   userId: number
   deviceId: string
+  localDeviceId: string
+  deviceNamesById: Readonly<Record<string, string>>
   projectId: string
   projectStore: 'local' | 'cloud'
   groupId: string
@@ -33,8 +37,11 @@ export function ProjectCoordinationPanel(props: ProjectCoordinationPanelProps) {
 
 function ProjectCoordinationPanelContent({
   api,
+  projectChatClient,
   userId,
   deviceId,
+  localDeviceId,
+  deviceNamesById,
   projectId,
   projectStore,
   groupId,
@@ -51,8 +58,8 @@ function ProjectCoordinationPanelContent({
     [projectId, projectStore, groupId]
   )
   const resource = useMemo(
-    () => createProjectCoordinationResource(api, userId, deviceId, target),
-    [api, userId, deviceId, target]
+    () => createProjectCoordinationResource(api, userId, deviceId, target, projectChatClient),
+    [api, userId, deviceId, target, projectChatClient]
   )
   const snapshot = useSyncExternalStore(
     resource.subscribe,
@@ -70,6 +77,25 @@ function ProjectCoordinationPanelContent({
         : undefined
   const binding = state?.binding
   const mine = snapshot.data?.mine
+  const deviceName = (id: string) =>
+    id === localDeviceId
+      ? t('standIn.current_device')
+      : Object.hasOwn(deviceNamesById, id)
+        ? deviceNamesById[id]
+        : undefined
+  const selectedDeviceName =
+    deviceName(deviceId) ?? t('standIn.project_coordinator.selected_device')
+  const ownerStatus = (owner: ProjectCoordinationBinding, selected: boolean) => {
+    const ownerName = t(
+      owner.userId === userId
+        ? 'standIn.project_coordinator.coordination_self'
+        : 'standIn.project_coordinator.coordination_member'
+    )
+    const device = selected
+      ? selectedDeviceName
+      : (deviceName(owner.deviceId) ?? t('standIn.project_coordinator.other_device'))
+    return t('standIn.project_coordinator.coordination_owner', { owner: ownerName, device })
+  }
 
   const update = async (enabled: boolean, takingOver = false) => {
     if (!state || pending) return
@@ -112,12 +138,7 @@ function ProjectCoordinationPanelContent({
             ? t('standIn.loading')
             : !binding?.enabled
               ? t('standIn.project_coordinator.coordination_off')
-              : mine
-                ? t('standIn.project_coordinator.coordination_mine')
-                : t('standIn.project_coordinator.coordination_owner', {
-                    user: binding.userId,
-                    device: binding.deviceId,
-                  })}
+              : ownerStatus(binding, mine === true)}
         </span>
         {state && (!binding?.enabled || !mine) && state.canEnable && (
           <ControlButton
@@ -158,10 +179,7 @@ function ProjectCoordinationPanelContent({
             onClick={async () => {
               setPending(true)
               try {
-                const result = await api.projectProcessing(userId, deviceId, target, true)
-                resource.update(current =>
-                  current ? { ...current, processing: result, processingError: undefined } : current
-                )
+                await resource.checkProcessing()
                 setError(undefined)
               } catch (cause) {
                 setError({
@@ -180,13 +198,18 @@ function ProjectCoordinationPanelContent({
       <p className="mt-1 text-xs text-text-muted">
         {t('standIn.project_coordinator.coordination_help')}
       </p>
-      {processing && !processing.error && (
+      {processing && !processing.error && !processing.dispatchFailed && (
         <p className="mt-1 text-xs text-text-muted">
           {t(
             processing.running
               ? 'standIn.project_coordinator.coordination_running'
               : 'standIn.project_coordinator.coordination_waiting'
           )}
+        </p>
+      )}
+      {processing?.dispatchFailed && (
+        <p role="alert" className="mt-2 text-error">
+          {t('standIn.project_coordinator.coordination_dispatch_failed')}
         </p>
       )}
       {(actionError || displayedError || processing?.error) && (
@@ -222,10 +245,14 @@ function ProjectCoordinationPanelContent({
         open={takeover !== null}
         pending={pending}
         title={t('standIn.project_coordinator.takeover_title')}
-        description={t('standIn.project_coordinator.takeover_help', {
-          user: takeover?.userId,
-          device: takeover?.deviceId,
-        })}
+        description={
+          takeover
+            ? t('standIn.project_coordinator.takeover_help', {
+                current: ownerStatus(takeover, false),
+                device: selectedDeviceName,
+              })
+            : undefined
+        }
         cancelLabel={t('standIn.cancel')}
         confirmLabel={t('standIn.project_coordinator.takeover')}
         confirmTestId="project-coordination-takeover-confirm"

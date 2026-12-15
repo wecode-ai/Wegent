@@ -102,7 +102,7 @@ async def _require_offline_and_idle(
 
 
 def _has_active_project_execution(db: Session, user_id: int, device: Kind) -> bool:
-    from app.services.loop_item_executions.service import CAPACITY_STATUSES
+    from app.services.loop_item_executions.service import ACTIVE_STATUSES
 
     execution = LoopItemExecution
     query = db.query(execution.id).filter(
@@ -111,7 +111,7 @@ def _has_active_project_execution(db: Session, user_id: int, device: Kind) -> bo
             {device_connection_route_id(device), runtime_device_route_id(device)}
         ),
         execution.runtime_device_id != "",
-        execution.status.in_(CAPACITY_STATUSES),
+        execution.status.in_(ACTIVE_STATUSES),
     )
     runtime = device.json.get("spec", {}).get("runtimeInstanceId")
     if runtime:

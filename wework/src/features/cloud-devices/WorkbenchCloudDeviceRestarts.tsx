@@ -9,6 +9,7 @@ import { busyCloudSandboxIds } from './cloudDeviceUpgradeReminder'
 import { createCloudDeviceRestartSource } from './cloudDeviceRestartSource'
 import {
   CloudDeviceRestartContext,
+  CloudDeviceUpgradeReminderContext,
   cloudDeviceRestartKey,
   useWorkbenchCloudDeviceRestarts,
 } from './useWorkbenchCloudDeviceRestarts'
@@ -55,7 +56,6 @@ export function WorkbenchCloudDeviceRestarts({
   const actions = useMemo(
     () => ({
       requestRestart,
-      remindOnUse: source.remindOnUse,
       progress,
       isConfirming: confirmation.length > 0,
       isRestarting: (device: DeviceInfo) =>
@@ -63,12 +63,14 @@ export function WorkbenchCloudDeviceRestarts({
           progress[cloudDeviceRestartKey(device)]?.phase ?? 'idle'
         ),
     }),
-    [source, requestRestart, progress, confirmation.length]
+    [requestRestart, progress, confirmation.length]
   )
 
   return (
     <CloudDeviceRestartContext.Provider value={actions}>
-      {children}
+      <CloudDeviceUpgradeReminderContext.Provider value={source.remindOnUse}>
+        {children}
+      </CloudDeviceUpgradeReminderContext.Provider>
       <CloudDeviceRestartDialog
         devices={confirmation.map(target => {
           if (!upgrade) return target

@@ -2,7 +2,10 @@ import type { AITableApi } from '@/api/aitable'
 import type { ProjectChatClient } from '@/api/backend/projectChatSocket'
 import type { CloudLoopItem, CloudProject, LoopItemTaskBinding } from '@/api/deliveries'
 import type { createProjectChatAgentApi } from '@/api/projectChatAgents'
-import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
+import {
+  AttachmentPreviewContext,
+  createDialogAttachmentPreview,
+} from '@/components/chat/AttachmentPreviewContext'
 import { createWeworkDeliverySharedWorkspaceApi } from '@/features/collaboration/weworkSharedWorkspaceApi'
 import { PendingCommandApprovalContext } from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -11,7 +14,6 @@ import { saveBlobToDownloads } from '@/lib/blobDownload'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { trackBusinessEvent } from '@/telemetry/businessEvents'
 import type { ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
-import type { WorkspaceAttachmentPreviewSource } from '@/types/workspace-files'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import type {
   CollaborationAssignment,
@@ -32,7 +34,7 @@ import {
   TodoEditor as SharedIssueDetailEditor,
 } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Send } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useCallback, useContext, useMemo, useState, useSyncExternalStore } from 'react'
 import { AITableTaskFields } from './AITableTaskFields'
@@ -176,6 +178,9 @@ export function TodoEditor(props: TodoEditorProps) {
   const { t, i18n } = useTranslation('common')
   const pendingCommandApproval = useContext(PendingCommandApprovalContext)
   const [taskLinkRevision, setTaskLinkRevision] = useState(0)
+  const [executionApprovalTarget, setExecutionApprovalTarget] = useState<HTMLDivElement | null>(
+    null
+  )
   const taskOwnerUserId = props.project?.project_store === 'local' ? 0 : props.currentUserId
   const collaboratorEditingSupported = props.project?.project_store !== 'local'
   const showPersonalTaskAction = canCreatePersonalTask(props)
@@ -279,20 +284,24 @@ export function TodoEditor(props: TodoEditorProps) {
     },
     [port.attachments]
   )
-  const openStagedAttachment = useCallback((source: WorkspaceAttachmentPreviewSource) => {
-    setPreview({
-      index: 0,
-      files: [
-        {
-          ...source,
-          sizeBytes: 0,
-          download: async () => {
-            await saveBlobToDownloads(await source.loadFile(), source.filename)
-          },
-        },
-      ],
-    })
-  }, [])
+  const openStagedAttachment = useMemo(
+    () =>
+      createDialogAttachmentPreview(source => {
+        setPreview({
+          index: 0,
+          files: [
+            {
+              ...source,
+              sizeBytes: 0,
+              download: async () => {
+                await saveBlobToDownloads(await source.loadFile(), source.filename)
+              },
+            },
+          ],
+        })
+      }),
+    []
+  )
   const loadTeams = useCallback(
     () => props.teamApi?.listTeams() ?? Promise.resolve([]),
     [props.teamApi]
@@ -320,9 +329,12 @@ export function TodoEditor(props: TodoEditorProps) {
         disabled={!context.editable}
       />
     ),
+    executionApprovalTargetRef:
+      props.presentation === 'workspace-panel' ? setExecutionApprovalTarget : undefined,
     renderActivity: context =>
       props.projectChatClient && context.project ? (
         <TaskActivityView
+          approvalTarget={executionApprovalTarget}
           assignmentReceipts={assignmentReceipts}
           commentAssignment={context.commentAssignment}
           commentActions={context.commentActions}
@@ -408,7 +420,7 @@ export function TodoEditor(props: TodoEditorProps) {
                   title={`${t('todo.personal_task_title')} · ${t('todo.personal_task_description')}`}
                   onClick={onCreateTask}
                 >
-                  <Send aria-hidden="true" size={14} />
+                  <Plus aria-hidden="true" size={14} />
                   {t('todo.create_personal_task')}
                 </ControlButton>
               </span>

@@ -610,6 +610,27 @@ describe('SmartAppsMarketplacePage', () => {
     }
   )
 
+  test('shows the model network region in Smart app model controls', async () => {
+    const intranetModel: UnifiedModel = {
+      name: 'deepseek-v4',
+      type: 'public',
+      displayName: 'DeepSeek-V4',
+      namespace: 'default',
+      resourceUserId: 1,
+      config: { ui: { region: 'intranet' } },
+    }
+    workbenchModels.current = [intranetModel]
+    const modelKey = localHarnessModelOptionKey(intranetModel)
+    listInstalled.mockResolvedValue([{ ...importedInstallation, modelKey }])
+
+    render(<SmartAppsMarketplacePage api={api()} mode="owned" />)
+
+    const selector = await screen.findByTestId('harness-app-model-research-desk')
+    expect(selector).toHaveTextContent('内网:DeepSeek-V4')
+    fireEvent.click(selector)
+    expect(await screen.findByRole('option', { name: '内网:DeepSeek-V4' })).toBeInTheDocument()
+  })
+
   test.each(['pending', 'failed'])(
     'keeps marketplace discovery visible but blocks installation until %s local discovery recovers',
     async discoveryState => {

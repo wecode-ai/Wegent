@@ -346,13 +346,13 @@ it.each([false, true])(
       const mode = find('task-comment-form-assignment-mode')
       expect(mode?.dataset.assignmentMode).toBe('current')
       expect(mode?.getAttribute('aria-label')).toContain('Assign current Issue')
-      expect(mode?.textContent).toBe('')
+      expect(mode?.textContent).toBe('This issue')
       await act(async () => mode?.click())
       expect(find('task-comment-form-create-child')).not.toBeNull()
       await act(async () => find('task-comment-form-create-child')?.click())
       expect(mode?.dataset.assignmentMode).toBe('child')
       expect(mode?.getAttribute('aria-label')).toContain('Create child Issue')
-      expect(mode?.textContent).toBe('')
+      expect(mode?.textContent).toBe('Sub-issue')
       expect(find('task-comment-form-assignee')?.textContent).not.toContain('Release group')
       const comment = find('independent-issue-comment') as HTMLTextAreaElement
       const body = 'Follow up on the rollout'

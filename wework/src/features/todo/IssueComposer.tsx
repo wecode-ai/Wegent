@@ -1,3 +1,4 @@
+import type { ProjectRuntimeTaskDraft } from '@/features/workbench/workbenchContextTypes'
 import {
   isDefaultWorkItemProject,
   type CloudLoopItem,
@@ -7,15 +8,17 @@ import {
 import { type ProjectChatControls, type ProjectWorkControls } from '@/components/chat/ChatInput'
 import { AttachmentBadges } from '@/components/chat/composer/AttachmentBadges'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
-import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
 import { Tooltip } from '@/components/ui/tooltip'
-import { selectedModelExecutionFields } from '@/features/workbench/runtimeModelSelection'
+import {
+  inferRuntimeName,
+  selectedModelExecutionFields,
+} from '@/features/workbench/runtimeModelSelection'
 import { WorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useTranslation } from '@/hooks/useTranslation'
 import { resolveRuntimeTaskProjects } from '@/lib/runtime-project'
 import { resolveRuntimeTaskWorkspaceBinding } from '@/lib/runtime-task-workspace-binding'
 import { cn } from '@/lib/utils'
-import type { ProjectExecutionMode, ProjectWithTasks, RuntimeTaskCreateRequest } from '@/types/api'
+import type { ProjectExecutionMode, ProjectWithTasks } from '@/types/api'
 import { issueDraftFromText } from '@wegent/collaboration'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { SelectField } from '@wegent/collaboration/controls/SelectField'
@@ -55,7 +58,7 @@ interface IssueComposerProps {
     description: string
     files: File[]
     createTask: boolean
-    taskRequest?: RuntimeTaskCreateRequest
+    taskRequest?: ProjectRuntimeTaskDraft
     continueCreating?: boolean
     status?: CloudLoopItem['status']
     priority?: CloudLoopItem['priority']
@@ -265,7 +268,7 @@ export function IssueComposer({
         ? {
             taskRequest: {
               schemaVersion: 2,
-              runtime: 'codex',
+              ...(selectedModel ? { runtime: inferRuntimeName(selectedModel) } : {}),
               message: description,
               ...(selectedWorkspaceBinding ?? {}),
               ...(selectedLocalProject && executionMode === 'git_worktree'
@@ -452,18 +455,6 @@ export function IssueComposer({
                 onSelectProject={project =>
                   selectBoard(`${project.project_store}:${String(project.id)}`)
                 }
-              />
-            ) : undefined
-          }
-          projectWorkBarTrailingContext={
-            creationMode === 'task' ? (
-              <WorkbenchHarnessSelector
-                runtime="codex"
-                harnesses={[]}
-                enabledHarnesses={[]}
-                loading={false}
-                detectionFailed={false}
-                onRuntimeChange={() => undefined}
               />
             ) : undefined
           }

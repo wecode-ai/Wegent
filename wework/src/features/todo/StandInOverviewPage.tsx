@@ -20,14 +20,14 @@ import type { WorkspaceNavigationDetail } from '@/lib/navigation'
 import { navigateTo, WORKSPACE_NAVIGATION_EVENT } from '@/lib/navigation'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import { getStandInErrorMessage } from '@/lib/stand-in-error-message'
-import { isStandInConversationInstance } from '@/lib/runtime-task-visibility'
-import { findWorkbenchDevice, getUnambiguousWorkbenchDeviceAliases } from '@/lib/workbench-device'
+import { isStandInMemoryReviewTask } from '@/lib/runtime-task-visibility'
+import { findWorkbenchDevice } from '@/lib/workbench-device'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { useDOMEvent, useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
-import { PanelRight, SlidersHorizontal } from 'lucide-react'
+import { PanelRight, SlidersHorizontal, Workflow } from 'lucide-react'
 import type { ComponentProps, ReactNode, Ref } from 'react'
 import {
   useCallback,
@@ -64,7 +64,7 @@ import type { StandInSettingsShortcut } from './StandInSettingsLayout'
 import type { StandInSettingsHandle } from './StandInSettingsPage'
 import { StandInSettingsPage } from './StandInSettingsPage'
 import { StandInTeamAndShareControls } from './StandInTeamAndShareControls'
-import { mergeStandInWorkItems, standInWorkRole } from './standInWork'
+import { collectStandInOverview, standInWorkRole } from './standInWork'
 import { StandInWorkList } from './StandInWorkList'
 import { usePersonalStandIn } from './usePersonalStandIn'
 import { useStandInInbox } from './useStandInInbox'
@@ -93,9 +93,10 @@ export function StandInOverviewPage({
   onSelectLocation,
   initialSelectedRoleId,
   headerActions,
+  rightWorkspaceAction,
   primarySettingsActions,
   roleLifecycleActions,
-  directoryError,
+  directoryErrorForDevice,
   isKnownAssistantDevice,
   localDeviceId,
   entryRequestKey,
@@ -122,10 +123,11 @@ export function StandInOverviewPage({
   onSelectLocation?(deviceId: string, roleId?: string, openSettings?: boolean): void
   initialSelectedRoleId?: string
   headerActions?: ReactNode
+  rightWorkspaceAction?: ReactNode
   stoppedContent?: ReactNode
   primarySettingsActions?: ReactNode
   roleLifecycleActions?(definition: PersonalAssistantDefinition): ReactNode
-  directoryError?: string
+  directoryErrorForDevice?: (deviceId: string) => string | undefined
   isKnownAssistantDevice?: (id: string) => boolean
   localDeviceId?: string
   entryRequestKey?: number
@@ -138,7 +140,7 @@ export function StandInOverviewPage({
   onSelectAssistantDevice?(deviceId: string): Promise<void>
 }) {
   const { t } = useTranslation('common')
-  const { items: taskReminderItems } = useWorkbenchTaskReminders()
+  const { items: taskReminderItems, unreadMessageCounts } = useWorkbenchTaskReminders()
   const state = usePersonalStandIn(
     props.services,
     props.userId,
@@ -434,10 +436,14 @@ export function StandInOverviewPage({
       setReview(null)
       setProfile(null)
       setDetailsAnchor(null)
+      setDelegationTarget(null)
       open()
     })
   const openMemory = useStableEvent(() => leavePanel(() => openProfile('memory')))
-  const [delegationPanelScope, setDelegationPanelScope] = useState<string | null>(null)
+  const [delegationTarget, setDelegationTarget] = useState<{
+    scope: string
+    anchor: HTMLElement
+  } | null>(null)
   const detailsScope = JSON.stringify([
     props.userId,
     deviceId,
@@ -445,7 +451,14 @@ export function StandInOverviewPage({
     conversationScope,
     active,
   ])
-  const delegationPanelOpen = !deviceStopped && delegationPanelScope === detailsScope
+  const delegationAvailable = !deviceStopped && !shared && api && deviceId && saved
+  const delegationAnchor =
+    delegationAvailable &&
+    active &&
+    delegationTarget?.scope === detailsScope &&
+    delegationTarget.anchor.isConnected
+      ? delegationTarget.anchor
+      : null
   const detailsAnchor = detailsTarget?.scope === detailsScope ? detailsTarget.anchor : null
   const rolesById = new Map(state.draft?.roles.map(role => [role.id, role]))
   if (primaryDeviceId) {
@@ -477,9 +490,24 @@ export function StandInOverviewPage({
     state.draft?.roles.find(value => value.id === roleId)
   const activityRoleId = roleId ?? '@primary'
   const roleInbox = inbox.items.filter(
-    work => work.roleId === activityRoleId && (work.messageCount > 0 || work.task)
+    work =>
+      work.roleId === activityRoleId &&
+      (work.messageCount > 0 || work.task) &&
+      !(work.task && isStandInMemoryReviewTask(work.task))
   )
-  const items = mergeStandInWorkItems(taskReminderItems, inbox.items, deviceId, props.projects)
+  const { work, findConversation } = useMemo(
+    () =>
+      collectStandInOverview(
+        taskReminderItems,
+        inbox.items,
+        deviceId,
+        props.projects,
+        props.devices,
+        props.userId
+      ),
+    [taskReminderItems, inbox.items, deviceId, props.projects, props.devices, props.userId]
+  )
+  const items = work
     .filter(item => {
       const issue = standInIndependentIssueOrigin(item) ?? standInOrigin(item)
       if (typeof issue?.userId === 'number' && issue.userId !== props.userId) return false
@@ -492,18 +520,9 @@ export function StandInOverviewPage({
       )
     })
     .sort((a, b) => standInState(b).updatedAt.localeCompare(standInState(a).updatedAt))
-  const identityTaskId = standInConversationTaskId(props.userId, roleId)
-  const aliases = getUnambiguousWorkbenchDeviceAliases(props.devices)
   const conversationTaskId =
-    taskReminderItems.find(
-      item =>
-        (aliases.get(item.address.deviceId) ?? item.address.deviceId) ===
-          (conversationDevice
-            ? (aliases.get(conversationDevice) ?? conversationDevice)
-            : undefined) &&
-        item.task.runtimeHandle?.standInIdentityHistorical !== true &&
-        isStandInConversationInstance(item.task, identityTaskId)
-    )?.address.taskId ?? identityTaskId
+    findConversation(conversationDevice, roleId)?.address.taskId ??
+    standInConversationTaskId(props.userId, roleId)
   const roleItems = items.filter(item => {
     const origin = item.task.runtimeHandle?.origin as
       | { roleDelegation?: { ancestors?: string[] } }
@@ -607,6 +626,7 @@ export function StandInOverviewPage({
   const visibleOverviewError = detailsAnchor ? overviewError : undefined
   const visibleProposalError =
     state.saved && !team && !shared && !viewedProposalId ? proposalFailureMessage : undefined
+  const directoryError = deviceId ? directoryErrorForDevice?.(deviceId) : undefined
   const showDirectoryError =
     directoryError &&
     directoryError !== visibleProfileError &&
@@ -713,7 +733,8 @@ export function StandInOverviewPage({
             version={saved.version}
             currentPrompt={savedRole?.prompt ?? saved.primary?.prompt ?? ''}
             teamRef={savedRole?.teamRef ?? (roleId ? undefined : saved.primary?.teamRef)}
-            onApply={async (before, after) => {
+            onUndo={reload}
+            onApply={async (before, after, expectedVersion) => {
               const linked = (savedRole ?? saved.primary)?.teamRef?.startsWith('LA-')
               const latest = await api.personalGet(
                 saved.userId,
@@ -725,6 +746,7 @@ export function StandInOverviewPage({
               if (
                 !identity ||
                 identity.teamRef !== (savedRole ?? saved.primary)?.teamRef ||
+                (expectedVersion !== undefined && latest.version !== expectedVersion) ||
                 actual !== before
               )
                 throw new Error(t('standIn.workspace.learning_report.stale'))
@@ -927,6 +949,13 @@ export function StandInOverviewPage({
           <StandInNavigation
             conversationName={shared ? `${shared.name} · ${shared.owner_name}` : team?.name}
             roles={roles}
+            unreadCount={role => {
+              const item = findConversation(
+                role?.executionDeviceId ?? primaryConversationDevice,
+                role?.id
+              )
+              return item ? (unreadMessageCounts?.get(item.key) ?? 0) : 0
+            }}
             projects={props.projects}
             roleId={roleId}
             deviceId={deviceId}
@@ -963,23 +992,34 @@ export function StandInOverviewPage({
               }}
             />
           )}
-          {!deviceStopped && !shared && api && deviceId && saved && (
+          {delegationAvailable && (
             <Tooltip label={t('standIn.delegation.panel')} side="bottom" align="end">
               <ControlButton
                 variant="unstyled"
                 type="button"
                 data-testid="stand-in-delegation-panel-toggle"
                 aria-label={t('standIn.delegation.title')}
-                aria-expanded={delegationPanelOpen}
-                aria-controls={delegationPanelOpen ? 'stand-in-delegation-panel' : undefined}
-                onClick={() => setDelegationPanelScope(delegationPanelOpen ? null : detailsScope)}
-                className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${team ? 'px-2' : 'w-11 md:w-8'} ${delegationPanelOpen ? 'bg-muted' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={Boolean(delegationAnchor)}
+                aria-controls={delegationAnchor ? 'stand-in-delegation-panel' : undefined}
+                onClick={event => {
+                  setDetailsAnchor(null)
+                  setDelegationTarget(
+                    delegationAnchor ? null : { scope: detailsScope, anchor: event.currentTarget }
+                  )
+                }}
+                className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${team ? 'px-2' : 'w-11 md:w-8'} ${delegationAnchor ? 'bg-muted' : ''}`}
               >
-                <PanelRight aria-hidden="true" className="size-4" />
+                {rightWorkspaceAction ? (
+                  <Workflow aria-hidden="true" className="size-4" />
+                ) : (
+                  <PanelRight aria-hidden="true" className="size-4" />
+                )}
                 {team && t('standIn.delegation.title')}
               </ControlButton>
             </Tooltip>
           )}
+          {rightWorkspaceAction}
           {!team && !shared && (
             <Tooltip label={t('standIn.workspace.details_title')} side="bottom" align="end">
               <ControlButton
@@ -997,6 +1037,7 @@ export function StandInOverviewPage({
                 disabled={(!state.saved && state.loading) || state.saving}
                 onClick={event => {
                   const anchor = event.currentTarget
+                  setDelegationTarget(null)
                   setDetailsTarget(detailsAnchor ? null : { anchor, scope: detailsScope })
                 }}
                 className={`flex h-11 shrink-0 items-center justify-center gap-1 rounded-md hover:bg-muted md:h-8 ${feedbackSummary ? 'px-2' : 'w-11 md:w-8'}`}
@@ -1047,8 +1088,12 @@ export function StandInOverviewPage({
             (team || shared || roleId || !resumeSetup) ? (
               <StandInConversation
                 readOnly={stoppedConversation}
-                delegationPanelOpen={delegationPanelOpen}
-                sidebarTasks={
+                delegationPopover={
+                  delegationAnchor
+                    ? { anchor: delegationAnchor, onClose: () => setDelegationTarget(null) }
+                    : undefined
+                }
+                delegationTasks={
                   team || shared
                     ? undefined
                     : {
@@ -1145,7 +1190,8 @@ export function StandInOverviewPage({
                     setExampleDraft(current => (current?.id === id ? undefined : current))
                   }
                 }}
-                active={active}
+                // The retained chat subscribes before the overview handles a new sidebar entry.
+                active={active && view.entryRequestKey === entryRequestKey}
                 key={JSON.stringify([
                   activeConversationDevice,
                   standInConversationTaskId(
@@ -1260,7 +1306,7 @@ export function StandInOverviewPage({
                 onOpenTask
                   ? taskId => {
                       setReview(null)
-                      void onOpenTask({ taskId, deviceId, runtime: 'codex' })
+                      void onOpenTask({ taskId, deviceId })
                     }
                   : undefined
               }

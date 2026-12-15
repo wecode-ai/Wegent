@@ -3,7 +3,11 @@ import { DesktopWorkbenchConversationView } from './DesktopWorkbenchConversation
 import { AttachmentPreviewContext } from '@/components/chat/AttachmentPreviewContext'
 import { ImageEditProvider } from '@/components/chat/image-preview/ImageEditContext'
 import { useImageEditSubmission } from './useImageEditSubmission'
-import { memo, useCallback, type CSSProperties } from 'react'
+import { useDOMEvent } from '@wegent/collaboration/dom-events'
+import { requestWindowClose } from '@/desktop/runtimeTaskCloseGuard'
+import { WEWORK_CLOSE_WORKSPACE_EVENT } from '@/lib/keybindings'
+import { getDesktopWindowLabel } from '@/lib/runtime-environment'
+import { memo, useCallback, useRef, type CSSProperties, type Ref } from 'react'
 import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import {
   SubagentConversationPanel,
@@ -13,9 +17,17 @@ import { DeliveryDialog } from '@/features/delivery/DeliveryDialog'
 import type { WorkspaceSessionApi } from '@/features/workbench/workbenchServices'
 import { getWorkbenchDeviceNamesById } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
-import { BottomWorkspacePanel } from './workspace-panels/BottomWorkspacePanel'
+import {
+  BottomWorkspacePanel,
+  type BottomWorkspacePanelHandle,
+} from './workspace-panels/BottomWorkspacePanel'
+import { RightPanelResizeHandle } from './workspace-panels/RightPanelResizeHandle'
 import { RightWorkspacePanel } from './workspace-panels/RightWorkspacePanel'
+import { RightWorkspaceToggle } from './workspace-panels/WorkspacePanelActions'
 import { RightWorkspacePanelMotion } from './workspace-panels/RightWorkspacePanelMotion'
+import { CloudIssueLinkContext } from '@/components/chat/CloudIssueLinkContext'
+import { ProjectIssueContextPanel } from '@/features/todo/ProjectIssueContextPanel'
+import { weworkIssueScheme } from '@wegent/collaboration/weworkLinks'
 import { WorkItemContextPanel } from '@/features/todo/WorkItemContextPanel'
 import { TaskBoardAssociationDialog } from '@/features/todo/TaskBoardAssociationDialog'
 import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
@@ -32,6 +44,7 @@ import { HarnessSessionPickerDialog } from './HarnessSessionPickerDialog'
 import type { WorkspaceAddMenuItem } from './workspace-panels/WorkspaceAddMenu'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel({
+  ref,
   panelKey,
   open,
   active,
@@ -43,6 +56,7 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
   onRequestClose,
   onTerminalTabsEmpty,
 }: {
+  ref?: Ref<BottomWorkspacePanelHandle>
   panelKey: string
   open: boolean
   active: boolean
@@ -58,6 +72,7 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
 
   return (
     <BottomWorkspacePanel
+      ref={ref}
       open={open && paneVisible}
       active={active && paneVisible}
       preserveContent
@@ -77,15 +92,22 @@ const MemoizedBottomWorkspacePanel = memo(function MemoizedBottomWorkspacePanel(
 })
 export function DesktopWorkbenchPaneView({
   model: baseModel,
+  renderAssistantContent,
 }: {
   model: ReturnType<typeof useDesktopWorkbenchPaneModel>
+  renderAssistantContent?: (
+    rightWorkspaceAction: import('react').ReactNode
+  ) => import('react').ReactNode
 }) {
   const model = { ...baseModel, ...createDesktopWorkbenchPaneChrome(baseModel) }
+  const assistantSurface = renderAssistantContent !== undefined
   const imageEditSubmission = useImageEditSubmission({
     enabled: model.paneVisible && !model.issueExecutionReadOnly && !model.composerDisabled,
     scope: model.paneSession.scopeKey,
     upload: model.services.attachmentApi?.uploadAttachment,
     submit: model.submitPaneInput,
+    addDraftAttachment: model.projectChat.addExistingAttachmentForScope,
+    deleteAttachment: model.services.attachmentApi?.deleteAttachment,
     replaceImageAttachment: model.projectChat.replaceImageAttachmentForScope,
     releaseDraftAttachment: model.projectChat.releaseAttachmentForScope,
     getDraftAttachment: model.getDraftAttachment,
@@ -189,6 +211,9 @@ export function DesktopWorkbenchPaneView({
     isDesktop,
     setWorkbenchMainRef,
     handleRightSplitResizeStart,
+    handleRightSplitResizeKeyDown,
+    rightPanelMinWidth,
+    rightPanelMaxWidth,
     rightPanelTransitionDisabled,
     rightPanelPresent,
     rightPanelSlideOpen,
@@ -262,6 +287,40 @@ export function DesktopWorkbenchPaneView({
     desktopMainHeaderContent,
     paneHeaderActions,
   } = model
+  const referencedIssue = model.referencedCloudIssue
+  const bottomPanelRef = useRef<BottomWorkspacePanelHandle>(null)
+
+  useDOMEvent<CustomEvent<string | null>>(
+    'window',
+    WEWORK_CLOSE_WORKSPACE_EVENT,
+    event => {
+      if (event.defaultPrevented) return
+      if (rightPanelOpen) {
+        event.preventDefault()
+        if (effectiveRightPanelView === 'launcher') model.toggleRightPanel()
+        else model.navigateRightWorkspace(() => void closeRightPanelTab(effectiveRightPanelView))
+      } else if (!assistantSurface && model.bottomPanelOpen) {
+        event.preventDefault()
+        bottomPanelRef.current?.closeActiveTab()
+      } else if (
+        event.detail !== null &&
+        event.detail === model.workspaceTabId &&
+        isDesktop &&
+        presentation === 'workbench' &&
+        getDesktopWindowLabel() === 'main' &&
+        !assistantSurface &&
+        !splitMode &&
+        !model.isBootstrapping &&
+        !model.activeLocalHarnessSession
+      ) {
+        event.preventDefault()
+        if (model.hasConversation) model.startNewChat()
+        else void requestWindowClose()
+      }
+    },
+    { enabled: paneActive && paneVisible && workbenchVisible }
+  )
+
   const content = (
     <main
       ref={setWorkbenchMainRef}
@@ -277,7 +336,11 @@ export function DesktopWorkbenchPaneView({
       )}
     >
       {/* Portals escape the hidden cached pane, so only the visible active pane may own the header. */}
-      {desktopMainHeaderContent && paneActive && workbenchVisible && !splitMode ? (
+      {!assistantSurface &&
+      desktopMainHeaderContent &&
+      paneActive &&
+      workbenchVisible &&
+      !splitMode ? (
         <WorkbenchMainHeaderPortal>{desktopMainHeaderContent}</WorkbenchMainHeaderPortal>
       ) : null}
       {paneHeaderActionsPortalId && paneVisible && workbenchVisible ? (
@@ -286,7 +349,7 @@ export function DesktopWorkbenchPaneView({
         </WorkbenchPaneHeaderActionsPortal>
       ) : null}
       <>
-        {!isDesktop && presentation !== 'popout' && (
+        {!assistantSurface && !isDesktop && presentation !== 'popout' && (
           <div
             data-testid="workspace-panel-floating-actions"
             className="pointer-events-auto absolute right-8 top-1.5 z-popover flex shrink-0 items-center gap-1"
@@ -294,7 +357,7 @@ export function DesktopWorkbenchPaneView({
             {topRightActions}
           </div>
         )}
-        {showPageTopBar && (
+        {!assistantSurface && showPageTopBar && (
           <DesktopTopBar
             testId="workbench-topbar"
             className={cn(
@@ -308,7 +371,7 @@ export function DesktopWorkbenchPaneView({
             leftClassName={cn('min-w-0 gap-2', isDesktop ? 'contents' : 'max-w-[calc(100%-12rem)]')}
           />
         )}
-        {paneTaskTitle}
+        {!assistantSurface && paneTaskTitle}
       </>
       {paneActive && paneVisible && workbenchVisible && <LocalRuntimeNotice />}
       <div className="relative flex min-h-0 flex-1 overflow-visible">
@@ -332,7 +395,19 @@ export function DesktopWorkbenchPaneView({
               showPageTopBar ? 'top-11' : 'top-0'
             )}
           />
-          <DesktopWorkbenchConversationView model={model} />
+          {renderAssistantContent ? (
+            renderAssistantContent(
+              <RightWorkspaceToggle
+                open={rightPanelOpen}
+                onToggle={model.toggleRightPanel}
+                className="h-11 w-11 md:h-8 md:w-8"
+              />
+            )
+          ) : (
+            <CloudIssueLinkContext.Provider value={model.openCloudIssue}>
+              <DesktopWorkbenchConversationView model={model} />
+            </CloudIssueLinkContext.Provider>
+          )}
         </div>
         <div
           data-testid="right-workspace-panel-motion-host"
@@ -387,17 +462,15 @@ export function DesktopWorkbenchPaneView({
             <div ref={setEnvironmentInfoPanelRef} className="flex min-h-0 max-h-full flex-col" />
           </aside>
           {rightPanelOpen && rightPanelSettled && !rightPanelExpanded && (
-            <div
-              data-testid="right-workspace-resize-handle"
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={t('workbench.resize_right_workspace_panel')}
-              aria-controls="right-workspace-panel-shell"
-              className={cn(
-                'relative z-critical -mx-[3px] w-1.5 shrink-0 self-stretch cursor-col-resize bg-transparent after:absolute after:bottom-0 after:left-1/2 after:top-0 after:w-px after:-translate-x-1/2 after:bg-transparent after:transition-colors after:duration-150 after:ease-out hover:after:bg-primary/40',
-                'transition-none'
-              )}
+            <RightPanelResizeHandle
+              testId="right-workspace-resize-handle"
+              ariaLabel={t('workbench.resize_right_workspace_panel')}
+              controlsId="right-workspace-panel-shell"
+              width={rightPanelTargetPx ?? undefined}
+              minWidth={rightPanelMinWidth}
+              maxWidth={rightPanelMaxWidth}
               onPointerDown={handleRightSplitResizeStart}
+              onKeyDown={handleRightSplitResizeKeyDown}
             />
           )}
           <RightWorkspacePanelMotion
@@ -423,7 +496,7 @@ export function DesktopWorkbenchPaneView({
                 ref={rightWorkspacePanelRef}
                 showWorkbenchBackground={hasMainBackground && !rightPanelExpanded}
                 visible={paneVisible && workbenchVisible && rightPanelPresent}
-                renderTabsInAppTitlebar={!splitMode}
+                renderTabsInAppTitlebar={!assistantSurface && !splitMode}
                 expanded={rightPanelExpanded}
                 activeView={effectiveRightPanelView}
                 openTabs={effectiveRightPanelTabs}
@@ -475,11 +548,21 @@ export function DesktopWorkbenchPaneView({
                 extensionTabs={rightPanelExtensionTabs}
                 extensionScope={rightWorkspaceExtensionScope}
                 workItemPanel={
-                  workItemContextAvailable &&
-                  currentProjectSpaceRuntimeTask &&
-                  boundCloudProject &&
-                  boundCloudItem &&
-                  boundProjectSpaceApi ? (
+                  referencedIssue ? (
+                    <ProjectIssueContextPanel
+                      projectId={referencedIssue.projectId}
+                      issueId={referencedIssue.issueId}
+                      store="backend"
+                      url={weworkIssueScheme(referencedIssue.projectId, referencedIssue.issueId)}
+                      address={currentRuntimeConversationSource ?? undefined}
+                      active={paneVisible && workbenchVisible && rightPanelOpen}
+                      showOpenBoard
+                    />
+                  ) : workItemContextAvailable &&
+                    currentProjectSpaceRuntimeTask &&
+                    boundCloudProject &&
+                    boundCloudItem &&
+                    boundProjectSpaceApi ? (
                     <WorkItemContextPanel
                       key={`${boundCloudProject.id}:${boundCloudItem.id}:${boundCloudItem.version}:${currentProjectSpaceRuntimeTask.deviceId}:${currentProjectSpaceRuntimeTask.taskId}`}
                       api={boundProjectSpaceApi}
@@ -558,24 +641,26 @@ export function DesktopWorkbenchPaneView({
           </RightWorkspacePanelMotion>
         </div>
       </div>
-      {bottomPanelContextsToRender.map(context => {
-        const active = context.key === bottomPanelWorkspaceKey
-        return (
-          <MemoizedBottomWorkspacePanel
-            key={context.key}
-            panelKey={context.key}
-            open={active && (bottomPanelOpenByKey[context.key] ?? false)}
-            active={active}
-            paneVisible={paneVisible && workbenchVisible}
-            context={context}
-            workspaceSessionApi={workspaceSessionApi}
-            showWorkbenchBackground={hasMainBackground}
-            workspaceActions={bottomHarnessWorkspaceActions}
-            onRequestClose={closeBottomPanelContext}
-            onTerminalTabsEmpty={handleTerminalTabsEmpty}
-          />
-        )
-      })}
+      {!assistantSurface &&
+        bottomPanelContextsToRender.map(context => {
+          const active = context.key === bottomPanelWorkspaceKey
+          return (
+            <MemoizedBottomWorkspacePanel
+              key={context.key}
+              ref={active ? bottomPanelRef : null}
+              panelKey={context.key}
+              open={active && (bottomPanelOpenByKey[context.key] ?? false)}
+              active={active}
+              paneVisible={paneVisible && workbenchVisible}
+              context={context}
+              workspaceSessionApi={workspaceSessionApi}
+              showWorkbenchBackground={hasMainBackground}
+              workspaceActions={bottomHarnessWorkspaceActions}
+              onRequestClose={closeBottomPanelContext}
+              onTerminalTabsEmpty={handleTerminalTabsEmpty}
+            />
+          )
+        })}
       <>
         <HarnessSessionPickerDialog
           open={harnessSessionPickerTarget !== null}
@@ -670,9 +755,19 @@ export function DesktopWorkbenchPaneView({
       </>
     </main>
   )
+  if (assistantSurface)
+    return (
+      <>
+        {content}
+        {model.panelActionDialogs}
+      </>
+    )
+
   return (
     <AttachmentPreviewContext.Provider value={openAttachment}>
-      <ImageEditProvider actions={imageEditSubmission}>{content}</ImageEditProvider>
+      <ImageEditProvider actions={imageEditSubmission} scope={paneSession.scopeKey}>
+        {content}
+      </ImageEditProvider>
       {model.panelActionDialogs}
     </AttachmentPreviewContext.Provider>
   )

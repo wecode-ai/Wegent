@@ -17,13 +17,14 @@ export interface TemplateAgentRouting {
 }
 
 export type TemplateRoutingResolver = (
-  runtime: TemplateAgent['runtime']
+  runtime: TemplateAgent['runtime'],
+  agentKey?: string
 ) => Promise<TemplateAgentRouting>
 
 export interface TemplateAgent {
   key: string
   name: string
-  runtime: 'codex' | 'claude_code'
+  runtime: import('../agent-form/runnerRouting').RunnerModelIdentity['runtime']
   systemPrompt: string
   capabilityDescription: string
   executionMode?: 'auto' | 'manual_approval'

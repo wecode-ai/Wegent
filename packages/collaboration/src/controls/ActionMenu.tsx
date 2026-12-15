@@ -18,7 +18,14 @@ import {
   MenuTrigger,
 } from './MenuParts'
 import { Check, ChevronRight, MoreHorizontal } from 'lucide-react'
-import { useRef, useState, type ComponentType, type ReactNode } from 'react'
+import {
+  useRef,
+  useState,
+  type ComponentType,
+  type CSSProperties,
+  type ReactNode,
+  type Ref,
+} from 'react'
 import { Tooltip } from './Tooltip'
 import { formatShortcut } from '@ui-sdk/core'
 import { useFocusRequest } from '../dom-events'
@@ -57,9 +64,10 @@ interface ActionMenuProps {
   variant?: 'horizontal' | 'vertical'
   density?: ControlDensity
   triggerClassName?: string
+  triggerRef?: Ref<HTMLButtonElement>
   placement?: 'side' | 'bottom-end' | 'top-start' | 'bottom-start' | 'top-end'
   contextMenuPosition?: MenuPosition | null
-  width?: number
+  width?: CSSProperties['width']
   itemClassName?: string
   submenuCloseDelayMs?: number
   onContextMenuClose?: () => void
@@ -196,6 +204,7 @@ export function ActionMenu({
   variant = 'horizontal',
   density = 'compact',
   triggerClassName,
+  triggerRef,
   placement = 'side',
   contextMenuPosition,
   width,
@@ -207,7 +216,7 @@ export function ActionMenu({
   open: controlledOpen,
   hideTrigger = false,
   anchor,
-  showTriggerTooltip = true,
+  showTriggerTooltip = !triggerLabel,
 }: ActionMenuProps) {
   const theme = useCollaborationPortalTheme()
   const [open, setOpen] = useState(false)
@@ -219,6 +228,7 @@ export function ActionMenu({
   })
   const trigger = (
     <MenuTrigger
+      ref={triggerRef}
       data-testid={testId}
       aria-label={ariaLabel}
       disabled={disabled}
@@ -258,7 +268,7 @@ export function ActionMenu({
       }}
     >
       {!hideTrigger &&
-        (showTriggerTooltip && !triggerLabel && !disabled ? (
+        (showTriggerTooltip && !disabled ? (
           <Tooltip label={ariaLabel} testId={testId ? `${testId}-tooltip` : undefined}>
             {trigger}
           </Tooltip>

@@ -79,7 +79,14 @@ async function enableAllDirect({ database, rpc, userId, providerId, original, en
 }
 
 /** Protocol integration: only the external DingTalk search index and the model are simulated. */
-export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId, providerId }) {
+export async function verifyAllDirectDelayedIndex({
+  database,
+  rpc,
+  root,
+  userId,
+  providerId,
+  timeoutMs,
+}) {
   const original = await rpc('runtime.stand_in.personal.get', { userId })
   const path = join(root, 'all-direct-index.tsv')
   const now = Date.now()
@@ -107,6 +114,22 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
     value.messages?.some(
       item => item.role === 'assistant' && item.content?.includes(`Handled ${id}`)
     )
+  const waitForReport = (taskId, id) =>
+    storyUntil(
+      () =>
+        rpc('runtime.tasks.transcript', {
+          taskId: `stand-in-chat-${userId}-role-${ROLE}`,
+          limit: 20,
+        }),
+      value =>
+        value.messages?.some(
+          item =>
+            item.role === 'assistant' &&
+            item.content?.includes(`任务 ${taskId}（done）：Handled ${id}`)
+        ),
+      timeoutMs ?? 20_000,
+      `The assistant must report ${id} while the source grant is still active`
+    )
 
   try {
     await publishIndex(path, [thanks])
@@ -115,18 +138,19 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
     const first = await storyUntil(
       () => readTask(work.taskId),
       value => handled(value, THANKS),
-      20_000,
+      timeoutMs ?? 20_000,
       'The assistant must finish handling the thanks before the request is indexed'
     )
     const before = checkpoint()
     assert.ok(Date.parse(before) - Date.parse(request.createTime) > 60_000)
     assert.ok(first.task.runtimeHandle.threadId)
+    await waitForReport(work.taskId, THANKS)
 
     await publishIndex(path, [thanks, request])
     const second = await storyUntil(
       () => readTask(work.taskId),
       value => handled(value, REQUEST),
-      30_000,
+      timeoutMs ?? 30_000,
       'The late-indexed request must reach the same assistant conversation'
     )
     assert.equal(second.task.runtimeHandle.threadId, first.task.runtimeHandle.threadId)
@@ -142,6 +166,7 @@ export async function verifyAllDirectDelayedIndex({ database, rpc, root, userId,
       20_000,
       'The overlapping search checkpoint must advance'
     )
+    await waitForReport(work.taskId, REQUEST)
   } finally {
     await rm(path, { force: true })
     const current = await rpc('runtime.stand_in.personal.get', { userId })

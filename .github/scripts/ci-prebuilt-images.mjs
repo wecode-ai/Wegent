@@ -29,6 +29,7 @@ const definitions = {
       "backend-rs/src/task_export_docx/templates/thumbnail.jpeg",
       "shared/rust",
       "shared/assets/calendars",
+      "wework/resources/bundled-plugins/wework-personal/.agents/plugins/marketplace.json",
       ".github/ci/rust-toolchain",
     ],
   },

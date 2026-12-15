@@ -11,9 +11,11 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from app.models.project import Project
 from app.models.task import TaskResource
 from app.schemas.kind import Task, Workspace
 from app.schemas.task_fork import DeviceTaskForkTarget, TaskForkRequest
+from app.services.project_service import _with_task_project_label
 from app.services.task_fork_history import task_fork_history_resolver
 from app.stores.tasks import task_access_store, task_store
 
@@ -47,8 +49,21 @@ class TaskForkService:
         if source_task.user_id != user_id:
             raise HTTPException(status_code=403, detail="cross_user_fork_not_supported")
 
+        source_task = task_store.get_by_id_for_update(
+            db, task_id=source_task_id, owner_user_id=user_id
+        )
+        if (
+            source_task is None
+            or source_task.kind != "Task"
+            or source_task.client_origin != client_origin
+            or source_task.is_active not in TaskResource.is_active_query()
+        ):
+            raise HTTPException(status_code=404, detail="task_not_found")
+
         source_crd = Task.model_validate(source_task.json)
         source_status = source_crd.status.status if source_crd.status else "PENDING"
+        if source_status == "DELETE":
+            raise HTTPException(status_code=404, detail="task_not_found")
         if source_status in RUNNING_TASK_STATUSES:
             raise HTTPException(status_code=409, detail="task_is_running")
 
@@ -84,19 +99,20 @@ class TaskForkService:
             )
             return workspace_name, "default", workspace_json
 
+        project_id = self._lock_fork_project(db, source_task, client_origin)
         new_task, _workspace = task_store.create_pending_task_shell_with_workspace(
             db,
             user_id=user_id,
             client_origin=client_origin,
             workspace_factory=workspace_factory,
             is_group_chat=source_crd.spec.is_group_chat,
-            project_id=source_task.project_id or 0,
+            project_id=project_id,
         )
         if not new_task.id:
             raise HTTPException(status_code=500, detail="fork_task_id_creation_failed")
 
         new_crd_dict = self._build_fork_task_json(
-            source_json=source_task.json,
+            source_json=_with_task_project_label(source_task, project_id),
             new_task_id=new_task.id,
             source_task_id=source_task_id,
             after_message_id=after_message_id,
@@ -109,6 +125,25 @@ class TaskForkService:
         db.commit()
         db.refresh(new_task)
         return new_task
+
+    @staticmethod
+    def _lock_fork_project(
+        db: Session, source_task: TaskResource, client_origin: str
+    ) -> int:
+        if not source_task.project_id:
+            return 0
+        project = (
+            db.query(Project.id)
+            .filter(
+                Project.id == source_task.project_id,
+                Project.user_id == source_task.user_id,
+                Project.client_origin == client_origin,
+                Project.is_active == True,
+            )
+            .with_for_update(read=True)
+            .first()
+        )
+        return source_task.project_id if project is not None else 0
 
     def _resolve_target_device_id(
         self,

@@ -135,11 +135,7 @@ async function sqliteProcesses(
       for (const pid of [detail.writerPid, detail.groupMemberPid, application.pid!]) {
         if (!pid) continue
         if (lifecycle.processIsAlive(pid)) {
-          try {
-            process.kill(pid, 'SIGKILL')
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
-          }
+          forceKillIfPresent(pid)
         }
       }
       await lifecycle.waitForOwnedProcessExit(
@@ -207,21 +203,21 @@ async function readChildPid(parent: ChildProcess): Promise<number> {
   })
 }
 
+function forceKillIfPresent(target: number): void {
+  try {
+    process.kill(target, 'SIGKILL')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+  }
+}
+
 afterEach(() => {
   for (const processId of ownedProcesses) {
-    try {
-      process.kill(processId, 'SIGKILL')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
-    }
+    forceKillIfPresent(processId)
   }
   ownedProcesses.clear()
   for (const processGroupId of ownedProcessGroups) {
-    try {
-      process.kill(-processGroupId, 'SIGKILL')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
-    }
+    forceKillIfPresent(-processGroupId)
   }
   ownedProcessGroups.clear()
 })
@@ -974,7 +970,7 @@ describe('desktop process lifecycle', () => {
         await expect(access(home)).rejects.toMatchObject({ code: 'ENOENT' })
       } finally {
         for (const pid of [detail.writerPid, application.pid!]) {
-          if (processIsAlive(pid)) process.kill(pid, 'SIGKILL')
+          if (processIsAlive(pid)) forceKillIfPresent(pid)
         }
         await waitForOwnedProcessExit(snapshot, { timeoutMs: 3000, isAlive: processIsAlive })
         await rm(home, { recursive: true, force: true })

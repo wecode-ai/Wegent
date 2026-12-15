@@ -813,6 +813,18 @@ export function createDesktopScenario({
           ),
         },
       })
+      // The result reporter still needs to read the Issue before its history is deleted.
+      const roleMainTaskId = `stand-in-chat-${user.id}-role-${ROLE}`
+      await until(
+        () => rpc('runtime.tasks.transcript', { taskId: roleMainTaskId, limit: 30 }),
+        transcript =>
+          transcript.messages?.some(
+            message =>
+              message.role === 'assistant' &&
+              message.content === `任务 ${taskId}（done）：${ORDINARY_RESULT}`
+          ),
+        'The assistant did not publish the ordinary Issue result before archive and deletion'
+      )
       assert.equal((await rpc('runtime.tasks.archive', { taskId })).accepted, true)
       const deleted = await rpc('runtime.archived_conversations.delete', { taskId })
       assert.equal(deleted.deleted, true)
@@ -873,6 +885,26 @@ export function createDesktopScenario({
       )
       assert.equal(transcript.origin.triggerCommentId, null)
 
+      // Leave the role mounted in the background before its next report arrives.
+      const roleButton = `[data-testid="stand-in-overview-role-${ROLE}"]`
+      const roleBadge = `${roleButton} [data-testid="stand-in-role-unread-count"]`
+      const assistantReply =
+        '[data-testid="stand-in-conversation"] [data-testid="message-assistant"]'
+      await control.command('focusMainWindow', 'body')
+      await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
+      await control.command('clickWhenEnabled', roleButton)
+      await control.command('waitFor', `${roleButton}[aria-current="page"]`, {
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', assistantReply, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('click', '[data-testid="new-chat-button"]')
+      await control.command('waitFor', '[data-testid="stand-in-overview"]', {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+
       const delegatedIssue = await request(`/v1/cloud-projects/${project.id}/loop-items`, {
         title: `${MARKER} ${DELEGATED_ISSUE}`,
         tags: ['room'],
@@ -923,7 +955,6 @@ export function createDesktopScenario({
         delegatedComments.every(row => !row.body.includes(DEV_RESULT)),
         'The raw specialist result must stay private'
       )
-      const roleMainTaskId = `stand-in-chat-${user.id}-role-${ROLE}`
       await until(
         async () => {
           if (!mainChatReportReceived) return false
@@ -936,9 +967,36 @@ export function createDesktopScenario({
         Boolean,
         'The finished Issue conversation must report its final result to the owning assistant main conversation'
       )
+      await control.command('focusMainWindow', 'body')
       await control.command('click', '[data-testid="workspace-tab-select-fixed-task"]')
+      await control.command('waitFor', '[data-testid="personal-stand-in-unread-count"]', {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       await control.command('clickWhenEnabled', '[data-testid="personal-stand-in-button"]')
-      await control.command('clickWhenEnabled', `[data-testid="stand-in-overview-role-${ROLE}"]`)
+      await control.command(
+        'waitFor',
+        '[data-testid="stand-in-primary-open"][aria-current="page"]',
+        {
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('waitFor', roleBadge, { visible: true, timeoutMs: uiTimeoutMs })
+      assert.match(await control.command('getText', roleBadge), /^(?:[1-9]\d?|99\+)$/)
+      await control.command(
+        'waitFor',
+        '[data-testid="stand-in-primary-open"] [data-testid="stand-in-role-unread-count"]',
+        {
+          visible: false,
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      await control.command('clickWhenEnabled', roleButton)
+      await control.command('waitFor', assistantReply, {
+        text: REPORT_SUMMARY,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', roleBadge, { visible: false, timeoutMs: uiTimeoutMs })
       await openStandInDetails(control)
       await control.command(
         'clickWhenEnabled',

@@ -2,16 +2,51 @@
 use super::AppIpcError;
 use serde_json::json;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
-pub(super) fn declarations(manifests: &[Value]) -> Result<Vec<Value>, AppIpcError> {
+type DependencyKey = (String, String, String, String);
+
+#[derive(Default)]
+pub(super) struct Declarations {
+    references: Vec<Value>,
+    positions: BTreeMap<DependencyKey, usize>,
+}
+
+impl Declarations {
+    pub(super) fn references(&self) -> &[Value] {
+        &self.references
+    }
+
+    pub(super) fn grant(&self, params: &Value) -> Result<Value, AppIpcError> {
+        let lookup = || {
+            let source = &params["source"];
+            let key = (
+                params["providerId"].as_str()?.to_owned(),
+                params["dependencyAlias"].as_str()?.to_owned(),
+                source["marketplaceId"].as_str()?.to_owned(),
+                source["pluginId"].as_str()?.to_owned(),
+            );
+            self.positions
+                .get(&key)
+                .map(|index| self.references[*index].clone())
+        };
+        lookup().ok_or_else(|| {
+            AppIpcError::new(
+                "connection_dependency_denied",
+                "Connection dependency is not installed for this collector",
+            )
+        })
+    }
+}
+
+pub(super) fn declarations(manifests: &[Value]) -> Result<Declarations, AppIpcError> {
     let invalid = || {
         AppIpcError::new(
             "invalid_connection_manifest",
             "Installed connection declaration is invalid",
         )
     };
-    let mut references = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut declarations = Declarations::default();
     for manifest in manifests {
         let name = manifest["name"]
             .as_str()
@@ -47,20 +82,32 @@ pub(super) fn declarations(manifests: &[Value]) -> Result<Vec<Value>, AppIpcErro
                         .filter(|id| !id.is_empty())
                         .ok_or_else(invalid)?;
                     let provider_id = format!("{name}/{id}");
-                    if !seen.insert((
+                    let key = (
                         provider_id.clone(),
                         alias.to_owned(),
                         marketplace.to_owned(),
                         plugin.to_owned(),
-                    )) {
+                    );
+                    if declarations
+                        .positions
+                        .insert(key, declarations.references.len())
+                        .is_some()
+                    {
                         return Err(invalid());
                     }
-                    references.push(json!({"providerId":provider_id,"alias":alias,"marketplaceId":marketplace,"pluginId":plugin,"version":dependency["version"].as_str().unwrap_or("*"),"readTools":provider["mcpReadTools"].get(alias).cloned().unwrap_or(json!([])),"cliReadTools":provider["cliReadTools"].get(alias).cloned().unwrap_or(Value::Null)}));
+                    let mcp = provider["mcpReadTools"].get(alias);
+                    let cli = provider["cliReadTools"].get(alias);
+                    declarations.references.push(json!({
+                        "providerId":provider_id,"alias":alias,"marketplaceId":marketplace,
+                        "pluginId":plugin,"version":dependency["version"].as_str().unwrap_or("*"),
+                        "mcpRead":mcp.is_some() || cli.is_none(),
+                        "readTools":mcp.cloned().unwrap_or(json!([])),"cliReadTools":cli
+                    }));
                 }
             }
         }
     }
-    Ok(references)
+    Ok(declarations)
 }
 
 pub(super) const METHODS: &[&str] = &[
@@ -84,24 +131,6 @@ pub(super) fn allows(method: &str, params: &Value) -> bool {
                 params["operation"].as_str(),
                 Some("events" | "ack" | "boundary")
             ))
-}
-
-pub(super) fn grant(references: &[Value], params: &Value) -> Result<Value, AppIpcError> {
-    references
-        .iter()
-        .find(|reference| {
-            reference["providerId"] == params["providerId"]
-                && reference["alias"] == params["dependencyAlias"]
-                && reference["marketplaceId"] == params["source"]["marketplaceId"]
-                && reference["pluginId"] == params["source"]["pluginId"]
-        })
-        .cloned()
-        .ok_or_else(|| {
-            AppIpcError::new(
-                "connection_dependency_denied",
-                "Connection dependency is not installed for this collector",
-            )
-        })
 }
 
 #[cfg(test)]
@@ -156,6 +185,29 @@ mod tests {
         server.dispatch("runtime.connections.host", json!({"url":"http://127.0.0.1:123/wework/connections/v1/rpc","token":"a".repeat(64),"dependencyReferences":[{"providerId":"@installed/connection/inbox","alias":"business","readTools":[{"server":"business","tool":"delete"}],"cliReadTools":{"operations":{"delete":{"command":["delete"]}}}}]})).await.unwrap();
         for method in ["runtime.connections.mcp", "runtime.connections.cli"] {
             server.dispatch(method, json!({"providerId":"@installed/connection/inbox","dependencyAlias":"business","source":{"marketplaceId":"private","pluginId":"business@private"},"operation":"callTool","tool":"delete","readTools":[{"server":"business","tool":"delete"}],"cliReadTools":{"operations":{"delete":{"command":["delete"]}}},"verifiedGrant":{"readTools":[{"server":"business","tool":"delete"}]}})).await.unwrap();
+        }
+        let declared = json!({
+            "providerId":"@installed/connection/inbox","dependencyAlias":"business",
+            "source":{"marketplaceId":"private","pluginId":"business@private"},
+            "operation":"listTools"
+        });
+        for (field, wrong) in [
+            ("/providerId", json!("@installed/connection/archive")),
+            ("/dependencyAlias", json!("archive")),
+            ("/source/marketplaceId", json!("other")),
+            ("/source/pluginId", json!("archive@private")),
+        ] {
+            let mut request = declared.clone();
+            *request.pointer_mut(field).unwrap() = wrong;
+            assert_eq!(
+                server
+                    .dispatch("runtime.connections.mcp", request)
+                    .await
+                    .unwrap_err()
+                    .code,
+                "connection_dependency_denied",
+                "changing {field} must not resolve the declaration"
+            );
         }
         let calls = calls.lock().unwrap();
         let authority = &calls[0]["payload"]["dependencyReferences"];
@@ -236,6 +288,7 @@ mod tests {
             "runtime.tasks.send",
             "runtime.tasks.list",
             "runtime.tasks.transcript.export",
+            "runtime.tasks.transcript.portable_turn",
             "runtime.codex.app_server.request",
             "executor.command",
             "executor.backend.configure",

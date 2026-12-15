@@ -423,8 +423,15 @@ async fn run_executor_recovery(
             );
             use crate::responses::dispatch::{ConsumerState, DispatchJob, ExecutorDispatchBody};
             let (accepted, dispatched) = tokio::sync::oneshot::channel();
+            let consumer = ConsumerState::from_app(&app);
             let job = DispatchJob::Executor {
-                consumer: Box::new(ConsumerState::from_app(&app)),
+                consumer: Box::new(ConsumerState {
+                    mysql: consumer.mysql,
+                    redis: Some(crate::responses::test_redis::RecordingRedis::default()),
+                    tables: consumer.tables,
+                    executor_manager: consumer.executor_manager,
+                    app: consumer.app,
+                }),
                 task_id: request.task_id,
                 subtask_id: request.subtask_id,
                 user_id: request.user_id,
@@ -433,7 +440,8 @@ async fn run_executor_recovery(
                 body: ExecutorDispatchBody::Recover(Box::new(request.clone())),
                 start: None,
             };
-            app.responses_dispatch
+            let dispatch = crate::responses::dispatch::spawn();
+            dispatch
                 .reserve()
                 .unwrap()
                 .send(DispatchJob::Pipeline(Box::new(job), accepted));

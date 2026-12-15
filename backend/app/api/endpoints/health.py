@@ -159,7 +159,7 @@ def shutdown_status(response: Response):
     return {"is_shutting_down": False}
 
 
-@router.post("/shutdown/wait", dependencies=[Depends(verify_internal_service_token)])
+@router.post("/shutdown/wait")
 async def wait_for_shutdown():
     """
     Wait for all active streams to complete during graceful shutdown.
@@ -176,10 +176,7 @@ async def wait_for_shutdown():
         command:
           - /bin/sh
           - -c
-          - >-
-            curl -X POST
-            -H "Authorization: Bearer ${INTERNAL_SERVICE_TOKEN}"
-            http://localhost:8080/api/shutdown/wait || true
+          - curl -X POST http://localhost:8080/api/shutdown/wait || true
     ```
 
     Returns:

@@ -1,0 +1,728 @@
+// SPDX-FileCopyrightText: 2026 Weibo, Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+//! Local board Issue creation and its initial assignment journal.
+//! Source: app/api/endpoints/deliveries.py and app/services/loop_items/service.py.
+
+mod automation;
+pub(crate) mod delivery;
+mod external;
+mod input;
+mod repository;
+pub(crate) mod workflow;
+
+use std::sync::Arc;
+
+use brz_http_server::{Response, StatusCode};
+use brz_mysql::{MysqlRow, MysqlTransaction};
+use chrono::Utc;
+use serde_json::{Value, json};
+use wegent_backend_persistence::transaction_outcome::{self, Completion};
+use wegent_identity::{
+    auth::UserRow,
+    flexible_auth::{DeferredFlexibleUser, DeferredUserError, deferred_user_in_transaction},
+};
+use wegent_project_coordination::{
+    LoopItemReads,
+    cloud_projects::{
+        cloud_project_not_found, members, metadata_board_statuses, parse_project_id,
+        role_for_priority,
+    },
+    loop_tasks::{
+        http_error::HttpError,
+        item_response::{
+            LoopItemResponse, ProjectFacts, isoformat, response_values_many_with_role,
+        },
+        loop_repository::{CommentRow, assignment_comments_query, is_related_item_on},
+    },
+    project_issues::{issue_status_event, update_change_request_source},
+};
+
+use self::input::Input;
+use self::repository::{NewIssue, is_deleted, project_priority_on};
+use crate::{http_compat::FastApiError, issue_write_schema::LoopNodeSchema, state::AppState};
+
+#[brz_http_server::post("/api/v1/cloud-projects/:project_id/loop-items")]
+async fn create(
+    #[inject(state)] state: &Arc<AppState>,
+    #[inject(attachment_http)] http: brz_http::RequestHttp<'_>,
+    project_id: &str,
+    #[auth] principal: DeferredFlexibleUser,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    let project_id = parse_project_id(project_id)?;
+    create_board(state, &http, project_id, Creator::Deferred(principal), body).await
+}
+
+pub(crate) enum Creator {
+    User(UserRow),
+    Deferred(DeferredFlexibleUser),
+}
+
+enum Created {
+    Local(Saved),
+    External(Value, external::Notices, UserRow),
+}
+
+pub(crate) async fn create_board(
+    state: &Arc<AppState>,
+    http: &brz_http::RequestHttp<'_>,
+    project_id: i64,
+    principal: Creator,
+    body: Value,
+) -> Result<Response, FastApiError> {
+    let input = Input::decode(body)?;
+    let (created, event) = transaction_outcome::run(
+        &state.mysql,
+        async |tx| {
+            let user = match principal {
+                Creator::User(user) => user,
+                Creator::Deferred(principal) => {
+                    match deferred_user_in_transaction(&mut *tx, principal).await {
+                        Ok(user) => user,
+                        Err(DeferredUserError::Unauthorized) => {
+                            return Err(FastApiError::unauthorized(
+                                "Could not validate credentials",
+                            ));
+                        }
+                        Err(DeferredUserError::Mysql(error)) => {
+                            return Err(HttpError::internal(error).into());
+                        }
+                    }
+                }
+            };
+            let actor = user.id;
+            let priority = project_priority_on(&mut &mut *tx, project_id, actor)
+                .await
+                .map_err(HttpError::internal)?
+                .ok_or_else(cloud_project_not_found)?;
+            let context = members::project_entity_on(&mut &mut *tx, project_id)
+                .await
+                .map_err(HttpError::internal)?
+                .ok_or_else(cloud_project_not_found)?;
+            if !role_at_least(priority, "Viewer") {
+                return Err(FastApiError::forbidden("Insufficient permission"));
+            }
+            let metadata = context.metadata.as_ref().and_then(|v| v.0.value.as_ref());
+            let provider = metadata
+                .and_then(|v| v.task_provider.as_deref())
+                .filter(|v| matches!(*v, "github" | "gitlab" | "dingtalk_aitable"))
+                .unwrap_or("local");
+            let workflow = metadata
+                .and_then(|v| v.workflow_definition.as_ref())
+                .map(brz_json::OpaqueJson::to_value);
+            let bound = input.workflow.as_ref().is_some_and(bound_workflow)
+                || workflow.as_ref().is_some_and(bound_workflow);
+            let selected = automation::select(tx, project_id, provider, &input, bound)
+                .await
+                .map_err(HttpError::internal)??;
+            if !role_at_least(priority, "Developer") {
+                return Err(FastApiError::forbidden("Insufficient permission"));
+            }
+            let created = if matches!(provider, "github" | "gitlab") {
+                let (value, notices) =
+                    external::create(state, http, tx, project_id, &user, &input).await?;
+                Created::External(value, notices, user)
+            } else {
+                if provider != "local" {
+                    return Err(FastApiError::detail(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "Project tasks are provided by {provider}; use the local Issue provider"
+                        ),
+                    ));
+                }
+                let security = if metadata.and_then(|v| v.default_issue_security.as_deref())
+                    == Some("related")
+                {
+                    "related"
+                } else {
+                    "open"
+                };
+                Created::Local(
+                    write_issue(
+                        state,
+                        tx,
+                        project_id,
+                        user,
+                        &input,
+                        security,
+                        workflow.as_ref(),
+                    )
+                    .await
+                    .map_err(HttpError::internal)??,
+                )
+            };
+            // Commit the selected rule and its immutable inputs with the Issue.
+            // The pending-event worker can recover even if we never build the response.
+            let event = if let Some(rule) = selected {
+                let (id, payload) = match &created {
+                    Created::Local(saved) if saved.creation == Creation::Existing => {
+                        return Ok(Completion::Commit((created, None)));
+                    }
+                    Created::Local(saved) => {
+                        let item = crate::issue_assignment::refresh_on(&mut &mut *tx, &saved.id)
+                            .await.map_err(HttpError::internal)?;
+                        (saved.id.as_str(), wegent_project_coordination::loop_tasks::item_response::creation_event_payload(&item))
+                    }
+                    Created::External(value, ..) => (value["id"].as_str().ok_or_else(FastApiError::internal)?, value.clone()),
+                };
+                automation::enqueue(tx, &project_id.to_string(), actor, id, payload, &rule)
+                    .await.map_err(HttpError::internal)?
+            } else { None };
+            Ok(Completion::Commit((created, event)))
+        },
+        FastApiError::internal,
+    )
+    .await?;
+    let mut saved = match created {
+        Created::External(mut value, notices, user) => {
+            notices.deliver(state).await;
+            automation::dispatch(state, event).await;
+            if !input.is_local_human_assignment() {
+                let id = value["id"]
+                    .as_str()
+                    .ok_or_else(FastApiError::internal)?
+                    .to_owned();
+                value = transaction_outcome::run(
+                    &state.mysql,
+                    async |tx| {
+                        external::refresh(state, http, tx, &id, &user)
+                            .await
+                            .map(Completion::Rollback)
+                    },
+                    FastApiError::internal,
+                )
+                .await?;
+            }
+            return Ok(Response::owned_bytes(
+                StatusCode::CREATED,
+                serde_json::to_vec(&value).map_err(|_| FastApiError::internal())?,
+            )
+            .content_type("application/json"));
+        }
+        Created::Local(saved) => saved,
+    };
+    if let Some(effects) = saved.effects.take() {
+        effects.deliver(state, &project_id.to_string()).await;
+    }
+    // The writer has committed. Release its connection before projecting the
+    // response, which performs its own project, user and visibility reads.
+    automation::dispatch(state, event).await;
+    let response = response_body(state, project_id, &mut saved).await?;
+    Ok(Response::owned_bytes(
+        StatusCode::CREATED,
+        serde_json::to_vec(&response).map_err(|_| FastApiError::internal())?,
+    )
+    .content_type("application/json"))
+}
+
+#[derive(PartialEq)]
+enum Creation {
+    Inserted,
+    Existing,
+}
+
+struct Saved {
+    creation: Creation,
+    effects: Option<crate::issue_assignment::InitialEffects>,
+    id: String,
+    user: UserRow,
+    issued: Option<Issued>,
+    assignment_notice: Option<crate::issue_notification::Notification>,
+}
+
+struct Issued {
+    project_name: String,
+    assignee_name: String,
+    bucket_name: String,
+    priority: String,
+    pending: bool,
+}
+
+async fn write_issue(
+    state: &AppState,
+    tx: &mut brz_mysql::MysqlTransactionService,
+    project_id: i64,
+    user: UserRow,
+    input: &Input,
+    default_security: &str,
+    definition: Option<&Value>,
+) -> brz_mysql::MysqlResult<Result<Saved, FastApiError>> {
+    let parent_security = if let Some(parent_id) = input.parent_id.as_deref() {
+        let Some(parent) = repository::parent(tx, parent_id).await? else {
+            return Ok(Err(invalid("Parent TODO not found")));
+        };
+        if is_deleted(parent.deleted_at) {
+            return Ok(Err(invalid("Parent TODO not found")));
+        }
+        if parent.project_id != project_id.to_string() {
+            return Ok(Err(invalid("Parent TODO must belong to the same project")));
+        }
+        let Some(priority) = project_priority_on(&mut &mut *tx, project_id, user.id).await? else {
+            return Ok(Err(cloud_project_not_found()));
+        };
+        let security = parent
+            .metadata
+            .as_ref()
+            .and_then(|value| value.0["security_level"].as_str())
+            .filter(|value| matches!(*value, "open" | "related"))
+            .unwrap_or(default_security);
+        if security == "related"
+            && !role_at_least(priority, "Maintainer")
+            && !is_related_item_on(&mut &mut *tx, parent_id, user.id).await?
+        {
+            return Ok(Err(HttpError::todo_not_found().into()));
+        }
+        if security == "related" {
+            "related"
+        } else {
+            default_security
+        }
+    } else {
+        default_security
+    };
+
+    let project = repository::lock_project(tx, project_id).await?;
+    if let Some(request_id) = input.request_id.as_deref()
+        && let Some((id, deleted)) =
+            repository::existing_issue(tx, project_id, user.id, request_id).await?
+    {
+        if is_deleted(deleted) {
+            return Ok(Err(FastApiError::detail(
+                StatusCode::CONFLICT,
+                "Created TODO has been archived",
+            )));
+        }
+        return Ok(Ok(Saved {
+            creation: Creation::Existing,
+            effects: None,
+            id,
+            user,
+            issued: None,
+            assignment_notice: None,
+        }));
+    }
+
+    if let Some(milestone) = &input.milestone_id {
+        let row: Option<MysqlRow> = tx.fetch_optional(
+            "SELECT id FROM loop_items WHERE id=? AND cloud_project_id=? AND resource_type='milestone' \
+             AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
+            (milestone.as_str(), project.id.as_str())
+        ).await?;
+        if row.is_none() {
+            return Ok(Err(invalid("Milestone is not in this project")));
+        }
+    }
+    let empty = serde_json::Map::new();
+    let board = project
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.0.as_object())
+        .unwrap_or(&empty);
+    let statuses = metadata_board_statuses(board);
+    let (status, bucket_name) = match creation_status(
+        &statuses,
+        input.status.as_deref(),
+        !input.is_local_human_assignment(),
+    ) {
+        Ok(v) => v,
+        Err(error) => return Ok(Err(error)),
+    };
+    let assignee = input.assignee_user_id.unwrap_or(user.id);
+    if input.personal_task && (assignee != user.id || !input.is_local_human_assignment()) {
+        return Ok(Err(invalid("Personal work must belong to its creator")));
+    }
+    let (assignee_name, preferences) = if assignee == user.id {
+        (user.user_name.clone(), user.preferences.clone())
+    } else {
+        let Some(recipient) = crate::issue_assignment::active_assignee(tx, assignee).await? else {
+            return Ok(Err(crate::issue_assignment::inactive_recipient()));
+        };
+        (
+            recipient.user_name,
+            recipient.preferences.unwrap_or_default(),
+        )
+    };
+
+    let mut issue = NewIssue {
+        id: format!("{}-{}", project.key, project.next_item_number),
+        actor: user.id,
+        assignee,
+        status,
+        metadata: initial_metadata(
+            input,
+            user.id,
+            assignee,
+            status,
+            bucket_name,
+            parent_security,
+        ),
+    };
+    match workflow::resolve(tx, input, definition, user.id).await? {
+        Ok(Some(value)) => issue.metadata["workflow"] = value,
+        Ok(None) => {
+            issue.metadata.as_object_mut().unwrap().remove("workflow");
+        }
+        Err(error) => return Ok(Err(error)),
+    }
+    let implicit_robot = input.assignee_agent_id.is_some() && input.execution_config.is_none();
+    if let Some(id) = input
+        .assignee_agent_id
+        .as_deref()
+        .filter(|_| implicit_robot)
+    {
+        match workflow::robot_config(tx, state, &project.id, id, user.id).await? {
+            Ok(config) => issue.metadata["execution_config"] = config,
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    if !input.is_local_human_assignment() {
+        issue
+            .metadata
+            .as_object_mut()
+            .unwrap()
+            .remove("assignment_history");
+    }
+    let schema = LoopNodeSchema::load(tx).await?;
+    repository::insert_issue(tx, &schema, &project, &issue, input).await?;
+    if !input.is_local_human_assignment() {
+        let assignment = crate::issue_assignment::InitialAssignment {
+            implicit_robot,
+            assignee_agent_id: input.assignee_agent_id.clone(),
+            assignee_group_id: input.assignee_group_id.clone(),
+            assignee_team_id: input.assignee_team_id,
+            runner_selection: input.runner_selection.clone(),
+            notify_assignee: input.notify_assignee,
+        };
+        let effects = match crate::issue_assignment::initial_assignment(
+            tx,
+            state,
+            &project.id,
+            &issue.id,
+            user.id,
+            assignment,
+        )
+        .await?
+        {
+            Ok(effects) => effects,
+            Err(error) => return Ok(Err(error)),
+        };
+        return Ok(Ok(Saved {
+            creation: Creation::Inserted,
+            id: issue.id,
+            user,
+            issued: None,
+            assignment_notice: None,
+            effects: Some(effects),
+        }));
+    }
+    let explicit = input.assignee_user_id.is_some();
+    let assignment = repository::record_assignment(
+        tx,
+        &schema,
+        &project.id,
+        &issue,
+        &assignee_name,
+        input.notify_assignee,
+        if explicit { "manual" } else { "default" },
+    )
+    .await?;
+    let _: Vec<CommentRow> = tx
+        .fetch_all(
+            assignment_comments_query(std::slice::from_ref(&issue.id)),
+            (),
+        )
+        .await?;
+    let assignment_notice = if explicit && input.notify_assignee {
+        use crate::issue_assignment::{
+            inbox,
+            notification::{HumanAssignment, stage_human},
+        };
+        let (advance, stored) = inbox::stage_with_issue(
+            tx,
+            &issue.id,
+            assignee,
+            json!({
+                "assignmentId": assignment, "itemId": issue.id, "projectId": project.id
+            }),
+        )
+        .await?;
+        let notice = stage_human(
+            tx,
+            HumanAssignment {
+                project_id: &project.id,
+                project_name: &project.name,
+                item_id: &issue.id,
+                name: None,
+                status: if bucket_name.is_empty() {
+                    status
+                } else {
+                    bucket_name
+                },
+                title: &input.title,
+                description: &input.description,
+                priority: Some(input.priority.as_str()),
+                due_at: stored.get("loop_items_due_at")?,
+                actor: &user,
+                recipient_id: assignee,
+                recipient_name: &assignee_name,
+                preferences: Some(&preferences),
+                assignment: &assignment,
+            },
+        )
+        .await?;
+        advance.flush(tx).await?;
+        if let Some(notice) = &notice {
+            notice.flush(tx).await?;
+        }
+        notice
+    } else {
+        None
+    };
+    Ok(Ok(Saved {
+        creation: Creation::Inserted,
+        effects: None,
+        id: issue.id,
+        user,
+        assignment_notice,
+        issued: Some(Issued {
+            project_name: project.name,
+            assignee_name,
+            bucket_name: bucket_name.to_owned(),
+            priority: input.priority.as_str().to_owned(),
+            pending: !explicit || assignee != issue.actor || !input.notify_assignee,
+        }),
+    }))
+}
+
+fn creation_status<'a>(
+    statuses: &'a [(String, String)],
+    requested: Option<&str>,
+    automatic: bool,
+) -> Result<(&'a str, &'a str), FastApiError> {
+    let by_id = |id: &str| statuses.iter().find(|(key, _)| key == id);
+    let selected = match requested {
+        Some(id) => Some(by_id(id).ok_or_else(|| invalid("Unknown board status"))?),
+        None => match statuses.first() {
+            Some(first) if automatic && first.0 != "completed" => {
+                by_id("in_progress").or(Some(first))
+            }
+            first => first,
+        },
+    };
+    Ok(selected.map_or(("", ""), |(key, name)| (key.as_str(), name.as_str())))
+}
+
+fn bound_workflow(value: &Value) -> bool {
+    value["stage_mode"] == "dag" || value["advancement_policy"] == "ai"
+}
+
+fn role_at_least(priority: i64, required: &str) -> bool {
+    role_for_priority(priority).is_some_and(|role| members::has_permission(role, required))
+}
+
+fn invalid(detail: &str) -> FastApiError {
+    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
+}
+
+fn initial_metadata(
+    input: &Input,
+    actor: i32,
+    assignee: i32,
+    status: &str,
+    name: &str,
+    security: &str,
+) -> Value {
+    let mut metadata = json!({});
+    if let Some(request_id) = &input.request_id {
+        metadata["creation_request_id"] = json!(request_id);
+    }
+    if let Some(milestone) = &input.milestone_id {
+        metadata["milestone_id"] = json!(milestone);
+    }
+    metadata["security_level"] = json!(security);
+    if let Some(workflow) = &input.workflow {
+        metadata["workflow"] = workflow.clone();
+    }
+    if let Some(config) = &input.execution_config {
+        metadata["execution_config"] = config.clone();
+    }
+    let at = isoformat(Some(Utc::now().naive_utc()));
+    metadata["assignment_history"] = json!([{
+        "by_user_id": actor,
+        "to_type": "user",
+        "to_id": assignee.to_string(),
+        "to_name": null,
+        "action": "assign",
+        "at": at,
+    }]);
+    if input.personal_task {
+        metadata["personal_task_assignment_at"] = json!(at);
+    }
+    if !status.is_empty() {
+        let at = wegent_python_compat::py_json::utc_isoformat(Utc::now());
+        metadata["status_history"] = json!([issue_status_event(
+            ("", ""),
+            (status, name),
+            "create",
+            i64::from(actor),
+            &at,
+        )]);
+    }
+    update_change_request_source(
+        &mut metadata,
+        "issue",
+        &format!("{}\n{}", input.title, input.description),
+    );
+    metadata["content_revision"] = json!(1);
+    metadata["read_revisions"] = json!({actor.to_string(): 1});
+    if !input.tags.is_empty() {
+        metadata["tags"] = json!(input.tags);
+    }
+    metadata
+}
+
+async fn response_body(
+    state: &AppState,
+    project_id: i64,
+    saved: &mut Saved,
+) -> Result<LoopItemResponse, FastApiError> {
+    if let Some(notice) = saved.assignment_notice.take() {
+        crate::issue_notification::deliver(state, vec![notice]);
+    }
+    let item = crate::issue_assignment::refresh_on(&mut &state.mysql, &saved.id)
+        .await
+        .map_err(HttpError::internal)?;
+    if let Some(Issued {
+        project_name,
+        assignee_name,
+        bucket_name,
+        priority,
+        pending: true,
+    }) = saved.issued.take()
+    {
+        submit_participation_notice(
+            state,
+            &saved.user,
+            &item,
+            project_name,
+            assignee_name,
+            bucket_name,
+            priority,
+        );
+    }
+    let user = &saved.user;
+    let access =
+        wegent_project_coordination::board_snapshot::repository::BoardSnapshotRepository::new(
+            &state.mysql,
+        )
+        .require_cloud_project_role(project_id, user.id)
+        .await
+        .map_err(HttpError::internal)?
+        .ok_or_else(cloud_project_not_found)?;
+    let project = ProjectFacts {
+        number: project_id,
+        visibility: &access.project.visibility(),
+        provider_is_local: true,
+        created_by_user_id: access.project.created_by_user_id,
+        default_issue_security: access.project.default_issue_security(),
+    };
+    let reads = LoopItemReads {
+        mysql: &state.mysql,
+        user_reader: state.user_reader.as_ref(),
+    };
+    let response = response_values_many_with_role(
+        &reads,
+        std::slice::from_ref(&item),
+        user,
+        &project,
+        &access.role,
+    )
+    .await?
+    .pop()
+    .ok_or_else(FastApiError::internal)?;
+    Ok(response)
+}
+
+fn submit_participation_notice(
+    state: &AppState,
+    user: &UserRow,
+    item: &wegent_project_coordination::loop_tasks::loop_repository::TaskItemFullRow,
+    project_name: String,
+    assignee_name: String,
+    bucket_name: String,
+    priority: String,
+) {
+    let payload = json!({
+        "projectId": item.cloud_project_id,
+        "projectName": project_name,
+        "itemId": item.id,
+        "itemKey": item.id,
+        "itemTitle": item.title,
+        "itemStatus": bucket_name,
+        "itemPriority": priority,
+        "itemDueAt": item.due_at.map(|value| value.format("%Y-%m-%dT%H:%M:%S%.f").to_string()),
+        "assigneeName": assignee_name,
+    });
+    let notice =
+        wegent_project_notifications::issue_created(i64::from(user.id), &user.preferences, payload);
+    if let Some(notice) = notice {
+        delivery::submit(state, notice);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runner_creation_preserves_explicit_and_terminal_status() {
+        let mut statuses = vec![
+            ("inbox".to_string(), "Inbox".to_string()),
+            ("in_progress".to_string(), "Active".to_string()),
+        ];
+        assert_eq!(
+            creation_status(&statuses, None, true).unwrap().0,
+            "in_progress"
+        );
+        assert_eq!(creation_status(&statuses, None, false).unwrap().0, "inbox");
+        assert_eq!(
+            creation_status(&statuses, Some("inbox"), true).unwrap().0,
+            "inbox"
+        );
+        assert!(creation_status(&statuses, Some("missing"), true).is_err());
+        statuses[0].0 = "completed".into();
+        assert_eq!(
+            creation_status(&statuses, None, true).unwrap().0,
+            "completed"
+        );
+    }
+
+    #[test]
+    fn local_issue_creation_post_is_registered() {
+        const PATH: &str = "/api/v1/cloud-projects/:project_id/loop-items";
+        let registered = brz_http_server::__private::inventory::iter::<
+            crate::__http_registry_http_apis::Entry,
+        >()
+        .flat_map(|entry| (entry.0.routes)())
+        .any(|route| route.path == PATH && route.methods & (1 << 5) != 0);
+        assert!(registered);
+    }
+
+    #[test]
+    fn child_metadata_tracks_implicit_assignee_and_initial_content_revision() {
+        let input =
+            Input::decode(json!({"title": "Child issue", "parent_id": "EXAMPLE-1"})).unwrap();
+        let metadata = initial_metadata(&input, 7, 7, "pending", "Pending", "related");
+        assert_eq!(metadata["security_level"], "related");
+        assert_eq!(metadata["assignment_history"][0]["to_type"], "user");
+        assert_eq!(metadata["assignment_history"][0]["to_id"], "7");
+        let assigned_at = metadata["assignment_history"][0]["at"].as_str().unwrap();
+        assert!(assigned_at.parse::<chrono::NaiveDateTime>().is_ok());
+        assert_eq!(metadata["status_history"][0]["trigger"], "create");
+        assert_eq!(metadata["status_history"][0]["to_status"], "pending");
+        assert_eq!(metadata["content_revision"], 1);
+        assert_eq!(metadata["read_revisions"]["7"], 1);
+    }
+}

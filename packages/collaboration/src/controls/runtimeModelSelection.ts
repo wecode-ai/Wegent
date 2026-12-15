@@ -1,3 +1,4 @@
+import { providerModelIdentityOptions, providerModelSelectionName } from "@wegent/chat-core/runtime-model-selection";
 import type { ModelSelectionConfig } from "@wegent/chat-core/runtime-stream-types";
 import type { RuntimeSendRequest } from "@wegent/chat-core/runtime-task-api-types";
 import {
@@ -20,6 +21,7 @@ import {
   CLOUD_MODEL_CONTEXT_WINDOW_OPTION,
   CLOUD_MODEL_MAX_OUTPUT_TOKENS_OPTION,
   CLOUD_MODEL_UPSTREAM_API_FORMAT_OPTION,
+  CLOUD_MODEL_INTERFACES_OPTION,
   CLOUD_MODEL_CODEX_CATALOG_MODEL_ID_OPTION,
   CLOUD_MODEL_VISION_SIDECAR_OPTION,
   CLOUD_MODEL_NATIVE_TOOL_SEARCH_OPTION,
@@ -122,20 +124,30 @@ function isCloudModel(model: UnifiedModel): boolean {
 }
 
 function selectionForModel(model: UnifiedModel): ModelSelectionConfig {
+  const defaults = getDefaultModelOptions(model);
   return {
     modelName: model.name,
     modelType: model.type,
     options: {
-      ...getDefaultModelOptions(model),
-      ...modelSelectionIdentityOptions(model),
+      ...defaults,
+      ...modelSelectionIdentityOptions(model, defaults),
     },
   };
 }
 
+export { providerModelSelectionName };
+
 export function modelSelectionIdentityOptions(
   model: UnifiedModel,
+  selectedOptions?: ModelOptions,
 ): ModelOptions {
   const options: ModelOptions = {};
+  if (model.runtime?.family === "claude_code") {
+    options.runnerModelRuntime = model.runtime.family;
+  }
+  Object.assign(options, providerModelIdentityOptions(model, selectedOptions));
+  const antigravityModel = getRawStringConfigValue(model.config, "weworkAntigravityModel");
+  if (antigravityModel) options.weworkAntigravityModel = antigravityModel;
   const codexProviderId = getRawStringConfigValue(
     model.config,
     "codexProviderId",
@@ -190,6 +202,11 @@ export function defaultNewChatModel(
       (model) => isCloudModel(model) && isModelPickerDefault(model),
     ) ??
     candidates.find(isCloudModel) ??
+    candidates.find(
+      (model) =>
+        isLocalModel(model) &&
+        (model.runtime?.family === "claude_code" || model.runtime?.family === "acp"),
+    ) ??
     null
   );
 }
@@ -203,7 +220,8 @@ export function defaultNewChatModelSelection(
 
 export function inferRuntimeName(
   model: UnifiedModel | null,
-): "codex" | "claude_code" {
+): "codex" | "claude_code" | "acp" {
+  if (model?.runtime?.family === "acp") return "acp";
   if (model && isCodexCompatibleModel(model)) return "codex";
   return "claude_code";
 }
@@ -222,6 +240,7 @@ export function selectedModelExecutionFields(
   if (!selectedModel) {
     return { modelOptions };
   }
+  Object.assign(modelOptions, modelSelectionIdentityOptions(selectedModel, modelOptions));
   const codexProviderId = getRawStringConfigValue(
     selectedModel.config,
     "codexProviderId",
@@ -266,6 +285,10 @@ export function selectedModelExecutionFields(
       modelOptions[CLOUD_MODEL_RESOURCE_USER_ID_OPTION] = String(
         executionModel.resourceUserId,
       );
+    }
+    const interfaceProtocols = selectedModel.config?.interfaceProtocols;
+    if (Array.isArray(interfaceProtocols)) {
+      modelOptions[CLOUD_MODEL_INTERFACES_OPTION] = interfaceProtocols.join(",");
     }
     const upstreamApiFormat = getCloudModelUpstreamApiFormat(selectedModel);
     if (upstreamApiFormat) {
@@ -318,7 +341,7 @@ export function selectedModelExecutionFields(
     }
   }
   return {
-    modelId: executionModel.modelName,
+    modelId: providerModelSelectionName(selectedModel, modelOptions),
     modelType: executionModel.modelType,
     modelOptions,
   };

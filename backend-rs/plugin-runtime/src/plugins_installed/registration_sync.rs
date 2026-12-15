@@ -21,11 +21,12 @@ use tokio::time::Instant;
 use serde_json::Value;
 
 use crate::PluginState;
+use crate::device_identity::DeviceBinding;
 
-use super::desired_capabilities::{
-    build_desired_capabilities_for_registration, capability_snapshot,
+use super::desired_capabilities::capability_snapshot;
+use super::online_route::{
+    OnlineRouteResolution, resolve_bound_online_route, resolve_online_route,
 };
-use super::online_route::{OnlineRouteResolution, resolve_online_route, supports_plugin_delta};
 use super::record_sync_result::SyncResult;
 use super::sync_device::{DESIRED_STATE_SYNC_ATTEMPTS, ack_argument, log_build_error};
 
@@ -68,6 +69,31 @@ pub async fn prepare_plugins_for_registered_device_until(
     let outcome =
         super::sync_device::prepare_device_plugins_until(state, user_id, device_id, deadline, true)
             .await;
+    preparation_outcome(outcome, user_id, device_id)
+}
+
+/// Deferred history work carries a verified record rather than a caller selector.
+pub async fn prepare_plugins_for_registered_device_bound(
+    state: &PluginState,
+    user_id: i64,
+    binding: &DeviceBinding,
+) -> PluginPreparation {
+    let outcome = super::sync_device::prepare_bound_device_plugins_until(
+        state,
+        user_id,
+        binding,
+        Instant::now() + super::plugin_sync_protocol::WRITE_BUDGET,
+        true,
+    )
+    .await;
+    preparation_outcome(outcome, user_id, binding.canonical_id())
+}
+
+fn preparation_outcome(
+    outcome: brz_mysql::MysqlResult<usize>,
+    user_id: i64,
+    device_id: &str,
+) -> PluginPreparation {
     match outcome {
         Ok(_) => PluginPreparation::Ready,
         Err(error) if super::write_coordination::is_plugin_write_error(&error) => {
@@ -154,29 +180,130 @@ pub async fn sync_registration_capabilities(
     include_plugins: bool,
     dispatch: &dyn CapabilityDispatch,
 ) -> Option<SyncResult> {
-    // `sync_current_device_capabilities`: the route is resolved once before
-    // the build to negotiate the plugin protocol; the result selects the
-    // versioned loader for every build and reload in this round trip.
-    let versioned = include_plugins && supports_plugin_delta(state, user_id, device_id).await;
-    let mut payload =
-        match build_registration_payload(state, user_id, device_id, include_plugins, versioned)
-            .await
-        {
-            Ok(payload) => payload,
-            Err(()) => return None,
-        };
+    sync_registration_capabilities_for_target(
+        state,
+        user_id,
+        device_id,
+        include_plugins,
+        dispatch,
+        None,
+    )
+    .await
+}
+
+/// Preserve the queued record across every payload build, reconnect and receipt.
+pub async fn sync_registration_capabilities_bound(
+    state: &PluginState,
+    user_id: i64,
+    binding: &DeviceBinding,
+    include_plugins: bool,
+    dispatch: &dyn CapabilityDispatch,
+) -> Option<SyncResult> {
+    sync_registration_capabilities_for_target(
+        state,
+        user_id,
+        binding.canonical_id(),
+        include_plugins,
+        dispatch,
+        Some(binding),
+    )
+    .await
+}
+
+async fn resolve_registration_route(
+    state: &PluginState,
+    user_id: i64,
+    device_id: &str,
+    binding: Option<&DeviceBinding>,
+) -> Result<OnlineRouteResolution, crate::http_compat::FastApiError> {
+    match binding {
+        Some(binding) => resolve_bound_online_route(state, user_id, binding).await,
+        None => resolve_online_route(state, user_id, device_id).await,
+    }
+}
+
+async fn sync_registration_capabilities_for_target(
+    state: &PluginState,
+    user_id: i64,
+    device_id: &str,
+    include_plugins: bool,
+    dispatch: &dyn CapabilityDispatch,
+    expected_binding: Option<&DeviceBinding>,
+) -> Option<SyncResult> {
+    // Reuse the resolved record identity for snapshot projection: a Runtime
+    // alias need not equal its Device name, including before its first receipt.
+    let (versioned, binding) = if include_plugins || expected_binding.is_some() {
+        let route =
+            match resolve_registration_route(state, user_id, device_id, expected_binding).await {
+                Ok(OnlineRouteResolution::Ready(route)) => route,
+                Ok(OnlineRouteResolution::Unavailable(reason)) => {
+                    return Some(
+                        SyncResult::failure(device_id, None, reason).with_binding(expected_binding),
+                    );
+                }
+                Err(error) => {
+                    tracing::error!(?error, user_id, "registration capability route read failed");
+                    return None;
+                }
+            };
+        (
+            include_plugins
+                && super::plugin_sync_protocol::supports_plugin_sync_v2(
+                    route.online.get("runtime_features"),
+                ),
+            Some(route.binding),
+        )
+    } else {
+        (false, None)
+    };
+    let snapshot_device_id = binding
+        .as_ref()
+        .map_or(device_id, |binding| binding.canonical_id());
+    let mut payload = match build_registration_payload(
+        state,
+        user_id,
+        snapshot_device_id,
+        include_plugins,
+        versioned,
+        binding.as_ref(),
+    )
+    .await
+    {
+        Ok(payload) => payload,
+        Err(()) => return None,
+    };
     let mut last: Option<SyncResult> = None;
     for _attempt in 1..=DESIRED_STATE_SYNC_ATTEMPTS {
-        let route = match resolve_online_route(state, user_id, device_id).await {
-            Ok(OnlineRouteResolution::Ready(route)) => route,
-            Ok(OnlineRouteResolution::Unavailable(reason)) => {
-                return Some(snapshot_failure(device_id, &payload, versioned, reason));
-            }
-            Err(error) => {
-                tracing::error!(?error, user_id, "registration capability route read failed");
-                return None;
-            }
-        };
+        // Payload preparation can span a reconnect; dispatch only to a fresh socket.
+        let route =
+            match resolve_registration_route(state, user_id, device_id, expected_binding).await {
+                Ok(OnlineRouteResolution::Ready(route)) => route,
+                Ok(OnlineRouteResolution::Unavailable(reason)) => {
+                    return Some(snapshot_failure(
+                        device_id,
+                        &payload,
+                        versioned,
+                        reason,
+                        binding.as_ref(),
+                    ));
+                }
+                Err(error) => {
+                    tracing::error!(?error, user_id, "registration capability route read failed");
+                    return None;
+                }
+            };
+        if binding
+            .as_ref()
+            .is_some_and(|binding| binding != &route.binding)
+        {
+            return Some(snapshot_failure(
+                device_id,
+                &payload,
+                versioned,
+                "Device binding changed; retry synchronization",
+                binding.as_ref(),
+            ));
+        }
         if versioned
             && !super::plugin_sync_protocol::supports_plugin_sync_v2(
                 route.online.get("runtime_features"),
@@ -187,18 +314,23 @@ pub async fn sync_registration_capabilities(
                 &payload,
                 versioned,
                 "Device plugin sync capability changed; retry synchronization",
+                binding.as_ref(),
             ));
         }
         if versioned
             && let Err(error) = super::plugin_sync_protocol::register_plugin_snapshot_intent(
-                state, user_id, device_id, &payload,
+                state,
+                user_id,
+                device_id,
+                &payload,
+                binding.as_ref(),
             )
             .await
         {
             tracing::error!(
                 %error,
                 user_id,
-                device_id,
+                device_id = %snapshot_device_id,
                 "plugin snapshot intent registration failed"
             );
             return Some(snapshot_failure(
@@ -206,6 +338,7 @@ pub async fn sync_registration_capabilities(
                 &payload,
                 versioned,
                 &error.to_string(),
+                binding.as_ref(),
             ));
         }
         let mut dispatch_payload = payload.clone();
@@ -229,11 +362,19 @@ pub async fn sync_registration_capabilities(
                     && let Some(error) =
                         super::plugin_sync_protocol::validate_plugin_ack(&payload, ack)
                 {
-                    return Some(snapshot_failure(device_id, &payload, versioned, error));
+                    return Some(snapshot_failure(
+                        device_id,
+                        &payload,
+                        versioned,
+                        error,
+                        binding.as_ref(),
+                    ));
                 }
-                SyncResult::from_ack(device_id, ack)
+                SyncResult::from_ack(device_id, ack).with_binding(binding.as_ref())
             }
-            DispatchOutcome::Failure(reason) => SyncResult::failure(device_id, None, reason),
+            DispatchOutcome::Failure(reason) => {
+                SyncResult::failure(device_id, None, reason).with_binding(binding.as_ref())
+            }
             // The process is stopping, so the source's callback wait never
             // reaches a result and nothing may be persisted.
             DispatchOutcome::Cancelled => return None,
@@ -244,13 +385,19 @@ pub async fn sync_registration_capabilities(
         if !result.acknowledged {
             return Some(result);
         }
-        let latest =
-            match build_registration_payload(state, user_id, device_id, include_plugins, versioned)
-                .await
-            {
-                Ok(payload) => payload,
-                Err(()) => return None,
-            };
+        let latest = match build_registration_payload(
+            state,
+            user_id,
+            snapshot_device_id,
+            include_plugins,
+            versioned,
+            binding.as_ref(),
+        )
+        .await
+        {
+            Ok(payload) => payload,
+            Err(()) => return None,
+        };
         if capability_snapshot(&latest) == capability_snapshot(&payload) {
             return Some(result);
         }
@@ -262,17 +409,26 @@ pub async fn sync_registration_capabilities(
         payload = latest;
         last = Some(result);
     }
-    Some(SyncResult::failure(
-        device_id,
-        last,
-        "Capability desired state kept changing during synchronization",
-    ))
+    Some(
+        SyncResult::failure(
+            device_id,
+            last,
+            "Capability desired state kept changing during synchronization",
+        )
+        .with_binding(binding.as_ref()),
+    )
 }
 
 /// One failed versioned round trip; the source keeps the desired snapshot so
 /// the result recording can still fence the acknowledged generation.
-fn snapshot_failure(device_id: &str, payload: &Value, versioned: bool, error: &str) -> SyncResult {
-    let mut result = SyncResult::failure(device_id, None, error);
+fn snapshot_failure(
+    device_id: &str,
+    payload: &Value,
+    versioned: bool,
+    error: &str,
+    binding: Option<&crate::device_identity::DeviceBinding>,
+) -> SyncResult {
+    let mut result = SyncResult::failure(device_id, None, error).with_binding(binding);
     if versioned {
         result.desired_plugin_snapshot = Some(payload.clone());
     }
@@ -286,6 +442,7 @@ async fn build_registration_payload(
     device_id: &str,
     include_plugins: bool,
     versioned: bool,
+    binding: Option<&crate::device_identity::DeviceBinding>,
 ) -> Result<Value, ()> {
     let built = if versioned {
         super::plugin_sync_protocol::load_versioned_registration_payload(
@@ -294,14 +451,16 @@ async fn build_registration_payload(
             device_id,
             include_plugins,
             true,
+            binding,
         )
         .await
     } else {
-        build_desired_capabilities_for_registration(
-            &state.mysql,
+        super::desired_capabilities::build_desired_capabilities_for_registration_on(
+            &mut &state.mysql,
             user_id,
             device_id,
             include_plugins,
+            binding,
         )
         .await
     };

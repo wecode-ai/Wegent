@@ -2,7 +2,6 @@ import {
   toSharedIssueDetailTaskBinding,
   type CollaborationPlatformLocation,
   type CollaborationProject,
-  type SharedIssueDetailTaskExecutionState,
   type WorkspaceTaskBinding,
 } from '@wegent/collaboration'
 
@@ -17,11 +16,8 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/api'
 
-import { runtimeConversationKey } from '@/features/workbench/runtimeConversationCache'
 import { hydrateRuntimeTaskAddress } from '@/features/workbench/workbenchRuntimeHelpers'
 import { runtimeTaskTrackingExecutionStatus } from '@/features/workbench/runtimeTaskLifecycle/projection'
-
-import { type RuntimeTaskConversationStatus } from './runtimeTaskConversationStatus'
 
 import { projectSpaceForRuntimeTask, sameProjectSpace } from './projectSpaceSelection'
 
@@ -48,19 +44,6 @@ export function routeProjectLocation(
     projectView: 'board',
     issueId: focusedItemId,
   }
-}
-export function issueTaskExecutionStates(
-  bindings: WorkspaceTaskBinding[],
-  runtimeStatuses: ReadonlyMap<string, RuntimeTaskConversationStatus>
-): Readonly<Record<string, SharedIssueDetailTaskExecutionState>> {
-  const states: Record<string, SharedIssueDetailTaskExecutionState> = {}
-  for (const binding of bindings) {
-    const status = runtimeStatuses.get(
-      runtimeConversationKey({ deviceId: binding.deviceId, taskId: binding.taskId })
-    )
-    if (status) states[String(binding.id)] = { status }
-  }
-  return states
 }
 export function projectRuntimeStatusSignature(
   runtimeTaskLifecycle: RuntimeTaskLifecycleStoreSnapshot | undefined,

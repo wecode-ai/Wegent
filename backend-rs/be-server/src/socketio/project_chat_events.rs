@@ -251,12 +251,13 @@ pub(crate) async fn subscribe(
         Ok(scope) => scope,
         Err(scope) => return Ok(Reply::payload(scope.ack())),
     };
-    let room = project_chat_room(&request.project_id, request.task_id.as_deref());
+    let room = request.subscription_room();
     let issue = request.task_id.is_some();
     if issue
+        && let Some(room) = &room
         && runtime
             .emitters()
-            .join_issue_chat(socket_id, &room)
+            .join_issue_chat(socket_id, room)
             .is_none()
     {
         return Ok(Reply::payload(ack_error(
@@ -266,7 +267,7 @@ pub(crate) async fn subscribe(
     }
     let rollback = |ack| {
         let reply = Reply::payload(ack);
-        if issue {
+        if issue && let Some(room) = &room {
             reply.leave(room.clone())
         } else {
             reply
@@ -306,7 +307,10 @@ pub(crate) async fn subscribe(
         "ok": true,
         "result": { "messages": messages, "currentUserId": user_id.to_string(), "latestSequence": latest_sequence },
     }));
-    Ok(if issue { reply } else { reply.join(room) })
+    Ok(match room {
+        Some(room) if !issue => reply.join(room),
+        _ => reply,
+    })
 }
 
 /// `ProjectChatSubscribe`.
@@ -329,6 +333,13 @@ impl SubscribeRequest {
                 .unwrap_or(DEFAULT_LIMIT)
                 .clamp(1, LIMIT_MAX),
         })
+    }
+
+    fn subscription_room(&self) -> Option<String> {
+        // Exact reads authorize the message without changing an existing subscription.
+        self.message_id
+            .is_none()
+            .then(|| project_chat_room(&self.project_id, self.task_id.as_deref()))
     }
 }
 
@@ -1014,6 +1025,22 @@ mod tests {
         assert_eq!(normalized.get("client_message_id"), Some(&json!("c")));
         assert_eq!(normalized.get("task_id"), Some(&json!("t")));
         assert_eq!(normalized.get("after_sequence"), Some(&json!(4)));
+    }
+
+    #[test]
+    fn exact_message_reads_do_not_target_subscription_rooms() {
+        for task_id in [None, Some("issue")] {
+            let mut data = json!({"projectId": "project", "taskId": task_id});
+            let history = SubscribeRequest::parse(&payload(&data)).unwrap();
+            assert_eq!(
+                history.subscription_room(),
+                Some(project_chat_room("project", task_id))
+            );
+
+            data["messageId"] = json!("message");
+            let exact = SubscribeRequest::parse(&payload(&data)).unwrap();
+            assert_eq!(exact.subscription_room(), None);
+        }
     }
 
     #[test]

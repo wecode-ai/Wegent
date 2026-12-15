@@ -345,7 +345,17 @@ async def test_offline_only_checks_cloud_runtime_route_and_preserves_cloud_remov
     assert await record_operations.delete_device_record(test_db, 7, row.id) is True
 
 
-@pytest.mark.parametrize("status", ["claimed", "running", "cancel_requested"])
+@pytest.mark.parametrize(
+    "status",
+    [
+        "waiting_runtime",
+        "pending_approval",
+        "queued",
+        "claimed",
+        "running",
+        "cancel_requested",
+    ],
+)
 async def test_offline_only_rejects_active_project_execution(
     test_db, records, isolated_cache, status
 ):

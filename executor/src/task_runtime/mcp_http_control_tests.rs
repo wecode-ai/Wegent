@@ -67,7 +67,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
                 std::sync::Arc::clone(&running.as_ref().unwrap().contexts)
             };
             let expire_idle_deadline = || {
-                registry.lock().unwrap().get_mut(handle).unwrap().expires_at = Instant::now();
+                registry.lock().unwrap().entries.get_mut(handle).unwrap().expires_at = Instant::now();
             };
             expire_idle_deadline();
             drop(first_execution);
@@ -101,7 +101,7 @@ fn conversation_transport_dispatches_the_current_turn_context() {
 
             let turn_end = Instant::now();
             drop(overlapping_execution);
-            assert!(registry.lock().unwrap()[handle].expires_at >= turn_end + CONTEXT_HANDLE_TTL);
+            assert!(registry.lock().unwrap().entries[handle].expires_at >= turn_end + CONTEXT_HANDLE_TTL);
             expire_idle_deadline();
             assert_eq!(
                 list_providers().await.unwrap().status(),
@@ -315,7 +315,7 @@ fn control_http_binds_every_request_and_delete_to_its_context_and_surface() {
                     .contexts
                     .lock()
                     .unwrap()
-                    .get_mut(&first.context_handle)
+                    .entries.get_mut(&first.context_handle)
                     .unwrap()
                     .expires_at = Instant::now();
             }

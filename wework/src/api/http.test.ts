@@ -24,6 +24,26 @@ describe('createHttpClient', () => {
     vi.unstubAllGlobals()
   })
 
+  test.each([0, 2, undefined])('publishes the server issue read count %s', async marked => {
+    const item = { id: 'issue', is_unread: false }
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ...item, notifications_marked_read: marked }), { status: 200 })
+    )
+    const listener = vi.fn()
+    window.addEventListener('wework-notifications-changed', listener)
+    try {
+      const api = createDeliveryApi(createHttpClient({ baseUrl: '/api' }))
+      expect(await api.markLoopItemRead('issue')).toEqual(item)
+      expect(listener).toHaveBeenCalledOnce()
+      expect(listener.mock.calls[0][0].detail).toEqual({
+        issueId: 'issue',
+        notificationsMarkedRead: marked,
+      })
+    } finally {
+      window.removeEventListener('wework-notifications-changed', listener)
+    }
+  })
+
   test('reports an absent cloud task binding without warning or changing the error', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {

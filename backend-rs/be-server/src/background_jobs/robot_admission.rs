@@ -96,11 +96,15 @@ struct Plan {
 }
 
 async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
-    let selection = row.selection();
-    let request = &selection["assignment_request"];
     let issue = store::get(&app.mysql, "task", &row.loop_item_id)
         .await?
         .context("Issue unavailable")?;
+    plan_for_issue(app, row, &issue).await
+}
+
+async fn plan_for_issue(app: &AppState, row: &Execution, issue: &Node) -> Result<Option<Plan>> {
+    let selection = row.selection();
+    let request = &selection["assignment_request"];
     let agent = grants::agent(
         &app.mysql,
         &row.cloud_project_id,
@@ -150,7 +154,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
         .to_owned();
     let mut plan = assignments::agent_admission(
         app,
-        &issue,
+        issue,
         &agent,
         row.assigner_user_id,
         context,
@@ -179,7 +183,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
             plan.environment = environment.to_owned();
         }
     }
-    queue::prepare(app, &issue, &mut plan).await?;
+    queue::prepare(app, issue, &mut plan).await?;
     if !plan.device_id.is_empty()
         && let Some(identity) = crate::device_identity::resolve_runtime_route_identity(
             &app.mysql,
@@ -198,7 +202,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
             super::super::project::groups::runner_requirements(
                 app,
                 &row.cloud_project_id,
-                &issue,
+                issue,
                 &plan.context["collaboration_group"],
                 row.assigner_user_id,
                 &plan.context["runner_selection"],
@@ -219,7 +223,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
     if let Some(mut source) = continuation {
         runtime_device = Some(source.device.clone());
         if source.compile_member_profile {
-            source.request = profile::build(&app.mysql, &issue, row.id, &plan).await?;
+            source.request = profile::build(&app.mysql, issue, row.id, &plan).await?;
         }
         payload["runtime_request"] = continued_request(row.id, &source, &plan.context)?;
     } else if !plan.device_id.is_empty() {
@@ -228,7 +232,7 @@ async fn plan(app: &AppState, row: &Execution) -> Result<Option<Plan>> {
             if existing.is_object() && !existing.as_object().unwrap().is_empty() {
                 existing
             } else {
-                profile::build(&app.mysql, &issue, row.id, &plan).await?
+                profile::build(&app.mysql, issue, row.id, &plan).await?
             };
     }
     Ok(Some(Plan {

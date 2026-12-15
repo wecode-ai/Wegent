@@ -4,6 +4,7 @@ import type { ToolBlock } from '@wegent/chat-core/runtime-conversation'
 import type { McpAppResult, McpAppResource } from '@/api/mcpApps'
 import { invokeDesktopHost } from '@/api/dsh/desktopHost'
 import { requestEmbeddedBrowserOpen } from '@/lib/embedded-browser'
+import { subscribeFrameMessages } from '@/lib/frameMessages'
 import { forwardVisualizationWheel } from '@/components/chat/inlineVisualizationScroll'
 import { appDocumentOrigin, appDocumentTransport } from './transport'
 import { appDisplayModes, appHostContext } from './hostContext'
@@ -219,8 +220,13 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
       sync()
     }
     const origin = appDocumentOrigin(initial.document.url)
+    const source = frame.contentWindow!
+    const releaseWheel = subscribeFrameMessages(source, event => {
+      if (current() && input?.mode === 'inline' && event.origin === origin)
+        forwardVisualizationWheel(frame, event.data, wheelToken)
+    })
     void app
-      .connect(appDocumentTransport(frame.contentWindow!, origin))
+      .connect(appDocumentTransport(source, origin))
       .then(() => {
         // The exact-source transport is listening before the app document can initialize.
         if (current() && frame.src !== initial.document.url) frame.src = initial.document.url
@@ -259,17 +265,9 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
       sync,
       updateContext,
       teardown,
-      wheel(event: MessageEvent) {
-        if (
-          current() &&
-          input?.mode === 'inline' &&
-          event.source === frame.contentWindow &&
-          event.origin === origin
-        )
-          forwardVisualizationWheel(frame, event.data, wheelToken)
-      },
       dispose() {
         active = false
+        releaseWheel()
         initialized = false
         resize?.disconnect()
         mutation?.disconnect()
@@ -322,9 +320,6 @@ export function createMcpAppFramePort(host: FrameHost, wheelToken: string) {
           element = null
         })
       }
-    },
-    wheel(event: MessageEvent) {
-      protocol?.wheel(event)
     },
     teardown: async () => {
       await protocol?.teardown()

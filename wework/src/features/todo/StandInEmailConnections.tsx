@@ -1,4 +1,5 @@
 import type { StandInRole, StandInSourceConnection } from '@/api/personalStandIn'
+import type { StandInExecutorApi } from '@/api/standIn'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import type { AutomationNavigationHandle } from '@/features/dsh-runtime/EmbeddedAutomations'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -16,7 +17,7 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Plus, X } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, Plus } from 'lucide-react'
 import {
   useCallback,
   useImperativeHandle,
@@ -29,6 +30,7 @@ import {
   createEmailConnectionsModel,
   EMAIL_PROVIDER,
   initialEmailForm as initialForm,
+  type EmailAccount,
 } from './standInEmailConnectionsModel'
 import { StandInConnectionForm } from './StandInConnectionForm'
 import { ConnectionScopeList, ConnectionScopeRow, PendingScopeRemoval } from './ConnectionScopeList'
@@ -36,7 +38,12 @@ import { useConnectionScopeList, useConnectionScopeTitle } from './connectionSco
 import { StandInProcessingSettings } from './StandInProcessingSettings'
 export { EMAIL_PROVIDER } from './standInEmailConnectionsModel'
 
+const EMPTY_ACCOUNTS: EmailAccount[] = []
+const EMPTY_SAVED_CONNECTIONS: readonly StandInSourceConnection[] = []
+
 interface StandInEmailConnectionsProps {
+  api?: Pick<StandInExecutorApi, 'emailAccounts' | 'saveEmailAccount' | 'removeEmailAccount'>
+  deviceId?: string
   role: StandInRole
   savedConnections?: readonly StandInSourceConnection[]
   local: boolean
@@ -52,6 +59,7 @@ interface StandInEmailConnectionsProps {
 export function StandInEmailConnections(props: StandInEmailConnectionsProps) {
   const scope = JSON.stringify([
     props.userId,
+    props.deviceId,
     props.role.executionDeviceId,
     props.role.id,
     props.local,
@@ -62,8 +70,10 @@ export function StandInEmailConnections(props: StandInEmailConnectionsProps) {
   return <StandInEmailConnectionsContent key={owner.revision} {...props} />
 }
 function StandInEmailConnectionsContent({
+  api,
+  deviceId,
   role,
-  savedConnections = [],
+  savedConnections = EMPTY_SAVED_CONNECTIONS,
   local,
   canManageAccounts = false,
   disabled,
@@ -72,9 +82,38 @@ function StandInEmailConnectionsContent({
   ref,
 }: StandInEmailConnectionsProps) {
   const { t } = useTranslation('common')
+  const rows = useMemo(
+    () => (role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER),
+    [role.connections]
+  )
+  const rowsByProfile = useMemo(() => new Map(rows.map(row => [row.profile, row])), [rows])
+  const savedScopes = useMemo(
+    () =>
+      new Set(
+        savedConnections.filter(row => row.providerId === EMAIL_PROVIDER).map(row => row.profile)
+      ),
+    [savedConnections]
+  )
+  const accountScopes = useMemo(() => new Set(rows.map(row => row.profile)), [rows])
+  const removedInboxes = useMemo(
+    () =>
+      savedConnections.filter(
+        row => row.providerId === EMAIL_PROVIDER && !accountScopes.has(row.profile)
+      ),
+    [savedConnections, accountScopes]
+  )
   const input = useMemo(
-    () => ({ role, local, disabled, onChange, onDirtyChange }),
-    [role, local, disabled, onChange, onDirtyChange]
+    () => ({
+      api,
+      deviceId,
+      role,
+      emailProfileIds: accountScopes,
+      local,
+      disabled,
+      onChange,
+      onDirtyChange,
+    }),
+    [api, deviceId, role, accountScopes, local, disabled, onChange, onDirtyChange]
   )
   const [model] = useState(() => createEmailConnectionsModel(input))
   const subscribe = useCallback(
@@ -82,8 +121,24 @@ function StandInEmailConnectionsContent({
     [model, input]
   )
   const state = useSyncExternalStore(subscribe, model.getSnapshot, model.getSnapshot)
-  const { accounts, accountsReady, form, adding, busy, error, saved, removing, pendingNavigation } =
-    state
+  const {
+    accounts,
+    totalLoadedCount,
+    hasPreviousWindow,
+    hasNextWindow,
+    knownAccountIds,
+    checkedBoundIds,
+    hasMore,
+    loadingMore,
+    accountsReady,
+    form,
+    adding,
+    busy,
+    error,
+    saved,
+    removing,
+    pendingNavigation,
+  } = state
   const setForm = (value: Parameters<typeof model.set<'form'>>[1]) => model.set('form', value)
   const setBaseline = (value: typeof initialForm) => model.set('baseline', value)
   const setAdding = (value: boolean | ((current: boolean) => boolean)) => model.set('adding', value)
@@ -94,28 +149,26 @@ function StandInEmailConnectionsContent({
   const requestLeave = model.requestLeave
   const connect = model.connect
   const removeAccount = model.removeAccount
-  const rows = (role.connections ?? []).filter(row => row.providerId === EMAIL_PROVIDER)
-  const savedScopes = new Set(
-    savedConnections.filter(row => row.providerId === EMAIL_PROVIDER).map(row => row.profile)
-  )
-  const accountScopes = new Set(rows.map(row => row.profile))
-  const removedInboxes = savedConnections.filter(
-    row => row.providerId === EMAIL_PROVIDER && !accountScopes.has(row.profile)
-  )
   const [selectingInbox, setSelectingInbox] = useState(false)
   const [inboxId, setInboxId] = useState<string | null>(null)
   const setScopeTitle = useConnectionScopeTitle()
-  const editedInbox = rows.find(row => row.profile === inboxId)
-  const accountIds = new Set(accounts.map(account => account.id))
-  const missingAccount = (profile: string) => accountsReady && !accountIds.has(profile)
+  const editedInbox = inboxId ? rowsByProfile.get(inboxId) : undefined
+  const missingAccount = (profile: string) =>
+    accountsReady && !knownAccountIds.has(profile) && (!hasMore || checkedBoundIds.has(profile))
   const editedAccountMissing = editedInbox && missingAccount(editedInbox.profile)
-  const availableInboxes = local
-    ? accounts.filter(account => !rows.some(row => row.profile === account.id))
-    : []
+  const manageable = Boolean(local || (api?.emailAccounts && deviceId))
+  const availableInboxes = useMemo(
+    () =>
+      manageable ? accounts.filter(account => !accountScopes.has(account.id)) : EMPTY_ACCOUNTS,
+    [manageable, accounts, accountScopes]
+  )
   const openInbox = (id: string, name: string) => {
     setSelectingInbox(false)
     setInboxId(id)
     setScopeTitle?.(name)
+    if (hasMore && !knownAccountIds.has(id) && !checkedBoundIds.has(id)) {
+      void model.verifyBoundAccount(id)
+    }
   }
   const backToScopes = () => {
     setSelectingInbox(false)
@@ -132,82 +185,125 @@ function StandInEmailConnectionsContent({
       <StandInConnectionForm
         compact
         account={
-          <>
-            {!local && <p role="status">{t('standIn.email.local_device')}</p>}
-            {local && !adding && accounts.length === 1 && (
-              <p className="text-sm">{accounts[0].email}</p>
-            )}
-            {local && !adding && accounts.length > 0 && (
-              <CollapsibleRoot className="space-y-2">
-                <CollapsibleTrigger
-                  data-testid="stand-in-email-manage"
-                  className="min-h-11 cursor-pointer text-sm text-text-secondary md:min-h-9"
-                >
-                  {t('standIn.email.manage')}
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  {accounts.map(account => (
-                    <div
-                      key={account.id}
-                      className="flex flex-wrap items-center gap-2 py-1 text-sm"
-                    >
-                      <span className="min-w-0 flex-1 truncate">{account.email}</span>
+          adding ? undefined : (
+            <div className="flex flex-col items-start gap-2.5">
+              {!manageable && (
+                <p role="status" className="text-sm text-text-secondary">
+                  {t('standIn.email.local_device')}
+                </p>
+              )}
+              {manageable && totalLoadedCount === 1 && !hasMore && accounts[0] && (
+                <p className="text-sm">{accounts[0].email}</p>
+              )}
+              {manageable && totalLoadedCount > 0 && (
+                <CollapsibleRoot className="w-full space-y-2">
+                  <CollapsibleTrigger
+                    data-testid="stand-in-email-manage"
+                    className="min-h-11 cursor-pointer text-sm text-text-secondary md:min-h-9"
+                  >
+                    {t('standIn.email.manage')}
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>
+                    {hasPreviousWindow && (
                       <ControlButton
                         variant="unstyled"
                         type="button"
                         disabled={disabled || busy}
-                        data-testid={`stand-in-email-edit-${account.id}`}
-                        className="min-h-9 underline"
-                        onClick={() =>
-                          requestLeave(() => {
-                            setForm({ ...account, password: '' })
-                            setBaseline({ ...account, password: '' })
-                            setAdding(true)
-                            setSaved(null)
-                          })
-                        }
+                        aria-label={t('common.back')}
+                        data-testid="stand-in-email-prev-window"
+                        className="inline-flex min-h-9 items-center text-text-secondary"
+                        onClick={() => model.showPreviousWindow()}
                       >
-                        {t('standIn.email.update')}
+                        <ChevronUp className="size-4" aria-hidden="true" />
                       </ControlButton>
-                      {canManageAccounts && (
+                    )}
+                    {accounts.map(account => (
+                      <div
+                        key={account.id}
+                        className="flex flex-wrap items-center gap-2 py-1 text-sm"
+                      >
+                        <span className="min-w-0 flex-1 truncate">{account.email}</span>
                         <ControlButton
                           variant="unstyled"
                           type="button"
                           disabled={disabled || busy}
-                          data-testid={`stand-in-email-delete-${account.id}`}
-                          className="min-h-9 text-error underline"
-                          onClick={() => setRemoving(account)}
+                          data-testid={`stand-in-email-edit-${account.id}`}
+                          className="min-h-9 underline"
+                          onClick={() =>
+                            requestLeave(() => {
+                              setForm({ ...account, password: '' })
+                              setBaseline({ ...account, password: '' })
+                              setAdding(true)
+                              setSaved(null)
+                            })
+                          }
                         >
-                          {t('standIn.email.remove_account')}
+                          {t('standIn.email.update')}
                         </ControlButton>
-                      )}
-                    </div>
-                  ))}
-                </CollapsiblePanel>
-              </CollapsibleRoot>
-            )}
-            {local && (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="stand-in-email-add"
-                disabled={disabled || busy}
-                aria-expanded={adding}
-                onClick={() =>
-                  requestLeave(() => {
-                    setBaseline(initialForm)
-                    setForm(initialForm)
-                    setAdding(value => !value)
-                    setSaved(null)
-                  })
-                }
-                className="inline-flex min-h-9 items-center gap-2 text-sm hover:underline"
-              >
-                {adding ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                {t(adding ? 'standIn.email.cancel_edit' : 'standIn.email.add_account')}
-              </ControlButton>
-            )}
-          </>
+                        {canManageAccounts && (
+                          <ControlButton
+                            variant="unstyled"
+                            type="button"
+                            disabled={disabled || busy}
+                            data-testid={`stand-in-email-delete-${account.id}`}
+                            className="min-h-9 text-error underline"
+                            onClick={() => setRemoving(account)}
+                          >
+                            {t('standIn.email.remove_account')}
+                          </ControlButton>
+                        )}
+                      </div>
+                    ))}
+                    {hasNextWindow ? (
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        disabled={disabled || busy}
+                        aria-label={t('standIn.load_more')}
+                        data-testid="stand-in-email-next-window"
+                        className="inline-flex min-h-9 items-center text-text-secondary"
+                        onClick={() => model.showNextWindow()}
+                      >
+                        <ChevronDown className="size-4" aria-hidden="true" />
+                      </ControlButton>
+                    ) : hasMore ? (
+                      <ControlButton
+                        variant="unstyled"
+                        type="button"
+                        disabled={disabled || busy || loadingMore}
+                        data-testid="stand-in-email-load-more"
+                        className="min-h-9 text-sm text-text-secondary underline"
+                        onClick={() => void model.loadMore()}
+                      >
+                        {t('standIn.load_more')}
+                      </ControlButton>
+                    ) : null}
+                  </CollapsiblePanel>
+                </CollapsibleRoot>
+              )}
+              {manageable && (
+                <ControlButton
+                  variant={totalLoadedCount === 0 ? 'primary' : 'outline'}
+                  size="sm"
+                  type="button"
+                  data-testid="stand-in-email-add"
+                  disabled={disabled || busy}
+                  aria-expanded={adding}
+                  onClick={() =>
+                    requestLeave(() => {
+                      setBaseline(initialForm)
+                      setForm(initialForm)
+                      setAdding(true)
+                      setSaved(null)
+                    })
+                  }
+                >
+                  {totalLoadedCount > 0 && <Plus className="size-3.5" aria-hidden="true" />}
+                  {t('standIn.email.add_account')}
+                </ControlButton>
+              )}
+            </div>
+          )
         }
         accountDetails={
           <>
@@ -355,28 +451,48 @@ function StandInEmailConnectionsContent({
                       {t(`standIn.email.${error}`)}
                     </p>
                   )}
-                  <ControlButton
-                    variant="primary"
-                    size="sm"
-                    type="submit"
-                    disabled={
-                      disabled ||
-                      busy ||
-                      !form.password ||
-                      (!form.id &&
-                        (!form.email.trim() || !form.imap.host.trim() || !form.smtp.host.trim()))
-                    }
-                    data-testid="stand-in-email-save"
-                    className="min-h-9 rounded-md bg-text-primary px-3 text-sm text-background disabled:opacity-40"
-                  >
-                    {t(
-                      busy
-                        ? 'standIn.email.verifying'
-                        : form.id
-                          ? 'standIn.email.verify_update'
-                          : 'standIn.email.verify_connect'
-                    )}
-                  </ControlButton>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ControlButton
+                      variant="primary"
+                      size="sm"
+                      type="submit"
+                      disabled={
+                        disabled ||
+                        busy ||
+                        !form.password ||
+                        (!form.id &&
+                          (!form.email.trim() || !form.imap.host.trim() || !form.smtp.host.trim()))
+                      }
+                      data-testid="stand-in-email-save"
+                    >
+                      {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />}
+                      {t(
+                        busy
+                          ? 'standIn.email.verifying'
+                          : form.id
+                            ? 'standIn.email.verify_update'
+                            : 'standIn.email.verify_connect'
+                      )}
+                    </ControlButton>
+                    <ControlButton
+                      variant="ghost"
+                      size="sm"
+                      type="button"
+                      data-testid="stand-in-email-add"
+                      disabled={disabled || busy}
+                      aria-expanded={adding}
+                      onClick={() =>
+                        requestLeave(() => {
+                          setBaseline(initialForm)
+                          setForm(initialForm)
+                          setAdding(false)
+                          setSaved(null)
+                        })
+                      }
+                    >
+                      {t('standIn.email.cancel')}
+                    </ControlButton>
+                  </div>
                 </fieldset>
               </form>
             )}
@@ -390,11 +506,11 @@ function StandInEmailConnectionsContent({
                 <p>{t(`standIn.email.${error}`)}</p>
                 {error === 'email_unavailable' && (
                   <ControlButton
-                    variant="unstyled"
+                    variant="outline"
+                    size="sm"
                     type="button"
                     data-testid="stand-in-email-retry"
                     disabled={busy}
-                    className="min-h-9 underline"
                     onClick={() => {
                       model.reload()
                     }}
@@ -407,12 +523,25 @@ function StandInEmailConnectionsContent({
           </>
         }
         scope={
-          !adding && (accounts.length > 0 || rows.length > 0 || removedInboxes.length > 0) ? (
+          !adding && (totalLoadedCount > 0 || rows.length > 0 || removedInboxes.length > 0) ? (
             selectingInbox ? (
               <>
                 <p className="text-sm text-text-secondary">
                   {t('standIn.workspace.connection_mail_scope_help')}
                 </p>
+                {hasPreviousWindow && (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    disabled={disabled || busy}
+                    aria-label={t('common.back')}
+                    data-testid="stand-in-email-prev-window-scopes"
+                    className="inline-flex min-h-9 items-center text-text-secondary"
+                    onClick={() => model.showPreviousWindow()}
+                  >
+                    <ChevronUp className="size-4" aria-hidden="true" />
+                  </ControlButton>
+                )}
                 {availableInboxes.length > 0 ? (
                   <ul className="divide-y divide-border">
                     {availableInboxes.map(account => (
@@ -429,11 +558,35 @@ function StandInEmailConnectionsContent({
                       />
                     ))}
                   </ul>
-                ) : (
+                ) : !hasMore && !hasPreviousWindow && !hasNextWindow ? (
                   <p className="text-sm text-text-secondary">
                     {t('standIn.workspace.connection_no_available_inboxes')}
                   </p>
-                )}
+                ) : null}
+                {hasNextWindow ? (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    disabled={disabled || busy}
+                    aria-label={t('standIn.load_more')}
+                    data-testid="stand-in-email-next-window-scopes"
+                    className="inline-flex min-h-9 items-center text-text-secondary"
+                    onClick={() => model.showNextWindow()}
+                  >
+                    <ChevronDown className="size-4" aria-hidden="true" />
+                  </ControlButton>
+                ) : hasMore ? (
+                  <ControlButton
+                    variant="unstyled"
+                    type="button"
+                    disabled={disabled || busy || loadingMore}
+                    data-testid="stand-in-email-load-more-scopes"
+                    className="min-h-9 text-sm text-text-secondary underline"
+                    onClick={() => void model.loadMore()}
+                  >
+                    {t('standIn.load_more')}
+                  </ControlButton>
+                ) : null}
               </>
             ) : editedInbox ? null : (
               <ConnectionScopeList
@@ -442,7 +595,14 @@ function StandInEmailConnectionsContent({
                     ? undefined
                     : t('standIn.workspace.connection_not_configured')
                 }
-                disabled={disabled || busy || availableInboxes.length === 0}
+                disabled={
+                  disabled ||
+                  busy ||
+                  (availableInboxes.length === 0 &&
+                    !hasMore &&
+                    !hasPreviousWindow &&
+                    !hasNextWindow)
+                }
                 testId="stand-in-email-add-scope"
                 onAdd={() => {
                   setSelectingInbox(true)

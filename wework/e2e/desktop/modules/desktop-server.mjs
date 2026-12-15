@@ -1,3 +1,4 @@
+import { serveBrowserFixture } from './desktop-tool-checks.mjs'
 import { holdChatGptRequest } from './chatgpt-timeout.mjs'
 import { writeSseRegressionResponse } from './sse-regression-response.mjs'
 import { matchesRuntimeControlCommand } from '../../../scripts/desktop-control-queue.mjs'
@@ -12,7 +13,6 @@ import { nativeMatrixCatalogModel } from './model-native-catalog.mjs'
 import { wireDeclarations } from './model-wire-contract.mjs'
 import {
   handleDirectMatrixAudit,
-  matrixSkillNames,
   recordMatrixFailure,
   writeMatrixReport,
 } from './model-matrix-audit.mjs'
@@ -23,6 +23,7 @@ import {
   captureMatrixRequest,
   countModelRequest,
   handleProgressiveMatrixTurn,
+  matrixSkillNames,
   matrixHiCompletion,
   matrixDeferredCompletion,
   matrixDeferredPrompt,
@@ -109,6 +110,7 @@ import {
   ATTACHMENT_ONLY_COMPLETION_TEXT,
   ATTACHMENT_ONLY_FILENAME,
   BACKGROUND_COMPLETION_RESTORE_PROMPT,
+  BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT,
   BACKGROUND_COMPLETION_RESTORE_TEXT,
   BACKGROUND_FOLLOW_UP_RESTORE_PROMPT,
   BACKGROUND_FOLLOW_UP_RESTORE_TEXT,
@@ -1580,6 +1582,7 @@ class DesktopE2EServer {
         }
       }
       if (await this.desktopScenario?.handleHttp?.(request, response, url)) return
+      if (this.scenario === 'browser_inspect' && serveBrowserFixture(request, response, url)) return
     } catch (error) {
       if (scenarioModelRequest) this.modelRequests.push(scenarioModelRequest)
       console.error(
@@ -1640,6 +1643,17 @@ class DesktopE2EServer {
         email: 'desktop-e2e@wework.local',
         preferences: this.userPreferences,
       })
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/users/search') {
+      const query = (url.searchParams.get('q') ?? '').trim()
+      const users = [
+        { id: 9002, user_name: 'e2e-collaborator', email: null },
+        { id: 9003, user_name: 'e2e-viewer-a', email: null },
+        { id: 9004, user_name: 'e2e-viewer-b', email: null },
+      ].filter(user => query && user.user_name.includes(query))
+      json(response, 200, { users, total: users.length })
       return
     }
 
@@ -3928,7 +3942,7 @@ class DesktopE2EServer {
       await this.backgroundCompletionRestoreRelease
       response.end(
         createSse([
-          assistantMessage(BACKGROUND_COMPLETION_RESTORE_TEXT),
+          assistantMessage(BACKGROUND_COMPLETION_RESTORE_SCROLL_TEXT),
           responseCompleted(responseId),
         ])
       )

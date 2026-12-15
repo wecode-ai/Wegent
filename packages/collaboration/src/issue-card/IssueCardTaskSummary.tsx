@@ -127,7 +127,7 @@ function IssueCardCompactActivity({
         <div
           data-testid={`cloud-todo-card-process-${itemId}`}
           className={cn(
-            'whitespace-pre-wrap leading-5 text-text-secondary',
+            'whitespace-pre-wrap break-words leading-5 text-text-secondary',
             focused ? 'line-clamp-[8]' : 'line-clamp-2',
             reserveTrailingAction && 'pr-7'
           )}

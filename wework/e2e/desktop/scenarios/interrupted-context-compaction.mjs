@@ -30,11 +30,11 @@ export async function verifyRecoveredCompaction(control, timeoutMs) {
     { timeoutMs }
   )
   await control.command('waitFor', `${message} ${INDICATOR}`, {
-    text: '上下文已自动压缩',
+    text: '上下文已压缩',
     timeoutMs,
   })
   const recoveredText = await control.command('getText', `${message} ${INDICATOR}`)
-  assert.equal(recoveredText.split('上下文已自动压缩').length - 1, 1)
+  assert.equal(recoveredText.split('上下文已压缩').length - 1, 1)
 }
 
 function finish(response, id, text, inputTokens) {
@@ -140,7 +140,7 @@ export function createInterruptedCompactionScenario({ uiTimeoutMs, modelResponse
         const previousIndicators = Number(await control.command('getElementCount', INDICATOR))
         await send(control, FOLLOW_UP)
         await control.command('waitFor', INDICATOR, {
-          text: '正在自动压缩上下文',
+          text: '正在压缩上下文',
           timeoutMs: modelResponseTimeoutMs,
         })
         await Promise.race([
@@ -177,7 +177,7 @@ export function createInterruptedCompactionScenario({ uiTimeoutMs, modelResponse
         await waitIdle(control)
         // A cancelled attempt may be absent from Codex history, but must never become a success.
         const texts = await control.command('getText', INDICATOR)
-        assert.equal(texts.split('上下文已自动压缩').length - 1, previousIndicators)
+        assert.equal(texts.split('上下文已压缩').length - 1, previousIndicators)
         await send(control, FOLLOW_UP)
         await control.command('waitFor', '[data-testid="message-assistant"]', {
           text: COMPLETE,

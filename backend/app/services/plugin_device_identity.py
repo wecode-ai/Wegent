@@ -2,16 +2,19 @@
 
 from collections.abc import Callable
 from datetime import datetime
+from itertools import chain
 
 from sqlalchemy.orm import Session
 
 from app.models.kind import Kind
 from app.models.plugin_marketplace import PluginDeviceInstallation
-from app.schemas.device import DeviceType
+from app.schemas.device import DeviceCapabilitySyncResult, DeviceType
 from app.services.device.identity import (
-    device_identity_ids,
     device_kind_type,
+    record_route_id,
     resolve_owned_device_alias,
+    resolve_owned_persisted_device,
+    unambiguous_runtime_device,
 )
 from app.services.device.runtime_route import (
     identity_from_device,
@@ -42,18 +45,18 @@ def resolve_plugin_runtime_device_id(
             db, user_id=user_id, submitted_device_id=device_id
         )
         return identity.logical_device_id if identity is not None else None
-    matches = {
-        device.id for device in devices if device_id in device_identity_ids(device)
-    } | {device.id for device in cloud_matches}
-    if len(matches) != 1:
+    resolved = unambiguous_runtime_device(devices, device_id)
+    if resolved is None or resolved.id != cloud_matches[0].id:
         return None
-    identity = resolve_runtime_route_identity(
-        db, user_id=user_id, submitted_device_id=cloud_matches[0].name
-    )
+    identity = identity_from_device(cloud_matches[0])
     if (
         identity is None
         or identity.device_type != DeviceType.CLOUD
         or identity.runtime_device_id != device_id
+        or sum(
+            record_route_id(device) == identity.logical_device_id for device in devices
+        )
+        != 1
     ):
         return None
     return identity.logical_device_id
@@ -63,6 +66,21 @@ def plugin_device_id(db: Session, user_id: int, device_id: str) -> str:
     """Resolve an app or Runtime alias without requiring an online socket."""
     device = resolve_owned_device_alias(db, user_id=user_id, device_id=device_id)
     return canonical_plugin_device_id(device, device_id)
+
+
+def persisted_plugin_device_id(db: Session, user_id: int, device_id: str) -> str:
+    """Resolve a scoped receipt or write target without reinterpreting its key."""
+    device = resolve_owned_persisted_device(db, user_id=user_id, device_id=device_id)
+    return canonical_plugin_device_id(device, device_id)
+
+
+def sync_result_device_id(
+    db: Session, user_id: int, result: DeviceCapabilitySyncResult
+) -> str:
+    """Use the server-bound target; unbound results retain request alias semantics."""
+    return result._canonical_device_id or plugin_device_id(
+        db, user_id, result.device_id
+    )
 
 
 def canonical_plugin_device_id(device: Kind | None, submitted: str) -> str:
@@ -81,14 +99,12 @@ def coalesce_plugin_device_rows(
     db: Session, rows: list[PluginDeviceInstallation]
 ) -> dict[tuple[int, str], PluginDeviceInstallation]:
     """Read legacy aliases as one device using its most recent reported state."""
-    identities: dict[tuple[int, str], str] = {}
-    for row in rows:
-        key = (row.user_id, row.device_id)
-        if key not in identities:
-            identities[key] = plugin_device_id(db, *key)
-    return coalesce_plugin_device_rows_resolved(
-        rows, lambda user, device: identities[(user, device)]
+    from app.services.plugin_device_snapshot import PluginDeviceSnapshot
+
+    snapshot = PluginDeviceSnapshot.load(
+        db, ((row.user_id, row.device_id) for row in rows)
     )
+    return coalesce_plugin_device_rows_resolved(rows, snapshot.resolve_persisted)
 
 
 def coalesce_plugin_device_rows_resolved(
@@ -117,18 +133,40 @@ def _state_order(row: PluginDeviceInstallation, canonical_id: str) -> tuple:
 
 
 def plugin_device_rows(
-    db: Session, user_id: int, device_id: str
+    db: Session,
+    user_id: int,
+    device_id: str,
+    *,
+    installed_ids: list[int] | None = None,
+    persisted: bool = False,
 ) -> dict[int, PluginDeviceInstallation]:
-    canonical_id = plugin_device_id(db, user_id, device_id)
-    rows = (
-        db.query(PluginDeviceInstallation)
-        .filter(PluginDeviceInstallation.user_id == user_id)
-        .all()
+    from app.services.plugin_device_snapshot import PluginDeviceSnapshot
+
+    if installed_ids == []:
+        return {}
+    query = db.query(PluginDeviceInstallation).filter(
+        PluginDeviceInstallation.user_id == user_id
     )
+    if installed_ids is not None:
+        query = query.filter(
+            PluginDeviceInstallation.installed_kind_id.in_(installed_ids)
+        )
+    rows = query.all()
+    if not rows:
+        return {}
+    snapshot = PluginDeviceSnapshot.load(
+        db,
+        chain(
+            ((user_id, device_id),),
+            ((row.user_id, row.device_id) for row in rows),
+        ),
+    )
+    resolve_target = snapshot.resolve_persisted if persisted else snapshot.resolve
+    canonical_id = resolve_target(user_id, device_id)
     return {
         installed_id: row
-        for (installed_id, row_device_id), row in coalesce_plugin_device_rows(
-            db, rows
+        for (installed_id, row_device_id), row in coalesce_plugin_device_rows_resolved(
+            rows, snapshot.resolve_persisted
         ).items()
         if row_device_id == canonical_id
     }

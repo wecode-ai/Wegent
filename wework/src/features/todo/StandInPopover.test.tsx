@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { type ReactNode, useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
@@ -21,6 +21,11 @@ import {
   RuntimeTaskLifecycleProvider,
   RuntimeTaskLifecycleStore,
 } from '@/features/workbench/runtimeTaskLifecycle'
+import {
+  collectRuntimeTaskReminderItems,
+  EMPTY_RUNTIME_TASK_REMINDERS,
+} from '@/features/workbench/runtimeTaskReminders'
+import { RuntimeTaskRemindersContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import type { DeviceInfo } from '@/types/api'
 import type { CollaborationProject } from '@wegent/collaboration'
@@ -719,6 +724,86 @@ describe('StandInPopover integration', () => {
       'true'
     )
   })
+})
+
+it('shows and announces only the current chat count across sessions and device aliases', async () => {
+  const { props } = standInOverviewFixture([
+    { ...newStandInRole('cloud', 'reviewer'), name: 'Reviewer' },
+  ])
+  const identity = 'stand-in-chat-7-role-reviewer'
+  const current = `${identity}-session-${'a'.repeat(64)}`
+  const origin = { type: 'stand_in_identity', userId: 7, standInId: 'reviewer' }
+  const task = { taskId: identity, runtime: 'codex', workspacePath: '', title: 'Reviewer' }
+  const items = collectRuntimeTaskReminderItems({
+    projects: [],
+    totalTasks: 3,
+    chats: [
+      {
+        deviceId: 'local',
+        available: true,
+        workspacePath: '',
+        tasks: [{ ...task, runtimeHandle: { origin } }],
+      },
+      {
+        deviceId: 'cloud-runtime',
+        available: true,
+        workspacePath: '',
+        tasks: [
+          { ...task, runtimeHandle: { origin, standInIdentityHistorical: true } },
+          {
+            ...task,
+            taskId: current,
+            runtimeHandle: {
+              origin: { ...origin, runtimeTaskId: current, conversationIdentityTaskId: identity },
+            },
+          },
+        ],
+      },
+    ],
+  })
+  const store = new RuntimeTaskLifecycleStore()
+  const page = (
+    <StandInOverviewPage
+      {...props}
+      devices={[
+        makeDevice('local', 'local'),
+        makeDevice('cloud', 'cloud', { runtimeInstanceId: 'cloud-runtime' }),
+      ]}
+      initialDeviceId="local"
+      primaryDeviceId="local"
+    />
+  )
+  const view = (count: number) => {
+    const unreadMessageCounts = new Map(
+      items.map((item, index) => [item.key, item.task.taskId === current ? count : index + 1])
+    )
+    return (
+      <CloudConnectionContext.Provider value={connectedCloud}>
+        <RuntimeTaskLifecycleProvider store={store}>
+          <RuntimeTaskRemindersContext.Provider
+            value={{ ...EMPTY_RUNTIME_TASK_REMINDERS, items, unreadMessageCounts }}
+          >
+            {page}
+          </RuntimeTaskRemindersContext.Provider>
+        </RuntimeTaskLifecycleProvider>
+      </CloudConnectionContext.Provider>
+    )
+  }
+  const { rerender } = render(view(0))
+  const reviewer = await screen.findByTestId('stand-in-overview-role-reviewer')
+  const announcement = screen.getByText('Reviewer 0 条未读')
+  expect(announcement).toHaveAttribute('aria-live', 'polite')
+  expect(announcement).toHaveAttribute('aria-atomic', 'true')
+  rerender(view(3))
+  expect(announcement).toHaveTextContent('Reviewer 3 条未读')
+  expect(within(reviewer).getByTestId('stand-in-role-unread-count')).toHaveTextContent(/^3$/)
+  expect(screen.getAllByTestId('stand-in-role-unread-count')).toHaveLength(1)
+  rerender(view(101))
+  expect(within(reviewer).getByTestId('stand-in-role-unread-count')).toHaveTextContent(/^99\+$/)
+  expect(announcement).toHaveTextContent('Reviewer 101 条未读')
+  rerender(view(0))
+  expect(screen.getByText('Reviewer 0 条未读')).toBe(announcement)
+  expect(screen.queryByTestId('stand-in-role-unread-count')).not.toBeInTheDocument()
 })
 
 it('opens a settings link once across an Executor remount and accepts a new link', async () => {

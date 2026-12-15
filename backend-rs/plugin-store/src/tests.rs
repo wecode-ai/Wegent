@@ -121,3 +121,37 @@ fn pure_coalescing_preserves_selection_priority_and_first_key_order() {
         ]
     );
 }
+
+#[tokio::test]
+async fn coalescing_loads_one_device_snapshot_per_owner() {
+    let capture = wegent_backend_test_support::KindQueryCapture::default();
+    let mut session = &capture;
+    coalesce_plugin_device_rows_on(
+        &mut session,
+        vec![
+            installation_row(1, "app-record-11"),
+            installation_row(2, "app-record-11"),
+            installation_row(3, "app-record-12"),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(capture.queries().len(), 1);
+}
+
+/// Source `db.query(PluginDeviceInstallation).filter(user_id=...).all()` is
+/// one text `COM_QUERY` with the integer inlined; any remaining `?` would make
+/// the driver prepend the `COM_STMT_PREPARE` the recording lacks.
+#[test]
+fn reconcile_select_inlines_the_user_id_without_a_placeholder() {
+    let sql = reconcile_select_statement(86);
+    assert!(!sql.contains('?'), "{sql}");
+    assert!(
+        sql.ends_with("WHERE plugin_device_installations.user_id = 86"),
+        "{sql}"
+    );
+    assert!(
+        sql.starts_with("SELECT plugin_device_installations.id AS plugin_device_installations_id"),
+        "{sql}"
+    );
+}

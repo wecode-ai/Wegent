@@ -10,9 +10,31 @@
 Configuration module, stores application configuration parameters
 """
 
-# API Configuration
 import os
+from pathlib import Path
 
+from dotenv import dotenv_values
+
+
+def _read_internal_service_token_file(path: Path) -> str:
+    values = dotenv_values(path, interpolate=False)
+    return (values.get("INTERNAL_SERVICE_TOKEN") or "").strip()
+
+
+_INTERNAL_SERVICE_TOKEN_FROM_FILE = _read_internal_service_token_file(
+    Path(__file__).resolve().parents[1] / ".env"
+)
+
+
+def get_internal_service_token() -> str:
+    """Prefer the injected credential over the Manager's startup dotenv value."""
+    return (
+        os.getenv("INTERNAL_SERVICE_TOKEN", "").strip()
+        or _INTERNAL_SERVICE_TOKEN_FROM_FILE
+    )
+
+
+# API Configuration
 TASK_API_DOMAIN = os.getenv("TASK_API_DOMAIN", "http://localhost:8000")
 
 # API timeout

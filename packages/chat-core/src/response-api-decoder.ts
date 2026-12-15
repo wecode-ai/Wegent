@@ -20,6 +20,7 @@ const responseEventHandlers = {
   'response.output_item.done': blockStateHandlers,
   'response.output_text.delta': ['onChatChunk'],
   'response.output_text.done': ['onChatChunk'],
+  'response.output_text.discarded': ['onChatChunk'],
   'response.refusal.delta': ['onChatChunk'],
   'response.refusal.done': ['onChatChunk'],
   'response.function_call_arguments.delta': blockStateHandlers,

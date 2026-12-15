@@ -65,9 +65,10 @@ GitHub CI must invoke both checkpoints. The desktop E2E classifier should map th
 ### Manage Site Collaborators
 
 1. Open the more-actions menu for `E2E Product Site`, then choose Manage collaborators.
-2. Add `e2e-collaborator`, wait for it to appear, and assert that the upstream fixture persisted it.
-3. Remove the same collaborator, wait for it to disappear, and assert that the upstream fixture is empty.
-4. Capture the final state and close the dialog.
+2. Enter `not-a-real-collaborator`, wait for the no-match feedback, and confirm that Add is unavailable without a selected search result.
+3. Enter `e2e-collaborator`, select the search result, then add it; wait for it to appear and assert that the upstream fixture persisted it.
+4. Remove the same collaborator, wait for it to disappear, and assert that the upstream fixture is empty.
+5. Capture the final state and close the dialog.
 
 ### Continue Developing a Site
 

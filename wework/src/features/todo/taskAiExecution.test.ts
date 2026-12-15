@@ -100,6 +100,45 @@ describe('project chat message ordering', () => {
     expect(mergeProjectChatMessages([failed], [retry])).toEqual([failed, retry])
   })
 
+  it('restores a redacted completion when resubscription returns the same event at SQL precision', () => {
+    const room: ProjectChatMessage = {
+      ...live,
+      type: 'text',
+      status: 'completed',
+      content: '',
+      traceRef: 'same-source',
+      traceState: 'restricted',
+      metadata: { runtime_event_sequence: '1797093871406474267' },
+    }
+    const page: ProjectChatMessage = {
+      ...room,
+      updatedAt: '2026-10-14T10:57:41Z',
+      traceState: 'available',
+      content: 'Private transcript',
+      metadata: { ...room.metadata, public_execution_reply: 'First reply' },
+    }
+    const verified = new Set([room.messageId])
+    const [restored] = mergeProjectChatMessages([room], [page], verified)
+    expect(restored.metadata.public_execution_reply).toBe('First reply')
+    expect(restored.updatedAt).toBe(room.updatedAt)
+    expect(restored.content).toBe('')
+    expect(mergeProjectChatMessages([room], [page])).toEqual([room])
+
+    const partial = { ...page, metadata: room.metadata }
+    expect(mergeProjectChatMessages([restored], [partial], verified)).toEqual([restored])
+    const revoked = { ...room, updatedAt: page.updatedAt }
+    expect(mergeProjectChatMessages([restored], [revoked], verified)).toEqual([room])
+
+    const earlier = {
+      ...page,
+      metadata: { ...page.metadata, runtime_event_sequence: '1797093871406474266' },
+    }
+    expect(mergeProjectChatMessages([room], [earlier], verified)[0].metadata).toEqual(room.metadata)
+    const newer = { ...room, metadata: { ...room.metadata, externalReplyRevision: '43' } }
+    const stale = { ...page, metadata: { ...page.metadata, externalReplyRevision: '42' } }
+    expect(mergeProjectChatMessages([newer], [stale], verified)[0].metadata).toEqual(newer.metadata)
+  })
+
   it('updates a verified source for the same trace while retaining the newer terminal message', () => {
     const completed: ProjectChatMessage = {
       ...live,

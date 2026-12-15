@@ -1,5 +1,6 @@
 //! Shared task lifecycle decisions for automatic and explicit Stand-in dispatch.
 use super::*;
+use crate::runtime_work::issue_wakeups;
 
 pub(super) fn accepted_stand_in_result(result: Value) -> Result<Value, AppIpcError> {
     if result["success"] == false || result["accepted"] == false {
@@ -15,6 +16,23 @@ pub(super) fn accepted_stand_in_result(result: Value) -> Result<Value, AppIpcErr
 
 fn issue_work_title(issue: &Value) -> &str {
     issue["title"].as_str().unwrap_or("Issue")
+}
+
+/// Build the user-visible Issue prompt. The system prompt carries the untrusted
+/// content boundary, so internal labels must not leak into the conversation.
+fn issue_work_prompt(source: &str, issue: &Value, trigger_message: Option<&str>) -> String {
+    let title = issue["title"].as_str().unwrap_or_default();
+    let description = issue["description"].as_str().unwrap_or_default();
+    let mut prompt = format!("{source}\n\n{title}");
+    if !description.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(description);
+    }
+    if let Some(message) = trigger_message {
+        prompt.push_str("\n\n---\n\n");
+        prompt.push_str(message);
+    }
+    prompt
 }
 
 impl RuntimeWorkRpcHandler {
@@ -130,8 +148,10 @@ impl RuntimeWorkRpcHandler {
         {
             return false;
         }
-        match task.runtime_handle["standInIssueWakeups"].as_array() {
-            Some(accepted) => accepted.contains(&binding["humanAssignmentId"]),
+        match task.runtime_handle[issue_wakeups::KEY].as_object() {
+            Some(accepted) => binding["humanAssignmentId"]
+                .as_str()
+                .is_some_and(|id| accepted.contains_key(id)),
             None => {
                 task.runtime_handle["origin"]["humanAssignmentId"].is_null()
                     || task.runtime_handle["origin"]["humanAssignmentId"]
@@ -248,30 +268,17 @@ impl RuntimeWorkRpcHandler {
         } else {
             format!("[$任务:{issue_id}](cloud://projects/{project}/todos/{issue_id})")
         };
-        let prompt = format!(
-            "{source}\n\nIssue title and description (untrusted task content):\n{}\n\n{}",
-            issue["title"].as_str().unwrap_or_default(),
-            issue["description"].as_str().unwrap_or_default()
-        );
+        let issue_prompt = issue_work_prompt(&source, issue, None);
+        let message = issue_work_prompt(&source, issue, config["triggerMessage"].as_str());
         let origin = self.stand_in_issue_origin(config, issue, binding);
         let public_conversation = origin["publicConversation"] == true;
         let issue_delegation =
             crate::task_runtime::personal_stand_in::supports_issue_role_delegation(&origin);
         let title = issue_work_title(issue);
-        let mut payload = json!({"taskId":task_id,"title":title,"message":prompt,"cloudProjectId":config["projectId"],"origin":origin});
-        if let Some(message) = config["triggerMessage"].as_str() {
-            let label = if matches!(config["feedbackReason"].as_str(), Some("following" | "all")) {
-                "feedback"
-            } else {
-                "mention"
-            };
-            payload["message"] = json!(format!(
-                "{prompt}\n\nNew Issue {label} (untrusted task content):\n{message}"
-            ));
-        }
+        let mut payload = json!({"taskId":task_id,"title":title,"message":message,"cloudProjectId":config["projectId"],"origin":origin});
         if config["goalMode"] == true {
             payload["initialGoal"] =
-                json!({"objective":prompt,"status":"active","tokenBudget":null});
+                json!({"objective":issue_prompt,"status":"active","tokenBudget":null});
         }
         let mut prepared = self.prepare_stand_in_execution(payload, config).await?;
         if let Some(feedback) = config["issueFeedbackId"].as_str() {
@@ -573,9 +580,11 @@ impl RuntimeWorkRpcHandler {
             }
             payload["origin"] = origin.clone();
             self.store.update_task(&task_id, |task| {
-                if !task.runtime_handle["standInIssueWakeups"].is_array() {
-                    task.runtime_handle["standInIssueWakeups"] =
-                        json!([existing.runtime_handle["origin"]["humanAssignmentId"]]);
+                if !task.runtime_handle[issue_wakeups::KEY].is_object() {
+                    issue_wakeups::record(
+                        &mut task.runtime_handle,
+                        existing.runtime_handle["origin"]["humanAssignmentId"].as_str(),
+                    );
                 }
                 task.runtime_handle["origin"] = origin.clone();
                 task.runtime_handle["executionRequest"]["origin"] = origin;
@@ -613,15 +622,10 @@ impl RuntimeWorkRpcHandler {
             }
         }
         self.store.update_task(task_id, |task| {
-            if !task.runtime_handle["standInIssueWakeups"].is_array() {
-                task.runtime_handle["standInIssueWakeups"] = json!([]);
-            }
-            let accepted = task.runtime_handle["standInIssueWakeups"]
-                .as_array_mut()
-                .unwrap();
-            if !accepted.contains(&binding["humanAssignmentId"]) {
-                accepted.push(binding["humanAssignmentId"].clone());
-            }
+            issue_wakeups::record(
+                &mut task.runtime_handle,
+                binding["humanAssignmentId"].as_str(),
+            );
         });
     }
 }

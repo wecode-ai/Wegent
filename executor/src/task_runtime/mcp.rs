@@ -44,6 +44,7 @@ mod parent_issue;
 mod stand_in;
 mod stand_in_questions;
 pub(crate) mod stand_in_tasks;
+mod tool_list;
 pub(crate) use context::is_independent_issue_origin;
 #[cfg(test)]
 use context::role_categories;
@@ -55,6 +56,7 @@ pub(crate) use stand_in::{
     begin_stand_in_turn_witness, bind_stand_in_turn_context, observe_stand_in_turn_boundary,
     stand_in_turn_versions,
 };
+pub(crate) use tool_list::visible_tools;
 
 pub const SPACE_MCP_SERVER_NAME: &str = "wework_space";
 pub const NOTIFICATIONS_MCP_SERVER_NAME: &str = "wework_notifications";
@@ -165,7 +167,7 @@ pub(crate) struct SpaceMcpRequestContext {
     managed_manager: bool,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub(crate) enum WeworkMcpSurface {
     #[default]
     ProjectSpace,
@@ -192,40 +194,63 @@ pub(crate) struct SpaceMcpClientConfig {
     pub(crate) auto_approve: bool,
 }
 
+// Only identical authority may reuse a transport handle. Never log these keys.
+#[derive(Hash, PartialEq, Eq)]
+pub(super) enum ContextAuthority {
+    Unbound {
+        surface: WeworkMcpSurface,
+        backend: Option<String>,
+        token: Option<String>,
+        principal: Option<String>,
+        origin: Option<Value>,
+        device: Option<String>,
+        store: Option<String>,
+        catalog_task: Option<String>,
+    },
+    Conversation {
+        device: String,
+        task: String,
+        backend: Option<String>,
+        token: Option<String>,
+        runtime_token: Option<String>,
+        origin: Option<Value>,
+    },
+}
+
 impl SpaceMcpRequestContext {
-    pub(super) fn shares_unbound_authority(&self, other: &Self) -> bool {
-        matches!(
-            self.surface,
-            WeworkMcpSurface::ProjectSpace | WeworkMcpSurface::Notifications
-        ) && self.surface == other.surface
-            && self.grant.is_none()
-            && other.grant.is_none()
-            && self.backend_url == other.backend_url
-            && self.auth_token == other.auth_token
-            && self.principal_id == other.principal_id
-            && self.local_comment_origin == other.local_comment_origin
-            && self.current_device_id == other.current_device_id
-            && self.bound_project_store == other.bound_project_store
-            && self
+    pub(super) fn reuse_authority(&self, conversation: bool) -> Option<ContextAuthority> {
+        if conversation {
+            let control = self.control.as_ref()?;
+            return Some(ContextAuthority::Conversation {
+                device: control.device_id.clone(),
+                task: control.task_id.clone(),
+                backend: control.request.backend_url.clone(),
+                token: control.request.auth_token.clone(),
+                runtime_token: control.request.runtime_auth_token.clone(),
+                origin: control.request.extra.get("origin").cloned(),
+            });
+        }
+        if self.grant.is_some()
+            || !matches!(
+                self.surface,
+                WeworkMcpSurface::ProjectSpace | WeworkMcpSurface::Notifications
+            )
+        {
+            return None;
+        }
+        Some(ContextAuthority::Unbound {
+            surface: self.surface,
+            backend: self.backend_url.clone(),
+            token: self.auth_token.clone(),
+            principal: self.principal_id.clone(),
+            origin: self.local_comment_origin.clone(),
+            device: self.current_device_id.clone(),
+            store: self.bound_project_store.clone(),
+            catalog_task: self
                 .personal_project_catalog
                 .as_ref()
-                .map(|source| &source.task_id)
-                == other
-                    .personal_project_catalog
-                    .as_ref()
-                    .map(|source| &source.task_id)
-    }
-
-    pub(super) fn shares_control_conversation(&self, other: &Self) -> bool {
-        let (Some(current), Some(next)) = (&self.control, &other.control) else {
-            return false;
-        };
-        current.device_id == next.device_id
-            && current.task_id == next.task_id
-            && current.request.backend_url == next.request.backend_url
-            && current.request.auth_token == next.request.auth_token
-            && current.request.runtime_auth_token == next.request.runtime_auth_token
-            && current.request.extra.get("origin") == next.request.extra.get("origin")
+                .map(|source| source.task_id.clone()),
+        })
     }
 
     pub(crate) fn new(
@@ -347,6 +372,22 @@ pub(crate) fn has_manager_grant(request: &ExecutionRequest) -> Result<bool, Stri
 pub(crate) fn has_bound_issue_context(request: &ExecutionRequest) -> Result<bool, String> {
     space_context_grant(request)
         .map(|grant| grant.is_some_and(|grant| grant.space_id.is_some() && grant.item_id.is_some()))
+}
+
+pub(crate) fn issue_execution_mcp_context(
+    request: &ExecutionRequest,
+) -> Result<Option<SpaceMcpRequestContext>, String> {
+    let context = project_space_request_context(request)?;
+    match context.grant().and_then(|grant| grant.role) {
+        Some(SpaceContextRole::Executor) => Ok(Some(context)),
+        Some(SpaceContextRole::Manager) if native_project_manager(request)? => {
+            manager_request_context(request).map(Some)
+        }
+        Some(SpaceContextRole::Manager) => {
+            Err("ACP Issue manager requires a bound team".to_owned())
+        }
+        None => Ok(None),
+    }
 }
 
 pub(crate) fn space_mcp_client_config(
@@ -545,6 +586,15 @@ pub(crate) fn control_mcp_client_config(
 }
 
 pub async fn run() -> Result<(), String> {
+    match env::args().nth(2).as_deref() {
+        Some(super::mcp_http::ISSUE_MCP_STDIO_MODE) => {
+            return super::mcp_http::run_issue_mcp_stdio().await
+        }
+        Some(super::mcp_http::HOSTED_COMMAND_STDIO_MODE) => {
+            return super::mcp_http::run_hosted_command_mcp_stdio().await
+        }
+        _ => {}
+    }
     let runtime = TaskRuntime::from_env().map_err(|error| error.to_string())?;
     let context = SpaceMcpRequestContext::from_env();
     let grant = context.grant();
@@ -617,7 +667,7 @@ pub(crate) async fn handle_request_with_context(
     runtime: &TaskRuntime,
     request: &Value,
     context: &SpaceMcpRequestContext,
-) -> Option<Value> {
+) -> Option<McpResponse> {
     let id = request.get("id").cloned();
     match request
         .get("method")
@@ -667,33 +717,7 @@ pub(crate) async fn handle_request_with_context(
                 None => error_response(id, -32602, "Unknown Wework control resource"),
             }
         }),
-        "tools/list" => id.map(|id| {
-            let tools = visible_tools(runtime, context);
-            let names = tools
-                .iter()
-                .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-                .collect::<Vec<_>>()
-                .join(",");
-            write_space_mcp_log(&format!(
-                "[wework-space-mcp] stage=tools_list manager_mode={} tool_count={} tools={}",
-                is_manager_context(context.grant()),
-                tools.len(),
-                names,
-            ));
-            if context
-                .stand_in
-                .as_ref()
-                .is_some_and(|identity| identity.coordinator_batch.is_some())
-            {
-                write_space_mcp_log(&format!(
-                    "[wework-space-mcp] stage=coordinator_tool_contracts contracts={}",
-                    stand_in::tool_contract_diagnostics(&tools),
-                ));
-            }
-            let mut result = json!({});
-            result["tools"] = Value::Array(tools);
-            result_response(id, result)
-        }),
+        "tools/list" => id.map(|id| tool_list::response(id, context)),
         "tools/call" => {
             let id = id?;
             let name = request.pointer("/params/name").and_then(Value::as_str)?;
@@ -3748,38 +3772,6 @@ fn build_tools() -> Vec<Value> {
     tools
 }
 
-pub(crate) fn visible_tools(runtime: &TaskRuntime, context: &SpaceMcpRequestContext) -> Vec<Value> {
-    if context.surface == WeworkMcpSurface::StandIn {
-        return stand_in::tools(context);
-    }
-    if context.surface == WeworkMcpSurface::Control {
-        return crate::workbench_control::tools();
-    }
-    if context.surface == WeworkMcpSurface::Notifications {
-        return tools()
-            .iter()
-            .filter(|tool| tool["name"] == "send_notification")
-            .cloned()
-            .collect();
-    }
-    if is_role_bound(context.grant()) {
-        return tools()
-            .iter()
-            .filter(|tool| {
-                tool["name"]
-                    .as_str()
-                    .and_then(board_tool_category)
-                    .is_some_and(|category| grant_allows(context.grant(), category))
-            })
-            .cloned()
-            .collect();
-    }
-    tools_for_bound_project(
-        runtime,
-        context.grant().and_then(|grant| grant.space_id.as_deref()),
-    )
-}
-
 fn is_role_bound(grant: Option<&SpaceContextGrant>) -> bool {
     grant.is_some_and(|grant| grant.role.is_some())
 }
@@ -3860,11 +3852,6 @@ fn board_tool_category(name: &str) -> Option<BoardToolCategory> {
         | "delete_table_field" => Some(BoardToolCategory::Execution),
         _ => None,
     }
-}
-
-fn tools_for_bound_project(runtime: &TaskRuntime, project_id: Option<&str>) -> Vec<Value> {
-    let _ = (runtime, project_id);
-    tools().to_vec()
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
@@ -3983,14 +3970,34 @@ fn text_result(text: String, is_error: bool) -> Value {
     })
 }
 
-fn result_response(id: Value, result: Value) -> Value {
-    let mut response = json!({"jsonrpc": "2.0", "id": id});
-    response["result"] = result;
-    response
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum McpResponse {
+    Json(Value),
+    ToolList {
+        jsonrpc: &'static str,
+        id: Value,
+        result: &'static serde_json::value::RawValue,
+    },
 }
 
-fn error_response(id: Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+#[cfg(test)]
+impl McpResponse {
+    pub(crate) fn into_value(self) -> Value {
+        serde_json::to_value(self).unwrap()
+    }
+}
+
+fn result_response(id: Value, result: Value) -> McpResponse {
+    let mut response = json!({"jsonrpc": "2.0", "id": id});
+    response["result"] = result;
+    McpResponse::Json(response)
+}
+
+fn error_response(id: Value, code: i64, message: &str) -> McpResponse {
+    McpResponse::Json(
+        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
+    )
 }
 
 #[cfg(test)]
@@ -4329,7 +4336,15 @@ mod tests {
             .unwrap();
         let runtime = TaskRuntime::new(store).unwrap();
 
-        let names = tools_for_bound_project(&runtime, Some("cloud-aitable"))
+        let context = SpaceMcpRequestContext::new(
+            Some(SpaceContextGrant {
+                space_id: Some("cloud-aitable".into()),
+                ..SpaceContextGrant::default()
+            }),
+            None,
+            None,
+        );
+        let names = visible_tools(&context)
             .into_iter()
             .filter_map(|tool| tool["name"].as_str().map(ToOwned::to_owned))
             .collect::<Vec<_>>();
@@ -5056,7 +5071,7 @@ mod tests {
             ..role_grant(SpaceContextRole::Executor)
         };
         let context = SpaceMcpRequestContext::new(Some(grant.clone()), None, None);
-        let visible = visible_tools(&runtime, &context);
+        let visible = visible_tools(&context);
         let names = visible
             .iter()
             .filter_map(|tool| tool["name"].as_str())
@@ -5232,9 +5247,6 @@ mod tests {
 
     #[test]
     fn collaboration_manager_receives_management_and_execution_tools() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
-        let runtime = TaskRuntime::new(store).unwrap();
         let context = SpaceMcpRequestContext::new(
             Some(SpaceContextGrant {
                 space_id: Some("space-1".to_owned()),
@@ -5245,7 +5257,7 @@ mod tests {
             None,
             None,
         );
-        let visible = visible_tools(&runtime, &context);
+        let visible = visible_tools(&context);
         let names = visible
             .iter()
             .filter_map(|tool| tool["name"].as_str())

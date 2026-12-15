@@ -129,6 +129,21 @@ describe('application menu workspace actions', () => {
     expect(context.closeTab).toHaveBeenCalledWith('active')
   })
 
+  test.each(['close-current', 'close-tab'])('ignores a stale %s on workspace mount', action => {
+    const { context, send } = setup({
+      pendingEvents: [
+        {
+          type: 'application-menu.action',
+          sequence: ++eventSequence,
+          payload: { action, windowLabel: 'workspace-one' },
+        },
+      ],
+    })
+    expect(context.closeTab).not.toHaveBeenCalled()
+    send(action)
+    expect(context.closeTab).toHaveBeenCalledExactlyOnceWith('active')
+  })
+
   test('does not re-select the already active work tab', () => {
     const { context, send } = setup()
     send('open-tasks')

@@ -52,7 +52,7 @@ struct ModelIdentity {
     cloud_model: Option<CloudModelReference>,
 }
 
-#[derive(Debug, Deserialize, PartialEq)]
+#[derive(Debug, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CloudModelReference {
     name: String,
@@ -60,6 +60,20 @@ struct CloudModelReference {
     model_type: String,
     namespace: String,
     resource_user_id: u64,
+}
+
+impl CloudModelReference {
+    fn is_valid(&self) -> bool {
+        !self.name.trim().is_empty()
+            && !self.namespace.trim().is_empty()
+            && matches!(self.model_type.as_str(), "public" | "user" | "group")
+    }
+}
+
+/// Validate and normalize the identity of a cloud model without retaining execution options.
+pub fn cloud_model_reference(value: &Value) -> Option<Value> {
+    let reference = CloudModelReference::deserialize(value).ok()?;
+    reference.is_valid().then(|| json!(reference))
 }
 
 fn invalid(message: &str) -> TaskRuntimeError {
@@ -87,12 +101,14 @@ pub fn validate_policies(
         return Err(invalid("RUNNER_ENVIRONMENT_REQUIRED: choose a runner"));
     }
     if let ModelPolicy::Fixed { model } = model {
-        if model.source.as_deref() == Some("native") && !fixed_environment {
+        if (model.source.as_deref() == Some("native") || model.runtime == "acp")
+            && !fixed_environment
+        {
             return Err(invalid(
                 "RUNNER_MODEL_UNAVAILABLE: local models require a fixed environment",
             ));
         }
-        if !["codex", "claude_code"].contains(&model.runtime.as_str())
+        if !["codex", "claude_code", "acp"].contains(&model.runtime.as_str())
             || model.provider.trim().is_empty()
             || model.model_id.trim().is_empty()
         {
@@ -101,10 +117,7 @@ pub fn validate_policies(
             ));
         }
         match (model.source.as_deref(), model.cloud_model.as_ref()) {
-            (Some("cloud"), Some(reference))
-                if !reference.name.trim().is_empty()
-                    && !reference.namespace.trim().is_empty()
-                    && ["public", "user", "group"].contains(&reference.model_type.as_str()) => {}
+            (Some("cloud"), Some(reference)) if model.runtime != "acp" && reference.is_valid() => {}
             (None | Some("native"), None) => {}
             _ => return Err(invalid("RUNNER_MODEL_REQUIRED: invalid model source")),
         }
@@ -140,6 +153,11 @@ pub(crate) fn validate_claim(
         }
     }
     let available = if model["source"] == "cloud" {
+        if model["runtime"] == "acp" {
+            return Err(invalid(
+                "RUNNER_MODEL_UNAVAILABLE: ACP instances resolve models on the execution device",
+            ));
+        }
         catalog.is_some_and(|catalog| {
             catalog["runtimes"]
                 .as_array()
@@ -326,7 +344,7 @@ pub fn resolve_pending(
     }
     if let Some(config) = payload.get("runnerPolicy") {
         let model = &payload["runnerRouting"]["model"];
-        if model["source"] == "native"
+        if (model["source"] == "native" || model["runtime"] == "acp")
             && (payload["runnerRouting"]["execution_policy"]["mode"] != "fixed"
                 || config["execution_policy"]["mode"] == "project_pool")
         {
@@ -383,7 +401,12 @@ pub fn resolve_pending(
             model_config["runtime_config"] =
                 json!({"codex":{"use_user_config":true,"configured":true}});
         }
-        let (options, reasoning) = native_model_options(payload, selected);
+        let (mut options, reasoning) = native_model_options(payload, selected);
+        if selected["runtime"] == "acp" {
+            let instance_id = selected["provider"].clone();
+            options.insert("providerInstanceId".into(), instance_id.clone());
+            payload["providerInstanceId"] = instance_id;
+        }
         if !reasoning.is_empty() {
             model_config["reasoning"] = Value::Object(reasoning);
         }

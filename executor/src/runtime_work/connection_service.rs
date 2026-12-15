@@ -1,6 +1,8 @@
 //! A remote Runtime supervises isolated collection and coordination workers.
 use crate::local::app_ipc::AppIpcServer;
+use crate::local::plugin_import::PluginAccountScope;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     env,
     path::{Component, Path, PathBuf},
@@ -21,6 +23,7 @@ struct Delivery {
     providers: Vec<Value>,
     coordinator: Option<PathBuf>,
     executor_client: Option<PathBuf>,
+    runtime_root: PathBuf,
 }
 
 impl Delivery {
@@ -56,7 +59,8 @@ impl Delivery {
             }
         };
         let node = path(&value["nodeExecutable"])?;
-        if !node.is_file() || !path(&value["runtimeRoot"])?.join("runtime.json").is_file() {
+        let runtime_root = path(&value["runtimeRoot"])?;
+        if !node.is_file() || !runtime_root.join("runtime.json").is_file() {
             return Err("Connection runtime package is incomplete".to_owned());
         }
         let mut entry = None;
@@ -97,6 +101,7 @@ impl Delivery {
             providers,
             coordinator,
             executor_client,
+            runtime_root,
         })
     }
 
@@ -107,36 +112,7 @@ impl Delivery {
         owner: i64,
         worker: Worker,
     ) -> Result<Command, String> {
-        let mut command = Command::new(&self.node);
-        command.env_clear();
-        // Clear before Node starts; NODE_OPTIONS can execute code before any JS scrubber.
-        for name in [
-            "PATH",
-            "SystemRoot",
-            "WINDIR",
-            "TEMP",
-            "TMP",
-            "TMPDIR",
-            "LANG",
-            "LC_ALL",
-            "LC_CTYPE",
-            "TZ",
-            "SSL_CERT_FILE",
-            "SSL_CERT_DIR",
-            "NODE_EXTRA_CA_CERTS",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-            "no_proxy",
-        ] {
-            if let Some(value) = env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        let mut command = isolated_node(&self.node);
         let home = data.join("accounts").join(owner.to_string());
         match worker {
             Worker::Reader => {
@@ -171,6 +147,129 @@ impl Delivery {
             .kill_on_drop(true);
         Ok(command)
     }
+}
+
+fn isolated_node(node: &Path) -> Command {
+    let mut command = Command::new(node);
+    command.env_clear();
+    // Clear before Node starts; NODE_OPTIONS can execute code before any JS scrubber.
+    for name in [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ] {
+        if let Some(value) = env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+fn managed_mcp_home(root: &Path, account: &PluginAccountScope) -> PathBuf {
+    let backend = format!("{:x}", Sha256::digest(account.backend_url.as_bytes()));
+    root.join("connections/mcp-accounts")
+        .join(backend)
+        .join(account.user_id.to_string())
+}
+
+#[derive(Clone)]
+struct ManagedMcpDelivery {
+    node: PathBuf,
+    worker: PathBuf,
+    runtime: PathBuf,
+    electron: bool,
+}
+
+impl ManagedMcpDelivery {
+    fn load() -> Result<Self, String> {
+        if let Some(node) = env::var_os("WEWORK_MANAGED_MCP_NODE") {
+            let worker = env::var_os("WEWORK_MANAGED_MCP_WORKER")
+                .ok_or("Managed MCP worker path is unavailable")?;
+            let runtime = env::var_os("WEWORK_MANAGED_MCP_RUNTIME")
+                .ok_or("Managed MCP runtime path is unavailable")?;
+            return Ok(Self {
+                node: PathBuf::from(node),
+                worker: PathBuf::from(worker),
+                runtime: PathBuf::from(runtime),
+                electron: env::var("WEWORK_MANAGED_MCP_ELECTRON_NODE").as_deref() == Ok("1"),
+            });
+        }
+        static DEVICE_DELIVERY: std::sync::OnceLock<ManagedMcpDelivery> =
+            std::sync::OnceLock::new();
+        if let Some(delivery) = DEVICE_DELIVERY.get() {
+            return Ok(delivery.clone());
+        }
+        let executable = env::current_exe().map_err(|_| "Runtime executable is unavailable")?;
+        let path = executable
+            .parent()
+            .ok_or("Runtime directory is unavailable")?;
+        let delivery = Delivery::load(path.join("connection-runtime/connection-runtime.json"))?;
+        let delivery = Self {
+            node: delivery.node,
+            worker: delivery.entry.with_file_name("managed-mcp-worker.js"),
+            runtime: delivery.runtime_root,
+            electron: false,
+        };
+        Ok(DEVICE_DELIVERY.get_or_init(|| delivery).clone())
+    }
+
+    fn ready(&self) -> bool {
+        self.node.is_absolute()
+            && self.node.is_file()
+            && self.worker.is_absolute()
+            && self.worker.is_file()
+            && self.runtime.is_absolute()
+            && self.runtime.join("runtime.json").is_file()
+            && self
+                .runtime
+                .join("node_modules/@modelcontextprotocol/client/package.json")
+                .is_file()
+    }
+}
+
+pub(super) fn managed_mcp_available() -> bool {
+    ManagedMcpDelivery::load().is_ok_and(|delivery| delivery.ready())
+}
+
+pub(super) fn managed_mcp_command(account: &PluginAccountScope) -> Result<Command, String> {
+    let delivery = ManagedMcpDelivery::load()?;
+    if !delivery.ready() || account.user_id <= 0 {
+        return Err("Managed MCP runtime is incomplete".to_owned());
+    }
+    let home = managed_mcp_home(&crate::config::paths::executor_home(), account);
+    std::fs::create_dir_all(&home).map_err(|_| "Managed MCP account directory is unavailable")?;
+    let mut command = isolated_node(&delivery.node);
+    if delivery.electron {
+        command.env("ELECTRON_RUN_AS_NODE", "1");
+    }
+    command
+        .args([&delivery.worker, &delivery.runtime])
+        .current_dir(&home)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::process::hide_windows_console(&mut command);
+    Ok(command)
 }
 
 pub(crate) async fn run(server: &AppIpcServer, owner: i64, worker: Worker) -> Result<(), String> {
@@ -380,6 +479,7 @@ mod tests {
             providers: vec![],
             coordinator: None,
             executor_client: None,
+            runtime_root: root.path().join("runtime"),
         };
         let mut command = delivery
             .command(&env::current_exe().unwrap(), root.path(), 7, Worker::Reader)
@@ -395,6 +495,29 @@ mod tests {
             status.code(),
             Some(17),
             "Native must keep the parent pipe open through the child checkpoint"
+        );
+    }
+
+    #[test]
+    fn managed_mcp_home_isolated_by_backend_and_user() {
+        let root = tempfile::tempdir().unwrap();
+        let home = |backend, user| {
+            managed_mcp_home(
+                root.path(),
+                &PluginAccountScope::new(backend, user).unwrap(),
+            )
+        };
+        assert_ne!(
+            home("https://backend.example", 7),
+            home("https://other.example", 7)
+        );
+        assert_ne!(
+            home("https://backend.example", 7),
+            home("https://backend.example", 8)
+        );
+        assert_eq!(
+            home("https://backend.example", 7),
+            home("https://backend.example/", 7)
         );
     }
 

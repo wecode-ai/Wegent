@@ -24,7 +24,8 @@ async fn call(
         context,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .into_value();
     assert_eq!(response["result"]["isError"], false, "{response}");
     serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
 }

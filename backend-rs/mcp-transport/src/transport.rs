@@ -88,14 +88,20 @@ pub use wegent_http_compat::source_cors;
 /// emitting only the source's periodic keep-alive comment; it has no terminal
 /// event and ends when the client disconnects.
 pub fn sse_stream_response() -> Response {
-    let pings = futures_util::stream::unfold((), |()| async {
+    let pings = futures_util::stream::unfold((), |()| async move {
         tokio::time::sleep(KEEP_ALIVE_INTERVAL).await;
-        let comment = format!(": ping - {}\r\n\r\n", keep_alive_stamp());
-        Some((Ok::<Bytes, std::io::Error>(Bytes::from(comment)), ()))
+        Some((
+            Ok::<Bytes, std::io::Error>(Bytes::from(keep_alive_frame())),
+            (),
+        ))
     });
     Response::stream(StatusCode::OK, ResponseStream::new(pings))
         .content_type(CONTENT_TYPE_SSE)
         .headers(sse_header_block())
+}
+
+fn keep_alive_frame() -> String {
+    format!(": ping - {}\r\n\r\n", keep_alive_stamp())
 }
 
 /// `sse_starlette` ping comment timestamp: `datetime.now(timezone.utc)`
@@ -285,5 +291,17 @@ mod tests {
         // An unknown length makes the runtime frame the body as chunked, as the
         // recorded `GET` response does.
         assert_eq!(response.body().content_length(), None);
+    }
+
+    #[test]
+    fn keep_alive_frame_matches_the_source_shape() {
+        let frame = keep_alive_frame();
+        let stamp = frame
+            .strip_prefix(": ping - ")
+            .and_then(|frame| frame.strip_suffix("+00:00\r\n\r\n"))
+            .expect("keep-alive frame keeps the sse_starlette shape");
+        assert_eq!(stamp.len(), 26);
+        chrono::NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.6f")
+            .expect("keep-alive stamp parses as a Source timestamp");
     }
 }

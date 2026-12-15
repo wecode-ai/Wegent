@@ -40,6 +40,28 @@ impl wegent_project_coordination::DevicePresence for RedisDevicePresence {
     }
 }
 
+/// `require_cloud_project_role` + `project_environment_ids` for the
+/// `?project_id=` runner-catalog branch, resolved on the request transaction.
+struct ProjectEnvironmentAccess;
+
+#[async_trait::async_trait]
+impl wegent_workspaces::ProjectEnvironments for ProjectEnvironmentAccess {
+    async fn readable_project_environment_ids(
+        &self,
+        transaction: &mut brz_mysql::MysqlTransactionService,
+        user_id: i32,
+        project_id: &str,
+    ) -> Result<Option<std::collections::HashSet<i64>>, brz_mysql::MysqlError> {
+        let mut query = &mut *transaction;
+        wegent_project_coordination::cloud_projects::environment_authorization::readable_project_environment_ids(
+            &mut query,
+            user_id,
+            project_id,
+        )
+        .await
+    }
+}
+
 struct ResponseCommands {
     app: Arc<AppState>,
     task_mutations: Arc<wegent_task_mutations::TaskMutationsState>,
@@ -108,18 +130,16 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     .await
     .context("failed to connect models-unified dependencies")?;
 
-    // `POST /api/runtime-work/llm-responses-proxy/{responses,messages}` forwards
-    // every `x-wegent-upstream-header-*` header, which the function API's
-    // named-header parameters cannot express; it is therefore a hand-written
-    // handler merged into the same router.
-    let llm_responses_proxy =
-        crate::llm_proxy::LlmResponsesProxyRoute::new(Arc::new(crate::llm_proxy::LlmProxyState {
+    let llm_responses_proxy = crate::llm_proxy::routes(
+        Arc::new(crate::llm_proxy::LlmProxyState {
             mysql: app.mysql.clone(),
             redis: app.redis.clone(),
             entity_resolvers: app.entity_resolvers.clone(),
             llm_proxy_credentials: Arc::clone(&app.llm_proxy_credentials),
-        }))
-        .context("failed to initialize the LLM proxy transport")?;
+        }),
+        AppAuthenticator::new(app.authentication_services()),
+    )
+    .context("failed to initialize the LLM proxy routes")?;
 
     let sites = Arc::clone(&app.sites);
     let device_artifacts = Arc::new(wegent_device_artifacts::DeviceArtifactState {
@@ -232,6 +252,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     let workspaces = Arc::new(wegent_workspaces::WorkspaceState {
         mysql: app.mysql.clone(),
         device_presence: device_presence.clone(),
+        project_environments: Arc::new(ProjectEnvironmentAccess),
     });
     let mcp_providers = Arc::new(wegent_mcp_providers::ProviderState {
         mysql: app.mysql.clone(),
@@ -243,6 +264,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         erp: Arc::clone(&app.erp),
         entity_resolvers: app.entity_resolvers.clone(),
         task_store: Arc::clone(&app.task_store),
+        user_profile: Arc::clone(&app.user_profile),
     });
     let devices = Arc::new(app.devices_state());
     let runtime_work = Arc::new(wegent_runtime_work::RuntimeWorkState {
@@ -252,8 +274,10 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         proxy: Arc::new(crate::runtime_work::AccountProxy),
     });
     let subscriptions = Arc::new(wegent_subscriptions::SubscriptionState {
+        task_store: Arc::clone(&app.task_store),
         mysql: app.mysql.clone(),
         redis: app.redis.clone(),
+        socketio_redis: app.socketio_redis.clone(),
         auth: app.auth.clone(),
         workspace_repository: Arc::clone(&app.workspace_repository),
     });
@@ -268,6 +292,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         user_reader: Arc::clone(&app.user_reader),
     });
     let archive = Arc::new(wegent_workspace_archive::ArchiveState {
+        mysql: app.mysql.clone(),
         http: app.attachment_http.clone(),
         executor_manager: app.executor_manager.clone(),
         task_store: Arc::clone(&app.task_store),
@@ -285,12 +310,18 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
         }),
     });
     let project = Arc::new(wegent_project_coordination::ProjectState {
+        execution_cancellations: Arc::new(crate::background_jobs::robot::ProjectCancellations(
+            Arc::clone(&app),
+        )),
         mysql: app.mysql.clone(),
+        redis: app.redis.clone(),
         device_presence,
         attachment_http: app.attachment_http.clone(),
+        issue_page_cache: app.issue_page_cache.clone(),
         jwt_key: app.auth.jwt_key.clone(),
         user_reader: Arc::clone(&app.user_reader),
         team_group_roles: Arc::new(crate::project_group_roles::ProjectGroupRoles::new(&app)),
+        cloud_models: Arc::new(crate::runner_cloud_models::RunnerCloudModels::new(&app)),
     });
     let knowledge = Arc::new(crate::knowledge_dispatch::build_state(&app));
     let chat_history = Arc::new(wegent_chat_history::ChatHistoryState {
@@ -300,6 +331,7 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     let connectors = Arc::new(wegent_connector_apps::ConnectorState {
         tasks_table: app.task_store.table_templates().tasks,
         mysql: app.mysql.clone(),
+        redis: app.redis.clone(),
         auth: app.auth.clone(),
     });
     let resource_library = Arc::new(wegent_resource_library::ResourceLibraryState {
@@ -320,7 +352,8 @@ pub async fn build(app: Arc<AppState>) -> Result<brz_http_server::Router<AppAuth
     let incoming_hook_mysql = Arc::new(app.mysql.clone());
     let notification_mysql = app.mysql.clone();
     let skill_market = app.skill_market.clone();
-    let handler = brz_http_server::handlers!(state = app)
+    let attachment_http = app.attachment_http.clone();
+    let handler = brz_http_server::handlers!(state = app, attachment_http)
         .map_err(|error| anyhow::anyhow!("API route registration failed: {error}"))?
         .merge(
             wegent_remote_workspace::routes(status_state, tree_state)

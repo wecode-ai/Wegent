@@ -24,6 +24,9 @@
 use std::env;
 use std::sync::OnceLock;
 
+mod socketio_redis;
+pub use socketio_redis::SocketIoRedisConfig;
+
 /// JWT configuration (`settings.SECRET_KEY`,
 /// `settings.JWT_LEGACY_SECRET_KEYS`, `settings.ALGORITHM`).
 #[derive(Debug, Clone)]

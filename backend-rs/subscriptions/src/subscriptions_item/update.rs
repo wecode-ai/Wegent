@@ -11,7 +11,6 @@
 //! before rewriting `kinds.json`. A `db.refresh` then renders `SubscriptionInDB`.
 
 use brz_mysql::{Json, MysqlTransaction};
-use chrono::NaiveDateTime;
 use chrono::Utc;
 use serde_json::{Map, Value, json};
 
@@ -481,6 +480,14 @@ pub(super) fn extract_trigger_config(trigger: Option<&Value>) -> Value {
 /// `SubscriptionService._validate_trigger_config`.
 pub(crate) fn validate_trigger_config(trigger_type: &str, config: &Value) -> Result<(), String> {
     match trigger_type {
+        "one_time" => {
+            let raw = config["execute_at"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| "execute_at is required for ONE_TIME trigger type".to_owned())?;
+            cron::OneTime::parse(raw).ok_or_else(|| "Invalid execute_at format".to_owned())?;
+            Ok(())
+        }
         "interval" => {
             let value = config.get("value").and_then(Value::as_i64).unwrap_or(1);
             let unit = config
@@ -551,17 +558,8 @@ pub(crate) fn build_trigger_value(trigger_type: &str, config: &Value) -> Value {
             let execute_at = config
                 .get("execute_at")
                 .and_then(Value::as_str)
-                .map(|raw| raw.replace('Z', "+00:00"))
-                .and_then(|raw| {
-                    chrono::DateTime::parse_from_rfc3339(&raw)
-                        .map(|aware| crd::pydantic_datetime(aware.naive_utc()))
-                        .ok()
-                        .or_else(|| {
-                            NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M:%S")
-                                .ok()
-                                .map(crd::pydantic_datetime)
-                        })
-                })
+                .and_then(cron::OneTime::parse)
+                .map(|time| time.stored())
                 .unwrap_or_default();
             json!({
                 "type": "one_time",

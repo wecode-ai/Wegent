@@ -1,7 +1,7 @@
 import { AlertCircle, Loader2, Package } from 'lucide-react'
 import { useRef, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { createLocalCodexPluginApi } from '@/api/local/codexPlugins'
+import { resolveRuntimeProviderExtension } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
 import { SettingsPage, SettingsPageHeader, SettingsSwitch } from '@/components/settings/settings-ui'
 
@@ -12,12 +12,10 @@ function getErrorMessage(error: unknown, fallback: string) {
 export default function PluginSettingsPage() {
   const { t } = useTranslation('common')
   const [{ api, resource }] = useState(() => {
-    const api = createLocalCodexPluginApi()
+    const api = resolveRuntimeProviderExtension('plugins').createLocalPluginApi()
     return {
       api,
-      resource: createAsyncResource('settings/codex-plugin-config', () =>
-        api.readCodexLocalConfig()
-      ),
+      resource: createAsyncResource('settings/codex-plugin-config', () => api.readLocalConfig()),
     }
   })
   const snapshot = useSyncExternalStore(resource.subscribe, resource.getSnapshot)
@@ -38,7 +36,7 @@ export default function PluginSettingsPage() {
     setCodexConfigSaving(true)
     setSaveFailure(null)
     try {
-      const receipt = await api.updateCodexLocalConfig({ remoteAppsEnabled: enabled })
+      const receipt = await api.updateLocalConfig({ remoteAppsEnabled: enabled })
       resource.update(() => receipt)
     } catch (error) {
       setSaveFailure({ error })

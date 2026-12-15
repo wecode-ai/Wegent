@@ -83,6 +83,14 @@ export type WorkbenchMessage = Omit<
   memoryCitations?: CodexMemoryCitation[] | null;
 };
 
+export function isFailedClaudeEdit(message: WorkbenchMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    message.status === "failed" &&
+    ((message.turnId ?? message.subtaskId)?.startsWith("edit:") ?? false)
+  );
+}
+
 export type RuntimeAssistantDisplayItem =
   | {
       id: string;
@@ -95,7 +103,10 @@ export type RuntimeAssistantDisplayItem =
     };
 
 export interface RuntimeConversationTurn {
+  /** Ordering witness only; never replaces the lifecycle of a loaded turn. */
+  orderOnly?: boolean;
   id: string | null;
+  source?: import("./workbench-message-reducer").MessageSource;
   position?: number;
   clientUserMessageId?: string;
   runtimeMessageIndex?: number;

@@ -1,4 +1,5 @@
 import type { ProjectChatControls } from '@/components/chat/ChatInput'
+import { findRuntimeProvider } from '@/providers'
 import type { ModelOptions, RuntimeTaskAddress, UnifiedModel } from '@/types/api'
 import type {
   BlankPaneModelSelectionControls,
@@ -48,6 +49,7 @@ interface BlankPaneModelControlSource {
 
 export type RuntimeTaskModelControlOverrides = Pick<
   ProjectChatControls,
+  | 'fixedModelName'
   | 'activeModel'
   | 'selectedModel'
   | 'selectedModelOptions'
@@ -70,11 +72,16 @@ export type RuntimeTaskModelControlOverrides = Pick<
 export function runtimeTaskModelControlOverrides(
   source: RuntimeTaskModelControlSource,
   address: RuntimeTaskAddress,
-  selection: RuntimeTaskModelSelectionControls
+  selection: RuntimeTaskModelSelectionControls,
+  runtime = address.runtime
 ): RuntimeTaskModelControlOverrides {
+  const provider = findRuntimeProvider(runtime)
+  const labelModel = (model: UnifiedModel | null) =>
+    provider?.modelPolicy.decorateModelControl?.(model) ?? model
   return {
-    activeModel: selection.activeModel,
-    selectedModel: selection.selectedModel,
+    fixedModelName: selection.fixedModelName,
+    activeModel: labelModel(selection.activeModel),
+    selectedModel: labelModel(selection.selectedModel),
     selectedModelOptions: selection.selectedModelOptions,
     supportsModelProviderSwitch: selection.supportsModelProviderSwitch,
     isModelSelectionReady: selection.selectionReady,

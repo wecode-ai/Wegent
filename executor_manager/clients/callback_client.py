@@ -19,6 +19,7 @@ The callback endpoint at /api/internal/callback handles:
 import os
 from typing import Any, Dict, Optional
 
+from executor_manager.config.config import get_internal_service_token
 from shared.logger import setup_logger
 from shared.models.responses_api import ResponsesAPIStreamEvents
 from shared.utils.http_client import traced_async_client
@@ -55,7 +56,7 @@ class CallbackClient:
     @staticmethod
     def _service_token() -> str:
         """Return the configured Backend internal-service token."""
-        return os.getenv("INTERNAL_SERVICE_TOKEN", "").strip()
+        return get_internal_service_token()
 
     @property
     def callback_url(self) -> str:

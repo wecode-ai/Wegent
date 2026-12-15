@@ -22,7 +22,6 @@ def configure_internal_service_token(monkeypatch: pytest.MonkeyPatch) -> None:
         ("GET", "/api/internal/bots/example/mcp"),
         ("POST", "/api/internal/callback/batch"),
         ("POST", "/api/internal/workspace-archives/42/archive"),
-        ("POST", "/api/internal/workspace-archives/42/archive-sandbox"),
         ("GET", "/api/internal/workspace-archives/42/download-url"),
     ],
 )
@@ -30,6 +29,15 @@ def test_internal_routes_reject_missing_token(
     method: str, path: str, test_client: TestClient
 ) -> None:
     response = test_client.request(method, path)
+
+    assert response.status_code == 401
+
+
+@pytest.mark.usefixtures("python_reference_routes")
+def test_archive_sandbox_reference_rejects_missing_token(
+    test_client: TestClient,
+) -> None:
+    response = test_client.post("/api/internal/workspace-archives/42/archive-sandbox")
 
     assert response.status_code == 401
 

@@ -26,6 +26,11 @@ router = APIRouter(
     tags=["internal-workspace-archives"],
     dependencies=[Depends(verify_internal_service_token)],
 )
+reference_router = APIRouter(
+    prefix="/workspace-archives",
+    tags=["internal-workspace-archives"],
+    dependencies=[Depends(verify_internal_service_token)],
+)
 
 
 class ManualArchiveResponse(BaseModel):
@@ -107,7 +112,10 @@ async def archive_task_workspace(
     return ManualArchiveResponse(task_id=task_id, archive=archive_info)
 
 
-@router.post("/{task_id}/archive-sandbox", response_model=SandboxArchiveResponse)
+# @router.post('/{task_id}/archive-sandbox')  # Public route handled by Rust.
+@reference_router.post(
+    "/{task_id}/archive-sandbox", response_model=SandboxArchiveResponse
+)
 async def archive_sandbox_workspace(
     task_id: int,
     request: SandboxArchiveRequest,

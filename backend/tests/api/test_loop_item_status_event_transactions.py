@@ -37,6 +37,8 @@ from tests.utils.collaboration import (
     authorize_resource,
 )
 
+pytestmark = pytest.mark.usefixtures("python_reference_routes")
+
 
 @dataclass(frozen=True)
 class StatusAutomationApi:

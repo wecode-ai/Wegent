@@ -12,7 +12,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from app.schemas.plugin_config import validate_non_secret_plugin_configs
 from app.schemas.runtime_transcript_transport import RuntimeTranscriptTransferRequest
 
-RuntimeName = Literal["codex", "claude_code"]
+RuntimeName = Literal["codex", "claude_code", "acp"]
 RuntimeWorkspaceKind = Literal["workspace", "worktree", "chat"]
 RuntimeWorkspaceSource = Literal["local", "remote"]
 RuntimeGoalStatus = Literal[
@@ -165,6 +165,9 @@ class RuntimeTranscriptRequest(RuntimeSessionReadRequest):
     )
     refresh: Optional[bool] = None
     navigation_only: Optional[bool] = Field(default=None, alias="navigationOnly")
+    interaction_history_only: Optional[bool] = Field(
+        default=None, alias="interactionHistoryOnly"
+    )
     reconcile_client_user_message_ids: Optional[list[str]] = Field(
         default=None, alias="reconcileClientUserMessageIds"
     )
@@ -422,6 +425,11 @@ class RuntimeProjectRef(BaseModel):
     name: str
     description: str = ""
     color: Optional[str] = None
+    owner_project_key: Optional[str] = Field(
+        default=None,
+        alias="ownerProjectKey",
+        exclude_if=lambda key: key is None,
+    )
 
 
 class RuntimeDeviceWorkspace(BaseModel):
@@ -810,7 +818,7 @@ class RuntimeWorkspaceOpenRequest(BaseModel):
 
     device_id: str = Field(..., alias="deviceId", min_length=1)
     workspace_path: str = Field(..., alias="workspacePath", min_length=1)
-    runtime: RuntimeName = "codex"
+    runtime: Optional[RuntimeName] = None
     label: Optional[str] = None
     action: Optional[Literal["create", "select"]] = None
 
@@ -822,7 +830,8 @@ class RuntimeWorkspaceRenameRequest(BaseModel):
 
     device_id: str = Field(..., alias="deviceId", min_length=1)
     workspace_path: str = Field(..., alias="workspacePath", min_length=1)
-    runtime: RuntimeName = "codex"
+    runtime: Optional[RuntimeName] = None
+    project_key: Optional[str] = Field(default=None, alias="projectKey")
     name: str = Field(..., min_length=1)
 
 
@@ -834,7 +843,7 @@ class RuntimeWorkspaceRemoveRequest(BaseModel):
     device_id: str = Field(..., alias="deviceId", min_length=1)
     project_key: Optional[str] = Field(default=None, alias="projectKey")
     workspace_path: str = Field(..., alias="workspacePath", min_length=1)
-    runtime: RuntimeName = "codex"
+    runtime: Optional[RuntimeName] = None
 
 
 class RuntimeWorkspaceOpenResponse(BaseModel):
@@ -845,7 +854,7 @@ class RuntimeWorkspaceOpenResponse(BaseModel):
     accepted: bool
     device_id: str = Field(..., alias="deviceId")
     workspace_path: str = Field(..., alias="workspacePath")
-    runtime: RuntimeName
+    runtime: Optional[RuntimeName] = None
     thread_id: Optional[str] = Field(default=None, alias="threadId")
     error: Optional[str] = None
 
@@ -960,6 +969,7 @@ class RuntimeTaskArchiveResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     accepted: bool
+    cleaned: Optional[bool] = None
     local_task_id: str = Field(..., alias="taskId")
     workspace_path: Optional[str] = Field(default=None, alias="workspacePath")
     cleanup_error: Optional[str] = Field(default=None, alias="cleanupError")
@@ -1073,6 +1083,9 @@ class RuntimeTaskCreateRequest(BaseModel):
         validation_alias=AliasChoices("taskId", "localTaskId", "local_task_id"),
     )
     runtime: RuntimeName
+    provider_instance_id: Optional[str] = Field(
+        default=None, alias="providerInstanceId", pattern=r"^[a-zA-Z0-9-]{1,64}$"
+    )
     runtime_executable_path: Optional[str] = Field(
         default=None,
         alias="runtimeExecutablePath",
@@ -1187,6 +1200,9 @@ class RuntimeTaskCreatePayload(BaseModel):
     schema_version: Literal[1, 2] = Field(default=1, alias="schemaVersion")
     force_start: Optional[bool] = Field(default=None, alias="forceStart")
     runtime: RuntimeName
+    provider_instance_id: Optional[str] = Field(
+        default=None, alias="providerInstanceId", pattern=r"^[a-zA-Z0-9-]{1,64}$"
+    )
     message: str = Field(..., min_length=1)
     title: str = Field(..., min_length=1)
     execution_request: dict[str, Any] = Field(..., alias="executionRequest")

@@ -8,6 +8,7 @@ import { until } from '../modules/plugin-regression-fixture.mjs'
 import { MODEL_API_KEY } from '../modules/shared.mjs'
 import { readMcpToolOutput } from '../modules/mcp-tool-results.mjs'
 import { nativeApprovalModelResponse } from '../modules/native-approval-model.mjs'
+import { streamingEvents, textDeltaEvents } from '../modules/streaming-text-fixture.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import {
   assistantMessage,
@@ -30,7 +31,12 @@ const DONE = 'STAND_IN_MODEL_INTERFACE_DONE'
 const RESUME_CHAT = 'STAND_IN_MODEL_INTERFACE_CHAT_RESUME'
 const RESUME_WORK = 'STAND_IN_MODEL_INTERFACE_WORK_RESUME'
 const RESUMED = 'STAND_IN_MODEL_INTERFACE_RESUMED'
+const RETRY_PROMPT = '请整理 0.7.0 的发布说明，我要发微博'
+const DRAFT_START = '废弃的发布说明草稿'
+const DISCARDED_DRAFT = `${DRAFT_START}，写到这个`
+const RETRY_RESULT = '0.7.0 发布说明，完整版本'
 const MODEL = 'stand-in-interface-upstream'
+export const INTERFACE_KEY = 'stand-in-alternate-model-key'
 const selector = id => `[data-testid=${JSON.stringify(id)}]`
 
 /** Extend the CI-owned model checkpoint using its existing desktop and Backend lifecycle. */
@@ -42,6 +48,9 @@ export function createDesktopScenario(options) {
   let primaryAddressReady
   let resolvePrimaryAddress
   let modelCalls = 0
+  let retryAttempts = 0
+  const appendDraft = Promise.withResolvers()
+  const disconnect = Promise.withResolvers()
   const interfaceRequests = []
   return {
     ...existing,
@@ -67,18 +76,30 @@ export function createDesktopScenario(options) {
               name: 'Stand-in model interface',
               base_url: `http://127.0.0.1:${process.env.WEWORK_E2E_MODEL_SERVER_PORT}`,
               api_format: 'openai-responses',
-              request_path: '/v1/story-model/responses',
+              request_path: '/v1/story-primary/responses',
               api_key: MODEL_API_KEY,
               models: [
                 {
                   id: 'stand-in-interface',
-                  model_id: MODEL,
+                  model_id: 'stand-in-primary-model',
                   display_name: 'Stand-in model interface',
+                  interfaces: {
+                    'openai-responses': { provider_id: 'stand-in-alternate', model_id: MODEL },
+                  },
                   tool_profile: 'function',
                   codex_catalog_model_id: 'wework-gpt-6.1-sol',
                   codex_tool_compatibility: 'standard',
                 },
               ],
+            },
+            {
+              id: 'stand-in-alternate',
+              name: 'Stand-in alternate endpoint',
+              base_url: `http://127.0.0.1:${process.env.WEWORK_E2E_MODEL_SERVER_PORT}`,
+              api_format: 'openai-responses',
+              request_path: '/v1/story-model/responses',
+              api_key: INTERFACE_KEY,
+              models: [],
             },
           ],
         }),
@@ -89,7 +110,7 @@ export function createDesktopScenario(options) {
       if (url.pathname !== '/v1/story-model/responses')
         return existing.handleHttp(request, response, url)
       const body = await readRequestBody(request)
-      assert.equal(request.headers.authorization, `Bearer ${MODEL_API_KEY}`)
+      assert.equal(request.headers.authorization, `Bearer ${INTERFACE_KEY}`)
       assert.equal(body.model, MODEL)
       const latestUser = (Array.isArray(body.input) ? body.input : [])
         .filter(item => item.role === 'user')
@@ -115,6 +136,27 @@ export function createDesktopScenario(options) {
       }
       if (handleModelMaintenanceRequest(body, response)) return true
       if (handleEmptyReplyPrediction(body, response)) return true
+      if (latestText.includes(RETRY_PROMPT)) {
+        retryAttempts += 1
+        const first = retryAttempts === 1
+        const text = first ? DISCARDED_DRAFT : RETRY_RESULT
+        const stream = streamingEvents('stand-in-retry-' + retryAttempts, text)
+        response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
+        const initial = first ? DRAFT_START : text
+        response.write(createSse([...stream.start, ...textDeltaEvents(stream.itemId, initial)]))
+        if (first) {
+          await appendDraft.promise
+          response.write(
+            createSse(textDeltaEvents(stream.itemId, text.slice(initial.length), initial.length))
+          )
+          // Finish the HTTP body without completing the Codex response.
+          await disconnect.promise
+          response.end()
+        } else {
+          response.end(createSse(stream.finish))
+        }
+        return true
+      }
       const resultEvents = delegatedTaskResultEvents(body)
       if (resultEvents) {
         const id = `interface-result-${Date.now()}`
@@ -234,6 +276,7 @@ export function createDesktopScenario(options) {
         'A native model.yml interface must appear without changing Codex config.toml'
       )
       assert.ok(!JSON.stringify(catalog).includes(MODEL_API_KEY))
+      assert.ok(!JSON.stringify(catalog).includes(INTERFACE_KEY))
       assert.ok(!JSON.stringify(model).includes('modelConfig'))
       try {
         await openStandInSettings(control)
@@ -259,6 +302,7 @@ export function createDesktopScenario(options) {
         const saved = await rpc('runtime.stand_in.personal.get', { userId })
         assert.equal(saved.primary.model.model_id, model.model_id)
         assert.ok(!JSON.stringify(saved).includes(MODEL_API_KEY))
+        assert.ok(!JSON.stringify(saved).includes(INTERFACE_KEY))
         primaryAddressReady = new Promise(resolve => {
           resolvePrimaryAddress = resolve
         })
@@ -286,6 +330,52 @@ export function createDesktopScenario(options) {
         const transcript = await rpc('runtime.tasks.transcript', { taskId: concreteTaskId })
         assert.ok(JSON.stringify(transcript).includes(DONE))
         assert.ok(modelCalls >= 4)
+        const assistantChat = selector('stand-in-conversation')
+        const assistantReply = assistantChat + ' ' + selector('message-assistant')
+        await control.command('fill', assistantChat + ' ' + selector('chat-message-input'), {
+          value: RETRY_PROMPT,
+        })
+        await control.command(
+          'clickWhenEnabled',
+          assistantChat + ' ' + selector('send-message-button')
+        )
+        const draftBubble = `${assistantChat} [data-runtime-item-id="stand-in-retry-1-message"]`
+        await control.command('waitFor', draftBubble, {
+          text: DRAFT_START,
+          visible: true,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        assert.equal(await control.command('getText', draftBubble), DRAFT_START)
+        assert.equal(
+          await control.command(
+            'getElementCount',
+            `${assistantChat} :is([data-testid="message-assistant-waiting"], [data-testid="assistant-progress"])`
+          ),
+          '0',
+          'The first visible answer replaces the thinking dots while the stream is open'
+        )
+        appendDraft.resolve()
+        await control.command('waitFor', assistantReply, {
+          text: DISCARDED_DRAFT,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        assert.equal(await control.command('getText', draftBubble), DISCARDED_DRAFT)
+        assert.equal(await control.command('getElementCount', draftBubble), '1')
+        disconnect.resolve()
+        await control.command('waitFor', assistantReply, {
+          text: RETRY_RESULT,
+          timeoutMs: options.modelResponseTimeoutMs,
+        })
+        const finished = await until(
+          () => rpc('runtime.tasks.transcript', { taskId: primaryTaskId }),
+          result => !result.running && JSON.stringify(result.messages).includes(RETRY_RESULT),
+          'The retried reply was not saved in the original assistant conversation',
+          options.modelResponseTimeoutMs
+        )
+        assert.equal(retryAttempts, 2, 'The assistant must retry the incomplete response once')
+        const visible = await control.command('getText', assistantChat)
+        assert.ok(!visible.includes(DISCARDED_DRAFT), 'The abandoned draft is still visible')
+        assert.ok(!JSON.stringify(finished.messages).includes(DISCARDED_DRAFT))
         await options.restartDesktopApp()
         await until(
           () => rpc('executor.backend.status', {}),
@@ -307,6 +397,8 @@ export function createDesktopScenario(options) {
           'Continuation must retain the original work conversation'
         )
       } finally {
+        appendDraft.resolve()
+        disconnect.resolve()
         const latest = await rpc('runtime.stand_in.personal.get', { userId })
         await rpc('runtime.stand_in.personal.save', {
           userId,

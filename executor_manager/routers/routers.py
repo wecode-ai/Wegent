@@ -45,7 +45,10 @@ from executor_manager.clients.executor_binding import (
     CALLBACK_TOKEN,
 )
 from executor_manager.common.config import ROUTE_PREFIX
-from executor_manager.config.config import EXECUTOR_DISPATCHER_MODE
+from executor_manager.config.config import (
+    EXECUTOR_DISPATCHER_MODE,
+    get_internal_service_token,
+)
 from executor_manager.executors.dispatcher import ExecutorDispatcher
 from executor_manager.executors.docker.constants import DEFAULT_DOCKER_HOST
 from executor_manager.executors.docker.executor import DockerExecutor
@@ -70,7 +73,7 @@ from shared.utils.ip_util import get_host_ip
 
 def verify_internal_service_token(authorization: str = Header(default="")) -> None:
     """Authenticate Backend requests before provisioning or queuing a runtime."""
-    expected_token = (os.getenv("INTERNAL_SERVICE_TOKEN") or "").strip()
+    expected_token = get_internal_service_token()
     if not expected_token:
         raise HTTPException(
             status_code=401, detail="Internal service token is not configured"
@@ -377,7 +380,7 @@ async def callback_handler(
         # Pure transparent proxy - forward to backend
         task_api_domain = os.getenv("TASK_API_DOMAIN", "http://localhost:8000")
         callback_url = f"{task_api_domain}/api/internal/callback"
-        internal_token = os.getenv("INTERNAL_SERVICE_TOKEN", "").strip()
+        internal_token = get_internal_service_token()
 
         async with traced_async_client(timeout=30.0) as client:
             response = await client.post(

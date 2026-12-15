@@ -38,7 +38,7 @@ pub(super) fn creation_properties() -> Value {
         },"required":["source"],"additionalProperties":false},
         "environment":{"type":"object"}
     },"additionalProperties":false}));
-    options["description"] = json!("Wework composer options using RuntimeTaskCreateRequest V2 field names. Omitted runtime/model inherit the caller on this device; remote creation requires an explicit modelSelection. Project bindings and references use the separate fields below.");
+    options["description"] = json!("Wework composer options using RuntimeTaskCreateRequest V2 field names. Omitted runtime and model inherit the caller on this device. Selecting a different ACP providerInstanceId without a model uses that instance's default. Use resolve_model to select an explicit provider and model on the target device. Project bindings and references use the separate fields below.");
     json!({
         "message":{"type":"string","minLength":1},
         "title":{"type":"string","minLength":1},

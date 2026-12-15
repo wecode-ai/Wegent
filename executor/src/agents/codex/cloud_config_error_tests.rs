@@ -98,3 +98,32 @@ async fn cloud_config_errors_cannot_change_explicit_subscription_or_named_home_a
         );
     }
 }
+
+#[tokio::test]
+async fn background_cloud_config_failure_cannot_restart_a_preparing_turn() {
+    let client = CodexAppServerClient {
+        binary: "must-not-start".to_owned(),
+        home: None,
+        state: super::state_registry::SharedCodexState::new(CodexAppServerSharedState {
+            auth_mode: CodexAuthMode::LocalSubscription,
+            ..CodexAppServerSharedState::default()
+        }),
+    };
+    let _preparation = client.state.lock().await.preparing_turns.begin();
+    assert_eq!(
+        client
+            .degrade_auth_after_cloud_config_failure(
+                "plugin/list",
+                "Failed to load cloud config bundle (workspace-managed policies).",
+                None,
+                None,
+                false,
+            )
+            .await,
+        Ok(false)
+    );
+    assert_eq!(
+        client.state.lock().await.auth_mode,
+        CodexAuthMode::LocalSubscription
+    );
+}
