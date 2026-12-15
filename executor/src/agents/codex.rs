@@ -2024,16 +2024,15 @@ async fn restart_state_if_idle(
         );
         return Err((active_task_count, pending_methods.len()));
     }
-    let had_process = state.process.is_some();
     let remaining_stop_timeout = stop_deadline
         .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
-    Box::pin(stop_codex_app_server_process_with_timeout(
+    let terminated = Box::pin(stop_codex_app_server_process_with_timeout(
         state,
         pending_error,
         remaining_stop_timeout,
     ))
     .await;
-    Ok(had_process)
+    Ok(terminated)
 }
 
 // The caller holds the admission lock until the old process has exited.
@@ -2129,16 +2128,30 @@ async fn stop_codex_app_server_process_with_timeout(
             Ok(terminated) => terminated,
             Err(_) => {
                 signal_codex_app_server_child(&mut process.child);
-                checkpoint("child_kill_timed_out");
-                false
+                let exited = matches!(process.child.try_wait(), Ok(Some(_)));
+                if !exited {
+                    checkpoint("child_kill_timed_out");
+                }
+                exited
             }
         },
         None => terminate_codex_app_server_child(&mut process.child).await,
     };
+    let active_writes = process.notifications.take_active_config_writes();
+    if !active_writes.is_empty() {
+        let expected_nonempty = active_writes.iter().any(|write| write.had_nonempty_config);
+        process
+            .notifications
+            .config_file_gate
+            .mark_needs_integrity_check(expected_nonempty);
+    }
     if terminated {
         checkpoint("child_terminated");
+        drop(active_writes);
+    } else if !active_writes.is_empty() {
+        // Keep the config write lock held by the child reaper until the OS confirms exit.
+        process.child.retain_config_writes_until_exit(active_writes);
     }
-    process.notifications.clear_active_config_writes();
     state.thread_activity_changed.notify_waiters();
     terminated
 }
@@ -2183,9 +2196,10 @@ struct PendingServerInteraction {
 
 type RuntimeNotificationSubscribers = Arc<StdMutex<Vec<mpsc::Sender<CodexNotification>>>>;
 
-struct ActiveConfigWrite {
+pub(super) struct ActiveConfigWrite {
     _guard: tokio::sync::OwnedRwLockWriteGuard<()>,
     gate: Arc<CodexConfigFileGate>,
+    had_nonempty_config: bool,
     timed_out: bool,
 }
 
@@ -2258,6 +2272,13 @@ impl CodexNotificationHub {
         request_id: u64,
         guard: tokio::sync::OwnedRwLockWriteGuard<()>,
     ) -> bool {
+        if self.is_closed() {
+            drop(guard);
+            return false;
+        }
+        // Caller holds the exclusive config write guard, so inspect `config.toml`
+        // before locking `active_config_writes` to avoid blocking JSON-RPC reads.
+        let had_nonempty_config = self.config_file_gate.config_file_is_nonempty();
         let mut active = self
             .active_config_writes
             .lock()
@@ -2272,6 +2293,7 @@ impl CodexNotificationHub {
             ActiveConfigWrite {
                 _guard: guard,
                 gate: Arc::clone(&self.config_file_gate),
+                had_nonempty_config,
                 timed_out: false,
             },
         );
@@ -2329,14 +2351,21 @@ impl CodexNotificationHub {
         drop(guard);
     }
 
+    fn take_active_config_writes(&self) -> Vec<ActiveConfigWrite> {
+        let mut active = self
+            .active_config_writes
+            .lock()
+            .expect("Codex active config writes registry should not be poisoned");
+        std::mem::take(&mut *active).into_values().collect()
+    }
+
     fn clear_active_config_writes(&self) {
-        let drained = {
-            let mut active = self
-                .active_config_writes
-                .lock()
-                .expect("Codex active config writes registry should not be poisoned");
-            std::mem::take(&mut *active)
-        };
+        let drained = self.take_active_config_writes();
+        if !drained.is_empty() {
+            let expected_nonempty = drained.iter().any(|write| write.had_nonempty_config);
+            self.config_file_gate
+                .mark_needs_integrity_check(expected_nonempty);
+        }
         drop(drained);
     }
 
@@ -2538,7 +2567,14 @@ impl Drop for CodexAppServerProcess {
         self.notifications
             .closed
             .store(true, std::sync::atomic::Ordering::Release);
-        self.notifications.clear_active_config_writes();
+        let active_writes = self.notifications.take_active_config_writes();
+        if !active_writes.is_empty() {
+            let expected_nonempty = active_writes.iter().any(|write| write.had_nonempty_config);
+            self.notifications
+                .config_file_gate
+                .mark_needs_integrity_check(expected_nonempty);
+            self.child.retain_config_writes_until_exit(active_writes);
+        }
         self.notifications.thread_activity_changed.notify_waiters();
     }
 }
