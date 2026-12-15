@@ -115,8 +115,28 @@ let messageObjectLayoutHeightCache = new WeakMap<WorkbenchMessage, Map<string, n
 let messagePreparedTextCache = new WeakMap<WorkbenchMessage, Map<string, PreparedText>>()
 const messageSignatureCache = new WeakMap<WorkbenchMessage, string>()
 const blockSignatureCache = new WeakMap<object, string>()
+const typographyKeyCache = new WeakMap<MessageLayoutTypography, string>()
 let fontMetricsRevision = 0
 let observedFonts: FontFaceSet | undefined
+
+function getTypographyLayoutKey(typography: MessageLayoutTypography): string {
+  const cached = typographyKeyCache.get(typography)
+  if (cached !== undefined) return cached
+  const key = [
+    typography.font,
+    typography.userFont,
+    typography.lineHeight,
+    typography.userLineHeight,
+    typography.codeLineHeight,
+    typography.rootFontSize,
+    typography.textBubbleMaxWidth ?? '',
+    typography.textBubbleMaxWidthRatio ?? '',
+    typography.textBubbleMinClearance ?? '',
+    typography.assistantBubblePadding ?? '',
+  ].join('|')
+  typographyKeyCache.set(typography, key)
+  return key
+}
 
 export function getMessageFontMetricsRevision(): number {
   const fonts = typeof document === 'undefined' ? undefined : document.fonts
@@ -140,7 +160,7 @@ export function getMessagePretextIntrinsicHeight(
   }
 
   const width = normalizeLayoutWidth(containerWidth)
-  const layoutKey = `${width}|${JSON.stringify(typography)}`
+  const layoutKey = `${width}|${getTypographyLayoutKey(typography)}`
   const objectCachedHeight = messageObjectLayoutHeightCache.get(message)?.get(layoutKey)
   if (objectCachedHeight !== undefined) return objectCachedHeight
 
