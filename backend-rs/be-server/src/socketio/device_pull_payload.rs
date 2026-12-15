@@ -119,7 +119,6 @@ pub(super) async fn compile_request(
     let mut payload = compile_wire(
         app,
         command,
-        actor,
         &context,
         request,
         prepared,
@@ -128,10 +127,11 @@ pub(super) async fn compile_request(
             || wegent_project_coordination::project_execution::is_group_execution(&context)
         {
             ExecutionIdentity::Group {
+                actor,
                 manager_execution_id,
             }
         } else {
-            ExecutionIdentity::Personal
+            ExecutionIdentity::Personal { actor }
         },
     )
     .await?;
@@ -172,14 +172,18 @@ pub(super) async fn compile_request(
 }
 
 enum ExecutionIdentity {
-    Personal,
-    Group { manager_execution_id: Option<i64> },
+    Personal {
+        actor: i64,
+    },
+    Group {
+        actor: i64,
+        manager_execution_id: Option<i64>,
+    },
 }
 
 async fn compile_wire(
     app: &AppState,
     command: &super::device_pull::PullCommand<'_>,
-    actor: i64,
     context: &Value,
     mut request: Value,
     prepared: &ClaimPreparation,
@@ -207,6 +211,13 @@ async fn compile_wire(
             "Execution request target does not match the claimed queue"
         );
     }
+    let (actor, project_group_execution, manager_execution_id) = match identity {
+        ExecutionIdentity::Personal { actor } => (actor, false, None),
+        ExecutionIdentity::Group {
+            actor,
+            manager_execution_id,
+        } => (actor, true, manager_execution_id),
+    };
     let user: crate::auth::UserRow = app
         .mysql
         .fetch_one(crate::user_reader::USER_BY_ID_QUERY, (actor,))
@@ -219,12 +230,6 @@ async fn compile_wire(
         claude_application_prompt(message, &request["additionalContext"])
     } else {
         message.to_owned()
-    };
-    let (project_group_execution, manager_execution_id) = match identity {
-        ExecutionIdentity::Personal => (false, None),
-        ExecutionIdentity::Group {
-            manager_execution_id,
-        } => (true, manager_execution_id),
     };
     let mut execution_request = runtime_rpc::direct_execution_with_offer(
         app,
@@ -465,12 +470,12 @@ async fn dispatch_profiles(
         let runtime = compile_wire(
             app,
             command,
-            actor,
             &member_context,
             request,
             &template,
             &offer,
             ExecutionIdentity::Group {
+                actor,
                 manager_execution_id: None,
             },
         )

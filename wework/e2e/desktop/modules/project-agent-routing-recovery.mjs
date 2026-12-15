@@ -131,17 +131,6 @@ export async function verifyProjectAgentRoutingRecovery(
       system_prompt: 'Return the requested result without tools.',
     },
   })
-  const group = await request(`${base}/collaboration-groups`, {
-    method: 'POST',
-    body: {
-      name: '复现分配错误的研发小组',
-      leader: { kind: 'agent', id: agent.id, name: agent.name },
-      members: [
-        { kind: 'agent', id: agent.id, name: agent.name },
-        { kind: 'agent', id: conflict.id, name: conflict.name },
-      ],
-    },
-  })
   await reloadMainWindow(control, 'The project must reload after routing fixtures are created')
   await selectCollaborationProjectView(control, CONTENT, 'board')
   await control.command('clickWhenEnabled', selector('collaboration-issue-create'))
@@ -150,17 +139,17 @@ export async function verifyProjectAgentRoutingRecovery(
   await control.command('waitFor', selector('collaboration-issue-detail'), {
     text: '复现设备冲突并修复分配',
   })
-  const assign = async (id, kind = 'agent') => {
+  const assign = async (id, name, kind = 'agent') => {
     await control.command('click', selector('cloud-todo-detail-assignee'))
     await control.command('fill', '[data-testid="cloud-todo-detail-assignee-search"]', {
-      value: kind === 'group' ? group.name : id === agent.id ? agent.name : conflict.name,
+      value: name,
     })
     await control.command(
       'clickWhenEnabled',
       `[data-testid="cloud-todo-detail-assignee-option-${kind}:${id}"]`
     )
   }
-  await assign(agent.id)
+  await assign(agent.id, agent.name)
   let completed
   await waitForBoardValue(
     async () => {
@@ -177,7 +166,7 @@ export async function verifyProjectAgentRoutingRecovery(
     await control.command('clickWhenEnabled', '[data-testid="runner-selection-confirm"]')
     await control.command('waitFor', '[data-testid="runner-selection-dialog"]', { visible: false })
   }
-  await assign(conflict.id)
+  await assign(conflict.id, conflict.name)
   await control.command('waitFor', '[data-testid="runner-selection-recovery"]')
   const beforeRecovery = await request('/api/v1/loop-items/' + completed.id)
   assert.equal(beforeRecovery.execution_id, completed.execution_id)
@@ -188,7 +177,7 @@ export async function verifyProjectAgentRoutingRecovery(
   await control.command('waitFor', '[data-testid="runner-selection-dialog"]', { visible: false })
   await control.command('waitFor', selector('cloud-todo-state-assignee'), { text: agent.name })
   assert.equal(await boundEnvironment(completed.id), originalEnvironmentId)
-  await assign(conflict.id)
+  await assign(conflict.id, conflict.name)
   await confirmRecovery()
   let reassigned
   await waitForBoardValue(
@@ -286,7 +275,7 @@ export async function verifyProjectAgentRoutingRecovery(
   })
   await control.command('waitFor', selector('cloud-todo-state-assignee'), { text: agent.name })
   assert.equal(await boundEnvironment(completed.id), String(targetDevice.id))
-  await assign(conflict.id)
+  await assign(conflict.id, conflict.name)
   await confirmRecovery()
   await waitForBoardValue(
     async () => {
@@ -311,7 +300,24 @@ export async function verifyProjectAgentRoutingRecovery(
       model_policy: targetModelPolicy,
     },
   })
-  await assign(group.id, 'group')
+  await control.command('click', selector('cloud-todo-detail-close'))
+  // A leader appears only as the root of its tree. Finish direct Agent recovery
+  // before promoting the original Agent and checking cross-device delegation.
+  const group = await request(`${base}/collaboration-groups`, {
+    method: 'POST',
+    body: {
+      name: '复现分配错误的研发小组',
+      leader: { kind: 'agent', id: agent.id, name: agent.name },
+      members: [
+        { kind: 'agent', id: agent.id, name: agent.name },
+        { kind: 'agent', id: conflict.id, name: conflict.name },
+      ],
+    },
+  })
+  await reloadMainWindow(control, 'Reload the new leader tree and its updated member policies')
+  await selectCollaborationProjectView(control, CONTENT, 'board')
+  await control.command('clickWhenEnabled', selector(`cloud-todo-card-${completed.id}`))
+  await assign(group.id, agent.name, 'group')
   await waitForBoardValue(
     async () => String((await request(`/api/v1/loop-items/${completed.id}`)).assignee_group_id),
     String(group.id),

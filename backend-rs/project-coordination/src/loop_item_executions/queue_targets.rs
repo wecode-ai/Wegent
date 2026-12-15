@@ -5,7 +5,9 @@
 //! The consumer has its own session, without a retained caller or issue view.
 use super::{
     executions::{ExecutionRow, QueueExecution},
-    runner_annotation::{IssueMeta, device_grants, legacy_project_environment_ids, route_id},
+    runner_annotation::{
+        IssueMeta, RunnerContext, device_grants, legacy_project_environment_ids, route_id,
+    },
     runner_eligibility::eligible_runner,
 };
 use crate::{
@@ -348,9 +350,7 @@ async fn routed(
                     cloud,
                     &execution,
                     d,
-                    None,
-                    None,
-                    Some(&offers),
+                    RunnerContext::Discovery(&offers),
                 )
                 .await?
             {

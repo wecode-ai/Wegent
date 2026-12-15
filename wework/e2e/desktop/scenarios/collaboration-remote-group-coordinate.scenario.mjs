@@ -674,7 +674,7 @@ export async function createDesktopScenario({
       const creationStartedAt = Date.now()
       await returnFromProjectTeams(control, CONTENT, 'board', uiTimeoutMs)
       rootIssue = await createIssue(control, request, project.id, uiTimeoutMs)
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
 
       if (verifyManagerPlanning) {
         await waitForPromise(
@@ -1119,7 +1119,7 @@ export async function createDesktopScenario({
         uiTimeoutMs,
         cancellation.title
       )
-      await assignStoryGroup(control, scoped, group.id, GROUP, uiTimeoutMs)
+      await assignStoryGroup(control, scoped, group.id, LEADER, uiTimeoutMs)
       await cancellation.verify({
         control,
         scoped,

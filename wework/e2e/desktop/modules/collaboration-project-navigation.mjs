@@ -107,6 +107,19 @@ export async function projectAgentAction(
   }
 }
 
+// Desktop headers show #sequence and retain the full issue key in the tooltip.
+export async function waitForIssueIdentity(
+  control,
+  detail,
+  issueId,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  await control.command('waitFor', `${detail} header span[title=${JSON.stringify(issueId)}]`, {
+    visible: true,
+    timeoutMs,
+  })
+}
+
 export async function waitForProjectIdentity(
   control,
   contentSelector,

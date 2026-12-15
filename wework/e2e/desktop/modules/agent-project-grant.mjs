@@ -45,7 +45,7 @@ export async function verifyProjectGrant(control, { agent, project, sharing, cli
 
   await click(control, 'collaboration-agent-profile-invite-' + agent.id)
   const option = 'agent-invite-project-option-' + project.id
-  const row = 'label:has(' + byId(option) + ')'
+  const row = byId(option)
   await wait(control, row, { visible: true })
   await capture('project-invitation-options')
   await control.command('click', row)

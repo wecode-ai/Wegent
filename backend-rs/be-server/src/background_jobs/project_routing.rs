@@ -207,7 +207,7 @@ pub(crate) async fn resolve(
             && (!requested.is_object()
                 || requested["mode"] == "user_select"
                 || (requested["mode"] == "fixed"
-                    && requested["environment_id"] == device.resource.to_string()))
+                    && device.matches_environment(&requested["environment_id"])))
     });
     if source == "user_select" {
         if let Some(offer) = device_offer {

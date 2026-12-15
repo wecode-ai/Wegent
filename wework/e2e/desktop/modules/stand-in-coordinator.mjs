@@ -1,3 +1,4 @@
+import { returnFromProjectTeams } from './collaboration-project-navigation.mjs'
 import { openStandInSettings } from './stand-in-profile-navigation.mjs'
 import { verifyStandInScheduleActivity } from './stand-in-schedule-activity.mjs'
 import { openConnectionTypePicker } from './stand-in-flows.mjs'
@@ -8,7 +9,6 @@ import { requestExecutor } from './executor-rpc.mjs'
 import {
   createLocalCollaborationProject,
   selectAgentEnvironment,
-  selectCollaborationProjectView,
   setAgentRuntimeExpanded,
 } from './workspace-flows.mjs'
 import { selectE2EModel } from './shared.mjs'
@@ -422,7 +422,7 @@ export function createStandInCoordinatorVerification({
       assert.equal(group.leader.id, agent.id)
       assert.deepEqual(group.stages, [])
       await captureScreenshot(control, '25a-existing-leader-created-through-group-settings.png')
-      await selectCollaborationProjectView(control, CONTENT, 'board')
+      await returnFromProjectTeams(control, CONTENT, 'board')
       const other = await rpc('projects.create', { name: '隔离项目' })
       for (const [scope, content] of [
         [{ kind: 'personal' }, 'PERSONAL_MEMORY_MUST_NOT_LEAK'],

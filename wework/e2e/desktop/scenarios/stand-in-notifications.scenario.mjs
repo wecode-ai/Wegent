@@ -1,3 +1,4 @@
+import { waitForIssueIdentity } from '../modules/collaboration-project-navigation.mjs'
 import { seedStandInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import { createStandInImConnectionsStory } from '../modules/stand-in-im-connections.mjs'
 import { verifyIssueAssignmentReceipts } from '../modules/issue-assignment-receipts.mjs'
@@ -62,7 +63,7 @@ export async function prepareNotificationHitTesting(control, content, issueId, n
     visible: false,
   })
   const issue = `${content} [data-testid="cloud-todo-detail"]`
-  await control.command('waitFor', issue, { text: issueId })
+  await waitForIssueIdentity(control, issue, issueId)
   await control.command('clickWhenEnabled', `${content} [data-testid="cloud-todo-detail-close"]`)
   await control.command('waitFor', issue, { visible: false })
   // The clipped exit frame can be invisible while its modal layer still owns hit testing.
@@ -305,7 +306,7 @@ export function createDesktopScenario({
       // Establish the active board and its Issue before dismissing the modal.
       // A single DOM sample after reload can precede restoration of the board tab.
       await control.command('activateSystemNotification', 'body', { value: completionAlert.url })
-      await control.command('waitFor', detail, { text: issue.id, timeoutMs: uiTimeoutMs })
+      await waitForIssueIdentity(control, detail, issue.id, uiTimeoutMs)
       await closeIssueDrawer()
       await openCollaborationNotifications(control)
       await prepareNotificationHitTesting(control, CONTENT, issue.id, notificationRow)
@@ -354,15 +355,11 @@ export function createDesktopScenario({
           '在通知内继续处理助理任务',
           'Every notification hit target must open the original Issue'
         )
-        await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail"]`, {
-          text: issue.id,
-        })
+        await waitForIssueIdentity(control, detail, issue.id)
         await closeIssueDrawer()
       }
       await control.command('activateSystemNotification', 'body', { value: completionAlert.url })
-      await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail"]`, {
-        text: issue.id,
-      })
+      await waitForIssueIdentity(control, detail, issue.id)
       await control.command('waitFor', `${CONTENT} [data-testid="cloud-todo-detail-title"]`)
       assert.equal(
         await control.command(

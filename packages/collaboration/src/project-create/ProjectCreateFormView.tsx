@@ -353,7 +353,7 @@ export function ProjectCreateFormView({
             aria-label={labels.collaborators}
             disabled={collaboratorsLocked}
           >
-            <h3>{labels.collaborators}</h3>
+            <h3 className="mb-2">{labels.collaborators}</h3>
             {state.collaborationGroupDraft ? (
               <div
                 className="collaboration-project-create-group-summary"

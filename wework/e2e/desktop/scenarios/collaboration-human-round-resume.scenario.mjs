@@ -367,7 +367,7 @@ async function createAndAssignIssue(control, request, projectId, uiTimeoutMs) {
     control,
     'body',
     'cloud-todo-detail-assignee-option-group:',
-    GROUP,
+    LEADER,
     uiTimeoutMs
   )
   await control.command('click', `[data-testid="${groupOption}"]`)
@@ -1111,6 +1111,7 @@ export function createDesktopScenario({
         try {
           await handoff.verify(control, {
             project,
+            groupId: group.id,
             leader: LEADER,
             ownerId: owner.id,
             readThread: taskId =>

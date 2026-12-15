@@ -254,7 +254,7 @@ export function createDesktopScenario({
       uiTimeoutMs
     )
     cancellationIssueId = issue.id
-    await assignStoryGroup(control, scoped, projectGroup.id, projectGroup.name, uiTimeoutMs)
+    await assignStoryGroup(control, scoped, projectGroup.id, PROJECT_AGENT_NAME, uiTimeoutMs)
     const deliveryPath = `/api/v1/loop-items/${issue.id}/deliveries`
     const priorRule = proxy.rule
     const faultStart = proxy.requests.length
@@ -679,11 +679,22 @@ export function createDesktopScenario({
         })
         assert.equal(projectAgent.canUse, true, 'A newly created Agent must be usable')
         const membersPath = `/api/share/Team/${projectAgent.wegentTeamId}/members`
-        const members = await request(membersPath)
-        const workspaceGrant = members.members.find(
-          member => member.entity_type === 'workspace' && member.entity_id === String(workspace.id)
-        )
-        assert.ok(workspaceGrant, 'Agent creation must persist its space authorization')
+        const readProjectGrant = async () => {
+          const { members } = await request(membersPath)
+          assert.equal(
+            members.some(member => member.entity_type === 'workspace'),
+            false,
+            'Project authorization must not expose the Agent to a workspace'
+          )
+          const grants = members.filter(member => member.entity_type === 'project')
+          assert.equal(grants.length, 1, 'Exactly one project must be authorized')
+          const [grant] = grants
+          assert.equal(grant.entity_id, String(project.id))
+          assert.equal(grant.role, 'Developer')
+          assert.equal(grant.status, 'approved')
+          return grant
+        }
+        const projectGrant = await readProjectGrant()
         await control.command('waitFor', '[data-testid="wework-agent-resource-creator"]', {
           visible: false,
           timeoutMs: uiTimeoutMs,
@@ -694,7 +705,7 @@ export function createDesktopScenario({
           scoped('[data-testid="project-agent-unavailable-' + projectAgent.id + '"]'),
           { text: '已停用' }
         )
-        await request(`${membersPath}/${workspaceGrant.id}`, {
+        await request(`${membersPath}/${projectGrant.id}`, {
           method: 'PUT',
           body: JSON.stringify({ role: 'Reporter' }),
         })
@@ -709,13 +720,12 @@ export function createDesktopScenario({
           'Explicit Agent reauthorization did not restore project use',
           uiTimeoutMs
         )
-        const restoredMembers = await request(membersPath)
-        const restoredGrants = restoredMembers.members.filter(
-          member => member.entity_type === 'workspace' && member.entity_id === String(workspace.id)
+        const restoredGrant = await readProjectGrant()
+        assert.equal(
+          restoredGrant.id,
+          projectGrant.id,
+          'Reauthorization must update the existing grant'
         )
-        assert.equal(restoredGrants.length, 1, 'Reauthorization must update the existing grant')
-        assert.equal(restoredGrants[0].id, workspaceGrant.id)
-        assert.equal(restoredGrants[0].role, 'Developer')
         const isCloudExecutor = device =>
           device.device_id === CLOUD_DEVICE_ID && device.device_type === 'cloud'
         const isDesktopExecutor = device => device.device_type === 'app'

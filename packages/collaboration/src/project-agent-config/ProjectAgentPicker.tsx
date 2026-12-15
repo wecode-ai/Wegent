@@ -285,9 +285,15 @@ export function InvitationPicker({
               const { id, added } = item
               const checked = id === selectedId
               return (
-                <label
+                <Radio
                   key={id}
-                  className={`flex min-h-16 items-center gap-3 rounded-lg px-3 py-2.5 ${added || busy ? 'cursor-default' : 'cursor-pointer hover:bg-muted/60'} ${checked ? 'bg-muted' : ''} keyboard:focus-within:ring-2 keyboard:focus-within:ring-inset keyboard:focus-within:ring-focus/20`}
+                  value={id}
+                  data-testid={
+                    pickProject ? `agent-invite-project-option-${id}` : `project-agent-option-${id}`
+                  }
+                  aria-label={item.name}
+                  disabled={added || busy}
+                  className={`flex min-h-16 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left ${added || busy ? 'cursor-default' : 'cursor-pointer hover:bg-muted/60'} ${checked ? 'bg-muted' : ''} keyboard:focus-within:ring-2 keyboard:focus-within:ring-inset keyboard:focus-within:ring-focus/20`}
                 >
                   {pickProject ? (
                     <span
@@ -331,18 +337,7 @@ export function InvitationPicker({
                       {checked ? <Check aria-hidden="true" className="h-3 w-3" /> : null}
                     </span>
                   )}
-                  <Radio
-                    className="sr-only"
-                    value={id}
-                    data-testid={
-                      pickProject
-                        ? `agent-invite-project-option-${id}`
-                        : `project-agent-option-${id}`
-                    }
-                    aria-label={item.name}
-                    disabled={added || busy}
-                  />
-                </label>
+                </Radio>
               )
             })}
           </RadioGroup>

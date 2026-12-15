@@ -125,7 +125,7 @@ export async function verifyLocalPersonalTeamAdoption(
     group = groups[0]
   }
   await returnFromProjectTeams(control, content, 'board', uiTimeoutMs)
-  await assignIssue(title, source.name, '请核验项目交付并回复签收编号。')
+  await assignIssue(title, group.id, '请核验项目交付并回复签收编号。')
   await captureScreenshot(control, `${prefix}-09-adopted-group-assignee.png`, content)
   let beforeSignoff
   if (pipeline) {

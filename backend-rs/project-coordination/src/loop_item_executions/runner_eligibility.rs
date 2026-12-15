@@ -15,8 +15,8 @@ use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
 use super::executions::QueueExecution;
 use super::runner_annotation::{
-    ACTIVE_AGENT_STATUS, CandidateError, IssueMeta, candidates, execution_environment_ids, integer,
-    invalid_query, truthy,
+    ACTIVE_AGENT_STATUS, CandidateError, IssueMeta, RunnerContext, candidates,
+    execution_environment_ids, integer, invalid_query, truthy,
 };
 use crate::board_snapshot::permissions::{project_agent_grant, team_binding_exists, team_grant};
 use crate::board_snapshot::repository::{
@@ -31,10 +31,12 @@ pub(super) async fn eligible_runner<M: Mysql>(
     cloud_models: &dyn crate::RunnerCloudModels,
     execution: &QueueExecution,
     device: &KindRow,
-    issues: Option<&HashMap<String, IssueMeta>>,
-    viewer: Option<&wegent_identity::auth::UserRow>,
-    discovery: Option<&super::agent_offer::DiscoveryOffers>,
+    context: RunnerContext<'_>,
 ) -> MysqlResult<bool> {
+    let (issues, viewer) = match context {
+        RunnerContext::Annotation { viewer, issues } => (Some(issues), Some(viewer)),
+        RunnerContext::Discovery(_) => (None, None),
+    };
     if execution_denial(mysql, redis, execution, issues, viewer.map(|v| v.id), None)
         .await?
         .is_some()
@@ -84,8 +86,7 @@ pub(super) async fn eligible_runner<M: Mysql>(
             execution.assigner_user_id,
             agent_id,
             automatic,
-            viewer.map(|v| v.id),
-            discovery,
+            context,
         )
         .await
         {

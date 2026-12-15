@@ -366,7 +366,7 @@ const sharedMessages: Record<
     "todo.trigger_entered_processing": "进入处理阶段后",
     "todo.automatic_processing_prompt": "提示词（可选）",
     "todo.automatic_processing_prompt_hint":
-      "触发时发送给 AI，用于处理当前 Issue；留空按目标职责处理。",
+      "触发时发送给 AI，用于处理当前事项；留空按目标职责处理。",
     "todo.projects_home": "项目空间",
     "todo.projects_home_subtitle": "跨项目的个人工作台与项目空间概览",
     "todo.new_project_space": "新建项目空间",

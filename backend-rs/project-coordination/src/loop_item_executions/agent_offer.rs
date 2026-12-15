@@ -77,6 +77,14 @@ pub struct ModelOffer {
     pub namespace: String,
     pub grant: i64,
 }
+
+// Persisted offer and device ids are canonical decimal strings, never JSON numbers.
+fn matches_id(value: &Value, expected: i64) -> bool {
+    value.as_str().is_some_and(|text| {
+        matches!(text.as_bytes().first(), Some(b'1'..=b'9')) && text.parse::<i64>() == Ok(expected)
+    })
+}
+
 impl ModelOffer {
     pub fn model_type(&self) -> &'static str {
         if self.namespace == "default" {
@@ -92,7 +100,7 @@ impl ModelOffer {
         let runtime = route["model"]["runtime"].as_str().unwrap_or_default();
         !runtime.is_empty()
             && runtime != "acp"
-            && route["project_model_offer"] == self.grant.to_string()
+            && matches_id(&route["project_model_offer"], self.grant)
             && route["model"] == self.identity(runtime)
     }
 }
@@ -277,6 +285,10 @@ fn needs_offer(route: &Value) -> bool {
 }
 
 impl DeviceOffer {
+    pub fn matches_environment(&self, id: &Value) -> bool {
+        matches_id(id, self.resource)
+    }
+
     /// Only resolve the previously verified resource for this owner and route.
     /// A name shared with another record cannot grant access to its owner.
     pub async fn bound_on(
@@ -317,9 +329,9 @@ impl DeviceOffer {
 
     fn matches(&self, route: &Value) -> bool {
         let policy = &route["execution_policy"];
-        route["project_device_offer"] == self.grant.to_string()
+        matches_id(&route["project_device_offer"], self.grant)
             && policy["mode"] == "fixed"
-            && policy["environment_id"] == self.resource.to_string()
+            && self.matches_environment(&policy["environment_id"])
             && route["model"]["source"] == "cloud"
     }
 }
@@ -418,6 +430,11 @@ mod tests {
             }
             .matches(&route)
         );
+        for id in [json!(28), json!("028"), json!("+28")] {
+            let mut malformed = route.clone();
+            malformed["project_device_offer"] = id;
+            assert!(!offer.matches(&malformed));
+        }
         let mut pool = route.clone();
         pool["execution_policy"]["mode"] = json!("project_pool");
         assert!(!offer.matches(&pool));

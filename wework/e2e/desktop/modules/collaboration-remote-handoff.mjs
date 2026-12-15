@@ -11,7 +11,6 @@ import {
   selectedToolCall,
 } from './response-protocol.mjs'
 import { selectCollaborationProjectView } from './collaboration-project-navigation.mjs'
-import { waitForTestIdByText } from './workspace-flows.mjs'
 
 const QUESTION = '远端任务的发布范围是什么？'
 const ANSWER = '只交付内部版本，保留远端任务原线程。'
@@ -149,14 +148,9 @@ export function createRemoteHandoff({
       await control.command('waitFor', scoped('collaboration-issue-detail'), { text: title })
       const recipient = await createHandoffRecipient(request, project.id, issue.id)
       await control.command('clickWhenEnabled', scoped('cloud-todo-detail-assignee'))
-      const option = await waitForTestIdByText(
-        control,
-        'body',
-        'cloud-todo-detail-assignee-option-agent:',
-        options.leader,
-        uiTimeoutMs
-      )
-      await control.command('clickWhenEnabled', id(option))
+      const option = id(`cloud-todo-detail-assignee-option-group:${options.groupId}`)
+      await control.command('waitFor', option, { text: options.leader, timeoutMs: uiTimeoutMs })
+      await control.command('clickWhenEnabled', option)
       const question = await waitForValue(
         requests,
         items => items.find(item => item.question === QUESTION && item.blocks_progress),

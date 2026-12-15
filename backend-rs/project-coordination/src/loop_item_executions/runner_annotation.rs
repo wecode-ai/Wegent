@@ -108,6 +108,7 @@ pub(super) async fn annotate<M: Mysql>(
         Ok(project_id) => project_id,
         Err(_) => return Ok(annotation),
     };
+    let context = RunnerContext::Annotation { viewer, issues };
     let candidates = match candidates(
         mysql,
         project_id,
@@ -115,8 +116,7 @@ pub(super) async fn annotate<M: Mysql>(
         execution.assigner_user_id,
         execution.agent_id.as_deref().unwrap_or(""),
         automatic,
-        Some(viewer.id),
-        None,
+        context,
     )
     .await
     {
@@ -136,9 +136,7 @@ pub(super) async fn annotate<M: Mysql>(
             cloud_models,
             execution,
             &device,
-            Some(issues),
-            Some(viewer),
-            None,
+            context,
         )
         .await?
         {
@@ -164,6 +162,15 @@ pub(crate) struct IssueMeta {
     pub metadata: Value,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum RunnerContext<'a> {
+    Annotation {
+        viewer: &'a wegent_identity::auth::UserRow,
+        issues: &'a HashMap<String, IssueMeta>,
+    },
+    Discovery(&'a super::agent_offer::DiscoveryOffers),
+}
+
 /// `runner_routing._candidates`: current project role, authorized environment
 /// ids, then the device candidates for the policy.
 pub(super) async fn candidates<M: Mysql>(
@@ -173,17 +180,16 @@ pub(super) async fn candidates<M: Mysql>(
     user_id: i32,
     agent_id: &str,
     automatic: bool,
-    viewer_id: Option<i32>,
-    discovery: Option<&super::agent_offer::DiscoveryOffers>,
+    context: RunnerContext<'_>,
 ) -> Result<(Vec<KindRow>, Option<super::agent_offer::ModelOffer>), CandidateError> {
     let repository = BoardSnapshotRepository::new(mysql);
-    let access = match viewer_id {
-        Some(id) => {
+    let access = match context {
+        RunnerContext::Annotation { viewer, .. } => {
             repository
-                .require_cloud_project_role_as(project_id, user_id, id)
+                .require_cloud_project_role_as(project_id, user_id, viewer.id)
                 .await?
         }
-        None => {
+        RunnerContext::Discovery(_) => {
             repository
                 .require_cloud_project_role_fresh(project_id, user_id)
                 .await?
@@ -202,9 +208,9 @@ pub(super) async fn candidates<M: Mysql>(
         )));
     }
     let policy = &route["execution_policy"];
-    let offers = match discovery {
-        Some(batch) => batch.checked(&project_id.to_string(), agent_id, route),
-        None => {
+    let offers = match context {
+        RunnerContext::Discovery(batch) => batch.checked(&project_id.to_string(), agent_id, route),
+        RunnerContext::Annotation { .. } => {
             super::agent_offer::checked_on(&mut &*mysql, &project_id.to_string(), agent_id, route)
                 .await?
         }
@@ -214,7 +220,7 @@ pub(super) async fn candidates<M: Mysql>(
     })?;
     let authorized = if let Some(device) = offers.device {
         [device.resource].into_iter().collect()
-    } else if viewer_id.is_none() {
+    } else if matches!(context, RunnerContext::Discovery(_)) {
         if repository.project_entity(project_id).await?.is_none() {
             return Err(CandidateError::Routing(RoutingFailure::new(
                 "Project not found",

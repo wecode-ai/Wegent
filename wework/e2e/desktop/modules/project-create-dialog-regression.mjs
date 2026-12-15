@@ -515,7 +515,7 @@ export async function verifyProjectCreateDialogUi(control, scoped) {
       scoped(testId('collaboration-project-create-confirm'))
     )
     const advanced = scoped(testId('collaboration-project-create-advanced'))
-    assert.match(await control.command('getText', advanced), /说明、任务来源/)
+    assert.match(await control.command('getText', advanced), /说明、事项来源/)
     assert.equal(
       await control.command('getAttribute', advanced, { value: 'aria-expanded' }),
       'false'
@@ -601,10 +601,19 @@ export async function verifyProjectCreateDialogUi(control, scoped) {
     await assertCollaboratorSearchLayout(control)
     const collaboratorMenuSide = await control.command('getAttribute', MENU, { value: 'data-side' })
     assert.match(collaboratorMenuSide, /^(top|bottom)$/)
+    assert.equal(
+      Number(
+        await control.command(
+          'getElementCount',
+          testId('collaboration-project-create-collaborator-tab-groups')
+        )
+      ),
+      0,
+      'Project collaborators must expose leaders under agents without a separate team tab'
+    )
     for (const [category, emptyText] of [
       ['members', '当前分组暂无其他可添加人员。'],
       ['agents', '暂无其他可添加的智能体。'],
-      ['groups', '暂无其他可添加的团队。'],
     ]) {
       await control.command(
         'click',

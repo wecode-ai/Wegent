@@ -78,7 +78,7 @@ async function verifyProjectAgentPicker(control) {
   )
   await control.command('clickWhenEnabled', scoped('[data-testid="project-agent-add"]'))
   const deviceOption =
-    '[data-testid="project-agent-wegent-team"] label:has([role="radio"][aria-label="当前设备智能体"])'
+    '[data-testid="project-agent-wegent-team"] [role="radio"][aria-label="当前设备智能体"]'
   await control.command('waitFor', deviceOption, { visible: true })
   await control.command('fill', '[data-testid="project-agent-search"]', {
     value: 'no-such-agent-e2e',

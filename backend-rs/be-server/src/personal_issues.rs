@@ -1187,10 +1187,7 @@ async fn editable_target(
         return Ok(None);
     }
     let workspace_id = role.get_required("workspace_id")?;
-    let member_workspace = match role.get::<i64>("workspace_priority")? {
-        Some(_) => Some(workspace_id),
-        None => None,
-    };
+    let member_workspace = role.get::<i64>("workspace_priority")?.map(|_| workspace_id);
     Ok(Some(EditableTarget {
         project,
         id,

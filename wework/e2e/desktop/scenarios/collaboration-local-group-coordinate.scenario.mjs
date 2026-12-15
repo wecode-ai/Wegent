@@ -209,7 +209,7 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
     timeoutMs,
   })
   const defaultAgentOption =
-    '[data-testid="project-agent-wegent-team"] label:has([role="radio"][aria-label="当前设备智能体"])'
+    '[data-testid="project-agent-wegent-team"] [role="radio"][aria-label="当前设备智能体"]'
   await control.command('waitFor', defaultAgentOption, { timeoutMs })
   await captureScreenshot(control, 'leader-06-invite-options.png')
   await control.command('click', defaultAgentOption)
@@ -278,11 +278,12 @@ async function configureDefaultDeviceAgent(control, captureScreenshot, timeoutMs
     const runtime = '[data-testid="cloud-project-chat-agent-editor-tab-runtime"]'
     await control.command('clickWhenEnabled', runtime, { timeoutMs })
     for (const name of [MODEL, ALTERNATE_MODEL]) {
-      await control.command(
-        'waitFor',
-        `[data-testid="cloud-project-chat-agent-model-${name}"][aria-checked="true"]`,
-        { timeoutMs, visible: true }
-      )
+      const checkbox = `[data-testid="cloud-project-chat-agent-model-${name}"]`
+      await control.command('scrollIntoView', checkbox)
+      await control.command('waitFor', `${checkbox}[aria-checked="true"]`, {
+        timeoutMs,
+        visible: true,
+      })
     }
     await control.command('clickWhenEnabled', runtime, { timeoutMs })
     await control.command(
@@ -411,6 +412,9 @@ async function createCoordinateGroup(control, timeoutMs) {
     }
   )
   return {
+    id: (
+      await waitForTestIdByText(control, CONTENT, 'collaboration-group-detail-', GROUP, timeoutMs)
+    ).slice('collaboration-group-detail-'.length),
     leaderId,
     collectorId: collectorTestId.slice('collaboration-group-create-member-agent-'.length),
     reviewerId: reviewerTestId.slice('collaboration-group-create-member-agent-'.length),
@@ -423,7 +427,7 @@ async function createIssueAndAssignGroup(
   timeoutMs,
   captureScreenshot,
   title = ISSUE,
-  groupName = GROUP,
+  groupId,
   description = `${MARKER}。负责人必须并发分配两个子任务，等待结果后显式更新 Issue 状态。`
 ) {
   await selectCollaborationProjectView(control, CONTENT, 'board')
@@ -442,17 +446,16 @@ async function createIssueAndAssignGroup(
     timeoutMs,
   })
   await control.command('click', scoped('[data-testid="cloud-todo-detail-assignee"]'))
-  const groupOption = await waitForTestIdByText(
-    control,
-    'body',
-    'cloud-todo-detail-assignee-option-group:',
-    groupName,
-    timeoutMs
-  )
+  const groupOption = `cloud-todo-detail-assignee-option-group:${groupId}`
+  const leaderName = title === pipelineIssue ? COLLECTOR : LEADER
+  await control.command('waitFor', `[data-testid="${groupOption}"]`, {
+    text: leaderName,
+    timeoutMs,
+  })
   if (title === ISSUE) await captureScreenshot(control, 'leader-08-issue-options.png')
   await control.command('click', `[data-testid="${groupOption}"]`)
   await control.command('waitFor', scoped('[data-testid="cloud-todo-state-assignee"]'), {
-    text: groupName === GROUP ? LEADER : groupName,
+    text: leaderName,
     timeoutMs,
   })
   if (title === ISSUE) await captureScreenshot(control, 'leader-09-issue-assigned.png')
@@ -812,7 +815,7 @@ export async function createDesktopScenario({
       humanUserId = group.humanId
       await captureScreenshot(control, 'local-coordinate-02-default-device-in-group.png')
       await verifyLocalSettingsProjectVersion(control, { scoped, projectName: PROJECT })
-      await createIssueAndAssignGroup(control, uiTimeoutMs, captureScreenshot)
+      await createIssueAndAssignGroup(control, uiTimeoutMs, captureScreenshot, ISSUE, group.id)
 
       await waitForPromise(
         bothChildrenStarted,
@@ -872,7 +875,13 @@ export async function createDesktopScenario({
       await captureScreenshot(control, 'local-coordinate-05-agent-owner-awaiting-review.png')
 
       await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
-      await createIssueAndAssignGroup(control, uiTimeoutMs, captureScreenshot, HUMAN_ISSUE)
+      await createIssueAndAssignGroup(
+        control,
+        uiTimeoutMs,
+        captureScreenshot,
+        HUMAN_ISSUE,
+        group.id
+      )
       await waitForPromise(
         humanManagerStarted,
         modelResponseTimeoutMs,
