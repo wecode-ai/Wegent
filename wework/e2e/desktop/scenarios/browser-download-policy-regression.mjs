@@ -34,11 +34,12 @@ const TEST_IMAGE_PNG = Buffer.from(
 )
 
 // Menu positions in the unified embedded browser context menu (separators are skipped by Down).
-// Link menu: Quick annotate(1), Annotate(2), Open Link in New Tab(3), Open in External Browser(4),
-// Copy Link Address(5), Save Link As...(6).
-const LINK_SAVE_AS_MENU_DOWN_COUNT = 6
-// Image menu: Quick annotate(1), Annotate(2), Open Image in New Tab(3), Save Image As...(4).
-const IMAGE_SAVE_AS_MENU_DOWN_COUNT = 4
+// Link menu: Quick annotate(1), Annotate(2), Open Link in New Tab(3), Open Link in New Window(4),
+// Open in External Browser(5), Copy Link Address(6), Save Link As...(7).
+const LINK_SAVE_AS_MENU_DOWN_COUNT = 7
+// Image menu: Quick annotate(1), Annotate(2), Attach Image to Chat Draft(3),
+// Open Image in New Tab(4), Save Image As...(5).
+const IMAGE_SAVE_AS_MENU_DOWN_COUNT = 5
 
 function downloadFixtureHtml() {
   return `<!doctype html>

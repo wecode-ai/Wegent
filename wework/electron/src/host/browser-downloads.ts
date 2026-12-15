@@ -84,8 +84,7 @@ export class BrowserDownloads {
     mkdirSync(this.directory, { recursive: true, mode: 0o700 })
     const db = new DatabaseSync(join(this.directory, DOWNLOAD_HISTORY_FILE))
     try {
-      db.exec(`PRAGMA journal_mode=WAL;
-        CREATE TABLE IF NOT EXISTS downloads (
+      db.exec(`CREATE TABLE IF NOT EXISTS downloads (
         id TEXT PRIMARY KEY, label TEXT NOT NULL, nativeLabel TEXT NOT NULL, fileName TEXT NOT NULL,
         path TEXT, status TEXT NOT NULL, receivedBytes INTEGER NOT NULL, totalBytes INTEGER NOT NULL,
         startedAtMs INTEGER NOT NULL, updatedAtMs INTEGER NOT NULL);

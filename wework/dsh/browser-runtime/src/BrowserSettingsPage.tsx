@@ -297,7 +297,6 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
         </SettingsGroup>
       </section>
 
-      {browserAvailable && <BrowserLibrary />}
       {(loading || saving || status || error) && (
         <div
           data-testid="browser-settings-status"
@@ -313,6 +312,7 @@ function BrowserPreferencesSettings({ browserAvailable }: { browserAvailable: bo
           </span>
         </div>
       )}
+      {browserAvailable && <BrowserLibrary />}
 
       {clearDialogOpen ? (
         <ClearBrowserDataDialog

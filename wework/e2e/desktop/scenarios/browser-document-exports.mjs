@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { readFile, rm } from 'node:fs/promises'
+import { basename, dirname, resolve } from 'node:path'
 import { beginBrowserApproval } from '../modules/browser-full-control.mjs'
+
+const ACTIVE_WORKBENCH = '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
+const DOWNLOAD_BUTTON = `${ACTIVE_WORKBENCH} [data-testid="workspace-browser-downloads-button"]`
+const DOWNLOAD_PANEL = '[data-testid="workspace-browser-downloads-panel"]'
 
 // Reuse the existing background tab and loopback fixture. No backend queries.
 export async function verifyBrowserDocumentExports({
@@ -45,4 +49,32 @@ export async function verifyBrowserDocumentExports({
   const content = await readFile(receipt.path, 'utf8')
   assert.equal(content, '1\n00:00:00,125 --> 00:00:01,750\nField notes\n\n')
   assert.equal(receipt.bytes, Buffer.byteLength(content))
+
+  // Remove the exported subtitle record and file so subsequent download policy checks start empty.
+  const visible = { visible: true, timeoutMs }
+  await control.command('click', DOWNLOAD_BUTTON)
+  await control.command(
+    'waitFor',
+    `${DOWNLOAD_PANEL} [data-testid="workspace-browser-download-item"]`,
+    {
+      ...visible,
+      text: basename(receipt.path),
+    }
+  )
+  await control.command(
+    'click',
+    `${DOWNLOAD_PANEL} [data-testid="workspace-browser-download-more-button"]`
+  )
+  await control.command(
+    'clickWhenEnabled',
+    '[data-testid="workspace-browser-download-remove-record"]',
+    visible
+  )
+  await control.command('waitFor', `${DOWNLOAD_PANEL} [role="status"]`, visible)
+  await control.command(
+    'click',
+    `${DOWNLOAD_PANEL} [data-testid="workspace-browser-downloads-close"]`
+  )
+  await control.command('waitFor', DOWNLOAD_PANEL, { visible: false, timeoutMs })
+  await rm(receipt.path, { force: true })
 }

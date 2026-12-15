@@ -2849,7 +2849,12 @@ export function createDesktopScenario({
         action: 'capabilities',
       })
       assert.equal(capabilities.kind, 'browser.capabilities')
-      assert.equal(capabilities.actions.trustedNativeInput, 'poc_only')
+      assert.deepEqual(capabilities.actions.trustedNativeInput, [
+        'move',
+        'click',
+        'doubleClick',
+        'drag',
+      ])
 
       let screenshotResult
       if (process.platform === 'darwin') {

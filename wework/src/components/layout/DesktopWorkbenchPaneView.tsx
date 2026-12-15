@@ -612,8 +612,8 @@ export function DesktopWorkbenchPaneView({
                 canReopenClosedBrowserTab={closedBrowserTabs.length > 0}
                 onReopenClosedBrowserTab={reopenClosedBrowserTab}
                 onTogglePinBrowserTab={togglePinBrowserTab}
-                onCloseOtherBrowserTabs={tab => void closeOtherBrowserTabs(tab)}
-                onCloseBrowserTabsToRight={tab => void closeBrowserTabsToRight(tab)}
+                onCloseOtherBrowserTabs={closeOtherBrowserTabs}
+                onCloseBrowserTabsToRight={closeBrowserTabsToRight}
                 onHarnessSessionExit={onLocalHarnessSessionExit}
                 onRefreshReview={reviewState.reloadDiff ? refreshReview : undefined}
                 onOpenWorkspaceFile={openWorkspaceFileFromMessage}

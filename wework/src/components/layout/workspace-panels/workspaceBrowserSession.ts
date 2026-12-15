@@ -46,6 +46,8 @@ export function createWorkspaceBrowserSession(
   let options = initial
   let actions: BrowserSessionActions | null = null
   const listeners = new Set<() => void>()
+  let sessionObserved = false
+  let pendingListenerNotify = false
   let initializedDevice = false
   let stopEvents: (() => void) | null = null
   let overlayObserver: MutationObserver | null = null
@@ -147,7 +149,7 @@ export function createWorkspaceBrowserSession(
     runtime: initialState.runtime,
     dom,
     get observed() {
-      return listeners.size > 0
+      return listeners.size > 0 || sessionObserved
     },
     get actions() {
       if (!actions) throw new Error('Browser session commands are not initialized')
@@ -188,7 +190,12 @@ export function createWorkspaceBrowserSession(
       const value = typeof update === 'function' ? update(state[key]) : update
       if (Object.is(state[key], value)) return
       state = { ...state, [key]: value }
-      for (const listener of listeners) listener()
+      if (listeners.size > 0) {
+        for (const listener of listeners) listener()
+      } else {
+        // State mutated during a synchronous React re-subscription gap; notify on re-attach.
+        pendingListenerNotify = true
+      }
       scheduleReconciliation()
     },
     dispatchOcclusion(action) {
@@ -419,6 +426,8 @@ export function createWorkspaceBrowserSession(
   }
 
   function stopObservation() {
+    sessionObserved = false
+    pendingListenerNotify = false
     syncVisibleBrowserLabel(null)
     syncAgentStateObservation(null)
     stopEvents?.()
@@ -500,6 +509,7 @@ export function createWorkspaceBrowserSession(
           }
           const generation = ++observationGeneration
           const first = stopEvents === null
+          sessionObserved = true
           listeners.add(listener)
           if (first) {
             const stopNativeEvents = observeBrowserNativeEvents(model)
@@ -531,6 +541,10 @@ export function createWorkspaceBrowserSession(
           syncAgentStateObservation(options.label)
           syncVisibleBrowserLabel(options.active ? options.label : null)
           scheduleReconciliation()
+          if (pendingListenerNotify) {
+            pendingListenerNotify = false
+            listener()
+          }
           return () => {
             listeners.delete(listener)
             if (!listeners.size)
