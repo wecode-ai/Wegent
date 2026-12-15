@@ -2,7 +2,7 @@ import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { access, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { delimiter, isAbsolute, join } from 'node:path'
 import {
   submitAcpMessageSequence,
@@ -69,6 +69,25 @@ export function antigravityPrerequisites(env = process.env) {
 
 function modelsFrom(catalog) {
   return catalog.models.filter(model => model.provider_instance_id === PROVIDER)
+}
+
+async function readAntigravityProfileLogs(profileDir) {
+  const candidates = [join(profileDir, 'antigravity-cli', 'log')]
+  const entries = await readdir(profileDir, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (entry.isDirectory() && entry.name !== 'antigravity-cli') {
+      candidates.push(join(profileDir, entry.name, 'log'))
+    }
+  }
+  const contents = []
+  for (const logDir of candidates) {
+    const files = await readdir(logDir).catch(() => [])
+    for (const file of files) {
+      if (!file.endsWith('.log')) continue
+      contents.push(await readFile(join(logDir, file), 'utf8').catch(() => ''))
+    }
+  }
+  return contents.join('\n')
 }
 
 async function selectModel(control, scope, model, capture) {
@@ -450,27 +469,54 @@ export function createDesktopScenario({
         )
       }
       await assert.rejects(access(join(directory, 'config.json')), { code: 'ENOENT' })
-      await mkdir(directory, { recursive: true })
-      await writeFile(
-        join(directory, 'config.json'),
-        JSON.stringify({
-          gateway: {
-            enabled: true,
-            url: modelProxy.url + '/antigravity-model',
-            apiKey: 'wework-antigravity-fixture',
-            wireProtocol: 'openai',
-          },
-          models: {
-            defaultModelId: ANTIGRAVITY_MODEL,
-            list: ANTIGRAVITY_MODELS.map(modelId => ({
-              modelId,
-              maxTokens: 262_144,
-              maxOutputTokens: 8192,
-            })),
-          },
-        }),
-        { mode: 0o600 }
+      const defaultProfileDir = join(
+        executorHome,
+        'runtime-work',
+        'antigravity-profiles',
+        'default'
       )
+      const unauthenticated = await rpc(
+        'runtime.runner.acp_provider.save',
+        {
+          id: PROVIDER,
+          kind: PROVIDER,
+          executable,
+        },
+        25_000
+      )
+      assert.equal(unauthenticated.id, PROVIDER)
+      assert.equal(
+        unauthenticated.available,
+        false,
+        'An isolated unauthenticated Antigravity profile must not inherit host keyring credentials'
+      )
+      assert.equal(unauthenticated.error, 'authentication_required')
+      assert.deepEqual(modelsFrom(await rpc('runtime.runner.catalog')), [])
+      const isolationLogs = await readAntigravityProfileLogs(defaultProfileDir)
+      assert.match(
+        isolationLogs,
+        /Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set/,
+        'Real Antigravity CLI must enable isolated file-based token storage inside Wework profile'
+      )
+
+      const gatewayConfigJson = JSON.stringify({
+        gateway: {
+          enabled: true,
+          url: modelProxy.url + '/antigravity-model',
+          apiKey: 'wework-antigravity-fixture',
+          wireProtocol: 'openai',
+        },
+        models: {
+          defaultModelId: ANTIGRAVITY_MODEL,
+          list: ANTIGRAVITY_MODELS.map(modelId => ({
+            modelId,
+            maxTokens: 262_144,
+            maxOutputTokens: 8192,
+          })),
+        },
+      })
+      await mkdir(directory, { recursive: true })
+      await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
       const provider = await rpc(
         'runtime.runner.acp_provider.save',
         {
@@ -777,6 +823,205 @@ export function createDesktopScenario({
           'The selected Antigravity model did not reach the upstream for ' + marker
         )
       }
+
+      // Verify native sign-in expiration on a real Antigravity CLI turn, isolated login startup,
+      // and full state recovery after reconnecting credentials.
+      await writeFile(join(directory, 'config.json'), '{}', { mode: 0o600 })
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('waitFor', project, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('hover', project)
+      await control.command(
+        'clickWhenEnabled',
+        `${project} ${testId('project-new-conversation-button')}`
+      )
+      await control.command('clickWhenEnabled', tool)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+      )
+      await control.command('waitFor', tool, { text: 'Antigravity' })
+      await selectModel(control, '', model)
+      await sendTask(replyPrompt(`ANTIGRAVITY_EXPIRED_${nonce}`))
+      const errorCard = testId('assistant-error-card')
+      await control.command('waitFor', errorCard, {
+        visible: true,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      const detailsToggle = testId('assistant-error-details-toggle')
+      if (Number(await control.command('getElementCount', detailsToggle, { visible: true })) > 0) {
+        await control.command('clickWhenEnabled', detailsToggle)
+        await control.command('waitFor', testId('assistant-error-details'), {
+          text: 'Antigravity requires sign-in',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      } else {
+        await control.command('waitFor', errorCard, {
+          text: 'Antigravity requires sign-in',
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
+      }
+      const expiredInstance = await until(
+        async () => {
+          const { provider_instances: instances } = await rpc('runtime.runner.acp_provider.list')
+          return instances.find(item => item.id === PROVIDER)
+        },
+        item => item?.available === false && item?.error === 'authentication_required',
+        'Expired Antigravity turn must persist authentication_required status',
+        uiTimeoutMs
+      )
+      assert.equal(expiredInstance.available, false)
+      assert.equal(expiredInstance.error, 'authentication_required')
+      assert.deepEqual(
+        modelsFrom(await rpc('runtime.runner.catalog')),
+        [],
+        'Expired Antigravity session must remove its native models from the catalog'
+      )
+      assert.deepEqual(
+        await rpc('runtime.runner.acp_provider.auth.verify_account', {}, 25_000),
+        { status: 'sign_in_required' },
+        'Real Antigravity account check must report sign_in_required for the expired profile'
+      )
+
+      await control.command('navigate', 'body', { value: '/settings/harnesses' })
+      await control.command('waitFor', testId('antigravity-login'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('conversation-provider-edit-' + PROVIDER), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('conversation-provider-refresh-' + PROVIDER)
+          )
+        ),
+        0
+      )
+      assert.equal(
+        Number(
+          await control.command(
+            'getElementCount',
+            testId('conversation-provider-setup-' + PROVIDER)
+          )
+        ),
+        0,
+        'Expired Antigravity must retain its saved provider configuration instead of resetting'
+      )
+      await capture('antigravity-05-sign-in-required.png')
+
+      const profilesRoot = join(executorHome, 'runtime-work', 'antigravity-profiles')
+      const profilesBeforeLogin = new Set(await readdir(profilesRoot))
+      const startedLogin = await rpc(
+        'runtime.runner.acp_provider.auth.start',
+        { executable },
+        25_000
+      )
+      assert.ok(startedLogin.flowId, 'Real Antigravity login flow must return a flowId')
+      let cancelledLogin
+      try {
+        const awaitingLogin = await until(
+          () => rpc('runtime.runner.acp_provider.auth.status', { flowId: startedLogin.flowId }),
+          status => status.status === 'awaiting_code' || status.status === 'failed',
+          'Real Antigravity CLI login did not reach awaiting_code',
+          25_000
+        )
+        assert.equal(
+          awaitingLogin.status,
+          'awaiting_code',
+          'Real Antigravity CLI login failed: ' + JSON.stringify(awaitingLogin)
+        )
+        const authUrl = new URL(awaitingLogin.authorizationUrl)
+        assert.equal(authUrl.origin, 'https://accounts.google.com')
+        assert.equal(authUrl.pathname, '/o/oauth2/auth')
+        assert.equal(
+          authUrl.searchParams.get('redirect_uri'),
+          'https://antigravity.google/oauth-callback'
+        )
+        const profilesDuringLogin = await readdir(profilesRoot)
+        assert.ok(
+          profilesDuringLogin.some(
+            name => name.startsWith('profile-') && !profilesBeforeLogin.has(name)
+          ),
+          'Real Antigravity sign-in must stage credentials in a dedicated profile-* directory'
+        )
+      } finally {
+        cancelledLogin = await rpc(
+          'runtime.runner.acp_provider.auth.cancel',
+          { flowId: startedLogin.flowId },
+          uiTimeoutMs
+        )
+      }
+      assert.equal(cancelledLogin.status, 'cancelled')
+
+      await writeFile(join(directory, 'config.json'), gatewayConfigJson, { mode: 0o600 })
+      const reconnected = await rpc(
+        'runtime.runner.acp_provider.save',
+        {
+          id: PROVIDER,
+          kind: PROVIDER,
+          executable,
+        },
+        25_000
+      )
+      assert.equal(reconnected.id, PROVIDER)
+      assert.equal(
+        reconnected.available,
+        true,
+        'Reconnecting Antigravity with valid profile credentials must restore availability'
+      )
+      assert.equal(reconnected.error ?? null, null)
+      const recoveredModels = await until(
+        () => rpc('runtime.runner.catalog'),
+        catalog => modelsFrom(catalog).length === ANTIGRAVITY_MODELS.length,
+        'Reconnected Antigravity models did not return to the catalog',
+        uiTimeoutMs
+      )
+      assert.deepEqual(ids(modelsFrom(recoveredModels)), before)
+
+      await control.command('navigate', 'body', { value: '/' })
+      await control.command('navigate', 'body', { value: '/settings/harnesses' })
+      await control.command('waitFor', testId('conversation-provider-refresh-' + PROVIDER), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', testId('antigravity-verify-account'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      assert.equal(Number(await control.command('getElementCount', testId('antigravity-login'))), 0)
+
+      await control.command('navigate', 'body', { value: '/' })
+      await reloadMainWindow(control)
+      await control.command('waitFor', project, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('hover', project)
+      await control.command(
+        'clickWhenEnabled',
+        `${project} ${testId('project-new-conversation-button')}`
+      )
+      await control.command('clickWhenEnabled', tool)
+      await control.command(
+        'clickWhenEnabled',
+        testId(`workbench-conversation-tool-acp:${PROVIDER}`)
+      )
+      await control.command('waitFor', tool, { text: 'Antigravity' })
+      await selectModel(control, '', model)
+      const recoveryReply = `ANTIGRAVITY_RECOVERY_${nonce}`
+      await sendTask(replyPrompt(recoveryReply))
+      await control.command('waitFor', ASSISTANT, {
+        text: recoveryReply,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+      assert.ok(
+        modelFixture.receivedModel(recoveryReply, model.model_id),
+        'Post-recovery Antigravity turn must reach the upstream with the restored native model'
+      )
     },
   }
 }
