@@ -465,7 +465,8 @@ fn local_creation_binds_project_or_issue_and_preserves_personal_scope() {
             .into_iter()
             .map(|key| EnvGuard::set(key, root.path().join(key).to_str().unwrap()))
             .collect();
-            let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
+            handler.task_store_path = Arc::new(root.path().join("tasks.sqlite"));
             let mut caller = seed(&handler, "caller");
             caller.runtime_handle["origin"] = json!({"type":"board_task","cloudProjectId":"old-project","loopItemId":"old-issue","projectStore":"local"});
             caller.runtime_handle["executionRequest"]["origin"] = caller.runtime_handle["origin"].clone();
