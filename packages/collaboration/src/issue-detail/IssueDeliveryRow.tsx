@@ -5,7 +5,8 @@ import {
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
 import { deliveryMessages } from './deliveryMessages'
-import { useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useIntersectionEvent } from '../dom-events'
 import { ChevronRight, Package } from 'lucide-react'
 import type { CollaborationTranslate } from '../i18n'
 import type {
@@ -14,46 +15,64 @@ import type {
 } from './createSharedIssueDetailPort'
 import { formatIssueTimestamp } from './issueTimestamp'
 
+const PREVIEW_LIMIT = 255
+
+function deliverySummary(delivery: SharedIssueDetailDelivery) {
+  const markdown = delivery.markdown?.trim()
+  return {
+    creatorId: delivery.created_by_user_id,
+    hasNotes: Boolean(markdown),
+    preview: markdown?.slice(0, PREVIEW_LIMIT).split(/\r?\n/, 1)[0].replace(/^#{1,6}\s+/, ''),
+    messageCount: deliveryMessages(delivery.chat).length,
+  }
+}
+
 export function IssueDeliveryRow({
   delivery,
-  summaryOnly = false,
   getDelivery,
   memberName,
   onOpen,
   translate,
 }: {
   delivery: SharedIssueDetailDelivery
-  summaryOnly?: boolean
   getDelivery(id: string): Promise<SharedIssueDetailDeliveryDetail>
   memberName(id: number): string | null
   onOpen(id: string): void
   translate: CollaborationTranslate
 }) {
   const { id, version, markdown } = delivery
+  const title = delivery.title?.trim()
+  const summaryOnly = markdown === undefined && Boolean(title)
+  const row = useRef<HTMLButtonElement>(null)
+  const [revealed, setRevealed] = useState(() => typeof IntersectionObserver === 'undefined')
+  const reveal = useCallback<IntersectionObserverCallback>(entries => {
+    if (entries.some(entry => entry.isIntersecting)) setRevealed(true)
+  }, [])
+  const needsPreview = !title && markdown === undefined
+  useIntersectionEvent(row, reveal, { enabled: needsPreview && !revealed })
   const resource = useMemo(
     () =>
-      !summaryOnly && markdown === undefined
-        ? createAsyncResource(JSON.stringify([id, version]), () => getDelivery(id))
+      needsPreview && revealed
+        ? createAsyncResource(JSON.stringify([id, version]), () =>
+            getDelivery(id).then(deliverySummary)
+          )
         : null,
-    [id, version, markdown, getDelivery, summaryOnly]
+    [id, version, getDelivery, needsPreview, revealed]
   )
   const state = useSyncExternalStore(
     resource?.subscribe ?? subscribeIdleResource,
     resource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  const detail = state.data ?? null
   const failed = state.status === 'error'
-  const snapshot = delivery.markdown !== undefined ? delivery : detail
-  const notePreview =
-    delivery.title?.trim() ||
-    snapshot?.markdown
-      ?.trim()
-      .split(/\r?\n/, 1)[0]
-      .replace(/^#{1,6}\s+/, '')
-  const messageCount = deliveryMessages(snapshot?.chat).length
+  const snapshot = useMemo(
+    () => (delivery.markdown === undefined ? state.data : deliverySummary(delivery)),
+    [delivery, state.data]
+  )
+  const notePreview = title || snapshot?.preview
+  const messageCount = snapshot?.messageCount ?? 0
   const contents: string[] = []
-  if (snapshot?.markdown?.trim()) contents.push(translate('todo.delivery_notes', '交付说明'))
+  if (snapshot?.hasNotes) contents.push(translate('todo.delivery_notes', '交付说明'))
   if (messageCount > 0) {
     contents.push(
       translate('todo.delivery_message_count', '{{count}} 条消息', {
@@ -75,7 +94,7 @@ export function IssueDeliveryRow({
     )
   if (!summaryOnly && snapshot && contents.length === 0 && !notePreview)
     contents.push(translate('todo.delivery_empty', '无交付内容'))
-  const creatorId = delivery.created_by_user_id ?? detail?.created_by_user_id
+  const creatorId = delivery.created_by_user_id ?? snapshot?.creatorId
   const creator =
     creatorId == null
       ? translate('todo.delivery_unknown_author', '交付人未知')
@@ -85,6 +104,7 @@ export function IssueDeliveryRow({
 
   return (
     <ControlButton
+      ref={row}
       variant="unstyled"
       type="button"
       data-testid={`todo-detail-open-delivery-${delivery.id}`}

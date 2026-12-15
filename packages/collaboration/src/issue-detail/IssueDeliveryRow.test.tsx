@@ -225,8 +225,23 @@ it('reports loading failure while keeping known files and author visible', async
   expect(container.textContent).not.toContain('无交付内容')
 })
 
-it('opens a desktop delivery summary without fetching details for the other deliveries', async () => {
-  const getDelivery = vi.fn()
+it('loads a preview only when an untitled delivery becomes visible', async () => {
+  let reveal!: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        reveal = () =>
+          callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver
+          )
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const getDelivery = vi.fn().mockResolvedValue({ ...delivery, id: 'batch-3' })
   const onOpen = vi.fn()
   await act(async () =>
     root.render(
@@ -235,7 +250,7 @@ it('opens a desktop delivery summary without fetching details for the other deli
         deliveries={['batch-1', 'batch-2', 'batch-3'].map(id => ({
           ...delivery,
           id,
-          title: id,
+          title: id === 'batch-3' ? '  ' : id,
           markdown: undefined,
           chat: undefined,
         }))}
@@ -255,4 +270,16 @@ it('opens a desktop delivery summary without fetching details for the other deli
   await act(async () => rows[0].click())
   expect(onOpen).toHaveBeenCalledExactlyOnceWith('batch-1')
   expect(getDelivery).not.toHaveBeenCalled()
+
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="todo-detail-toggle-deliveries-show-all"]')!
+      .click()
+  )
+  expect(getDelivery).not.toHaveBeenCalled()
+  await act(async () => reveal())
+  expect(getDelivery).toHaveBeenCalledExactlyOnceWith('batch-3')
+  expect(
+    container.querySelector('[data-testid="todo-detail-open-delivery-batch-3"]')?.textContent
+  ).toContain('分析报告')
 })

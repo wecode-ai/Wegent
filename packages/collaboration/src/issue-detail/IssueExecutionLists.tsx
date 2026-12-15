@@ -373,9 +373,8 @@ export function IssueDeliveries({
       {expanded =>
         (expanded ? deliveries : deliveries.slice(0, PREVIEW_LIMIT)).map(delivery => (
           <IssueDeliveryRow
-            key={delivery.id}
+            key={`${delivery.id}:${delivery.version}`}
             delivery={delivery}
-            summaryOnly={delivery.markdown === undefined}
             getDelivery={getDelivery}
             memberName={memberName}
             onOpen={onOpen}

@@ -8,6 +8,7 @@ import {
   PLUGIN_REFINEMENT_PROMPT,
   PLUGIN_REFINEMENT_COMPLETION_TEXT,
 } from './shared.mjs'
+import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { waitForValue } from './wait.mjs'
 import { prepareSharingStory, seedStoryModel } from './agent-sharing-story.mjs'
 
@@ -141,6 +142,7 @@ async function verifyRecipientRuns(control, actions) {
   const receipt = byId('issue-agent-run-receipt')
   let previous
   async function open(label) {
+    await openIssueLinkedTasks(control, target => `${byId('independent-issue-dialog')} ${target}`)
     await click(control, 'cloud-todo-create-task')
     await wait(control, input, { visible: true })
     if (previous) {
