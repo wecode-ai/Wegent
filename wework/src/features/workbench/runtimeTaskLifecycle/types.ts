@@ -1,3 +1,4 @@
+import type { RuntimeTaskSnapshotIndex } from './RuntimeTaskSnapshotIndex'
 import type {
   RuntimeGoalStatus,
   RuntimeTaskAddress,
@@ -108,15 +109,7 @@ export type RuntimeTaskLifecycleEvent =
 
 export interface RuntimeTaskLifecycleStoreSnapshot {
   version: number
-  tasks: Iterable<[string, RuntimeTaskLifecycleSnapshot]> & {
-    readonly size: number
-    get(key: string): RuntimeTaskLifecycleSnapshot | undefined
-    has(key: string): boolean
-    keys(): IterableIterator<string>
-    entries(): IterableIterator<[string, RuntimeTaskLifecycleSnapshot]>
-    values(): IterableIterator<RuntimeTaskLifecycleSnapshot>
-    forEach(callback: (task: RuntimeTaskLifecycleSnapshot, key: string) => void): void
-  }
+  tasks: RuntimeTaskSnapshotIndex<RuntimeTaskLifecycleSnapshot>
   runningTaskKeys: ReadonlySet<string>
   queuedTaskKeys: ReadonlySet<string>
   unreadTaskKeys: ReadonlySet<string>

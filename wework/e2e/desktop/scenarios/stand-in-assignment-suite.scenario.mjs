@@ -19,6 +19,8 @@ export function createDesktopScenario(options) {
   let active = conversations
   return {
     requiresCloudEnvironment: true,
+    // Opening an assistant marks its replies read only in a focused window.
+    appEnvironment: { WEWORK_E2E_BACKGROUND_WINDOW: '0' },
     async prepareCloud(cloud) {
       cloudFixture = cloud
       await notifications.prepareCloud(cloud)

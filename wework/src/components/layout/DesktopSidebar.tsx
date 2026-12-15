@@ -1,4 +1,5 @@
 import { BetaBadge } from '@/components/common/BetaBadge'
+import { StandInUnreadBadge } from '@/features/notifications/StandInUnreadBadge'
 import { memo } from 'react'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Archive, FolderPlus, MessageSquarePlus, Plus, Search, UserRound } from 'lucide-react'
@@ -282,13 +283,10 @@ export const DesktopSidebar = memo(function DesktopSidebar(props: DesktopSidebar
                   <>
                     <BetaBadge testId="personal-stand-in-beta" />
                     {standInUnreadCount > 0 && (
-                      <span
-                        data-testid="personal-stand-in-unread-count"
-                        aria-label={t('notifications.total_unread', { count: standInUnreadCount })}
-                        className="ml-auto min-w-5 rounded-full bg-text-primary px-1.5 text-center text-xs tabular-nums text-background"
-                      >
-                        {standInUnreadCount > 99 ? '99+' : standInUnreadCount}
-                      </span>
+                      <StandInUnreadBadge
+                        count={standInUnreadCount}
+                        testId="personal-stand-in-unread-count"
+                      />
                     )}
                   </>
                 }
