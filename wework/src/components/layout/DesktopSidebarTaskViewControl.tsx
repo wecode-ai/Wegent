@@ -1,4 +1,4 @@
-import { memo, useCallback, useSyncExternalStore } from 'react'
+import { memo, useMemo, useSyncExternalStore } from 'react'
 import { ActionMenu } from '@/components/common/ActionMenu'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { useRuntimeTaskLifecycleReadStore } from '@/features/workbench/runtimeTaskLifecycle'
@@ -7,14 +7,13 @@ import { cn } from '@/lib/utils'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronDown, Columns3, ListTodo, RotateCw } from 'lucide-react'
+import {
+  createPriorityLifecycleAttentionSource,
+  setsIntersect,
+  type DesktopSidebarPriorityAttentionIndex,
+} from './desktopSidebarPriorityAttention'
 
 export type DesktopSidebarTaskViewAction = 'priority' | 'board' | 'collapse-read'
-
-export interface DesktopSidebarPriorityAttentionIndex {
-  hasNativeWaiting: boolean
-  reminderKeys: ReadonlySet<string>
-  lifecycleKeys: ReadonlySet<string>
-}
 
 export interface DesktopSidebarTaskViewControlProps {
   action: DesktopSidebarTaskViewAction
@@ -150,13 +149,7 @@ export function DesktopSidebarTaskViewControl({
   )
 }
 
-function setIntersects(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
-  const [smaller, larger] = left.size <= right.size ? [left, right] : [right, left]
-  for (const key of smaller) {
-    if (larger.has(key)) return true
-  }
-  return false
-}
+const returnFalse = () => false
 
 // Keep sidebar lifecycle attention subscription scoped to this control instead of the full sidebar.
 export const DesktopSidebarTaskViewControlWithAttention = memo(
@@ -170,32 +163,32 @@ export const DesktopSidebarTaskViewControlWithAttention = memo(
   }) {
     const lifecycleStore = useRuntimeTaskLifecycleReadStore()
     const canShowAttention = props.action === 'priority' && !props.priorityActive
-    const getNeedsAttention = useCallback(() => {
-      if (!canShowAttention) return false
-      if (
-        attentionIndex.hasNativeWaiting ||
-        setIntersects(unreadTaskKeys, attentionIndex.reminderKeys)
-      ) {
-        return true
-      }
-      const { runningTaskKeys, waitingTaskKeys } = lifecycleStore.getSidebarSnapshot()
-      return (
-        setIntersects(waitingTaskKeys, attentionIndex.lifecycleKeys) ||
-        setIntersects(runningTaskKeys, attentionIndex.lifecycleKeys)
-      )
-    }, [attentionIndex, canShowAttention, lifecycleStore, unreadTaskKeys])
-    const subscribe = useCallback(
-      (listener: () => void) =>
-        canShowAttention ? lifecycleStore.subscribe(listener) : subscribeIdleResource(),
-      [canShowAttention, lifecycleStore]
+    const staticNeedsAttention = useMemo(
+      () =>
+        canShowAttention &&
+        (attentionIndex.hasNativeWaiting ||
+          setsIntersect(unreadTaskKeys, attentionIndex.reminderKeys)),
+      [attentionIndex, canShowAttention, unreadTaskKeys]
     )
-    const priorityNeedsAttention = useSyncExternalStore(
-      subscribe,
-      getNeedsAttention,
-      getNeedsAttention
+    const trackLifecycle =
+      canShowAttention && !staticNeedsAttention && attentionIndex.lifecycleKeys.size > 0
+    const lifecycleAttentionSource = useMemo(
+      () =>
+        trackLifecycle
+          ? createPriorityLifecycleAttentionSource(attentionIndex.lifecycleKeys, lifecycleStore)
+          : null,
+      [attentionIndex.lifecycleKeys, lifecycleStore, trackLifecycle]
+    )
+    const lifecycleNeedsAttention = useSyncExternalStore(
+      lifecycleAttentionSource ? lifecycleAttentionSource.subscribe : subscribeIdleResource,
+      lifecycleAttentionSource ? lifecycleAttentionSource.getNeedsAttention : returnFalse,
+      lifecycleAttentionSource ? lifecycleAttentionSource.getNeedsAttention : returnFalse
     )
     return (
-      <DesktopSidebarTaskViewControl {...props} priorityNeedsAttention={priorityNeedsAttention} />
+      <DesktopSidebarTaskViewControl
+        {...props}
+        priorityNeedsAttention={staticNeedsAttention || lifecycleNeedsAttention}
+      />
     )
   }
 )
