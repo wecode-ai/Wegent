@@ -151,6 +151,18 @@ function assertNativeLogoutContentionStatus(attempts) {
 }
 
 function captureNativeLogout(proxy, installedId, faults) {
+  return captureNativeExchange(
+    proxy,
+    ({ operation, data }) =>
+      operation === 'plugin.auth.local_lifecycle' &&
+      data?.action === 'logout' &&
+      data.installed_plugin_id === installedId &&
+      data.connector_slug === 'mail',
+    faults
+  )
+}
+
+function captureNativeExchange(proxy, matches, faults) {
   assert.equal(proxy.jsonRule, null)
   const attempts = faults.map(fault => ({ fault, ...Promise.withResolvers() }))
   const captured = new Set()
@@ -158,14 +170,8 @@ function captureNativeLogout(proxy, installedId, faults) {
   const rule = {
     matches: ({ method, path }) =>
       method === 'POST' && path === '/api/plugins/native-auth/exchange',
-    select: ({ operation, data }) => {
-      if (
-        operation !== 'plugin.auth.local_lifecycle' ||
-        data?.action !== 'logout' ||
-        data.installed_plugin_id !== installedId ||
-        data.connector_slug !== 'mail'
-      )
-        return null
+    select: request => {
+      if (!matches(request)) return null
       const attempt = attempts[cursor++]
       if (!attempt) return null
       return {
@@ -187,7 +193,7 @@ function captureNativeLogout(proxy, installedId, faults) {
       let timeout
       const deadline = new Promise((_, reject) => {
         timeout = setTimeout(
-          () => reject(new Error(`Native logout request ${attempt} did not ${event}`)),
+          () => reject(new Error(`Native auth request ${attempt} did not ${event}`)),
           logoutStepMs
         )
       })
@@ -348,6 +354,7 @@ async function readNativeGrantCount(cloud, connectionId) {
 async function verifyLegacyNativeOAuth({
   cloud,
   control,
+  proxy,
   homePath,
   resultDir,
   connectionFor,
@@ -457,21 +464,38 @@ async function verifyLegacyNativeOAuth({
   const uncertain = await auth('health')
   assert.equal(uncertain.managedState, 'needs_auth')
   assert.equal(uncertain.localAvailable, true)
-  await start('error')
-  await until(
-    async () => {
-      const [row] = await cloud.queryDatabase(
-        `SELECT JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.operation')) AS operation
+  // The automatic retry can consume the intent before the UI polls the failed login.
+  // Inspect it after commit, while the real rejection is still in transit.
+  const enrollment = captureNativeExchange(
+    proxy,
+    ({ operation, data }) =>
+      operation === 'plugin.auth.enroll' && data?.account_id === target.accountId,
+    ['hold-response']
+  )
+  const verifyRecoveryIntent = async () => {
+    const reply = await enrollment.wait(1, 'return the Native OAuth recovery rejection')
+    const response = reply.readHeldResponse()
+    assert.equal(response.status, 409)
+    assert.equal(JSON.parse(response.body).detail, 'plugin_auth_reconnect_required')
+    const [row] = await cloud.queryDatabase(
+      `SELECT JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.operation')) AS operation
          FROM kinds WHERE user_id=1 AND kind='ConnectorMigration' AND namespace='plugin-auth'
          AND is_active=1 AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.expected_account_id'))=%s
          AND JSON_UNQUOTE(JSON_EXTRACT(json, '$.spec.connector_slug'))='native'`,
-        [target.accountId]
-      )
-      return row?.operation
-    },
-    value => value === 'authorize',
-    'The uncertain account did not rotate its export into a fenced recovery intent'
-  )
+      [target.accountId]
+    )
+    assert.equal(
+      row?.operation,
+      'authorize',
+      'The uncertain account did not rotate its export into a fenced recovery intent'
+    )
+    assert.ok(await reply.release(), 'The Native OAuth recovery rejection was not delivered')
+  }
+  try {
+    await Promise.all([verifyRecoveryIntent(), start('error')])
+  } finally {
+    enrollment.stop()
+  }
   // Reuse the checkpoint's retry clock signal instead of waiting for the
   // production backoff; the Rust contract verifies its 30- and 300-second bounds.
   await signalAutomaticRetry()
@@ -751,6 +775,7 @@ export async function verifyPluginNativeAuth({
     await verifyLegacyNativeOAuth({
       cloud,
       control,
+      proxy,
       homePath,
       resultDir,
       connectionFor,

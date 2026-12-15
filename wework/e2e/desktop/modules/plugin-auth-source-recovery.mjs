@@ -648,6 +648,13 @@ async function verifyIsolatedBrowserRecovery({
       'The isolated connector did not offer login after disconnect',
       5_000
     )
+    // The provider revocation worker runs every 15s. Staging a new grant is fenced until then.
+    await until(
+      () => connectionFor('isolated'),
+      value => value?.status === 'disconnected' && value.provider_revocation === 'revoked',
+      'The previous isolated OAuth grant was not revoked before reconnect',
+      20_000
+    )
     await control.command('clickWhenEnabled', manage)
     await control.command('waitFor', manage, { enabled: true, text: '退出登录', timeoutMs: 10_000 })
     await assertLocalLoginComplete(control)
