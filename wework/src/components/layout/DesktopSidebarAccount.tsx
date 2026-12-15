@@ -18,7 +18,7 @@ import { ProgressRing } from '@wegent/collaboration/controls/ProgressBar'
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import { Download, Loader2, UserRound } from 'lucide-react'
+import { Download, Loader2, LogIn, Settings, UserRound } from 'lucide-react'
 import { useContext, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { DesktopSettingsMenu } from './DesktopSettingsMenu'
 
@@ -111,7 +111,7 @@ function SidebarAppUpdateButton({ onBeforeInstall }: { onBeforeInstall?: () => v
         <Download className="sidebar-update-download-icon h-4 w-4" />
       )}
       {!busy && (
-        <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-primary ring-2 ring-[rgb(var(--color-sidebar-hover))]" />
+        <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-text-primary ring-2 ring-[rgb(var(--color-sidebar-hover))]" />
       )}
       {errorSummary && (
         <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-destructive ring-2 ring-[rgb(var(--color-sidebar-hover))] wework:bg-red-500" />
@@ -152,8 +152,8 @@ export function DesktopSidebarAccount({
   const hasAvailableAppUpdate = Boolean(appUpdate?.availableUpdate)
   const account = requiresCloudLogin
     ? {
-        label: t('workbench.account_cloud_title', 'Wegent 账户'),
-        detail: t('workbench.account_not_logged_in', '未登录'),
+        label: t('workbench.account_cloud_login', '登录 Wegent'),
+        detail: t('workbench.account_cloud_login_description', '连接云端模型、设备和同步'),
       }
     : getSidebarAccountSummary(
         usesCloudAccount ? cloud.user : user,
@@ -167,6 +167,40 @@ export function DesktopSidebarAccount({
   const [cloudDialogOpen, setCloudDialogOpen] = useState(false)
   const internalContainerRef = useRef<HTMLDivElement>(null)
   const containerRef = containerRefProp ?? internalContainerRef
+  const AccountIcon = requiresCloudLogin ? LogIn : UserRound
+  const settingsLabel = t('workbench.account_and_settings', '账户与设置')
+  const accountClassName = cn(
+    'flex min-w-0 flex-1 items-center text-left text-[rgb(var(--color-sidebar-text-primary))]',
+    compact ? 'h-7 w-7 justify-center rounded-lg' : 'h-12 gap-2.5 rounded-[10px] py-1.5 pl-2',
+    requiresCloudLogin
+      ? 'hover:bg-[rgb(var(--color-sidebar-hover))] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
+      : !compact && (hasAvailableAppUpdate ? 'pr-[72px]' : 'pr-10')
+  )
+  const accountContent = (
+    <>
+      <span
+        data-testid="sidebar-account-avatar"
+        className={cn(
+          'flex shrink-0 items-center justify-center rounded-full',
+          compact
+            ? 'h-7 w-7 bg-muted text-text-secondary'
+            : 'h-8 w-8 bg-text-primary/[0.07] text-[rgb(var(--color-sidebar-text-primary))]'
+        )}
+      >
+        <AccountIcon className="h-4 w-4" aria-hidden="true" />
+      </span>
+      {!compact && (
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold leading-[18px]">
+            {account.label}
+          </span>
+          <span className="block truncate text-xs font-normal leading-4 text-[rgb(var(--color-sidebar-text-secondary))]">
+            {account.detail}
+          </span>
+        </span>
+      )}
+    </>
+  )
 
   return (
     <>
@@ -178,56 +212,58 @@ export function DesktopSidebarAccount({
         >
           <div
             className={cn(
-              'relative flex items-center transition-colors group-hover/account:bg-[rgb(var(--color-sidebar-hover))] group-focus-within/account:bg-[rgb(var(--color-sidebar-hover))]',
-              compact ? 'h-7 rounded-lg' : 'h-[60px] rounded-[10px]'
+              'relative flex items-center transition-colors',
+              requiresCloudLogin
+                ? 'gap-1'
+                : 'group-hover/account:bg-[rgb(var(--color-sidebar-hover))] group-focus-within/account:bg-[rgb(var(--color-sidebar-hover))]',
+              compact ? 'h-7 rounded-lg' : 'h-12 rounded-[10px]'
             )}
           >
+            {requiresCloudLogin && (
+              <ControlButton
+                variant="unstyled"
+                type="button"
+                data-testid="login-menu-button"
+                className={accountClassName}
+                aria-label={account.label}
+                title={compact ? account.label : account.detail}
+                onClick={() => {
+                  setMenuOpen(false)
+                  setCloudDialogOpen(true)
+                }}
+              >
+                {accountContent}
+              </ControlButton>
+            )}
             <PopoverTrigger
               render={
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="settings-button"
-                  className={cn(
-                    'flex min-w-0 flex-1 items-center text-left text-[rgb(var(--color-sidebar-text-primary))]',
-                    compact
-                      ? 'h-7 w-7 justify-center rounded-lg'
-                      : cn(
-                          'h-[60px] gap-3 rounded-[10px] py-2 pl-1.5',
-                          hasAvailableAppUpdate ? 'pr-[72px]' : 'pr-10'
-                        )
-                  )}
-                  title={t('workbench.account_and_settings', '账户与设置')}
-                  aria-label={t('workbench.account_and_settings', '账户与设置')}
+                  className={
+                    requiresCloudLogin
+                      ? 'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[rgb(var(--color-sidebar-text-secondary))] hover:bg-[rgb(var(--color-sidebar-hover))] hover:text-[rgb(var(--color-sidebar-text-primary))] keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus'
+                      : accountClassName
+                  }
+                  title={settingsLabel}
+                  aria-label={settingsLabel}
                   aria-expanded={menuOpen}
                 />
               }
             >
-              <span
-                data-testid="sidebar-account-avatar"
-                className={cn(
-                  'flex shrink-0 items-center justify-center rounded-full',
-                  compact
-                    ? 'h-7 w-7 bg-muted text-text-secondary'
-                    : 'h-10 w-10 bg-primary/20 text-primary'
-                )}
-              >
-                <UserRound className={compact ? 'h-4 w-4' : 'h-5 w-5'} aria-hidden="true" />
-              </span>
-              {!compact ? (
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-base font-semibold leading-[18px]">
-                    {account.label}
-                  </span>
-                  <span className="block truncate text-xs font-medium leading-4 text-[rgb(var(--color-sidebar-text-secondary))]">
-                    {account.detail}
-                  </span>
-                </span>
-              ) : null}
+              {requiresCloudLogin ? (
+                <Settings className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                accountContent
+              )}
             </PopoverTrigger>
-            {!compact ? (
+            {!compact && (hasAvailableAppUpdate || trailingActions) ? (
               <div
-                className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5"
+                className={cn(
+                  'flex shrink-0 items-center gap-0.5',
+                  !requiresCloudLogin && 'absolute right-1.5 top-1/2 -translate-y-1/2'
+                )}
                 onClickCapture={() => setMenuOpen(false)}
               >
                 {hasAvailableAppUpdate && (
@@ -240,9 +276,9 @@ export function DesktopSidebarAccount({
             ) : null}
             <PopoverContent
               {...portalTheme}
-              aria-label={t('workbench.account_and_settings', '账户与设置')}
+              aria-label={settingsLabel}
               side={compact ? 'bottom' : 'top'}
-              align={compact ? 'end' : 'start'}
+              align={compact || requiresCloudLogin ? 'end' : 'start'}
               sideOffset={8}
               collisionPadding={8}
               className={cn(portalTheme.className, controlPopup, 'w-72')}
@@ -262,14 +298,6 @@ export function DesktopSidebarAccount({
                   setMenuOpen(false)
                   onOpenSettings({ settingsPage: 'about' })
                 }}
-                onLogin={
-                  requiresCloudLogin
-                    ? () => {
-                        setMenuOpen(false)
-                        setCloudDialogOpen(true)
-                      }
-                    : undefined
-                }
                 onLogout={() => {
                   setMenuOpen(false)
                   if (usesCloudAccount) {

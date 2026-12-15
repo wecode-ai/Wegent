@@ -866,6 +866,9 @@ async fn runtime_polling_does_not_block_initial_acknowledged_heartbeat() {
 
 #[tokio::test]
 async fn local_backend_relays_events_from_shared_app_runtime_handler() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::default();
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(
@@ -902,6 +905,9 @@ async fn local_backend_relays_events_from_shared_app_runtime_handler() {
 
 #[tokio::test]
 async fn local_backend_replays_runtime_events_after_reconnecting() {
+    let _lock = ENV_LOCK.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", home.path().to_str().unwrap());
     let transport = RecordingTransport::with_connection_failure_on("runtime:event");
     let (event_tx, _) = broadcast::channel(8);
     let handler = Arc::new(RuntimeWorkRpcHandler::with_event_sender(

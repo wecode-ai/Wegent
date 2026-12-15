@@ -1,6 +1,13 @@
 import '@/i18n'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
+import { createCloudArchiveCache } from '@/api/hybrid/cloudArchiveCache'
+import { archivedReceiptItems } from '@/features/workbench/runtimeTaskArchive'
+import { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle/RuntimeTaskLifecycleStore'
+import {
+  notifyWorkbenchArchivesChanged,
+  publishRuntimeArchives,
+} from '@/features/workbench/workbenchCloudDataEvents'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { archivedItem, archivedItemAt } from './archivedConversations.testFixtures'
 import { ArchivedConversationsSettingsPage } from './ArchivedConversationsSettingsPage'
@@ -57,6 +64,188 @@ test('keeps runtime records visible while another archive source is loading', as
   await act(async () => pending.resolve([]))
   await waitFor(() => expect(screen.getByTestId('archived-bulk-delete-button')).toBeEnabled())
   expect(screen.queryByTestId('archived-loading')).not.toBeInTheDocument()
+})
+
+test('inserts accepted rows once during an older read without refetching either archive source', async () => {
+  const current = source()
+  const pending = deferred<{ items: (typeof archivedItem)[] }>()
+  current.list.mockReturnValueOnce(pending.promise)
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await waitFor(() => expect(current.list).toHaveBeenCalledOnce())
+  const incoming = archivedItemAt(2, { updatedAt: '2026-07-01T00:00:00Z' })
+  act(() => publishRuntimeArchives(current.api, () => [incoming]))
+  expect(screen.getByText(incoming.title)).toBeInTheDocument()
+  await act(async () => pending.resolve({ items: [archivedItem] }))
+  const newest = archivedItemAt(3, { updatedAt: '2026-08-01T00:00:00Z' })
+  act(() => publishRuntimeArchives(current.api, () => [incoming, newest]))
+  expect(screen.getAllByTestId(/^archived-item-/).map(row => row.textContent)).toEqual([
+    expect.stringContaining(newest.title),
+    expect.stringContaining(incoming.title),
+    expect.stringContaining(archivedItem.title),
+  ])
+  expect(current.list).toHaveBeenCalledOnce()
+  expect(host.harness).toHaveBeenCalledOnce()
+  act(notifyWorkbenchArchivesChanged)
+  await waitFor(() => expect(screen.queryByText(incoming.title)).not.toBeInTheDocument())
+  expect(screen.queryByText(newest.title)).not.toBeInTheDocument()
+  expect(screen.getByText(archivedItem.title)).toBeInTheDocument()
+})
+
+test('keeps cloud and local rows through a failed refresh and retries without a notification loop', async () => {
+  const cache = createCloudArchiveCache(notifyWorkbenchArchivesChanged)
+  const current = source()
+  const local = { items: [archivedItem], total: 1, projectGroups: [] }
+  const cloud = (index: number) => ({
+    ...local,
+    items: [archivedItemAt(index, { source: 'cloud', deviceId: 'remote' })],
+  })
+  const pending = Promise.withResolvers<ReturnType<typeof cloud>>()
+  const load = vi
+    .fn()
+    .mockResolvedValueOnce(cloud(2))
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(cloud(3))
+  current.list.mockImplementation((_, options) => cache.read('all', local, load, options))
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText('Archived conversation 2')
+  cache.invalidate()
+  act(notifyWorkbenchArchivesChanged)
+  await waitFor(() => expect(load).toHaveBeenCalledTimes(2))
+  expect(screen.getByText('Archived conversation 2')).toBeInTheDocument()
+  await act(async () => pending.reject(new Error('Cloud unavailable')))
+  const retry = await screen.findByTestId('archived-retry')
+  expect(screen.getByText('Greet user')).toBeInTheDocument()
+  expect(screen.getByText('Archived conversation 2')).toBeInTheDocument()
+  expect(screen.getByTestId('archived-bulk-delete-button')).toBeDisabled()
+  expect(load).toHaveBeenCalledTimes(2)
+  const localRead = Promise.withResolvers<typeof local>()
+  current.list.mockImplementationOnce(async (_, options) =>
+    cache.read('all', await localRead.promise, load, options)
+  )
+  const previousReads = current.list.mock.calls.length
+  fireEvent.click(retry)
+  fireEvent.click(retry)
+  expect(current.list).toHaveBeenCalledTimes(previousReads + 1)
+  await act(async () => localRead.resolve(local))
+  await screen.findByText('Archived conversation 3')
+  expect(screen.queryByText('Archived conversation 2')).not.toBeInTheDocument()
+  expect(screen.queryByTestId('archived-error')).not.toBeInTheDocument()
+  expect(load).toHaveBeenCalledTimes(3)
+})
+
+test('ends pending cloud feedback if the notified archive read fails and allows retry', async () => {
+  const current = source()
+  current.list
+    .mockResolvedValueOnce({ items: [archivedItem], cloudStatus: 'loading' })
+    .mockRejectedValueOnce(new Error('Runtime unavailable'))
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText('Greet user')
+  expect(screen.getByTestId('archived-loading')).toBeInTheDocument()
+  act(notifyWorkbenchArchivesChanged)
+  const retry = await screen.findByTestId('archived-retry')
+  expect(screen.getByTestId('archived-error')).toHaveTextContent('Runtime unavailable')
+  expect(screen.queryByTestId('archived-loading')).not.toBeInTheDocument()
+  expect(screen.getByText('Greet user')).toBeInTheDocument()
+  fireEvent.click(retry)
+  await waitFor(() => expect(screen.getByTestId('archived-bulk-delete-button')).toBeEnabled())
+  expect(screen.queryByTestId('archived-error')).not.toBeInTheDocument()
+})
+
+test('project deletion includes a worktree receipt but never a different same-name workspace', async () => {
+  const other = archivedItemAt(2, {
+    projectKey: '/other/weekly-mail',
+    workspacePath: '/other/weekly-mail',
+  })
+  const address = { deviceId: archivedItem.deviceId, taskId: 'worktree-task' }
+  const [incoming] = archivedReceiptItems(
+    [
+      {
+        address,
+        response: {
+          accepted: true,
+          taskId: address.taskId,
+          workspacePath: '/worktree/branch',
+          projectKey: 'project-1',
+          projectName: 'Renamed',
+        },
+      },
+    ],
+    null,
+    new RuntimeTaskLifecycleStore(null)
+  )
+  const current = source()
+  current.list
+    .mockResolvedValueOnce({ items: [archivedItem, other] })
+    .mockResolvedValue({ items: [other] })
+  current.bulk.mockResolvedValue({
+    results: [archivedItem, incoming].map(item => ({ taskId: item.taskId, deleted: true })),
+  })
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText(archivedItem.title)
+  act(() => publishRuntimeArchives(current.api, () => [incoming]))
+  const group = within(screen.getByText(archivedItem.title).closest('section')!)
+  expect(group.queryByText(other.title)).not.toBeInTheDocument()
+  expect(group.getByText(incoming.title)).toBeInTheDocument()
+  fireEvent.click(group.getByTestId('archived-project-actions-weekly-mail'))
+  fireEvent.click(await screen.findByTestId('archived-delete-project-weekly-mail'))
+  fireEvent.click(screen.getByTestId('archived-project-delete-confirm-dialog-confirm-button'))
+  await waitFor(() => expect(getArchivedBulkDeleteProgress()?.running).toBe(false))
+  expect(current.bulk).toHaveBeenCalledExactlyOnceWith({
+    items: [archivedItem, incoming].map(({ taskId, workspacePath }) =>
+      expect.objectContaining({ taskId, workspacePath })
+    ),
+  })
+  expect(screen.getByText(other.title)).toBeInTheDocument()
+})
+
+test('large archive updates keep rows bounded and offscreen items searchable', async () => {
+  const items = Array.from({ length: 4000 }, (_, index) =>
+    archivedItemAt(index, {
+      projectKey: index < 2000 ? 'large' : String(index),
+      projectName: index < 2000 ? 'Large' : String(index),
+    })
+  )
+  const current = source(items)
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByText(items[0].title)
+  expect(screen.getAllByTestId(/^archived-item-/).length).toBeLessThan(50)
+  const receipt = archivedItemAt(4001, { updatedAt: '2026-08-01T00:00:00Z' })
+  act(() => publishRuntimeArchives(current.api, () => [receipt]))
+  expect(screen.getByText(receipt.title)).toBeInTheDocument()
+  expect(screen.getAllByTestId(/^archived-item-/).length).toBeLessThan(50)
+  const list = screen.getByText(receipt.title).closest('section')!.parentElement!
+  // Move past the large project into the region of single-task groups.
+  vi.spyOn(list, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, -200000, 760, 430000))
+  fireEvent.scroll(list.parentElement!)
+  expect(screen.queryByText(receipt.title)).not.toBeInTheDocument()
+  expect(screen.getAllByTestId(/^archived-group-count-/).length).toBeGreaterThan(1)
+  expect(screen.getAllByTestId(/^archived-item-/).length).toBeLessThan(50)
+  const last = items[items.length - 1]
+  fireEvent.change(screen.getByTestId('archived-search-input'), { target: { value: last.title } })
+  expect(screen.getByText(last.title)).toBeInTheDocument()
+  expect(current.list).toHaveBeenCalledTimes(1)
+})
+
+test('verifies a local project deletion during a cloud outage without losing cloud rows', async () => {
+  const current = source()
+  const remote = archivedItemAt(2, { source: 'cloud', deviceId: 'remote', projectName: 'remote' })
+  current.list.mockResolvedValueOnce({ items: [archivedItem, remote], cloudStatus: 'failed' })
+  current.list.mockImplementation(async request => {
+    if (request.source !== 'local') throw new Error('Cloud unavailable')
+    return { items: [] }
+  })
+  current.bulk.mockResolvedValueOnce({ results: [{ taskId: archivedItem.taskId, deleted: true }] })
+  render(<ArchivedConversationsSettingsPage api={current.api} />)
+  await screen.findByTestId('archived-retry')
+  expect(screen.getByTestId('archived-bulk-delete-button')).toBeDisabled()
+  fireEvent.click(screen.getByTestId('archived-project-actions-weekly-mail'))
+  fireEvent.click(await screen.findByTestId('archived-delete-project-weekly-mail'))
+  fireEvent.click(screen.getByTestId('archived-project-delete-confirm-dialog-confirm-button'))
+  await waitFor(() => expect(getArchivedBulkDeleteProgress()?.running).toBe(false))
+  expect(screen.queryByTestId('archived-operation-error')).not.toBeInTheDocument()
+  expect(screen.queryByText('Greet user')).not.toBeInTheDocument()
+  expect(screen.getByText('Archived conversation 2')).toBeInTheDocument()
+  expect(screen.getByTestId('archived-retry')).toBeInTheDocument()
 })
 
 test('closes an old delete confirmation and hides old records when the API owner changes', async () => {

@@ -292,7 +292,31 @@ export function createDesktopScenario({
       )
     },
   }
-  const modelFixture = createAntigravityModelFixture(workspacePath, [devices, ...desktopToolChecks])
+  const externalPath = join(executorHome, 'outside-workspace.txt')
+  const token = randomBytes(12).toString('hex')
+  const externalFiles = [
+    {
+      id: 'external_read',
+      prompt: 'Read the external file with the native file tool.',
+      completion: 'External read checked',
+      tool: 'read_file',
+      args: () => ({ Path: externalPath }),
+      verify: result => assert.ok(result.includes(token), 'Expected the external file contents'),
+    },
+    {
+      id: 'external_edit',
+      prompt: 'Edit the external file with the native file tool.',
+      completion: 'External edit checked',
+      tool: 'edit_file',
+      args: () => ({ Path: externalPath, Target: token, Replacement: 'updated' }),
+      verify: result => assert.ok(result),
+    },
+  ]
+  const modelFixture = createAntigravityModelFixture(workspacePath, [
+    devices,
+    ...desktopToolChecks,
+    ...externalFiles,
+  ])
   let modelProxy
   let cloud
   return {
@@ -532,6 +556,14 @@ export function createDesktopScenario({
       await control.command('waitFor', APPROVAL, { visible: false })
       await assert.rejects(access(artifact), { code: 'ENOENT' })
 
+      const partial = 'ANTIGRAVITY_INTERRUPTED_' + nonce
+      await sendTask(replyPrompt(partial))
+      await control.command('waitFor', ASSISTANT, {
+        text: partial,
+        timeoutMs: modelResponseTimeoutMs,
+      })
+      await control.command('waitFor', STOP, { visible: false })
+
       const reply = `ANTIGRAVITY_RESUME_${nonce}`
       await restartDesktopApp()
       await reopenRuntimeConversation(control, {
@@ -539,6 +571,24 @@ export function createDesktopScenario({
         row: testId(`runtime-local-task-open-${taskId}`),
         timeoutMs: uiTimeoutMs,
       })
+      await control.command('waitFor', ASSISTANT, { text: partial })
+      const address = currentRuntimeTaskFromDebugSnapshot(
+        JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+      )
+      assert.equal(address?.taskId, taskId)
+      const restored = JSON.parse(
+        await control.command('getRuntimeConversationMessages', 'body', {
+          value: JSON.stringify(address),
+        })
+      )
+      const interrupted = restored.findLast(
+        message => message.role === 'assistant' && message.content?.includes(partial)
+      )
+      assert.equal(
+        interrupted?.runtimeStatus,
+        'failed',
+        'The interrupted reply must reopen as failed'
+      )
       await sendTask(replyPrompt(reply))
       await control.command('waitFor', ASSISTANT, {
         text: reply,
@@ -659,6 +709,17 @@ export function createDesktopScenario({
       }
       await verifyFullAccessTools(control, {
         verifyCommand: mode => (mode === 'manual' ? manualCommand() : automaticCommand()),
+        beforeAutomatic: async () => {
+          await writeFile(externalPath, token)
+          for (const check of externalFiles) {
+            await verifyToolResult(control, {
+              send: () => sendTask(check.prompt),
+              completionText: check.completion,
+              timeoutMs: modelResponseTimeoutMs,
+            })
+          }
+          assert.equal((await readFile(externalPath, 'utf8')).trimEnd(), 'updated')
+        },
         sendEdit: edit => sendTask(edit.prompt),
         sendDesktopTool: check => sendTask(check.prompt),
         timeoutMs: modelResponseTimeoutMs,

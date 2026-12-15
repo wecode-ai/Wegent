@@ -2,7 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use std::{collections::HashMap, sync::OnceLock};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -197,27 +200,51 @@ fn async_question_prompts(message: &Value) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Default)]
+pub(super) struct SearchUserPresentations {
+    pub restored: HashMap<String, String>,
+    pub hidden_clients: HashSet<String>,
+    pub hidden_turn_prompts: HashSet<String>,
+}
+
 /// Index the same item projection that transcript hydration sends to the renderer.
 pub(super) fn codex_turn_search_regions(
     turn: &Value,
-    user_content_by_client_id: &HashMap<String, String>,
+    presentations: &SearchUserPresentations,
     root_thread_id: Option<&str>,
     projection: &mut AsyncReplySearchProjection,
 ) -> Vec<SearchRegion> {
     let mut turn = turn.clone();
-    restore_search_user_content(&mut turn, user_content_by_client_id);
+    restore_search_user_content(&mut turn, &presentations.restored);
     let mut messages = search_transcript_messages(&json!({"id": root_thread_id, "turns": [turn]}));
-    for message in messages
-        .iter_mut()
-        .filter(|message| message["role"] == "user")
-    {
+    // Match the renderer's unbound correction only when its turn has a single prompt.
+    let hide_single_prompt = turn["id"]
+        .as_str()
+        .is_some_and(|id| presentations.hidden_turn_prompts.contains(id))
+        && messages
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .count()
+            == 1;
+    messages.retain_mut(|message| {
+        if message["role"] != "user" {
+            return true;
+        }
         let client_id =
             string_field(message, "clientUserMessageId").or_else(|| string_field(message, "id"));
-        if let Some(content) = client_id.and_then(|id| user_content_by_client_id.get(&id)) {
+        if hide_single_prompt
+            || client_id
+                .as_ref()
+                .is_some_and(|id| presentations.hidden_clients.contains(id))
+        {
+            return false;
+        }
+        if let Some(content) = client_id.and_then(|id| presentations.restored.get(&id)) {
             // Empty UI bodies must also override provider-injected attachment text.
             message["content"] = json!(content);
         }
-    }
+        true
+    });
     projection.replies.clear();
     let source = turn["id"].as_str().unwrap_or_default();
     let user_texts = messages
@@ -295,11 +322,11 @@ pub(super) fn canonical_turn_search_regions(
 #[cfg(test)]
 pub(super) fn codex_turn_search_sources(
     turn: &Value,
-    user_content_by_client_id: &HashMap<String, String>,
+    presentations: &SearchUserPresentations,
     root_thread_id: Option<&str>,
     projection: &mut AsyncReplySearchProjection,
 ) -> Vec<(String, String)> {
-    codex_turn_search_regions(turn, user_content_by_client_id, root_thread_id, projection)
+    codex_turn_search_regions(turn, presentations, root_thread_id, projection)
         .into_iter()
         .map(|region| (region.id, region.text))
         .collect()
@@ -625,7 +652,7 @@ mod tests {
                     {"id":"tool", "type":"commandExecution", "command":"echo done"},
                 ],
             }),
-            &HashMap::new(),
+            &Default::default(),
             None,
             &mut Default::default(),
         );
@@ -644,7 +671,10 @@ mod tests {
             &json!({"id":"turn", "status":"completed", "items":[{
                 "id":"provider-user", "clientId":"client-user", "type":"userMessage", "content":[],
             }]}),
-            &HashMap::from([("client-user".into(), "restored **needle**".into())]),
+            &SearchUserPresentations {
+                restored: HashMap::from([("client-user".into(), "restored **needle**".into())]),
+                ..Default::default()
+            },
             None,
             &mut Default::default(),
         );
