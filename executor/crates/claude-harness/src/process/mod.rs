@@ -623,7 +623,9 @@ async fn handle_retryable_api_errors(
         );
         match runner.run(retry_spec, timeout_seconds).await {
             CommandOutcome::Success { stdout } => {
-                summary = runner.summarize(&stdout, request, Some(&session_id));
+                summary = runner
+                    .summarize(&stdout, request, Some(&session_id))
+                    .with_preceding_report(&mut summary);
                 if let Some(session_id) = &summary.session_id {
                     agent_session::save_session_id(request, session_id);
                 }
@@ -706,7 +708,9 @@ async fn handle_deferred_mcp_loop(
             log_executor_event("draining stale answered interactive form defer", &fields);
             match runner.run(base_spec.clone(), timeout_seconds).await {
                 CommandOutcome::Success { stdout } => {
-                    summary = runner.summarize(&stdout, &request, summary.session_id.as_deref());
+                    summary = runner
+                        .summarize(&stdout, &request, summary.session_id.as_deref())
+                        .with_preceding_report(&mut summary);
                     if let Some(session_id) = &summary.session_id {
                         agent_session::save_session_id(&request, session_id);
                     }
@@ -783,7 +787,9 @@ async fn handle_deferred_mcp_loop(
                 );
                 match runner.run(retry_spec, timeout_seconds).await {
                     CommandOutcome::Success { stdout } => {
-                        summary = runner.summarize(&stdout, &request, Some(&session_id));
+                        summary = runner
+                            .summarize(&stdout, &request, Some(&session_id))
+                            .with_preceding_report(&mut summary);
                         if let Some(session_id) = &summary.session_id {
                             agent_session::save_session_id(&request, session_id);
                         }

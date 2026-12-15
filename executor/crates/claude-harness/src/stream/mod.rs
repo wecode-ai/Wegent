@@ -33,6 +33,15 @@ pub struct ClaudeStreamSummary {
     pub retryable_api_error: bool,
 }
 
+impl ClaudeStreamSummary {
+    pub(crate) fn with_preceding_report(mut self, previous: &mut Self) -> Self {
+        if self.final_report.is_none() {
+            self.final_report = previous.final_report.take();
+        }
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClaudeToolUse {
     pub id: String,
@@ -384,7 +393,7 @@ pub(crate) fn collect_stream_summary(
             }
         }
         async_tasks.observe(&value);
-        let value = match partial_messages.normalize(value) {
+        let mut value = match partial_messages.normalize(value) {
             Ok(Some(value)) => value,
             Ok(None) => continue,
             Err(message) => {
@@ -444,6 +453,14 @@ pub(crate) fn collect_stream_summary(
             }
             if let Some(tool_use) = extract_deferred_tool_use(&value) {
                 deferred_tool_use = Some(tool_use);
+            }
+            if is_subscription {
+                if let Some(structured) = value
+                    .get_mut("structured_output")
+                    .and_then(Value::as_object_mut)
+                {
+                    structured.remove("final_report");
+                }
             }
             match extract_result_outcome(&value) {
                 Some(outcome)

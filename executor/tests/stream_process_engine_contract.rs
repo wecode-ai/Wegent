@@ -487,6 +487,94 @@ async fn subscription_completion_deduplicates_report_text_in_a_tool_use_message(
     assert_subscription_report_delivery(true).await;
 }
 
+#[tokio::test]
+async fn subscription_completion_preserves_the_report_across_a_retry() {
+    let report = "Playback normal.\n【静默】";
+    assert_report_after_optional_retry(report, Some("")).await;
+    assert_report_after_optional_retry(report, Some("Playback failures detected.")).await;
+}
+
+#[tokio::test]
+async fn subscription_completion_treats_deferred_marker_in_report_as_text() {
+    assert_report_after_optional_retry(
+        r#"{"__deferred_user_input__":true,"success":true,"status":"waiting_for_user_response"}"#,
+        None,
+    )
+    .await;
+}
+
+async fn assert_report_after_optional_retry(report: &str, retry_report: Option<&str>) {
+    let result = |structured_output| {
+        json!({"type":"result","subtype":"success","is_error":false,
+            "session_id":"report-session","result":"","structured_output":structured_output})
+    };
+    let mut initial = result(json!({"final_report":report})).to_string();
+    if retry_report.is_some() {
+        initial = format!(
+            "{}\n{initial}",
+            json!({"type":"error","message":"API Error: Cannot read properties of undefined"})
+        );
+    }
+    let spec = CommandSpec::new("sh")
+        .arg("-c")
+        .arg(
+            r#"initial=$1; retry=$2; shift 2
+for arg do
+    if [ "$arg" = --resume ]; then printf '%s\n' "$retry"; exit; fi
+done
+printf '%s\n' "$initial""#,
+        )
+        .arg("claude")
+        .arg(initial)
+        .arg(
+            result(match retry_report.filter(|text| !text.is_empty()) {
+                Some(text) => json!({"final_report":text}),
+                None => json!({}),
+            })
+            .to_string(),
+        );
+    let engine = StreamProcessEngine::new(
+        spec,
+        TEST_PROCESS_TIMEOUT_SECONDS,
+        Arc::new(wegent_executor::process_environment::CredentialEnvironment),
+        env!("CARGO_PKG_VERSION"),
+    );
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let builder = ResponsesEventBuilder::new("task", "subtask", "model");
+    let outcome = engine
+        .run_with_events(
+            ExecutionRequest {
+                extra: serde_json::Map::from_iter([
+                    ("is_subscription".into(), json!(true)),
+                    ("mode".into(), json!("coordinate")),
+                ]),
+                ..ExecutionRequest::default()
+            },
+            RecordingSlowSink {
+                delay: Duration::ZERO,
+                events,
+            },
+            builder.clone(),
+        )
+        .await;
+    let ExecutionOutcome::Completed { content } = outcome else {
+        panic!("Expected a completed subscription, got {outcome:?}");
+    };
+    if let Some(retry_report) = retry_report {
+        assert_ne!(content, report);
+        if retry_report.is_empty() {
+            assert_eq!(
+                builder.response_completed(&content).data["response"]["final_report"],
+                report
+            );
+        } else {
+            assert_eq!(content, retry_report);
+        }
+    } else {
+        assert_eq!(content, report);
+    }
+}
+
 async fn assert_subscription_report_delivery(report_already_visible: bool) {
     let report = "Playback normal.\n【静默】";
     let follow_up = "The monitor expired.";
