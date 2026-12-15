@@ -22,17 +22,15 @@ export function IssueDetailWorkSummary({
   const {
     props,
     item,
-    isCreate,
     isAITableEdit,
     canStartWork,
     personalTaskAction,
     hasExecutionDetails,
     executionTaskCount,
     displayedTasks,
-    executionChildItems,
     childItems,
+    childProgress,
     statusOptions,
-    personalTaskActionRef,
     effectiveTasks,
     deliveries,
     editorPort,
@@ -42,20 +40,12 @@ export function IssueDetailWorkSummary({
     editProps,
     t,
   } = model
-  const desktopIssueLayout = props.desktopIssueLayout
   const [opened, setOpened] = useState<'tasks' | 'children' | 'deliveries' | 'coordination' | null>(
     null
   )
   const coordinationId = useId()
-  const visibleChildren = useMemo(
-    () =>
-      desktopIssueLayout
-        ? childItems.filter(child => child.can_view_detail !== false)
-        : executionChildItems,
-    [childItems, desktopIssueLayout, executionChildItems]
-  )
   const taskSummary = useMemo(() => {
-    if (!desktopIssueLayout) return
+    if (!props.hasTaskApproval && !props.taskExecutionStates) return
     let approval: (typeof displayedTasks)[number] | undefined
     let approvalCount = 0
     let hasStarted = false
@@ -74,21 +64,18 @@ export function IssueDetailWorkSummary({
     if (approval) return { task: approval, status: 'waiting_approval' as const, approvalCount }
     if (running) return { task: running, status: 'running' as const }
     if (hasStarted) return { task: null, status: null }
-  }, [desktopIssueLayout, displayedTasks, props.hasTaskApproval, props.taskExecutionStates])
+  }, [displayedTasks, props.hasTaskApproval, props.taskExecutionStates])
   if (!item) return null
   function compactPanel(panel: Exclude<typeof opened, null>) {
-    return desktopIssueLayout
-      ? {
-          open: opened === panel,
-          toggle: () => setOpened(current => (current === panel ? null : panel)),
-        }
-      : undefined
+    return {
+      open: opened === panel,
+      toggle: () => setOpened(current => (current === panel ? null : panel)),
+    }
   }
   const addChild = editable ? editProps?.onAddChild : undefined
   const activeTask = taskSummary?.task ? taskSummary : undefined
-  const startAction =
-    desktopIssueLayout && opened !== 'tasks' && opened !== 'children' ? personalTaskAction : null
-  const showIdle = desktopIssueLayout && (startAction || (editable && !taskSummary))
+  const startAction = opened !== 'tasks' && opened !== 'children' ? personalTaskAction : null
+  const showIdle = startAction || (editable && !taskSummary)
   const activeTitle =
     activeTask?.status === 'waiting_approval'
       ? t('todo.issue_approval_count', '{{count}} 个任务等你批准', {
@@ -98,8 +85,8 @@ export function IssueDetailWorkSummary({
         ? taskExecutionStatusLabel(activeTask.status, t)
         : null
   return (
-    <div className={desktopIssueLayout ? 'desktop-issue-work-summary' : 'contents'}>
-      {desktopIssueLayout && coordination ? (
+    <div className="desktop-issue-work-summary">
+      {coordination ? (
         <>
           <div className="desktop-issue-work-action">
             <span>
@@ -113,7 +100,7 @@ export function IssueDetailWorkSummary({
               data-testid="issue-work-summary-coordination"
               aria-controls={coordinationId}
               aria-expanded={opened === 'coordination'}
-              onClick={() => compactPanel('coordination')?.toggle()}
+              onClick={() => compactPanel('coordination').toggle()}
             >
               {t('todo.issue_view_round', '查看轮次')}
             </ControlButton>
@@ -212,65 +199,53 @@ export function IssueDetailWorkSummary({
         </section>
       ) : null}
 
-      <ExecutionConfigurationNotice
-        key={item.id}
-        issue={item}
+      <ExecutionConfigurationNotice key={item.id} issue={item} translate={t} compact />
+      <IssueLinkedTasks
+        key={`tasks-${item.id}`}
+        tasks={displayedTasks}
+        compact={compactPanel('tasks')}
+        createTaskLabel={props.createTaskLabel ?? t('todo.create_personal_task', '创建任务')}
+        childItems={EMPTY_CHILDREN}
+        statusOptions={statusOptions}
+        statusDotClasses={columnDotClasses}
+        taskExecutionStates={props.taskExecutionStates}
+        deviceNamesById={props.deviceNamesById}
+        selectedTaskId={props.selectedTaskId}
+        showCurrentTaskOnly={props.showCurrentTaskOnly}
+        onCreateTask={
+          canStartWork || personalTaskAction || executionTaskCount > 0
+            ? props.onCreateTask
+            : undefined
+        }
+        linkedTaskAction={props.linkedTaskAction?.(effectiveTasks)}
+        onOpenTaskConversation={props.onOpenTaskConversation}
+        onOpenChildTask={props.onOpenChildTask}
         translate={t}
-        compact={desktopIssueLayout}
       />
-      {!isCreate ? (
-        <>
-          <IssueLinkedTasks
-            key={item.id}
-            tasks={displayedTasks}
-            compact={compactPanel('tasks')}
-            createTaskRef={
-              !desktopIssueLayout && personalTaskAction ? personalTaskActionRef : undefined
-            }
-            createTaskLabel={props.createTaskLabel ?? t('todo.create_personal_task', '创建任务')}
-            childItems={EMPTY_CHILDREN}
-            statusOptions={statusOptions}
-            statusDotClasses={columnDotClasses}
-            taskExecutionStates={props.taskExecutionStates}
-            deviceNamesById={props.deviceNamesById}
-            selectedTaskId={props.selectedTaskId}
-            showCurrentTaskOnly={props.showCurrentTaskOnly}
-            onCreateTask={
-              canStartWork || personalTaskAction || executionTaskCount > 0
-                ? props.onCreateTask
-                : undefined
-            }
-            linkedTaskAction={props.linkedTaskAction?.(effectiveTasks)}
-            onOpenTaskConversation={props.onOpenTaskConversation}
-            translate={t}
-          />
-          {visibleChildren.length > 0 ||
-          (desktopIssueLayout && isAITableEdit && Boolean(addChild)) ? (
-            <IssueLinkedTasks
-              key={`children-${item.id}`}
-              compact={compactPanel('children')}
-              childOnly
-              tasks={EMPTY_TASKS}
-              childItems={visibleChildren}
-              statusOptions={statusOptions}
-              statusDotClasses={columnDotClasses}
-              onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}
-              onCreateTask={desktopIssueLayout ? addChild : undefined}
-              createTaskLabel={t('todo.sub_issues_short', '子事项')}
-              translate={t}
-            />
-          ) : null}
-          <IssueDeliveries
-            key={`deliveries-${item.id}`}
-            deliveries={deliveries}
-            compact={compactPanel('deliveries')}
-            getDelivery={editorPort.deliveries.get}
-            memberName={id => memberNameById(projectMembers, id)}
-            onOpen={id => void openDelivery(id)}
-            translate={t}
-          />
-        </>
+      {childItems.length > 0 || (isAITableEdit && Boolean(addChild)) ? (
+        <IssueLinkedTasks
+          key={`children-${item.id}`}
+          compact={compactPanel('children')}
+          childProgress={childProgress}
+          tasks={EMPTY_TASKS}
+          childItems={childItems}
+          statusOptions={statusOptions}
+          statusDotClasses={columnDotClasses}
+          onOpenChildTask={props.onOpenRelatedIssue ?? props.onOpenChildTask}
+          onCreateTask={addChild}
+          createTaskLabel={t('todo.sub_issues_short', '子事项')}
+          translate={t}
+        />
       ) : null}
+      <IssueDeliveries
+        key={`deliveries-${item.id}`}
+        deliveries={deliveries}
+        compact={compactPanel('deliveries')}
+        getDelivery={editorPort.deliveries.get}
+        memberName={id => memberNameById(projectMembers, id)}
+        onOpen={id => void openDelivery(id)}
+        translate={t}
+      />
     </div>
   )
 }

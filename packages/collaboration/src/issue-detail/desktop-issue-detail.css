@@ -93,10 +93,6 @@
   color: rgb(var(--color-text-primary));
 }
 
-.desktop-issue-detail .task-detail-primary-metadata .task-detail-workspace-tags {
-  gap: 6px;
-}
-
 .desktop-issue-detail .task-detail-expanded-properties {
   display: inline-flex;
   align-items: center;
@@ -375,6 +371,11 @@
   padding: 8px 6px 4px;
   border-top: 1px solid var(--issue-line);
   background: rgb(var(--color-bg-base));
+}
+
+.desktop-issue-work-section > .desktop-issue-work-panel {
+  max-height: min(280px, 40vh);
+  overscroll-behavior: contain;
 }
 
 .desktop-issue-work-panel[hidden] {

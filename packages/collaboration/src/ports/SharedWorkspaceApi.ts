@@ -392,6 +392,8 @@ export interface WorkspaceDeliveryAsset {
 }
 
 export interface WorkspaceDelivery {
+  hasNotes?: boolean;
+  messageCount?: number;
   title?: string;
   version?: number;
   sourceTaskSnapshot?: Record<string, unknown> | null;

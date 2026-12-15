@@ -297,6 +297,7 @@ it.each([false, true])(
         expect(attachments.read).toHaveBeenCalledWith('attachment-1')
         expect(saveAttachment).toHaveBeenCalledWith(file, 'notes.txt')
       }
+      await act(async () => find('cloud-todo-collaborators')?.click())
       const addParticipant = find('cloud-todo-add-collaborator')
       expect(addParticipant).not.toBeNull()
       await act(async () => addParticipant?.click())

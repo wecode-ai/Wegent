@@ -294,7 +294,7 @@ Composer controls, project menus and account menus still require manual code-rev
 
 For recovery-center and local-service notices during launch, see [Startup recovery](./getting-started.md#startup-recovery). **Check Codex configuration → Retry** appears while configuration reading is pending or has failed, and reads the status again.
 
-Start a new independent issue with **Collaboration → New issue**. Open **More settings** to set its status, priority and due date. See [Independent issues](./projects.md#independent-issues).
+Independent and project issues share the same details panel, including **All properties** and participants. Start a new independent issue with **Collaboration → New issue**. Open **More settings** to set its status, priority and due date. See [Independent issues](./projects.md#independent-issues).
 
 Use **Personal group → … → Group settings** to manage the actual personal space owned by the current account. The Projects heading and project rows no longer show plus buttons. See [Project navigation](./projects.md#workspace-resource-controls).
 

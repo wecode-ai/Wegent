@@ -134,8 +134,11 @@ export function mapWorkspaceDeliveryDto(
 ): WorkspaceDelivery {
   const row = asRecord(input);
   const markdown = row.markdown;
+  const hasNotes = row.has_notes ?? row.hasNotes;
   return {
     title: String(row.title ?? ""),
+    hasNotes: typeof hasNotes === "boolean" ? hasNotes : undefined,
+    messageCount: nullableNumber(row.message_count ?? row.messageCount) ?? undefined,
     version: Number(row.version ?? 1),
     sourceTaskSnapshot: (row.source_task_snapshot ??
       row.sourceTaskSnapshot ??
