@@ -98,7 +98,7 @@ pub(super) async fn compile_request(
     let continuing = context["comment_continue_task_id"]
         .as_str()
         .is_some_and(|id| !id.is_empty());
-    let manager_execution_id = if group_dispatch {
+    let manager_dispatch_id = if group_dispatch {
         Some(row.id)
     } else if continuing && context["dispatch_role"] == "manager" {
         Some(
@@ -126,9 +126,21 @@ pub(super) async fn compile_request(
         if group_dispatch
             || wegent_project_coordination::project_execution::is_group_execution(&context)
         {
-            ExecutionIdentity::Group {
-                actor,
-                manager_execution_id,
+            if !group_dispatch
+                && manager_dispatch_id.is_some()
+                && context["dispatch_protocol_version"] == 2
+            {
+                // Bind a manager reply to its admitted queue turn and actual
+                // commenter, never to the original manager credential.
+                ExecutionIdentity::Group {
+                    actor: row.assigner_user_id,
+                    manager_execution_id: Some(row.id),
+                }
+            } else {
+                ExecutionIdentity::Group {
+                    actor,
+                    manager_execution_id: manager_dispatch_id,
+                }
             }
         } else {
             ExecutionIdentity::Personal { actor }
@@ -142,7 +154,7 @@ pub(super) async fn compile_request(
             "managerRuntimeRequest": payload, "memberRuntimeProfiles": members
         }));
     }
-    if let Some(dispatch_id) = manager_execution_id {
+    if let Some(dispatch_id) = manager_dispatch_id {
         let dispatch: QueueExecutionRow = app
             .mysql
             .fetch_optional(
@@ -156,7 +168,18 @@ pub(super) async fn compile_request(
             original.selection()["executor_kind"] == "collaboration_group_dispatch"
                 && dispatch.cloud_project_id == row.cloud_project_id
                 && dispatch.loop_item_id == row.loop_item_id
+                && dispatch.executor_owner_user_id == command.owner_user_id
+                && original.context()["manager_agent_id"] == row.agent_id
                 && original.context()["dispatch_id"] == context["dispatch_id"]
+                && !dispatch.runtime_device_id.is_empty()
+                && (dispatch.runtime_device_id == command.runtime_device_id
+                    || same_runtime_device(
+                        app,
+                        command.owner_user_id,
+                        &dispatch.runtime_device_id,
+                        command.runtime_device_id,
+                    )
+                    .await?)
                 && !dispatch.runtime_task_id.is_empty()
                 && crate::background_jobs::robot::authority::authorized(app, &original).await?,
             "The collaboration manager dispatch is unavailable"

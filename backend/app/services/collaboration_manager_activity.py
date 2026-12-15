@@ -54,23 +54,44 @@ def project_collaboration_manager_activity(
     )
     if item is None:
         raise HTTPException(404, "Issue not found")
-    rounds = (
+    from app.services.issue_coordination import (
+        coordination_activity,
+        require_manager_reply,
+    )
+
+    root = coordination_activity(db, item, values.dispatch_id)
+    messages = (
         db.query(ProjectChatMessage)
         .filter_by(project_id=str(project_id), task_id=item.id)
         .filter(loop_datetime_is_unset(ProjectChatMessage.deleted_at))
-        .all()
     )
-    previous = next(
-        (
-            row
-            for row in rounds
-            if (row.metadata_json or {}).get("activity_type") == "manager_assignment"
-            and row.metadata_json.get("dispatch_id") == values.dispatch_id
-            and row.metadata_json.get("coordination_round_id") == values.round_id
-        ),
-        None,
-    )
-    if previous is None:
+    last_batch = root.metadata_json.get("last_batch") if root else None
+    if last_batch:
+        # Protocol v2 records the only batch eligible for a fresh manager turn.
+        previous = messages.filter_by(message_id=last_batch).one_or_none()
+        if (
+            previous
+            and previous.metadata_json.get("coordination_round_id") != values.round_id
+        ):
+            raise HTTPException(409, "Collaboration round has been superseded")
+    else:
+        rounds = messages.all()
+        previous = next(
+            (
+                row
+                for row in rounds
+                if (row.metadata_json or {}).get("activity_type")
+                == "manager_assignment"
+                and row.metadata_json.get("dispatch_id") == values.dispatch_id
+                and row.metadata_json.get("coordination_round_id") == values.round_id
+            ),
+            None,
+        )
+    if (
+        previous is None
+        or previous.metadata_json.get("activity_type") != "manager_assignment"
+        or previous.metadata_json.get("dispatch_id") != values.dispatch_id
+    ):
         raise HTTPException(409, "Collaboration round was not found")
     manager, dispatch = _require_manager_dispatch(
         db,
@@ -96,17 +117,33 @@ def project_collaboration_manager_activity(
         raise HTTPException(409, "Manager resume does not match a finished round")
     identity = f"manager-resume:{values.dispatch_id}:{values.round_id}"
     message_id = hashlib.sha256(identity.encode()).hexdigest()
-    existing = next((row for row in rounds if row.message_id == message_id), None)
+    existing = messages.filter_by(message_id=message_id).one_or_none()
     profiles = None
+    reply_id = previous.metadata_json.get("manager_reply_execution_id")
+    reply = None
+    if reply_id:
+        if (
+            not root
+            or root.status != "active"
+            or root.metadata_json.get("manager_reply_execution_id") != reply_id
+            or last_batch != previous.message_id
+        ):
+            raise HTTPException(409, "Manager round is no longer active")
+        reply = require_manager_reply(db, dispatch, reply_id)
     if values.refresh_runtime_profiles:
-        if any(
+        if not last_batch and any(
             row.id > previous.id
             and (row.metadata_json or {}).get("activity_type") == "manager_assignment"
             and row.metadata_json.get("dispatch_id") == values.dispatch_id
             for row in rounds
         ):
             raise HTTPException(409, "Collaboration round has been superseded")
-        profiles = _refresh_runtime_profiles(db, dispatch)
+        if root and root.metadata_json.get("manager_reply_execution_id") != reply_id:
+            raise HTTPException(409, "Manager round has been superseded")
+        if reply:
+            profiles = _refresh_runtime_profiles(db, reply, batch_id=previous.id)
+        else:
+            profiles = _refresh_runtime_profiles(db, dispatch)
     if existing is not None:
         return existing, False, profiles
     activity = _new_manager_activity(
@@ -127,7 +164,7 @@ def project_collaboration_manager_activity(
                 "agent_name": activity.sender_name,
             }
         ],
-        user_id=dispatch.assigner_user_id,
+        user_id=(reply or dispatch).assigner_user_id,
         manager=manager,
     )
     db.flush()
@@ -140,19 +177,22 @@ def project_collaboration_manager_activity(
 
 
 def _refresh_runtime_profiles(
-    db: Session, dispatch: LoopItemExecution
+    db: Session, dispatch: LoopItemExecution, *, batch_id: int = 0
 ) -> dict[str, Any]:
     """Recompile the original dispatch's model credentials for the next turn."""
     from app.services.auth import create_task_token
     from app.services.collaboration_revocation import execution_authorized
 
     if (
-        dispatch.status not in {"claimed", "running"}
+        (
+            dispatch.status not in {"claimed", "running"}
+            and not (batch_id and dispatch.status == "completed")
+        )
         or not dispatch.execution_device_id
         or not dispatch.runtime_device_id
     ):
         raise HTTPException(409, "Collaboration dispatch is not running")
-    if not execution_authorized(db, dispatch):
+    if not batch_id and not execution_authorized(db, dispatch):
         raise HTTPException(403, "Collaboration execution authority is revoked")
     try:
         payload = loop_item_execution_service.build_executor_runtime_payload(
@@ -165,12 +205,12 @@ def _refresh_runtime_profiles(
         raise HTTPException(
             503, "Collaboration Runtime profiles are unavailable"
         ) from exc
-    manager = payload["managerRuntimeRequest"]
+    manager = payload if batch_id else payload["managerRuntimeRequest"]
     request = manager["executionRequest"]
     return {
         "manager_callback_token": create_task_token(
             task_id=0,
-            subtask_id=0,
+            subtask_id=batch_id,
             user_id=request["user_id"],
             user_name=request["user_name"],
             project_group_execution=True,
@@ -178,7 +218,11 @@ def _refresh_runtime_profiles(
         ),
         "manager_model_config": request.get("model_config") or {},
         "manager_model_selection": manager.get("modelSelection"),
-        "member_runtime_profiles": payload["memberRuntimeProfiles"],
+        "member_runtime_profiles": (
+            payload["runtimeHandle"]["collaborationMemberRuntimeProfiles"]
+            if batch_id
+            else payload["memberRuntimeProfiles"]
+        ),
     }
 
 

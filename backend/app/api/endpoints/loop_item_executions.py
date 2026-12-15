@@ -487,12 +487,26 @@ def admit_collaboration_batch(
         group = collaboration_group_snapshot_for_dispatch(
             item=item, execution=manager_execution
         )
-        if task_id is not None or manager_execution.execution_environment == "wegent":
-            from app.services.issue_coordination import require_machine_task_scope
+        from app.services.issue_coordination import authorize_manager_turn
 
-            require_machine_task_scope(
-                task_id, manager_execution, device_manager_execution_id
-            )
+        server_dispatch = (
+            manager_execution.runtime_origin_context.get("dispatch_protocol_version")
+            == 2
+        )
+        if server_dispatch:
+            root = coordination_activity(db, item, values.dispatch_id, group)
+        authorize_manager_turn(
+            db,
+            root,
+            item,
+            manager_execution,
+            user_id=current_user.id,
+            task_id=task_id,
+            subtask_id=subtask_id,
+            device_execution_id=device_manager_execution_id,
+            runtime_task=values.manager_runtime_task_id,
+            turn=values.manager_turn_id,
+        )
         if manager_execution.execution_environment == "wegent":
             from app.services.issue_coordination import managed_turn_scope
 
@@ -500,15 +514,7 @@ def admit_collaboration_batch(
             values.manager_runtime_task_id = str(subtask_id)
         sender_id, sender_name = manager.id, manager.title or manager.name
         origin = manager_execution.runtime_origin_context
-        server_dispatch = origin.get("dispatch_protocol_version") == 2
         runner_selection = origin.get("runner_selection")
-        if (
-            server_dispatch
-            and manager_execution.executor_owner_user_id != current_user.id
-        ):
-            raise HTTPException(
-                403, "Collaboration manager execution is owned by another user"
-            )
     else:
         root, group = human_authority(db, item, current_user.id, values.dispatch_id)
         sender_id, sender_name = str(current_user.id), current_user.user_name
@@ -547,7 +553,6 @@ def admit_collaboration_batch(
     if len({c.assignment_id for c in values.items}) != len(values.items):
         raise HTTPException(422, "Duplicate assignment ID in collaboration round")
     if server_dispatch and manager:
-        root = coordination_activity(db, item, values.dispatch_id, group)
         if not values.manager_runtime_task_id:
             raise HTTPException(422, "Manager run identity is required")
         if (
@@ -801,6 +806,15 @@ def admit_collaboration_batch(
             "activity_type": "manager_assignment",
             "dispatch_id": values.dispatch_id,
             "manager_runtime_task_id": values.manager_runtime_task_id,
+            **(
+                {
+                    "manager_reply_execution_id": root.metadata_json[
+                        "manager_reply_execution_id"
+                    ]
+                }
+                if root and root.metadata_json.get("manager_reply_execution_id")
+                else {}
+            ),
             "coordination_round_id": values.round_id,
             "dispatch_assignments": assignment_activity,
         },
@@ -831,8 +845,10 @@ def admit_collaboration_batch(
             db, dispatch=manager_execution, activity=assignment_message, item=item
         )
     if root is not None:
+        metadata = dict(root.metadata_json)
+        metadata.pop("progress_decision", None)
         root.metadata_json = {
-            **root.metadata_json,
+            **metadata,
             "round": root.metadata_json["round"] + 1,
             "last_batch": message_id,
             "last_manager_run": values.manager_runtime_task_id,
