@@ -50,6 +50,7 @@ mod claude_resume;
 mod journal;
 mod manager;
 mod protected_claude;
+mod report_text;
 pub use manager::ManagerOperations;
 pub use protected_claude::{ProtectedClaudeLaunch, ProtectedClaudeOutcome};
 use wegent_runtime_logging::native_stdout as debug_stdout;
@@ -60,8 +61,6 @@ use debug_stdout::line as debug_claude_stdout_line;
 
 const DEFAULT_STREAM_TEXT_CHUNK_CHARS: usize = 256;
 const DEFAULT_STREAM_REASONING_CHUNK_CHARS: usize = 4_096;
-// Deduplication is best-effort; long streamed text must not delay the report.
-const MAX_SUBSCRIPTION_TEXT_DEDUP_BYTES: usize = 64 * 1024;
 const MAX_DEFERRED_MCP_RETRIES: usize = 2;
 const MAX_API_ERROR_RETRIES: usize = 3;
 const STDERR_PREVIEW_MAX_CHARS: usize = 500;
@@ -94,16 +93,13 @@ struct ClaudeOutputTextState {
     offset: usize,
     segment_start: usize,
     segment_count: usize,
-    subscription_text: Option<String>,
+    subscription_text: Option<report_text::VisibleReportText>,
 }
 
 impl ClaudeOutputTextState {
     fn observe_visible_text(&mut self, text: &str) {
         if let Some(visible_text) = self.subscription_text.as_mut() {
-            let remaining = MAX_SUBSCRIPTION_TEXT_DEDUP_BYTES - visible_text.len();
-            if remaining >= 4 {
-                visible_text.push_str(&text[..text.floor_char_boundary(remaining.min(text.len()))]);
-            }
+            visible_text.observe(text);
         }
     }
 

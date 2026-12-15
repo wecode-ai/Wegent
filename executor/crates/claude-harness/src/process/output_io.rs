@@ -398,7 +398,7 @@ where
         .and_then(|path| open_debug_claude_stdout_file(&path).ok());
     let mut anonymous_block_count = 0usize;
     let mut output_text_state = ClaudeOutputTextState {
-        subscription_text: options.captures_subscription_report.then(String::new),
+        subscription_text: options.captures_subscription_report.then(Default::default),
         ..Default::default()
     };
     let mut expected_report_session = options.expected_report_session;
@@ -499,18 +499,29 @@ where
         if value.get("type").and_then(Value::as_str) == Some("user") {
             output_text_state.finish_segment();
         }
-        if value["type"] == "result"
-            && output_text_state.subscription_text.is_some()
+        if output_text_state.subscription_text.is_some()
             && expected_report_session.as_deref().is_none_or(|expected| {
                 value["session_id"].as_str().map(str::trim) == Some(expected)
             })
         {
-            if let Some(report) = crate::stream::submitted_report(&value, &async_tasks) {
-                let visible = output_text_state
+            let report = crate::stream::submitted_report(&value, &async_tasks);
+            if let Some((report, visible)) = report.and_then(|report| {
+                output_text_state
                     .subscription_text
                     .take()
-                    .unwrap_or_default();
-                if !visible.contains(report) {
+                    .map(|v| (report, v))
+            }) {
+                let already_visible = match visible.contains(report, &mut output).await {
+                    Ok(matched) => matched,
+                    Err(error) => {
+                        dispatcher.flush().await;
+                        return StreamingStdoutOutcome::InvalidStream {
+                            stdout: output,
+                            message: format!("Claude report text replay failed: {error}"),
+                        };
+                    }
+                };
+                if !already_visible {
                     output_text_state.finish_segment();
                     emit_claude_output_text(
                         &dispatcher,

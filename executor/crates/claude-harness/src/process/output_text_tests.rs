@@ -153,6 +153,47 @@ async fn a_subscription_report_from_a_different_bound_session_is_not_displayed()
 }
 
 #[tokio::test]
+async fn a_subscription_report_already_displayed_beyond_the_prefix_is_not_repeated() {
+    let prefix = "x".repeat(64 * 1024);
+    let report = "报告已完成";
+    let assistant = |text: &str| {
+        json!({"type":"assistant","message":{"role":"assistant",
+            "content":[{"type":"text","text":text}]}})
+    };
+    let stdout = [
+        assistant(&prefix),
+        assistant("报告"),
+        assistant("已完成"),
+        json!({"type":"result","subtype":"success","is_error":false,
+            "structured_output":{"final_report":report}}),
+    ]
+    .map(|event| event.to_string())
+    .join("\n");
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let outcome = read_streaming_stdout(
+        stdout.as_bytes(),
+        RecordingSink(sender),
+        ResponsesEventBuilder::new("1", "2", "test"),
+        ("1".into(), "2".into()),
+        StreamingOutputOptions {
+            captures_subscription_report: true,
+            ..Default::default()
+        },
+        None,
+        None,
+    )
+    .await;
+    assert!(matches!(outcome, StreamingStdoutOutcome::Success(_)));
+    let mut visible = String::new();
+    while let Ok(event) = receiver.try_recv() {
+        if event.event_type == "response.output_text.delta" {
+            visible.push_str(event.data["delta"].as_str().unwrap());
+        }
+    }
+    assert_eq!(visible, format!("{prefix}{report}"));
+}
+
+#[tokio::test]
 async fn native_compaction_emits_only_the_completed_root_boundary() {
     let boundary = json!({
         "type":"system",
