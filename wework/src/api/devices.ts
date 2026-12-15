@@ -25,7 +25,7 @@ import type {
 } from '@/types/devices'
 import type { DeviceGitAccountSyncResult, GitAccountSyncSummary } from '@/types/gitCredentials'
 import { filterClaudeCodeDevices, isRemoteTaskAccessEnabled } from '@/lib/device-capabilities'
-import { attachDeletedDeviceIds } from '@/lib/workbench-device'
+import { attachDeletedDeviceIds, getWorkbenchDeviceIds } from '@/lib/workbench-device'
 import {
   normalizeAbsoluteWorkspacePath,
   normalizeWorkspaceFileChunk,
@@ -37,6 +37,7 @@ import { ApiError, type HttpClient, type HttpRequestOptions } from './http'
 
 const WORKSPACE_TEXT_FILE_MAX_OUTPUT_BYTES = 1024 * 1024 * 2
 const DELETED_DEVICE_ID_QUERY_BATCH_SIZE = 64
+const DELETED_DEVICE_ID_QUERY_CONCURRENCY = 4
 
 function normalizeCandidateDeletedDeviceIds(ids?: readonly string[]): string[] {
   if (!ids || ids.length === 0) return []
@@ -117,21 +118,47 @@ export function createDeviceApi(client: HttpClient) {
     const response = await getList(firstPath)
     let deletedDeviceIds = response.deleted_device_ids
     if (candidateDeletedIds.length > DELETED_DEVICE_ID_QUERY_BATCH_SIZE) {
-      const mergedDeletedIds = new Set<string>(deletedDeviceIds ?? [])
-      for (
-        let offset = DELETED_DEVICE_ID_QUERY_BATCH_SIZE;
-        offset < candidateDeletedIds.length;
-        offset += DELETED_DEVICE_ID_QUERY_BATCH_SIZE
-      ) {
-        const batch = candidateDeletedIds.slice(offset, offset + DELETED_DEVICE_ID_QUERY_BATCH_SIZE)
-        const extraResponse = await getList(
-          `/devices?deleted_device_ids=${encodeURIComponent(batch.join(','))}`
-        )
-        for (const id of extraResponse.deleted_device_ids ?? []) {
-          mergedDeletedIds.add(id)
+      const activeAliases = new Set<string>()
+      for (const item of response.items) {
+        for (const alias of getWorkbenchDeviceIds(item)) {
+          activeAliases.add(alias)
         }
       }
-      deletedDeviceIds = [...mergedDeletedIds]
+      const remainingCandidates = candidateDeletedIds
+        .slice(DELETED_DEVICE_ID_QUERY_BATCH_SIZE)
+        .filter(id => !activeAliases.has(id))
+      if (remainingCandidates.length > 0) {
+        const batches: string[][] = []
+        for (
+          let offset = 0;
+          offset < remainingCandidates.length;
+          offset += DELETED_DEVICE_ID_QUERY_BATCH_SIZE
+        ) {
+          batches.push(
+            remainingCandidates.slice(offset, offset + DELETED_DEVICE_ID_QUERY_BATCH_SIZE)
+          )
+        }
+        const mergedDeletedIds = new Set<string>(deletedDeviceIds ?? [])
+        let nextBatchIndex = 0
+        const workerCount = Math.min(DELETED_DEVICE_ID_QUERY_CONCURRENCY, batches.length)
+        await Promise.all(
+          Array.from({ length: workerCount }, async () => {
+            while (nextBatchIndex < batches.length) {
+              const batch = batches[nextBatchIndex]
+              nextBatchIndex += 1
+              const extraResponse = await getList(
+                `/devices?deleted_device_ids=${encodeURIComponent(batch.join(','))}&deleted_only=true`
+              )
+              for (const id of extraResponse.deleted_device_ids ?? []) {
+                if (!activeAliases.has(id)) {
+                  mergedDeletedIds.add(id)
+                }
+              }
+            }
+          })
+        )
+        deletedDeviceIds = [...mergedDeletedIds]
+      }
     }
     const devices = filterClaudeCodeDevices(response.items).map(device =>
       device.device_type === 'app' &&
@@ -140,7 +167,7 @@ export function createDeviceApi(client: HttpClient) {
         ? { ...device, device_id: device.execution_target_id }
         : device
     )
-    return attachDeletedDeviceIds(devices, deletedDeviceIds)
+    return attachDeletedDeviceIds(devices, deletedDeviceIds, response.items)
   }
 
   return {

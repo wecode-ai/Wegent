@@ -511,6 +511,21 @@ async fn deleted_device_lookup_uses_indexed_targeted_batches_without_history_lim
         .collect::<Vec<_>>()
         .join(",");
     assert!(parse_candidate_deleted_device_ids(Some(&oversized_query)).is_err());
+
+    let default_query: DevicesQuery = serde_json::from_value(json!({})).unwrap();
+    assert!(!default_query.deleted_only);
+    assert!(default_query.deleted_device_ids.is_none());
+
+    let deleted_only_query: DevicesQuery = serde_json::from_value(json!({
+        "deleted_device_ids": "cloud-a,app-record-42",
+        "deleted_only": true,
+    }))
+    .unwrap();
+    assert!(deleted_only_query.deleted_only);
+    assert_eq!(
+        deleted_only_query.deleted_device_ids.as_deref(),
+        Some("cloud-a,app-record-42")
+    );
     assert_eq!(parse_app_record_id("app-record-42"), Some(42));
     assert_eq!(parse_app_record_id("app-record-0"), None);
     assert_eq!(parse_app_record_id("app-record--5"), None);

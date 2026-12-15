@@ -24,10 +24,12 @@ import {
 } from '@/providers'
 import {
   attachDeletedDeviceIds,
+  attachRegisteredDeviceIds,
   createWorkbenchDeviceResolver,
   getWorkbenchDeviceIds,
   mergeDeviceLists,
   readDeletedDeviceIds,
+  readRegisteredDeviceIds,
   workbenchDevicesShareRuntimeIdentity,
 } from '@/lib/workbench-device'
 import { mergeRuntimeWorkLists as mergeRuntimeWorkPair } from '@/features/workbench/runtimeWorkMerge'
@@ -775,11 +777,21 @@ export function createHybridWorkbenchServices(
     )
     const appDeviceRegistrations = discoveredDevices.filter(isAppDeviceRegistration)
     rememberCloudDevices(devices, appDeviceRegistrations, revision)
-    return attachDeletedDeviceIds(
-      devices,
-      readDeletedDeviceIds(discoveredDevices),
-      rememberedLocalDevices
+    // Retain aliases of still-registered remote App devices even when remote access is
+    // disabled, offline, or temporarily filtered out so their projects/pins are never pruned.
+    const registeredAppDeviceIds = appDeviceRegistrations.flatMap(registration =>
+      !isLocalDeviceId(registration.device_id) &&
+      !rememberedLocalDevices.some(local =>
+        workbenchDevicesShareRuntimeIdentity(local, registration)
+      )
+        ? getWorkbenchDeviceIds(registration)
+        : []
     )
+    attachRegisteredDeviceIds(devices, registeredAppDeviceIds, rememberedLocalDevices)
+    return attachDeletedDeviceIds(devices, readDeletedDeviceIds(discoveredDevices), [
+      ...rememberedLocalDevices,
+      ...appDeviceRegistrations,
+    ])
   }
   const listCloudDevices = (
     signal?: AbortSignal,
@@ -2277,11 +2289,16 @@ export function createHybridWorkbenchServices(
           requestOptions?.signal,
           requestOptions?.deletedDeviceIds
         )
-        return attachDeletedDeviceIds(
-          mergeKnownDevices(rememberedLocalDevices, cloudDevices),
-          readDeletedDeviceIds(cloudDevices),
+        const merged = mergeKnownDevices(rememberedLocalDevices, cloudDevices)
+        attachRegisteredDeviceIds(
+          merged,
+          readRegisteredDeviceIds(cloudDevices),
           rememberedLocalDevices
         )
+        return attachDeletedDeviceIds(merged, readDeletedDeviceIds(cloudDevices), [
+          ...rememberedLocalDevices,
+          ...currentAppDeviceRegistrations(),
+        ])
       },
       listRuntimeWork: requestOptions => listCloudRuntimeWork(requestOptions?.signal),
     },

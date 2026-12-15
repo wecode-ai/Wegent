@@ -151,6 +151,8 @@ struct DeletedDeviceKindRow {
 struct DevicesQuery {
     #[serde(default)]
     deleted_device_ids: Option<String>,
+    #[serde(default)]
+    deleted_only: bool,
 }
 
 /// Source `record_route_id`: App devices use `app-record-<id>` as the transport
@@ -1109,6 +1111,35 @@ async fn get_all_devices(
 ) -> Result<DeviceListResponse, FastApiError> {
     let candidate_deleted_ids =
         parse_candidate_deleted_device_ids(query.deleted_device_ids.as_deref())?;
+    if query.deleted_only {
+        if candidate_deleted_ids.is_empty() {
+            return Ok(DeviceListResponse {
+                items: Vec::new(),
+                total: 0,
+                deleted_device_ids: Some(Vec::new()),
+            });
+        }
+        let deleted_rows =
+            fetch_deleted_device_kind_rows(&state.mysql, user.id, &candidate_deleted_ids)
+                .await
+                .map_err(|error| {
+                    tracing::error!(%error, "deleted device kinds lookup failed");
+                    internal_error()
+                })?;
+        let deleted_ids = if deleted_rows.is_empty() {
+            Vec::new()
+        } else {
+            collect_deleted_remote_device_ids_with_active(
+                &deleted_rows,
+                &std::collections::HashSet::new(),
+            )
+        };
+        return Ok(DeviceListResponse {
+            items: Vec::new(),
+            total: 0,
+            deleted_device_ids: Some(deleted_ids),
+        });
+    }
     let items = list_all_devices(state, user.id, request_id.as_deref()).await?;
     let deleted_future = async {
         if candidate_deleted_ids.is_empty() {

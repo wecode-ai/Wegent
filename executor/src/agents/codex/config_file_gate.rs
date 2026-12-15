@@ -306,4 +306,142 @@ mod tests {
         assert_eq!(error, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN);
         assert_eq!(client.restart_if_idle().await, Ok(()));
     }
+
+    #[tokio::test]
+    async fn config_mutating_rpc_timeout_keeps_gate_until_server_finishes_write() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let config_path = home.join("config.toml");
+        let expected_url = "http://127.0.0.1:43124/backend-api/codex";
+        fs::write(
+            &config_path,
+            format!("openai_base_url = \"{expected_url}\"\nmodel = \"gpt-6.2-sol\"\n"),
+        )
+        .expect("seed config.toml");
+
+        let truncated_marker = dir.path().join("truncated-timeout");
+        let release_marker = dir.path().join("release-timeout");
+        let script = format!(
+            "while IFS= read -r line; do\n\
+               case \"$line\" in\n\
+                 *'\"method\":\"config/batchWrite\"'*)\n\
+                   id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+                   : > '{}'\n\
+                   : > '{}'\n\
+                   while [ ! -f '{}' ]; do sleep 0.01; done\n\
+                   printf 'openai_base_url = \"%s\"\\nmodel = \"gpt-6.2-sol\"\\n' '{}' > '{}'\n\
+                   printf '{{\"id\":%s,\"result\":{{}}}}\\n' \"$id\"\n\
+                   ;;\n\
+               esac\n\
+             done\n",
+            config_path.display(),
+            truncated_marker.display(),
+            release_marker.display(),
+            expected_url,
+            config_path.display(),
+        );
+
+        let client = client_with_shell_script(home.clone(), &script).await;
+        let params = json!({"edits": [], "reloadUserConfig": true});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &params)
+            .await
+            .expect("prepare config/batchWrite");
+        let rpc_task = tokio::spawn(CodexAppServerClient::send_request_and_wait(
+            "config/batchWrite",
+            params,
+            1,
+            request_id,
+            handle,
+            response_rx,
+            None,
+        ));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !truncated_marker.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("fake app-server should truncate config.toml");
+
+        let rpc_error = rpc_task
+            .await
+            .expect("join timed-out rpc task")
+            .expect_err("RPC must time out while server holds config.toml truncated");
+        assert!(
+            rpc_error.contains("timed out"),
+            "expected RPC timeout, got: {rpc_error}"
+        );
+
+        let reader_home = home.clone();
+        let read_task = tokio::spawn(async move {
+            let _read_guard = read_codex_config_file_gate(&reader_home).await;
+            native_provider::official_codex_base_url(&reader_home)
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !read_task.is_finished(),
+            "config gate must remain held after RPC timeout while server is still rewriting config.toml"
+        );
+
+        fs::write(&release_marker, "ok").expect("release slow server write");
+        let resolved_url = tokio::time::timeout(Duration::from_secs(5), read_task)
+            .await
+            .expect("reader should unblock once server completes write")
+            .expect("join reader")
+            .expect("read restored config");
+        assert_eq!(resolved_url.as_deref(), Some(expected_url));
+        client.restart().await;
+    }
+
+    #[tokio::test]
+    async fn config_mutating_rpc_releases_gate_when_timed_out_server_is_restarted() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("codex-home");
+        fs::create_dir_all(&home).expect("create codex home");
+        let received_marker = dir.path().join("received-hang");
+        let script = format!(
+            "while IFS= read -r line; do\n\
+               : > '{}'\n\
+               sleep 60\n\
+             done\n",
+            received_marker.display(),
+        );
+        let client = client_with_shell_script(home.clone(), &script).await;
+        let params = json!({"edits": [], "reloadUserConfig": true});
+        let (request_id, handle, response_rx) = client
+            .prepare_request_with_process(false, None, "config/batchWrite", &params)
+            .await
+            .expect("prepare config/batchWrite");
+        let rpc_error = CodexAppServerClient::send_request_and_wait(
+            "config/batchWrite",
+            params,
+            1,
+            request_id,
+            handle,
+            response_rx,
+            None,
+        )
+        .await
+        .expect_err("hung server must trigger RPC timeout");
+        assert!(rpc_error.contains("timed out"));
+
+        let reader_home = home.clone();
+        let read_task = tokio::spawn(async move {
+            let _read_guard = read_codex_config_file_gate(&reader_home).await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !read_task.is_finished(),
+            "gate must remain held while hung server is still alive"
+        );
+
+        client.restart().await;
+        tokio::time::timeout(Duration::from_secs(5), read_task)
+            .await
+            .expect("terminating hung server must release held config gate")
+            .expect("join reader");
+    }
 }

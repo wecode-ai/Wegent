@@ -10,7 +10,13 @@ import { createWorkbenchSessionState } from './workbenchSessionState'
 import { RuntimeTaskLifecycleStore } from './runtimeTaskLifecycle'
 import { readCachedDeviceList } from './workbenchCloudStatus'
 import { qualifyLocalRuntimeWork } from '@/lib/local-runtime-sidebar-identity'
-import { AmbiguousExecutorIdentityError, attachDeletedDeviceIds } from '@/lib/workbench-device'
+import {
+  AmbiguousExecutorIdentityError,
+  attachDeletedDeviceIds,
+  attachRegisteredDeviceIds,
+  readDeletedDeviceIds,
+} from '@/lib/workbench-device'
+import { createDeviceApi } from '@/api/devices'
 import { runtimeProjectUiId, standaloneRuntimeProjectKey } from '@/lib/runtime-project'
 import { buildRuntimeTaskRoute, navigateTo, parseRuntimeTaskRoute } from '@/lib/navigation'
 import * as refreshHelpers from './workbenchDataRefreshHelpers'
@@ -2212,5 +2218,143 @@ describe('useWorkbenchDataRefresh', () => {
     expect(targetedListDevices).toHaveBeenCalledTimes(2)
     expect(targetedListDevices.mock.calls[1]?.[0]?.deletedDeviceIds).toEqual(['legacy-old-host'])
     raceHook.unmount()
+  })
+
+  test('retains projects of registered App devices with disabled remote access and batches extra deletedDeviceIds with deleted_only=true', async () => {
+    window.localStorage.clear()
+    window.sessionStorage.clear()
+    const currentScope = workbenchCacheScope('', LOCAL_USER.id)
+    const localDevice: DeviceInfo = {
+      id: 1,
+      device_id: 'local-device',
+      name: 'Local Executor',
+      status: 'online',
+      is_default: true,
+      device_type: 'local',
+    }
+    const localWork: RuntimeWorkListResponse = {
+      projects: [
+        {
+          project: {
+            key: '/repo/app-peer',
+            name: 'App Peer Project',
+            kind: 'remote',
+            source: 'remote_project',
+          },
+          deviceWorkspaces: [
+            {
+              deviceId: 'app-record-42',
+              remoteHostId: 'app-record-42',
+              remoteAccountScope: currentScope,
+              deviceName: 'Peer Desktop',
+              deviceStatus: 'offline',
+              workspacePath: '/repo/app-peer',
+              workspaceSource: 'remote',
+              available: false,
+              mapped: true,
+              tasks: [],
+            },
+          ],
+          totalTasks: 0,
+        },
+      ],
+      chats: [],
+      totalTasks: 0,
+    }
+
+    let appDeviceRegistered = true
+    const listDevices = vi.fn().mockImplementation(async () => {
+      const visible: DeviceInfo[] = []
+      if (appDeviceRegistered) {
+        // App device disabled remote access: filtered from selectable devices,
+        // but still registered on the backend.
+        attachRegisteredDeviceIds(visible, ['app-record-42', 'peer-app-logical'])
+      }
+      return visible
+    })
+    const hook = setup(
+      vi.fn().mockResolvedValue(localWork),
+      vi.fn().mockResolvedValue([localDevice]),
+      {
+        cloudBackgroundApi: {
+          listTeams: vi.fn().mockResolvedValue([]),
+          listDevices,
+          listRuntimeWork: vi.fn().mockResolvedValue({ projects: [], chats: [], totalTasks: 0 }),
+        },
+      } as WorkbenchServices
+    )
+
+    await waitFor(() => expect(hook.result.current.cloudWorkStatus.deviceInventory).toBe('empty'))
+    expect(hook.result.current.state.runtimeWork?.projects.map(p => p.project.key)).toEqual([
+      '/repo/app-peer',
+    ])
+    expect(hook.result.current.getRemoteHostRetention()).toBeUndefined()
+
+    // Once the App device is genuinely deleted on the backend, it disappears from
+    // registeredDeviceIds and gets confirmed for pruning.
+    appDeviceRegistered = false
+    await act(async () => {
+      await hook.result.current.refreshDevices({ cloudOnly: true })
+    })
+    await waitFor(() =>
+      expect(hook.result.current.getRemoteHostRetention()).toEqual({
+        accountScope: currentScope,
+        retainedHostIds: [],
+        removedHostIds: ['app-record-42'],
+      })
+    )
+    hook.unmount()
+
+    // Verify createDeviceApi reuses the first full device inventory and sends only
+    // deleted_only=true queries for subsequent candidate batches, skipping active aliases.
+    const requestedPaths: string[] = []
+    const activeAppDevice: DeviceInfo = {
+      id: 77,
+      device_id: 'cand-070',
+      execution_target_id: 'app-record-77',
+      socket_device_id: 'app-record-77',
+      name: 'Active App Peer',
+      status: 'online',
+      is_default: false,
+      device_type: 'app',
+      bind_shell: 'claudecode',
+    }
+    const mockClient = {
+      get: vi.fn(async (path: string) => {
+        requestedPaths.push(path)
+        const query = new URLSearchParams(path.split('?')[1] ?? '')
+        const ids = (query.get('deleted_device_ids') ?? '').split(',').filter(Boolean)
+        if (query.get('deleted_only') === 'true') {
+          return {
+            items: [],
+            total: 0,
+            deleted_device_ids: ids.filter(id => id === 'cand-120' || id === 'cand-070'),
+          }
+        }
+        return {
+          items: [activeAppDevice],
+          total: 1,
+          deleted_device_ids: ids.filter(id => id === 'cand-001'),
+        }
+      }),
+    }
+    const deviceApi = createDeviceApi(
+      mockClient as unknown as Parameters<typeof createDeviceApi>[0]
+    )
+    const candidates = Array.from(
+      { length: 140 },
+      (_, idx) => `cand-${String(idx).padStart(3, '0')}`
+    )
+    const fetched = await deviceApi.listDevices({ deletedDeviceIds: candidates })
+
+    expect(fetched).toHaveLength(1)
+    expect(fetched[0].device_id).toBe('cand-070')
+    expect(readDeletedDeviceIds(fetched)).toEqual(['cand-001', 'cand-120'])
+    expect(requestedPaths).toHaveLength(3)
+    expect(requestedPaths[0]).not.toContain('deleted_only=true')
+    expect(requestedPaths[1]).toContain('deleted_only=true')
+    expect(requestedPaths[2]).toContain('deleted_only=true')
+    // Active alias cand-070 discovered in the first full response must not be re-queried.
+    expect(requestedPaths.slice(1).join('&')).not.toContain('cand-070')
   })
 })
