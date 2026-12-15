@@ -200,6 +200,15 @@ function IndependentIssueDialogContent({
   }
   const ref = useRef<HTMLDivElement>(null)
   const activityList = useRef<HTMLDivElement>(null)
+  // Closing with a comment commits a second timeline row after the comment has rendered.
+  const followLocalActivity = (list: HTMLDivElement | null) => {
+    if (!list) return
+    requestAnimationFrame(() => {
+      if (activityList.current !== list) return
+      const viewport = findTaskCommentScrollContainer(list)
+      if (viewport) viewport.scrollTop = viewport.scrollHeight
+    })
+  }
   const opener = useRef(typeof document === 'undefined' ? null : document.activeElement)
   const discardClosesEditor = useRef(false)
   const attachmentRequestId = useRef<string | undefined>(undefined)
@@ -422,7 +431,9 @@ function IndependentIssueDialogContent({
                       ? t('issue_creation.saved_detail_unavailable')
                       : saveUnconfirmed
                         ? t('issue_creation.save_unconfirmed')
-                        : error}
+                        : errorKind === 'missing-project'
+                          ? t('issue_creation.project_unavailable')
+                          : error}
                 </span>
                 {!editing ? (
                   <ControlButton
@@ -498,6 +509,7 @@ function IndependentIssueDialogContent({
                 busy={busy}
                 titleSlot={titleSlot}
                 onDirtyChange={setDirty}
+                onProjectChange={state.projectChanged}
                 onCancel={cancelEditing}
                 onSave={(input, shareFiles, fileIds) => {
                   if (!issue && !shareDraft && shareFiles.length && !attachmentRequestId.current) {
@@ -668,7 +680,16 @@ function IndependentIssueDialogContent({
                       composer={
                         <IssueWebCommentComposer
                           issueId={issue.id}
-                          issueActions={commentActions}
+                          issueActions={
+                            commentActions && {
+                              ...commentActions,
+                              async toggle(closed) {
+                                const list = activityList.current
+                                await commentActions.toggle(closed)
+                                if (closed) followLocalActivity(list)
+                              },
+                            }
+                          }
                           assignment={commentAssignment}
                           attachmentApi={attachmentApi}
                           canComment={!busy}
@@ -679,6 +700,7 @@ function IndependentIssueDialogContent({
                           translate={translateDetail}
                           sendKey={commentSendKey}
                           send={async (message, mentions) => {
+                            const list = activityList.current
                             const users = (mentions ?? [])
                               .filter(mention => mention.type === 'user')
                               .map(mention => Number(mention.id))
@@ -688,15 +710,7 @@ function IndependentIssueDialogContent({
                               )
                             }
                             refreshTaskBindings()
-                            // Follow only local sends, after the refreshed rows and cleared draft render.
-                            const list = activityList.current
-                            if (list) {
-                              requestAnimationFrame(() => {
-                                if (activityList.current !== list) return
-                                const viewport = findTaskCommentScrollContainer(list)
-                                if (viewport) viewport.scrollTop = viewport.scrollHeight
-                              })
-                            }
+                            followLocalActivity(list)
                           }}
                           onSent={() => {}}
                           onError={() => {}}

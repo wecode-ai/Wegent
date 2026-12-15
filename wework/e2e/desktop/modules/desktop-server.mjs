@@ -1334,8 +1334,7 @@ class DesktopE2EServer {
 
   visualStep = 0
 
-  // Opt-in local review. The next action's before-frame records the preceding
-  // checks' settled state without changing CI timing or recording typed values.
+  // The previous full-window capture is the baseline for the next step.
   async captureStep(step, phase) {
     const data = await this.commandForClient(this.activeControlClientId, 'capture', 'body')
     const prefix = 'data:image/png;base64,'
@@ -1355,7 +1354,7 @@ class DesktopE2EServer {
       )
     ) {
       const step = 'ui-' + String(++this.visualStep).padStart(4, '0') + '-' + action
-      await this.captureStep(step, '1-before')
+      if (this.visualStep === 1) await this.captureStep(step, '1-before')
       const readyBefore = this.readyCount
       const value = await this.commandForClient(
         this.activeControlClientId,

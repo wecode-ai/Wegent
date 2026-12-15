@@ -69,6 +69,7 @@ export function IndependentIssueEditor({
   onSave,
   onCancel,
   onDirtyChange,
+  onProjectChange,
   ShareFiles,
   renderExecutionSettings,
   initialAssignee,
@@ -94,6 +95,7 @@ export function IndependentIssueEditor({
   onSave(input: IssueCreationInput, files: File[], conversationFileIds: string[]): Promise<void>
   onCancel(): void
   onDirtyChange?(dirty: boolean): void
+  onProjectChange?(): void
   ShareFiles?: IssueShareFiles
   closeButton?: ReactNode
   resumedDraft?: IssueCreationStash
@@ -263,6 +265,7 @@ export function IndependentIssueEditor({
                 }
                 value={projectSelection}
                 onChange={value => {
+                  if (value !== projectSelection) onProjectChange?.()
                   setProjectId(value)
                   shareDraft?.projectPreference?.save(value)
                 }}
@@ -307,6 +310,7 @@ export function IndependentIssueEditor({
       creationVisibility,
       projectSelection,
       setProjectId,
+      onProjectChange,
       shareDraft,
       loadingProjects,
       projectError,

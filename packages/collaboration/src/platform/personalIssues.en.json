@@ -93,6 +93,7 @@
     "unconfirmed_discard_hint": "The current form contents will be discarded. Any saved Issue will remain. Check the Issue list after closing to confirm the save result.",
     "save_unconfirmed": "The save result could not be confirmed. Your draft is kept. Check your connection and whether the Issue was saved before retrying.",
     "saved_detail_unavailable": "The Issue was created. Its details could not be opened. Try reloading the details.",
+    "project_unavailable": "This project no longer exists or you no longer have access. Select another project or remove the project association.",
     "projects_load_failed": "Could not load projects. Please retry.",
     "participants_load_failed": "Could not load participants. Please retry.",
     "project_devices_load_failed": "Could not load project device settings. Please retry.",
