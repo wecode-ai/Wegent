@@ -474,20 +474,30 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
   const parentOptions = allItems.filter(candidate => !excludedParentIds.has(candidate.id))
   const childIssueId = item?.id
   const childIssueProjectId = item?.cloud_project_id
-  const childItems = useMemo(
-    () =>
-      childIssueId
-        ? [
-            ...new Map([...commentChildren, ...allItems].map(child => [child.id, child])).values(),
-          ].filter(
-            candidate =>
-              candidate.parent_id === childIssueId &&
-              candidate.cloud_project_id === childIssueProjectId &&
-              (!workspacePanel || candidate.can_view_detail !== false)
-          )
-        : [],
-    [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel]
-  )
+  const { childItems, childProgress } = useMemo(() => {
+    const childItems: CloudLoopItem[] = []
+    const childProgress = { approval: 0, active: 0, idle: 0, done: 0 }
+    if (!childIssueId) return { childItems, childProgress }
+
+    const byId = new Map<string, CloudLoopItem>()
+    for (const child of commentChildren) byId.set(child.id, child)
+    for (const child of allItems) byId.set(child.id, child)
+    for (const child of byId.values()) {
+      if (
+        child.parent_id !== childIssueId ||
+        child.cloud_project_id !== childIssueProjectId ||
+        (workspacePanel && child.can_view_detail === false)
+      ) {
+        continue
+      }
+      childItems.push(child)
+      if (child.status === 'completed') childProgress.done++
+      else if (child.status === 'in_progress' || child.status === 'in_review')
+        childProgress.active++
+      else childProgress.idle++
+    }
+    return { childItems, childProgress }
+  }, [allItems, commentChildren, childIssueId, childIssueProjectId, workspacePanel])
   const itemHasActiveTask = item ? (extensions?.isExecutionActive?.(item) ?? false) : false
   const displayedTasks = props.showCurrentTaskOnly
     ? itemHasActiveTask
@@ -934,6 +944,8 @@ export function useSharedIssueDetailModel(props: TodoEditorProps) {
     effectiveTasks,
     parentOptions,
     childItems,
+    childProgress,
+    completedChildCount: childProgress.done,
     displayedTasks,
     executionChildItems,
     executionTaskCount,

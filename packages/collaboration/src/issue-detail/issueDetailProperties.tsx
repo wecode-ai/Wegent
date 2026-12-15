@@ -324,7 +324,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     setStatusHistoryTrigger,
     effectiveTasks,
     parentOptions,
-    childItems,
     statusLabel,
     parentItem,
     assigneeName,
@@ -1129,10 +1128,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
       ) : null}
     </>
   )
-  const completedChildCount =
-    twoColumn && !workspacePanel
-      ? childItems.filter(child => child.status === 'completed').length
-      : 0
   const propertyRows =
     workspacePanel && item
       ? [
@@ -1309,7 +1304,6 @@ export function createIssueDetailProperties(model: IssueDetailModel) {
     collaboratorPickerProps,
     railProps,
     creator,
-    completedChildCount,
     workspaceProperties,
     fullScreenReadingColumn,
     fullScreenSectionPadding,

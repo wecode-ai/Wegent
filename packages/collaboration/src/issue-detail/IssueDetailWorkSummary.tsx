@@ -29,6 +29,7 @@ export function IssueDetailWorkSummary({
     executionTaskCount,
     displayedTasks,
     childItems,
+    childProgress,
     statusOptions,
     effectiveTasks,
     deliveries,
@@ -225,7 +226,7 @@ export function IssueDetailWorkSummary({
         <IssueLinkedTasks
           key={`children-${item.id}`}
           compact={compactPanel('children')}
-          childOnly
+          childProgress={childProgress}
           tasks={EMPTY_TASKS}
           childItems={childItems}
           statusOptions={statusOptions}

@@ -128,7 +128,7 @@ type LinkedEntry =
 
 export function IssueLinkedTasks({
   tasks,
-  childOnly,
+  childProgress,
   compact,
   childItems,
   statusOptions,
@@ -144,7 +144,7 @@ export function IssueLinkedTasks({
   onOpenChildTask,
   translate,
 }: {
-  childOnly?: boolean
+  childProgress?: Readonly<Record<ProgressSegment['state'], number>>
   tasks: SharedIssueDetailTaskBinding[]
   compact: CompactPanel
   childItems: CollaborationIssue[]
@@ -161,7 +161,9 @@ export function IssueLinkedTasks({
   onOpenChildTask?: (child: CollaborationIssue) => void
   translate: CollaborationTranslate
 }) {
+  const childOnly = childProgress !== undefined
   const progress = useMemo(() => {
+    if (childProgress) return childProgress
     const counts = { approval: 0, active: 0, idle: 0, done: 0 }
     if (taskExecutionStates) {
       for (const task of tasks) {
@@ -174,13 +176,8 @@ export function IssueLinkedTasks({
     } else {
       counts.idle = tasks.length
     }
-    for (const child of childItems) {
-      if (child.status === 'completed') counts.done++
-      else if (child.status === 'in_progress' || child.status === 'in_review') counts.active++
-      else counts.idle++
-    }
     return counts
-  }, [tasks, childItems, taskExecutionStates])
+  }, [tasks, childProgress, taskExecutionStates])
   const shouldRenderEntries = compact.open
   const tasksByRecency = useMemo(
     () =>
