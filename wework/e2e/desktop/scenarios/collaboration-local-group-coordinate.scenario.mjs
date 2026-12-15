@@ -1,3 +1,4 @@
+import { verifyLocalTemplateRunner } from '../modules/local-template-runner.mjs'
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
 import assert from 'node:assert/strict'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
@@ -960,6 +961,8 @@ export async function createDesktopScenario({
         agentId: group.collectorId,
         pipeline,
       })
+      await control.command('click', scoped('[data-testid="cloud-todo-detail-close"]'))
+      await verifyLocalTemplateRunner(control, CONTENT, uiTimeoutMs)
     },
 
     diagnostics() {

@@ -391,7 +391,7 @@ describe('createLocalAppServices', () => {
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
       if (method === 'runtime.codex.catalog.custom.write') return {}
       if (method === 'runtime.codex.app_server.restart') return { restarted: true }
-      if (method === 'projects.list') return [project]
+      if (method === 'projects.get') return project
       if (method === 'todos.get') return task
       if (method === 'runtime.runner.catalog') {
         return {
@@ -672,7 +672,7 @@ describe('createLocalAppServices', () => {
     }
     const updates: Array<Record<string, unknown>> = []
     const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'projects.list') return [project]
+      if (method === 'projects.get') return project
       if (method === 'todos.get') return task
       if (method === 'runtime.runner.catalog') {
         return { runtimes: ['codex'], models: [] }

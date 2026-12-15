@@ -256,7 +256,7 @@ export function AgentModelFields({
           testId={`${prefix}-model`}
           options={options}
           placeholder={t('workbench.agent_creator_model_placeholder')}
-          disabled={disabled || routing.loading || !environmentSelected}
+          disabled={disabled || routing.loading || !environmentSelected || options.length === 0}
           value={modelValue}
           onChange={selectedValue => {
             if (selectedValue === 'user_select') {

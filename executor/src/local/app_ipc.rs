@@ -2846,12 +2846,18 @@ async fn handle_task_runtime_request(
         "todos.get" => {
             let project_id = required_task_string(&params, "project_id")?;
             let task_id = required_task_string(&params, "task_id")?;
-            serialize_task_value(
-                runtime
-                    .get_task(project_id, task_id)
-                    .await
-                    .map_err(task_runtime_error)?,
-            )
+            let task = runtime
+                .get_task(project_id, task_id)
+                .await
+                .map_err(task_runtime_error)?;
+            let mut value = serialize_task_value(&task)?;
+            if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
+                value["comment_model"] = runtime
+                    .comment_model(&task, agent)
+                    .map_err(task_runtime_error)?
+                    .unwrap_or(Value::Null);
+            }
+            Ok(value)
         }
         "todos.assignment_receipts" => serialize_task_value(
             runtime

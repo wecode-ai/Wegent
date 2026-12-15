@@ -472,6 +472,7 @@ def admit_collaboration_batch(
     root = None
     turn_scope = None
     manager = manager_execution = None
+    runner_selection = None
     if values.manager_agent_id:
         manager = _require_project_agent(
             db, project_id=project_id, agent_id=values.manager_agent_id
@@ -498,10 +499,9 @@ def admit_collaboration_batch(
             turn_scope = managed_turn_scope(db, manager_execution, task_id, subtask_id)
             values.manager_runtime_task_id = str(subtask_id)
         sender_id, sender_name = manager.id, manager.title or manager.name
-        server_dispatch = (
-            manager_execution.runtime_origin_context.get("dispatch_protocol_version")
-            == 2
-        )
+        origin = manager_execution.runtime_origin_context
+        server_dispatch = origin.get("dispatch_protocol_version") == 2
+        runner_selection = origin.get("runner_selection")
         if (
             server_dispatch
             and manager_execution.executor_owner_user_id != current_user.id
@@ -703,6 +703,7 @@ def admit_collaboration_batch(
                             else {}
                         ),
                         "dispatch_role": "member",
+                        "runner_selection": runner_selection,
                         "dispatch_task_id": item.id,
                         "manager_agent_id": manager.id if manager else None,
                         "dispatch_protocol_version": 2,

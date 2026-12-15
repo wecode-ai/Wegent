@@ -673,6 +673,34 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
         **scenario.parent.metadata_json,
         "collaboration_group": {"id": group["id"]},
     }
+    device = (
+        test_db.query(Kind)
+        .filter_by(
+            kind="Device",
+            name=leader.device_id,
+            namespace="default",
+            user_id=test_user.id,
+        )
+        .one()
+    )
+    model = {"runtime": "codex", "provider": "openai", "model_id": "model-x"}
+    device.json = {
+        "spec": {
+            "deviceType": "local",
+            "runnerCatalog": {
+                "models": [{**model, "label": "Model X", "local_model_id": "local-x"}]
+            },
+        }
+    }
+    worker.metadata_json = {
+        **worker.metadata_json,
+        "execution_policy": {"mode": "user_select"},
+        "model_policy": {"mode": "user_select"},
+    }
+    intent["origin_context"]["runner_selection"] = {
+        "execution_policy": {"mode": "fixed", "environment_id": str(device.id)},
+        "model": model,
+    }
     intent["origin_context"]["dispatch_protocol_version"] = 2
     scenario.execution.execution_payload = json.dumps(intent)
     test_db.commit()
@@ -798,6 +826,9 @@ def test_server_round_replays_human_receipt_and_rejects_changed_list(
         )
     assert changed.value.status_code == 409
     member = test_db.get(LoopItemExecution, execution_id)
+    route = member.runtime_selection["runner_routing"]
+    assert route["execution_policy"]["environment_id"] == str(device.id)
+    assert route["model"]["model_id"] == model["model_id"]
     assert member.runtime_origin_context["workflow_task_title"] == "Review"
     assert (
         member.runtime_origin_context["execution_prompt"]
