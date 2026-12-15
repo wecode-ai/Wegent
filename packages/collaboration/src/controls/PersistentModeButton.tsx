@@ -23,23 +23,31 @@ export function persistentModeControl(
   selectOption: ModelSelectorProps['onSelectModelOption'],
   selectWithOptions: ModelSelectorProps['onSelectModelAndOptions']
 ): PersistentModeControl | undefined {
-  if (!model || !reasoning || !selectOption || !supportsPersistentMode(model)) return
+  if (!model || !selectOption || !supportsPersistentMode(model)) return
   const active = options.reasoning === 'persistent'
   return {
     active,
     toggle(previousReasoning) {
       const { reasoningBeforePersistent, ...fixed } = options
-      const next = active
-        ? {
-            ...fixed,
-            reasoning: reasoning.options.some(option => option.value === reasoningBeforePersistent)
-              ? reasoningBeforePersistent
-              : reasoning.defaultValue,
-          }
-        : withPersistentMode(
-            options,
-            previousReasoning ?? options.reasoning ?? reasoning.defaultValue
-          )
+      if (active) {
+        const nextReasoning = reasoning
+          ? reasoning.options.some(option => option.value === reasoningBeforePersistent)
+            ? reasoningBeforePersistent
+            : reasoning.defaultValue
+          : undefined
+        if (nextReasoning !== undefined) {
+          fixed.reasoning = nextReasoning
+        } else {
+          delete fixed.reasoning
+        }
+        if (selectWithOptions) selectWithOptions(model, fixed)
+        else selectOption('reasoning', nextReasoning ?? '')
+        return
+      }
+      const next = withPersistentMode(
+        options,
+        previousReasoning ?? options.reasoning ?? reasoning?.defaultValue
+      )
       if (selectWithOptions) selectWithOptions(model, next)
       else selectOption('reasoning', next.reasoning)
     },

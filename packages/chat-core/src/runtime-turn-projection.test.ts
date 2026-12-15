@@ -323,6 +323,64 @@ describe("assistant view identity", () => {
     expect(updatedIds.has("projected-inline")).toBe(true);
     expect(updatedIds.has("guidance-2")).toBe(true);
     expect(initialIds.has("guidance-2")).toBe(false);
+
+    // A delayed steer receipt or reconcile matching message.id must not duplicate
+    // a native guidance item whose item.id differs from message.id.
+    const nativeWithPos: RuntimeConversationTurn = {
+      ...turn,
+      items: [
+        text,
+        {
+          id: "native-transcript-item-1",
+          position: 3,
+          type: "user_message",
+          message: {
+            id: "projected-inline",
+            role: "user",
+            content: "Shown in transcript",
+            status: "done",
+            runtimeGuidance: true,
+          },
+        },
+      ],
+    };
+    const afterDelayedSteer = appendRuntimeConversationGuidance(
+      [nativeWithPos],
+      "turn-1",
+      {
+        id: "projected-inline",
+        role: "user",
+        content: "Shown in transcript",
+        status: "pending",
+        runtimeGuidance: true,
+      },
+      "steer",
+    );
+    expect(afterDelayedSteer[0]).toBe(nativeWithPos);
+    expect(afterDelayedSteer[0].items).toHaveLength(2);
+
+    const afterReconcile = appendRuntimeConversationGuidance(
+      afterDelayedSteer,
+      "turn-1",
+      {
+        id: "projected-inline",
+        role: "user",
+        content: "Shown in transcript",
+        status: "done",
+        runtimeGuidance: true,
+      },
+      "reconcile",
+    );
+    expect(afterReconcile[0].items).toHaveLength(2);
+    expect(afterReconcile[0].items[1]).toMatchObject({
+      id: "native-transcript-item-1",
+      position: 3,
+      type: "user_message",
+      message: { id: "projected-inline", status: "done", runtimeGuidance: true },
+    });
+    expect(runtimeConversationTurnGuidanceIds(afterReconcile[0]).has("projected-inline")).toBe(
+      true,
+    );
   });
 
   it("tracks active top-level sleep across trailing guidance, block_updated, and non-monotonic IDs", () => {

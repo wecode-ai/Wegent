@@ -452,6 +452,45 @@ describe("Catalog reasoning and independent recommended presets", () => {
     const preserved = normalizeModelOptions(persistentOnly, { reasoning: 'persistent' })
     expect(preserved.reasoning).toBe('persistent')
     expect(preserved.reasoningBeforePersistent).toBeUndefined()
+
+    // Desktop ∞ button must remain available to exit and re-enter Persistent mode
+    // on persistent-only models that expose no fixed reasoning slider.
+    renderSelector(persistentOnly, 'en', preserved, true)
+    const toggle = element('model-persistent-mode-toggle')
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    act(() => toggle.click())
+    expect(element('model-persistent-mode-toggle').getAttribute('aria-pressed')).toBe('false')
+    act(() => element('model-persistent-mode-toggle').click())
+    expect(element('model-persistent-mode-toggle').getAttribute('aria-pressed')).toBe('true')
+
+    // Mobile drawer must also expose the ∞ toggle on persistent-only models.
+    function MobilePersistentOnlyHarness() {
+      const [selection, setSelection] = useState<ModelOptions>(preserved)
+      return (
+        <ModelSelector
+          translate={createCollaborationTranslator('en')}
+          isMobile
+          persistentModeEnabled
+          models={[persistentOnly]}
+          selectedModel={persistentOnly}
+          selectedModelOptions={selection}
+          disabled={false}
+          onSelectModel={vi.fn()}
+          onSelectModelOption={(key, value) =>
+            setSelection(current =>
+              normalizeModelOptions(persistentOnly, { ...current, [key]: value })
+            )
+          }
+          onOpenModelSettings={vi.fn()}
+        />
+      )
+    }
+    act(() => root.render(<MobilePersistentOnlyHarness />))
+    act(() => element('model-selector-button').click())
+    expect(element('model-persistent-mode-toggle').getAttribute('aria-pressed')).toBe('true')
+    act(() => element('model-persistent-mode-toggle').click())
+    act(() => element('model-selector-button').click())
+    expect(element('model-persistent-mode-toggle').getAttribute('aria-pressed')).toBe('false')
   })
 
   it('unlocks a model-only preset stop to the model default effort without onSelectModelAndOptions', () => {

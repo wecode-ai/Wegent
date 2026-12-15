@@ -727,13 +727,19 @@ export function reduceRuntimeConversationTurns(
   }
 }
 
+function matchesGuidanceMessage(item: RuntimeConversationItem, messageId: string): boolean {
+  return (
+    item.type === 'user_message' &&
+    (item.id === messageId || item.message.id === messageId)
+  )
+}
+
 function removeGuidanceFromOtherTurns(
   turns: RuntimeConversationTurn[],
   turnId: string,
   messageId: string
 ): RuntimeConversationTurn[] {
-  const matches = (item: RuntimeConversationItem) =>
-    item.type === 'user_message' && item.id === messageId
+  const matches = (item: RuntimeConversationItem) => matchesGuidanceMessage(item, messageId)
   return turns
     .filter(turn =>
       turn.id !== null || turn.clientUserMessageId !== messageId || !turn.items.every(matches)
@@ -758,9 +764,7 @@ export function appendRuntimeConversationGuidance(
   // A matching applied event can settle that item without scanning older turns.
   let sameTurn = source === 'steer'
   const updated = updateTurn(turns, turnId, (turn, edits) => {
-    const index = turn.items.findIndex(
-      item => item.type === 'user_message' && item.id === guidance.id
-    )
+    const index = turn.items.findIndex(item => matchesGuidanceMessage(item, guidance.id))
     const existing = turn.items[index]
     if (existing?.type === 'user_message') {
       // Native delivery can precede the steer receipt.
@@ -771,9 +775,15 @@ export function appendRuntimeConversationGuidance(
         guidance.status === 'done'
     }
     const item: RuntimeConversationItem = {
-      id: guidance.id,
+      id: existing?.type === 'user_message' ? existing.id : guidance.id,
+      ...(existing?.position !== undefined ? { position: existing.position } : {}),
       type: 'user_message',
-      message: { ...guidance, subtaskId: turnId, turnId },
+      message: {
+        ...(existing?.type === 'user_message' ? existing.message : undefined),
+        ...guidance,
+        subtaskId: turnId,
+        turnId,
+      },
     }
     edits.record(existing, item)
     return {

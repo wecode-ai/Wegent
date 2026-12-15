@@ -108,8 +108,10 @@ export function ModelSelectorSimplePanel({
   const currentEffort =
     normalizeModelOptionValue('reasoning', selectedModelOptions.reasoning) ??
     getControlsForModel(selectedModel).find(candidate => candidate.id === 'reasoning')?.defaultValue
+  const steps = usePowerSlider ? powerSettings.length : (control?.options.length ?? 0)
   // A preset drag can reach a supported model even when its starting model lacks ∞.
-  const canPull = persistentModeEnabled && Boolean(effectivePersistentMode || usePowerSlider)
+  const canPull =
+    persistentModeEnabled && steps > 0 && Boolean(effectivePersistentMode || usePowerSlider)
   function applyFallbackSetting(target: ModelPowerSetting) {
     if (
       !isSameModelSelection(target.model, selectedModel) &&
@@ -122,6 +124,7 @@ export function ModelSelectorSimplePanel({
       getControlsForModel(target.model).find(candidate => candidate.id === 'reasoning')
         ?.defaultValue
     if (effort) onSelectModelOption('reasoning', effort)
+    else if (selectedModelOptions.reasoning === 'persistent') onSelectModelOption('reasoning', '')
   }
   function commitSetting(target: ModelPowerSetting) {
     if (
@@ -165,7 +168,6 @@ export function ModelSelectorSimplePanel({
     }
   )
   const ready = pull.stage === 'ready'
-  const steps = usePowerSlider ? powerSettings.length : (control?.options.length ?? 0)
   function unlockSetting(index: number) {
     if (usePowerSlider) return powerSettings[index]
     const option = control?.options[index]
@@ -204,6 +206,7 @@ export function ModelSelectorSimplePanel({
     if (pull.stage === 'holding') return t('workbench.persistent_mode_hold', '按住以开启持续模式')
     if (pull.stage === 'pulling')
       return t('workbench.persistent_mode_pull', '继续右拖，直到 ∞ 开始填充')
+    if (!steps) return t('workbench.persistent_mode_hint', 'Works longer and may use more quota')
     if (active) {
       return t('workbench.persistent_mode_exit', '点击 ∞ 或向左拖动，返回普通思考等级')
     }
@@ -324,9 +327,9 @@ export function ModelSelectorSimplePanel({
               mode={effectivePersistentMode}
               translate={t}
               stage={pull.stage}
-              lens={pull.lens}
+              lens={steps > 0 ? pull.lens : undefined}
               onFilled={pull.onFilled}
-              unlock={unlock}
+              unlock={steps > 0 ? unlock : undefined}
             />
           </div>
         )}

@@ -670,6 +670,7 @@ export function ModelSelector({
             controlsBelowModels={controlsBelowModels}
             renderMobileControlSection={renderMobileControlSection}
             supportsReasoningControl={Boolean(reasoningControl)}
+            persistentMode={persistentMode}
             familyGroups={familyGroups}
             activeGroup={activeGroup}
             activateMobileFamily={activateMobileFamily}

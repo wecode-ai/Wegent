@@ -229,9 +229,15 @@ export function supportsPersistentMode(model: UnifiedModel | null): boolean {
   return model?.type === 'runtime' && getConfigUi(model).supportsPersistentMode === true
 }
 
-export function withPersistentMode(options: ModelOptions, previousReasoning: string): ModelOptions {
+export function withPersistentMode(
+  options: ModelOptions,
+  previousReasoning?: string
+): ModelOptions {
   if (options.reasoning === 'persistent') return options
-  return { ...options, reasoningBeforePersistent: previousReasoning, reasoning: 'persistent' }
+  const { reasoningBeforePersistent: _, ...rest } = options
+  return previousReasoning
+    ? { ...rest, reasoningBeforePersistent: previousReasoning, reasoning: 'persistent' }
+    : { ...rest, reasoning: 'persistent' }
 }
 
 /** Keep all unrelated selection and routing fields when reverting to a fixed effort. */
