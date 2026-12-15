@@ -10,9 +10,13 @@
 }
 
 .assistant-chat-transcript {
-  --conversation-text-bubble-max-width: 456px;
-  --conversation-assistant-bubble-padding: 12px;
-  --assistant-bubble-max-width: min(var(--conversation-text-bubble-max-width), 100%);
+  --conversation-text-bubble-max-width-ratio: 0.88;
+  --conversation-text-bubble-min-clearance: 72px;
+  --conversation-assistant-bubble-padding: 16px;
+  --assistant-bubble-max-width: min(
+    calc(100% * var(--conversation-text-bubble-max-width-ratio)),
+    calc(100% - var(--conversation-text-bubble-min-clearance))
+  );
   --assistant-status-background: color-mix(
     in srgb,
     rgb(var(--color-assistant-reply-surface)),
@@ -20,7 +24,23 @@
   );
 }
 
-.assistant-chat-transcript [data-user-message-bubble] {
+.assistant-chat-transcript
+  [data-testid='message-user']
+  > [data-testid='message-hover-region']:not(:has([data-testid='message-image-attachments'])) {
+  max-width: var(--assistant-bubble-max-width);
+}
+
+.assistant-chat-transcript
+  [data-testid='message-user']
+  > [data-testid='message-hover-region']:not(:has([data-testid='message-image-attachments']))
+  [data-user-message-bubble] {
+  max-width: 100%;
+}
+
+.assistant-chat-transcript
+  [data-testid='message-user']
+  > [data-testid='message-hover-region']:has([data-testid='message-image-attachments'])
+  [data-user-message-bubble] {
   max-width: var(--assistant-bubble-max-width);
 }
 

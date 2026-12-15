@@ -73,7 +73,10 @@ import {
 import type { ChatInputHandle, ChatSubmitOptions } from '@/components/chat/ChatInput'
 import { BufferedChatInput } from '@/components/layout/BufferedChatInput'
 import { retryRuntimeConversation } from '@wegent/collaboration/execution/retryRuntimeConversation'
-import { DESKTOP_MESSAGE_LIST_CLASS } from '@/components/layout/desktopChatLayout'
+import {
+  DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS,
+  DESKTOP_MESSAGE_LIST_CLASS,
+} from '@/components/layout/desktopChatLayout'
 import { DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS } from '@/components/layout/desktopWorkbenchMainHelpers'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
@@ -1139,6 +1142,9 @@ export function TemporaryChatPanel({
     scopedHistory.available &&
     (!readOnly || Boolean(allowRequestUserInput && pendingRequest))
   const hasExpandedComposerOverlay = expanded && (showComposer || Boolean(onRestoreConversation))
+  const messageListWidthClass = isAssistantView
+    ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS
+    : DESKTOP_MESSAGE_LIST_CLASS
   const layout = (
     <TemporaryConversationLayout
       messageCount={messageCount}
@@ -1157,6 +1163,7 @@ export function TemporaryChatPanel({
       }
       expanded={expanded}
       wideComposer={wideComposer}
+      contentWidthClassName={isAssistantView ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS : undefined}
       showWorkbenchBackground={showWorkbenchBackground}
       onRestoreConversation={onRestoreConversation}
       translate={conversationTranslate}
@@ -1384,7 +1391,7 @@ export function TemporaryChatPanel({
         conversationKey={address?.taskId ?? instanceId}
         className="min-h-0 flex-1"
         contentClassName="min-h-full shrink-0"
-        messageListClassName={`${DESKTOP_MESSAGE_LIST_CLASS} ${
+        messageListClassName={`${messageListWidthClass} ${
           hasExpandedComposerOverlay ? 'pb-2' : 'pb-4'
         } pt-5 ${isAssistantView ? 'assistant-chat-transcript' : ''}`}
         scrollButtonClassName={expanded ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS : undefined}
@@ -1415,8 +1422,8 @@ export function TemporaryChatPanel({
         }
         contentFooterClassName={
           hasExpandedComposerOverlay
-            ? `${DESKTOP_MESSAGE_LIST_CLASS} shrink-0 pb-6`
-            : DESKTOP_MESSAGE_LIST_CLASS
+            ? `${messageListWidthClass} shrink-0 pb-6`
+            : messageListWidthClass
         }
         scrollTestId="right-workspace-chat-scroll-area"
         overlayScrollbar
