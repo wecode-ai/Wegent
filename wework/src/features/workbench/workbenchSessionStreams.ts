@@ -86,15 +86,8 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
   }
   const tokenMetricsAddresses = new Map<string, RuntimeTaskAddress>()
   const tokenMetricsActiveTurns = new Map<string, string>()
-  const pendingTokenMetricsUsage = new Map<string, RuntimeContextUsage>()
-  const tokenMetricsUsageKey = (address: RuntimeTaskAddress, turnId: string) =>
-    runtimeConversationKey(address) + '\0' + turnId
-  const clearPendingTokenMetricsUsage = (taskKey: string) => {
-    const prefix = taskKey + '\0'
-    for (const usageKey of pendingTokenMetricsUsage.keys()) {
-      if (usageKey.startsWith(prefix)) pendingTokenMetricsUsage.delete(usageKey)
-    }
-  }
+  const contextUsageByTask = new Map<string, RuntimeContextUsage>()
+  const turnMetricsStarted = new Set<string>()
   const rememberTokenMetricsAddress = (address: RuntimeTaskAddress) => {
     const key = runtimeConversationKey(address)
     tokenMetricsAddresses.delete(key)
@@ -104,7 +97,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       if (oldest === undefined) break
       tokenMetricsAddresses.delete(oldest)
       tokenMetricsActiveTurns.delete(oldest)
-      clearPendingTokenMetricsUsage(oldest)
+      contextUsageByTask.delete(oldest)
     }
   }
   const activeTokenMetricsTurn = (address: RuntimeTaskAddress) => {
@@ -134,10 +127,12 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       const key = runtimeConversationKey(address)
       tokenMetricsActiveTurns.delete(key)
       tokenMetricsActiveTurns.set(key, turnId)
+      const turnKey = key + '\0' + turnId
+      if (turnMetricsStarted.has(turnKey)) return
+      turnMetricsStarted.add(turnKey)
       settleRuntimeConversationAcceptedMessage(address)
-      const usageKey = tokenMetricsUsageKey(address, turnId)
-      beginRuntimeTokenMetrics({ address, turnId }, pendingTokenMetricsUsage.get(usageKey) ?? null)
-      pendingTokenMetricsUsage.delete(usageKey)
+      beginRuntimeTokenMetrics({ address, turnId }, contextUsageByTask.get(key) ?? null)
+      contextUsageByTask.delete(key)
       owner.telemetry.onAssistantStart(address, turnId)
     },
     onAssistantFirstToken: (address, turnId) => {
@@ -156,6 +151,7 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       const key = runtimeConversationKey(address)
       if (tokenMetricsActiveTurns.get(key) === turnId) {
         tokenMetricsActiveTurns.delete(key)
+        turnMetricsStarted.delete(key + '\0' + turnId)
         settleRuntimeTokenMetrics({ address, turnId })
       }
       settleRuntimeConversationSubagents(address)
@@ -189,25 +185,23 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
         const activeTurnId = activeTokenMetricsTurn(address)
         if (activeTurnId) {
           recordRuntimeTokenUsage({ address, turnId: activeTurnId }, usage)
+        } else {
+          const key = runtimeConversationKey(address)
+          contextUsageByTask.delete(key)
+          contextUsageByTask.set(key, usage)
+          while (contextUsageByTask.size > MAX_RETAINED_TOKEN_METRICS_TASKS) {
+            const oldest = contextUsageByTask.keys().next().value
+            if (oldest === undefined) break
+            contextUsageByTask.delete(oldest)
+          }
         }
       }
       owner.operations.updateCanonicalRuntimeContextUsage(address, usage)
     },
     onAssistantUsageUpdated: (address, turnId, usage) => {
       if (!owner.isHeld()) return
-      if (activeTokenMetricsTurn(address) === turnId) {
+      if (activeTokenMetricsTurn(address) === turnId)
         recordRuntimeTokenUsage({ address, turnId }, usage)
-        return
-      }
-      if (!runtimeTokenMetricsCollectionEnabled()) return
-      const usageKey = tokenMetricsUsageKey(address, turnId)
-      pendingTokenMetricsUsage.delete(usageKey)
-      pendingTokenMetricsUsage.set(usageKey, usage)
-      while (pendingTokenMetricsUsage.size > MAX_RETAINED_TOKEN_METRICS_TASKS) {
-        const oldest = pendingTokenMetricsUsage.keys().next().value
-        if (oldest === undefined) break
-        pendingTokenMetricsUsage.delete(oldest)
-      }
     },
     onSubagentActivity: (...args) => {
       if (owner.isHeld()) applyRuntimeConversationSubagentActivity(...args)
@@ -236,9 +230,11 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
     },
     onAssistantRecovered: address => {
       const key = runtimeConversationKey(address)
+      const activeTurnId = tokenMetricsActiveTurns.get(key)
+      if (activeTurnId) turnMetricsStarted.delete(key + '\0' + activeTurnId)
       tokenMetricsActiveTurns.delete(key)
       tokenMetricsAddresses.delete(key)
-      clearPendingTokenMetricsUsage(key)
+      contextUsageByTask.delete(key)
       clearRuntimeTokenMetrics(address)
     },
   }
@@ -321,7 +317,8 @@ export function createWorkbenchSessionStreams(owner: WorkbenchStreamOwner, tabId
       for (const address of tokenMetricsAddresses.values()) clearRuntimeTokenMetrics(address)
       tokenMetricsAddresses.clear()
       tokenMetricsActiveTurns.clear()
-      pendingTokenMetricsUsage.clear()
+      contextUsageByTask.clear()
+      turnMetricsStarted.clear()
       unsubscribeWork?.()
       unsubscribeWork = null
       refreshQueue.dispose()
