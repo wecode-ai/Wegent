@@ -890,6 +890,7 @@ impl RuntimeWorkRpcHandler {
                     .await?;
             }
             let mut options = json!({
+                "runtime": link.runtime,
                 "modelSelection": override_selection,
                 "modelOptions": override_selection["options"],
             });

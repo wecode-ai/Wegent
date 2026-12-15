@@ -17,6 +17,7 @@ import {
 } from './codex-catalog-reasoning.mjs'
 import {
   codexRequestKind,
+  codexRequestMetadata,
   createSse,
   handleEmptyReplyPrediction,
   readRequestBody,
@@ -25,6 +26,28 @@ import {
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 
 const PROMPT = 'WEWORK_CATALOG_CONTEXT_500K'
+const followUps = ['Astra correction one', 'Astra correction two']
+
+async function verifyInTurnFollowUps(control, timeoutMs) {
+  for (const [index, value] of followUps.entries()) {
+    await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value })
+    await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, { enabled: true, timeoutMs })
+    await control.command('waitFor', '[data-testid="send-mode-menu-button"]', {
+      visible: false,
+      timeoutMs,
+    })
+    if (index === 0) await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+    else await control.command('clickWhenEnabled', ACTIVE_SEND_BUTTON_SELECTOR, { timeoutMs })
+    await control.command('waitFor', '[data-testid="user-message-content"]', {
+      text: value,
+      timeoutMs,
+    })
+    await control.command('waitFor', '[data-testid="conversation-queue-panel"]', {
+      visible: false,
+      timeoutMs,
+    })
+  }
+}
 
 function catalogRestartCompleted(log) {
   const write =
@@ -109,6 +132,7 @@ export function createCatalogContextVerification({
   let compactions = 0
   let heldResponse
   let expectedEffort
+  let persistentRequests
   const reasoningRequests = []
 
   return {
@@ -140,6 +164,33 @@ export function createCatalogContextVerification({
         return true
       }
       const prewarm = kind === 'prewarm'
+      if (persistentRequests && !prewarm) {
+        // Codex keeps "persistent" in turn metadata and disables fixed effort for inference.
+        const update = body.input.findLast(item => item.type === 'configuration_update')
+        const metadata = codexRequestMetadata(body)
+        persistentRequests.push({
+          turn: metadata?.turn_id,
+          model: body.model,
+          thread: body.client_metadata?.thread_id,
+          effort: metadata?.reasoning_effort,
+          inferenceEffort: update?.reasoning?.effort ?? body.reasoning?.effort,
+        })
+        if (persistentRequests.length === 2) {
+          const inputs = body.input
+            .filter(item => item.role === 'user')
+            .flatMap(item => item.content)
+            .map(part => part.text)
+            .filter(text => followUps.includes(text))
+          assert.deepEqual(inputs, followUps, 'Expected both corrections in submission order')
+        }
+        const id = `catalog-persistent-${persistentRequests.length}`
+        const stream = streamingTextEvents(id, id, 'final_answer')
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        response.write(createSse(stream.start))
+        if (heldResponse) await heldResponse.promise
+        response.end(createSse(stream.finish))
+        return true
+      }
       if (!prewarm) {
         assert.equal(body.model, modelId)
         // Codex resolves Ultra to Max for inference and pins the context baseline.
@@ -247,6 +298,90 @@ export function createCatalogContextVerification({
         }
       } finally {
         active = false
+      }
+    },
+    async verifyPersistentMode(control) {
+      const picker = '[data-testid="model-selector-button"]'
+      const toggle = '[data-testid="model-persistent-mode-toggle"]'
+      const track = '[data-testid="model-control-reasoning-track"]'
+      const timer = '[data-testid="persistent-working-timer"]'
+      const timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+      persistentRequests = []
+      active = true
+      try {
+        for (const [index, effort] of ['persistent', 'high'].entries()) {
+          const before = persistentRequests.length
+          const expectedCount = before + (effort === 'persistent' ? 2 : 1)
+          await control.command('clickWhenEnabled', picker, { timeoutMs })
+          await control.command('clickWhenEnabled', `${toggle}[aria-pressed="${index === 1}"]`, {
+            timeoutMs,
+          })
+          await control.command('waitFor', `${toggle}[aria-pressed="${index === 0}"]`, {
+            timeoutMs,
+          })
+          if (effort === 'persistent') {
+            await control.command('waitFor', picker, { text: '持续', timeoutMs })
+            await control.command('waitFor', track, { visible: false, timeoutMs })
+          } else {
+            await control.command('waitFor', `${track}[aria-valuetext="高"]`, { timeoutMs })
+          }
+          await control.command('press', 'body', { key: 'Escape' })
+          await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+            value: `Astra turn ${index + 1}`,
+          })
+          await control.command('waitFor', ACTIVE_SEND_BUTTON_SELECTOR, {
+            enabled: true,
+            timeoutMs,
+          })
+          await control.command('waitFor', timer, { visible: false, timeoutMs })
+          heldResponse = Promise.withResolvers()
+          try {
+            await control.command('press', ACTIVE_COMPOSER_SELECTOR, { key: 'Enter' })
+            await waitForWorkbenchDebugState(
+              control,
+              snapshot => persistentRequests.length === before + 1 && snapshot.pane?.status?.isBusy,
+              `Astra ${effort} turn did not reach the model`
+            )
+            await control.command('waitFor', timer, { visible: effort === 'persistent', timeoutMs })
+            if (effort === 'persistent') {
+              await verifyInTurnFollowUps(control, timeoutMs)
+              assert.equal(
+                persistentRequests.length,
+                1,
+                'Follow-up started a second model call early'
+              )
+            }
+          } finally {
+            heldResponse.resolve()
+            heldResponse = null
+          }
+          await control.command('waitFor', '[data-testid="message-assistant"]', {
+            text: `catalog-persistent-${expectedCount}`,
+            timeoutMs: modelResponseTimeoutMs,
+          })
+          await waitForWorkbenchDebugState(
+            control,
+            snapshot => snapshot.pane?.status?.isBusy === false,
+            `Astra ${effort} turn did not finish`
+          )
+          await control.command('waitFor', timer, { visible: false, timeoutMs })
+          assert.equal(persistentRequests.length, expectedCount)
+          const { turn, thread } = persistentRequests[before]
+          assert.ok(thread && turn, 'Missing native Codex thread or turn id')
+          if (index === 1) assert.notEqual(turn, persistentRequests[0].turn)
+          for (const request of persistentRequests.slice(before)) {
+            assert.deepEqual(request, {
+              turn,
+              model: 'gpt-6.3-astra',
+              thread: persistentRequests[0].thread,
+              effort,
+              inferenceEffort: effort === 'persistent' ? 'disabled' : effort,
+            })
+          }
+        }
+      } finally {
+        active = false
+        persistentRequests = undefined
       }
     },
     async verifyActiveRestartProtection(control) {

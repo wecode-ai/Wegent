@@ -619,7 +619,13 @@ export function createWorkbenchPaneSessionSource(
           }
         }
         transcriptSnapshot = nextTranscript
-        const next = createPaneSessionView(current, commands, search, attachmentCommands)
+        const next = createPaneSessionView(
+          current,
+          commands,
+          search,
+          attachmentCommands,
+          snapshot.persistentTiming
+        )
         const paneChanged = !isSamePaneSessionView(snapshot, next, transcriptOnly)
         if (paneChanged) snapshot = next
         if (isActive()) diagnostics.observe(current)

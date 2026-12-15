@@ -24,6 +24,7 @@ export interface ConversationQueuePanelProps {
   translate: CollaborationTranslate
   queuedMessages: QueuedWorkbenchMessage[]
   guidanceMessages: GuidanceWorkbenchMessage[]
+  inlineGuidance?: boolean
   onCancelQueuedMessage?: (id: string) => void
   canCancelQueuedMessage?: (id: string) => boolean
   onForceStartQueuedMessage?: (id: string) => void
@@ -57,6 +58,7 @@ export function ConversationQueuePanel({
   canDragQueuedMessage,
   canExpediteQueuedMessage,
   queuePaused = false,
+  inlineGuidance = false,
   preserveQueueOrder = false,
   resumeQueueLabel,
   getQueueMoveActions,
@@ -64,8 +66,13 @@ export function ConversationQueuePanel({
   onCancelGuidanceMessage,
 }: ConversationQueuePanelProps) {
   const visibleQueuedMessages = useMemo(
-    () => queuedMessages.filter(message => !message.awaitingGuidanceAcceptance),
-    [queuedMessages]
+    () =>
+      queuedMessages.filter(
+        message =>
+          !message.awaitingGuidanceAcceptance &&
+          !(inlineGuidance && message.deliveryMode === 'guidance' && message.status === 'sending')
+      ),
+    [queuedMessages, inlineGuidance]
   )
   const queuedMessageIds = useMemo(
     () =>

@@ -26,6 +26,9 @@ import {
   type WorkspaceStandInSettings,
 } from '@wegent/collaboration'
 import { toInstalledPlugin } from '@wegent/chat-core/codex-installed-plugins'
+import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
+import { AppPreferencesContext } from '@/features/app-preferences/appPreferencesContext'
+import { defaultAppPreferences } from '@/desktop/appPreferences'
 import type { ConversationModelControls } from '@/components/layout/workspace-panels/conversationModelControls'
 import { WorkbenchContext } from '@/features/workbench/workbenchContexts'
 import type { WorkbenchContextValue } from '@/features/workbench/workbenchContextTypes'
@@ -706,45 +709,83 @@ describe('ChatInput', () => {
     expect(onSubmit).toHaveBeenCalledWith('继续修复')
   })
 
-  test('uses the selected follow-up behavior for the primary streaming action', async () => {
-    const onSubmit = vi.fn()
+  test.each([
+    { behavior: 'guide', persistent: false },
+    { behavior: 'queue', persistent: true },
+  ] as const)(
+    'guides the active turn with $behavior preference and persistent=$persistent',
+    async ({ behavior, persistent }) => {
+      const onSubmit = vi.fn()
 
-    render(
-      <WorkbenchContext.Provider
-        value={
-          {
-            services: {},
-            state: {
-              user: {
-                id: 1,
-                user_name: 'alice',
-                email: 'alice@example.com',
-                preferences: {
-                  send_key: 'cmd_enter',
-                  follow_up_behavior: 'guide',
+      render(
+        <WorkbenchContext.Provider
+          value={
+            {
+              services: {},
+              state: {
+                user: {
+                  id: 1,
+                  user_name: 'alice',
+                  email: 'alice@example.com',
+                  preferences: {
+                    send_key: persistent ? 'enter' : 'cmd_enter',
+                    follow_up_behavior: behavior,
+                  },
                 },
               },
-            },
-          } as WorkbenchContextValue
-        }
-      >
-        <ChatInput
-          value="调整当前回复"
-          onChange={vi.fn()}
-          onSubmit={onSubmit}
-          disabled={false}
-          variant="desktop"
-          isStreaming
-        />
-      </WorkbenchContext.Provider>
-    )
+            } as WorkbenchContextValue
+          }
+        >
+          <ChatInput
+            value="调整当前回复"
+            onChange={vi.fn()}
+            onSubmit={onSubmit}
+            disabled={false}
+            variant="desktop"
+            isStreaming
+            isPersistentTurnActive={persistent}
+            queuedMessages={[
+              {
+                id: 'live',
+                content: '已追加',
+                status: 'sending',
+                deliveryMode: 'guidance',
+                createdAt: '',
+              },
+              {
+                id: 'retry',
+                content: '请重试',
+                status: 'failed',
+                deliveryMode: 'guidance',
+                createdAt: '',
+              },
+              { id: 'later', content: '稍后处理', status: 'queued', createdAt: '' },
+            ]}
+          />
+        </WorkbenchContext.Provider>
+      )
 
-    await userEvent.click(screen.getByTestId('send-message-button'))
-
-    expect(onSubmit).toHaveBeenCalledWith('调整当前回复', {
-      guideWhenBusy: true,
-    })
-  })
+      expect(Boolean(screen.queryByTestId('conversation-queue-row-live'))).toBe(!persistent)
+      expect(screen.getByTestId('conversation-queue-row-retry')).toBeInTheDocument()
+      expect(screen.getByTestId('conversation-queue-row-later')).toBeInTheDocument()
+      fireEvent.keyDown(screen.getByTestId('chat-message-input'), {
+        key: 'Enter',
+        metaKey: !persistent,
+      })
+      expect(onSubmit).toHaveBeenNthCalledWith(1, '调整当前回复', { guideWhenBusy: true })
+      await userEvent.click(screen.getByTestId('send-message-button'))
+      expect(onSubmit).toHaveBeenNthCalledWith(2, '调整当前回复', { guideWhenBusy: true })
+      if (persistent) {
+        expect(screen.queryByTestId('send-mode-menu-button')).not.toBeInTheDocument()
+        fireEvent.keyDown(screen.getByTestId('chat-message-input'), {
+          key: 'Enter',
+          metaKey: true,
+          shiftKey: true,
+        })
+        expect(onSubmit).toHaveBeenNthCalledWith(3, '调整当前回复', { guideWhenBusy: true })
+      }
+    }
+  )
 
   test('offers interrupt-and-send while the assistant is streaming', async () => {
     const onSubmit = vi.fn()
@@ -2571,6 +2612,77 @@ describe('ChatInput', () => {
     await userEvent.click(screen.getByTestId('set-goal-button'))
     expect(onSetGoal).toHaveBeenCalledTimes(1)
   })
+
+  test.each([
+    { enabled: false, supported: true, command: 'goal', action: 'goal' },
+    { enabled: true, supported: false, command: 'goal', action: 'goal' },
+    { enabled: true, supported: true, command: 'goal', action: 'persistent' },
+    { enabled: true, supported: true, command: 'persistent', action: 'persistent' },
+  ])(
+    'routes /$command to $action when persistent setting=$enabled and support=$supported',
+    async ({ enabled, supported, command, action }) => {
+      const ref = createRef<ChatInputHandle>()
+      const onSetGoal = vi.fn()
+      const setSelectedModelAndOptions = vi.fn()
+      const model: UnifiedModel = {
+        name: 'astra',
+        type: 'runtime',
+        ...localCodexModelSource({
+          providerId: 'openai',
+          providerName: 'ChatGPT',
+          providerType: 'official',
+          defaultReasoningEffort: 'high',
+          supportedReasoningEfforts: supported
+            ? ['high', 'ultra', 'persistent']
+            : ['high', 'ultra'],
+        }),
+      }
+      const options = { reasoning: 'ultra', permissionMode: 'read-only' }
+      render(
+        <AppPreferencesContext.Provider
+          value={{
+            loaded: true,
+            preferences: { ...defaultAppPreferences, persistentModeEnabled: enabled },
+          }}
+        >
+          <ChatInput
+            ref={ref}
+            value=""
+            onChange={vi.fn()}
+            onSubmit={vi.fn()}
+            disabled={false}
+            variant="desktop"
+            onSetGoal={onSetGoal}
+            projectChat={projectChatControls({
+              models: [model],
+              selectedModel: model,
+              selectedModelOptions: options,
+              setSelectedModelAndOptions,
+            })}
+          />
+        </AppPreferencesContext.Provider>
+      )
+      const editor = screen.getByTestId('chat-message-input')
+      act(() => {
+        ref.current!.setValue('/' + command)
+        ref.current!.focus()
+        fireEvent.keyUp(editor, { key: command.at(-1) })
+      })
+      await userEvent.click(await screen.findByTestId('slash-command-option-' + command))
+      expect(ref.current!.getValue()).toBe('')
+      if (action === 'goal') {
+        expect(onSetGoal).toHaveBeenCalledOnce()
+        expect(setSelectedModelAndOptions).not.toHaveBeenCalled()
+      } else {
+        expect(onSetGoal).not.toHaveBeenCalled()
+        expect(setSelectedModelAndOptions).toHaveBeenCalledWith(model, {
+          ...options,
+          reasoning: 'persistent',
+          reasoningBeforePersistent: 'ultra',
+        })
+      }
+    }
+  )
 
   test('renders desktop goal status bar actions', async () => {
     const goal: RuntimeGoal = {

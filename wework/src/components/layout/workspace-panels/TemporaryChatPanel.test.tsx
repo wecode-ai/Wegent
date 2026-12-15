@@ -634,9 +634,11 @@ vi.mock('@/features/workbench/runtimeModelSelection', async importOriginal => {
   }
 })
 
-vi.mock('@/features/workbench/runtimePaneStatus', () => ({
+vi.mock('@/features/workbench/runtimePaneStatus', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/features/workbench/runtimePaneStatus')>()),
   deriveRuntimePaneStatus: () => ({
     isBusy: mocks.busy,
+    isPersistentTurnActive: false,
     isResponseActive: mocks.lifecycleSnapshot?.derived.isTurnActive ?? false,
   }),
   isRuntimeTaskBusyError: () => mocks.busySendError,

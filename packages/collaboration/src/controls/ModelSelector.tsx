@@ -38,11 +38,9 @@ import type {
 } from './model-selector-types'
 import {
   modelProviderId,
-  desktopFastModeState,
   getModelPowerPresets,
   isCloudModel,
   isSelectedPowerSetting,
-  isVisibleModelSelectorControl,
   modelCompatibilityDisabledMessage,
   modelPowerOptions,
 } from './model-selector-utils'
@@ -52,31 +50,27 @@ import {
   getDefaultModelOptions,
   getModelDisplayLabel,
   getSelectedModelDisplayLabel,
-  getSelectedReasoningOption,
   groupModelsByFamily,
   inferModelFamily,
-  isCodexOfficialModel,
   isSameModelSelection,
   modelSelectionKey,
-  normalizeModelOptionValue,
   normalizeModelOptions,
+  withoutPersistentMode,
   type ModelControlConfig,
 } from './model-ui'
 import styles from './ModelSelector.module.css'
 import { ModelSelectorSimplePanel } from './ModelSelectorSimplePanel'
 import { ModelSelectorTrigger } from './ModelSelectorTrigger'
 import { defaultNewChatModel } from './runtimeModelSelection'
+import { useModelSelectorControls } from './useModelSelectorControls'
 import { useModelPresetSelection } from './useModelPresetSelection'
 
 const MAIN_MENU_WIDTH = 320
 
-function isStandaloneHarnessModel(model: UnifiedModel) {
-  return model.runtime?.family === 'acp' || model.runtime?.family === 'claude_code'
-}
-
 export type ModelSelectorHostProps = {
   translate: CollaborationTranslate
   isMobile: boolean
+  persistentModeEnabled?: boolean
   shortcut?: string | null
   onOpenCloudConnections?: () => void
   onFlyoutOpenChange?: (open: boolean) => void
@@ -93,6 +87,7 @@ export type ModelSelectorHostProps = {
 export function ModelSelector({
   translate: t,
   isMobile,
+  persistentModeEnabled = false,
   shortcut: modelSelectorShortcut,
   onOpenModelSettings,
   emptyState,
@@ -104,7 +99,7 @@ export function ModelSelector({
   models,
   getModelOptionId,
   selectedModel,
-  selectedModelOptions,
+  selectedModelOptions: receivedOptions,
   parallelSelection,
   nextTurn = false,
   disabled,
@@ -123,6 +118,9 @@ export function ModelSelector({
   menuClassName = '',
   maxClosedWidth,
 }: ModelSelectorProps & ModelSelectorHostProps) {
+  const selectedModelOptions = persistentModeEnabled
+    ? receivedOptions
+    : withoutPersistentMode(receivedOptions)
   const portalTheme = useCollaborationPortalTheme()
   const desktopMenuId = useId()
   const containerRef = useRef<HTMLDivElement>(null)
@@ -277,85 +275,24 @@ export function ModelSelector({
         t(key, fallback),
       )
     : selectedModelLabel
-  const providerLabel = selectedModel?.config?.harnessProviderLabel
-  const harnessProviderLabel = typeof providerLabel === 'string' ? providerLabel.trim() : ''
-  const selectedModelSourceLabel = selectedModel
-    ? isCodexOfficialModel(selectedModel)
-      ? t('workbench.model_source_local_chatgpt', '本机 ChatGPT 账户')
-      : isCloudModel(selectedModel)
-        ? t('workbench.model_source_cloud', '云端模型')
-        : isStandaloneHarnessModel(selectedModel)
-          ? harnessProviderLabel || t('workbench.model_source_native_harnesses', '本机会话工具')
-          : t('workbench.model_source_custom', '自定义模型')
-    : undefined
-  const controlsAboveFamilies = useMemo(() => {
-    if (!onSelectModelOption) return []
-    const controls = selectedModel
-      ? getControlsForModel(selectedModel)
-      : (activeGroup?.config.controls ?? [])
-    return controls.filter(
-      (control) =>
-        isVisibleModelSelectorControl(control) &&
-        (control.scope ?? 'family') === 'family',
-    )
-  }, [activeGroup, onSelectModelOption, selectedModel])
-  const selectedModelControls = selectedModel && onSelectModelOption
-    ? getControlsForModel(selectedModel).filter(
-        (control) =>
-          isVisibleModelSelectorControl(control) && control.scope === 'model',
-      )
-    : []
-  const controlsBelowModels = selectedModelControls.filter(
-    (control) => control.placement === 'belowModels',
-  )
-  const reasoningControl = controlsAboveFamilies.find(
-    (control) => control.id === 'reasoning',
-  )
-  const selectedReasoningValue =
-    normalizeModelOptionValue('reasoning', selectedModelOptions.reasoning) ??
-    reasoningControl?.defaultValue
-  const selectedReasoningOption = getSelectedReasoningOption(
+  const {
+    controlsAboveFamilies,
+    controlsBelowModels,
+    reasoningControl,
+    selectedModelSourceLabel,
+    selectedReasoningLabel,
+    highlightedLabel,
+    fastModeState,
+    persistentMode,
+  } = useModelSelectorControls(
     selectedModel,
     selectedModelOptions,
+    activeGroup?.config.controls,
+    onSelectModelOption && handleSelectModelOption,
+    onSelectModelAndOptions,
+    persistentModeEnabled,
+    t,
   )
-  const selectedReasoningLabel = selectedReasoningOption
-    ? selectedReasoningOption.labelKey
-      ? t(selectedReasoningOption.labelKey, selectedReasoningOption.label)
-      : selectedReasoningOption.label
-    : undefined
-  const ultraLabel =
-    selectedReasoningValue === 'ultra' && selectedReasoningOption
-      ? selectedReasoningOption.labelKey
-        ? t(selectedReasoningOption.labelKey, selectedReasoningOption.label)
-        : selectedReasoningOption.label
-      : undefined
-  const supportsReasoningControl = Boolean(reasoningControl)
-  const speedControl = controlsBelowModels.find(
-    (control) => control.id === 'speed',
-  )
-  const fastModeState = desktopFastModeState(speedControl, selectedModelOptions)
-  const desktopModelGroups = familyGroups
-  const localChatGptModelGroups = desktopModelGroups.flatMap((group) => {
-    const localModels = group.models.filter(isCodexOfficialModel)
-    return localModels.length > 0 ? [{ ...group, models: localModels }] : []
-  })
-  const cloudDesktopModelGroups = desktopModelGroups.flatMap((group) => {
-    const cloudModels = group.models.filter(
-      (model) => isCloudModel(model) && !isCodexOfficialModel(model),
-    )
-    return cloudModels.length > 0 ? [{ ...group, models: cloudModels }] : []
-  })
-  const nativeHarnessModelGroups = desktopModelGroups.flatMap((group) => {
-    const nativeModels = group.models.filter(isStandaloneHarnessModel)
-    return nativeModels.length > 0 ? [{ ...group, models: nativeModels }] : []
-  })
-  const customDesktopModelGroups = desktopModelGroups.flatMap((group) => {
-    const customModels = group.models.filter(
-      (model) =>
-        !isCloudModel(model) && !isCodexOfficialModel(model) && !isStandaloneHarnessModel(model),
-    )
-    return customModels.length > 0 ? [{ ...group, models: customModels }] : []
-  })
   const hasSelectedModel = Boolean(selectedModel)
   const useModelPowerSlider =
     hasSelectedModel &&
@@ -363,6 +300,7 @@ export function ModelSelector({
     modelSelectionMode === 'default' &&
     powerSettings.length >= 2
   const advancedReasoningAvailable =
+    Boolean(persistentMode) ||
     useModelPowerSlider ||
     (hasSelectedModel &&
       modelSelectionMode === 'model' &&
@@ -605,10 +543,7 @@ export function ModelSelector({
   const desktopSources = (
     <ModelSelectorDesktopSources
       translate={t}
-      local={localChatGptModelGroups}
-      cloud={cloudDesktopModelGroups}
-      native={nativeHarnessModelGroups}
-      custom={customDesktopModelGroups}
+      familyGroups={familyGroups}
       isVisible={parallelActive ? isVisibleParallelModel : undefined}
       renderPresets={parallelActive || !onSelectModelOption ? undefined : renderPowerPresetOptions}
       renderOptions={renderDesktopModelOptions}
@@ -620,6 +555,7 @@ export function ModelSelector({
       <ModelSelectorMobileControl
         key={control.id}
         control={control}
+        persistentMode={control.id === 'reasoning' ? persistentMode : undefined}
         options={selectedModelOptions}
         translate={t}
         onSelectOption={handleSelectModelOption}
@@ -733,7 +669,7 @@ export function ModelSelector({
             controlsAboveFamilies={controlsAboveFamilies}
             controlsBelowModels={controlsBelowModels}
             renderMobileControlSection={renderMobileControlSection}
-            supportsReasoningControl={supportsReasoningControl}
+            supportsReasoningControl={Boolean(reasoningControl)}
             familyGroups={familyGroups}
             activeGroup={activeGroup}
             activateMobileFamily={activateMobileFamily}
@@ -853,6 +789,8 @@ export function ModelSelector({
                         }
                         fastModeState={fastModeState}
                         control={reasoningControl}
+                        persistentMode={persistentMode}
+                        persistentModeEnabled={persistentModeEnabled}
                         onOpenModels={openAdvancedModels}
                         onReset={selectDefaultModel}
                         onInteractionChange={setPowerSliderInteracting}
@@ -1012,7 +950,7 @@ export function ModelSelector({
               />
             ) : undefined
           }
-          highlightedLabel={isMobile ? undefined : ultraLabel}
+          highlightedLabel={isMobile ? undefined : highlightedLabel}
           shortcut={modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
           tooltipLabel={buttonAriaLabel}

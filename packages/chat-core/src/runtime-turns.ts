@@ -705,55 +705,58 @@ export function reduceRuntimeConversationTurns(
   }
 }
 
+function removeGuidanceFromOtherTurns(
+  turns: RuntimeConversationTurn[],
+  turnId: string,
+  messageId: string
+): RuntimeConversationTurn[] {
+  const matches = (item: RuntimeConversationItem) =>
+    item.type === 'user_message' && item.id === messageId
+  return turns
+    .filter(turn =>
+      turn.id !== null || turn.clientUserMessageId !== messageId || !turn.items.every(matches)
+    )
+    .map(turn => {
+      if (turn.id === turnId || !turn.items.some(matches)) return turn
+      return { ...turn, items: turn.items.filter(item => !matches(item)) }
+    })
+}
+
 export function appendRuntimeConversationGuidance(
   turns: RuntimeConversationTurn[],
   turnId: string | undefined,
-  guidance: WorkbenchMessage & { role: "user"; runtimeGuidance: true },
+  guidance: WorkbenchMessage & { role: 'user'; runtimeGuidance: true },
+  source: 'steer' | 'reconcile' = 'reconcile'
 ): RuntimeConversationTurn[] {
-  if (!turnId) return turns;
-  const withoutOptimisticDuplicate = turns
-    .filter(
-      (turn) =>
-        !(
-          turn.id === null &&
-          turn.clientUserMessageId === guidance.id &&
-          turn.items.every(
-            (item) => item.type === "user_message" && item.id === guidance.id,
-          )
-        ),
+  if (!turnId) return turns
+  // A delayed receipt must not reopen a pending item on a previous turn.
+  // The native applied event remains authoritative even after a turn changes.
+  if (source === 'steer' && turns.at(-1)?.id !== turnId) return turns
+  // Both desktop and temporary chats project the receipt into the target turn.
+  // A matching applied event can settle that item without scanning older turns.
+  let sameTurn = source === 'steer'
+  const updated = updateTurn(turns, turnId, turn => {
+    const index = turn.items.findIndex(
+      item => item.type === 'user_message' && item.id === guidance.id
     )
-    .map((turn) =>
-      turn.id !== turnId
-        ? {
-            ...turn,
-            items: turn.items.filter(
-              (item) => item.type !== "user_message" || item.id !== guidance.id,
-            ),
-          }
-        : turn,
-    );
-  return updateTurn(withoutOptimisticDuplicate, turnId, (turn) => {
-    const existingIndex = turn.items.findIndex(
-      (item) => item.type === "user_message" && item.id === guidance.id,
-    );
-    if (existingIndex >= 0) {
-      return {
-        ...turn,
-        items: replaceAt(turn.items, existingIndex, {
-          id: guidance.id,
-          type: "user_message",
-          message: { ...guidance, subtaskId: turnId, turnId },
-        }),
-      };
+    const existing = turn.items[index]
+    if (existing?.type === 'user_message') {
+      // Native delivery can precede the steer receipt.
+      if (source === 'steer' && guidance.status === 'pending') return turn
+      sameTurn =
+        existing.message.runtimeGuidance === true &&
+        existing.message.status === 'pending' &&
+        guidance.status === 'done'
     }
-    const userItem: RuntimeConversationItem = {
+    const item: RuntimeConversationItem = {
       id: guidance.id,
-      type: "user_message",
+      type: 'user_message',
       message: { ...guidance, subtaskId: turnId, turnId },
-    };
+    }
     return {
       ...turn,
-      items: [...turn.items, userItem],
-    };
-  });
+      items: index < 0 ? [...turn.items, item] : replaceAt(turn.items, index, item),
+    }
+  })
+  return sameTurn ? updated : removeGuidanceFromOtherTurns(updated, turnId, guidance.id)
 }

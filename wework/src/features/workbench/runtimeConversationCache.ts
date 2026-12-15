@@ -575,6 +575,7 @@ function updateRuntimeConversationTurns(
   const key = runtimeConversationKey(address)
   const currentTurns = turnsByConversation.get(key) ?? []
   const nextTurns = update(currentTurns)
+  if (nextTurns === currentTurns) return projectRuntimeConversationMessages(key, currentTurns)
   cacheRuntimeConversationTurns(key, nextTurns)
   notifyRuntimeConversation(key)
   return projectRuntimeConversationMessages(key, nextTurns)
@@ -721,13 +722,15 @@ export function settleRuntimeConversationGuidance(
 export function appendOptimisticRuntimeConversationGuidance(
   address: RuntimeTaskAddress,
   turnId: string,
-  guidanceMessage: RuntimePaneQueuedMessage
+  guidanceMessage: RuntimePaneQueuedMessage,
+  source: 'steer' | 'reconcile' = 'reconcile'
 ): WorkbenchMessage[] {
   return updateRuntimeConversationTurns(address, turns =>
     appendRuntimeConversationGuidance(
       turns,
       turnId,
-      createOptimisticRuntimeGuidanceMessage(guidanceMessage)
+      createOptimisticRuntimeGuidanceMessage(guidanceMessage),
+      source
     )
   )
 }

@@ -727,7 +727,8 @@ export function createPaneMessagesCommands(sessionOwner: PaneCommandContext) {
           appendOptimisticRuntimeConversationGuidance(
             currentRuntimeTask,
             result.turnId,
-            queuedMessage
+            queuedMessage,
+            'steer'
           )
         }
         return true

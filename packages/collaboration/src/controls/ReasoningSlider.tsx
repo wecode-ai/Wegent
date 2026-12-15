@@ -129,7 +129,7 @@ export function ReasoningSlider({
             style={{
               insetInlineStart: singleStep ? '50%' : (position / (steps.length - 1)) * 100 + '%',
             }}
-            className={`${styles.step} absolute top-1/2 z-10 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full rtl:translate-x-1/2`}
+            className={`${styles.step} absolute top-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full rtl:translate-x-1/2`}
           >
             <span
               aria-hidden="true"

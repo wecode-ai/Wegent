@@ -4,6 +4,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelOptions, UnifiedModel } from "@wegent/chat-core/models";
+import { localCodexModelSource } from '@wegent/chat-core/runtime-model-catalog'
 import { createCollaborationTranslator } from "../i18n";
 import { ModelSelector } from "./ModelSelector";
 import { ReasoningSlider } from "./ReasoningSlider";
@@ -108,6 +109,7 @@ function renderSelector(
   selectedModel: UnifiedModel,
   locale: "zh-CN" | "en",
   options: ModelOptions,
+  persistentModeEnabled = false
 ) {
   function Harness() {
     const [selection, setSelection] = useState(options);
@@ -124,6 +126,7 @@ function renderSelector(
           key={generation}
           translate={createCollaborationTranslator(locale)}
           isMobile={false}
+          persistentModeEnabled={persistentModeEnabled}
           models={[selectedModel]}
           selectedModel={selectedModel}
           selectedModelOptions={selection}
@@ -162,6 +165,134 @@ afterEach(() => {
 });
 
 describe("Catalog reasoning and independent recommended presets", () => {
+  const astra = {
+    ...modelNamed('gpt-6.3-astra'),
+    ...localCodexModelSource({
+      providerId: 'openai',
+      providerName: 'ChatGPT',
+      providerType: 'official',
+      defaultReasoningEffort: 'low',
+      supportedReasoningEfforts: ['low', 'high', 'ultra', 'persistent'],
+    }),
+  }
+
+  it('restores the fixed effort for a saved Persistent selection before opt-in', () => {
+    renderSelector(astra, 'en', {
+      reasoning: 'persistent',
+      reasoningBeforePersistent: 'ultra',
+      modelSelection: 'model',
+    })
+    expect(document.querySelector('[data-testid="model-persistent-mode-toggle"]')).toBeNull()
+    expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('Ultra')
+    expect(element('model-selector-button').textContent).toContain('Ultra')
+  })
+
+  it('keeps End on the highest effort and restores it after toggling and remounting', () => {
+    renderSelector(astra, 'zh-CN', { reasoning: 'high', modelSelection: 'model' }, true)
+    const track = element('model-control-reasoning-track')
+    const toggle = element('model-persistent-mode-toggle')
+    act(() => {
+      track.focus()
+      track.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    })
+    expect(track.getAttribute('aria-valuetext')).toBe('Ultra')
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    act(() => toggle.click())
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(element('model-selector-button').textContent).toContain('持续')
+    expect(document.querySelector('[data-testid="model-control-reasoning-track"]')).toBeNull()
+    act(() => element('remount').click())
+    act(() => element('model-selector-button').click())
+    act(() => element('model-persistent-mode-toggle').click())
+    expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe('Ultra')
+  })
+
+  it.each(['high', 'ultra'])(
+    'pulls directly from %s and commits only after holding and releasing',
+    reasoning => {
+      renderSelector(astra, 'en', { reasoning, modelSelection: 'model' }, true)
+      const start = reasoning === 'ultra' ? 200 : 100
+      const thumb = element('model-control-reasoning-thumb')
+      const toggle = element('model-persistent-mode-toggle')
+      const track = thumb.closest('[data-slot="slider-track"]')!
+      vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 200, 24))
+      vi.spyOn(thumb, 'getBoundingClientRect').mockReturnValue(new DOMRect(start - 14, 0, 28, 28))
+      const pointer = (type: string, x: number) => {
+        const event = new PointerEvent(type, {
+          pointerId: 1,
+          pointerType: 'mouse',
+          isPrimary: true,
+          clientX: x,
+          buttons: type === 'pointerup' ? 0 : 1,
+          bubbles: true,
+        })
+        act(() => {
+          thumb.dispatchEvent(event)
+        })
+      }
+      const clock = vi.spyOn(performance, 'now')
+      try {
+        clock.mockReturnValue(0)
+        pointer('pointerdown', start)
+        pointer('pointermove', 201)
+        expect(toggle.dataset.pullState).toBe('pulling')
+        pointer('pointermove', 280)
+        expect(toggle.dataset.pullState).toBe('holding')
+        clock.mockReturnValue(1000)
+        pointer('pointermove', 273)
+        expect(toggle.dataset.pullState).toBe('pulling')
+        pointer('pointermove', 280)
+        clock.mockReturnValue(1999)
+        pointer('pointerup', 280)
+        expect(toggle.getAttribute('aria-pressed')).toBe('false')
+        expect(toggle.dataset.pullState).toBe('idle')
+        const input = element('model-control-reasoning-track')
+        expect(input.getAttribute('aria-valuetext')).toBe('Ultra')
+        if (reasoning === 'high') {
+          act(() => {
+            input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+          })
+          expect(input.getAttribute('aria-valuetext')).toBe('High')
+        }
+
+        pointer('pointerdown', start + 9)
+        pointer('pointermove', 288)
+        expect(toggle.dataset.pullState).toBe('pulling')
+        pointer('pointermove', 289)
+        clock.mockReturnValue(2999)
+        pointer('pointermove', 283)
+        expect(toggle.getAttribute('aria-pressed')).toBe('false')
+        pointer('pointerup', 283)
+        expect(toggle.getAttribute('aria-pressed')).toBe('true')
+        // A new press ends the slider's suppression of the drag's trailing click.
+        act(() => {
+          toggle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }))
+          toggle.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }))
+          toggle.click()
+        })
+        expect(element('model-control-reasoning-track').getAttribute('aria-valuetext')).toBe(
+          reasoning === 'ultra' ? 'Ultra' : 'High'
+        )
+      } finally {
+        clock.mockRestore()
+      }
+    }
+  )
+
+  it('drops a stale persistent selection when the next model lacks support', () => {
+    const options = normalizeModelOptions(model(), {
+      reasoning: 'persistent',
+      reasoningBeforePersistent: 'low',
+      modelSelection: 'runtime:old:recommended',
+      permissionMode: 'read-only',
+    })
+    expect(options.reasoning).not.toBe('persistent')
+    expect(options.reasoningBeforePersistent).toBeUndefined()
+    expect(options.permissionMode).toBe('read-only')
+    renderSelector(model(), 'en', options, true)
+    expect(document.querySelector('[data-testid="model-persistent-mode-toggle"]')).toBeNull()
+  })
+
   it.each(["zh-CN", "en"] as const)(
     "names the fixed-model slider and preserves keyboard value changes in %s",
     (locale) => {
